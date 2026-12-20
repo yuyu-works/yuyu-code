@@ -22,6 +22,9 @@ const SCOPE = [
   'apps/browser-extension',
   'apps/android/app/src/main',
   'apps/android/yuyu-kit/src/main',
+  'apps/harmonyos/AppScope/resources',
+  'apps/harmonyos/entry/src/main',
+  'apps/harmonyos/yuyu_kit/src/main',
   'apps/ios/YuyuCode',
   'apps/ios/YuyuWidgets',
   'apps/ios/YuyuShare',
@@ -71,8 +74,9 @@ const PRIVATE_PLUGIN_CHANNEL =
 const DIRECT =
   /copyText|writeText|setPrimaryClip|verbatim:|clipboard|pasteboard|clipData|annotatedString|manualCommand|defaultFilename/i
 const LABEL = /\b(?:publisher|displayName|title|text|label|name)\s*[:=]|\bText\(\s*"/i
-const UI = /^(?:apps\/(?:android|ios|browser-extension)\/|src\/renderer\/)|\.html$/
-const VALUE = /(?:\.xcstrings|\/YuyuStrings\.kt|\/strings\.xml)$/
+const UI = /^(?:apps\/(?:android|ios|harmonyos|browser-extension)\/|src\/renderer\/)|\.html$/
+const VALUE =
+  /(?:\.xcstrings|\/YuyuStrings\.kt|\/strings\.xml|Strings\.ets|\/element\/string\.json)$/
 
 // Kettu as a word of its own, as WORD in src/shared/yuyu/brand-text.ts finds it: not a header name
 // such as X-Kettu-Key.

@@ -1,0 +1,329 @@
+// Host General Settings Page (1:1 port of GeneralSettingsPage.swift):
+// - Prompt suggestions toggle
+// - Default agent & lightweight model info
+// - Shell PATH override (`settings.setShellPath`)
+// - Idle session release toggle & minutes (`sessions.idleRelease`)
+// - Git default branch & worktree directory
+// - Usage alerts, Cloud features, Workflows toggles
+
+import type { HostSettings, IdleReleaseState, LightAgentChoice, RichAgentStatus } from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import type { YuyuStrings } from '../theme/Strings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { PageTitleBar } from '../components/PageTitleBar';
+import { showAppToast } from '../components/ToastOverlay';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+@Component
+export struct HostGeneralSettingsPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  @Prop strings: YuyuStrings;
+  onBack: () => void = () => {};
+
+  @State shellPathDraft: string = '';
+  @State defaultBranchDraft: string = '';
+  @State worktreeDirDraft: string = '';
+  @State idleState: IdleReleaseState | null = null;
+  @State lightAgents: LightAgentChoice[] = [];
+  @State saving: boolean = false;
+
+  aboutToAppear(): void {
+    void this.load();
+  }
+
+  private async load(): Promise<void> {
+    await this.store.loadHostAdminCore(this.hostId);
+    const st = this.settings();
+    if (st !== undefined) {
+      this.shellPathDraft = st.general.shellPath;
+      this.defaultBranchDraft = st.git.defaultBranch;
+      this.worktreeDirDraft = st.git.worktreeDirectory;
+    }
+    void this.store.fetchIdleRelease(this.hostId).then((idle?: IdleReleaseState): void => {
+      if (idle !== undefined) this.idleState = idle;
+    }).catch((): void => {});
+    void this.store.fetchHostLightAgents(this.hostId).then((list: LightAgentChoice[]): void => {
+      this.lightAgents = list;
+    }).catch((): void => {});
+  }
+
+  private settings(): HostSettings | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    return this.store.hostSettingsByHost[this.hostId];
+  }
+
+  private enabledAgents(): RichAgentStatus[] {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const all = this.store.hostRichAgentsByHost[this.hostId] ?? [];
+    const out: RichAgentStatus[] = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].enabled) out.push(all[i]);
+    }
+    return out;
+  }
+
+  private async saveTextFields(): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
+    try {
+      const st = this.settings();
+      if (st !== undefined && this.shellPathDraft.trim() !== st.general.shellPath) {
+        await this.store.setHostShellPath(this.hostId, this.shellPathDraft.trim());
+      }
+      await this.store.updateHostSettingsPatch(this.hostId, {
+        git: {
+          defaultBranch: this.defaultBranchDraft.trim(),
+          worktreeDirectory: this.worktreeDirDraft.trim(),
+        },
+      });
+      showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
+    } catch {
+      // Ignore error.
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  build() {
+    Column() {
+      PageTitleBar({
+        title: hostAdminStrings(this.strings.language).generalTitle,
+        backLabel: hostAdminStrings(this.strings.language).back,
+        palette: this.palette,
+        isDark: this.isDark,
+        textStep: this.store.textSizeIndex,
+        onBack: (): void => this.onBack(),
+      });
+
+      Scroll() {
+        Column({ space: 16 }) {
+          if (this.settings() !== undefined) {
+            // Core toggles
+            Column() {
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text(hostAdminStrings(this.strings.language).generalPromptSuggestions)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                  Text(hostAdminStrings(this.strings.language).generalPromptSuggestionsHint)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.general.promptSuggestions !== false })
+                  .selectedColor(this.palette.switchOn)
+                  .onChange((isOn: boolean): void => {
+                    if (isOn !== (this.settings()!.general.promptSuggestions !== false)) {
+                      void this.store.updateHostSettingsPatch(this.hostId, { general: { promptSuggestions: isOn } });
+                    }
+                  });
+              }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+
+              Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text(providersThemesStrings(this.strings.language).sessionTitlesLabel)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                  Text(providersThemesStrings(this.strings.language).sessionTitlesSub)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.general.sessionTitles !== false })
+                  .selectedColor(this.palette.switchOn)
+                  .onChange((isOn: boolean): void => {
+                    if (isOn !== (this.settings()!.general.sessionTitles !== false)) {
+                      void this.store.updateHostSettingsPatch(this.hostId, { general: { sessionTitles: isOn } });
+                    }
+                  });
+              }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+
+              Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+
+              Row() {
+                Text(hostAdminStrings(this.strings.language).generalUsageAlerts)
+                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.usage.alert })
+                  .selectedColor(this.palette.switchOn)
+                  .onChange((isOn: boolean): void => {
+                    if (isOn !== this.settings()!.usage.alert) {
+                      void this.store.updateHostSettingsPatch(this.hostId, { usage: { alert: isOn } });
+                    }
+                  });
+              }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+
+              if (this.settings()!.workflow !== undefined) {
+                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                Row() {
+                  Text(hostAdminStrings(this.strings.language).generalWorkflowsEnabled)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.workflow!.enabled })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      if (isOn !== this.settings()!.workflow!.enabled) {
+                        void this.store.updateHostSettingsPatch(this.hostId, { workflow: { enabled: isOn } });
+                      }
+                    });
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+              }
+
+              if (this.settings()!.cloud !== undefined) {
+                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                Row() {
+                  Text(hostAdminStrings(this.strings.language).generalCloudEnabled)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.cloud!.enabled })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      if (isOn !== this.settings()!.cloud!.enabled) {
+                        void this.store.updateHostSettingsPatch(this.hostId, { cloud: { enabled: isOn } });
+                      }
+                    });
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+              }
+            }
+            .borderRadius(14).backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line }).width('100%');
+
+            // Default agent picker (Ask each time / enabled agents)
+            Column({ space: 8 }) {
+              Text(providersThemesStrings(this.strings.language).defaultAgentLabel)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor(this.palette.ink3).padding({ left: 4 });
+              Scroll() {
+                Row({ space: 8 }) {
+                  Button(providersThemesStrings(this.strings.language).askEachTimeLabel)
+                    .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? '#FFFFFF' : this.palette.ink2)
+                    .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
+                    .border({ width: 0.5, color: this.palette.line })
+                    .onClick((): void => {
+                      void this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } });
+                    });
+                  ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
+                    Button(agent.name)
+                      .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontColor(this.settings()?.general.defaultAgent === agent.id ? '#FFFFFF' : this.palette.ink2)
+                      .backgroundColor(this.settings()?.general.defaultAgent === agent.id ? this.palette.control : this.palette.card)
+                      .border({ width: 0.5, color: this.palette.line })
+                      .onClick((): void => {
+                        void this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: agent.id } });
+                      });
+                  }, (agent: RichAgentStatus): string => `def-agent-${agent.id}`);
+                }
+              }
+              .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+              Text(providersThemesStrings(this.strings.language).defaultAgentFooter)
+                .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4 });
+            }.alignItems(HorizontalAlign.Start).width('100%');
+
+            // Light model picker if offered
+            if (this.lightAgents.length > 0) {
+              Column({ space: 8 }) {
+                Text(hostAdminStrings(this.strings.language).generalLightModel)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.ink3).padding({ left: 4 });
+                Scroll() {
+                  Row({ space: 8 }) {
+                    ForEach(this.lightAgents, (choice: LightAgentChoice) => {
+                      Button(choice.name)
+                        .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
+                        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                        .fontColor(this.settings()?.general.lightModel?.agent === choice.id ? '#FFFFFF' : this.palette.ink2)
+                        .backgroundColor(this.settings()?.general.lightModel?.agent === choice.id ? this.palette.control : this.palette.card)
+                        .onClick((): void => {
+                          void this.store.updateHostSettingsPatch(this.hostId, {
+                            general: { lightModel: { agent: choice.id, model: choice.models[0] } },
+                          });
+                        });
+                    }, (choice: LightAgentChoice): string => choice.id);
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
+              }.alignItems(HorizontalAlign.Start).width('100%');
+            }
+
+            // Idle session release
+            if (this.settings()!.idleSessions !== undefined || this.idleState !== null) {
+              Column({ space: 8 }) {
+                Row() {
+                  Column({ space: 2 }) {
+                    Text(hostAdminStrings(this.strings.language).generalIdleRelease)
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    if (this.idleState !== null) {
+                      Text(`${this.idleState.liveCount} live · ${this.idleState.releasedCount} released · ${this.idleState.minutes}m`)
+                        .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                    }
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.idleSessions?.enabled ?? this.idleState?.enabled ?? true })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      void this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { enabled: isOn } });
+                    });
+                }.width('100%');
+              }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
+
+            // Shell PATH & Git fields
+            Column({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text(hostAdminStrings(this.strings.language).generalShellPath)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                TextInput({ text: this.shellPathDraft, placeholder: '/opt/homebrew/bin:/usr/local/bin' })
+                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .onChange((v: string): void => { this.shellPathDraft = v; });
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Column({ space: 4 }) {
+                Text(hostAdminStrings(this.strings.language).generalDefaultBranch)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                TextInput({ text: this.defaultBranchDraft, placeholder: 'main' })
+                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .onChange((v: string): void => { this.defaultBranchDraft = v; });
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Column({ space: 4 }) {
+                Text(hostAdminStrings(this.strings.language).generalWorktreeDir)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                TextInput({ text: this.worktreeDirDraft, placeholder: '~/Projects/worktrees' })
+                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .onChange((v: string): void => { this.worktreeDirDraft = v; });
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
+                .width('100%').height(42).borderRadius(12)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                .enabled(!this.saving)
+                .onClick((): void => { void this.saveTextFields(); });
+            }
+            .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line }).width('100%');
+          }
+        }
+        .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
+        .width('100%');
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}

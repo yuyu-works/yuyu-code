@@ -1,0 +1,397 @@
+// Pure helper functions for aggregating waiting Bot work sessions, discovered targets,
+// and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
+
+import {
+  botDeliveryAwaitsAction,
+  botWorkRequestWaits,
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+import type {
+  BotChangeEntry,
+  BotChannelReplyEntry,
+  BotDeliveryEntry,
+  BotHostAgent,
+  BotHostProject,
+  BotHostTarget,
+  BotRequest,
+  BotRequestSource,
+  BotRequestSourceKind,
+  BotSshAccessEntry,
+  BotTargetAccessEntry,
+  BotView,
+  BotWorkRequestEntry,
+  HostSummary,
+  PermissionRequest,
+  SessionSummary,
+  SessionThread,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+import type { LiveAgent, LiveProject } from './LiveSessions';
+
+function botSourceBadgeLabel(source: BotRequestSource): string | undefined {
+  const short = source.channelShortLabel?.trim() ?? '';
+  if (short.length > 0) return short;
+  const title = source.channelTitle?.trim() ?? '';
+  if (title.length > 0) return title;
+  return undefined;
+}
+
+function normalizeBotHostId(hostId: string | null | undefined, homeHostId?: string): string | null {
+  if (hostId === null || hostId === undefined) return null;
+  const trimmed = hostId.trim();
+  if (trimmed.length === 0) return null;
+  if (homeHostId !== undefined && trimmed === homeHostId) return null;
+  return trimmed;
+}
+
+export interface WaitingBotWorkItem {
+  id: string;
+  botId: string;
+  botName: string;
+  homeHostId: string;
+  targetHostId: string;
+  sessionId?: string;
+  fullSessionId?: string;
+  request?: BotRequest;
+  summary?: SessionSummary;
+  title: string;
+  projectName: string;
+  hostName: string;
+  sourceKind: BotRequestSourceKind;
+  sourceLabel?: string;
+  updatedAt: number;
+}
+
+export type PendingBotAskKind =
+  | 'permission'
+  | 'bot_change'
+  | 'bot_target_access'
+  | 'bot_ssh_access'
+  | 'bot_channel_reply'
+  | 'bot_work_request'
+  | 'bot_delivery';
+
+export interface PendingBotAsk {
+  kind: PendingBotAskKind;
+  hostId: string;
+  sessionId: string;
+  fullSessionId: string;
+  headline: string;
+  requestId: string;
+  approveOptionId?: string;
+  approveLabel?: string;
+  botMcpOptionId?: string;
+  declineOptionId?: string;
+  declineLabel?: string;
+  botChange?: BotChangeEntry;
+  botTargetAccess?: BotTargetAccessEntry;
+  botSshAccess?: BotSshAccessEntry;
+  botChannelReply?: BotChannelReplyEntry;
+  botWorkRequest?: BotWorkRequestEntry;
+  botDelivery?: BotDeliveryEntry;
+}
+
+export function extractPendingAsk(
+  hostId: string,
+  sessionId: string,
+  thread: SessionThread | undefined,
+): PendingBotAsk | null {
+  if (thread === undefined) return null;
+  const fullSessionId = `${hostId}/${sessionId}`;
+  for (let i = thread.entries.length - 1; i >= 0; i--) {
+    const entry = thread.entries[i];
+    if (entry.kind === 'permission' && entry.permission !== undefined && entry.permission.resolvedOptionId === undefined) {
+      const perm: PermissionRequest = entry.permission;
+      const approve = perm.options.find((o): boolean => o.kind === 'allow_once') ??
+        perm.options.find((o): boolean => o.tone === 'primary') ??
+        perm.options.find((o): boolean => o.tone !== 'danger');
+      const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
+      const decline = perm.options.find((o): boolean => o.tone === 'danger');
+      const detail = perm.command ?? perm.filePath ?? perm.summary;
+      const headline = detail.length > 0 ? `${perm.title}: ${detail}` : perm.title;
+      return {
+        kind: 'permission',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline,
+        requestId: perm.requestId,
+        approveOptionId: approve?.optionId,
+        approveLabel: approve?.label,
+        botMcpOptionId: botMcp?.optionId,
+        declineOptionId: decline?.optionId,
+        declineLabel: decline?.label,
+      };
+    }
+    if (entry.kind === 'bot_change' && entry.botChange !== undefined && entry.botChange.outcome === undefined) {
+      const ch = entry.botChange;
+      const verb = ch.action === 'create' ? 'Create Bot' :
+        ch.action === 'update' ? 'Update Bot' :
+        ch.action === 'delete' ? 'Delete Bot' : 'Update Bot role';
+      return {
+        kind: 'bot_change',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline: `${verb} ${ch.bot.name}`,
+        requestId: ch.id,
+        botChange: ch,
+      };
+    }
+    if (entry.kind === 'bot_target_access' && entry.botTargetAccess !== undefined &&
+      entry.botTargetAccess.outcome === undefined) {
+      const ta = entry.botTargetAccess;
+      const target = ta.requestedProjectName ?? ta.hostName;
+      const headline = ta.registerProjectOnly === true
+        ? (target.length > 0 ? `Register ${target} as project` : 'Register folder as project')
+        : (target.length > 0 ? `Allow ${ta.botName} access to ${target}` : `Allow ${ta.botName} target access`);
+      return {
+        kind: 'bot_target_access',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline,
+        requestId: ta.id,
+        botTargetAccess: ta,
+      };
+    }
+    if (entry.kind === 'bot_ssh_access' && entry.botSshAccess !== undefined &&
+      entry.botSshAccess.outcome === undefined) {
+      const ssh = entry.botSshAccess;
+      return {
+        kind: 'bot_ssh_access',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline: `Allow ${ssh.botName} SSH access to ${ssh.alias}`,
+        requestId: ssh.id,
+        botSshAccess: ssh,
+      };
+    }
+    if (entry.kind === 'bot_channel_reply' && entry.botChannelReply !== undefined &&
+      entry.botChannelReply.state === 'waiting') {
+      const reply = entry.botChannelReply;
+      const target = reply.chatTitle ?? reply.channelTitle;
+      return {
+        kind: 'bot_channel_reply',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline: target.length > 0 ? `Review reply for ${target}` : 'Review external reply',
+        requestId: reply.replyId,
+        botChannelReply: reply,
+      };
+    }
+    if (entry.kind === 'bot_work_request' && entry.botWorkRequest !== undefined &&
+      botWorkRequestWaits(entry.botWorkRequest)) {
+      const wr = entry.botWorkRequest;
+      const perm = wr.permission!;
+      const approve = perm.options.find((o): boolean => o.kind === 'allow_once') ??
+        perm.options.find((o): boolean => o.tone === 'primary') ??
+        perm.options.find((o): boolean => o.tone !== 'danger');
+      const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
+      const decline = perm.options.find((o): boolean => o.tone === 'danger');
+      return {
+        kind: 'bot_work_request',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline: wr.toolTitle.length > 0 ? wr.toolTitle : wr.workSessionTitle,
+        requestId: perm.requestId,
+        approveOptionId: approve?.optionId,
+        approveLabel: approve?.label,
+        botMcpOptionId: botMcp?.optionId,
+        declineOptionId: decline?.optionId,
+        declineLabel: decline?.label,
+        botWorkRequest: wr,
+      };
+    }
+    if (entry.kind === 'bot_delivery' && entry.botDelivery !== undefined &&
+      botDeliveryAwaitsAction(entry.botDelivery.delivery)) {
+      const del = entry.botDelivery;
+      return {
+        kind: 'bot_delivery',
+        hostId,
+        sessionId,
+        fullSessionId,
+        headline: del.title.length > 0 ? del.title : del.projectName,
+        requestId: del.requestId,
+        botDelivery: del,
+      };
+    }
+  }
+  return null;
+}
+
+export function waitingBotWorkCountForBot(botId: string, botSessions: SessionSummary[]): number {
+  let count = 0;
+  for (const s of botSessions) {
+    if (s.archivedAt === undefined && s.origin === 'bot_work' && s.bot?.botId === botId &&
+      (s.phase === 'needs_you' || s.pendingRequestCount > 0)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function collectWaitingBotWork(
+  bots: BotView[],
+  allRequests: BotRequest[],
+  allBotSessions: SessionSummary[],
+  hosts: HostSummary[],
+): WaitingBotWorkItem[] {
+  const hostById = new Map<string, HostSummary>();
+  for (const h of hosts) hostById.set(h.id, h);
+  const summaryByFullId = new Map<string, SessionSummary>();
+  for (const s of allBotSessions) summaryByFullId.set(s.id, s);
+
+  const seen = new Set<string>();
+  const out: WaitingBotWorkItem[] = [];
+
+  for (const bot of bots) {
+    const homeHost = hostById.get(bot.hostId);
+    const homeHostName = homeHost?.name ?? bot.hostId;
+    const requests = allRequests.filter((r: BotRequest): boolean =>
+      r.hostId === bot.hostId && r.botId === bot.id && r.archivedAt === undefined);
+
+    for (const req of requests) {
+      const awaitsDelivery = req.status === 'delivered' && botDeliveryAwaitsAction(req.delivery);
+      if (req.status !== 'waiting_user' && !awaitsDelivery) continue;
+      const targetHostId = req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0
+        ? req.targetHostId : bot.hostId;
+      const targetHost = hostById.get(targetHostId);
+      const fullSessionId = req.sessionId !== undefined && req.sessionId.length > 0
+        ? `${targetHostId}/${req.sessionId}` : undefined;
+      const key = fullSessionId ?? `req/${bot.hostId}/${req.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const summary = fullSessionId !== undefined ? summaryByFullId.get(fullSessionId) : undefined;
+      out.push({
+        id: key,
+        botId: bot.id,
+        botName: bot.name,
+        homeHostId: bot.hostId,
+        targetHostId,
+        sessionId: req.sessionId,
+        fullSessionId,
+        request: req,
+        summary,
+        title: req.title.length > 0 ? req.title : (summary?.title ?? bot.name),
+        projectName: req.projectName.length > 0 ? req.projectName : (summary?.projectName ?? ''),
+        hostName: req.targetHostName.length > 0 ? req.targetHostName : (targetHost?.name ?? homeHostName),
+        sourceKind: req.source.kind,
+        sourceLabel: botSourceBadgeLabel(req.source),
+        updatedAt: Math.max(req.updatedAt, summary?.updatedAt ?? 0),
+      });
+    }
+
+    for (const summary of allBotSessions) {
+      if (summary.archivedAt !== undefined || summary.origin !== 'bot_work' || summary.bot?.botId !== bot.id) {
+        continue;
+      }
+      if (summary.phase !== 'needs_you' && summary.pendingRequestCount <= 0) continue;
+      if (seen.has(summary.id)) continue;
+      seen.add(summary.id);
+      const rawSid = summary.id.startsWith(summary.hostId + '/')
+        ? summary.id.substring(summary.hostId.length + 1) : summary.id;
+      const matchedReq = requests.find((r: BotRequest): boolean =>
+        r.sessionId === rawSid || (summary.bot?.requestId !== undefined && r.id === summary.bot.requestId));
+      const targetHost = hostById.get(summary.hostId);
+      out.push({
+        id: summary.id,
+        botId: bot.id,
+        botName: bot.name,
+        homeHostId: bot.hostId,
+        targetHostId: summary.hostId,
+        sessionId: rawSid,
+        fullSessionId: summary.id,
+        request: matchedReq,
+        summary,
+        title: matchedReq !== undefined && matchedReq.title.length > 0 ? matchedReq.title : summary.title,
+        projectName: summary.projectName,
+        hostName: targetHost?.name ?? summary.hostName,
+        sourceKind: matchedReq?.source.kind ?? summary.bot?.sourceKind ?? 'main',
+        sourceLabel: matchedReq !== undefined ? botSourceBadgeLabel(matchedReq.source) : undefined,
+        updatedAt: summary.updatedAt,
+      });
+    }
+  }
+
+  return out.sort((a: WaitingBotWorkItem, b: WaitingBotWorkItem): number => b.updatedAt - a.updatedAt);
+}
+
+export function allDiscoveredBotTargets(
+  homeHost: HostSummary,
+  hosts: HostSummary[],
+  hostOnline: (host: HostSummary) => boolean,
+  botTargetsByHost: Record<string, BotHostTarget[]>,
+  projectsByHost: Record<string, LiveProject[]>,
+  agentsByHost: Record<string, LiveAgent[]>,
+): BotHostTarget[] {
+  const result: BotHostTarget[] = [];
+  const seen = new Set<string>();
+  const hostById = new Map<string, HostSummary>();
+  for (const h of hosts) hostById.set(h.id, h);
+
+  const mapProjects = (hostId: string): BotHostProject[] =>
+    (projectsByHost[hostId] ?? []).map((p: LiveProject): BotHostProject => ({ path: p.path, name: p.name }));
+  const mapAgents = (hostId: string): BotHostAgent[] =>
+    (agentsByHost[hostId] ?? []).map((a: LiveAgent): BotHostAgent => ({
+      id: a.id, name: a.name, ready: true, mcp: true,
+    }));
+
+  const rawTargets = botTargetsByHost[homeHost.id] ?? [];
+  for (const target of rawTargets) {
+    const normalizedId = target.isSelf ? null : normalizeBotHostId(target.hostId, homeHost.id);
+    const key = normalizedId ?? '__self__';
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let projects = target.projects;
+    if (projects.length === 0) {
+      projects = mapProjects(normalizedId ?? homeHost.id);
+    }
+    let agents = target.agents;
+    if (agents.length === 0) {
+      agents = mapAgents(normalizedId ?? homeHost.id);
+    }
+    const peer = normalizedId !== null ? hostById.get(normalizedId) : undefined;
+    result.push({
+      hostId: normalizedId,
+      name: target.name.length > 0 ? target.name : (normalizedId === null ? homeHost.name : (peer?.name ?? normalizedId)),
+      platform: target.platform,
+      online: target.online,
+      isSelf: normalizedId === null,
+      projects,
+      agents,
+      load: target.load,
+    });
+  }
+
+  if (!seen.has('__self__')) {
+    seen.add('__self__');
+    result.unshift({
+      hostId: null,
+      name: homeHost.name,
+      platform: homeHost.platform,
+      online: hostOnline(homeHost),
+      isSelf: true,
+      projects: mapProjects(homeHost.id),
+      agents: mapAgents(homeHost.id),
+    });
+  }
+
+  for (const peer of hosts) {
+    if (peer.id === homeHost.id || seen.has(peer.id)) continue;
+    seen.add(peer.id);
+    result.push({
+      hostId: peer.id,
+      name: peer.name,
+      platform: peer.platform,
+      online: hostOnline(peer),
+      isSelf: false,
+      projects: mapProjects(peer.id),
+      agents: mapAgents(peer.id),
+    });
+  }
+
+  return result;
+}

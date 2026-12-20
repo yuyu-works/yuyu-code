@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+<!-- Google Antigravity mark, ACP Registry (Apache-2.0). Artwork from Kettu for iOS AgentMarkArt. -->
+<defs>
+<clipPath id="s"><path d="M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z"/></clipPath>
+<filter id="b0" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="0.70733"/></filter>
+<filter id="b1" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="3.41959"/></filter>
+<filter id="b2" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.90698"/></filter>
+<filter id="b3" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.90698"/></filter>
+<filter id="b4" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.90698"/></filter>
+<filter id="b5" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.76248"/></filter>
+<filter id="b6" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.5036"/></filter>
+<filter id="b7" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.23582"/></filter>
+<filter id="b8" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.00064"/></filter>
+<filter id="b9" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="1.68978"/></filter>
+<filter id="b10" filterUnits="userSpaceOnUse" x="-16" y="-16" width="48" height="48"><feGaussianBlur stdDeviation="2.0914"/></filter></defs>
+<g clip-path="url(#s)">
+<path fill="#3186FF" d="M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z"/>
+<g filter="url(#b0)"><path transform="matrix(-0.01276, 0.11241, -0.11241, -0.01276, 9.88157, -5.17806)" fill="#FFE432" d="M0 43.0872A36.6225 43.0872 0 1 0 73.245 43.0872A36.6225 43.0872 0 1 0 0 43.0872Z"/></g>
+<g filter="url(#b1)"><path transform="matrix(0.02559, 0.1102, -0.1102, 0.02559, 17.46216, -14.47213)" fill="#FC413D" d="M107.7512 54.9292A47.4118 48.4541 0 1 0 202.5748 54.9292A47.4118 48.4541 0 1 0 107.7512 54.9292Z"/></g>
+<g filter="url(#b2)"><path transform="matrix(0.03094, 0.10882, -0.10882, 0.03094, 6.14788, 1.60788)" fill="#00B95C" d="M-34.9509 65.4425A49.5515 64.192 0 1 0 64.1521 65.4425A49.5515 64.192 0 1 0 -34.9509 65.4425Z"/></g>
+<g filter="url(#b3)"><path transform="matrix(0.03094, 0.10882, -0.10882, 0.03094, 6.14788, 1.60788)" fill="#00B95C" d="M-34.9509 65.4425A49.5515 64.192 0 1 0 64.1521 65.4425A49.5515 64.192 0 1 0 -34.9509 65.4425Z"/></g>
+<g filter="url(#b4)"><path transform="matrix(0.07914, 0.08084, -0.08084, 0.07914, 3.89221, -1.35564)" fill="#00B95C" d="M-30.4453 67.414A48.5679 53.4688 0 1 0 66.6905 67.414A48.5679 53.4688 0 1 0 -30.4453 67.414Z"/></g>
+<g filter="url(#b5)"><path transform="matrix(0.02559, 0.1102, -0.1102, 0.02559, 26.88881, -0.99421)" fill="#3186FF" d="M75.2014 166.945A46.6356 44.9084 0 1 0 168.4726 166.945A46.6356 44.9084 0 1 0 75.2014 166.945Z"/></g>
+<g filter="url(#b6)"><path transform="matrix(-0.04633, 0.10321, -0.10321, -0.04633, 16.24564, -5.11135)" fill="#FBBC04" d="M0 56.8997A53.9456 56.8997 0 1 0 107.8912 56.8997A53.9456 56.8997 0 1 0 0 56.8997Z"/></g>
+<g filter="url(#b7)"><path transform="matrix(0.11313, 0, 0, 0.11313, -2.17333, -2.18182)" fill="#3186FF" d="M4.21557 239.063C-25.3231 227.467 25.1577 132.061 37.7105 100.085C50.2634 68.1097 84.3853 51.5888 113.924 63.1848C143.463 74.7809 178.474 138.65 165.921 170.626C153.368 202.601 33.7543 250.659 4.21557 239.063Z"/></g>
+<g filter="url(#b8)"><path transform="matrix(0.11313, 0, 0, 0.11313, -2.17333, -2.18182)" fill="#749BFF" d="M183.197 120.315C175.289 129.545 154.652 124.839 137.102 109.803C119.553 94.7668 111.738 75.0955 119.646 65.8656C127.554 56.6357 148.191 61.3423 165.74 76.3782C183.289 91.414 191.105 111.085 183.197 120.315Z"/></g>
+<g filter="url(#b9)"><path transform="matrix(0.09371, 0.06339, -0.06339, 0.09371, 3.04756, -10.9085)" fill="#FC413D" d="M77.8262 36.7252A71.1018 44.199 0 1 0 220.0298 36.7252A71.1018 44.199 0 1 0 77.8262 36.7252Z"/></g>
+<g filter="url(#b10)"><path transform="matrix(-0.04332, 0.10451, -0.10451, -0.04332, 8.55908, 1.06506)" fill="#FFEE48" d="M-0.2528 46.0346A38.1008 22.1575 0 1 0 75.9488 46.0346A38.1008 22.1575 0 1 0 -0.2528 46.0346Z"/></g></g>
+</svg>

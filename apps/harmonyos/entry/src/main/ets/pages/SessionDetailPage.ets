@@ -1,0 +1,2572 @@
+import type {
+  ArtifactSummary,
+  BotGrantLevel,
+  BoundModelProvider,
+  CarriedContentRef,
+  ContentRefItem,
+  ConversationRow,
+  DecisionEntry,
+  EditFromFacts,
+  GitPanelStatus,
+  HostSummary,
+  MediaItem,
+  OpenRequest,
+  OutlineEntry,
+  QuestionAnswer,
+  QueuedMessage,
+  SessionCommand,
+  SessionConfig,
+  SessionProviderView,
+  SessionSummary,
+  SessionViewer,
+  SwarmActivityCounts,
+  SwarmPendingApproval,
+  ThreadEntry,
+} from '@yuyu/kit';
+import {
+  botChatForSessionId,
+  buildMediaViewerList,
+  canonicalMediaFileKey,
+  classifyLocalFileLink,
+  computeEditFromFacts,
+  countSwarmActivity,
+  decisionEntryOf,
+  defaultBotChat,
+  dockOpenRequests,
+  editableEntryIds,
+  extractMediaReferencesFromMarkdown,
+  findInLoadedEntries,
+  isBooleanOption,
+  isBotWorkHostRestrictedRequest,
+  mediaBlobSourceKey,
+  mediaCarriedSourceKey,
+  mediaFileSourceKey,
+  needsRewindConfirmation,
+  rawSessionIdOf,
+  resolveSessionProviderModelLabel,
+  sessionContinuesAtOf,
+  waitingOpenRequests,
+} from '@yuyu/kit';
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import type { AttachmentSource } from '../state/AttachmentPicker';
+import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
+import type { AppStore } from '../state/AppStore';
+import { usageLimitsBarName } from '../state/UsageLimitsFormat';
+import { usageLimitsForAgent, usageLimitsHolding, usageLimitsTightest } from '../state/UsageLimitsModel';
+import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
+import type { ThemePalette } from '../theme/Palette';
+import type { YuyuStrings } from '../theme/Strings';
+import { sessionStrings } from '../theme/SessionStrings';
+import { projectStrings } from '../theme/ProjectStrings';
+import { requestStrings } from '../theme/RequestStrings';
+import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { scaledFont } from '../theme/Typography';
+import { botV2Strings } from '../theme/BotV2Strings';
+import type { NewBotPrefill } from '../theme/BotV2Strings';
+import { ArchivedBar } from '../components/ArchivedBar';
+import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
+import { ComposerBar } from '../components/ComposerBar';
+import { ContextSheet } from '../components/ContextSheet';
+import { DecisionCompareSheet } from '../components/DecisionCards';
+import { EditFromHereSheet } from '../components/EditFromHereSheet';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { agentAccountLabel, reachedPlanLimitForSession } from '../components/LimitReachedNotice';
+import { flattenPluginSources } from '../components/MentionList';
+import type { PluginMentionGroupResult } from '../components/MentionList';
+import { OutlineScrubber } from '../components/OutlineScrubber';
+import { TurnDots } from '../components/TurnDots';
+import { RoutineRunBanner } from './RoutinePage';
+import { ComposerMenuLayer } from '../components/NewSessionComposer';
+import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
+import { PlanStrip, planStripVisible } from '../components/PlanStrip';
+import { RemoveWorktreeSheet } from '../components/RemoveWorktreeSheet';
+import { RequestDock } from '../components/RequestDock';
+import { RunStatusLine } from '../components/RunStatusLine';
+import { SessionBarMenuLayer } from '../components/SessionBarMenus';
+import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
+import { SessionHeader } from '../components/SessionHeader';
+import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
+import { PullRequestPreviewSheet, SessionPanelSheet } from '../components/SessionPanelSheets';
+import {
+  ForkChoiceSheet,
+  RateLimitCard,
+  SessionBranchesSheet,
+  SessionDelegateSheet,
+  SessionExportSheet,
+  SessionOutlineSheet,
+} from '../components/SessionSheets';
+import { SideChatSheet } from '../components/SideChatSheet';
+import { SubagentBar } from '../components/SubagentViews';
+import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
+import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
+import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
+import {
+  AlsoOpenOnCapsule,
+  AwayBar,
+  BotWorkHeaderPill,
+  ComputerUseLiveBanner,
+} from '../components/ThreadParityCards';
+import { WorkLine } from '../components/WorkLine';
+import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
+import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+const THREAD_HORIZONTAL_INSET_VP: number = 16;
+
+type ActiveSheetKind =
+  | 'none'
+  | 'info'
+  | 'sideChat'
+  | 'removeWorktree'
+  | 'panel'
+  | 'pr'
+  | 'editFromHere'
+  | 'media'
+  | 'audio'
+  | 'localFile'
+  | 'artifact'
+  | 'outline'
+  | 'branches'
+  | 'export'
+  | 'delegate';
+
+@Component
+export struct SessionDetailPage {
+  private editor: TextAreaController = new TextAreaController();
+  @ObjectLink store: AppStore;
+  @Prop @Watch('resetScroll') sessionId: string;
+  @Prop @Watch('searchChanged') searchEntryId: string = '';
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop splitDetail: boolean = false;
+  @Prop showBackButton: boolean = true;
+  @Prop showPanelButton: boolean = true;
+  @Prop hideHeader: boolean = false;
+  @Prop hideComposer: boolean = false;
+  @Prop isDark: boolean = false;
+  @Prop topInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop modeFooterNote: string = '';
+  @Prop modeFooterActionTitle: string = '';
+  /** Whether the Swarm panel is currently visible for this session. */
+  @Prop swarmPanelOpen: boolean = false;
+  /** Monotonic `<seq>:<action>` signal from Workbench / keyboard shortcuts. */
+  @Prop @Watch('onExternalActionChanged') externalActionSignal: string = '';
+  @State followReplies: boolean = true;
+  @State searching: boolean = false;
+  @State searchRowId: string = '';
+  @State expandedKeys: string[] = [];
+  @State card: ComposerCardKind = 'none';
+  @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
+
+  // Session bar dropdown menus, inline rename, find bar, and interactive sheets.
+  @State barMenu: SessionBarMenuKind = 'none';
+  @State headerBarHeight: number = 55;
+  @State renaming: boolean = false;
+  @State renameDraft: string = '';
+  @State finding: boolean = false;
+  @State findQuery: string = '';
+  @State findMatches: string[] = [];
+  @State findIndex: number = 0;
+  @State findTargetEntryId: string = '';
+  @State sheetOpen: boolean = false;
+  @State activeSheetKind: ActiveSheetKind = 'none';
+  @State activePanel: SessionSheetPanelKind = 'files';
+  @State activePrUrl: string = '';
+  @State mediaViewerItems: MediaItem[] = [];
+  @State mediaViewerInitialKey: string = '';
+  @State audioPreviewPath: string = '';
+  @State audioPreviewName: string = '';
+  @State localPreviewPath: string = '';
+  @State localPreviewLine: number = 0;
+  @State viewingArtifact: ArtifactSummary | null = null;
+  @State toastMessage: string = '';
+  @State seenChangesKey: string = '';
+  @State seenArtifactsCount: number = -1;
+  @State suppressedDockSignature: string = '';
+  @State hasNewBelow: boolean = false;
+  @State outlineEntries: OutlineEntry[] = [];
+  @State editFromTargetId: string = '';
+  @State editFromFacts: EditFromFacts | null = null;
+  @State editFromBusy: boolean = false;
+  @State editFromError: string = '';
+  @State switchingToAgentId: string = '';
+  @State switchSummarize: boolean = false;
+  @State mentionFiles: string[] = [];
+  @State pluginMentionGroups: PluginMentionGroupResult[] = [];
+  @State mentionSearching: boolean = false;
+  @State forkChoiceOpen: boolean = false;
+  @State forkTargetEntryId: string = '';
+  @State compareDecision: DecisionEntry | null = null;
+  @State compareInitialOptionId: string = '';
+  @State continueCancelledLocally: boolean = false;
+
+  private scroller: Scroller = new Scroller();
+  private scrollTimer: number = -1;
+  private searchTimer: number = -1;
+  private findTimer: number = -1;
+  private toastTimer: number = -1;
+  private mentionSearchTimer: number = -1;
+  private mentionSearchGen: number = 0;
+  private mentionFilesFolder: string = '';
+  private scrollGeneration: number = 0;
+  private searchDeadline: number = 0;
+  private searchPages: number = 0;
+  private searchBefore: number = Number.POSITIVE_INFINITY;
+  private contentHeight: number = 0;
+  private watchedGitHost: string = '';
+  private watchedGitFolder: string = '';
+
+  onBack: () => void = () => {};
+  onOpenUsage: (hostId: string) => void = () => {};
+  onSubSessions: (sessionId: string, page: 'subSessions' | 'newSubSession') => void = () => {};
+  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenBotChat: (hostId: string, botId: string, chatId: string, draftQuote?: string) => void = () => {};
+  onOpenBotMemory: () => void = () => {};
+  onOpenBotTasks: (hostId: string, botId: string) => void = () => {};
+  onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
+  onOpenRoutine?: (hostId: string, routineId: string) => void;
+  onOpenTask?: (hostId: string, taskId: string) => void;
+  onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
+  onOpenMcpServer?: (hostId: string, serverId: string) => void;
+  onManageMcp?: (hostId: string) => void;
+  onModeFooterAction: () => void = () => {};
+  /** Integration hooks for H3 Workbench, Swarm panel, and Computer Use live panel. */
+  onOpenWorkbench?: (panel?: SessionPanelKind) => void;
+  onOpenSwarm?: () => void;
+  onOpenSwarmApproval?: (approval: SwarmPendingApproval) => void;
+  onOpenComputerPanel?: () => void;
+
+  private isBotWorkSession(): boolean {
+    return this.store.activeSummary?.origin === 'bot_work' || this.store.activeThread.origin === 'bot_work';
+  }
+
+  private resolvedHostId(): string {
+    const summaryHost = this.store.activeSummary?.hostId;
+    if (summaryHost !== undefined && summaryHost.length > 0) return summaryHost;
+    const slash = this.sessionId.indexOf('/');
+    return slash > 0 ? this.sessionId.substring(0, slash) : '';
+  }
+
+  private resolvedFolder(): string {
+    const summary = this.store.activeSummary;
+    const wt = summary?.worktree;
+    if (wt !== undefined && wt.path.length > 0 && wt.state !== 'removed' && wt.state !== 'gone') {
+      return wt.path;
+    }
+    if (summary !== undefined && summary.projectPath.length > 0) return summary.projectPath;
+    return this.store.activeThread?.projectPath ?? '';
+  }
+
+  private resolvedJumpEntryId(): string {
+    return this.findTargetEntryId.length > 0 ? this.findTargetEntryId : this.searchEntryId;
+  }
+
+  aboutToAppear(): void {
+    this.resetScroll();
+    this.store.ensureSessionLimits?.(this.sessionId);
+    this.store.refreshSwarmMemberAsks(this.sessionId);
+  }
+
+  resetScroll(): void {
+    this.expandedKeys = [];
+    this.barMenu = 'none';
+    this.renaming = false;
+    this.finding = false;
+    this.findQuery = '';
+    this.findMatches = [];
+    this.findIndex = 0;
+    this.findTargetEntryId = '';
+    this.sheetOpen = false;
+    this.activeSheetKind = 'none';
+    this.seenChangesKey = '';
+    this.seenArtifactsCount = -1;
+    this.suppressedDockSignature = '';
+    this.hasNewBelow = false;
+    this.outlineEntries = [];
+    this.editFromTargetId = '';
+    this.editFromFacts = null;
+    this.editFromBusy = false;
+    this.editFromError = '';
+    this.switchingToAgentId = '';
+    this.switchSummarize = false;
+    this.mentionFiles = [];
+    this.pluginMentionGroups = [];
+    this.mentionSearching = false;
+    this.mentionFilesFolder = '';
+    this.forkChoiceOpen = false;
+    this.forkTargetEntryId = '';
+    this.compareDecision = null;
+    this.compareInitialOptionId = '';
+    this.continueCancelledLocally = false;
+    clearTimeout(this.findTimer);
+    clearTimeout(this.mentionSearchTimer);
+    this.store.ensureSessionLimits?.(this.sessionId);
+    if (this.store.hasSwarmFor(this.sessionId)) {
+      void this.store.ensureSwarmSnapshot(this.sessionId);
+      this.store.refreshSwarmMemberAsks(this.sessionId);
+    }
+    this.syncPanelWatch();
+    void this.refreshOutline();
+    this.searchChanged();
+    if (this.searchEntryId.length === 0) {
+      this.followReplies = true;
+      this.toBottom();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.cancelSearch();
+    clearTimeout(this.findTimer);
+    clearTimeout(this.toastTimer);
+    clearTimeout(this.mentionSearchTimer);
+    this.releasePanelWatch();
+  }
+
+  private syncPanelWatch(): void {
+    const nextHost = this.resolvedHostId();
+    const nextFolder = this.resolvedFolder();
+    if (this.watchedGitHost !== nextHost || this.watchedGitFolder !== nextFolder) {
+      this.releasePanelWatch();
+      if (nextHost.length > 0 && nextFolder.length > 0) {
+        this.watchedGitHost = nextHost;
+        this.watchedGitFolder = nextFolder;
+        const gitPromise = this.store.watchPanelGit?.(nextHost, nextFolder);
+        if (gitPromise !== undefined) {
+          void gitPromise.then((): void => {
+            if (this.seenChangesKey.length === 0) {
+              this.seenChangesKey = this.currentChangesSignature();
+            }
+          });
+        }
+      }
+    }
+    if (nextHost.length > 0) {
+      const artPromise = this.store.refreshArtifacts?.(nextHost);
+      if (artPromise !== undefined) {
+        void artPromise.then((): void => {
+          if (this.seenArtifactsCount < 0) {
+            this.seenArtifactsCount = this.projectArtifactsCount();
+          }
+        });
+      }
+    }
+  }
+
+  private releasePanelWatch(): void {
+    if (this.watchedGitHost.length > 0 && this.watchedGitFolder.length > 0) {
+      this.store.unwatchPanelGit?.(this.watchedGitHost, this.watchedGitFolder);
+    }
+    this.watchedGitHost = '';
+    this.watchedGitFolder = '';
+  }
+
+  private cancelSearch(): void {
+    clearTimeout(this.searchTimer);
+    clearTimeout(this.scrollTimer);
+    this.scrollGeneration++;
+    this.searching = false;
+    this.searchRowId = '';
+  }
+
+  searchChanged(): void {
+    this.cancelSearch();
+    if (this.resolvedJumpEntryId().length === 0) return;
+    this.followReplies = false;
+    this.searching = true;
+    this.searchPages = 0;
+    this.searchBefore = Number.POSITIVE_INFINITY;
+    this.searchDeadline = Date.now() + 30000;
+    this.scheduleSearch();
+  }
+
+  private scheduleSearch(): void {
+    const generation = this.scrollGeneration;
+    this.searchTimer = setTimeout((): void => this.seekSearchEntry(generation), 100);
+  }
+
+  private seekSearchEntry(generation: number): void {
+    if (generation !== this.scrollGeneration) return;
+    const targetId = this.resolvedJumpEntryId();
+    if (targetId.length === 0 || Date.now() >= this.searchDeadline || this.store.activeSessionId !== this.sessionId) {
+      this.cancelSearch();
+      return;
+    }
+    const host = this.store.activeHost;
+    const offline = host === undefined || (host.signal === undefined ? host.connection === 'offline' : host.signal === 'offline');
+    const useCache = offline || this.store.threadError === this.sessionId;
+    // Opening a live session replaces cached pages with its latest snapshot.
+    if (!this.store.isLive(this.sessionId) && !useCache) {
+      this.searchRowId = '';
+      this.scheduleSearch();
+      return;
+    }
+    const row = this.store.conversation.find((item: ConversationRow): boolean =>
+      item.entries.some((entry): boolean => entry.id === targetId));
+    if (this.store.activeThread.sessionId === this.sessionId && row !== undefined) {
+      if (this.searchRowId !== row.id) {
+        this.searchRowId = row.id;
+        if (row.work) {
+          this.expandedKeys = Array.from(new Set(this.expandedKeys.concat([row.id, targetId])));
+        }
+        // Expansion and newly prepended rows must be laid out before measuring.
+        this.scheduleSearch();
+        return;
+      }
+      const context = this.getUIContext();
+      const components = context.getComponentUtils();
+      const anchor = `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`;
+      const target = components.getRectangleById(row.work && row.entries.length > 1 ?
+        `${anchor}:${encodeURIComponent(targetId)}` : anchor);
+      const viewport = components.getRectangleById(`transcript:${encodeURIComponent(this.sessionId)}`);
+      if (target.size.height > 0 && viewport.size.height > 0) {
+        const offset = this.scroller.currentOffset().yOffset + context.px2vp(target.windowOffset.y - viewport.windowOffset.y);
+        this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset - 16) });
+        this.cancelSearch();
+        this.followReplies = false;
+        return;
+      }
+    } else if (useCache) {
+      this.cancelSearch();
+      return;
+    } else if (!this.store.pageLoading) {
+      const before = this.store.activeThread.older;
+      // A finite page budget also bounds hosts that keep returning empty pages.
+      if (before === undefined || before >= this.searchBefore || this.searchPages >= 20 ||
+        this.store.activeThread.entries.some((entry): boolean => entry.id === targetId)) {
+        this.cancelSearch();
+        return;
+      }
+      this.searchBefore = before;
+      this.searchPages++;
+      void this.store.loadOlder(this.sessionId).catch((): void => {
+        if (generation === this.scrollGeneration) this.cancelSearch();
+      });
+    }
+    this.scheduleSearch();
+  }
+
+  private toBottom(): void {
+    clearTimeout(this.scrollTimer);
+    const generation = this.scrollGeneration;
+    this.scrollTimer = setTimeout((): void => {
+      if (generation === this.scrollGeneration && this.followReplies && !this.searching) this.scroller.scrollEdge(Edge.Bottom);
+    }, 16);
+  }
+
+  private didScroll(y: number, state: ScrollState): void {
+    if (this.searching) return;
+    if (state !== ScrollState.Idle) {
+      this.cancelSearch();
+      const atEnd = this.scroller.isAtEnd();
+      this.followReplies = atEnd;
+      if (atEnd) this.hasNewBelow = false;
+    } else if (y < 0) {
+      this.followReplies = false;
+    }
+  }
+
+  private isThreadRunning(): boolean {
+    const status = this.store.activeThread.status;
+    return status === 'running' || status === 'awaiting_permission';
+  }
+
+  private reachedPlanLimit(): UsageLimitsWindow | null {
+    if (this.isThreadRunning() || !this.store.isLive(this.sessionId)) return null;
+    return reachedPlanLimitForSession(this.store.usageLimitHosts, this.store.activeSummary, this.store.activeThread);
+  }
+
+  private activeAccountLabel(): string {
+    const summary = this.store.activeSummary;
+    if (summary === undefined) return '';
+    return agentAccountLabel(this.store.usageLimitHosts, summary.hostId, summary.agentId);
+  }
+
+  private supportsSteeringNow(): boolean {
+    const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
+    return caps?.steering === true;
+  }
+
+  private editableEntryIdSet(): Set<string> {
+    if (!this.store.isLive(this.sessionId)) return new Set<string>();
+    const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
+    const archived = this.store.activeSummary?.archivedAt !== undefined;
+    return editableEntryIds(this.store.activeThread.entries, this.store.activeThread, caps, archived);
+  }
+
+  private startEditFromHere(entryId: string): void {
+    const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
+    const facts = computeEditFromFacts(this.store.activeThread.entries, this.store.activeThread, caps, entryId);
+    if (facts === null) return;
+    this.editFromTargetId = entryId;
+    this.editFromFacts = facts;
+    this.editFromError = '';
+    if (!needsRewindConfirmation(facts)) {
+      void this.confirmEditFromHere();
+      return;
+    }
+    this.openSheet('editFromHere');
+  }
+
+  private async confirmEditFromHere(): Promise<void> {
+    if (this.editFromBusy || this.editFromTargetId.length === 0) return;
+    this.editFromBusy = true;
+    this.editFromError = '';
+    try {
+      const res = await this.store.rewindSession(
+        this.sessionId,
+        this.editFromTargetId,
+        this.store.activeDraft.text,
+      );
+      if (res !== null) {
+        this.sheetOpen = false;
+        this.activeSheetKind = 'none';
+        this.editFromTargetId = '';
+        this.editFromFacts = null;
+        this.getUIContext().getFocusController().requestFocus('session-reply');
+      }
+    } catch (error) {
+      this.editFromError = error instanceof Error ? error.message : String(error);
+    } finally {
+      this.editFromBusy = false;
+    }
+  }
+
+  private async handlePutBack(): Promise<void> {
+    try {
+      await this.store.putBackRewound(this.sessionId);
+    } catch {
+      this.showToast(sessionStrings(this.strings.language).actionFailed);
+    }
+  }
+
+  private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
+    const targetAgent = this.switchingToAgentId;
+    if (targetAgent.length === 0) return false;
+    const ok = await this.store.switchSessionAgent(
+      this.sessionId,
+      targetAgent,
+      text,
+      {},
+      this.switchSummarize,
+      refs,
+    );
+    if (ok) {
+      this.switchingToAgentId = '';
+      this.switchSummarize = false;
+    }
+    return ok;
+  }
+
+  private async refreshOutline(): Promise<void> {
+    const targetSession = this.sessionId;
+    const promise = this.store.fetchSessionOutline?.(targetSession);
+    if (promise === undefined) return;
+    const entries = await promise;
+    if (this.sessionId === targetSession) {
+      this.outlineEntries = entries;
+    }
+  }
+
+  private jumpToOutlineEntry(entryId: string): void {
+    this.findTargetEntryId = entryId;
+    this.searchChanged();
+  }
+
+  private handleMentionQueryChange(query: string | null): void {
+    clearTimeout(this.mentionSearchTimer);
+    this.mentionSearchGen++;
+    const gen = this.mentionSearchGen;
+    if (query === null) {
+      this.mentionSearching = false;
+      this.pluginMentionGroups = [];
+      return;
+    }
+    const hId = this.resolvedHostId();
+    const folder = this.resolvedFolder();
+    if (hId.length === 0) return;
+
+    void this.store.refreshBrowserTabs(this.sessionId);
+    void this.store.refreshSurfaces(hId);
+
+    if (folder.length > 0 && this.mentionFilesFolder !== folder) {
+      this.mentionFilesFolder = folder;
+      void this.store.listProjectFiles(hId, folder).then((res): void => {
+        if (this.mentionFilesFolder === folder) {
+          this.mentionFiles = res.paths;
+        }
+      }).catch((): void => {});
+    }
+
+    this.mentionSearching = true;
+    this.mentionSearchTimer = setTimeout((): void => {
+      void this.runMentionSearch(gen, hId, query);
+    }, 180);
+  }
+
+  private async runMentionSearch(gen: number, hostId: string, query: string): Promise<void> {
+    try {
+      const refs = this.store.pluginRefsByHost[hostId] ?? await this.store.refreshPluginRefs(hostId);
+      if (gen !== this.mentionSearchGen) return;
+      const withMentions = flattenPluginSources(refs);
+      const groups: PluginMentionGroupResult[] = [];
+      for (let i = 0; i < withMentions.length; i++) {
+        const plugin = withMentions[i];
+        for (let m = 0; m < plugin.mentions.length; m++) {
+          const decl = plugin.mentions[m];
+          const res = await this.store.searchPluginMentions(hostId, plugin.pluginId, decl.name, query);
+          if (gen !== this.mentionSearchGen) return;
+          if (res !== null && res.ok && res.items.length > 0) {
+            groups.push({
+              pluginId: plugin.pluginId,
+              pluginTitle: plugin.title,
+              sourceName: decl.name,
+              sourceTitle: decl.title,
+              items: res.items,
+            });
+          }
+        }
+      }
+      if (gen === this.mentionSearchGen) {
+        this.pluginMentionGroups = groups;
+      }
+    } finally {
+      if (gen === this.mentionSearchGen) {
+        this.mentionSearching = false;
+      }
+    }
+  }
+
+  private toggle(id: string): void {
+    this.cancelSearch();
+    this.followReplies = false;
+    this.expandedKeys = this.expandedKeys.includes(id) ? this.expandedKeys.filter((key: string): boolean => key !== id)
+      : this.expandedKeys.concat([id]);
+  }
+
+  private toggleCard(kind: ComposerCardKind): void {
+    this.barMenu = 'none';
+    if (this.card !== kind && kind === 'model') {
+      // The room above the card cuts it short: the keyboard goes away while the menu is open.
+      this.getUIContext().getFocusController().clearFocus();
+    }
+    animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
+      this.card = this.card === kind ? 'none' : kind;
+    });
+  }
+
+  private toggleBarMenu(kind: SessionBarMenuKind): void {
+    if (this.barMenu === kind) {
+      this.barMenu = 'none';
+      return;
+    }
+    this.getUIContext().getFocusController().clearFocus();
+    this.card = 'none';
+    this.syncPanelWatch();
+    const hId = this.resolvedHostId();
+    if (kind === 'panel' && hId.length > 0) {
+      void this.store.refreshSurfaces(hId);
+    }
+    if (kind === 'session' && hId.length > 0) {
+      if ((this.store.hostAgentsByHost[hId] ?? []).length === 0) {
+        void this.store.refreshHostAgents(hId);
+      }
+      if (this.store.activeHost?.pushSupported === true && !this.store.canMuteHost(hId)) {
+        void this.store.refreshHostNotifications(hId);
+      }
+    }
+    animateTo({ duration: this.store.reduceMotion ? 0 : 140, curve: Curve.EaseOut }, () => {
+      this.barMenu = kind;
+    });
+  }
+
+  private closeBarMenu(): void {
+    animateTo({ duration: this.store.reduceMotion ? 0 : 140, curve: Curve.EaseOut }, () => {
+      this.barMenu = 'none';
+    });
+  }
+
+  private openSheet(kind: ActiveSheetKind): void {
+    this.getUIContext().getFocusController().clearFocus();
+    this.barMenu = 'none';
+    this.card = 'none';
+    this.activeSheetKind = kind;
+    this.sheetOpen = true;
+  }
+
+  private openPanel(panel: SessionPanelKind): void {
+    const hId = this.resolvedHostId();
+    if (hId.length > 0) {
+      AppStorage.setOrCreate(`kettu.lastPanel.${hId}`, panel);
+    }
+    if (this.onOpenWorkbench !== undefined) {
+      this.closeBarMenu();
+      this.onOpenWorkbench(panel);
+      return;
+    }
+    if (panel === 'subSessions') {
+      this.closeBarMenu();
+      this.onSubSessions(this.sessionId, 'subSessions');
+      return;
+    }
+    if (panel === 'changes') {
+      this.seenChangesKey = this.currentChangesSignature();
+    } else if (panel === 'artifacts') {
+      this.seenArtifactsCount = this.projectArtifactsCount();
+    }
+    this.activePanel = panel;
+    this.openSheet('panel');
+  }
+
+  private openSwarmPanel(): void {
+    if (this.onOpenSwarm !== undefined) {
+      this.onOpenSwarm();
+      return;
+    }
+    if (this.onOpenWorkbench !== undefined) {
+      this.onOpenWorkbench('board');
+      return;
+    }
+    this.openPanel('board');
+  }
+
+  private openComputerPanel(): void {
+    if (this.onOpenComputerPanel !== undefined) {
+      this.onOpenComputerPanel();
+      return;
+    }
+    if (this.onOpenWorkbench !== undefined) {
+      this.onOpenWorkbench('surfaces');
+      return;
+    }
+    this.openPanel('surfaces');
+  }
+
+  onExternalActionChanged(): void {
+    const raw = this.externalActionSignal;
+    if (raw.length === 0) return;
+    const colon = raw.indexOf(':');
+    const action = colon >= 0 ? raw.slice(colon + 1) : raw;
+    if (action === 'sideChat') {
+      this.openSheet('sideChat');
+    } else if (action === 'outline') {
+      this.openSheet('outline');
+    } else if (action === 'findInSession') {
+      this.startFinding();
+    } else if (action === 'sessionInfo') {
+      this.openSheet('info');
+    } else if (action === 'focusComposer') {
+      try {
+        this.getUIContext().getFocusController().requestFocus('session-reply');
+      } catch {
+        // Ignore focus errors when composer is hidden or unmounted.
+      }
+    } else if (action === 'commands') {
+      this.toggleCard('commands');
+    }
+  }
+
+  private hasSwarmSession(): boolean {
+    const rev = this.store.swarmRevision;
+    if (rev < 0) return false;
+    return this.store.hasSwarmFor(this.sessionId);
+  }
+
+  private swarmPendingApprovals(): SwarmPendingApproval[] {
+    const rev = this.store.swarmRevision;
+    if (rev < 0) return [];
+    const fallback = workbenchSwarmCopy(this.strings.language).swarmApprovalFallbackTitle;
+    return this.store.swarmApprovalsFor(this.sessionId, fallback);
+  }
+
+  private swarmActivityCounts(): SwarmActivityCounts {
+    const rev = this.store.swarmRevision;
+    if (rev < 0) return { workingCount: 0, needsYouCount: 0 };
+    return countSwarmActivity(
+      this.store.swarmSnapshotFor(this.sessionId),
+      this.swarmPendingApprovals(),
+      this.store.swarmBadgeFor(this.sessionId),
+    );
+  }
+
+  private swarmThreadMemberApprovals(): SwarmPendingApproval[] {
+    if (this.isSubAgentSession() || !this.hasSwarmSession() || this.swarmPanelOpen) return [];
+    const all = this.swarmPendingApprovals();
+    const out: SwarmPendingApproval[] = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].sessionId !== this.sessionId) out.push(all[i]);
+    }
+    return out;
+  }
+
+  private openSwarmApproval(approval: SwarmPendingApproval): void {
+    if (this.onOpenSwarmApproval !== undefined) {
+      this.onOpenSwarmApproval(approval);
+      return;
+    }
+    const snap = this.store.swarmSnapshotFor(this.sessionId);
+    this.store.requestOpenSwarmApproval({
+      swarmId: snap?.swarmId ?? this.store.swarmCoordinatorIdFor(this.sessionId) ?? this.sessionId,
+      sessionId: approval.sessionId,
+      entryId: approval.entryId,
+      memberName: approval.memberName,
+    });
+    this.openSwarmPanel();
+  }
+
+  private supportsNativeBranches(): boolean {
+    const id = this.resolvedAgentId().toLowerCase();
+    return id === 'pi' || id.startsWith('pi-') || id.startsWith('pi_');
+  }
+
+  private canForkSession(): boolean {
+    return this.store.canForkSession(this.resolvedHostId(), this.resolvedAgentId());
+  }
+
+  private hasGitProject(): boolean {
+    const summary = this.store.activeSummary;
+    if (summary === undefined) return false;
+    return this.store.projectIsRepo(summary.hostId, summary.projectPath);
+  }
+
+  private openForkFlow(entryId: string = ''): void {
+    this.closeBarMenu();
+    this.forkTargetEntryId = entryId;
+    this.forkChoiceOpen = true;
+  }
+
+  private otherViewers(): SessionViewer[] {
+    return this.store.viewersForSession(this.sessionId);
+  }
+
+  private showsBotWorkHeaderPill(): boolean {
+    return this.isBotWorkSession() && (this.store.activeSummary?.bot?.botId?.length ?? 0) > 0;
+  }
+
+  private showsAlsoOpenCapsule(): boolean {
+    return !this.finding &&
+      !planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) &&
+      !this.showsBotWorkHeaderPill() &&
+      this.otherViewers().length > 0;
+  }
+
+  private activeBotName(): string {
+    const botRef = this.store.activeSummary?.bot;
+    if (botRef === undefined || botRef.botId.length === 0) return '';
+    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
+      ? botRef.homeHostId : this.resolvedHostId();
+    return this.store.botById(homeHostId, botRef.botId)?.name ?? '';
+  }
+
+  private hasAnotherOnlineHost(): boolean {
+    const originHost = this.resolvedHostId();
+    const hosts: HostSummary[] = this.store.hosts;
+    for (let i = 0; i < hosts.length; i++) {
+      if (hosts[i].id !== originHost && this.store.isHostConnected(hosts[i].id)) return true;
+    }
+    return false;
+  }
+
+  private isComputerUseLive(): boolean {
+    if (!this.isThreadRunning() || !this.store.isLive(this.sessionId)) return false;
+    const entries = this.store.activeThread.entries;
+    const start = Math.max(0, entries.length - 12);
+    for (let i = entries.length - 1; i >= start; i--) {
+      const e = entries[i];
+      if (e.kind === 'tool' && e.tool !== undefined) {
+        const lower = e.tool.name.toLowerCase();
+        if (lower.includes('computer') || lower.includes('desktop_screenshot') || lower.includes('screen_click')) {
+          return true;
+        }
+      }
+      if (e.kind === 'control_ask' && e.controlAsk?.surface === 'computer' && e.controlAsk.outcome === undefined) {
+        return true;
+      }
+      if (e.kind === 'host_request' && e.hostRequest?.subjectKind === 'app' &&
+        (e.hostRequest.answer === 'session' || e.hostRequest.answer === 'always')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private openArtifactById(artifactId: string): void {
+    const hId = this.resolvedHostId();
+    const match = this.store.artifacts.find((a: ArtifactSummary): boolean => a.hostId === hId && a.id === artifactId);
+    if (match !== undefined) {
+      this.openArtifactViewer(match);
+    } else {
+      this.openPanel('artifacts');
+    }
+  }
+
+  private openLastPanel(): void {
+    const hId = this.resolvedHostId();
+    if (hId.length === 0) return;
+    const saved = AppStorage.get<string>(`kettu.lastPanel.${hId}`);
+    if (saved === 'files' || saved === 'changes' || saved === 'artifacts' ||
+      saved === 'surfaces' || saved === 'board' || saved === 'subSessions' || saved === 'requests') {
+      if (saved === 'surfaces' && !this.showSurfacesRow()) return;
+      if (saved === 'subSessions' && this.isSubAgentSession()) return;
+      this.openPanel(saved);
+    }
+  }
+
+  private startRename(): void {
+    this.renameDraft = this.store.activeSummary?.rawTitle ?? this.store.activeSummary?.title ?? '';
+    this.renaming = true;
+  }
+
+  private finishRename(): void {
+    if (!this.renaming) return;
+    this.renaming = false;
+    const trimmed = this.renameDraft.trim();
+    const current = this.store.activeSummary?.rawTitle ?? this.store.activeSummary?.title ?? '';
+    if (trimmed !== current) {
+      void this.store.renameSession(this.sessionId, trimmed);
+    }
+  }
+
+  private startFinding(): void {
+    this.finding = true;
+    this.findQuery = '';
+    this.findMatches = [];
+    this.findIndex = 0;
+    this.findTargetEntryId = '';
+  }
+
+  private closeFinding(): void {
+    clearTimeout(this.findTimer);
+    this.finding = false;
+    this.findQuery = '';
+    this.findMatches = [];
+    this.findIndex = 0;
+    this.findTargetEntryId = '';
+    this.cancelSearch();
+  }
+
+  private onFindQueryChange(value: string): void {
+    this.findQuery = value;
+    clearTimeout(this.findTimer);
+    const trimmed = value.trim();
+    if (trimmed.length < 2) {
+      this.findMatches = [];
+      this.findIndex = 0;
+      this.findTargetEntryId = '';
+      return;
+    }
+    const targetSession = this.sessionId;
+    this.findTimer = setTimeout((): void => {
+      void this.runSessionFind(targetSession, trimmed);
+    }, 250);
+  }
+
+  private async runSessionFind(targetSession: string, query: string): Promise<void> {
+    let matches: string[] = [];
+    const remote = await this.store.findInSession(targetSession, query);
+    if (targetSession !== this.sessionId || this.findQuery.trim() !== query) return;
+    if (remote !== null) {
+      const seen = new Set<string>();
+      for (let i = 0; i < remote.matches.length; i++) {
+        const eid = remote.matches[i].entryId;
+        if (!seen.has(eid)) {
+          seen.add(eid);
+          matches.push(eid);
+        }
+      }
+    } else {
+      matches = findInLoadedEntries(this.store.activeThread.entries, query);
+    }
+    this.findMatches = matches;
+    this.findIndex = 0;
+    this.jumpToCurrentFindMatch();
+  }
+
+  private stepFind(delta: number): void {
+    if (this.findMatches.length === 0) return;
+    this.findIndex = Math.max(0, Math.min(this.findMatches.length - 1, this.findIndex + delta));
+    this.jumpToCurrentFindMatch();
+  }
+
+  private jumpToCurrentFindMatch(): void {
+    if (this.findMatches.length === 0) {
+      this.findTargetEntryId = '';
+      return;
+    }
+    const idx = this.findMatches.length - 1 - Math.min(this.findIndex, this.findMatches.length - 1);
+    const entryId = this.findMatches[idx];
+    if (entryId !== undefined && entryId.length > 0) {
+      this.findTargetEntryId = entryId;
+      this.searchChanged();
+    }
+  }
+
+  private showToast(message: string): void {
+    clearTimeout(this.toastTimer);
+    this.toastMessage = message;
+    this.toastTimer = setTimeout((): void => { this.toastMessage = ''; }, 2400);
+  }
+
+  private copyToClipboard(text: string, toast: string): void {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      void pasteboard.getSystemPasteboard().setData(data);
+      this.showToast(toast);
+    } catch { /* ignore */ }
+  }
+
+  private confirmDeleteSession(): void {
+    const copy = sessionStrings(this.strings.language);
+    const title = this.store.activeSummary?.title ?? copy.session;
+    const hostName = this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? '';
+    this.getUIContext().showAlertDialog({
+      title: copy.deleteConfirmTitle,
+      message: copy.deleteConfirmBody.replace('{title}', title).replace('{host}', hostName),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: copy.cancelButton,
+        fontColor: this.palette.ink2,
+        action: (): void => {},
+      },
+      secondaryButton: {
+        value: copy.deleteButton,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => {
+          void this.store.deleteSession(this.sessionId).then((ok: boolean): void => {
+            if (ok) this.onBack();
+          });
+        },
+      },
+    });
+  }
+
+  private async handleFork(): Promise<void> {
+    const forked = await this.store.forkSession(this.sessionId);
+    if (forked !== null && forked.length > 0) {
+      this.onOpenSession(forked);
+    }
+  }
+
+  private async handleDetachBotSession(): Promise<void> {
+    const hId = this.resolvedHostId();
+    const rawId = rawSessionIdOf(this.sessionId);
+    if (hId.length === 0 || rawId.length === 0) return;
+    const ok = await this.store.detachBotSession(hId, rawId);
+    if (ok) {
+      this.showToast(sessionStrings(this.strings.language).movedToRegularSessions);
+    }
+  }
+
+  private quoteIntoComposer(answer: string): void {
+    const quoted = answer.split('\n').map((line: string): string => `> ${line}`).join('\n');
+    const existing = this.store.activeDraft.text;
+    const combined = existing.trim().length > 0 ? `${quoted}\n\n${existing}` : `${quoted}\n\n`;
+    this.store.setDraft(this.sessionId, combined);
+  }
+
+  private isSubAgentSession(): boolean {
+    return (this.store.activeThread.origin ?? this.store.activeSummary?.origin) === 'subagent';
+  }
+
+  private isBotWorkDirectRestricted(): boolean {
+    return this.isBotWorkSession() && this.store.isBotWorkDirectRestricted(this.sessionId);
+  }
+
+  private hasBotWorkRestrictedPending(): boolean {
+    if (!this.isBotWorkDirectRestricted()) return false;
+    const all = waitingOpenRequests(
+      this.store.activeThread.entries,
+      this.store.workflowSuggestionsFor(this.sessionId),
+    );
+    for (let i = 0; i < all.length; i++) {
+      if (isBotWorkHostRestrictedRequest(all[i].kind)) return true;
+    }
+    return false;
+  }
+
+  private openBotWorkFallbackChat(): void {
+    const botRef = this.store.activeSummary?.bot;
+    if (botRef === undefined || botRef.botId.length === 0) return;
+    const homeHostId = botRef.homeHostId !== undefined && botRef.homeHostId.length > 0
+      ? botRef.homeHostId : this.resolvedHostId();
+    const bot = this.store.botById(homeHostId, botRef.botId);
+    let chatId = 'main';
+    if (bot !== undefined) {
+      if (botRef.requestId !== undefined && botRef.requestId.length > 0) {
+        const req = this.store.requestsForBot(homeHostId, bot.id)
+          .find((r): boolean => r.id === botRef.requestId);
+        const sourceSid = req?.escalatedSessionId ?? req?.source.sessionId;
+        if (sourceSid !== undefined && sourceSid.length > 0) {
+          const matched = botChatForSessionId(bot, sourceSid);
+          if (matched !== undefined && !matched.archived) chatId = matched.id;
+        }
+      }
+      if (chatId === 'main') {
+        chatId = defaultBotChat(bot)?.id ?? 'main';
+      }
+    }
+    this.onOpenBotChat(homeHostId, botRef.botId, chatId);
+  }
+
+  private pendingDockRequests(): OpenRequest[] {
+    const reqs = dockOpenRequests(
+      this.store.activeThread.entries,
+      this.store.workflowSuggestionsFor(this.sessionId),
+    );
+    if (!this.isBotWorkDirectRestricted()) return reqs;
+    return reqs.filter((r: OpenRequest): boolean => !isBotWorkHostRestrictedRequest(r.kind));
+  }
+
+  private dockSignature(): string {
+    return this.pendingDockRequests().map((r: OpenRequest): string => r.id).join(',');
+  }
+
+  private isReplyingInstead(): boolean {
+    const sig = this.dockSignature();
+    return sig.length > 0 && this.suppressedDockSignature === sig;
+  }
+
+  private shouldShowRequestDock(): boolean {
+    if (this.hideComposer || this.isSubAgentSession()) return false;
+    if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
+    if (this.store.activeHost?.signal === 'offline') return false;
+    if (this.pendingDockRequests().length === 0) return false;
+    return !this.isReplyingInstead();
+  }
+
+  private resolvedAgentId(): string {
+    return this.store.activeSummary?.agentId ?? this.store.activeThread.agentId ?? '';
+  }
+
+  private resolvedAgentName(): string {
+    const id = this.resolvedAgentId();
+    if (this.store.activeSummary !== undefined && this.store.activeSummary.agentName.length > 0) {
+      return this.store.activeSummary.agentName;
+    }
+    return this.store.agentNameForHost(this.resolvedHostId(), id);
+  }
+
+  private resolvedHostName(): string {
+    return this.store.activeHost?.name ?? this.store.activeSummary?.hostName ?? this.resolvedHostId();
+  }
+
+  private activeSessionProvider(): SessionProviderView | null {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    return this.store.effectiveSessionProvider(this.sessionId);
+  }
+
+  private baseSessionProvider(): SessionProviderView | null {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    return this.store.baseSessionProvider(this.sessionId);
+  }
+
+  private sessionBoundProviders(): BoundModelProvider[] {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    const hId = this.resolvedHostId();
+    const aId = this.resolvedAgentId();
+    if (hId.length === 0 || aId.length === 0) return [];
+    return this.store.boundProviders(hId, aId);
+  }
+
+  private sessionOfficialDisabled(): boolean {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    const hId = this.resolvedHostId();
+    const aId = this.resolvedAgentId();
+    if (hId.length === 0 || aId.length === 0) return false;
+    return this.store.isOfficialDisabled(hId, aId);
+  }
+
+  private sessionHasTurns(): boolean {
+    if (this.store.activeThread.older !== undefined) return true;
+    const entries = this.store.activeThread.entries;
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].kind === 'user') return true;
+    }
+    return false;
+  }
+
+  private activeProviderName(): string {
+    const prov = this.activeSessionProvider();
+    if (prov === null) return '';
+    return this.store.providerForHost(this.resolvedHostId(), prov.providerId)?.name ?? prov.providerId;
+  }
+
+  private activeProviderModelName(): string {
+    const prov = this.activeSessionProvider();
+    if (prov === null) return '';
+    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.resolvedHostId()));
+  }
+
+  private parentSessionSummary(): SessionSummary | undefined {
+    const fromStore = this.store.parentSummaryOf?.(this.sessionId);
+    if (fromStore !== undefined) return fromStore;
+    const rawParent = this.store.activeSummary?.parentId ?? this.store.activeThread.parentId;
+    if (rawParent === undefined || rawParent.length === 0) return undefined;
+    const hId = this.resolvedHostId();
+    if (hId.length === 0) return undefined;
+    return this.store.findSession(`${hId}/${rawParent}`);
+  }
+
+  private currentGitStatus(): GitPanelStatus | undefined {
+    return this.store.gitStatusFor(this.resolvedHostId(), this.resolvedFolder());
+  }
+
+  private currentChangesSignature(): string {
+    const st = this.currentGitStatus();
+    if (st === undefined || !st.hasRepo) return '';
+    return `${st.changeCount}:${st.changes.insertions}:${st.changes.deletions}`;
+  }
+
+  private sessionArtifactsCount(): number {
+    const hId = this.resolvedHostId();
+    const rawId = rawSessionIdOf(this.sessionId);
+    let count = 0;
+    for (let i = 0; i < this.store.artifacts.length; i++) {
+      const a: ArtifactSummary = this.store.artifacts[i];
+      if (a.hostId === hId && a.sessionId === rawId) count++;
+    }
+    return count;
+  }
+
+  private projectArtifactsCount(): number {
+    const hId = this.resolvedHostId();
+    const proj = this.store.activeSummary?.projectPath || this.store.activeThread.projectPath || '';
+    if (proj.length === 0) return this.sessionArtifactsCount();
+    let count = 0;
+    for (let i = 0; i < this.store.artifacts.length; i++) {
+      const a: ArtifactSummary = this.store.artifacts[i];
+      if (a.hostId === hId && a.project === proj) count++;
+    }
+    return count;
+  }
+
+  private panelHasNew(): boolean {
+    const sig = this.currentChangesSignature();
+    if (sig.length > 0 && this.seenChangesKey.length > 0 && this.seenChangesKey !== sig) {
+      return true;
+    }
+    const artCount = this.projectArtifactsCount();
+    if (this.seenArtifactsCount >= 0 && artCount !== this.seenArtifactsCount) {
+      return true;
+    }
+    return false;
+  }
+
+  private showSurfacesRow(): boolean {
+    const hId = this.resolvedHostId();
+    return this.store.activeHost?.terminalAllowed === true ||
+      this.store.hasDevicesForSession(hId, this.sessionId) ||
+      this.store.browserTabsForSession(this.sessionId).length > 0;
+  }
+
+  private canAttach(): boolean {
+    return this.store.activeHost?.signal === 'connected' && this.store.activeTiles.length < ATTACHMENT_COUNT && this.store.canUpload(this.store.activeSummary?.hostId ?? '');
+  }
+
+  private async pickAttachment(source: AttachmentSource): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await this.store.pickFiles(this.sessionId, this.store.activeSummary?.hostId ?? '', source, context, this.strings.language);
+    } catch (error) {
+      this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
+    }
+  }
+
+  private closeCard(): void {
+    animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
+      this.card = 'none';
+    });
+  }
+
+  private tightestLimit(): UsageLimitsCardWindow | null {
+    const summary = this.store.activeSummary;
+    if (!summary || !this.store.isLive(this.sessionId)) return null;
+    const reading = usageLimitsForAgent(this.store.usageLimitHosts, summary.hostId, summary.agentId);
+    if (reading.limits.length === 0) return null;
+    const modelOption = (this.store.activeThread.config ?? []).find(
+      (option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
+    return usageLimitsTightest(usageLimitsHolding(reading.limits, modelOption), Date.now());
+  }
+
+  private infoMetricsKey(): string {
+    const usage = this.store.activeThread.usage;
+    const running = this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission';
+    const mcpChanged = (this.store.activeThread.mcpChanged ?? []).join(',');
+    return `${this.sessionId}:${usage?.used ?? 0}/${usage?.size ?? 0}/${usage?.pending === true}/${running}/${mcpChanged}`;
+  }
+
+  private compactNow(): void {
+    this.sheetOpen = false;
+    void this.store.sendMessage(this.sessionId, '/compact', 'send');
+  }
+
+  private async older(): Promise<void> {
+    if (this.store.pageLoading || !this.store.isLive(this.sessionId)) return;
+    this.cancelSearch();
+    const generation = this.scrollGeneration;
+    const sessionId = this.sessionId;
+    const first = this.store.activeThread.entries[0]?.id;
+    this.followReplies = false;
+    const anchorHeight = this.contentHeight;
+    const anchorOffset = this.scroller.currentOffset().yOffset;
+    await this.store.loadOlder(this.sessionId);
+    if (generation !== this.scrollGeneration || sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) return;
+    clearTimeout(this.scrollTimer);
+    this.scrollTimer = setTimeout((): void => {
+      if (generation !== this.scrollGeneration) return;
+      this.scroller.scrollTo({ xOffset: 0, yOffset: anchorOffset + this.contentHeight - anchorHeight });
+    }, 16);
+  }
+
+  private collectThreadMediaItems(): MediaItem[] {
+    const out: MediaItem[] = [];
+    const entries: ThreadEntry[] = this.store.activeThread.entries;
+    const projectPath = this.resolvedFolder();
+    const blobs = this.store.sessionBlobsByKey;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const imgs = e.images ?? [];
+      for (let j = 0; j < imgs.length; j++) {
+        const key = `${this.sessionId}/${e.id}#${j}`;
+        out.push({
+          sourceKey: mediaCarriedSourceKey(key),
+          canonicalKey: canonicalMediaFileKey(key),
+          sourceKind: 'carried',
+          mediaKind: 'image',
+          name: `image-${j + 1}.png`,
+          sessionId: this.sessionId,
+          dataUrl: imgs[j],
+          carriedKey: key,
+        });
+      }
+      const imgBlobs = e.imageBlobs ?? [];
+      for (let j = 0; j < imgBlobs.length; j++) {
+        const b = imgBlobs[j];
+        out.push({
+          sourceKey: mediaBlobSourceKey(this.sessionId, b.hash),
+          canonicalKey: canonicalMediaFileKey(`${this.sessionId}:${b.hash}`),
+          sourceKind: 'blob',
+          mediaKind: 'image',
+          name: `image-${j + 1}.png`,
+          sessionId: this.sessionId,
+          blobHash: b.hash,
+          mimeType: b.mimeType,
+          dataUrl: blobs[`${this.sessionId}:${b.hash}`],
+        });
+      }
+      if (e.tool !== undefined) {
+        const tImgs = e.tool.images ?? [];
+        for (let j = 0; j < tImgs.length; j++) {
+          const key = `${this.sessionId}/${e.id}#tool-${j}`;
+          out.push({
+            sourceKey: mediaCarriedSourceKey(key),
+            canonicalKey: canonicalMediaFileKey(key),
+            sourceKind: 'carried',
+            mediaKind: 'image',
+            name: `${e.tool.name}-${j + 1}.png`,
+            sessionId: this.sessionId,
+            dataUrl: tImgs[j],
+            carriedKey: key,
+          });
+        }
+      }
+      if ((e.kind === 'assistant' || e.kind === 'user') && e.text && e.text.length > 0) {
+        const refs = extractMediaReferencesFromMarkdown(e.text, projectPath);
+        for (let j = 0; j < refs.length; j++) {
+          const ref = refs[j];
+          if (ref.mediaKind === 'audio') continue;
+          const baseSlash = Math.max(ref.path.lastIndexOf('/'), ref.path.lastIndexOf('\\'));
+          const baseName = baseSlash >= 0 ? ref.path.slice(baseSlash + 1) : ref.path;
+          out.push({
+            sourceKey: mediaFileSourceKey(projectPath, ref.path, this.sessionId),
+            canonicalKey: canonicalMediaFileKey(ref.path, projectPath),
+            sourceKind: 'file',
+            mediaKind: ref.mediaKind,
+            name: baseName,
+            projectPath,
+            path: ref.path,
+            sessionId: this.sessionId,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  private openMediaItem(tapped: MediaItem): void {
+    const all = this.collectThreadMediaItems();
+    const list = buildMediaViewerList(all, tapped, new Set<string>());
+    this.mediaViewerItems = list;
+    this.mediaViewerInitialKey = tapped.sourceKey;
+    this.openSheet('media');
+  }
+
+  private openLocalFileLink(rawPath: string): void {
+    const projectPath = this.resolvedFolder();
+    const action = classifyLocalFileLink(rawPath, projectPath);
+    if (action === null) return;
+    const baseSlash = Math.max(action.path.lastIndexOf('/'), action.path.lastIndexOf('\\'));
+    const baseName = baseSlash >= 0 ? action.path.slice(baseSlash + 1) : action.path;
+    if (action.kind === 'media') {
+      const mKind = action.mediaKind === 'video' ? 'video' : 'image';
+      this.openMediaItem({
+        sourceKey: mediaFileSourceKey(projectPath, action.path, this.sessionId),
+        canonicalKey: canonicalMediaFileKey(action.path, projectPath),
+        sourceKind: 'file',
+        mediaKind: mKind,
+        name: baseName,
+        projectPath,
+        path: action.path,
+        sessionId: this.sessionId,
+      });
+      return;
+    }
+    if (action.kind === 'audio') {
+      this.audioPreviewPath = action.path;
+      this.audioPreviewName = baseName;
+      this.openSheet('audio');
+      return;
+    }
+    if (action.kind === 'projectFile') {
+      this.localPreviewPath = action.path;
+      this.localPreviewLine = action.line ?? 0;
+      this.openSheet('localFile');
+      return;
+    }
+    this.showToast(this.strings.language === 'zh-CN' ? '无法在项目中预览此路径' : 'Cannot preview this file path');
+  }
+
+  private openArtifactViewer(art: ArtifactSummary): void {
+    this.viewingArtifact = art;
+    this.openSheet('artifact');
+  }
+
+  private handoffPromptToComposer(prompt: string): void {
+    const existing = this.store.activeDraft.text;
+    const combined = existing.trim().length > 0 ? `${existing}\n\n${prompt}` : prompt;
+    this.store.setDraft(this.sessionId, combined);
+    this.sheetOpen = false;
+  }
+
+  private isStoreBackedRow(row: ConversationRow): boolean {
+    const entry = row.entries[0];
+    if (entry === undefined) return false;
+    const kind = entry.kind;
+    if (kind === 'question') return entry.question !== undefined;
+    if (kind === 'tool') return entry.workflowSuggestionId !== undefined;
+    if (kind === 'unsupported') {
+      return decisionEntryOf(entry) !== undefined;
+    }
+    return kind === 'permission' || kind === 'elicitation' || kind === 'device_access' ||
+      kind === 'surface_access' || kind === 'host_request' || kind === 'control_ask' ||
+      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'mcp_change' ||
+      kind === 'settings_change' || kind === 'memory' || kind === 'problem_report' ||
+      kind === 'market_publish' || kind === 'genui' ||
+      kind === 'remote_delegation' || kind === 'file_access' ||
+      kind === 'decision' || kind === 'swarm_receipt' ||
+      kind === 'bot_dispatch' || kind === 'bot_handoff' || kind === 'bot_change' ||
+      kind === 'bot_receipt' || kind === 'bot_delivery' || kind === 'bot_notice' ||
+      kind === 'bot_target_access' || kind === 'bot_ssh_access' || kind === 'bot_channel_reply' ||
+      kind === 'bot_work_request' || kind === 'subagent' ||
+      kind === 'routine_change' || kind === 'task_delivery' ||
+      kind === 'ssh_access' || kind === 'ssh_exec' || kind === 'ssh_alert' ||
+      kind === 'artifact' || kind === 'ref';
+  }
+
+  private nonDuplicateCarriedRefs(entry: ThreadEntry | undefined): CarriedContentRef[] {
+    if (entry === undefined || entry.carriedRefs === undefined || entry.carriedRefs.length === 0) return [];
+    const hasImages = (entry.images?.length ?? 0) > 0 || (entry.imageBlobs?.length ?? 0) > 0;
+    const out: CarriedContentRef[] = [];
+    for (let i = 0; i < entry.carriedRefs.length; i++) {
+      const ref = entry.carriedRefs[i];
+      if (ref.kind === 'image' && hasImages) continue;
+      out.push(ref);
+    }
+    return out;
+  }
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      ThemeBackgroundLayer({
+        region: 'thread',
+        fallbackRegion: 'window',
+        isDark: this.isDark,
+        reduceMotion: this.store.reduceMotion,
+      });
+      Column() {
+        if (!this.hideHeader) {
+          SessionHeader({
+            session: this.store.activeSummary,
+            host: this.store.activeHost,
+            projectIcon: this.store.activeSummary !== undefined
+              ? this.store.projectIconFor(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+              : undefined,
+            projectRepo: this.store.activeSummary !== undefined
+              ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+              : false,
+            palette: this.palette,
+            strings: this.strings,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            showBack: this.showBackButton,
+            showPanelButton: this.showPanelButton,
+            displayTitle: this.store.activeSummary?.title ?? this.store.activeThread.title ?? '',
+            isSubAgent: this.isSubAgentSession(),
+            parentTitle: this.parentSessionSummary()?.title ?? '',
+            openOn: this.otherViewers().length + 1,
+            hideViewersInSubtitle: this.showsAlsoOpenCapsule(),
+            waitingElsewhere: this.store.waitingElsewhereCount(this.sessionId),
+            panelHasNew: this.panelHasNew(),
+            renaming: this.renaming,
+            renameDraft: this.renameDraft,
+            finding: this.finding,
+            findQuery: this.findQuery,
+            findIndex: this.findIndex,
+            findTotal: this.findMatches.length,
+            hasSwarm: this.hasSwarmSession(),
+            swarmWorkingCount: this.swarmActivityCounts().workingCount,
+            swarmNeedsYouCount: this.swarmActivityCounts().needsYouCount,
+            swarmPanelOpen: this.swarmPanelOpen,
+            onBack: (): void => this.onBack(),
+            onRetry: (): void => { void this.store.retrySession(this.sessionId); },
+            onToggleSessionMenu: (): void => this.toggleBarMenu('session'),
+            onTogglePanelMenu: (): void => {
+              if (this.onOpenWorkbench !== undefined) {
+                this.onOpenWorkbench();
+              } else {
+                this.toggleBarMenu('panel');
+              }
+            },
+            onOpenLastPanel: (): void => this.openLastPanel(),
+            onOpenSwarm: (): void => this.openSwarmPanel(),
+            onToggleViewersMenu: (): void => this.toggleBarMenu('viewers'),
+            onRenameChange: (val: string): void => { this.renameDraft = val; },
+            onFinishRename: (): void => this.finishRename(),
+            onFindQueryChange: (val: string): void => this.onFindQueryChange(val),
+            onFindStep: (delta: number): void => this.stepFind(delta),
+            onCloseFind: (): void => this.closeFinding(),
+            onBarHeightChange: (h: number): void => { this.headerBarHeight = h; },
+          });
+        }
+        if (!this.hideHeader && (this.showsBotWorkHeaderPill() || this.showsAlsoOpenCapsule())) {
+          Row({ space: 8 }) {
+            if (this.showsBotWorkHeaderPill()) {
+              BotWorkHeaderPill({
+                botName: this.activeBotName(),
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
+                isDark: this.isDark,
+                onTap: (): void => this.openBotWorkFallbackChat(),
+              });
+            } else if (this.showsAlsoOpenCapsule()) {
+              AlsoOpenOnCapsule({
+                viewers: this.otherViewers(),
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
+                isDark: this.isDark,
+                onTap: (): void => this.toggleBarMenu('viewers'),
+              });
+            }
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding({ top: 4, bottom: 2 });
+        }
+        if (this.store.activeSummary?.routine !== undefined) {
+          Column() {
+            RoutineRunBanner({
+              routineRef: this.store.activeSummary.routine,
+              routineName: this.store.routineFor(this.resolvedHostId(), this.store.activeSummary.routine.routineId)?.name ?? '',
+              palette: this.palette,
+              lang: this.strings.language,
+              isDark: this.isDark,
+              onOpenRoutine: this.onOpenRoutine !== undefined
+                ? (): void => {
+                  const ref = this.store.activeSummary?.routine;
+                  if (ref !== undefined && this.onOpenRoutine !== undefined) {
+                    this.onOpenRoutine(this.resolvedHostId(), ref.routineId);
+                  }
+                }
+                : undefined,
+            });
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 6, bottom: 4 });
+        }
+        if (this.store.threadError === this.sessionId) {
+          Row({ space: 8 }) {
+            Text(this.strings.chatFailed).fontColor(this.palette.danger).layoutWeight(1);
+            Button(this.strings.retry).height(32).fontColor(this.palette.control).backgroundColor(Color.Transparent)
+              .onClick((): void => { void this.store.retrySession(this.sessionId); });
+          }.padding(12).width('100%');
+        }
+        Stack({ alignContent: Alignment.Top }) {
+          Scroll(this.scroller) {
+            Column({ space: 16 }) {
+              if (this.store.activeThread.older !== undefined) {
+                Button(this.store.pageLoading ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
+                  .fontColor(this.palette.control).fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .backgroundColor(Color.Transparent).height(32).enabled(!this.store.pageLoading)
+                  .onClick((): void => { void this.older(); });
+              }
+              if (this.store.readySession !== this.sessionId &&
+                this.store.activeThread.entries.length === 0 && this.store.threadError === null) {
+                TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
+              }
+              ForEach(this.store.conversation, (row: ConversationRow) => {
+                if (row.work) {
+                  WorkLine({
+                    store: this.store,
+                    keyId: row.id, entries: row.entries, times: this.store.toolTimes,
+                    anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
+                    expandedKeys: this.expandedKeys,
+                    online: this.store.readySession === this.sessionId &&
+                      this.store.activeHost?.connection !== 'offline',
+                    palette: this.palette, language: this.strings.language,
+                    textSizeIndex: this.store.textSizeIndex,
+                    hostId: this.resolvedHostId(),
+                    folder: this.resolvedFolder(),
+                    sessionId: this.sessionId,
+                    blobUrls: this.store.sessionBlobsByKey,
+                    blobsRevision: this.store.sessionBlobsRevision,
+                    onToggle: (id: string): void => this.toggle(id),
+                    onUndoMemory: (entryId: string): Promise<void> => this.store.undoMemory(this.sessionId, entryId),
+                    onOpenBotMemory: (): void => this.onOpenBotMemory(),
+                    onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
+                    onHydrateEntry: (entryId: string): void => {
+                      void this.store.hydrateToolEntry(this.sessionId, entryId);
+                    },
+                    onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
+                  });
+                } else if (this.isStoreBackedRow(row)) {
+                  StoreThreadEntryView({
+                    store: this.store,
+                    sessionId: this.sessionId,
+                    hostId: this.resolvedHostId(),
+                    hostName: this.resolvedHostName(),
+                    agentId: this.resolvedAgentId(),
+                    agentName: this.resolvedAgentName(),
+                    folder: this.resolvedFolder(),
+                    running: this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission',
+                    answersInDock: this.shouldShowRequestDock(),
+                    row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+                    anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
+                    online: this.store.readySession === this.sessionId &&
+                      this.store.activeHost?.connection !== 'offline',
+                    isDark: this.isDark,
+                    onResolvePermission: (requestId: string, optionId: string, note?: string): Promise<void> =>
+                      this.store.resolvePermission(this.sessionId, requestId, optionId, note),
+                    onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
+                      this.store.submitQuestion(this.sessionId, requestId, answers),
+                    onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+                    onOpenBot: (hostId: string, botId: string): void => this.onOpenBot(hostId, botId),
+                    onOpenBotTasks: (hostId: string, botId: string): void => this.onOpenBotTasks(hostId, botId),
+                    onOpenNewBot: (hostId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hostId, prefill),
+                    onOpenRoutine: this.onOpenRoutine,
+                    onOpenTask: this.onOpenTask,
+                    onOpenTaskDocument: this.onOpenTaskDocument,
+                    onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
+                    onOpenMcpServer: this.onOpenMcpServer,
+                    onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
+                      this.compareDecision = decEntry;
+                      this.compareInitialOptionId = selectedOptionId;
+                    },
+                  });
+                } else {
+                  ThreadEntryView({
+                    row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+                    isDark: this.isDark,
+                    sessionId: this.sessionId,
+                    hostId: this.resolvedHostId(),
+                    hostName: this.resolvedHostName(),
+                    agentName: this.resolvedAgentName(),
+                    online: this.store.readySession === this.sessionId &&
+                      this.store.activeHost?.connection !== 'offline',
+                    canFork: this.canForkSession(),
+                    blobUrls: this.store.sessionBlobsByKey,
+                    blobsRevision: this.store.sessionBlobsRevision,
+                    onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
+                    canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
+                    takeoverAgentName: row.entries[0]?.takeover !== undefined
+                      ? this.store.agentNameForHost(this.resolvedHostId(), row.entries[0].takeover.agentId)
+                      : '',
+                    onEditFromHere: (entryId: string): void => this.startEditFromHere(entryId),
+                    onForkFromEntry: (entryId: string): void => this.openForkFlow(entryId),
+                    onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+                    onOpenLocalLink: (rawPath: string): void => this.openLocalFileLink(rawPath),
+                    onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
+                    onOpenPullRequestUrl: (url: string): void => {
+                      this.activePrUrl = url;
+                      this.openSheet('pr');
+                    },
+                    anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
+                    searchTarget: this.searchRowId === row.id,
+                  });
+                  if ((row.entries[0]?.kind === 'user' || row.entries[0]?.kind === 'assistant') &&
+                    row.id === row.entries[0].id &&
+                    this.nonDuplicateCarriedRefs(row.entries[0]).length > 0) {
+                    Column() {
+                      ThreadCarriedRefsView({
+                        store: this.store,
+                        hostId: this.resolvedHostId(),
+                        sessionId: this.sessionId,
+                        projectPath: this.resolvedFolder(),
+                        refs: this.nonDuplicateCarriedRefs(row.entries[0]),
+                        palette: this.palette,
+                        language: this.strings.language,
+                        textSizeIndex: this.store.textSizeIndex,
+                        onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
+                      });
+                    }
+                    .width('100%')
+                    .padding({ left: row.entries[0].kind === 'user' ? 59 : 0 })
+                    .alignItems(row.entries[0].kind === 'user' ? HorizontalAlign.End : HorizontalAlign.Start);
+                  }
+                }
+              }, (row: ConversationRow): string => `${row.id}:${row.revision}`);
+              if (this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission') {
+                RunStatusLine({
+                  status: this.store.activeThread.status, entries: this.store.activeThread.entries,
+                  startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
+                  palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                });
+              }
+              if (this.swarmThreadMemberApprovals().length > 0) {
+                SwarmThreadApprovalRows({
+                  approvals: this.swarmThreadMemberApprovals(),
+                  palette: this.palette,
+                  language: this.strings.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onOpenApproval: (approval: SwarmPendingApproval): void => this.openSwarmApproval(approval),
+                });
+              }
+              if (this.store.activeThread.error) {
+                Text(this.store.activeThread.error).fontColor(this.palette.danger).fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .width('100%');
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+              .padding({
+                left: THREAD_HORIZONTAL_INSET_VP,
+                right: THREAD_HORIZONTAL_INSET_VP,
+                top: planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) ? 52 : 16,
+                bottom: 18,
+              })
+              .onAreaChange((_old: Area, next: Area): void => {
+                const nextHeight = Number(next.height);
+                const grew = nextHeight > this.contentHeight + 4;
+                this.contentHeight = nextHeight;
+                if (this.followReplies) {
+                  this.toBottom();
+                } else if (grew) {
+                  this.hasNewBelow = true;
+                }
+              });
+          }.id(`transcript:${encodeURIComponent(this.sessionId)}`).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.cancelSearch();
+            })
+            .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
+          Column().width('100%').height(18)
+            .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
+            .hitTestBehavior(HitTestMode.None);
+
+          // Floating centered Liquid Glass PlanStrip capsule overlaid at top of transcript
+          PlanStrip({
+            steps: this.store.activeThread.plan ?? [],
+            palette: this.palette,
+            isDark: this.isDark,
+            textSizeIndex: this.store.textSizeIndex,
+            running: this.isThreadRunning(),
+            label: sessionStrings(this.strings.language).plan,
+          });
+
+          // Trailing-edge outline scrubber for long threads (`sessions.outline`)
+          if (this.outlineEntries.length >= 4) {
+            Column() {
+              OutlineScrubber({
+                entries: this.outlineEntries,
+                palette: this.palette,
+                language: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
+                isDark: this.isDark,
+                onJump: (entryId: string): void => this.jumpToOutlineEntry(entryId),
+              });
+            }
+            .width('100%')
+            .height('100%')
+            .alignItems(HorizontalAlign.End)
+            .justifyContent(FlexAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent);
+          }
+
+          if (!this.followReplies) {
+            Column() {
+              Blank();
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Button() {
+                  YuyuIcon({ icon: 'chevron-down', iconSize: 20, tint: this.palette.ink });
+                }
+                .width(36)
+                .height(36)
+                .type(ButtonType.Circle)
+                .backgroundColor(this.palette.subtle)
+                .border({ width: 0.5, color: this.palette.line })
+                .accessibilityText(sessionStrings(this.strings.language).bottom)
+                .onClick((): void => {
+                  this.cancelSearch();
+                  this.followReplies = true;
+                  this.hasNewBelow = false;
+                  this.toBottom();
+                });
+                if (this.hasNewBelow || this.pendingDockRequests().length > 0) {
+                  Circle()
+                    .width(9)
+                    .height(9)
+                    .fill(this.palette.attDot)
+                    .border({ width: 1.5, color: this.palette.app })
+                    .offset({ x: 1, y: -1 });
+                }
+              }
+              .margin({ bottom: 7 });
+            }.height('100%').hitTestBehavior(HitTestMode.Transparent);
+          }
+        }.width('100%').layoutWeight(1);
+        if (this.isComputerUseLive()) {
+          Column() {
+            ComputerUseLiveBanner({
+              palette: this.palette,
+              lang: this.strings.language,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark,
+              onOpen: (): void => this.openComputerPanel(),
+            });
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+        }
+        if (this.store.sessionIssue.length > 0) {
+          Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :
+            this.store.sessionIssue === 'delivery' ? sessionStrings(this.strings.language).deliveryUnknown :
+            this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
+            .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
+            .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
+        }
+        if (!this.hideComposer && this.isSubAgentSession()) {
+          SubagentBar({
+            session: this.store.activeSummary,
+            parentTitle: this.parentSessionSummary()?.title ?? '',
+            thread: this.store.activeThread,
+            online: this.store.isLive(this.sessionId),
+            palette: this.palette,
+            strings: this.strings,
+            textSizeIndex: this.store.textSizeIndex,
+            onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
+            onOpenInfo: (): void => this.openSheet('info'),
+          });
+        } else if (this.store.activeSummary && this.store.activeThread.status === 'auth_required') {
+          Column({ space: 8 }) {
+            Text(sessionStrings(this.strings.language).signInTitle.replace('{agent}', this.store.activeSummary.agentName))
+              .fontSize(scaledFont(16, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            Text(sessionStrings(this.strings.language).signInHistory)
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+            Text(sessionStrings(this.strings.language).signInOnHost.replace('{host}', this.store.activeSummary.hostName)
+              .replace('{agent}', this.store.activeSummary.agentName))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset })
+            .backgroundColor(this.palette.card);
+        } else if (this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt !== undefined) {
+          ArchivedBar({
+            online: this.store.isHostConnected(this.store.activeSummary.hostId),
+            busy: false,
+            palette: this.palette,
+            lang: this.strings.language,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            reduceMotion: this.store.reduceMotion,
+            onRestore: (): void => {
+              const sid = this.sessionId;
+              const title = this.store.activeSummary?.title ?? projectStrings(this.strings.language).untitledSession;
+              void this.store.unarchiveSession(sid).then((ok: boolean): void => {
+                if (ok) {
+                  const ps = projectStrings(this.strings.language);
+                  this.store.showToast(
+                    ps.restoredOneToast.replace('{title}', title),
+                    ps.undo,
+                    (): void => { void this.store.archiveSession(sid); },
+                    'undo',
+                  );
+                }
+              });
+            },
+            onDelete: (): void => {
+              const sid = this.sessionId;
+              void this.store.deleteSession(sid).then((ok: boolean): void => {
+                if (ok) this.onBack();
+              });
+            },
+          });
+        } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
+          Column() {
+            AwayBar({
+              hostName: this.store.activeSummary.hostName,
+              offlineSince: this.store.hostOfflineSince[this.resolvedHostId()] ?? 0,
+              hasOtherHost: this.hasAnotherOnlineHost(),
+              palette: this.palette,
+              lang: this.strings.language,
+              textSizeIndex: this.store.textSizeIndex,
+              onContinueElsewhere: (): void => this.openSheet('delegate'),
+            });
+          }
+          .width('100%')
+          .padding({ bottom: this.bottomInset });
+        } else if (this.store.activeThread.heldOutside) {
+          Text(sessionStrings(this.strings.language).terminalHeld)
+            .width('100%').padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset }).fontColor(this.palette.ink3).fontSize(scaledFont(14, this.store.textSizeIndex));
+        } else if (this.shouldShowRequestDock()) {
+          Column() {
+            RequestDock({
+              store: this.store,
+              sessionId: this.sessionId,
+              hostId: this.resolvedHostId(),
+              hostName: this.resolvedHostName(),
+              agentName: this.resolvedAgentName(),
+              folder: this.resolvedFolder(),
+              requests: this.pendingDockRequests(),
+              online: this.store.isLive(this.sessionId),
+              palette: this.palette,
+              lang: this.strings.language,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark,
+              hideReplyInstead: this.isBotWorkSession(),
+              onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
+              onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
+                this.compareDecision = decEntry;
+                this.compareInitialOptionId = selectedOptionId;
+              },
+            });
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 4, bottom: 10 + this.bottomInset });
+        } else if (this.isBotWorkSession()) {
+          Column({ space: 0 }) {
+            if (this.hasBotWorkRestrictedPending()) {
+              Column() {
+                Row({ space: 9 }) {
+                  Column()
+                    .width(7)
+                    .height(7)
+                    .borderRadius(3.5)
+                    .backgroundColor(this.palette.attDot);
+                  Text(botV2Strings(this.strings.language).botWorkRestrictedBanner)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .layoutWeight(1)
+                    .maxLines(2);
+                  if (this.store.activeSummary?.bot?.botId !== undefined &&
+                    this.store.activeSummary.bot.botId.length > 0) {
+                    Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
+                      .height(32)
+                      .padding({ left: 10, right: 10 })
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryInk)
+                      .backgroundColor(this.palette.primaryBg)
+                      .borderRadius(10)
+                      .onClick((): void => this.openBotWorkFallbackChat());
+                  }
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                .backgroundColor(this.palette.attTint)
+                .borderRadius(14)
+                .border({ width: 0.8, color: this.palette.attRing })
+                .alignItems(VerticalAlign.Center);
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, bottom: 4 });
+            }
+            BotWorkReadOnlyBar({
+              store: this.store,
+              sessionId: this.sessionId,
+              summary: this.store.activeSummary,
+              thread: this.store.activeThread,
+              online: this.store.isLive(this.sessionId),
+              palette: this.palette,
+              lang: this.strings.language,
+              isDark: this.isDark,
+              onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
+              onTellBot: (hId: string, bId: string, cId: string, quote: string): void =>
+                this.onOpenBotChat(hId, bId, cId, quote),
+              onOpenSession: (fid: string): void => this.onOpenSession(fid),
+            });
+          }
+          .width('100%');
+        } else if (!this.hideComposer && this.store.activeSummary !== undefined) {
+          if (this.reachedPlanLimit() !== null) {
+            Column() {
+              RateLimitCard({
+                store: this.store,
+                hostId: this.resolvedHostId(),
+                fullSessionId: this.sessionId,
+                agentId: this.resolvedAgentId(),
+                agentName: this.resolvedAgentName(),
+                accountLabel: this.activeAccountLabel(),
+                limit: this.reachedPlanLimit()!,
+                continuesAt: this.continueCancelledLocally ? 0 : (sessionContinuesAtOf(this.sessionId) ?? 0),
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
+                onSwitchAgent: (): void => this.toggleBarMenu('session'),
+                onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
+                onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
+              });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+          }
+          if (this.isReplyingInstead()) {
+            Row({ space: 6 }) {
+              Column()
+                .width(7)
+                .height(7)
+                .borderRadius(3.5)
+                .backgroundColor(this.palette.attDot);
+              Text(requestStrings(this.strings.language).waitingForYou)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .layoutWeight(1);
+              Text(requestStrings(this.strings.language).backToRequest)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .onClick((): void => { this.suppressedDockSignature = ''; });
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+            .backgroundColor(this.palette.attTint)
+            .border({ width: { top: 0.5 }, color: this.palette.attRing });
+          }
+          ComposerBar({
+            cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
+            editor: this.editor,
+            session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
+            projectIcon: this.store.activeSummary !== undefined
+              ? this.store.projectIconFor(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+              : undefined,
+            projectRepo: this.store.activeSummary !== undefined
+              ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+              : false,
+            activeProvider: this.activeSessionProvider(),
+            activeProviderName: this.activeProviderName(),
+            activeProviderModelName: this.activeProviderModelName(),
+            officialDisabled: this.sessionOfficialDisabled(),
+            hasUsableProvider: this.sessionBoundProviders().length > 0,
+            items: this.store.activeTiles,
+            canAttach: this.canAttach(),
+            onRemoveAttachment: (key: string): void => this.store.removeAttachment(this.sessionId, key),
+            onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,
+              this.store.activeSummary?.hostId ?? '', text, this.strings.language),
+            draft: this.store.activeDraft, queuedSend: this.store.queuedSend,
+            palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            reduceMotion: this.store.reduceMotion,
+            online: this.store.isLive(this.sessionId),
+            canSend: this.store.canSend(this.sessionId),
+            openCard: this.card,
+            limitPercent: this.tightestLimit()?.percent ?? -1,
+            limitLabel: this.tightestLimit() !== null ? usageLimitsBarName(this.tightestLimit()!.limit, this.strings.language) : '',
+            limitLevel: this.tightestLimit()?.level ?? 'ok',
+            limitReached: this.tightestLimit()?.reached === true,
+            planLimitDisplayMode: this.store.planLimitDisplayMode,
+            returnToSend: this.store.returnToSend,
+            runningSendMode: this.store.runningSendMode,
+            supportsSteering: this.supportsSteeringNow(),
+            promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
+            switchingToAgentId: this.switchingToAgentId,
+            switchingToAgentName: this.switchingToAgentId.length > 0
+              ? this.store.agentNameForHost(this.resolvedHostId(), this.switchingToAgentId)
+              : '',
+            switchSummarize: this.switchSummarize,
+            mentionFiles: this.mentionFiles,
+            browserTabs: this.store.browserTabsForSession(this.sessionId),
+            sessionTerminals: this.store.sessionTerminalsByHost[this.resolvedHostId()] ?? [],
+            sessionDevices: this.store.sessionDevicesByHost[this.resolvedHostId()] ?? [],
+            pluginMentionGroups: this.pluginMentionGroups,
+            mentionSearching: this.mentionSearching,
+            onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
+              this.store.sendMessage(this.sessionId, text, action, refs),
+            onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
+              this.handleSwitchAgentSend(text, refs),
+            onCancelSwitchAgent: (): void => {
+              this.switchingToAgentId = '';
+              this.switchSummarize = false;
+            },
+            onToggleSwitchSummarize: (): void => {
+              this.switchSummarize = !this.switchSummarize;
+            },
+            onPutBack: (): Promise<void> => this.handlePutBack(),
+            onAttachProjectFile: async (path: string): Promise<void> => {
+              const folder = this.resolvedFolder();
+              if (folder.length > 0) {
+                await this.store.attachProjectFile(this.sessionId, folder, path);
+              }
+            },
+            onMentionQueryChange: (query: string | null): void => this.handleMentionQueryChange(query),
+            onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
+            onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
+              this.store.queueAction(this.sessionId, item, action),
+            onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
+            onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
+            onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
+            onOpenInfo: (): void => this.openSheet('info'),
+            suppressLimitTab: this.reachedPlanLimit() !== null,
+            onCompactBeforeSend: async (): Promise<void> => {
+              await this.store.sendMessage(this.sessionId, '/compact', 'send');
+            },
+            onGeometry: (geometry: ComposerGeometry): void => {
+              this.geometry = geometry;
+            },
+          });
+        }
+      }.width('100%').height('100%').backgroundColor(this.palette.app)
+        .onTouch((event: TouchEvent): void => {
+          if (event.type === TouchType.Up) this.editor.stopEditing();
+        });
+
+      // Floating liquid-glass dropdown menus from the top session bar (`...`, title, eye badge).
+      if (!this.hideHeader) {
+        SessionBarMenuLayer({
+          menu: this.barMenu,
+          topOffset: this.headerBarHeight + 2,
+          bottomClearance: (this.hideComposer ? 24 : 136) + this.bottomInset,
+          sessionId: this.sessionId,
+          summary: this.store.activeSummary,
+          thread: this.store.activeThread,
+          host: this.store.activeHost,
+          hostSessions: this.store.allHostSessions(this.resolvedHostId()),
+          parentSession: this.parentSessionSummary(),
+          agentDisplayName: this.store.agentNameForHost(
+            this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
+          hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
+          viewers: this.store.viewersForSession(this.sessionId),
+          gitStatus: this.currentGitStatus(),
+          sessionArtifactsCount: this.sessionArtifactsCount(),
+          projectArtifactsCount: this.projectArtifactsCount(),
+          surfaceNames: this.store.surfaceNamesForSession(this.resolvedHostId(), this.sessionId),
+          showSurfaces: this.showSurfacesRow(),
+          canFork: this.canForkSession(),
+          canMute: this.store.canMuteHost(this.resolvedHostId()),
+          isMuted: this.store.isSessionMuted(this.sessionId),
+          hasBot: this.store.activeSummary?.bot?.botId !== undefined &&
+            this.store.botById(this.resolvedHostId(), this.store.activeSummary.bot.botId) !== undefined,
+          outlineCount: this.outlineEntries.length,
+          supportsBranches: this.supportsNativeBranches(),
+          palette: this.palette,
+          strings: this.strings,
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark,
+          onClose: (): void => this.closeBarMenu(),
+          onOpenPanel: (panel: SessionPanelKind): void => this.openPanel(panel),
+          onOpenFind: (): void => this.startFinding(),
+          onOpenOutline: (): void => this.openSheet('outline'),
+          onOpenBranches: (): void => this.openSheet('branches'),
+          onOpenExport: (): void => this.openSheet('export'),
+          onOpenDelegate: (): void => this.openSheet('delegate'),
+          onOpenSideChat: (): void => this.openSheet('sideChat'),
+          onOpenInfo: (): void => this.openSheet('info'),
+          onStartRename: (): void => this.startRename(),
+          onTogglePin: (): void => {
+            const nextPinned = this.store.activeSummary?.pinned !== true;
+            void this.store.pinSession(this.sessionId, nextPinned);
+          },
+          onFork: (): void => this.openForkFlow(''),
+          onNewSubSession: (): void => this.onSubSessions(this.sessionId, 'newSubSession'),
+          onToggleUnread: (): void => {
+            const nextUnread = this.store.activeSummary?.unread !== true;
+            void this.store.markSessionUnread(this.sessionId, nextUnread);
+          },
+          onToggleMute: (): void => {
+            const nextMuted = !this.store.isSessionMuted(this.sessionId);
+            void this.store.setSessionMuted(this.sessionId, nextMuted);
+          },
+          onOpenPullRequest: (url: string): void => {
+            this.activePrUrl = url;
+            this.openSheet('pr');
+          },
+          onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
+          onRetry: (): void => { void this.store.sessionAction(this.sessionId, 'retry'); },
+          onCopyResumeCommand: (cmd: string): void => {
+            this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
+          },
+          onCopySessionId: (rawId: string): void => {
+            this.copyToClipboard(rawId, sessionStrings(this.strings.language).copiedSessionId);
+          },
+          onRemoveWorktree: (): void => this.openSheet('removeWorktree'),
+          onArchive: (): void => {
+            void this.store.archiveSession(this.sessionId);
+            this.onBack();
+          },
+          onDelete: (): void => this.confirmDeleteSession(),
+          onOpenBotChat: (botId: string): void => this.onOpenBot(this.resolvedHostId(), botId),
+          onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
+          onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+          onSwitchAgent: (agentId: string): void => {
+            this.switchingToAgentId = agentId;
+            this.switchSummarize = false;
+            this.getUIContext().getFocusController().requestFocus('session-reply');
+          },
+        });
+      }
+
+      // The floating menu cards over the page, right at their buttons, as on the new session page.
+      ComposerMenuLayer({
+        canAttach: this.canAttach(),
+        botChatCeiling: this.botChatCeiling,
+        modeFooterNote: this.modeFooterNote,
+        modeFooterActionTitle: this.modeFooterActionTitle,
+        onModeFooterAction: (): void => this.onModeFooterAction(),
+        onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
+        card: this.card,
+        geometry: this.geometry,
+        palette: this.palette,
+        strings: this.strings,
+        textSizeIndex: this.store.textSizeIndex,
+        isDark: this.isDark,
+        topBarHeight: this.topInset + 52,
+        host: this.store.activeHost,
+        onlineHosts: [],
+        agents: this.store.activeSummary !== undefined ? [{
+          id: this.store.activeSummary.agentId,
+          name: this.store.activeSummary.agentName,
+        }] : [],
+        agentId: this.store.activeSummary?.agentId ?? '',
+        config: this.store.activeThread.config ?? [],
+        boundProviders: this.sessionBoundProviders(),
+        hostProviders: this.store.providersForHost(this.resolvedHostId()),
+        activeProvider: this.activeSessionProvider(),
+        baseProvider: this.baseSessionProvider(),
+        officialDisabled: this.sessionOfficialDisabled(),
+        hasTurns: this.sessionHasTurns(),
+        commands: this.store.activeThread.commands ?? [],
+        onPick: (id: string, value: string | boolean): void => {
+          void this.store.setConfig(this.sessionId, id, value);
+        },
+        onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
+          void this.store.setSessionProvider(this.sessionId, provider, officialModelId);
+        },
+        onPickCommand: (command: SessionCommand): void => {
+          this.store.setDraft(this.sessionId, `/${command.name} ${this.store.activeDraft.text}`);
+        },
+        onClose: (): void => this.closeCard(),
+      });
+
+      // Fork choice modal (new worktree vs same worktree)
+      if (this.forkChoiceOpen) {
+        ForkChoiceSheet({
+          store: this.store,
+          hostId: this.resolvedHostId(),
+          fullSessionId: this.sessionId,
+          entryId: this.forkTargetEntryId,
+          hasGitProject: this.hasGitProject(),
+          palette: this.palette,
+          lang: this.strings.language,
+          textSizeIndex: this.store.textSizeIndex,
+          onForked: (newFullId: string): void => {
+            this.forkChoiceOpen = false;
+            this.forkTargetEntryId = '';
+            this.onOpenSession(newFullId);
+          },
+          onDismiss: (): void => {
+            this.forkChoiceOpen = false;
+            this.forkTargetEntryId = '';
+          },
+        });
+      }
+
+      // Fullscreen visual decision comparison modal (Swipe / Side-by-side / Flip)
+      if (this.compareDecision !== null) {
+        DecisionCompareSheet({
+          store: this.store,
+          hostId: this.resolvedHostId(),
+          fullSessionId: this.sessionId,
+          entry: this.compareDecision,
+          initialOptionId: this.compareInitialOptionId,
+          online: this.store.isLive(this.sessionId),
+          palette: this.palette,
+          lang: this.strings.language,
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark,
+          onDismiss: (): void => {
+            this.compareDecision = null;
+            this.compareInitialOptionId = '';
+          },
+          onOpenArtifact: (artifactId: string): void => {
+            this.compareDecision = null;
+            this.compareInitialOptionId = '';
+            this.openArtifactById(artifactId);
+          },
+          onAnswered: (): void => {
+            this.compareDecision = null;
+            this.compareInitialOptionId = '';
+          },
+        });
+      }
+
+      // Floating confirmation toast pill at top
+      if (this.toastMessage.length > 0) {
+        Column() {
+          Row({ space: 8 }) {
+            YuyuIcon({ icon: 'check-circle', iconSize: 16, tint: this.palette.ok });
+            Text(this.toastMessage)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.toastInk)
+              .maxLines(2);
+          }
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(20)
+          .backgroundColor(this.palette.toast)
+          .shadow({ radius: 16, color: '#33000000', offsetY: 6 })
+          .margin({ top: this.headerBarHeight + 10, left: 20, right: 20 });
+          Blank();
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None);
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .bindSheet($$this.sheetOpen, this.ActiveSheet, {
+      height: SheetSize.LARGE,
+      dragBar: true,
+      showClose: false,
+      backgroundColor: this.palette.card,
+      onDisappear: (): void => {
+        this.sheetOpen = false;
+        this.activeSheetKind = 'none';
+      },
+    });
+  }
+
+  @Builder
+  private ActiveSheet() {
+    if (this.activeSheetKind === 'info') {
+      ContextSheet({
+        store: this.store,
+        sessionId: this.sessionId,
+        metricsKey: this.infoMetricsKey(),
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        onClose: (): void => { this.sheetOpen = false; },
+        onCompact: (): void => this.compactNow(),
+        onOpenUsage: (hostId: string): void => this.onOpenUsage(hostId),
+        onManageMcp: (hostId: string): void => {
+          if (this.onManageMcp !== undefined) this.onManageMcp(hostId);
+        },
+        onOpenMcpServer: (hostId: string, serverId: string): void => {
+          if (this.onOpenMcpServer !== undefined) this.onOpenMcpServer(hostId, serverId);
+        },
+      });
+    } else if (this.activeSheetKind === 'sideChat') {
+      SideChatSheet({
+        store: this.store,
+        sessionId: this.sessionId,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        onClose: (): void => { this.sheetOpen = false; },
+        onQuoteToComposer: (answer: string): void => this.quoteIntoComposer(answer),
+      });
+    } else if (this.activeSheetKind === 'removeWorktree') {
+      RemoveWorktreeSheet({
+        store: this.store,
+        sessionId: this.sessionId,
+        summary: this.store.activeSummary,
+        palette: this.palette,
+        strings: this.strings,
+        onClose: (): void => { this.sheetOpen = false; },
+        onRemoved: (message: string): void => this.showToast(message),
+      });
+    } else if (this.activeSheetKind === 'panel') {
+      SessionPanelSheet({
+        store: this.store,
+        panel: this.activePanel,
+        sessionId: this.sessionId,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        onClose: (): void => { this.sheetOpen = false; },
+        onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+        onHandoffToComposer: (prompt: string): void => this.handoffPromptToComposer(prompt),
+      });
+    } else if (this.activeSheetKind === 'editFromHere' && this.editFromFacts !== null) {
+      EditFromHereSheet({
+        facts: this.editFromFacts,
+        agentId: this.resolvedAgentId(),
+        modelName: this.store.activeSummary?.model ?? '',
+        cache: this.store.activeThread.usage?.cache ?? this.store.activeSummary?.cache,
+        busy: this.editFromBusy,
+        errorText: this.editFromError,
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onConfirm: (): void => { void this.confirmEditFromHere(); },
+        onCancel: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
+    } else if (this.activeSheetKind === 'pr') {
+      PullRequestPreviewSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        prUrl: this.activePrUrl,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        onClose: (): void => { this.sheetOpen = false; },
+        onCopied: (): void => this.showToast(sessionStrings(this.strings.language).sideChatCopied),
+      });
+    } else if (this.activeSheetKind === 'media') {
+      MediaViewerSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        items: this.mediaViewerItems,
+        initialSourceKey: this.mediaViewerInitialKey,
+        zh: this.strings.language === 'zh-CN',
+        palette: this.palette,
+        onClose: (): void => { this.sheetOpen = false; },
+        onShowInFiles: (_path: string): void => {
+          this.activePanel = 'files';
+          this.activeSheetKind = 'panel';
+        },
+      });
+    } else if (this.activeSheetKind === 'audio') {
+      Column({ space: 14 }) {
+        AudioClipView({
+          store: this.store,
+          hostId: this.resolvedHostId(),
+          projectPath: this.resolvedFolder(),
+          filePath: this.audioPreviewPath,
+          sessionId: this.sessionId,
+          displayName: this.audioPreviewName,
+          palette: this.palette,
+          zh: this.strings.language === 'zh-CN',
+        });
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 20, bottom: 28 })
+      .backgroundColor(this.palette.card);
+    } else if (this.activeSheetKind === 'localFile') {
+      LocalFilePreviewSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        projectPath: this.resolvedFolder(),
+        relativePath: this.localPreviewPath,
+        focusLine: this.localPreviewLine,
+        zh: this.strings.language === 'zh-CN',
+        palette: this.palette,
+        onClose: (): void => { this.sheetOpen = false; },
+      });
+    } else if (this.activeSheetKind === 'outline') {
+      SessionOutlineSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        fullSessionId: this.sessionId,
+        entries: this.store.activeThread.entries,
+        online: this.store.isLive(this.sessionId),
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onJumpToEntry: (entryId: string): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+          this.jumpToOutlineEntry(entryId);
+        },
+        onDismiss: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
+    } else if (this.activeSheetKind === 'branches') {
+      SessionBranchesSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        fullSessionId: this.sessionId,
+        running: this.isThreadRunning(),
+        online: this.store.isLive(this.sessionId),
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onSwitched: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+          void this.store.retrySession(this.sessionId);
+        },
+        onDismiss: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
+    } else if (this.activeSheetKind === 'export') {
+      SessionExportSheet({
+        fullSessionId: this.sessionId,
+        title: this.store.activeSummary?.title ?? this.store.activeThread.title ?? '',
+        agentName: this.resolvedAgentName(),
+        hostName: this.resolvedHostName(),
+        projectName: this.store.activeSummary?.projectName ?? '',
+        entries: this.store.activeThread.entries,
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onDismiss: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
+    } else if (this.activeSheetKind === 'delegate') {
+      SessionDelegateSheet({
+        store: this.store,
+        originHostId: this.resolvedHostId(),
+        originFullSessionId: this.sessionId,
+        summary: this.store.activeSummary,
+        thread: this.store.activeThread,
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onDelegated: (newFullId: string): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+          this.onOpenSession(newFullId);
+        },
+        onDismiss: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
+    } else if (this.activeSheetKind === 'artifact' && this.viewingArtifact !== null) {
+      ArtifactViewerPage({
+        store: this.store,
+        art: this.viewingArtifact,
+        palette: this.palette,
+        language: this.strings.language,
+        isDark: this.isDark,
+        onClose: (): void => { this.sheetOpen = false; },
+      });
+    }
+  }
+}

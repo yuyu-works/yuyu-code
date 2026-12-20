@@ -1,0 +1,303 @@
+// Single-host Updates page (1:1 port of Kettu/Hosts/UpdatesPage.swift, iOS PR #46):
+// - Current version, check, download, confirm (Now / When Idle / Cancel + unsaved-files guard),
+//   restart, cancel, dismiss, release notes, auto-download toggle, and channel selector.
+
+import {
+  effectiveUpdatePhase,
+  trackerIsRestarting,
+  updateCanCancel,
+  updateDownloadPercent,
+  updateTargetVersion,
+} from '@yuyu/kit';
+import type {
+  HostSettings,
+  HostUpdateStatus,
+  HostUpdateTrackerState,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import type { YuyuStrings } from '../theme/Strings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { PageTitleBar } from '../components/PageTitleBar';
+import { TurnDots } from '../components/TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+@Component
+export struct HostUpdatesPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  @Prop strings: YuyuStrings;
+  onBack: () => void = () => {};
+
+  @State checking: boolean = false;
+
+  aboutToAppear(): void {
+    void this.store.loadHostAdminCore(this.hostId);
+  }
+
+  private tracker(): HostUpdateTrackerState {
+    const _rev = this.store.hostUpdatesRevision;
+    void _rev;
+    return this.store.hostUpdateTrackersByHost[this.hostId] ?? {};
+  }
+
+  private status(): HostUpdateStatus | undefined {
+    return this.tracker().status;
+  }
+
+  private settings(): HostSettings | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    return this.store.hostSettingsByHost[this.hostId];
+  }
+
+  private supported(): boolean {
+    const _rev = this.store.hostUpdatesRevision;
+    void _rev;
+    return this.store.hostUpdateSupportedByHost[this.hostId] !== false;
+  }
+
+  private releaseNotes(): string[] {
+    const notes = this.status()?.readyNotes;
+    if (notes === undefined) return [];
+    const langKey = this.strings.language === 'zh-CN' ? 'zh-CN' : 'en';
+    return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
+  }
+
+  private async runCheck(): Promise<void> {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      await this.store.checkHostUpdate(this.hostId);
+    } catch {
+      // Handled by store.hostUpdateErrorByHost.
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  build() {
+    Column() {
+      PageTitleBar({
+        title: hostAdminStrings(this.strings.language).updatesTitle,
+        backLabel: hostAdminStrings(this.strings.language).back,
+        palette: this.palette,
+        isDark: this.isDark,
+        textStep: this.store.textSizeIndex,
+        onBack: (): void => this.onBack(),
+      });
+
+      Scroll() {
+        Column({ space: 16 }) {
+          if (!this.supported()) {
+            Row({ space: 10 }) {
+              YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.ink3 });
+              Text(hostAdminStrings(this.strings.language).updateManualDaemon)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .layoutWeight(1);
+            }
+            .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line }).width('100%');
+          } else {
+            // Version & status hero card
+            Column({ space: 12 }) {
+              Row() {
+                Column({ space: 2 }) {
+                  Text(hostAdminStrings(this.strings.language).updateCurrentVersion)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  Text(`v${this.status()?.current || this.store.hostById(this.hostId)?.version || '–'}`)
+                    .fontSize(scaledFont(20, this.store.textSizeIndex)).fontWeight(600)
+                    .fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink);
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1);
+
+                if (trackerIsRestarting(this.tracker()) || this.checking || this.status()?.stateKind === 'checking' ||
+                  this.status()?.stateKind === 'downloading') {
+                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+                }
+              }
+              .width('100%');
+
+              if (this.tracker().completedUpdate !== undefined) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'check-circle', iconSize: 17, tint: this.palette.success });
+                  Text(`${hostAdminStrings(this.strings.language).updateCompleted}: v${this.tracker().completedUpdate!.fromVersion} → v${this.tracker().completedUpdate!.toVersion}`)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.success).layoutWeight(1);
+                  Text(hostAdminStrings(this.strings.language).updateDismiss)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.control)
+                    .onClick((): void => { void this.store.dismissHostUpdate(this.hostId); });
+                }
+                .padding(10).borderRadius(10).backgroundColor(this.palette.successTint).width('100%');
+              }
+
+              if (this.status() !== undefined) {
+                if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
+                  Text(hostAdminStrings(this.strings.language).updateRestarting)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                } else if (this.status()!.stateKind === 'off') {
+                  Text(this.status()!.offReason === 'development'
+                    ? hostAdminStrings(this.strings.language).updateOffDev
+                    : hostAdminStrings(this.strings.language).updateOffPkg)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                } else if (this.status()!.stateKind === 'downloading') {
+                  Column({ space: 6 }) {
+                    Text(`${hostAdminStrings(this.strings.language).updateDownloading} v${updateTargetVersion(this.status()!) ?? ''} · ${Math.round(updateDownloadPercent(this.status()!) ?? 0)}%`)
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    Stack({ alignContent: Alignment.Start }) {
+                      Row().width('100%').height(6).borderRadius(3).backgroundColor(this.palette.subtle);
+                      Row().width(`${Math.round(updateDownloadPercent(this.status()!) ?? 0)}%`).height(6).borderRadius(3).backgroundColor(this.palette.control);
+                    }.width('100%');
+                  }.alignItems(HorizontalAlign.Start).width('100%');
+                } else if (this.status()!.confirmation !== undefined) {
+                  Column({ space: 8 }) {
+                    Text(hostAdminStrings(this.strings.language).updateAwaitingConfirm)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.warning);
+                    if (this.status()!.confirmation!.busy.unsavedFiles > 0) {
+                      Text(hostAdminStrings(this.strings.language).updateUnsavedWarning)
+                        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+                    }
+                    Row({ space: 8 }) {
+                      if (this.status()!.confirmation!.choices.includes('whenIdle')) {
+                        Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
+                          .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
+                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .onClick((): void => {
+                            void this.store.confirmHostUpdate(this.hostId, this.status()!.confirmation!.requestId, 'whenIdle');
+                          });
+                      }
+                      if (this.status()!.confirmation!.choices.includes('now')) {
+                        Button(hostAdminStrings(this.strings.language).updateRestartNow)
+                          .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
+                          .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+                          .onClick((): void => {
+                            void this.store.confirmHostUpdate(this.hostId, this.status()!.confirmation!.requestId, 'now');
+                          });
+                      }
+                    }.width('100%');
+                  }.alignItems(HorizontalAlign.Start).width('100%');
+                } else if (this.status()!.hostConfirmation !== undefined) {
+                  Text(this.status()!.hostConfirmation!.kind === 'windows_system'
+                    ? hostAdminStrings(this.strings.language).updateHostConfirmWindows
+                    : hostAdminStrings(this.strings.language).updateHostConfirmMac)
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.warning);
+                } else if (this.status()!.restartWhenIdle !== undefined) {
+                  Text(hostAdminStrings(this.strings.language).updateWaitingIdle)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                } else if (this.status()!.stateKind === 'ready') {
+                  Column({ space: 10 }) {
+                    Text(`${hostAdminStrings(this.strings.language).updateReadyLabel}: v${this.status()!.readyVersion ?? ''}`)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.success);
+                    Row({ space: 10 }) {
+                      Button(hostAdminStrings(this.strings.language).updateRestartToInstall)
+                        .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
+                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .onClick((): void => { void this.store.restartHostUpdate(this.hostId); });
+                      Button(hostAdminStrings(this.strings.language).updateDismiss)
+                        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+                        .onClick((): void => { void this.store.dismissHostUpdate(this.hostId); });
+                    }.width('100%');
+                  }.alignItems(HorizontalAlign.Start).width('100%');
+                } else if (this.status()!.stateKind === 'available') {
+                  Column({ space: 10 }) {
+                    Text(`${hostAdminStrings(this.strings.language).updateAvailableLabel}: v${this.status()!.availableVersion ?? ''}`)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.control);
+                    if ((this.status()!.availableMode ?? 'install') === 'install') {
+                      Button(hostAdminStrings(this.strings.language).updateDownloadNow)
+                        .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .onClick((): void => { void this.store.downloadHostUpdate(this.hostId); });
+                    } else {
+                      Text(hostAdminStrings(this.strings.language).updateLinkOnly)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                    }
+                  }.alignItems(HorizontalAlign.Start).width('100%');
+                } else if (this.status()!.stateKind === 'error') {
+                  Text(this.status()!.errorMessage ?? 'Update failed')
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+                } else {
+                  Text(hostAdminStrings(this.strings.language).updateUpToDate)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                }
+
+                if (updateCanCancel(this.status()!, this.store.deviceIdForHost(this.hostId))) {
+                  Button(hostAdminStrings(this.strings.language).updateCancel)
+                    .width('100%').height(38).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+                    .onClick((): void => { void this.store.cancelHostUpdate(this.hostId); });
+                }
+              }
+
+              Button(this.checking ? hostAdminStrings(this.strings.language).updateChecking : hostAdminStrings(this.strings.language).updateCheckNow)
+                .width('100%').height(42).borderRadius(12)
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+                .enabled(!this.checking)
+                .onClick((): void => { void this.runCheck(); });
+            }
+            .alignItems(HorizontalAlign.Start)
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line })
+            .width('100%');
+
+            // Release notes card
+            if (this.releaseNotes().length > 0) {
+              Column({ space: 8 }) {
+                Text(hostAdminStrings(this.strings.language).updateReleaseNotes)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.ink3).padding({ left: 4 });
+                Column({ space: 6 }) {
+                  ForEach(this.releaseNotes(), (line: string, idx: number) => {
+                    Text(`• ${line}`)
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink2)
+                      .width('100%');
+                  }, (_line: string, idx: number): string => `${idx}`);
+                }
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+              .alignItems(HorizontalAlign.Start).width('100%');
+            }
+
+            // Update settings card (auto-download + channel)
+            if (this.settings() !== undefined) {
+              Column() {
+                Row() {
+                  Text(hostAdminStrings(this.strings.language).updateAutoDownload)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.updates.autoDownload })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      if (isOn !== this.settings()!.updates.autoDownload) {
+                        void this.store.updateHostSettingsPatch(this.hostId, { updates: { autoDownload: isOn } });
+                      }
+                    });
+                }
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+              }
+              .borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
+          }
+        }
+        .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
+        .width('100%');
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}

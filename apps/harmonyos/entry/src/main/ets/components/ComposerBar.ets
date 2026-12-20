@@ -1,0 +1,1390 @@
+// Session composer bar with 1:1 parity to Kettu for iOS:
+// - Plan B1 inline next-message suggestion (`→|` bordered pill, long-press menu, swipe-right & Tab accept)
+// - Desktop-aligned periscope message queue (`ComposerQueue`)
+// - Rewound header with inline `Put back` undo action
+// - Agent handover tab (`SwitchTab`) & Limit-reached switch tab
+// - Inline `@` mentions (`MentionList` for files, browser tabs, terminals/devices, plugins)
+// - Inline `/` slash command autocomplete popup
+// - Inline GitHub PR / Issue link chips & attached `ContentRef` chips
+// - Prompt cache tray indicator & dismissible expired-cache notice
+// - Device-local input preferences (Return-to-send & RunningSendMode Queue vs Send now / steer)
+// - Used / Left plan-limit display mode & keyboard-aware tray folding
+
+import { LengthMetrics } from '@kit.ArkUI';
+import {
+  acceptedSuggestionText,
+  activeSpeed,
+  canDisplaySuggestion,
+  composerControls,
+  extractComposerLinkChips,
+  filterSlashCommands,
+  isBooleanOption,
+  mentionQueryAt,
+  previewSuggestionText,
+  PromptSuggestionState,
+  replaceMentionQuery,
+  resolveHardwareReturnKey,
+  shortPermissionModeLabel,
+  shownEffortName,
+  ultracodeOn,
+  waitingPermission,
+} from '@yuyu/kit';
+import type {
+  ComposerControls,
+  ComposerLinkChip,
+  ConfigChoice,
+  ContentRefItem,
+  HostSummary,
+  MentionQuery,
+  PromptSuggestionVisibilityInput,
+  QueuedMessage,
+  RunningSendMode,
+  SessionBrowserTab,
+  SessionCommand,
+  SessionConfig,
+  SessionProviderView,
+  SessionStatus,
+  SessionSummary,
+  SessionThread,
+  SuggestionHoldToken,
+} from '@yuyu/kit';
+import type { ActiveDraft } from '../state/AppStore';
+import { attachmentsReady } from '../state/AttachmentDraft';
+import type { DraftTile } from '../state/AttachmentDraft';
+import type { HostMobileDevice, HostTerminalInfo } from '../state/LiveSessions';
+import {
+  cachePhase,
+  cacheRemainingMs,
+  formatCacheCountdown,
+  resolvePromptCacheSnapshot,
+} from '../state/PromptCacheModel';
+import type { CacheExpiryPhase, PromptCacheSnapshot } from '../state/PromptCacheModel';
+import { formattedPlanPercent } from '../state/UsageLimitsModel';
+import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
+import type { ThemePalette } from '../theme/Palette';
+import type { YuyuStrings } from '../theme/Strings';
+import { sessionStrings } from '../theme/SessionStrings';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { AgentBubble } from './AgentMark';
+import { AttachmentTray } from './AttachmentTray';
+import type { ProjectIcon } from '@yuyu/kit';
+import { OnlineMark } from './ComposerParts';
+import { ProjectIconMark } from './ProjectIconMark';
+import { ComposerQueue } from './ComposerQueue';
+import { ConnectionMark } from './ConnectionMark';
+import { ContextPie, LimitRing } from './ContextMarks';
+import { YuyuIcon } from './YuyuIcon';
+import { MentionList } from './MentionList';
+import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList';
+import { isFullAccessMode, modeIconOf } from './ModeMenuCard';
+import type { ComposerCardKind, ComposerGeometry } from './NewSessionComposer';
+import { TurnDots } from './TurnDots';
+import { ThemeBackgroundLayer } from './ThemeBackgroundLayer';
+import { UsageFormat } from './UsageFormat';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+const TRAY_PADDING_VP: number = 8;
+const KEYCODE_TAB = 2049;
+const KEYCODE_ENTER = 2054;
+
+interface SuggestionTouch {
+  sessionId: string;
+  text: string;
+  x: number;
+  y: number;
+}
+
+@Component
+export struct ComposerBar {
+  @Prop cardInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  editor: TextAreaController = new TextAreaController();
+  @Prop session: SessionSummary;
+  @Prop thread: SessionThread;
+  @Prop host: HostSummary | undefined = undefined;
+  @ObjectLink draft: ActiveDraft;
+  @Prop queuedSend: string = '';
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  @Prop online: boolean = false;
+  @Prop canSend: boolean = false;
+  @Prop items: DraftTile[] = [];
+  @Prop canAttach: boolean = false;
+  @Prop isDark: boolean = false;
+  @Prop openCard: ComposerCardKind = 'none';
+  @Prop limitPercent: number = -1;
+  @Prop limitLabel: string = '';
+  @Prop limitLevel: 'ok' | 'warn' | 'bad' = 'ok';
+  @Prop limitReached: boolean = false;
+  @Prop planLimitDisplayMode: PlanLimitDisplayMode = 'used';
+  @Prop returnToSend: boolean = false;
+  @Prop runningSendMode: RunningSendMode = 'queue';
+  @Prop supportsSteering: boolean = false;
+  @Prop promptSuggestionsEnabled: boolean = true;
+  @Prop switchingToAgentId: string = '';
+  @Prop switchingToAgentName: string = '';
+  @Prop switchSummarize: boolean = false;
+  @Prop mentionFiles: string[] = [];
+  @Prop browserTabs: SessionBrowserTab[] = [];
+  @Prop sessionTerminals: HostTerminalInfo[] = [];
+  @Prop sessionDevices: HostMobileDevice[] = [];
+  @Prop pluginMentionGroups: PluginMentionGroupResult[] = [];
+  @Prop mentionSearching: boolean = false;
+  @Prop projectIcon: ProjectIcon | undefined = undefined;
+  @Prop projectRepo: boolean = false;
+  @Prop activeProvider: SessionProviderView | null = null;
+  @Prop activeProviderName: string = '';
+  @Prop activeProviderModelName: string = '';
+  @Prop officialDisabled: boolean = false;
+  @Prop hasUsableProvider: boolean = false;
+  @Prop reduceMotion: boolean = false;
+  @State submitting: boolean = false;
+  @State editorFocused: boolean = false;
+  @State pendingRefs: ContentRefItem[] = [];
+  @State suggestionRevision: number = 0;
+  @State cacheNow: number = Date.now();
+  @State dismissedCacheExpiry: number = -1;
+  @State activeMentionQuery: MentionQuery | null = null;
+  @State rewindingPutBack: boolean = false;
+
+  onDraft: (text: string) => void = () => {};
+  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]) => Promise<boolean> = async () => false;
+  onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
+  onCancelSwitchAgent: () => void = () => {};
+  onToggleSwitchSummarize: () => void = () => {};
+  onPutBack: () => Promise<void> = async () => {};
+  onStop: () => Promise<void> = async () => {};
+  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
+  onRemoveHeld: (id: string) => void = () => {};
+  onRemoveAttachment: (key: string) => void = () => {};
+  onAttachProjectFile: (path: string) => Promise<void> = async () => {};
+  onMentionQueryChange: (query: string | null) => void = () => {};
+  onPasteAttachment: (text: string) => boolean = () => false;
+  onResume: () => Promise<void> = async () => {};
+  onCardToggle: (kind: ComposerCardKind) => void = () => {};
+  onOpenInfo: () => void = () => {};
+  @Prop suppressLimitTab: boolean = false;
+  @State private summarizeBeforeColdSend: boolean = false;
+  onCompactBeforeSend: () => Promise<void> = async () => {};
+  onGeometry: (geometry: ComposerGeometry) => void = () => {};
+
+  private suggestionState: PromptSuggestionState = new PromptSuggestionState();
+  private controlsY: number = 0;
+  private trayItemY: number = 0;
+  private composerY: number = 0;
+  private caret: number = 0;
+  private suggestionTouch?: SuggestionTouch;
+  private cacheTimer: number = -1;
+  private lastSessionId: string = '';
+
+  aboutToAppear(): void {
+    this.lastSessionId = this.session.id;
+    this.cacheNow = Date.now();
+    this.cacheTimer = setInterval((): void => {
+      this.cacheNow = Date.now();
+    }, 15000);
+  }
+
+  aboutToDisappear(): void {
+    clearInterval(this.cacheTimer);
+    this.cacheTimer = -1;
+  }
+
+  private syncSessionReset(): void {
+    if (this.lastSessionId !== this.session.id) {
+      this.lastSessionId = this.session.id;
+      this.suggestionState.reset();
+      this.pendingRefs = [];
+      this.activeMentionQuery = null;
+      this.dismissedCacheExpiry = -1;
+      this.summarizeBeforeColdSend = false;
+    }
+  }
+
+  private status(): SessionStatus {
+    return this.thread.status ?? (this.session.phase === 'running' ? 'running' :
+      this.session.phase === 'needs_you' ? 'awaiting_permission' : 'ready');
+  }
+
+  private running(): boolean {
+    return this.status() === 'running' || this.status() === 'awaiting_permission';
+  }
+
+  private hasContent(): boolean {
+    return this.draft.text.trim().length > 0 || this.items.length > 0 || this.pendingRefs.length > 0;
+  }
+
+  private controls(): ComposerControls {
+    return composerControls(
+      this.status(),
+      waitingPermission(this.thread.entries),
+      this.hasContent(),
+      this.canSend && attachmentsReady(this.items) && !this.submitting,
+      this.online,
+      this.thread.queuedMessages,
+      this.thread.queuePaused === true,
+      this.submitting || this.queuedSend.length > 0,
+      this.runningSendMode,
+      this.supportsSteering,
+      this.thread.waitingBackground === true,
+    );
+  }
+
+  // MARK: Plan B1 Inline Next-Message Suggestion
+
+  private rawSuggestion(): string | undefined {
+    this.syncSessionReset();
+    const _rev = this.suggestionRevision;
+    void _rev;
+    if (!this.promptSuggestionsEnabled) return undefined;
+    const raw = this.thread.suggestion;
+    this.suggestionState.observe(raw, this.running());
+    const visibleText = this.suggestionState.visible(raw);
+    if (visibleText === null) return undefined;
+    const visInput: PromptSuggestionVisibilityInput = {
+      isConnected: this.online,
+      status: this.status(),
+      isActivelyRunning: this.running(),
+      origin: this.thread.origin ?? this.session.origin ?? 'user',
+      hasWaitingPermission: waitingPermission(this.thread.entries),
+      hasLimitReached: this.limitReached,
+      isSwitchingAgent: this.switchingToAgentId.length > 0,
+      isRewound: this.thread.rewound !== undefined,
+      hasDraftText: this.draft.text.length > 0,
+      hasAttachments: this.items.length > 0 || this.pendingRefs.length > 0,
+      isPickerOpen: this.openCard !== 'none',
+    };
+    if (this.thread.heldOutside === true || this.submitting) return undefined;
+    return canDisplaySuggestion(visInput) ? visibleText : undefined;
+  }
+
+  private suggestionPreview(): string {
+    const raw = this.rawSuggestion();
+    return raw !== undefined ? (previewSuggestionText(raw) ?? '') : '';
+  }
+
+  private acceptSuggestion(focusEditor: boolean): void {
+    const raw = this.rawSuggestion();
+    if (raw === undefined) return;
+    const accepted = acceptedSuggestionText(raw);
+    if (accepted === null || accepted.length === 0) return;
+    this.onDraft(accepted);
+    this.caret = accepted.length;
+    if (focusEditor) {
+      this.getUIContext().getFocusController().requestFocus('session-reply');
+    }
+    setTimeout((): void => this.editor.caretPosition(accepted.length), 0);
+  }
+
+  private async sendSuggestionNow(): Promise<void> {
+    const raw = this.rawSuggestion();
+    if (raw === undefined || this.submitting) return;
+    const accepted = acceptedSuggestionText(raw);
+    if (accepted === null || accepted.length === 0) return;
+    const holdToken: SuggestionHoldToken = this.suggestionState.beginSend(raw);
+    this.suggestionRevision++;
+    this.submitting = true;
+    try {
+      const ok = await this.onSend(accepted, 'send', []);
+      this.suggestionState.endSend(holdToken, !ok);
+      this.suggestionRevision++;
+    } catch {
+      this.suggestionState.endSend(holdToken, true);
+      this.suggestionRevision++;
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private dismissSuggestion(): void {
+    const raw = this.rawSuggestion();
+    if (raw === undefined) return;
+    this.suggestionState.dismiss(raw);
+    this.suggestionRevision++;
+  }
+
+  private touchEditor(event: TouchEvent): void {
+    event.stopPropagation();
+    const point = event.changedTouches[0];
+    if (event.type === TouchType.Cancel || event.touches.length > 1 || !point) {
+      this.suggestionTouch = undefined;
+    } else if (event.type === TouchType.Down) {
+      const raw = this.rawSuggestion();
+      this.suggestionTouch = raw === undefined ? undefined :
+        { sessionId: this.session.id, text: raw, x: point.windowX, y: point.windowY };
+    } else if (event.type === TouchType.Up) {
+      const start = this.suggestionTouch;
+      this.suggestionTouch = undefined;
+      if (!start || start.sessionId !== this.session.id || start.text !== this.rawSuggestion()) return;
+      // Plan B1: swipe RIGHT on empty composer accepts the suggestion into draft.
+      const right = point.windowX - start.x;
+      if (right < 60 || right < 2 * Math.abs(start.y - point.windowY)) return;
+      this.acceptSuggestion(true);
+    }
+  }
+
+  private handleKeyEvent(event: KeyEvent): void {
+    if (event.type !== KeyType.Down) return;
+    if (event.keyCode === KEYCODE_TAB && this.rawSuggestion() !== undefined) {
+      this.acceptSuggestion(true);
+      return;
+    }
+    if (event.keyCode === KEYCODE_ENTER) {
+      let shiftHeld = false;
+      try {
+        if (event.getModifierKeyState !== undefined) {
+          shiftHeld = event.getModifierKeyState(['Shift']);
+        }
+      } catch {
+        shiftHeld = false;
+      }
+      const action = resolveHardwareReturnKey(
+        this.returnToSend,
+        this.hasContent() && this.canSend,
+        false,
+        shiftHeld,
+        false,
+        false,
+        false,
+      );
+      if (action === 'submit' && !this.submitting) {
+        void this.submit();
+      }
+    }
+  }
+
+  // MARK: Mentions, Slash Commands & Link Chips
+
+  private updateDraft(nextText: string): void {
+    this.onDraft(nextText);
+    const mq = mentionQueryAt(nextText, Math.min(this.caret, nextText.length));
+    const prevQuery = this.activeMentionQuery?.query ?? null;
+    const nextQuery = mq !== null ? mq.query : null;
+    this.activeMentionQuery = mq;
+    if (prevQuery !== nextQuery) {
+      this.onMentionQueryChange(nextQuery);
+    }
+  }
+
+  private handleMentionPick(payload: MentionPickPayload): void {
+    const mq = this.activeMentionQuery;
+    if (mq !== null) {
+      const result = replaceMentionQuery(this.draft.text, mq, payload.replacement);
+      this.onDraft(result.text);
+      this.caret = result.caret;
+      setTimeout((): void => this.editor.caretPosition(result.caret), 0);
+    }
+    this.activeMentionQuery = null;
+    this.onMentionQueryChange(null);
+    if (payload.projectFilePath !== undefined && payload.projectFilePath.length > 0) {
+      void this.onAttachProjectFile(payload.projectFilePath);
+    }
+    if (payload.ref !== undefined) {
+      const ref = payload.ref;
+      const key = this.refKey(ref);
+      if (!this.pendingRefs.some((existing: ContentRefItem): boolean => this.refKey(existing) === key)) {
+        this.pendingRefs = this.pendingRefs.concat(ref);
+      }
+    }
+  }
+
+  private refKey(ref: ContentRefItem): string {
+    return `${ref.kind}:${ref.id}:${ref.pluginId ?? ''}:${ref.source ?? ''}`;
+  }
+
+  private removePendingRef(key: string): void {
+    this.pendingRefs = this.pendingRefs.filter((r: ContentRefItem): boolean => this.refKey(r) !== key);
+  }
+
+  private matchingSlashCommands(): SessionCommand[] {
+    if (this.activeMentionQuery !== null) return [];
+    const commands = this.thread.commands ?? [];
+    if (commands.length === 0) return [];
+    return filterSlashCommands(this.draft.text, commands).slice(0, 6);
+  }
+
+  private composerLinkChips(): ComposerLinkChip[] {
+    return extractComposerLinkChips(this.draft.text);
+  }
+
+  // MARK: Prompt Cache
+
+  private cacheSnapshot(): PromptCacheSnapshot {
+    return resolvePromptCacheSnapshot(this.thread, this.session, null);
+  }
+
+  private currentCachePhase(): CacheExpiryPhase | null {
+    const expiry = this.cacheSnapshot().expiry;
+    return expiry !== null ? cachePhase(expiry, this.cacheNow) : null;
+  }
+
+  private cacheCountdownText(): string {
+    const expiry = this.cacheSnapshot().expiry;
+    if (expiry === null) return '';
+    return formatCacheCountdown(cacheRemainingMs(expiry, this.cacheNow));
+  }
+
+  private shouldShowExpiredCachePop(): boolean {
+    if (this.draft.text.trim().length === 0) return false;
+    const snap = this.cacheSnapshot();
+    const expiry = snap.expiry;
+    if (expiry === null || expiry.expiresAt === null) return false;
+    if (cachePhase(expiry, this.cacheNow) !== 'expired') return false;
+    return this.dismissedCacheExpiry !== expiry.expiresAt;
+  }
+
+  // MARK: Paste & Submission
+
+  private pasteAttachment(text: string, event: PasteEvent): void {
+    if (event.preventDefault !== undefined && text.length > 10000 && this.canAttach && this.onPasteAttachment(text)) {
+      event.preventDefault();
+    }
+  }
+
+  private pasteAsText(key: string): void {
+    const tile = this.items.find((item: DraftTile): boolean => item.key === key);
+    if (tile?.pasted === undefined) return;
+    const at = Math.max(0, Math.min(this.caret, this.draft.text.length));
+    this.onDraft(this.draft.text.slice(0, at) + tile.pasted + this.draft.text.slice(at));
+    this.onRemoveAttachment(key);
+    const nextCaret = at + tile.pasted.length;
+    setTimeout((): void => this.editor.caretPosition(nextCaret), 0);
+  }
+
+  private actionLabel(): string {
+    const copy = sessionStrings(this.strings.language);
+    switch (this.controls().action) {
+      case 'stop': return this.strings.composerStop;
+      case 'queue': return this.strings.composerQueue;
+      case 'steer': return this.supportsSteering ? copy.queueSteerAction : copy.sendNow;
+      case 'deny': return copy.denyAndSend;
+      case 'sendQueued': return copy.sendNow;
+      default: return this.strings.composerSend;
+    }
+  }
+
+  private placeholder(): string {
+    const copy = sessionStrings(this.strings.language);
+    if (this.rawSuggestion() !== undefined) return '';
+    if (this.status() === 'starting') return copy.starting.replace('{agent}', this.session.agentName);
+    if (waitingPermission(this.thread.entries)) return copy.answerInstead.replace('{agent}', this.session.agentName);
+    return copy.reply;
+  }
+
+  private async submit(): Promise<void> {
+    if (this.switchingToAgentId.length > 0) {
+      if (this.submitting || !this.hasContent() || !this.online) return;
+      const refsToSend = this.pendingRefs.slice();
+      this.submitting = true;
+      try {
+        const ok = await this.onSwitchAgentSend(this.draft.text, refsToSend);
+        if (ok) this.pendingRefs = [];
+      } finally {
+        this.submitting = false;
+      }
+      return;
+    }
+    const control = this.controls();
+    if (this.submitting || !control.enabled) return;
+    const refsToSend = this.pendingRefs.slice();
+    this.submitting = true;
+    try {
+      if (control.action === 'stop') {
+        await this.onStop();
+      } else if (control.action === 'sendQueued' && control.item !== undefined) {
+        await this.onQueue(control.item, 'sendNow');
+      } else {
+        if (this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online) {
+          this.summarizeBeforeColdSend = false;
+          try {
+            await this.onCompactBeforeSend();
+          } catch { /* Continue sending user prompt even if compact fails. */ }
+        }
+        const sendMode: 'send' | 'now' | 'deny' =
+          control.action === 'deny' ? 'deny' : control.action === 'steer' ? 'now' : 'send';
+        const ok = await this.onSend(this.draft.text, sendMode, refsToSend);
+        if (ok) this.pendingRefs = [];
+      }
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private async sendDraft(action: 'send' | 'now'): Promise<void> {
+    if (!this.canSend || this.submitting || !this.hasContent() || !attachmentsReady(this.items) ||
+      (action === 'now' && !this.online)) return;
+    const refsToSend = this.pendingRefs.slice();
+    this.submitting = true;
+    try {
+      const ok = await this.onSend(this.draft.text, action, refsToSend);
+      if (ok) this.pendingRefs = [];
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private async handlePutBack(): Promise<void> {
+    if (this.rewindingPutBack || !this.online) return;
+    this.rewindingPutBack = true;
+    try {
+      await this.onPutBack();
+    } finally {
+      this.rewindingPutBack = false;
+    }
+  }
+
+  // MARK: Config Chips & Metrics
+
+  private config(): SessionConfig[] {
+    return this.thread.config ?? [];
+  }
+
+  private modeOption(): SessionConfig | undefined {
+    return this.config().find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
+  }
+
+  private modelOption(): SessionConfig | undefined {
+    return this.config().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
+  }
+
+  private modeChipValue(): string {
+    const option = this.modeOption();
+    return typeof option?.value === 'string' ? option.value : '';
+  }
+
+  private modeChipName(): string {
+    const option = this.modeOption();
+    if (option === undefined) return '';
+    const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
+    return choice?.name ?? String(option.value);
+  }
+
+  private hasSessionTurns(): boolean {
+    if (this.thread.older !== undefined) return true;
+    for (let i = 0; i < this.thread.entries.length; i++) {
+      if (this.thread.entries[i].kind === 'user') return true;
+    }
+    return false;
+  }
+
+  private noModelSourcesActive(): boolean {
+    return this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider && !this.hasSessionTurns();
+  }
+
+  private modelChipName(): string {
+    if (this.activeProvider !== null) {
+      return this.activeProviderModelName.length > 0 ? this.activeProviderModelName : this.activeProvider.model;
+    }
+    if (this.noModelSourcesActive()) {
+      return providersThemesStrings(this.strings.language).providersNoModelSourcesBadge;
+    }
+    const option = this.modelOption();
+    if (option === undefined) return this.session.agentName;
+    const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
+    return choice?.name ?? this.session.model;
+  }
+
+  private speedBadge(): string | null {
+    const speed = activeSpeed(this.config());
+    if (speed === null) return null;
+    return speed.ultrafast ? 'ultrafast' : 'fast';
+  }
+
+  private speedLabel(): string {
+    return activeSpeed(this.config())?.label ?? '';
+  }
+
+  private effortName(): string {
+    const effort = this.config().find((option: SessionConfig): boolean => option.category === 'thought_level' && !isBooleanOption(option));
+    if (effort === undefined) return '';
+    return shownEffortName(effort) ?? '';
+  }
+
+  private hasContext(): boolean {
+    const usage = this.thread.usage;
+    if (usage !== undefined && (usage.size > 0 || usage.pending === true)) return true;
+    return (this.thread.contextPercent ?? this.session.contextPercent) > 0;
+  }
+
+  private contextPending(): boolean {
+    return this.thread.usage?.pending === true;
+  }
+
+  private contextShare(): number {
+    if (this.contextPending()) return 0;
+    const usage = this.thread.usage;
+    if (usage !== undefined && usage.size > 0) {
+      return Math.min(1, Math.max(0, usage.used / usage.size));
+    }
+    const percent = this.thread.contextPercent ?? this.session.contextPercent;
+    return Math.min(1, Math.max(0, percent / 100));
+  }
+
+  private hasPlanLimit(): boolean {
+    if (this.activeProvider !== null || this.officialDisabled) return false;
+    return this.online && this.limitPercent >= 0;
+  }
+
+  private shownLimitText(): string {
+    const usedPct = this.limitReached ? 100 : this.limitPercent;
+    return formattedPlanPercent(usedPct, this.planLimitDisplayMode);
+  }
+
+  private measure(): void {
+    this.onGeometry({ controlsY: this.controlsY, trayItemY: this.trayItemY, composerY: this.composerY });
+  }
+
+  // MARK: Menus
+
+  @Builder
+  private SendActions() {
+    Menu() {
+      MenuItem({ content: this.supportsSteering
+        ? sessionStrings(this.strings.language).queueSteerAction
+        : sessionStrings(this.strings.language).sendNow })
+        .enabled(this.online && this.canSend && !this.submitting && this.hasContent() && attachmentsReady(this.items))
+        .onClick((): void => { void this.sendDraft('now'); });
+      MenuItem({ content: this.strings.composerQueue })
+        .enabled(this.canSend && !this.submitting && this.hasContent() && attachmentsReady(this.items))
+        .onClick((): void => { void this.sendDraft('send'); });
+    }
+  }
+
+  @Builder
+  private SuggestionMenu() {
+    Menu() {
+      MenuItem({ content: sessionStrings(this.strings.language).suggestionEditThis })
+        .onClick((): void => { this.acceptSuggestion(true); });
+      MenuItem({ content: sessionStrings(this.strings.language).suggestionSendNow })
+        .enabled(this.online && this.canSend && !this.submitting)
+        .onClick((): void => { void this.sendSuggestionNow(); });
+      MenuItem({ content: sessionStrings(this.strings.language).suggestionDismiss })
+        .onClick((): void => { this.dismissSuggestion(); });
+    }
+  }
+
+  // MARK: Floating Popups & Attached Tabs Above Composer
+
+  @Builder
+  private SlashPopup() {
+    Column({ space: 2 }) {
+      ForEach(this.matchingSlashCommands(), (cmd: SessionCommand) => {
+        Row({ space: 8 }) {
+          Text(`/${cmd.name}`)
+            .fontSize(scaledFont(13.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink);
+          if (cmd.description.length > 0) {
+            Text(cmd.description)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .borderRadius(10)
+        .onClick((): void => {
+          const filled = `/${cmd.name} `;
+          this.onDraft(filled);
+          this.caret = filled.length;
+          setTimeout((): void => this.editor.caretPosition(filled.length), 0);
+        });
+      }, (cmd: SessionCommand): string => cmd.name);
+    }
+    .width('100%')
+    .padding(4)
+    .borderRadius(16)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .shadow({ radius: 14, color: '#20000000', offsetY: -3 });
+  }
+
+  @Builder
+  private CacheExpiredPop() {
+    Column({ space: 7 }) {
+      Row({ space: 10 }) {
+        YuyuIcon({ icon: 'timer', iconSize: 15, tint: this.palette.warning });
+        Column({ space: 1 }) {
+          Text(sessionStrings(this.strings.language).cacheColdTitle)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+          Text(sessionStrings(this.strings.language).cacheColdBody.replace(
+            '{tokens}',
+            UsageFormat.count(this.cacheSnapshot().cachedContextTokens, this.strings.language),
+          ))
+            .fontSize(scaledFont(11.5, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .maxLines(2);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+        Stack() {
+          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+        }
+        .width(24)
+        .height(24)
+        .onClick((): void => {
+          const exp = this.cacheSnapshot().expiry?.expiresAt;
+          if (exp !== undefined && exp !== null) this.dismissedCacheExpiry = exp;
+          this.summarizeBeforeColdSend = false;
+        });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top);
+
+      Row({ space: 8 }) {
+        YuyuIcon({ icon: 'compact', iconSize: 13, tint: this.summarizeBeforeColdSend ? this.palette.control : this.palette.ink3 });
+        Text(sessionStrings(this.strings.language).cacheSummarizeFirst)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.summarizeBeforeColdSend ? this.palette.control : this.palette.ink2)
+          .layoutWeight(1);
+        Toggle({ type: ToggleType.Switch, isOn: this.summarizeBeforeColdSend })
+          .selectedColor(this.palette.switchOn)
+          .onChange((isOn: boolean): void => { this.summarizeBeforeColdSend = isOn; });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+    }
+    .width('100%')
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .borderRadius(14)
+    .backgroundColor(this.palette.warningTint)
+    .border({ width: 0.5, color: this.palette.line });
+  }
+
+  @Builder
+  private SwitchAgentTab() {
+    Row({ space: 8 }) {
+      AgentBubble({
+        agentId: this.switchingToAgentId,
+        agentName: this.switchingToAgentName || this.switchingToAgentId,
+        isDark: this.isDark,
+        bubbleColor: this.palette.card,
+        ink: this.palette.ink,
+        bubbleSize: 20,
+      });
+      Text(sessionStrings(this.strings.language).switchAgentTabTitle.replace(
+        '{agent}',
+        this.switchingToAgentName || this.switchingToAgentId,
+      ))
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+
+      Row({ space: 4 }) {
+        YuyuIcon({
+          icon: this.switchSummarize ? 'check-circle' : 'compact',
+          iconSize: 13,
+          tint: this.switchSummarize ? this.palette.control : this.palette.ink3,
+        });
+        Text(sessionStrings(this.strings.language).switchAgentSummarize)
+          .fontSize(scaledFont(11.5, this.textSizeIndex))
+          .fontColor(this.switchSummarize ? this.palette.control : this.palette.ink3);
+      }
+      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+      .borderRadius(8)
+      .backgroundColor(this.switchSummarize ? this.palette.controlTint : this.palette.card)
+      .onClick((): void => this.onToggleSwitchSummarize());
+
+      Stack() {
+        YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+      }
+      .width(24)
+      .height(24)
+      .onClick((): void => this.onCancelSwitchAgent());
+    }
+    .width('100%')
+    .padding({ left: 12, right: 8, top: 7, bottom: 7 })
+    .borderRadius({ topLeft: 16, topRight: 16 })
+    .backgroundColor(this.palette.subtle)
+    .border({ width: { top: 0.5, left: 0.5, right: 0.5 }, color: this.palette.line });
+  }
+
+  @Builder
+  private LimitSwitchTab() {
+    Row({ space: 8 }) {
+      YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
+      Text(sessionStrings(this.strings.language).limitTabPrompt)
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+      Text(sessionStrings(this.strings.language).limitTabSwitch)
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.control)
+        .padding({ left: 6, right: 4, top: 3, bottom: 3 })
+        .onClick((): void => this.onCardToggle('model'));
+    }
+    .width('100%')
+    .padding({ left: 12, right: 10, top: 7, bottom: 7 })
+    .borderRadius({ topLeft: 16, topRight: 16 })
+    .backgroundColor(this.palette.attTint)
+    .border({ width: { top: 0.5, left: 0.5, right: 0.5 }, color: this.palette.attRing });
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      // Inline `@` mention popup
+      if (this.activeMentionQuery !== null) {
+        Column() {
+          MentionList({
+            query: this.activeMentionQuery.query,
+            files: this.mentionFiles,
+            browserTabs: this.browserTabs,
+            terminals: this.sessionTerminals,
+            devices: this.sessionDevices,
+            pluginGroups: this.pluginMentionGroups,
+            searching: this.mentionSearching,
+            palette: this.palette,
+            language: this.strings.language,
+            textSizeIndex: this.textSizeIndex,
+            onPick: (payload: MentionPickPayload): void => this.handleMentionPick(payload),
+          });
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, bottom: 6 });
+      } else if (this.matchingSlashCommands().length > 0) {
+        Column() {
+          this.SlashPopup();
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, bottom: 6 });
+      }
+
+      // Dismissible expired-cache notice while typing
+      if (this.shouldShowExpiredCachePop()) {
+        Column() {
+          this.CacheExpiredPop();
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, bottom: 6 });
+      }
+
+      // Desktop-aligned periscope message queue stack
+      ComposerQueue({
+        queuedMessages: this.thread.queuedMessages,
+        heldMessages: this.draft.held,
+        queuePaused: this.thread.queuePaused === true,
+        queuedSend: this.queuedSend,
+        online: this.online,
+        supportsSteering: this.supportsSteering,
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.textSizeIndex,
+        onQueue: this.onQueue,
+        onRemoveHeld: this.onRemoveHeld,
+        onResume: this.onResume,
+      });
+
+      // Attached tabs above composer card (agent handover or reached limit)
+      if (this.switchingToAgentId.length > 0) {
+        Column() {
+          this.SwitchAgentTab();
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16 });
+      } else if (this.limitReached && !this.running() && this.online && !this.suppressLimitTab) {
+        Column() {
+          this.LimitSwitchTab();
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16 });
+      }
+
+      // Composer tray + card
+      Column() {
+        Stack({ alignContent: Alignment.TopStart }) {
+          ThemeBackgroundLayer({
+            region: 'composer',
+            isDark: this.isDark,
+            reduceMotion: this.reduceMotion,
+          });
+          Column({ space: 0 }) {
+          // Rewound undo header (`Rewound N turns` + `Put back`)
+          if (this.thread.rewound !== undefined) {
+            Row({ space: 8 }) {
+              YuyuIcon({ icon: 'undo', iconSize: 13, tint: this.palette.att });
+              Text(this.thread.rewound.turns === 1
+                ? sessionStrings(this.strings.language).rewoundBannerOne
+                : sessionStrings(this.strings.language).rewoundBannerMany.replace('{count}', String(this.thread.rewound.turns)))
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .layoutWeight(1);
+              if (this.rewindingPutBack) {
+                TurnDots({ phase: 'edit', color: this.palette.control, dotGridSize: 14 });
+              } else {
+                Text(sessionStrings(this.strings.language).putBackAction)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control)
+                  .padding({ left: 8, right: 4, top: 3, bottom: 3 })
+                  .onClick((): void => { void this.handlePutBack(); });
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 6, bottom: 7 })
+            .backgroundColor(this.palette.attTint);
+            Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
+          }
+
+          if (this.items.length > 0) {
+            AttachmentTray({
+              items: this.items,
+              palette: this.palette,
+              strings: this.strings,
+              textSizeIndex: this.textSizeIndex,
+              onRemoveAttachment: (key: string): void => this.onRemoveAttachment(key),
+              onPasteAsText: (key: string): void => this.pasteAsText(key),
+            });
+          }
+
+          // Pending ContentRef chips (@page:, @terminal, @device, @plugin) & inline GitHub PR/Issue chips
+          if (this.pendingRefs.length > 0 || this.composerLinkChips().length > 0) {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.pendingRefs, (ref: ContentRefItem) => {
+                  Row({ space: 5 }) {
+                    YuyuIcon({
+                      icon: ref.kind === 'page' ? 'browser' : ref.kind === 'terminal' ? 'terminal' :
+                        ref.kind === 'device' ? 'phone' : 'plug',
+                      iconSize: 12,
+                      tint: this.palette.control,
+                    });
+                    Text(ref.name)
+                      .fontSize(scaledFont(11.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .maxLines(1)
+                      .constraintSize({ maxWidth: 140 })
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
+                      .onClick((): void => this.removePendingRef(this.refKey(ref)));
+                  }
+                  .padding({ left: 8, right: 7, top: 4, bottom: 4 })
+                  .borderRadius(9)
+                  .backgroundColor(this.palette.controlTint);
+                }, (ref: ContentRefItem): string => this.refKey(ref));
+
+                ForEach(this.composerLinkChips(), (chip: ComposerLinkChip) => {
+                  Row({ space: 4 }) {
+                    YuyuIcon({
+                      icon: chip.kind === 'pr' ? 'pr' : 'github',
+                      iconSize: 12,
+                      tint: this.palette.ink2,
+                    });
+                    Text(chip.label)
+                      .fontSize(scaledFont(11.5, this.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink2)
+                      .maxLines(1);
+                  }
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(9)
+                  .backgroundColor(this.palette.subtle)
+                  .border({ width: 0.5, color: this.palette.line });
+                }, (chip: ComposerLinkChip): string => chip.url);
+              }
+              .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%');
+          }
+
+          // TextArea + Plan B1 inline suggestion overlay (`→|` bordered pill, zero "Tab" text)
+          Stack({ alignContent: Alignment.TopStart }) {
+            TextArea({ placeholder: this.placeholder(), text: this.draft.text, controller: this.editor })
+              .id('session-reply')
+              .fontSize(scaledFont(16, this.textSizeIndex))
+              .fontColor(this.palette.ink)
+              .placeholderColor(this.palette.faint)
+              .backgroundColor(Color.Transparent)
+              .enterKeyType(this.returnToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
+              .constraintSize({ minHeight: 53, maxHeight: 160 })
+              .width('100%')
+              .padding({ left: 14, right: 14, bottom: 2 })
+              .onFocus((): void => { this.editorFocused = true; })
+              .onBlur((): void => { this.editorFocused = false; })
+              .onTouch((event: TouchEvent): void => this.touchEditor(event))
+              .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event))
+              .onSubmit((): void => {
+                if (this.returnToSend && !this.submitting) {
+                  void this.submit();
+                }
+              })
+              .onTextSelectionChange((_start: number, end: number): void => {
+                this.caret = end;
+                const mq = mentionQueryAt(this.draft.text, Math.min(end, this.draft.text.length));
+                const prevQuery = this.activeMentionQuery?.query ?? null;
+                const nextQuery = mq !== null ? mq.query : null;
+                this.activeMentionQuery = mq;
+                if (prevQuery !== nextQuery) this.onMentionQueryChange(nextQuery);
+              })
+              .onPaste((text: string, event: PasteEvent): void => this.pasteAttachment(text, event))
+              .onChange((text: string): void => this.updateDraft(text));
+
+            if (this.rawSuggestion() !== undefined) {
+              Row({ space: 8 }) {
+                Text(this.suggestionPreview())
+                  .fontSize(scaledFont(16, this.textSizeIndex))
+                  .lineHeight(scaledFont(22, this.textSizeIndex))
+                  .fontColor(this.palette.faint)
+                  .maxLines(3)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                  .hitTestBehavior(HitTestMode.None);
+
+                // Plan B1 trailing 28×22vp bordered pill containing `→|` (`arrow-right-to-line`), no "Tab" text!
+                Stack({ alignContent: Alignment.Center }) {
+                  YuyuIcon({ icon: 'arrow-right-to-line', iconSize: 13, tint: this.palette.ink3 });
+                }
+                .width(28)
+                .height(22)
+                .borderRadius(7.5)
+                .backgroundColor(this.palette.card)
+                .border({ width: 0.75, color: this.palette.lineStrong })
+                .responseRegion({ x: -8, y: -8, width: 44, height: 38 })
+                .accessibilityText(sessionStrings(this.strings.language).suggestionEditThis)
+                .onClick((): void => { this.acceptSuggestion(true); })
+                .bindContextMenu(this.SuggestionMenu, ResponseType.LongPress);
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Bottom)
+              .padding({ left: 16, right: 14, top: 9, bottom: 8 })
+              .hitTestBehavior(HitTestMode.Transparent);
+            }
+          }
+          .width('100%');
+
+          // Bottom controls row inside composer card
+          Row({ space: 4 }) {
+            this.AttachButton();
+            this.ModeChip();
+            Row() {
+              this.ModelChip();
+            }
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.End);
+            if (this.controls().separateStop) {
+              Row() {
+                YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.ink3 });
+              }
+              .width(30)
+              .height(34)
+              .justifyContent(FlexAlign.Center)
+              .accessibilityText(this.strings.composerStop)
+              .opacity(this.controls().stopEnabled ? 1 : 0.45)
+              .onClick((): void => {
+                if (this.controls().stopEnabled) void this.onStop();
+              });
+            }
+            Row() {
+              Stack({ alignContent: Alignment.Center }) {
+                if (this.submitting) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
+                } else {
+                  YuyuIcon({
+                    icon: this.controls().action === 'stop' ? 'stop' :
+                      this.controls().action === 'queue' ? 'clock' : 'send-up',
+                    iconSize: this.controls().action === 'stop' ? 15 : 17,
+                    tint: (this.controls().enabled || (this.switchingToAgentId.length > 0 && this.hasContent() && this.online)) &&
+                      this.controls().action !== 'stop'
+                      ? this.palette.primaryInk : this.palette.threadFaint,
+                  });
+                }
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(
+                (this.controls().enabled || (this.switchingToAgentId.length > 0 && this.hasContent() && this.online)) &&
+                this.controls().action !== 'stop'
+                  ? this.palette.primaryBg : this.palette.selected,
+              );
+            }
+            .onClick((): void => {
+              if (!this.submitting) void this.submit();
+            })
+            .enabled((this.controls().enabled || (this.switchingToAgentId.length > 0 && this.hasContent() && this.online)) && !this.submitting)
+            .accessibilityText(this.actionLabel())
+            .bindContextMenu(this.SendActions, ResponseType.LongPress);
+          }
+          .width('100%')
+          .padding({ left: 8, right: 8, bottom: 8 })
+          .onAreaChange((_old: Area, next: Area): void => {
+            this.controlsY = Number(next.globalPosition.y);
+            this.measure();
+          });
+          }
+          .width('100%')
+          .padding({ top: this.thread.rewound !== undefined ? 0 : 7 });
+        }
+        .width('100%')
+        .backgroundColor(this.palette.composerBg)
+        .borderRadius(this.palette.radii.composerCard)
+        .border({ width: 0.5, color: this.palette.composerBorder })
+        .shadow({ radius: 6, color: '#12000000', offsetY: 2 })
+        .clip(true);
+
+        // Keyboard-aware tray folding: fold host/project tray row while editor is focused
+        if (!this.editorFocused) {
+          Row({ space: 8 }) {
+            Row({ space: 6 }) {
+              Stack({ alignContent: Alignment.BottomEnd }) {
+                YuyuIcon({ icon: this.host?.platform === 'win32' ? 'windows' : 'computer', iconSize: 13, tint: this.palette.ink3 });
+                ConnectionMark({ signal: this.host?.signal ?? (this.online ? 'connected' : 'offline'), palette: this.palette, dotSize: 5 });
+              }
+              Text(this.session.hostName)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: this.hasPlanLimit() ? 64 : 86 });
+            }
+            .flexShrink(0)
+            .onAreaChange((_old: Area, next: Area): void => {
+              this.trayItemY = Number(next.globalPosition.y);
+              this.measure();
+            });
+            Row({ space: 6 }) {
+              ProjectIconMark({
+                icon: this.session.scratch === true || this.session.projectName.length === 0 ? undefined : this.projectIcon,
+                markSize: 15,
+                fallbackKind: this.session.scratch === true || this.session.projectName.length === 0 ? 'dashed' : 'folder',
+                repo: this.session.scratch === true ? false : this.projectRepo,
+                defaultIconTint: this.palette.ink3,
+                palette: this.palette,
+              });
+              Text(this.session.scratch === true || this.session.projectName.length === 0
+                ? this.strings.homeNoProject : this.session.projectName)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+            }
+            .layoutWeight(1)
+            .clip(true);
+
+            if (!this.online && this.canSend) {
+              Text(sessionStrings(this.strings.language).whenConnected)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .flexShrink(0);
+            } else if (this.hasPlanLimit() || this.hasContext() || this.currentCachePhase() !== null) {
+              Row({ space: 8 }) {
+                // Prompt cache tray indicator (warm/ending countdown or cold dot)
+                if (this.currentCachePhase() !== null) {
+                  Row({ space: 3 }) {
+                    YuyuIcon({
+                      icon: 'timer',
+                      iconSize: 13,
+                      tint: this.currentCachePhase() === 'warm'
+                        ? this.palette.ok
+                        : this.currentCachePhase() === 'ending'
+                          ? this.palette.att
+                          : this.palette.warning,
+                    });
+                    if (this.currentCachePhase() !== 'expired') {
+                      Text(this.cacheCountdownText())
+                        .fontSize(scaledFont(11.5, this.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY)
+                        .fontColor(this.palette.ink3)
+                        .maxLines(1);
+                    }
+                  }
+                  .constraintSize({ minHeight: 34 })
+                  .alignItems(VerticalAlign.Center)
+                  .onClick((): void => this.onOpenInfo());
+                }
+
+                if (this.hasPlanLimit()) {
+                  Row({ space: 5 }) {
+                    LimitRing({
+                      percent: this.limitReached ? 100 : this.limitPercent,
+                      level: this.limitLevel,
+                      showRemaining: this.planLimitDisplayMode === 'left',
+                      ringSize: 16,
+                      strokeWidth: 2.5,
+                      palette: this.palette,
+                    });
+                    Text(this.shownLimitText())
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink2)
+                      .maxLines(1);
+                  }
+                  .constraintSize({ minHeight: 34 })
+                  .alignItems(VerticalAlign.Center)
+                  .accessibilityGroup(true)
+                  .accessibilityText(this.limitLabel.length > 0 ? `${this.limitLabel} ${this.shownLimitText()}` : this.shownLimitText())
+                  .onClick((): void => this.onOpenInfo());
+                }
+                if (this.hasContext()) {
+                  Row({ space: 5 }) {
+                    ContextPie({
+                      share: this.contextShare(),
+                      pieSize: 16,
+                      palette: this.palette,
+                    });
+                    Text(this.contextPending() ? '—' : `${Math.round(this.contextShare() * 100)}%`)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink2)
+                      .maxLines(1);
+                  }
+                  .constraintSize({ minHeight: 34 })
+                  .alignItems(VerticalAlign.Center)
+                  .accessibilityGroup(true)
+                  .accessibilityText(this.contextPending()
+                    ? sessionStrings(this.strings.language).session
+                    : `${Math.round(this.contextShare() * 100)}%`)
+                  .onClick((): void => this.onOpenInfo());
+                }
+              }
+              .flexShrink(0)
+              .opacity(this.online ? 1 : 0.45);
+            }
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 34 })
+          .padding({ left: 18, right: 18 })
+          .alignItems(VerticalAlign.Center);
+        }
+      }
+      .width('100%')
+      .padding({ left: TRAY_PADDING_VP, right: TRAY_PADDING_VP, bottom: 2 })
+      .borderRadius(30)
+      .backgroundColor(this.palette.tray)
+      .onAreaChange((_old: Area, next: Area): void => {
+        this.composerY = Number(next.globalPosition.y);
+        this.measure();
+      });
+    }
+    .width('100%')
+    .padding({
+      left: Math.max(0, this.cardInset - TRAY_PADDING_VP),
+      right: Math.max(0, this.cardInset - TRAY_PADDING_VP),
+      bottom: this.bottomInset,
+    })
+    .backgroundColor(this.palette.app);
+  }
+
+  // MARK: The controls
+
+  @Builder
+  private AttachButton() {
+    Row() {
+      YuyuIcon({ icon: 'plus', iconSize: 20, tint: this.palette.threadMuted });
+    }
+    .width(34)
+    .height(34)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(10)
+    .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
+    .onClick((): void => this.onCardToggle('commands'))
+    .accessibilityText(sessionStrings(this.strings.language).addAttachment);
+  }
+
+  @Builder
+  private ModeChip() {
+    if (this.modeOption() !== undefined) {
+      Row({ space: 4 }) {
+        YuyuIcon({
+          icon: modeIconOf(this.modeChipValue(), this.modeChipName()),
+          iconSize: 18,
+          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
+        });
+        Text(shortPermissionModeLabel(this.modeChipValue(), this.modeChipName(), this.strings.language))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 90 });
+      }
+      .constraintSize({ minHeight: 34 })
+      .padding({ left: 4, right: 4 })
+      .borderRadius(10)
+      .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
+      .onClick((): void => this.onCardToggle('mode'))
+      .accessibilityText(sessionStrings(this.strings.language).mode);
+    }
+  }
+
+  @Builder
+  private ModelChip() {
+    Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(4) } }) {
+      OnlineMark({
+        agentId: this.session.agentId,
+        agentName: this.session.agentName,
+        markSize: 16,
+        online: this.online,
+        isDark: this.isDark,
+        cardColor: this.palette.card,
+      }).flexShrink(0);
+      if (this.activeProvider !== null && this.activeProviderName.length > 0) {
+        Text(this.activeProviderName)
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+          .borderRadius(5)
+          .backgroundColor(this.palette.subtle)
+          .maxLines(1)
+          .constraintSize({ maxWidth: 82 })
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      Text(this.modelChipName())
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.noModelSourcesActive() ? this.palette.warning : this.palette.ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
+      if (this.speedBadge() !== null) {
+        Row({ space: 2.5 }) {
+          YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
+          Text(this.speedLabel())
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control);
+        }
+        .padding({ left: 5, right: 5 })
+        .height(18)
+        .borderRadius(5)
+        .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
+      } else if (this.effortName().length > 0 && !ultracodeOn(this.config())) {
+        Text(this.effortName())
+          .fontSize(14)
+          .fontColor(this.palette.threadMuted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1);
+      }
+      YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
+    }
+    .width('auto').height(34)
+    .padding({ left: 4, right: 4 })
+    .borderRadius(10)
+    .clip(true)
+    .backgroundColor(this.openCard === 'model' ? this.palette.subtle : Color.Transparent)
+    .onClick((): void => this.onCardToggle('model'))
+    .accessibilityText(sessionStrings(this.strings.language).model);
+  }
+}

@@ -1,0 +1,595 @@
+// Shared form sections for NewRoutinePage and RoutinePage, ported 1:1 from
+// Kettu for iOS RoutineForm.swift:
+// - RoutineWhereRows (Computer, Project with custom ProjectIconMark, Agent, Model, Effort
+//   respecting AgentStartOptions.noLevels)
+// - RoutineScopeRows (Read / Edit / Run commands + Web access toggle)
+// - RoutineTimeLimitRow (time limit presets)
+
+import {
+  showingConfigOptions,
+} from '@yuyu/kit';
+import type {
+  ConfigChoice,
+  HostSummary,
+  PermissionScope,
+  PermissionScopeLevel,
+  Project,
+  RoutineOption,
+  SessionConfig,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { AgentStartOptions } from '../state/BotProtocol';
+import type { LiveAgent } from '../state/LiveSessions';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import {
+  formatTimeLimitMinutes,
+  routineCopy,
+  routineScopeDetail,
+  routineScopeTitle,
+} from '../theme/RoutineStrings';
+import { YuyuIcon } from './YuyuIcon';
+import { ProjectIconMark } from './ProjectIconMark';
+
+export interface RoutineWhereSelection {
+  hostId: string;
+  projectPath: string | null;
+  agentId: string;
+  options: RoutineOption[];
+}
+
+const TIME_LIMIT_PRESETS: number[] = [15, 30, 60, 120, 240];
+const SCOPE_LEVELS: PermissionScopeLevel[] = ['read', 'edit', 'commands'];
+
+export function optionValue(options: RoutineOption[], id: string): string {
+  for (let i = 0; i < options.length; i++) {
+    if (options[i].id === id) return String(options[i].value);
+  }
+  return '';
+}
+
+export function withRoutineOption(options: RoutineOption[], id: string, value: string | null): RoutineOption[] {
+  const next: RoutineOption[] = [];
+  for (let i = 0; i < options.length; i++) {
+    if (options[i].id !== id) next.push(options[i]);
+  }
+  if (value !== null && value.length > 0) {
+    next.push({ id, value });
+  }
+  return next;
+}
+
+function findStartOptions(store: AppStore, hostId: string, agentId: string): AgentStartOptions | undefined {
+  const list = store.agentOptionsByHost[hostId] ?? [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].agentId === agentId) return list[i];
+  }
+  return undefined;
+}
+
+function resolveShownConfigs(store: AppStore, hostId: string, agentId: string, options: RoutineOption[]): SessionConfig[] {
+  const entry = findStartOptions(store, hostId, agentId);
+  if (entry === undefined) return [];
+  const picks = new Map<string, string | boolean>();
+  for (let i = 0; i < options.length; i++) {
+    picks.set(options[i].id, options[i].value);
+  }
+  return showingConfigOptions(entry.config, picks, entry.levels ?? {}, entry.noLevels ?? []);
+}
+
+@Component
+export struct RoutineWhereRows {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop allowHostChange: boolean = false;
+  @Prop projectPath: string | null = null;
+  @Prop agentId: string = '';
+  @Prop options: RoutineOption[] = [];
+  @Prop disabled: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  onChange?: (sel: RoutineWhereSelection) => void;
+
+  @State expandedPicker: string = '';
+
+  private onlineHosts(): HostSummary[] {
+    return this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
+  }
+
+  private currentHostName(): string {
+    const found = this.store.hosts.find((h: HostSummary): boolean => h.id === this.hostId);
+    return found !== undefined ? found.name : this.hostId;
+  }
+
+  private projects(): Project[] {
+    return this.store.hostProjectsByHost[this.hostId] ?? [];
+  }
+
+  private selectedProject(): Project | undefined {
+    if (this.projectPath === null || this.projectPath.length === 0) return undefined;
+    return this.projects().find((p: Project): boolean => p.path === this.projectPath);
+  }
+
+  private agents(): LiveAgent[] {
+    return this.store.hostAgentsByHost[this.hostId] ?? [];
+  }
+
+  private modelConfig(): SessionConfig | undefined {
+    const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.options);
+    return list.find((cfg: SessionConfig): boolean => cfg.category === 'model' && cfg.choices.length > 0);
+  }
+
+  private effortConfig(): SessionConfig | undefined {
+    const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.options);
+    return list.find((cfg: SessionConfig): boolean => cfg.category === 'thought_level' && cfg.choices.length > 0);
+  }
+
+  private choiceLabel(cfg: SessionConfig, rawVal: string): string {
+    if (rawVal.length === 0) return routineCopy(this.lang).fieldDefault;
+    const found = cfg.choices.find((ch: ConfigChoice): boolean => ch.value === rawVal);
+    return found !== undefined ? found.name : rawVal;
+  }
+
+  private emit(nextHost: string, nextProj: string | null, nextAgent: string, nextOpts: RoutineOption[]): void {
+    if (this.onChange !== undefined) {
+      this.onChange({
+        hostId: nextHost,
+        projectPath: nextProj,
+        agentId: nextAgent,
+        options: nextOpts,
+      });
+    }
+  }
+
+  private togglePicker(name: string): void {
+    if (this.disabled) return;
+    this.expandedPicker = this.expandedPicker === name ? '' : name;
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      if (this.allowHostChange && this.onlineHosts().length > 1) {
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'computer', iconSize: 16, tint: this.palette.ink3 });
+          Text(routineCopy(this.lang).fieldComputer)
+            .fontSize(14)
+            .fontColor(this.palette.ink);
+          Column().layoutWeight(1);
+          Text(this.currentHostName())
+            .fontSize(14)
+            .fontColor(this.palette.ink2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          YuyuIcon({
+            icon: this.expandedPicker === 'host' ? 'chevron-up' : 'chevron-down',
+            iconSize: 14,
+            tint: this.palette.faint,
+          });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .onClick((): void => this.togglePicker('host'));
+
+        if (this.expandedPicker === 'host') {
+          Column({ space: 2 }) {
+            ForEach(
+              this.onlineHosts(),
+              (host: HostSummary) => {
+                Row({ space: 10 }) {
+                  Text(host.name)
+                    .fontSize(13.5)
+                    .fontWeight(host.id === this.hostId ? 600 : 400)
+                    .fontColor(host.id === this.hostId ? this.palette.control : this.palette.ink)
+                    .layoutWeight(1);
+                  if (host.id === this.hostId) {
+                    YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+                  }
+                }
+                .width('100%')
+                .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+                .onClick((): void => {
+                  const nextAgents = this.store.hostAgentsByHost[host.id] ?? [];
+                  const nextAgent = nextAgents.length > 0 ? nextAgents[0].id : this.agentId;
+                  this.expandedPicker = '';
+                  this.emit(host.id, null, nextAgent, []);
+                });
+              },
+              (host: HostSummary): string => host.id,
+            );
+          }
+          .width('100%')
+          .backgroundColor(this.palette.subtle);
+        }
+
+        Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+      }
+
+      // Project row (with custom ProjectIconMark)
+      Row({ space: 10 }) {
+        ProjectIconMark({
+          icon: this.selectedProject()?.icon,
+          markSize: 16,
+          fallbackKind: this.projectPath === null ? 'dashed' : 'folder',
+          repo: this.selectedProject()?.isRepository === true,
+          palette: this.palette,
+        });
+        Text(routineCopy(this.lang).fieldProject)
+          .fontSize(14)
+          .fontColor(this.palette.ink);
+        Column().layoutWeight(1);
+        Text(this.selectedProject()?.name ?? (this.projectPath ?? routineCopy(this.lang).fieldNoProject))
+          .fontSize(14)
+          .fontColor(this.palette.ink2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        YuyuIcon({
+          icon: this.expandedPicker === 'project' ? 'chevron-up' : 'chevron-down',
+          iconSize: 14,
+          tint: this.palette.faint,
+        });
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .onClick((): void => this.togglePicker('project'));
+
+      if (this.expandedPicker === 'project') {
+        Column({ space: 2 }) {
+          Row({ space: 10 }) {
+            ProjectIconMark({
+              icon: undefined,
+              markSize: 15,
+              fallbackKind: 'dashed',
+              palette: this.palette,
+            });
+            Text(routineCopy(this.lang).fieldNoProject)
+              .fontSize(13.5)
+              .fontWeight(this.projectPath === null ? 600 : 400)
+              .fontColor(this.projectPath === null ? this.palette.control : this.palette.ink)
+              .layoutWeight(1);
+            if (this.projectPath === null) {
+              YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+            }
+          }
+          .width('100%')
+          .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+          .onClick((): void => {
+            this.expandedPicker = '';
+            this.emit(this.hostId, null, this.agentId, this.options);
+          });
+
+          ForEach(
+            this.projects(),
+            (proj: Project) => {
+              Row({ space: 10 }) {
+                ProjectIconMark({
+                  icon: proj.icon,
+                  markSize: 15,
+                  fallbackKind: 'folder',
+                  repo: proj.isRepository === true,
+                  palette: this.palette,
+                });
+                Text(proj.name)
+                  .fontSize(13.5)
+                  .fontWeight(this.projectPath === proj.path ? 600 : 400)
+                  .fontColor(this.projectPath === proj.path ? this.palette.control : this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
+                if (this.projectPath === proj.path) {
+                  YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+                }
+              }
+              .width('100%')
+              .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+              .onClick((): void => {
+                this.expandedPicker = '';
+                this.emit(this.hostId, proj.path, this.agentId, this.options);
+              });
+            },
+            (proj: Project): string => proj.path,
+          );
+        }
+        .width('100%')
+        .backgroundColor(this.palette.subtle);
+      }
+
+      Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+
+      // Agent row
+      Row({ space: 10 }) {
+        YuyuIcon({ icon: 'sparkles', iconSize: 16, tint: this.palette.ink3 });
+        Text(routineCopy(this.lang).fieldAgent)
+          .fontSize(14)
+          .fontColor(this.palette.ink);
+        Column().layoutWeight(1);
+        Text(this.store.agentDisplayName(this.hostId, this.agentId))
+          .fontSize(14)
+          .fontColor(this.palette.ink2)
+          .maxLines(1);
+        YuyuIcon({
+          icon: this.expandedPicker === 'agent' ? 'chevron-up' : 'chevron-down',
+          iconSize: 14,
+          tint: this.palette.faint,
+        });
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .onClick((): void => this.togglePicker('agent'));
+
+      if (this.expandedPicker === 'agent') {
+        Column({ space: 2 }) {
+          ForEach(
+            this.agents(),
+            (ag: LiveAgent) => {
+              Row({ space: 10 }) {
+                Text(ag.name)
+                  .fontSize(13.5)
+                  .fontWeight(ag.id === this.agentId ? 600 : 400)
+                  .fontColor(ag.id === this.agentId ? this.palette.control : this.palette.ink)
+                  .layoutWeight(1);
+                if (ag.id === this.agentId) {
+                  YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+                }
+              }
+              .width('100%')
+              .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+              .onClick((): void => {
+                this.expandedPicker = '';
+                this.emit(this.hostId, this.projectPath, ag.id, []);
+              });
+            },
+            (ag: LiveAgent): string => ag.id,
+          );
+        }
+        .width('100%')
+        .backgroundColor(this.palette.subtle);
+      }
+
+      // Model row (when agent exposes model choices)
+      if (this.modelConfig() !== undefined) {
+        Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'sliders', iconSize: 16, tint: this.palette.ink3 });
+          Text(routineCopy(this.lang).fieldModel)
+            .fontSize(14)
+            .fontColor(this.palette.ink);
+          Column().layoutWeight(1);
+          Text(this.choiceLabel(this.modelConfig()!, optionValue(this.options, this.modelConfig()!.id)))
+            .fontSize(14)
+            .fontColor(this.palette.ink2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          YuyuIcon({
+            icon: this.expandedPicker === 'model' ? 'chevron-up' : 'chevron-down',
+            iconSize: 14,
+            tint: this.palette.faint,
+          });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .onClick((): void => this.togglePicker('model'));
+
+        if (this.expandedPicker === 'model') {
+          this.ConfigChoiceList(this.modelConfig()!, true);
+        }
+      }
+
+      // Effort row (automatically hidden when active model is in noLevels!)
+      if (this.effortConfig() !== undefined) {
+        Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'brain', iconSize: 16, tint: this.palette.ink3 });
+          Text(routineCopy(this.lang).fieldEffort)
+            .fontSize(14)
+            .fontColor(this.palette.ink);
+          Column().layoutWeight(1);
+          Text(this.choiceLabel(this.effortConfig()!, optionValue(this.options, this.effortConfig()!.id)))
+            .fontSize(14)
+            .fontColor(this.palette.ink2)
+            .maxLines(1);
+          YuyuIcon({
+            icon: this.expandedPicker === 'effort' ? 'chevron-up' : 'chevron-down',
+            iconSize: 14,
+            tint: this.palette.faint,
+          });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .onClick((): void => this.togglePicker('effort'));
+
+        if (this.expandedPicker === 'effort') {
+          this.ConfigChoiceList(this.effortConfig()!, false);
+        }
+      }
+    }
+    .width('100%')
+    .borderRadius(14)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.75, color: this.palette.lineSubtle })
+    .clip(true);
+  }
+
+  @Builder
+  private ConfigChoiceList(cfg: SessionConfig, clearsIncompatibleEffort: boolean) {
+    Column({ space: 2 }) {
+      Row({ space: 10 }) {
+        Text(routineCopy(this.lang).fieldDefault)
+          .fontSize(13.5)
+          .fontWeight(optionValue(this.options, cfg.id).length === 0 ? 600 : 400)
+          .fontColor(optionValue(this.options, cfg.id).length === 0 ? this.palette.control : this.palette.ink)
+          .layoutWeight(1);
+        if (optionValue(this.options, cfg.id).length === 0) {
+          YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+        }
+      }
+      .width('100%')
+      .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+      .onClick((): void => {
+        const nextOpts = withRoutineOption(this.options, cfg.id, null);
+        this.expandedPicker = '';
+        this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);
+      });
+
+      ForEach(
+        cfg.choices,
+        (ch: ConfigChoice) => {
+          Row({ space: 10 }) {
+            Text(ch.name)
+              .fontSize(13.5)
+              .fontWeight(optionValue(this.options, cfg.id) === ch.value ? 600 : 400)
+              .fontColor(optionValue(this.options, cfg.id) === ch.value ? this.palette.control : this.palette.ink)
+              .layoutWeight(1);
+            if (optionValue(this.options, cfg.id) === ch.value) {
+              YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+            }
+          }
+          .width('100%')
+          .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+          .onClick((): void => {
+            let nextOpts = withRoutineOption(this.options, cfg.id, ch.value);
+            if (clearsIncompatibleEffort) {
+              const startEntry = findStartOptions(this.store, this.hostId, this.agentId);
+              if (startEntry !== undefined && (startEntry.noLevels ?? []).includes(ch.value)) {
+                const eff = this.effortConfig();
+                if (eff !== undefined) {
+                  nextOpts = withRoutineOption(nextOpts, eff.id, null);
+                }
+              }
+            }
+            this.expandedPicker = '';
+            this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);
+          });
+        },
+        (ch: ConfigChoice): string => ch.value,
+      );
+    }
+    .width('100%')
+    .backgroundColor(this.palette.subtle);
+  }
+}
+
+@Component
+export struct RoutineScopeRows {
+  @Prop scope: PermissionScope;
+  @Prop disabled: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  onChange?: (next: PermissionScope) => void;
+
+  private pickLevel(level: PermissionScopeLevel): void {
+    if (this.disabled) return;
+    if (this.onChange !== undefined) {
+      this.onChange({ level, web: this.scope.web });
+    }
+  }
+
+  private setWeb(web: boolean): void {
+    if (this.disabled) return;
+    if (this.onChange !== undefined) {
+      this.onChange({ level: this.scope.level, web });
+    }
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      ForEach(
+        SCOPE_LEVELS,
+        (lvl: PermissionScopeLevel, idx: number) => {
+          Column() {
+            if (idx > 0) {
+              Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+            }
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(routineScopeTitle(lvl, this.lang))
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+                Text(routineScopeDetail(lvl, this.lang))
+                  .fontSize(12)
+                  .fontColor(this.palette.ink3);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+
+              if (this.scope.level === lvl) {
+                YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .alignItems(VerticalAlign.Center)
+            .onClick((): void => this.pickLevel(lvl));
+          }
+          .width('100%');
+        },
+        (lvl: PermissionScopeLevel): string => lvl,
+      );
+
+      Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text(routineCopy(this.lang).fieldWebAccess)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+          Text(routineCopy(this.lang).fieldWebAccessHint)
+            .fontSize(12)
+            .fontColor(this.palette.ink3);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+
+        Toggle({ type: ToggleType.Switch, isOn: this.scope.web })
+          .selectedColor(this.palette.switchOn)
+          .enabled(!this.disabled)
+          .onChange((isOn: boolean): void => this.setWeb(isOn));
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+      .alignItems(VerticalAlign.Center);
+    }
+    .width('100%')
+    .borderRadius(14)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.75, color: this.palette.lineSubtle })
+    .clip(true);
+  }
+}
+
+@Component
+export struct RoutineTimeLimitRow {
+  @Prop minutes: number = 60;
+  @Prop disabled: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  onChange?: (minutes: number) => void;
+
+  build() {
+    Row({ space: 6 }) {
+      ForEach(
+        TIME_LIMIT_PRESETS,
+        (preset: number) => {
+          Text(formatTimeLimitMinutes(preset, this.lang))
+            .fontSize(12.5)
+            .fontWeight(this.minutes === preset ? 600 : 500)
+            .fontColor(this.minutes === preset ? '#FFFFFF' : this.palette.ink2)
+            .textAlign(TextAlign.Center)
+            .padding({ top: 8, bottom: 8, left: 4, right: 4 })
+            .borderRadius(10)
+            .backgroundColor(this.minutes === preset ? this.palette.control : this.palette.card)
+            .border({ width: 0.75, color: this.minutes === preset ? this.palette.control : this.palette.lineSubtle })
+            .layoutWeight(1)
+            .onClick((): void => {
+              if (!this.disabled && this.onChange !== undefined) {
+                this.onChange(preset);
+              }
+            });
+        },
+        (preset: number): string => String(preset),
+      );
+    }
+    .width('100%');
+  }
+}

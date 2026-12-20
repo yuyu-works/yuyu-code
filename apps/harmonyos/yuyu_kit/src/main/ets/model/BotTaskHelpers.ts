@@ -1,0 +1,349 @@
+// Pure Bot task bucketing, retry grouping, not-done dock summaries, and 7-day history grouping,
+// ported 1:1 from Kettu for iOS (BotTaskHelpers.swift, PR #138) and BotTypes.swift (groupedAttempts).
+// Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no Node/DOM globals).
+
+import {
+  botRequestGroupTaskId,
+  botRequestQueueOrderKey,
+  isBotRequestTerminal,
+} from './BotModels';
+import type { BotRequest } from './BotModels';
+import { botDeliveryAwaitsAction } from './BotModelsV2';
+
+/** Coarse failure reason bucket used to summarize not-done jobs in the bottom dock bar. */
+export type BotNotDoneCategory =
+  | 'usageLimit'
+  | 'worktree'
+  | 'auth'
+  | 'api'
+  | 'timeout'
+  | 'expired'
+  | 'failed';
+
+export const BOT_NOT_DONE_CATEGORIES: BotNotDoneCategory[] = [
+  'usageLimit',
+  'worktree',
+  'auth',
+  'api',
+  'timeout',
+  'expired',
+  'failed',
+];
+
+export interface BotNotDoneBucket {
+  category: BotNotDoneCategory;
+  count: number;
+}
+
+export interface BotGroupedAttempts {
+  rows: BotRequest[];
+  earlier: Record<string, BotRequest[]>;
+}
+
+/** Live sections computed for the Bot Tasks view, aligned with desktop `botTaskLists` & iOS `BotTaskSections`. */
+export interface BotTaskSections {
+  needsYou: BotRequest[];
+  running: BotRequest[];
+  queued: BotRequest[];
+  waitingHost: BotRequest[];
+  notDone: BotRequest[];
+  todayDone: BotRequest[];
+  /** Count of requests that ended in the last 7 days (including archived ones). */
+  weekCount: number;
+}
+
+export interface BotDoneDaySection {
+  dayStartMs: number;
+  requests: BotRequest[];
+}
+
+export interface BotDoneChatSection {
+  id: string;
+  title: string;
+  requests: BotRequest[];
+}
+
+export interface BotResolvedChatInfo {
+  id: string;
+  title: string;
+}
+
+const USAGE_LIMIT_RE: RegExp =
+  /usage limit|rate limit|quota|too many requests|\b429\b|billing|credit balance|limit has been reached|hit your .*limit/i;
+const WORKTREE_RE: RegExp =
+  /git worktree|worktree|branch .* already|already checked out|preparing worktree/i;
+const AUTH_RE: RegExp =
+  /unauthorized|invalid api key|authentication|not logged in|sign in|login required|\b401\b|\b403\b|permission denied/i;
+const API_RE: RegExp =
+  /badrequesterror|openaiexception|anthropicerror|apierror|econnrefused|etimedout|enotfound|network error|fetch failed|status code 5\d\d|\b50[0234]\b|bad request|invalid_request_error/i;
+const TIMEOUT_RE: RegExp = /timed?\s*out|timeout|deadline exceeded/i;
+
+const SEVEN_DAYS_MS: number = 7 * 24 * 60 * 60 * 1000;
+
+export function localStartOfDayMs(timestampMs: number): number {
+  const d = new Date(timestampMs);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+export function utcStartOfDayMs(timestampMs: number): number {
+  const d = new Date(timestampMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
+/**
+ * Collapses multiple retry attempts of the same task: keeps the latest attempt in `rows` and
+ * stores superseded earlier attempts under `earlier[latest.id]` (descending by `attempt`).
+ */
+export function groupBotRequestAttempts(requests: BotRequest[]): BotGroupedAttempts {
+  const byTask: Map<string, BotRequest[]> = new Map();
+  for (let i = 0; i < requests.length; i++) {
+    const req = requests[i];
+    const key = botRequestGroupTaskId(req);
+    const list = byTask.get(key);
+    if (list !== undefined) {
+      list.push(req);
+    } else {
+      byTask.set(key, [req]);
+    }
+  }
+  const rows: BotRequest[] = [];
+  const earlier: Record<string, BotRequest[]> = {};
+  for (let i = 0; i < requests.length; i++) {
+    const req = requests[i];
+    const group = byTask.get(botRequestGroupTaskId(req));
+    if (group === undefined || group.length === 0) continue;
+    let latest: BotRequest = group[group.length - 1];
+    for (let j = 0; j < group.length; j++) {
+      if (group[j].supersededBy === undefined) {
+        latest = group[j];
+        break;
+      }
+    }
+    if (latest.id !== req.id) continue;
+    rows.push(req);
+    const rest: BotRequest[] = [];
+    for (let j = 0; j < group.length; j++) {
+      if (group[j].id !== latest.id) {
+        rest.push(group[j]);
+      }
+    }
+    rest.sort((a: BotRequest, b: BotRequest): number => (b.attempt ?? 1) - (a.attempt ?? 1));
+    if (rest.length > 0) {
+      earlier[req.id] = rest;
+    }
+  }
+  return { rows, earlier };
+}
+
+/** Effective completion timestamp in milliseconds. */
+export function botRequestEndTimestampMs(req: BotRequest): number {
+  return req.endedAt ?? req.updatedAt;
+}
+
+/** True when a delivered change still waits for the user to pick an action or finish steps. */
+export function botRequestAwaitsDeliveryAction(req: BotRequest): boolean {
+  return botDeliveryAwaitsAction(req.delivery);
+}
+
+/** Whether this request can be dismissed from the live Tasks list without affecting active or delivery-pending jobs. */
+export function botRequestCanArchive(req: BotRequest): boolean {
+  if (req.archivedAt !== undefined) return false;
+  if (req.status === 'delivered' && botRequestAwaitsDeliveryAction(req)) return false;
+  return isBotRequestTerminal(req.status) || req.status === 'approval_timeout';
+}
+
+/** Collapses a raw error string into a single compact line suitable for list rows. */
+export function botRequestOneLineError(req: BotRequest): string | undefined {
+  if (req.error === undefined) return undefined;
+  const flat = req.error.split(/\s+/).filter((s: string): boolean => s.length > 0).join(' ');
+  return flat.length > 0 ? flat : undefined;
+}
+
+/** Classifies a not-done request into a short failure reason bucket for dock summaries. */
+export function botRequestNotDoneCategory(req: BotRequest): BotNotDoneCategory {
+  if (req.status === 'approval_timeout') return 'timeout';
+  if (req.status === 'expired') return 'expired';
+  const text = botRequestOneLineError(req);
+  if (text !== undefined) {
+    if (USAGE_LIMIT_RE.test(text)) return 'usageLimit';
+    if (WORKTREE_RE.test(text)) return 'worktree';
+    if (AUTH_RE.test(text)) return 'auth';
+    if (API_RE.test(text)) return 'api';
+    if (TIMEOUT_RE.test(text)) return 'timeout';
+  }
+  return 'failed';
+}
+
+/** Counts not-done requests per category, ordered by count descending (ties preserve first seen). */
+export function botNotDoneBuckets(
+  requests: BotRequest[],
+  maxBuckets: number = 3,
+): BotNotDoneBucket[] {
+  const order: BotNotDoneCategory[] = [];
+  const counts: Map<BotNotDoneCategory, number> = new Map();
+  for (let i = 0; i < requests.length; i++) {
+    const category = botRequestNotDoneCategory(requests[i]);
+    const prev = counts.get(category);
+    if (prev === undefined) {
+      order.push(category);
+      counts.set(category, 1);
+    } else {
+      counts.set(category, prev + 1);
+    }
+  }
+  const ranked: BotNotDoneBucket[] = [];
+  for (let i = 0; i < order.length; i++) {
+    const cat = order[i];
+    ranked.push({ category: cat, count: counts.get(cat) ?? 0 });
+  }
+  ranked.sort((lhs: BotNotDoneBucket, rhs: BotNotDoneBucket): number => {
+    if (lhs.count !== rhs.count) return rhs.count - lhs.count;
+    return order.indexOf(lhs.category) - order.indexOf(rhs.category);
+  });
+  const cap = Math.max(0, maxBuckets);
+  return ranked.slice(0, cap);
+}
+
+/** Groups requests into live Tasks view sections after collapsing earlier retry attempts. */
+export function buildBotTaskSections(
+  requests: BotRequest[],
+  nowMs: number = Date.now(),
+  startOfDayMsFn: (ms: number) => number = localStartOfDayMs,
+): BotTaskSections {
+  const rows = groupBotRequestAttempts(requests).rows;
+  const startOfTodayMs = startOfDayMsFn(nowMs);
+  const weekStartMs = nowMs - SEVEN_DAYS_MS;
+
+  const needsYou: BotRequest[] = [];
+  const running: BotRequest[] = [];
+  const queued: BotRequest[] = [];
+  const waitingHost: BotRequest[] = [];
+  const notDone: BotRequest[] = [];
+  const todayDone: BotRequest[] = [];
+  let weekCount = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const req = rows[i];
+    const ended = isBotRequestTerminal(req.status) || req.status === 'approval_timeout';
+    if (ended && botRequestEndTimestampMs(req) >= weekStartMs) {
+      weekCount += 1;
+    }
+    if (req.archivedAt !== undefined) continue;
+
+    if (req.status === 'delivered' && botRequestAwaitsDeliveryAction(req)) {
+      needsYou.push(req);
+      continue;
+    }
+
+    switch (req.status) {
+      case 'waiting_user':
+        needsYou.push(req);
+        break;
+      case 'running':
+        running.push(req);
+        break;
+      case 'queued':
+      case 'received':
+        queued.push(req);
+        break;
+      case 'waiting_host':
+        waitingHost.push(req);
+        break;
+      case 'approval_timeout':
+        notDone.push(req);
+        break;
+      case 'failed':
+      case 'expired':
+        if (botRequestEndTimestampMs(req) >= startOfTodayMs) {
+          notDone.push(req);
+        }
+        break;
+      case 'delivered':
+        if (botRequestEndTimestampMs(req) >= startOfTodayMs) {
+          todayDone.push(req);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  needsYou.sort((a: BotRequest, b: BotRequest): number => a.createdAt - b.createdAt);
+  running.sort((a: BotRequest, b: BotRequest): number =>
+    (b.startedAt ?? b.createdAt) - (a.startedAt ?? a.createdAt));
+  queued.sort((a: BotRequest, b: BotRequest): number =>
+    botRequestQueueOrderKey(a) - botRequestQueueOrderKey(b));
+  waitingHost.sort((a: BotRequest, b: BotRequest): number => a.createdAt - b.createdAt);
+  notDone.sort((a: BotRequest, b: BotRequest): number =>
+    (b.releasedAt ?? botRequestEndTimestampMs(b)) - (a.releasedAt ?? botRequestEndTimestampMs(a)));
+  todayDone.sort((a: BotRequest, b: BotRequest): number =>
+    botRequestEndTimestampMs(b) - botRequestEndTimestampMs(a));
+
+  return { needsYou, running, queued, waitingHost, notDone, todayDone, weekCount };
+}
+
+/** Groups requests into descending day sections using their effective completion timestamp. */
+export function groupDoneBotRequestsByDay(
+  requests: BotRequest[],
+  startOfDayMsFn: (ms: number) => number = localStartOfDayMs,
+): BotDoneDaySection[] {
+  const byDay: Map<number, BotRequest[]> = new Map();
+  for (let i = 0; i < requests.length; i++) {
+    const req = requests[i];
+    const dayStartMs = startOfDayMsFn(botRequestEndTimestampMs(req));
+    const list = byDay.get(dayStartMs);
+    if (list !== undefined) {
+      list.push(req);
+    } else {
+      byDay.set(dayStartMs, [req]);
+    }
+  }
+  const days: number[] = Array.from(byDay.keys());
+  days.sort((a: number, b: number): number => b - a);
+  const out: BotDoneDaySection[] = [];
+  for (let i = 0; i < days.length; i++) {
+    const day = days[i];
+    const items = (byDay.get(day) ?? []).slice();
+    items.sort((a: BotRequest, b: BotRequest): number =>
+      botRequestEndTimestampMs(b) - botRequestEndTimestampMs(a));
+    out.push({ dayStartMs: day, requests: items });
+  }
+  return out;
+}
+
+interface ChatBucketEntry {
+  title: string;
+  requests: BotRequest[];
+}
+
+/** Groups requests by originating chat, ordered by each chat's most recent completion timestamp. */
+export function groupDoneBotRequestsByChat(
+  requests: BotRequest[],
+  resolveChat: (req: BotRequest) => BotResolvedChatInfo,
+): BotDoneChatSection[] {
+  const byId: Map<string, ChatBucketEntry> = new Map();
+  for (let i = 0; i < requests.length; i++) {
+    const req = requests[i];
+    const info = resolveChat(req);
+    const existing = byId.get(info.id);
+    if (existing !== undefined) {
+      existing.requests.push(req);
+    } else {
+      byId.set(info.id, { title: info.title, requests: [req] });
+    }
+  }
+  const sections: BotDoneChatSection[] = [];
+  byId.forEach((entry: ChatBucketEntry, id: string): void => {
+    const sorted = entry.requests.slice();
+    sorted.sort((a: BotRequest, b: BotRequest): number =>
+      botRequestEndTimestampMs(b) - botRequestEndTimestampMs(a));
+    sections.push({ id, title: entry.title, requests: sorted });
+  });
+  sections.sort((lhs: BotDoneChatSection, rhs: BotDoneChatSection): number => {
+    const lTop = lhs.requests.length > 0 ? botRequestEndTimestampMs(lhs.requests[0]) : 0;
+    const rTop = rhs.requests.length > 0 ? botRequestEndTimestampMs(rhs.requests[0]) : 0;
+    if (lTop !== rTop) return rTop - lTop;
+    return lhs.title.toLowerCase().localeCompare(rhs.title.toLowerCase());
+  });
+  return sections;
+}

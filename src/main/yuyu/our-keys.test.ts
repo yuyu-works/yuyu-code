@@ -71,7 +71,7 @@ describe('the built-in region list keys', () => {
     const source = readFileSync(path.join(ROOT, file), 'utf8')
     const start = source.indexOf(opening)
     expect(start, `${file} has no "${opening}"`).toBeGreaterThan(-1)
-    const body = source.slice(start + opening.length).split(/^\s*[)\]]$/m, 1)[0]!
+    const body = source.slice(start + opening.length).split(/^\s*[)\]}];?$/m, 1)[0]!
     return Object.fromEntries([...body.matchAll(pair)].map(([, id, key]) => [id, key]))
   }
   const platforms = {
@@ -86,13 +86,19 @@ describe('the built-in region list keys', () => {
       'val KEYS: Map<String, String> = mapOf(',
       /"([^"]+)" to "([^"]+)"/g,
     ),
+    harmonyos: builtIn(
+      'apps/harmonyos/yuyu_kit/src/main/ets/protocol/RelayRegions.ts',
+      'export const REGION_SIGNING_KEYS: Record<string, string> = {',
+      /'([^']+)': '([^']+)'/g,
+    ),
   }
 
-  it('are the same two on the desktop and both phones', () => {
+  it('are the same two on the desktop and mobile apps', () => {
     expect(Object.keys(REGION_KEYS)).toEqual(['yr1', 'yr2'])
     expect(new Set(Object.values(REGION_KEYS)).size).toBe(2)
     expect(platforms.ios).toEqual(REGION_KEYS)
     expect(platforms.android).toEqual(REGION_KEYS)
+    expect(platforms.harmonyos).toEqual(REGION_KEYS)
   })
 
   it.each(Object.entries(platforms))('are none of Kettu’s on %s', (_, keys) => {

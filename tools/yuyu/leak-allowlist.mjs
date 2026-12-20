@@ -7,10 +7,10 @@ import { CATALOGS, IOS } from './ios-strings.mjs'
 // clipboard write or a verbatim label must not get the key exemption.
 const ALLOW = [
   // Copyright notices must name the work being attributed.
-  [/\/Settings\/AboutView\.swift$/, /"© 2026 Kettu"/g],
+  [/\/(?:Settings\/AboutView\.swift|pages\/SettingsPage\.ets)$/, /"© 2026 Kettu"|'© 2026 Kettu'/g],
   // These are the original hosts blocked as self-hosted relays, not destinations.
   [
-    /\/(?:OwnRelay\.(?:swift|kt)|yuyu-hosts\.ts)$/,
+    /\/(?:OwnRelay\.(?:swift|kt)|yuyu-hosts\.ts|YuyuBrand\.ts)$/,
     /"kettu\.sh", "kettu\.page"|'kettu\.sh', 'kettu\.page'/g,
   ],
   // Offline sample projects and mock server metadata reproduce the upstream records.

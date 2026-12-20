@@ -1,0 +1,317 @@
+import { common } from '@kit.AbilityKit';
+import { isBooleanOption, resolveSessionProviderModelLabel, startConfigOptions, startValues } from '@yuyu/kit';
+import type { BoundModelProvider, HostSummary, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
+import { AgentBubble } from '../components/AgentMark';
+import { formatClockTime } from '../components/HomeTreeRows';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { ComposerMenuLayer, NewSessionComposer } from '../components/NewSessionComposer';
+import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
+import { PageTitleBar } from '../components/PageTitleBar';
+import type { AppStore } from '../state/AppStore';
+import { ATTACHMENT_COUNT, AttachmentDraft, attachmentsReady } from '../state/AttachmentDraft';
+import type { DraftTile } from '../state/AttachmentDraft';
+import type { AttachmentSource } from '../state/AttachmentPicker';
+import type { LiveAgent } from '../state/LiveSessions';
+import type { ThemePalette } from '../theme/Palette';
+import { sessionStrings } from '../theme/SessionStrings';
+import type { YuyuStrings } from '../theme/Strings';
+import { scaledFont } from '../theme/Typography';
+
+@Component
+export struct NewSubSessionPage {
+  @ObjectLink store: AppStore;
+  @Prop parentId: string;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean = false;
+  @Prop topInset: number = 0;
+  onBack: () => void = () => {};
+  onCreated: (id: string) => void = () => {};
+  @State private prompt: string = '';
+  @State private selectedAgent: string = '';
+  @State private picks: Map<string, string | boolean> = new Map();
+  @State private draftProviderSet: boolean = false;
+  @State private draftProvider: SessionProviderView | null = null;
+  @State private items: DraftTile[] = [];
+  @State private starting: boolean = false;
+  @State private failure: string = '';
+  @State private card: ComposerCardKind = 'none';
+  @State private geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
+  private draft?: AttachmentDraft;
+  private visible: boolean = false;
+
+  private parent(): SessionSummary | undefined { return this.store.findSession(this.parentId); }
+  private hostId(): string { return this.parentId.split('/')[0]; }
+  private host(): HostSummary | undefined { return this.store.hostById(this.hostId()); }
+  private agents(): LiveAgent[] { return this.store.hostAgentsByHost[this.hostId()] ?? []; }
+
+  private agentId(): string {
+    const agents = this.agents();
+    const wanted = this.selectedAgent || this.parent()?.agentId;
+    return agents.find((agent: LiveAgent): boolean => agent.id === wanted)?.id ?? agents[0]?.id ?? '';
+  }
+
+  private config(): SessionConfig[] {
+    const id = this.agentId();
+    const options = this.store.agentOptionsByHost[this.hostId()]?.find(option => option.agentId === id);
+    return options ? startConfigOptions(options.config, this.picks, options.levels, options.noLevels,
+      options.remembered, options.startMode) : [];
+  }
+
+  private boundProviders(): BoundModelProvider[] {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    const hId = this.hostId();
+    const aId = this.agentId();
+    if (hId.length === 0 || aId.length === 0) return [];
+    return this.store.boundProviders(hId, aId);
+  }
+
+  private isOfficialDisabled(): boolean {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    const hId = this.hostId();
+    const aId = this.agentId();
+    if (hId.length === 0 || aId.length === 0) return false;
+    return this.store.isOfficialDisabled(hId, aId);
+  }
+
+  private effectiveProvider(): SessionProviderView | null {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    const hId = this.hostId();
+    const aId = this.agentId();
+    if (hId.length === 0 || aId.length === 0) return null;
+    const officialDisabled = this.store.isOfficialDisabled(hId, aId);
+    if (this.draftProviderSet) {
+      if (officialDisabled && this.draftProvider === null) {
+        return this.store.defaultProviderView(hId, aId);
+      }
+      return this.draftProvider;
+    }
+    return this.store.defaultProviderView(hId, aId);
+  }
+
+  private providerArgForStart(): SessionProviderView | null | undefined {
+    const hId = this.hostId();
+    const aId = this.agentId();
+    if (hId.length === 0 || aId.length === 0) return undefined;
+    const officialDisabled = this.store.isOfficialDisabled(hId, aId);
+    if (this.draftProviderSet) {
+      if (officialDisabled && this.draftProvider === null) {
+        const fb = this.store.defaultProviderView(hId, aId);
+        return fb !== null ? fb : undefined;
+      }
+      return this.draftProvider;
+    }
+    const def = this.store.defaultProviderView(hId, aId);
+    return def !== null ? def : undefined;
+  }
+
+  private hasNoModelSources(): boolean {
+    return this.isOfficialDisabled() && this.effectiveProvider() === null && this.boundProviders().length === 0;
+  }
+
+  private activeProviderName(): string {
+    const prov = this.effectiveProvider();
+    if (prov === null) return '';
+    return this.store.providerForHost(this.hostId(), prov.providerId)?.name ?? prov.providerId;
+  }
+
+  private activeProviderModelName(): string {
+    const prov = this.effectiveProvider();
+    if (prov === null) return '';
+    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.hostId()));
+  }
+
+  private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
+    if (provider === null) {
+      if (this.isOfficialDisabled()) return;
+      this.draftProviderSet = true;
+      this.draftProvider = null;
+      if (officialModelId !== undefined && officialModelId.length > 0) {
+        const modelOpt = this.config().find((item: SessionConfig): boolean => item.category === 'model' && !isBooleanOption(item));
+        if (modelOpt !== undefined) {
+          this.picks = new Map(this.picks).set(modelOpt.id, officialModelId);
+        }
+      }
+      return;
+    }
+    this.draftProviderSet = true;
+    this.draftProvider = provider;
+  }
+
+  aboutToAppear(): void {
+    this.visible = true;
+    this.draft = this.store.makeAttachmentDraft(this.hostId(), [], (): void => { this.items = this.draft?.items ?? []; });
+    void this.store.refreshHostAgents(this.hostId());
+    void this.store.refreshAgentOptions(this.hostId());
+    void this.store.refreshHostModelProviders(this.hostId());
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    if (!this.starting) this.releaseAttachments();
+  }
+
+  private releaseAttachments(): void {
+    if (this.draft) {
+      for (const item of this.draft.items) this.draft.remove(item.key);
+    }
+  }
+
+  private canStart(): boolean {
+    return !this.starting && this.parent() !== undefined && this.store.hostSignal(this.host()) === 'connected' &&
+      this.agentId().length > 0 && !this.hasNoModelSources() && attachmentsReady(this.items) &&
+      (this.prompt.trim().length > 0 || this.items.length > 0);
+  }
+
+  private canAttach(): boolean {
+    return !this.starting && this.items.length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId());
+  }
+
+  private async pickFiles(source: AttachmentSource): Promise<void> {
+    if (!this.draft || !this.canAttach()) return;
+    this.card = 'none';
+    try {
+      await this.store.pickDraftFiles(this.draft, source, this.getUIContext().getHostContext() as common.UIAbilityContext,
+        this.strings.language, (): boolean => this.visible && !this.starting);
+    } catch (error) {
+      this.failure = (error as Error).message;
+    }
+  }
+
+  private async send(): Promise<void> {
+    if (!this.canStart() || !this.draft) return;
+    this.starting = true;
+    this.failure = '';
+    this.card = 'none';
+    try {
+      const id = await this.store.createSubSession(this.parentId, this.agentId(), startValues(this.config(), this.picks),
+        this.prompt, this.draft.records(), this.providerArgForStart());
+      this.draft.take();
+      if (this.visible) this.onCreated(id);
+    } catch (error) {
+      this.failure = (error as Error).message || this.strings.nsStartFailed;
+    } finally {
+      this.starting = false;
+      if (!this.visible) this.releaseAttachments();
+    }
+  }
+
+  private children(): SessionSummary[] {
+    return this.store.subSessionsOf(this.parentId).filter((s: SessionSummary): boolean => s.origin !== 'subagent');
+  }
+
+  @Builder
+  private SessionRow(summary: SessionSummary) {
+    Row({ space: 12 }) {
+      AgentBubble({ agentId: summary.agentId, agentName: summary.agentName, isDark: this.isDark,
+        ink: this.palette.ink, bubbleColor: this.palette.subtle, bubbleSize: 30 });
+      Column({ space: 4 }) {
+        Row({ space: 8 }) {
+          Text(summary.title || sessionStrings(this.strings.language).newSessionFallback)
+            .fontSize(scaledFont(16, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+          Text(formatClockTime(summary.updatedAt, this.strings))
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+        }
+        Row({ space: 4 }) {
+          YuyuIcon({ icon: 'folder', iconSize: 13, tint: this.palette.ink3 });
+          Text(summary.scratch ? this.strings.nsNoProject : summary.projectName)
+            .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '65%' });
+          if (summary.branch) {
+            YuyuIcon({ icon: 'branch', iconSize: 13, tint: this.palette.ink3 });
+            Text(summary.branch).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+              .maxLines(1).wordBreak(WordBreak.BREAK_ALL).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+          }
+        }.width('100%');
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+    }.width('100%').alignItems(VerticalAlign.Top);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        PageTitleBar({
+          title: sessionStrings(this.strings.language).newSubSession,
+          subtitle: this.parent() ? (this.strings.language === 'zh-CN' ? '属于 ' : 'of ') + this.parent()!.title : '',
+          backLabel: this.strings.back, palette: this.palette, isDark: this.isDark,
+          textStep: this.store.textSizeIndex, onBack: this.onBack,
+        });
+        Scroll() {
+          Column({ space: 12 }) {
+            if (this.parent()) {
+              Text(this.strings.language === 'zh-CN' ? '父会话' : 'Sub-session of')
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+              this.SessionRow(this.parent()!);
+              Text(this.strings.language === 'zh-CN'
+                ? '和父会话用同一台电脑、同一个项目和分支，可以用 ' + this.parent()!.hostName + ' 上的任一智能体。发出第一条消息时才会创建。'
+                : 'Same computer, project and branch as its parent, with any agent on ' + this.parent()!.hostName +
+                  '. It is created when you send the first message.')
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+                .padding({ left: 42 });
+            }
+            if (this.children().length > 0) {
+              Text((this.strings.language === 'zh-CN' ? '已有子会话' : 'Already under it') + '  ' + this.children().length)
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3).margin({ top: 12 });
+              ForEach(this.children(), (child: SessionSummary) => { this.SessionRow(child); },
+                (child: SessionSummary): string => child.id + ':' + child.updatedAt);
+            }
+            if (this.failure) {
+              Text(this.failure).fontSize(14).fontColor(this.palette.danger);
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20, top: 14, bottom: 24 });
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
+        NewSessionComposer({
+          parent: this.parent(), text: this.prompt, items: this.items, canAttach: this.canAttach(),
+          returnToSend: this.store.returnToSend,
+          enabledState: this.canStart(), starting: this.starting, host: this.host(),
+          project: this.store.projectFor(this.hostId(), this.parent()?.projectPath ?? ''),
+          agents: this.agents(), agentId: this.agentId(), config: this.config(),
+          activeProvider: this.effectiveProvider(),
+          activeProviderName: this.activeProviderName(),
+          activeProviderModelName: this.activeProviderModelName(),
+          officialDisabled: this.isOfficialDisabled(),
+          hasUsableProvider: this.boundProviders().length > 0,
+          openCard: this.card,
+          palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex, isDark: this.isDark,
+          onText: (s: string): void => { this.prompt = s; },
+          onRemoveAttachment: (key: string): void => { this.draft?.remove(key); },
+          onCardToggle: (kind: ComposerCardKind): void => {
+            if (kind === 'model') this.getUIContext().getFocusController().clearFocus();
+            this.card = this.card === kind ? 'none' : kind;
+          },
+          onGeometry: (g: ComposerGeometry): void => { this.geometry = g; },
+          onSend: (): void => { void this.send(); },
+        }).padding({ left: 8, right: 8 }).enabled(!this.starting);
+      }.width('100%').height('100%').backgroundColor(this.palette.app);
+      ComposerMenuLayer({
+        card: this.card, geometry: this.geometry, topBarHeight: this.topInset + 56, host: this.host(),
+        agents: this.agents(), agentId: this.agentId(), config: this.config(),
+        boundProviders: this.boundProviders(),
+        hostProviders: this.store.providersForHost(this.hostId()),
+        activeProvider: this.effectiveProvider(),
+        baseProvider: this.effectiveProvider(),
+        officialDisabled: this.isOfficialDisabled(),
+        hasTurns: false,
+        canAttach: this.canAttach(),
+        palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex, isDark: this.isDark,
+        onPickAttachment: (source: AttachmentSource): void => { void this.pickFiles(source); },
+        onPick: (key: string, value: string | boolean): void => { this.picks = new Map(this.picks).set(key, value); },
+        onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
+          this.handlePickProvider(provider, officialModelId);
+        },
+        onChooseAgent: (id: string): void => {
+          this.selectedAgent = id;
+          this.picks = new Map();
+          this.draftProviderSet = false;
+          this.draftProvider = null;
+          this.card = 'none';
+        },
+        onClose: (): void => { this.card = 'none'; },
+      });
+    }.width('100%').height('100%');
+  }
+}

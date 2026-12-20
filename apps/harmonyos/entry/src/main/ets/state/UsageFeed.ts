@@ -1,0 +1,486 @@
+import { UsageCalendar } from './UsageCalendar';
+import { parseUsageStatus, parseUsageSummary, parseUsageTotal } from './UsageProtocol';
+import type { DayRange, UsageHost, UsageHostState, UsagePage, UsageRange, UsageScope, UsageState,
+  UsageStatus, UsageSummary, UsageTotal } from './UsageTypes';
+
+interface SavedUsage { page: UsagePage; choice: UsageRange; readAt: number; }
+interface TodayUsage { day: number; offset: number; total: UsageTotal; }
+interface UsageQuery {
+  choice: UsageRange;
+  calendar: UsageCalendar;
+  today: number;
+  range: DayRange;
+  starts: number[];
+  clock: DayRange;
+  scope: UsageScope;
+}
+
+function sameNumbers(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((value: number, index: number): boolean => value === b[index]);
+}
+
+function samePage(page: UsagePage, query: UsageQuery | UsagePage): boolean {
+  return page.scope === query.scope && page.today === query.today && page.range.from === query.range.from &&
+    page.range.to === query.range.to && page.calendar.firstWeekday === query.calendar.firstWeekday &&
+    page.calendar.timeZone === query.calendar.timeZone &&
+    sameNumbers(page.starts, query.starts);
+}
+
+function sameChoice(a: UsageRange, b: UsageRange): boolean {
+  return a.kind === b.kind && a.days === b.days && a.from === b.from && a.to === b.to;
+}
+
+/**
+ * Re-slices a cached UsagePage (whose `days` span at least the 53-week heatmap window) to a newly
+ * chosen range while the host is offline, preventing crashes or blank dashboards offline.
+ */
+export function offlineCachedPage(cached: UsagePage, range: UsageRange): UsagePage {
+  let effective: UsageRange = range;
+  if (range.kind === 'days' && (range.days ?? 1) === 1 && cached.hours === null) {
+    effective = { kind: 'days', days: 7 };
+  }
+  let targetRange: DayRange;
+  try {
+    targetRange = cached.calendar.range(effective, cached.today, cached.summary.first);
+  } catch {
+    targetRange = cached.range;
+  }
+  if (cached.starts.length >= 2) {
+    const earliest = cached.starts[0];
+    const latest = cached.starts[cached.starts.length - 1];
+    const clampedFrom = Math.max(earliest, Math.min(targetRange.from, latest));
+    const clampedTo = Math.max(clampedFrom, Math.min(targetRange.to, latest));
+    if (clampedTo > clampedFrom) {
+      targetRange = { from: clampedFrom, to: clampedTo };
+    }
+  }
+  return {
+    calendar: cached.calendar,
+    today: cached.today,
+    starts: cached.starts,
+    range: targetRange,
+    summary: cached.summary,
+    hours: targetRange.from === cached.range.from && targetRange.to === cached.range.to ? cached.hours : null,
+    clock: cached.clock,
+    scope: cached.scope,
+  };
+}
+
+function minimum(values: Array<number | null>): number | null {
+  const found = values.filter((value: number | null): boolean => value !== null) as number[];
+  return found.length === 0 ? null : Math.min(...found);
+}
+
+export function mergeUsageSummaries(list: UsageSummary[]): UsageSummary {
+  const summary: UsageSummary = { days: [], clock: [], models: [], projects: [], sources: {}, first: null, agents: [], pricesAsOf: '' };
+  for (const item of list) {
+    summary.days = summary.days.concat(item.days);
+    summary.clock = summary.clock.concat(item.clock);
+    summary.models = summary.models.concat(item.models);
+    summary.projects = summary.projects.concat(item.projects);
+    for (const key of Object.keys(item.sources)) {
+      if (!Object.prototype.hasOwnProperty.call(summary.sources, key)) summary.sources[key] = item.sources[key];
+    }
+    summary.first = minimum([summary.first, item.first]);
+    for (const agent of item.agents) if (!summary.agents.includes(agent)) summary.agents.push(agent);
+    if (item.pricesAsOf > summary.pricesAsOf) summary.pricesAsOf = item.pricesAsOf;
+  }
+  return summary;
+}
+
+export function mergeUsageStatuses(list: UsageStatus[]): UsageStatus | null {
+  if (list.length === 0) return null;
+  return { fromComputer: list.some((item: UsageStatus): boolean => item.fromComputer),
+    unavailable: list.every((item: UsageStatus): boolean => item.unavailable),
+    scanning: list.find((item: UsageStatus): boolean => item.scanning !== null)?.scanning ?? null,
+    recordSince: minimum(list.map((item: UsageStatus): number | null => item.recordSince)),
+    logs: list.flatMap((item: UsageStatus) => item.logs) };
+}
+
+/** One reader per host. A change during a read schedules one further read with current filters. */
+export class UsageFeed {
+  private hosts: UsageHost[] = [];
+  private availableHosts: UsageHost[] = [];
+  private range: UsageRange = { kind: 'days', days: 1 };
+  private scope: UsageScope = 'computer';
+  private active: boolean = false;
+  private saved: Map<string, SavedUsage[]> = new Map();
+  private epochs: Map<string, number> = new Map();
+  private statuses: Map<string, UsageStatus> = new Map();
+  private statusVersions: Map<string, number> = new Map();
+  private totals: Map<string, TodayUsage> = new Map();
+  private totalReaders: Map<string, Promise<void>> = new Map();
+  private first: Map<string, number> = new Map();
+  private readers: Map<string, Promise<void>> = new Map();
+  private dirty: Set<string> = new Set();
+  private syncs: Map<string, Promise<void>> = new Map();
+  private failures: Map<string, string> = new Map();
+  private late: Set<string> = new Set();
+  private syncError: string | null = null;
+  private clock: ReturnType<typeof setInterval> | undefined;
+  private calendarStamp: string = '';
+  private readonly call: (hostId: string, method: string, params: Object | null) => Promise<unknown>;
+  private readonly publish: (state: UsageState) => void;
+  private readonly calendar: () => UsageCalendar;
+  private readonly now: () => number;
+
+  constructor(call: (hostId: string, method: string, params: Object | null) => Promise<unknown>,
+    publish: (state: UsageState) => void, calendar: () => UsageCalendar = (): UsageCalendar => new UsageCalendar(),
+    now: () => number = Date.now) {
+    this.call = call;
+    this.publish = publish;
+    this.calendar = calendar;
+    this.now = now;
+  }
+
+  open(hosts: UsageHost[], availableHosts: UsageHost[] = hosts): void {
+    this.active = true;
+    this.hosts = hosts.slice();
+    this.availableHosts = availableHosts.slice();
+    this.calendarStamp = this.stamp();
+    clearInterval(this.clock);
+    this.clock = setInterval((): void => this.tick(), 30000);
+    this.show();
+    for (const host of hosts) if (host.online) {
+      void this.read(host.id);
+      void this.readStatus(host.id).then((): Promise<void> => this.sync(host.id));
+    }
+  }
+
+  close(): void {
+    this.active = false;
+    clearInterval(this.clock);
+    this.clock = undefined;
+    this.dirty.clear();
+  }
+
+  updateHosts(hosts: UsageHost[], availableHosts: UsageHost[] = hosts): void {
+    const previous = this.hosts;
+    this.hosts = hosts.slice();
+    this.availableHosts = availableHosts.slice();
+    this.show();
+    if (!this.active) return;
+    for (const host of hosts) {
+      if (host.online && !previous.some((old: UsageHost): boolean => old.id === host.id && old.online)) {
+        void this.read(host.id);
+        void this.readStatus(host.id).then((): Promise<void> => this.sync(host.id));
+      }
+    }
+  }
+
+  setRange(range: UsageRange): void {
+    this.calendar().range(range, this.calendar().day(this.now()), null);
+    this.range = { ...range };
+    this.load();
+  }
+
+  setScope(scope: UsageScope): void {
+    if (scope === this.scope) return;
+    this.scope = scope;
+    this.load();
+  }
+
+  tick(): void {
+    const stamp = this.stamp();
+    if (stamp !== this.calendarStamp) {
+      this.calendarStamp = stamp;
+      this.load();
+    }
+  }
+
+  private stamp(): string {
+    const at = this.now();
+    const calendar = this.calendar();
+    return `${calendar.day(at)}/${new Date(at).getTimezoneOffset()}/${calendar.firstWeekday}/${calendar.timeZone}`;
+  }
+
+  private load(): void {
+    this.failures.clear();
+    this.show();
+    if (this.active) for (const host of this.hosts) if (host.online) void this.read(host.id);
+  }
+
+  changed(hostId: string): void {
+    if (this.active && this.online(hostId)) void this.read(hostId);
+  }
+
+  receive(hostId: string, message: Record<string, Object>): boolean {
+    const value = message['type'] === 'event' ? message['event'] : message;
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+    const event = value as Record<string, Object>;
+    if (event['type'] === 'usage.changed') { this.changed(hostId); return true; }
+    if (event['type'] === 'usage.status') {
+      try { this.statusChanged(hostId, parseUsageStatus(event['status'])); }
+      catch { this.failures.set(hostId, 'Invalid usage status'); this.show(); }
+      return true;
+    }
+    return false;
+  }
+
+  statusChanged(hostId: string, status: UsageStatus): void {
+    this.statusVersions.set(hostId, (this.statusVersions.get(hostId) ?? 0) + 1);
+    this.statuses.set(hostId, status);
+    this.show();
+  }
+
+  forget(hostId: string): void {
+    this.epochs.set(hostId, (this.epochs.get(hostId) ?? 0) + 1);
+    this.saved.delete(hostId);
+    this.statuses.delete(hostId);
+    this.statusVersions.set(hostId, (this.statusVersions.get(hostId) ?? 0) + 1);
+    this.totals.delete(hostId);
+    this.first.delete(hostId + '/computer');
+    this.first.delete(hostId + '/kettu');
+    this.failures.delete(hostId);
+    this.hosts = this.hosts.filter((host: UsageHost): boolean => host.id !== hostId);
+    this.availableHosts = this.availableHosts.filter((host: UsageHost): boolean => host.id !== hostId);
+    this.show();
+  }
+
+  async refresh(): Promise<void> {
+    this.syncError = null;
+    await Promise.all(this.hosts.filter((host: UsageHost): boolean => host.online).map(async (host: UsageHost): Promise<void> => {
+      await this.readStatus(host.id);
+      await this.sync(host.id);
+      await this.read(host.id);
+    }));
+  }
+
+  readTodayForFilters(): void {
+    const calendar = this.calendar();
+    const today = calendar.day(this.now());
+    for (const host of this.availableHosts) {
+      const total = this.totals.get(host.id);
+      if (host.online && (total === undefined || total.day !== today || total.offset !== new Date(today).getTimezoneOffset())) {
+        void this.readToday(host.id);
+      }
+    }
+  }
+
+  private online(id: string): boolean { return this.hosts.some((host: UsageHost): boolean => host.id === id && host.online); }
+
+  private query(): UsageQuery {
+    const calendar = this.calendar();
+    const today = calendar.day(this.now());
+    const first = minimum(this.hosts.map((host: UsageHost): number | null => this.first.get(host.id + '/' + this.scope) ?? null));
+    const range = calendar.range(this.range, today, first);
+    const heat = calendar.heatmapRange(today);
+    return { choice: { ...this.range }, calendar, today, range, scope: this.scope, clock: calendar.clockRange(range),
+      starts: calendar.dayStarts({ from: Math.min(range.from, heat.from), to: Math.max(range.to, heat.to) }) };
+  }
+
+  private read(hostId: string): Promise<void> {
+    const existing = this.readers.get(hostId);
+    if (existing !== undefined) { this.dirty.add(hostId); return existing; }
+    const promise = this.readLoop(hostId);
+    this.readers.set(hostId, promise);
+    this.show();
+    return promise;
+  }
+
+  private async readLoop(hostId: string): Promise<void> {
+    // Let read() register this reader before publishing or completing it.
+    await Promise.resolve();
+    do {
+      this.dirty.delete(hostId);
+      if (!this.online(hostId)) break;
+      const epoch = this.epochs.get(hostId);
+      const waiting = setTimeout((): void => { this.late.add(hostId); this.show(); }, 5000);
+      const query = this.query();
+      try {
+        await Promise.all([this.readPage(hostId, query, epoch), this.readToday(hostId)]);
+        if (this.epochs.get(hostId) === epoch) this.failures.delete(hostId);
+      } catch (error) {
+        if (this.epochs.get(hostId) === epoch && this.matches(query)) {
+          this.failures.set(hostId, error instanceof Error ? error.message : 'Usage request failed');
+        }
+      } finally {
+        clearTimeout(waiting);
+        this.late.delete(hostId);
+        this.show();
+      }
+    } while (this.active && this.online(hostId) && this.dirty.has(hostId));
+    this.readers.delete(hostId);
+    this.show();
+  }
+
+  private matches(query: UsageQuery): boolean {
+    const current = this.query();
+    return query.scope === current.scope && query.range.from === current.range.from && query.range.to === current.range.to &&
+      sameNumbers(query.starts, current.starts);
+  }
+
+  private async readPage(hostId: string, query: UsageQuery, epoch: number | undefined): Promise<void> {
+    const clock = { from: query.clock.from, to: query.clock.to, zones: query.calendar.clockZones(query.clock.from, query.clock.to) };
+    const summary = parseUsageSummary(await this.call(hostId, 'usage.summary', {
+      dayStarts: query.starts, from: query.range.from, to: query.range.to, scope: query.scope, clock,
+    }));
+    if (this.epochs.get(hostId) !== epoch || !this.hosts.some((host: UsageHost): boolean => host.id === hostId)) return;
+    const firstKey = hostId + '/' + query.scope;
+    if (summary.first === null) this.first.delete(firstKey);
+    else this.first.set(firstKey, summary.first);
+    const page: UsagePage = { calendar: query.calendar, today: query.today, starts: query.starts, range: query.range,
+      summary, hours: null, clock: query.clock, scope: query.scope };
+    if (query.calendar.isOneDay(query.range)) {
+      const starts = query.calendar.hourStarts(query.range);
+      try {
+        const byHour = parseUsageSummary(await this.call(hostId, 'usage.summary', {
+          dayStarts: starts, from: query.range.from, to: query.range.to, scope: query.scope,
+        }));
+        page.hours = { starts, summary: byHour };
+      } catch { /* The daily figures remain available when an older host cannot sum hours. */ }
+    }
+    if (this.epochs.get(hostId) !== epoch || !this.hosts.some((host: UsageHost): boolean => host.id === hostId)) return;
+    const saved = (this.saved.get(hostId) ?? []).filter((item: SavedUsage): boolean =>
+      !samePage(item.page, query) || !sameChoice(item.choice, query.choice));
+    saved.push({ page, choice: query.choice, readAt: this.now() });
+    this.saved.set(hostId, saved.slice(-16));
+    if (!this.matches(query) && this.active) {
+      for (const host of this.hosts) if (host.online) {
+        const wanted = this.query();
+        const has = (this.saved.get(host.id) ?? []).some((item: SavedUsage): boolean => samePage(item.page, wanted));
+        if (!has) void this.read(host.id);
+      }
+    }
+    this.show();
+  }
+
+  private readToday(hostId: string): Promise<void> {
+    const existing = this.totalReaders.get(hostId);
+    if (existing !== undefined) return existing;
+    const pending = this.readTodayOnce(hostId);
+    this.totalReaders.set(hostId, pending);
+    return pending;
+  }
+
+  private async readTodayOnce(hostId: string): Promise<void> {
+    const epoch = this.epochs.get(hostId);
+    await Promise.resolve();
+    const calendar = this.calendar();
+    const day = calendar.day(this.now());
+    const offset = new Date(day).getTimezoneOffset();
+    try {
+      const total = parseUsageTotal(await this.call(hostId, 'usage.total', { from: day, to: calendar.add(1, day) }));
+      if (this.epochs.get(hostId) === epoch && this.availableHosts.some((host: UsageHost): boolean => host.id === hostId)) {
+        this.totals.set(hostId, { day, offset, total });
+      }
+    } catch { /* Keep the last successful reading for today. */ }
+    this.totalReaders.delete(hostId);
+    this.show();
+  }
+
+  private async readStatus(hostId: string): Promise<void> {
+    const version = this.statusVersions.get(hostId);
+    try {
+      const status = parseUsageStatus(await this.call(hostId, 'usage.status', null));
+      if (this.hosts.some((host: UsageHost): boolean => host.id === hostId) && this.statusVersions.get(hostId) === version) {
+        this.statusChanged(hostId, status);
+      }
+    } catch { /* A status failure leaves the summary usable. */ }
+  }
+
+  private sync(hostId: string): Promise<void> {
+    const existing = this.syncs.get(hostId);
+    if (existing !== undefined) return existing;
+    if (!this.online(hostId) || this.statuses.get(hostId)?.fromComputer !== true) return Promise.resolve();
+    const pending = this.syncOnce(hostId);
+    this.syncs.set(hostId, pending);
+    this.show();
+    return pending;
+  }
+
+  private async syncOnce(hostId: string): Promise<void> {
+    await Promise.resolve();
+    try { await this.call(hostId, 'usage.sync', null); }
+    catch (error) { this.syncError = error instanceof Error ? error.message : 'Usage sync failed'; }
+    await this.readStatus(hostId);
+    this.syncs.delete(hostId);
+    if (this.active && this.online(hostId)) void this.read(hostId);
+    this.show();
+  }
+
+  async reimportAgent(hostId: string, agentId: string): Promise<void> {
+    if (!this.online(hostId)) throw new Error('offline');
+    await this.call(hostId, 'usage.reimport', { agentId });
+    await this.readStatus(hostId);
+    if (this.active && this.online(hostId)) {
+      void this.read(hostId);
+      void this.readToday(hostId);
+    }
+    this.show();
+  }
+
+  async clearRecord(hostId: string): Promise<void> {
+    if (!this.online(hostId)) throw new Error('offline');
+    await this.call(hostId, 'usage.clearRecord', null);
+    this.saved.delete(hostId);
+    this.totals.delete(hostId);
+    await this.readStatus(hostId);
+    if (this.active && this.online(hostId)) {
+      void this.read(hostId);
+      void this.readToday(hostId);
+    }
+    this.show();
+  }
+
+  private show(): void {
+    if (!this.active) return;
+    const query = this.query();
+    const found: UsagePage[] = [];
+    let fresh: UsagePage | undefined;
+    const statuses: UsageStatus[] = [];
+    const hosts: UsageHostState[] = [];
+    const today: Record<string, UsageTotal> = {};
+    const used: Record<string, string[]> = {};
+    for (const host of this.hosts) {
+      const saved = this.saved.get(host.id) ?? [];
+      let match = saved.find((item: SavedUsage): boolean => samePage(item.page, query));
+      if (!host.online && match === undefined) {
+        const byChoice = this.range.kind === 'custom'
+          ? saved.slice().reverse().find((item: SavedUsage): boolean =>
+            item.page.scope === this.scope && sameChoice(item.choice, this.range))
+          : undefined;
+        if (byChoice !== undefined) {
+          match = byChoice;
+        } else {
+          const fallback = saved.slice().reverse().find((item: SavedUsage): boolean => item.page.scope === this.scope)
+            ?? saved[saved.length - 1];
+          if (fallback !== undefined) {
+            match = {
+              page: offlineCachedPage(fallback.page, this.range),
+              choice: this.range,
+              readAt: fallback.readAt,
+            };
+          }
+        }
+      }
+      const last = saved[saved.length - 1];
+      const status = this.statuses.get(host.id) ?? null;
+      if (match !== undefined) found.push(match.page);
+      if (host.online && fresh === undefined) fresh = match?.page;
+      if (status !== null) statuses.push(status);
+      hosts.push({ id: host.id, name: host.name, online: host.online, readAt: match?.readAt ?? null,
+        error: this.failures.get(host.id) ?? null, status });
+      used[host.id] = last?.page.summary.agents ?? [];
+    }
+    for (const host of this.availableHosts) {
+      const total = this.totals.get(host.id);
+      if (total !== undefined && total.day === query.today && total.offset === new Date(query.today).getTimezoneOffset()) today[host.id] = total.total;
+    }
+    let page: UsagePage | null = null;
+    if (found.length > 0) {
+      const first = fresh ?? found[0];
+      const compatible = found.filter((item: UsagePage): boolean => samePage(item, first));
+      page = { ...first, summary: mergeUsageSummaries(compatible.map((item: UsagePage): UsageSummary => item.summary)), hours: null };
+      if (first.hours !== null && compatible.every((item: UsagePage): boolean => item.hours !== null && sameNumbers(item.hours.starts, first.hours!.starts))) {
+        page.hours = { starts: first.hours.starts, summary: mergeUsageSummaries(compatible.map((item: UsagePage): UsageSummary => item.hours!.summary)) };
+      }
+    }
+    const live = hosts.filter((host: UsageHostState): boolean => host.online);
+    this.publish({ range: { ...this.range }, scope: this.scope, page, status: mergeUsageStatuses(statuses),
+      loading: live.some((host: UsageHostState): boolean => this.readers.has(host.id)),
+      syncing: live.some((host: UsageHostState): boolean => this.syncs.has(host.id)),
+      error: live.length > 0 && live.every((host: UsageHostState): boolean => host.error !== null) ? live[0].error : null,
+      syncError: this.syncError, late: Array.from(this.late).filter((id: string): boolean => this.online(id)), hosts, today, used });
+  }
+}

@@ -1,0 +1,615 @@
+// Reusable Bots v2 ArkUI primitives shared across BotPage, BotPanelPage, BotTasksView,
+// BotMemoryView, BotSpaceView, BotThreadCardsV2, BotSettingsPage, and NewBotPage.
+// Ported 1:1 from Kettu for iOS BotRoutes.swift, BotPanelView.swift, BotTasksView.swift, and BotPage.swift.
+
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import {
+  botDeliveryAwaitsChoice,
+  botDeliveryCanHold,
+  botDeliveryIsUnfinished,
+  decodeBase64Url,
+} from '@yuyu/kit';
+import type {
+  BotDelivery,
+  BotDeliveryAction,
+  BotDeliveryCheck,
+  BotDeliveryStep,
+  BotDeliveryStepState,
+  BotExportResult,
+  BotGrantLevel,
+  BotPausedCall,
+  BotRequestStatus,
+  BotSshGrantLevel,
+  BotView,
+} from '@yuyu/kit';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import {
+  botV2Strings,
+  deliveryStepTitle,
+  grantLevelShort,
+  grantLevelTitle,
+  grantLevelTone,
+  relativeTimeText,
+  sshLevelTitle,
+  sshLevelTone,
+} from '../theme/BotV2Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { YuyuIcon } from './YuyuIcon';
+import { showAppToast } from './ToastOverlay';
+import { TurnDots } from './TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+/** Copies plain text to the HarmonyOS pasteboard and optionally shows a toast. */
+export function copyPlainText(text: string, toastMessage: string = ''): void {
+  if (text.length === 0) return;
+  try {
+    const board = pasteboard.getSystemPasteboard();
+    const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+    void board.setData(data).then((): void => {
+      if (toastMessage.length > 0) {
+        showAppToast(toastMessage, '', undefined, 'copy', 2.5);
+      }
+    }).catch((): void => {});
+  } catch {
+    // Clipboard unavailable.
+  }
+}
+
+/**
+ * Decodes a Base64url `.zip` Bot export archive and lets the user save it via DocumentViewPicker
+ * (falling back to the app cache directory when the picker is unavailable).
+ */
+export async function saveBotExportZip(
+  context: common.UIAbilityContext,
+  exported: BotExportResult,
+): Promise<string> {
+  const bytes = decodeBase64Url(exported.bytesBase64);
+  if (bytes === null || bytes.length === 0) {
+    throw new Error('Invalid archive payload');
+  }
+  const safeName = exported.fileName.length > 0 ? exported.fileName : 'bot-backup.zip';
+  try {
+    const saveOpts = new picker.DocumentSaveOptions();
+    saveOpts.newFileNames = [safeName];
+    saveOpts.fileSuffixChoices = ['.zip'];
+    const uris = await new picker.DocumentViewPicker(context).save(saveOpts);
+    if (uris.length > 0) {
+      const targetUri = uris[0];
+      const file = await fileIo.open(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try {
+        await fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      } finally {
+        await fileIo.close(file);
+      }
+      return safeName;
+    }
+    return '';
+  } catch {
+    const fallbackPath = `${context.cacheDir}/${safeName}`;
+    const file = await fileIo.open(fallbackPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    try {
+      await fileIo.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    } finally {
+      await fileIo.close(file);
+    }
+    return safeName;
+  }
+}
+
+@Component
+export struct BotGrantLevelPill {
+  @Prop level: BotGrantLevel = 'read';
+  @Prop compact: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+
+  build() {
+    Text(this.compact ? grantLevelShort(this.level, this.lang) : grantLevelTitle(this.level, this.lang))
+      .fontSize(scaledFont(this.compact ? 10.5 : 11.5, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(grantLevelTone(this.level, this.palette).ink)
+      .padding({
+        left: this.compact ? 6 : 8,
+        right: this.compact ? 6 : 8,
+        top: this.compact ? 2.5 : 3.5,
+        bottom: this.compact ? 2.5 : 3.5,
+      })
+      .backgroundColor(grantLevelTone(this.level, this.palette).tint)
+      .borderRadius(999)
+      .maxLines(1);
+  }
+}
+
+@Component
+export struct BotSshLevelPill {
+  @Prop level: BotSshGrantLevel = 'read';
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+
+  build() {
+    Text(sshLevelTitle(this.level, this.lang))
+      .fontSize(scaledFont(11, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(sshLevelTone(this.level, this.palette).ink)
+      .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+      .backgroundColor(sshLevelTone(this.level, this.palette).tint)
+      .borderRadius(999)
+      .maxLines(1);
+  }
+}
+
+@Component
+export struct BotNotDoneStatusDot {
+  @Prop status: BotRequestStatus = 'failed';
+  @Prop palette: ThemePalette;
+  @Prop dotSize: number = 6.5;
+
+  private fill(): string {
+    if (this.status === 'failed') return this.palette.dangerStrong;
+    if (this.status === 'approval_timeout') return this.palette.warning;
+    return this.palette.ink3;
+  }
+
+  build() {
+    Column()
+      .width(this.dotSize)
+      .height(this.dotSize)
+      .borderRadius(this.dotSize / 2)
+      .backgroundColor(this.fill());
+  }
+}
+
+/**
+ * Centered empty-state stage shared across Bot detail deskForm pages (Tasks / Memory / Space / Work Record),
+ * ported 1:1 from iOS BotDetailEmptyStage (PR #142).
+ */
+@Component
+export struct BotDetailEmptyStage {
+  @Prop icon: string = 'task-daily';
+  @Prop title: string = '';
+  @Prop description: string = '';
+  @Prop footnote: string = '';
+  @Prop actionLabel: string = '';
+  @Prop actionIcon: string = 'plus';
+  @Prop actionEnabled: boolean = true;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number = 2;
+  onAction: () => void = () => {};
+
+  build() {
+    Column({ space: 0 }) {
+      Column({ space: 0 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({ icon: this.icon, iconSize: 23, tint: this.palette.ink3 });
+        }
+        .width(52)
+        .height(52)
+        .borderRadius(16)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line })
+        .margin({ bottom: 14 });
+
+        Text(this.title)
+          .fontSize(scaledFont(17, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center);
+
+        if (this.description.length > 0) {
+          Text(this.description)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .textAlign(TextAlign.Center)
+            .constraintSize({ maxWidth: 272 })
+            .margin({ top: 6 });
+        }
+
+        if (this.actionLabel.length > 0) {
+          Row({ space: 6 }) {
+            if (this.actionIcon.length > 0) {
+              YuyuIcon({ icon: this.actionIcon, iconSize: 15, tint: this.palette.primaryInk });
+            }
+            Text(this.actionLabel)
+              .fontSize(scaledFont(14, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk);
+          }
+          .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+          .borderRadius(999)
+          .backgroundColor(this.palette.primaryBg)
+          .opacity(this.actionEnabled ? 1 : 0.45)
+          .enabled(this.actionEnabled)
+          .margin({ top: 16 })
+          .onClick((): void => {
+            if (this.actionEnabled) this.onAction();
+          });
+        }
+      }
+      .width('100%')
+      .padding({ top: 64, bottom: 40, left: 20, right: 20 })
+      .alignItems(HorizontalAlign.Center);
+
+      if (this.footnote.length > 0) {
+        Text(this.footnote)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .textAlign(TextAlign.Center)
+          .padding({ top: 10, bottom: 8, left: 20, right: 20 });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Center);
+  }
+}
+
+/** Reusable 3-state code delivery block shared by BotTaskDetailSheet and BotDeliveryCard. */
+@Component
+export struct BotDeliveryDetailBlock {
+  @Prop delivery: BotDelivery;
+  @Prop branch: string = '';
+  @Prop busy: boolean = false;
+  @Prop disabledState: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+  @Prop reduceMotion: boolean = false;
+  onAction: (action: BotDeliveryAction) => void = () => {};
+
+  private s() {
+    return botV2Strings(this.lang);
+  }
+
+  private stepColor(state: BotDeliveryStepState): string {
+    switch (state) {
+      case 'done': return this.palette.online;
+      case 'running': return this.palette.control;
+      case 'failed': return this.palette.danger;
+      default: return this.palette.disabled;
+    }
+  }
+
+  private choiceSummary(): string {
+    if (this.delivery.choice === 'merge') {
+      return this.s().mergedInto.replace('{base}', this.delivery.base ?? 'base');
+    }
+    if (this.delivery.choice === 'push_pr') {
+      return this.s().pushedBranchForPr;
+    }
+    return this.s().changesDiscarded;
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      if (this.delivery.summary.length > 0) {
+        Text(this.delivery.summary)
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .width('100%');
+      }
+
+      if (this.delivery.files !== undefined && this.delivery.added !== undefined && this.delivery.removed !== undefined) {
+        Row({ space: 8 }) {
+          if (this.branch.length > 0) {
+            Row({ space: 3 }) {
+              YuyuIcon({ icon: 'branch', iconSize: 12, tint: this.palette.ink2 });
+              Text(this.branch)
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontFamily(MONO_FONT_FAMILY)
+                .fontColor(this.palette.ink2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 140 });
+            }
+          }
+          Text(`${this.delivery.files} ${this.lang === 'zh-CN' ? '个文件' : 'files'}`)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink2);
+          Text(`+${this.delivery.added}`)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.online);
+          Text(`-${this.delivery.removed}`)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.danger);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+      }
+
+      if (this.delivery.checks.length > 0) {
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(this.delivery.checks, (chk: BotDeliveryCheck, idx: number) => {
+              Row({ space: 4 }) {
+                YuyuIcon({
+                  icon: chk.ok ? 'check' : 'close',
+                  iconSize: 11,
+                  tint: chk.ok ? this.palette.online : this.palette.danger,
+                });
+                Text(chk.count !== undefined ? `${chk.name} (${chk.count})` : chk.name)
+                  .fontSize(scaledFont(11.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink2);
+              }
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(999)
+              .backgroundColor(chk.ok ? this.palette.successTint : this.palette.dangerTint);
+            }, (chk: BotDeliveryCheck, idx: number): string => `${idx}:${chk.name}:${chk.ok ? 1 : 0}`);
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%');
+      }
+
+      if (this.delivery.steps.length > 0) {
+        Column({ space: 6 }) {
+          if (this.delivery.rule !== undefined && this.delivery.rule.length > 0) {
+            Text(this.delivery.rule)
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
+          }
+          ForEach(this.delivery.steps, (step: BotDeliveryStep, idx: number) => {
+            Row({ space: 8 }) {
+              if (step.state === 'running') {
+                TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.reduceMotion });
+              } else {
+                YuyuIcon({
+                  icon: step.state === 'done' ? 'check-circle' : (step.state === 'failed' ? 'x-circle' : 'circle'),
+                  iconSize: 14,
+                  tint: this.stepColor(step.state),
+                });
+              }
+              Text(deliveryStepTitle(step, this.lang))
+                .fontSize(scaledFont(13.5, this.textSizeIndex))
+                .fontWeight(step.state === 'running' ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(step.state === 'failed' ? this.palette.danger : this.palette.ink)
+                .layoutWeight(1);
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center);
+          }, (step: BotDeliveryStep, idx: number): string => `${idx}:${step.kind}:${step.state}:${step.pr ?? ''}`);
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(10)
+        .backgroundColor(this.palette.subtle);
+      }
+
+      if (this.delivery.empty === true) {
+        Text(this.s().noFileChanges)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .width('100%');
+      } else if (this.delivery.cleanedAt !== undefined) {
+        Text(this.s().worktreeCleanedUp)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .width('100%');
+      } else if (botDeliveryIsUnfinished(this.delivery)) {
+        Column({ space: 8 }) {
+          Text(this.s().deliveryUnfinishedNotice)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.att)
+            .width('100%');
+          Row({ space: 8 }) {
+            Button(this.s().continueDelivery)
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk)
+              .backgroundColor(this.palette.primaryBg)
+              .borderRadius(10)
+              .enabled(!this.busy && !this.disabledState)
+              .onClick((): void => this.onAction('continue'));
+            Button(this.s().discard)
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(10)
+              .enabled(!this.busy && !this.disabledState)
+              .onClick((): void => this.onAction('discard'));
+          }
+          .width('100%');
+        }
+        .width('100%');
+      } else if (botDeliveryAwaitsChoice(this.delivery)) {
+        Row({ space: 8 }) {
+          Button(this.s().pushAndPr)
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk)
+            .backgroundColor(this.palette.primaryBg)
+            .borderRadius(10)
+            .enabled(!this.busy && !this.disabledState)
+            .onClick((): void => this.onAction('push_pr'));
+          Button(this.s().merge)
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(10)
+            .enabled(!this.busy && !this.disabledState)
+            .onClick((): void => this.onAction('merge'));
+          Button(this.s().discard)
+            .height(36)
+            .padding({ left: 12, right: 12 })
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(10)
+            .enabled(!this.busy && !this.disabledState)
+            .onClick((): void => this.onAction('discard'));
+        }
+        .width('100%');
+      } else if (botDeliveryCanHold(this.delivery)) {
+        Button(this.s().holdBeforeMerging)
+          .width('100%')
+          .height(36)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(10)
+          .enabled(!this.busy && !this.disabledState)
+          .onClick((): void => this.onAction('hold'));
+      } else if (this.delivery.held === true) {
+        Row({ space: 8 }) {
+          Text(this.s().heldBeforeMerging)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.att)
+            .layoutWeight(1);
+          Text(this.s().continueAction)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk)
+            .opacity(!this.busy && !this.disabledState ? 1 : 0.45)
+            .onClick((): void => {
+              if (!this.busy && !this.disabledState) this.onAction('continue');
+            });
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+      } else if (this.delivery.choice !== undefined) {
+        Text(this.choiceSummary())
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .width('100%');
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+}
+
+/** Modal sheet listing external channel/webhook calls turned away while the Bot was paused. */
+@Component
+export struct BotPausedCallsSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @Prop bot: BotView;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+  onDismiss: () => void = () => {};
+
+  private calls(): BotPausedCall[] {
+    return this.bot.pausedCalls ?? [];
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.palette.scrim)
+        .onClick((): void => this.onDismiss());
+
+      Column({ space: 0 }) {
+        Row() {
+          Text(botV2Strings(this.lang).turnedAwayWhilePaused)
+            .fontSize(scaledFont(16.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          Button(botV2Strings(this.lang).done)
+            .height(32)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.control)
+            .backgroundColor(Color.Transparent)
+            .onClick((): void => this.onDismiss());
+        }
+        .width('100%')
+        .padding({ left: 18, right: 12, top: 14, bottom: 10 })
+        .alignItems(VerticalAlign.Center);
+
+        Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
+
+        if (this.calls().length === 0) {
+          BotDetailEmptyStage({
+            icon: 'pause',
+            title: botV2Strings(this.lang).noPausedCalls,
+            palette: this.palette,
+            textSizeIndex: this.textSizeIndex,
+          });
+        } else {
+          List({ space: 0 }) {
+            ForEach(this.calls(), (call: BotPausedCall, idx: number) => {
+              ListItem() {
+                Column({ space: 4 }) {
+                  if (idx > 0) {
+                    Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ bottom: 8 });
+                  }
+                  Row({ space: 6 }) {
+                    YuyuIcon({
+                      icon: call.source === 'webhook' ? 'link' : 'plug',
+                      iconSize: 13,
+                      tint: this.palette.ink2,
+                    });
+                    Text(call.title)
+                      .fontSize(scaledFont(14.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    if (call.chatTitle !== undefined && call.chatTitle.length > 0) {
+                      Text(`· ${call.chatTitle}`)
+                        .fontSize(scaledFont(13, this.textSizeIndex))
+                        .fontColor(this.palette.ink2)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1);
+                    }
+                    Blank();
+                    Text(relativeTimeText(call.at, this.lang))
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center);
+
+                  if (call.text.length > 0) {
+                    Text(call.text)
+                      .fontSize(scaledFont(13.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink2)
+                      .maxLines(3)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%');
+                  }
+                }
+                .width('100%')
+                .padding({ left: 18, right: 18, top: 8, bottom: 10 });
+              }
+            }, (call: BotPausedCall): string => call.id);
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 420 })
+          .scrollBar(BarState.Off);
+        }
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 22, topRight: 22 })
+      .padding({ bottom: 20 + this.bottomInset });
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
