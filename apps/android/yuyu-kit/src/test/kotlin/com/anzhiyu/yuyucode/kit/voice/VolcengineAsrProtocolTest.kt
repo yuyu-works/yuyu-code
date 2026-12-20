@@ -1,5 +1,10 @@
 package com.anzhiyu.yuyucode.kit.voice
 
+import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.AccountStore
+import com.anzhiyu.yuyucode.kit.account.AccountTest.FakeAccountServer
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import java.io.ByteArrayOutputStream
@@ -7,6 +12,8 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -100,6 +107,42 @@ class VolcengineAsrProtocolTest {
             assertEquals("true", request[key].toString())
         }
         assertTrue(server.closed)
+    }
+
+    @Test
+    fun signOutStopsVoiceStream() = checkVoiceExit(revoked = false)
+
+    @Test
+    fun revocationStopsVoiceStream() = checkVoiceExit(revoked = true)
+
+    private fun checkVoiceExit(revoked: Boolean) = runBlocking {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val server = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        val partials = mutableListOf<String>()
+        client.start(onPartial = { partials.add(it) }, account = account.sessions.value)
+        client.append(ByteArray(6400))
+        assertEquals(listOf(1, 2), server.frames.map { it.sequence })
+        if (revoked) {
+            auth.accessTokens.clear()
+            auth.revokedFamilies[1] = "signed_out"
+            account.check()
+        } else {
+            account.signOut()
+        }
+        assertTrue(account.status.value is AccountStatus.SignedOut)
+        client.append(ByteArray(6504))
+        val final = runCatching { client.finish() }
+        assertEquals(listOf(1, 2), server.frames.map { it.sequence }, "Final text = " + final.getOrNull())
+        assertTrue(final.exceptionOrNull() is CancellationException)
+        assertTrue(server.cancelled)
+        assertEquals(listOf("hello"), partials)
     }
 
     @Test

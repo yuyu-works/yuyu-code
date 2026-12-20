@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class AccountTest {
 
-    private class FakeAccountServer {
+    internal class FakeAccountServer {
         private val lock = Any()
         val codes = HashMap<String, String>()
         val refreshTokens = HashMap<String, Pair<Int, Boolean>>()
@@ -400,6 +400,22 @@ class AccountTest {
             assertFalse(useVolcengine)
             assertArrayEquals(byteArrayOf(42), secrets.read("unrelated"))
         }
+    }
+
+    @Test
+    fun retriesVoiceDeletionOnSignOut() {
+        val secrets = MemorySecretStore()
+        var attempts = 0
+        val voice = VoiceInputSecretStore(object : SecretStore by secrets {
+            override fun delete(account: String) {
+                check(++attempts > 1)
+                secrets.delete(account)
+            }
+        })
+        voice.save(VolcengineCredentials(apiKey = "synthetic"))
+        AccountStore(secrets, voice).clearVoiceInput()
+        assertNull(voice.load())
+        assertEquals(2, attempts)
     }
 
     @Test

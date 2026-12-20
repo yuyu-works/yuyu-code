@@ -58,7 +58,11 @@ class AccountStore(
 
     internal fun clearVoiceInput() {
         try {
-            voice.clear()
+            try {
+                voice.clear()
+            } catch (_: IllegalStateException) {
+                voice.clear()
+            }
         } finally {
             resetVoiceEngine()
         }
@@ -155,7 +159,22 @@ class YuyuAccount(
     private var dirtyStored: Boolean = false
 
     /** 每次切换账号、取消或登出递增，用于丢弃过期并发请求的返回结果。 */
-    @Volatile private var generation: Long = 0L
+    class Session internal constructor(val generation: Long) {
+        internal val ended = CompletableDeferred<Unit>()
+        val isCurrent: Boolean get() = !ended.isCompleted
+    }
+
+    private val activeSession = MutableStateFlow(Session(0L))
+    val sessions = activeSession.asStateFlow()
+
+    private val generation get() = activeSession.value.generation
+
+    private fun advanceSession(signingOut: Boolean = false) {
+        val old = activeSession.value
+        old.ended.complete(Unit)
+        if (signingOut) runCatching { store.clearVoiceInput() }
+        activeSession.value = Session(old.generation + 1L)
+    }
 
     /** Identity of the login, including sign-out followed by a return to the same account. */
     val sessionGeneration: Long get() = generation
@@ -212,7 +231,7 @@ class YuyuAccount(
             }
             val p = PKCE.generate()
             val s = randomToken(24)
-            generation += 1L
+            advanceSession()
             val gen = generation
             setStatusLocked(AccountStatus.SigningIn)
             val url = service.signInUrl(challenge = p.challenge, state = s, client = client, language = language())
@@ -249,7 +268,7 @@ class YuyuAccount(
         dropPending()
         val signingGen = mutex.withLock {
             if (_status.value !is AccountStatus.SignedOut) return null
-            generation += 1L
+            advanceSession()
             setStatusLocked(AccountStatus.SigningIn)
             generation
         }
@@ -316,7 +335,7 @@ class YuyuAccount(
     suspend fun cancelSignIn() {
         mutex.withLock {
             if (_status.value !is AccountStatus.SigningIn) return
-            generation += 1L
+            advanceSession()
             setStatusLocked(AccountStatus.PlainSignedOut)
         }
         dropPending()
@@ -328,7 +347,7 @@ class YuyuAccount(
             // 立即递增 generation 并清空本地登录态：
             // 若此时有在途 refresh，它返回后检测到 refreshGen != generation 会自动 revoke 刚换出的新令牌，绝不覆盖登出态。
             if (_status.value is AccountStatus.SigningIn) {
-                generation += 1L
+                advanceSession()
                 setStatusLocked(AccountStatus.PlainSignedOut)
                 return@withStoredLock null
             }
@@ -904,7 +923,7 @@ class YuyuAccount(
     private fun keepLocked(tokens: TokenSet, account: SignedInAccount) {
         val kept = AccountStore.Stored(refreshToken = tokens.refreshToken, account = account)
         store.write(kept)
-        generation += 1L
+        advanceSession()
         stored = kept
         dirtyStored = false
         access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
@@ -928,8 +947,7 @@ class YuyuAccount(
     }
 
     private fun forgetStateLocked(reason: SignedOutReason?) {
-        generation += 1L
-        if (stored != null) runCatching { store.clearVoiceInput() }
+        advanceSession(signingOut = stored != null)
         stored = null
         access = null
         dirtyStored = false

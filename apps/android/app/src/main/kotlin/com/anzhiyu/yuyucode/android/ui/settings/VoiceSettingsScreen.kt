@@ -101,10 +101,9 @@ private enum class CredentialAction { Save, Test, Clear }
 
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, preview: Boolean = false, onBack: () -> Unit = {}) {
-    val status by model.account.status.collectAsState()
-    val session = remember(status) { model.account.sessionGeneration }
+    val session by model.account.sessions.collectAsState()
     // Discard editor state and pending operations when a login ends with this page still open.
-    key(session) { VoiceSettingsContent(model, preview, session, onBack) }
+    key(session.generation) { VoiceSettingsContent(model, preview, session.generation, onBack) }
 }
 
 @Composable
