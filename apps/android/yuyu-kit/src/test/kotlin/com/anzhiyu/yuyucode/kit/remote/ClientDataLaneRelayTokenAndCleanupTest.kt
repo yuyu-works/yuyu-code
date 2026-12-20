@@ -917,6 +917,67 @@ class ClientDataLaneRelayTokenAndCleanupTest {
         }
     }
 
+    @Test
+    fun `direct deadline is distinct from immediate failure`() = runTest {
+        for (stall in listOf(false, true)) {
+            var timedOut = false
+            val failure = runCatching {
+                ClientDataLane.dialDirectTransport(
+                    addresses = listOf(DirectAddress("192.168.1.10", 47123)),
+                    connect = {
+                        if (stall) delay(1_000L)
+                        throw IOException("Unreachable")
+                    },
+                    timeoutMs = 100L,
+                    raceDispatcher = StandardTestDispatcher(testScheduler),
+                    onTimeout = { timedOut = true },
+                )
+            }.exceptionOrNull()
+            assertTrue(failure is TransportException)
+            assertEquals(stall, timedOut)
+        }
+    }
+
+    @Test
+    fun `direct lane waits for an authenticated address`() = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val proxy = DirectAddress("192.168.1.10", 47123)
+        val host = DirectAddress("192.168.1.11", 47123)
+        val (bad, first) = MemoryTransport.pair()
+        val (good, second) = MemoryTransport.pair()
+        val firstAttempt = CompletableDeferred<Unit>()
+        val drop = launch {
+            first.receive()
+            first.close()
+            firstAttempt.complete(Unit)
+        }
+        val responder = launchDataLaneHost(this, hostKey, second)
+        val channel = RemoteChannel(
+            host = KnownHost("Studio", hostKey.publicKey, listOf(proxy, host)),
+            client = testClient,
+            deviceKey = { deviceKey },
+            connect = { address ->
+                if (address == proxy) bad else {
+                    firstAttempt.await()
+                    good
+                }
+            },
+        )
+        try {
+            val lane = ClientDataLane.dial(channel)
+            try {
+                assertEquals(DataLaneRouteKind.LAN_DIRECT, lane.routeKind)
+            } finally {
+                lane.close()
+            }
+        } finally {
+            drop.cancel()
+            responder.cancel()
+            channel.stop()
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `dialDirectTransport drains and closes late transport buffered after failed attempt`() = runTest {

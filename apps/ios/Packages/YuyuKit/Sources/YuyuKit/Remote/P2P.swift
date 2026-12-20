@@ -744,13 +744,16 @@ final class SharedPeerConnection: Sendable {
   private let onAllClosed: (@Sendable () -> Void)?
   private let state = Mutex(State())
 
-  init(pc: any PeerConnection, onAllClosed: (@Sendable () -> Void)? = nil) {
+  init(
+    pc: any PeerConnection, onDataChannel: (@Sendable (any PeerDataChannel) -> Void)? = nil,
+    onAllClosed: (@Sendable () -> Void)? = nil
+  ) {
     self.pc = pc
     self.onAllClosed = onAllClosed
     pc.setCallbacks(
       onLocalDescription: nil,
       onIceCandidate: nil,
-      onDataChannel: nil,
+      onDataChannel: onDataChannel,
       onConnectionStateChange: { [weak self] next in
         if next.isTerminalFailure { self?.closeAll() }
       },
@@ -937,9 +940,11 @@ public final class PeerOffer: Sendable {
       return shared.attach(channel)
     }
     let done = Mutex(false)
+    let cancel = Mutex<(@Sendable () -> Void)?>(nil)
+    defer { cancel.withLock { $0 = nil } }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        let finish: @Sendable (Result<DataChannelTransport, any Error>) -> Void = { result in
+        let finish: @Sendable (Result<Void, any Error>) -> Void = { result in
           let first = done.withLock { flag -> Bool in
             if flag { return false }
             flag = true
@@ -948,16 +953,17 @@ public final class PeerOffer: Sendable {
           guard first else { return }
           channel.setCallbacks(onOpen: nil, onMessage: nil, onClose: nil, onError: nil, onBufferedAmountLow: nil)
           if case .failure = result { channel.close() }
-          continuation.resume(with: result)
+          // Install the transport only once, after clearing the temporary open callbacks.
+          continuation.resume(with: result.map { shared.attach(channel) })
         }
         let timer = Task {
-          try? await Task.sleep(for: timeout)
+          guard (try? await Task.sleep(for: timeout)) != nil else { return }
           finish(.failure(P2pPunchError(reason: .timeout, message: "Timed out opening \(label.rawValue) DataChannel")))
         }
         channel.setCallbacks(
           onOpen: {
             timer.cancel()
-            finish(.success(shared.attach(channel)))
+            finish(.success(()))
           },
           onMessage: nil,
           onClose: {
@@ -971,13 +977,23 @@ public final class PeerOffer: Sendable {
           },
           onBufferedAmountLow: nil
         )
-        if channel.isOpen {
+        let stop: @Sendable () -> Void = {
           timer.cancel()
-          finish(.success(shared.attach(channel)))
+          finish(.failure(CancellationError()))
+        }
+        cancel.withLock { $0 = stop }
+        if Task.isCancelled {
+          stop()
+        } else if channel.isOpen {
+          timer.cancel()
+          finish(.success(()))
+        } else if channel.isClosed {
+          timer.cancel()
+          finish(.failure(P2pPunchError(reason: .closed)))
         }
       }
     } onCancel: {
-      channel.close()
+      cancel.withLock { $0 }?()
     }
   }
 
@@ -1143,24 +1159,23 @@ public final class PeerOffer: Sendable {
 
   private func handleChannelOpen() {
     let resolved = state.withLock {
-      state -> (
-        SharedPeerConnection, any PeerDataChannel, Task<Void, Never>?,
-        [CheckedContinuation<DataChannelTransport, any Error>]
-      )? in
+      state -> (SharedPeerConnection, any PeerDataChannel, Task<Void, Never>?)? in
       guard !state.settled, let pc = state.pc, let channel = state.initialChannel else { return nil }
       state.settled = true
       let timer = state.timerTask
       state.timerTask = nil
       let shared = SharedPeerConnection(pc: pc)
       state.shared = shared
-      let waiters = state.waiters
-      state.waiters.removeAll()
-      return (shared, channel, timer, waiters)
+      return (shared, channel, timer)
     }
-    guard let (shared, channel, timer, waiters) = resolved else { return }
+    guard let (shared, channel, timer) = resolved else { return }
     timer?.cancel()
     let transport = shared.attach(channel)
-    state.withLock { $0.result = .success(transport) }
+    let waiters = state.withLock { state in
+      state.result = .success(transport)
+      defer { state.waiters.removeAll() }
+      return state.waiters
+    }
     for waiter in waiters { waiter.resume(returning: transport) }
   }
 
@@ -1459,7 +1474,15 @@ public final class PeerAnswers: Sendable {
       channel.close()
       return
     }
+    let delivered = Mutex(false)
     let deliver: @Sendable () -> Void = { [weak self] in
+      guard
+        delivered.withLock({ first in
+          guard !first else { return false }
+          first = true
+          return true
+        })
+      else { return }
       guard let self else {
         channel.close()
         return
@@ -1473,7 +1496,13 @@ public final class PeerAnswers: Sendable {
           inner.opened = true
           timer = inner.timer
           inner.timer = nil
-          inner.shared = SharedPeerConnection(pc: attempt.pc)
+          // The first channel must not remove the responder for subsequent channels.
+          inner.shared = SharedPeerConnection(
+            pc: attempt.pc,
+            onDataChannel: { [weak self] next in
+              guard let self else { return next.close() }
+              self.handleIncomingChannel(attempt, channel: next)
+            })
           firstOpen = true
         }
         return (inner.shared, timer, firstOpen)
