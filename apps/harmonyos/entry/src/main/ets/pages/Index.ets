@@ -2051,6 +2051,7 @@ struct Index {
         store: this.store,
         hostId: route.hostId ?? '',
         palette: this.palette(),
+        isDark: this.isDark(),
         language: this.strings().language,
         onBack: (): void => { this.popRoute(); },
       });

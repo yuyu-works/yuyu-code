@@ -22,6 +22,7 @@ export struct RemoteDesktopPage {
   @Prop hostId: string;
   @Prop language: string;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean;
   onBack: () => void = () => {};
   @State private attempt: number = 0;
   private quality: RemoteDesktopQuality = 'auto';
@@ -31,7 +32,7 @@ export struct RemoteDesktopPage {
     Stack() {
       ForEach([this.attempt], (attempt: number) => {
         DesktopStage({
-          store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
+          store: this.store, hostId: this.hostId, language: this.language, palette: this.palette, isDark: this.isDark,
           retry: attempt > 0, initialQuality: this.quality, jpeg: this.jpeg, onBack: this.onBack,
           onRetry: (quality: RemoteDesktopQuality, jpeg: boolean): void => {
             this.quality = quality;
@@ -45,11 +46,26 @@ export struct RemoteDesktopPage {
 }
 
 @Component
+struct DesktopMetric {
+  @Prop label: string;
+  @Prop value: string;
+
+  build() {
+    Row() {
+      Text(this.label).fontSize(13).fontColor('#C7CBD2');
+      Blank();
+      Text(this.value).fontSize(13).fontColor('#FFFFFF').fontWeight(FontWeight.Medium);
+    }.width('100%');
+  }
+}
+
+@Component
 struct DesktopStage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop language: string;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean;
   retry: boolean = false;
   initialQuality: RemoteDesktopQuality = 'auto';
   jpeg: boolean = false;
@@ -299,24 +315,17 @@ struct DesktopStage {
   }
 
   @Builder
-  private Metric(label: string, value: string) {
-    Row() {
-      Text(label).fontSize(13).fontColor('#C7CBD2');
-      Blank();
-      Text(value).fontSize(13).fontColor('#FFFFFF').fontWeight(FontWeight.Medium);
-    }.width('100%');
-  }
-
-  @Builder
   private Metrics() {
     Scroll() {
       Column({ space: 9 }) {
-        this.Metric(this.copy().codec, this.info.codec + '   ' + this.videoWidth + ' × ' + this.videoHeight);
-        this.Metric(this.copy().latency, this.info.rtt + ' ms');
-        this.Metric(this.copy().frames, this.info.fps + ' FPS');
-        this.Metric(this.copy().speed, (this.info.bitrate / 1000000).toFixed(1) + ' Mbps');
-        this.Metric(this.copy().dropped, this.info.dropped.toString());
-        this.Metric(this.copy().zoom, this.zoom.toFixed(1) + '×');
+        DesktopMetric({
+          label: this.copy().codec, value: this.info.codec + '   ' + this.videoWidth + ' × ' + this.videoHeight,
+        });
+        DesktopMetric({ label: this.copy().latency, value: this.info.rtt + ' ms' });
+        DesktopMetric({ label: this.copy().frames, value: this.info.fps + ' FPS' });
+        DesktopMetric({ label: this.copy().speed, value: (this.info.bitrate / 1000000).toFixed(1) + ' Mbps' });
+        DesktopMetric({ label: this.copy().dropped, value: this.info.dropped.toString() });
+        DesktopMetric({ label: this.copy().zoom, value: this.zoom.toFixed(1) + '×' });
         if (this.zoom > 1) {
           Button(this.copy().reset).fontSize(13).backgroundColor('#35FFFFFF').fontColor(Color.White)
             .onClick((): void => { this.resetId++; });
@@ -375,7 +384,8 @@ struct DesktopStage {
   private Controls() {
     Column() {
       RemoteDesktopToolbar({
-        palette: this.palette, language: this.language, platform: this.store.hostById(this.hostId)?.platform ?? '',
+        palette: this.palette, isDark: this.isDark, language: this.language,
+        platform: this.store.hostById(this.hostId)?.platform ?? '',
         canControl: this.canSendInput(), trackpad: this.trackpad, quality: this.info.quality,
         displayIndex: this.info.screens.indexOf(this.info.screen), displayCount: this.info.screens.length,
         imeOpen: this.ime, sticky: this.sticky, stickyRevision: $stickyRevision,

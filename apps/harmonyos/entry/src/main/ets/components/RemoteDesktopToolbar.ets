@@ -8,9 +8,33 @@ import { remoteDesktopToolbarCopy, RemoteDesktopToolbarCopy } from '../theme/Rem
 import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
 
+// A builder's value arguments do not follow control, display or input mode changes.
+@Component
+struct DesktopActionPill {
+  @Prop palette: ThemePalette;
+  @Prop icon: string;
+  @Prop label: string = '';
+  @Prop active: boolean = false;
+
+  build() {
+    Row({ space: 5 }) {
+      YuyuIcon({ icon: this.icon, iconSize: 16, tint: this.active ? this.palette.control : this.palette.ink });
+      if (this.label.length > 0) {
+        Text(this.label).fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
+          .fontColor(this.active ? this.palette.control : this.palette.ink);
+      }
+    }
+    .height(36).constraintSize({ minWidth: 38 }).justifyContent(FlexAlign.Center)
+    .padding({ left: 7, right: 7 }).borderRadius(18)
+    .backgroundColor(this.active ? this.palette.primaryBg : this.palette.card)
+    .border({ width: 0.75, color: this.active ? this.palette.control : this.palette.line });
+  }
+}
+
 @Component
 export struct RemoteDesktopToolbar {
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean;
   @Prop language: string;
   @Prop platform: string;
   @Prop @Watch('resetInput') canControl: boolean;
@@ -279,62 +303,68 @@ export struct RemoteDesktopToolbar {
   }
 
   @Builder
-  private Pill(icon: string, label: string, active: boolean) {
-    Row({ space: 5 }) {
-      YuyuIcon({ icon: icon, iconSize: 16, tint: active ? this.palette.control : this.palette.ink });
-      if (label.length > 0) {
-        Text(label).fontSize(13).fontWeight(FontWeight.Medium).maxLines(1)
-          .fontColor(active ? this.palette.control : this.palette.ink);
-      }
-    }
-    .height(36).padding({ left: 11, right: 11 }).borderRadius(18)
-    .backgroundColor(active ? this.palette.primaryBg : this.palette.card)
-    .border({ width: 0.75, color: active ? this.palette.control : this.palette.line });
-  }
-
-  @Builder
   private Actions() {
     Row({ space: 6 }) {
       Scroll() {
         Row({ space: 6 }) {
           if (this.canControl) {
-            Row() { this.Pill('keyboard', this.copy().keyboard, this.imeOpen); }
-              .onClick((): void => this.onIme(!this.imeOpen));
-            Row() { this.Pill('key', this.copy().shortcuts, this.shortcuts); }
-              .onClick((): void => { this.shortcuts = !this.shortcuts; })
-              .bindPopup(this.shortcuts, {
-                builder: this.ShortcutMenu, placement: Placement.Top, targetSpace: 8, enableArrow: false,
-                mask: false, autoCancel: true, popupColor: Color.Transparent,
-                onStateChange: (event): void => { if (!event.isVisible) this.shortcuts = false; },
+            Row() {
+              DesktopActionPill({
+                palette: this.palette, icon: 'keyboard', label: this.copy().keyboard, active: this.imeOpen,
               });
+            }
+            .onClick((): void => this.onIme(!this.imeOpen));
+            Row() {
+              DesktopActionPill({
+                palette: this.palette, icon: 'key', label: this.copy().shortcuts, active: this.shortcuts,
+              });
+            }
+            .onClick((): void => { this.shortcuts = !this.shortcuts; })
+            .bindPopup(this.shortcuts, {
+              builder: this.ShortcutMenu, placement: Placement.Top, targetSpace: 8, enableArrow: false,
+              mask: false, autoCancel: true, popupColor: Color.Transparent,
+              onStateChange: (event): void => { if (!event.isVisible) this.shortcuts = false; },
+            });
           }
           Row() {
-            this.Pill(this.trackpad ? 'tablet' : 'hand',
-              this.trackpad ? this.copy().trackpad : this.copy().direct, false);
+            DesktopActionPill({
+              palette: this.palette, icon: this.trackpad ? 'tablet' : 'hand',
+              label: this.trackpad ? this.copy().trackpad : this.copy().direct,
+            });
           }
           .onClick((): void => {
             this.onRelease();
             this.onTrackpad(!this.trackpad);
           });
-          Row() { this.Pill('sliders', this.qualityName(this.quality), false); }
-            .accessibilityDescription(this.copy().quality).bindMenu(this.QualityMenu);
+          Row() {
+            DesktopActionPill({ palette: this.palette, icon: 'sliders', label: this.qualityName(this.quality) });
+          }
+          .accessibilityDescription(this.copy().quality).bindMenu(this.QualityMenu);
           if (this.displayCount > 1) {
             Row() {
-              this.Pill('computer', this.copy().display + ' ' + (this.displayIndex + 1).toString() + '/' +
-                this.displayCount.toString(), false);
+              DesktopActionPill({
+                palette: this.palette, icon: 'computer',
+                label: this.copy().display + ' ' + (this.displayIndex + 1).toString() + '/' +
+                  this.displayCount.toString(),
+              });
             }
             .bindMenu(this.DisplayMenu);
           }
         }
       }
       .layoutWeight(1).height(36).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
-      Row() { this.Pill('lock', this.canControl ? '' : this.copy().readOnly, !this.canControl); }
-        .accessibilityText(this.canControl ? this.copy().lock : this.copy().readOnly)
-        .onClick((): void => {
-          this.resetInput();
-          this.onMode();
+      Row() {
+        DesktopActionPill({
+          palette: this.palette, icon: 'lock',
+          label: this.canControl ? '' : this.copy().readOnly, active: !this.canControl,
         });
-      Row() { this.Pill('chevron-down', '', false); }
+      }
+      .accessibilityText(this.canControl ? this.copy().lock : this.copy().readOnly)
+      .onClick((): void => {
+        this.resetInput();
+        this.onMode();
+      });
+      Row() { DesktopActionPill({ palette: this.palette, icon: 'chevron-down' }); }
         .accessibilityText(this.copy().collapse)
         .onClick((): void => {
           this.shortcuts = false;
@@ -377,10 +407,10 @@ export struct RemoteDesktopToolbar {
           event.preventDefault();
           if (this.imeOpen) this.pasteText(text);
         });
-      Row() { this.Pill('send-up', '', true); }
+      Row() { DesktopActionPill({ palette: this.palette, icon: 'send-up', active: true }); }
         .accessibilityText(this.draft ? this.copy().send : this.copy().enter)
         .enabled(!this.composing).onClick((): void => this.submit());
-      Row() { this.Pill('close', '', false); }
+      Row() { DesktopActionPill({ palette: this.palette, icon: 'close' }); }
         .accessibilityText(this.copy().closeKeyboard).onClick((): void => this.onIme(false));
     }
     .width('100%');
@@ -420,6 +450,7 @@ export struct RemoteDesktopToolbar {
       .width(this.collapsed ? 'auto' : '100%').constraintSize({ maxWidth: 680 })
       .padding(this.collapsed ? 0 : 10).borderRadius(this.collapsed ? 21 : 20)
       .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+        colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
         policy: BlurStyleActivePolicy.ALWAYS_ACTIVE, inactiveColor: this.palette.card,
       })
       .backgroundColor('#DE' + this.palette.raised.slice(-6))
