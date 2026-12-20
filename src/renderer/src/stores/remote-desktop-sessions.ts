@@ -56,6 +56,8 @@ export interface RemoteDesktopSessionSnapshot {
   phase: RemoteDesktopSessionPhase
   attached: boolean
   routeKind: RemoteDesktopRouteKind | null
+  nodeName?: string
+  relayConsent?: { nodeName: string; answer(allow: boolean): void }
   viewerId: string | null
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
@@ -89,6 +91,7 @@ export interface RemoteDesktopActivityEntry {
   hostId: string | null
   hostName: string
   routeKind: RemoteDesktopRouteKind | null
+  nodeName?: string
   startedAt: number
   endedAt: number | null
   status: 'live' | 'paused' | 'closed'
@@ -283,6 +286,7 @@ function upsertActivity(
           hostId: entry.hostId,
           hostName: entry.hostName,
           routeKind: entry.snapshot.routeKind,
+          nodeName: entry.snapshot.nodeName,
           startedAt: entry.snapshot.connectedAt ?? now,
           endedAt: status === 'closed' ? now : null,
           status,
@@ -759,6 +763,9 @@ function startConnection(
     entry,
     {
       phase: 'connecting',
+      routeKind: null,
+      nodeName: undefined,
+      relayConsent: undefined,
       mode: requestedMode,
       viewerId: null,
       codec: requestedCodec,
@@ -1032,13 +1039,37 @@ function startConnection(
     entry.binaryUnsub = binary.onMessage((inbound) => {
       if (entry.connectEpoch !== epoch) return
       switch (inbound.type) {
+        case 'rd-consent': {
+          if (!entry.snapshot.attached || !binary.answerConsent) {
+            disconnectRemoteDesktopSession(entry.hostId)
+            return
+          }
+          clearConnectTimer(entry)
+          const relayConsent = {
+            nodeName: inbound.nodeName,
+            answer(allow: boolean) {
+              // A reply belongs to the open that asked, even if the user has since retried.
+              if (entry.connectEpoch !== epoch || entry.snapshot.relayConsent !== relayConsent)
+                return
+              commitSnapshot(entry, { relayConsent: undefined })
+              scheduleConnectTimeout(entry, epoch)
+              binary.answerConsent?.(allow)
+            },
+          }
+          commitSnapshot(entry, { phase: 'connecting', relayConsent })
+          break
+        }
         case 'phase':
-          if (inbound.routeKind) commitSnapshot(entry, { routeKind: inbound.routeKind })
+          if (inbound.routeKind && (inbound.routeKind !== 'rd-relay' || inbound.phase === 'live')) {
+            commitSnapshot(entry, { routeKind: inbound.routeKind })
+          }
           if (inbound.phase === 'live') {
             clearConnectTimer(entry)
             entry.p2pRetryCount = 0
             commitSnapshot(entry, {
               phase: entry.snapshot.attached ? 'live' : 'paused',
+              nodeName: inbound.routeKind === 'rd-relay' ? inbound.nodeName : undefined,
+              relayConsent: undefined,
               connectedAt: entry.snapshot.connectedAt ?? transport.now(),
             })
             upsertActivity(entry, entry.snapshot.attached ? 'live' : 'paused')
@@ -1053,6 +1084,7 @@ function startConnection(
               phase: entry.snapshot.phase === 'reconnecting-p2p' ? 'reconnecting-p2p' : 'p2p',
             })
           } else {
+            if (inbound.routeKind === 'rd-relay') scheduleConnectTimeout(entry, epoch)
             commitSnapshot(entry, { phase: 'connecting' })
           }
           break
@@ -1072,13 +1104,17 @@ function startConnection(
           startLegacyRpc(inbound.routeKind)
           break
         case 'error':
+          entry.connectEpoch += 1
           teardownTransport(entry, false)
           commitSnapshot(entry, {
+            viewerId: null,
             viewerError: inbound.error,
+            relayConsent: undefined,
             phase: 'error',
             pausedAt: null,
             pauseExpiresAt: null,
           })
+          if (entry.activityId) upsertActivity(entry, 'closed', 'host_disconnected')
           break
         case 'closed': {
           entry.keyTracker.clear()
@@ -1135,6 +1171,7 @@ function startConnection(
           commitSnapshot(entry, {
             viewerId: null,
             closedReason: reason,
+            relayConsent: undefined,
             phase: 'closed',
             pausedAt: null,
             pauseExpiresAt: null,
@@ -1328,6 +1365,7 @@ export function disconnectRemoteDesktopSession(
   commitSnapshot(entry, {
     viewerId: null,
     phase: 'closed',
+    relayConsent: undefined,
     closedReason: reason,
     pausedAt: null,
     pauseExpiresAt: null,

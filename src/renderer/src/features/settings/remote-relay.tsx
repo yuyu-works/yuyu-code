@@ -12,7 +12,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { RelayRegionStatus } from '@shared/remote/relay-host'
 import { PRO_RELAY } from '@shared/yuyu/features'
-import { OperatorBadge } from './yuyu-nodes'
+import { RelayNodeLabel } from './yuyu-nodes'
 import { localizedRegionName, regionGroupOf } from '@shared/remote/relay-regions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
@@ -188,10 +188,7 @@ export function RelayNodeDrawer({
       <ul className="k-inset k-list">
         {regions.map((entry) => (
           <li key={entry.url} className="k-list__row">
-            <span className="k-list__name k-relay-node__title">
-              <span>{regionLabel(entry)}</span>
-              {regionGroupOf(entry) !== 'official' && <OperatorBadge operator={entry.operator} />}
-            </span>
+            <RelayNodeLabel node={entry} name={regionLabel(entry)} />
             <RegionPill relay={entry} />
           </li>
         ))}
@@ -274,10 +271,7 @@ export function RelayRegions() {
         <ul className="k-inset k-list">
           {nodes.map((entry) => (
             <li key={entry.url} className="k-list__row">
-              <span className="k-list__name k-relay-node__title">
-                <span>{regionLabel(entry)}</span>
-                {regionGroupOf(entry) !== 'official' && <OperatorBadge operator={entry.operator} />}
-              </span>
+              <RelayNodeLabel node={entry} name={regionLabel(entry)} />
               <RegionPill relay={entry} />
             </li>
           ))}

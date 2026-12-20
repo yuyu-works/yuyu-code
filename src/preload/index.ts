@@ -160,6 +160,10 @@ function openRemoteDesktopBinaryViewer(
   }
 
   return {
+    answerConsent(allow) {
+      if (!closed && port)
+        port.postMessage({ type: 'rd-consent', allow } satisfies RemoteDesktopViewerOutbound)
+    },
     send(message) {
       if (closed) return
       if (port) {

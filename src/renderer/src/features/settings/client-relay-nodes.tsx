@@ -26,10 +26,9 @@ import {
   officialRegionLabel,
   summarizeOfficialRelay,
 } from './relay-ui-model'
-import { regionGroupOf } from '@shared/remote/relay-regions'
 import { DeviceTile } from './remote-parts'
 import { ItemLine, Thing } from './rows'
-import { OperatorBadge } from './yuyu-nodes'
+import { RelayNodeLabel } from './yuyu-nodes'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -265,7 +264,6 @@ export function ClientRelayNodesCard({
   const renderNodeItem = (node: ClientRelayNodes['official'][number]) => {
     const value = `official:${node.id}`
     const selected = summary.activePreference === value
-    const tierGroup = regionGroupOf(node)
     return (
       <li key={node.url} className="k-relay-node-item">
         <button
@@ -279,14 +277,11 @@ export function ClientRelayNodesCard({
           <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
             {selected && <Icon icon={Tick02Icon} size={11} />}
           </span>
-          <span className="k-list__name k-relay-node__title">
-            <span>{officialRegionLabel(t, i18n.language, node)}</span>
-            {tierGroup === 'official' ? (
-              <Pill className="ks-badge-pro">{t('remote.relay.combo.officialShort')}</Pill>
-            ) : (
-              <OperatorBadge operator={node.operator} />
-            )}
-          </span>
+          <RelayNodeLabel
+            node={node}
+            name={officialRegionLabel(t, i18n.language, node)}
+            showProBadge
+          />
           <ClientNodePill inUse={node.inUse} rtt={node.rtt} />
         </button>
       </li>

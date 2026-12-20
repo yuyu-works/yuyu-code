@@ -2,7 +2,7 @@
 // and PKCE (RFC 8252), refreshing tokens when needed, and signing out. Main alone holds the tokens:
 // the access token only in memory, the refresh token as `store.ts` keeps it.
 
-import { ACCOUNT_POINTS } from '@shared/yuyu/features'
+import { ACCOUNT_POINTS, SPONSOR_NODES } from '@shared/yuyu/features'
 import type {
   AccountPlan,
   AccountRefreshProblem,
@@ -628,7 +628,7 @@ export class Account {
   async relayToken(): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
     const result = await this.withAccessToken(
-      (token) => this.options.api.relayToken(token),
+      (token) => this.options.api.relayToken(token, SPONSOR_NODES),
       (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
     )
     if (generation === this.generation && this.stored) {

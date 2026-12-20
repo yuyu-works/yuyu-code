@@ -73,6 +73,42 @@
         }
       }
     },
+    "NSMicrophoneUsageDescription": {
+      "comment": "Privacy - Microphone Usage Description",
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yuyu Code uses the microphone for voice input when dictating messages or sending text to Remote Desktop."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鱼鱼 Code 使用麦克风进行语音输入，用于发消息和在远程桌面中输入文本。"
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "comment": "Privacy - Speech Recognition Usage Description",
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yuyu Code uses speech recognition to turn your voice into text in messages and Remote Desktop."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鱼鱼 Code 使用语音识别将你的语音转为文字，用于发消息和远程桌面文本输入。"
+          }
+        }
+      }
+    },
     "NSPhotoLibraryAddUsageDescription": {
       "comment": "Privacy - Photo Library Additions Usage Description",
       "extractionState": "extracted_with_value",

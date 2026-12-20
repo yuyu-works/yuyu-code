@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Where New session opens: anywhere, or in one host's project.
 struct NewSessionTarget: Identifiable, Hashable {
@@ -88,6 +88,7 @@ struct NewSessionView: View {
   @State private var caret = 0
   @State private var moveCaret: Int?
   @State private var highlighted = 0
+  @State private var voice = VoiceInputController()
   @State private var files = MentionFiles()
   @State private var pluginMentions = PluginMentionSearch()
   /// Session vs Workflow mode and per-project workflow choice.
@@ -777,49 +778,117 @@ struct NewSessionView: View {
           .padding(.bottom, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
+      if case .error(let issue) = voice.phase {
+        VoiceErrorBanner(
+          issue: issue,
+          onFallbackToSystem: {
+            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+          },
+          onOpenVoiceSettings: {
+            voice.dismissError()
+            app.open(.you(.voice))
+          },
+          onDismiss: { voice.dismissError() }
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 7)
+      }
       ComposerTray(folded: true) {
-        VStack(alignment: .leading, spacing: 10) {
-          if let attachments, !attachments.isEmpty {
-            AttachmentTray(attachments: attachments).padding(.horizontal, 8)
-          }
-          PlainTextEditor(
-            placeholder: "Describe a task…", text: $prompt,
-            lines: (pageHeight > 0 && pageHeight < 720) ? 1...4 : 2...6, isFocused: $focused,
-            onKey: { key in
-              let matches = slashMatches
-              guard !matches.isEmpty else { return false }
-              switch key {
-              case .keyboardUpArrow: highlighted = max(0, min(highlighted, matches.count - 1) - 1)
-              case .keyboardDownArrow: highlighted = min(matches.count - 1, highlighted + 1)
-              case .keyboardReturnOrEnter, .keyboardTab: pickSlashCommand(matches[min(highlighted, matches.count - 1)])
-              default: return false
+        if voice.phase.isActive {
+          let hasAnyText =
+            !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          VoiceRecordingBar(
+            controller: voice,
+            canSendDirectly: canStart(hasText: hasAnyText) && hasAnyText,
+            onCancel: { voice.cancel() },
+            onDoneToDraft: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
+                prompt = inserted.text
+                caret = inserted.caretUTF16Offset
+                moveCaret = inserted.caretUTF16Offset
+                focused = true
               }
-              return true
             },
-            style: .callout,
-            references: leadingCommand,
-            chips: attachments?.mentionTokens ?? [],
-            caret: $caret,
-            moveCaret: $moveCaret,
-            onPaste: { text in
-              kind == .session && (text as NSString).length > 10_000 && (attachments?.attachPastedText(text) ?? false)
-            },
-            returnToSend: returnToSend,
-            canSubmit: canStart,
-            onSubmit: start
-          )
-          .padding(.horizontal, 8)
-          controls
-            .onGeometryChange(for: CGFloat?.self) {
-              let frame = $0.frame(in: .named(ComposerCard.space))
-              return GeometrySafety.isValidRect(frame) ? frame.minY : nil
-            } action: { top in
-              guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
-              controlTop = top
+            onDirectSend: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
+                prompt = inserted.text
+                caret = inserted.caretUTF16Offset
+                if canStart {
+                  start()
+                }
+              }
             }
+          )
+        } else {
+          VStack(alignment: .leading, spacing: 10) {
+            if let attachments, !attachments.isEmpty {
+              AttachmentTray(attachments: attachments).padding(.horizontal, 8)
+            }
+            PlainTextEditor(
+              placeholder: "Describe a task…", text: $prompt,
+              lines: (pageHeight > 0 && pageHeight < 720) ? 1...4 : 2...6, isFocused: $focused,
+              onKey: { key in
+                let matches = slashMatches
+                guard !matches.isEmpty else { return false }
+                switch key {
+                case .keyboardUpArrow: highlighted = max(0, min(highlighted, matches.count - 1) - 1)
+                case .keyboardDownArrow: highlighted = min(matches.count - 1, highlighted + 1)
+                case .keyboardReturnOrEnter, .keyboardTab:
+                  pickSlashCommand(matches[min(highlighted, matches.count - 1)])
+                default: return false
+                }
+                return true
+              },
+              style: .callout,
+              references: leadingCommand,
+              chips: attachments?.mentionTokens ?? [],
+              caret: $caret,
+              moveCaret: $moveCaret,
+              onPaste: { text in
+                kind == .session && (text as NSString).length > 10_000 && (attachments?.attachPastedText(text) ?? false)
+              },
+              returnToSend: returnToSend,
+              canSubmit: canStart,
+              onSubmit: start
+            )
+            .padding(.horizontal, 8)
+            controls
+              .onGeometryChange(for: CGFloat?.self) {
+                let frame = $0.frame(in: .named(ComposerCard.space))
+                return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+              } action: { top in
+                guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
+                controlTop = top
+              }
+          }
         }
       } row: {
         EmptyView()
+      }
+      .voiceInput(voice, keyboard: keyboard)
+      .coversVoiceInput(
+        failure != nil || route != nil || picking != nil || choosingWorkflow || openingFolder || importingProject != nil
+          || choosingComputer || choosingProject || choosingWorktree || choosingAgent
+          || choosingPhotos || takingPhoto || choosingFiles || choosingModePopover || choosingModelPopover
+          || card != nil
+      )
+      .onAppear {
+        voice.onAutoFinish = { text in
+          let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
+          prompt = inserted.text
+          caret = inserted.caretUTF16Offset
+          moveCaret = inserted.caretUTF16Offset
+        }
+      }
+      .onDisappear {
+        voice.onAutoFinish = nil
+        voice.cancel()
       }
       .coordinateSpace(.named(ComposerCard.space))
       .onGeometryChange(for: CGRect.self) {
@@ -879,6 +948,10 @@ struct NewSessionView: View {
         } else if noAgent {
           Text("No agent").font(.system(size: 14)).foregroundStyle(Palette.faint).padding(.horizontal, 8)
         }
+      }
+      VoiceMicButton(enabled: host != nil && !starting, compactHitArea: true) {
+        focused = false
+        voice.start(appLanguage: app.language, isSample: app.isSample)
       }
       Button(action: start) {
         if starting {
@@ -1321,8 +1394,12 @@ struct NewSessionView: View {
   }
 
   private var canStart: Bool {
-    guard !starting, host != nil, !projectNeedsChoice, !agentNeedsChoice else { return false }
     let hasText = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return canStart(hasText: hasText)
+  }
+
+  private func canStart(hasText: Bool) -> Bool {
+    guard !starting, host != nil, !projectNeedsChoice, !agentNeedsChoice else { return false }
     let attached = attachments.map { !$0.isEmpty } ?? false
     if kind == .workflow {
       return workflow != nil && agent != nil && hasText && !attached && !firstOff

@@ -5,6 +5,20 @@ import YuyuKit
 // the switch that leaves shared ones out, and where a Pro plan given for a shared node shows.
 
 extension AccountModel {
+  var desktopNodes: [RDNode] {
+    guard showsSponsorNodes, isSignedIn, relayOn, !officialNodesOnly else { return [] }
+    return regionStatus.snapshot.rdNodes
+  }
+
+  var desktopNode: RDNode? { desktopNodes.first }
+
+  func desktopNode(for host: HostModel) -> RDNode? {
+    guard host.state.isConnected, host.features.contains(rdRelayFeature),
+      host.relayChain.slots.contains(where: { $0.kind == .community })
+    else { return nil }
+    return desktopNode
+  }
+
   /// Whether the nodes people share show at all: some are listed, or the switch leaves them out.
   var showsSponsorNodes: Bool {
     YuyuBrand.SPONSOR_NODES && (officialNodesOnly || regionStatus.snapshot.regions.contains(where: \.isSponsor))

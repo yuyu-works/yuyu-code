@@ -1,0 +1,220 @@
+package relay
+
+import (
+	"net/http"
+	"strings"
+	"time"
+)
+
+// RDGrant is a verified, node-scoped login. Its strict expiry is expressed
+// on the local clock. RDClaims must not block or call back into the relay.
+type RDGrant interface {
+	Grant
+	RDClaims() (account, family string, generation int64, expires time.Time)
+}
+
+// RDPolicy is a short lease on the dedicated listener. The byte rate is
+// the application budget after allowing for transport overhead.
+type RDPolicy struct {
+	Generation     int64
+	BytesPerSecond int64
+	MaxStreams     int
+	Expires        time.Time
+}
+
+// RDStats contains only aggregate data for the heartbeat. Counters survive
+// lease changes within this process.
+type RDStats struct {
+	Generation        int64
+	BytesOut          uint64
+	Streams           int
+	RejectedBandwidth uint64
+	RejectedStreams   uint64
+}
+
+type rdState struct {
+	policy RDPolicy
+	timer  *time.Timer
+	stats  RDStats
+	used   map[string]int
+	rate   rate
+	window rdWindow
+}
+
+func (rd *rdState) active(generation int64) bool {
+	return generation > 0 && generation == rd.policy.Generation && time.Now().Before(rd.policy.Expires)
+}
+
+func (r *Relay) RDStats() RDStats {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stats := r.rd.stats
+	if r.rd.active(r.rd.policy.Generation) {
+		stats.Generation = r.rd.policy.Generation
+	}
+	return stats
+}
+
+// SetRDPolicy closes old rooms before activating a different generation.
+// An incomplete or expired policy disables only the dedicated listener.
+func (r *Relay) SetRDPolicy(p RDPolicy) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setRDPolicy(p)
+}
+
+func (r *Relay) setRDPolicy(p RDPolicy) {
+	rd := &r.rd
+	old := rd.policy
+	_, grants := r.opts.RDAdmission.(DeviceGrants)
+	if !grants || r.opts.RDOrigin == nil || r.draining || r.stopped ||
+		p.Generation <= 0 || p.BytesPerSecond <= 0 || p.MaxStreams <= 0 || !p.Expires.After(time.Now()) {
+		p = RDPolicy{}
+	}
+	if rd.timer != nil {
+		rd.timer.Stop()
+		rd.timer = nil
+	}
+	if old.Generation != 0 && (!rd.active(p.Generation) ||
+		old.BytesPerSecond != p.BytesPerSecond || old.MaxStreams != p.MaxStreams) {
+		for key, rm := range r.rooms {
+			if !key.rd {
+				continue
+			}
+			for s := range rm.devices {
+				r.end(s, CloseGoingAway, CloseGoingAway)
+			}
+			for s := range rm.hosts {
+				r.end(s, CloseGoingAway, CloseGoingAway)
+			}
+		}
+		rd.window = rdWindow{}
+	}
+	rd.policy = p
+	rd.rate.set(p.BytesPerSecond)
+	if p.Generation != 0 {
+		rd.timer = time.AfterFunc(time.Until(p.Expires), func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if rd.policy == p {
+				r.setRDPolicy(RDPolicy{})
+			}
+		})
+	}
+}
+
+// ServeRDHTTP binds every request to the generation of the listener that
+// accepted it. A keep-alive connection on a retired port cannot change roles.
+func (r *Relay) ServeRDHTTP(w http.ResponseWriter, req *http.Request, generation int64) {
+	r.mu.Lock()
+	active := r.rd.active(generation)
+	r.mu.Unlock()
+	if !active {
+		http.NotFound(w, req)
+		return
+	}
+	if req.URL.Path == "/v1" {
+		r.serveInfo(w, req, []string{FeatureRelayTokens, FeatureRDRelay})
+		return
+	}
+	suffix, dedicated := strings.CutPrefix(req.URL.Path, "/v1/rd/")
+	path, ok := ParseSocketPath("/v1/" + suffix)
+	if !dedicated || !ok {
+		http.NotFound(w, req)
+		return
+	}
+	r.upgrade(w, req, path, generation)
+}
+
+type rdIdentity struct {
+	account, family string
+	expires         time.Time
+	timer           *time.Timer
+}
+
+// A device may be waiting for an accept or the first frame when its
+// credential lapses, so it needs a timer independent of the join deadline.
+func (r *Relay) installRDGrant(s *socket, grant Grant) bool {
+	g, ok := grant.(RDGrant)
+	if !ok {
+		return false
+	}
+	account, family, generation, expires := g.RDClaims()
+	now := time.Now()
+	if account == "" || family == "" || !r.rd.active(generation) || !expires.After(now) {
+		return false
+	}
+	id := &s.rdIdentity
+	if id.timer != nil {
+		if id.account != account || id.family != family || !id.expires.After(now) {
+			return false
+		}
+		id.timer.Stop()
+	}
+	id.account, id.family, id.expires = account, family, expires
+	id.timer = time.AfterFunc(time.Until(expires), func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !s.ended && id.expires == expires {
+			code := CloseForbidden
+			if s.kind == kindHost {
+				code = CloseUnauthorized
+			}
+			r.end(s, code, code)
+		}
+	})
+	return true
+}
+
+// reserveRD runs under the same lock as the transition to waiting.
+func (r *Relay) reserveRD(s, host *socket, own Grant) int {
+	if !host.rdIdentity.expires.After(time.Now()) {
+		return CloseOffline
+	}
+	if !r.installRDGrant(s, own) || s.rdIdentity.account != host.rdIdentity.account {
+		return CloseForbidden
+	}
+	rd := &r.rd
+	account := s.rdIdentity.account
+	if rd.used[account] >= rd.policy.MaxStreams {
+		rd.stats.RejectedStreams++
+		return CloseRDStreams
+	}
+	if rd.window.update(time.Now(), 0, rd.policy.BytesPerSecond) {
+		rd.stats.RejectedBandwidth++
+		return CloseRDBandwidth
+	}
+	if rd.used == nil {
+		rd.used = make(map[string]int)
+	}
+	rd.used[account]++
+	rd.stats.Streams++
+	return 0
+}
+
+func (r *Relay) releaseRD(s *socket) {
+	if s.rdIdentity.timer != nil {
+		s.rdIdentity.timer.Stop()
+	}
+	if s.kind != kindDevice || (s.state != waiting && s.state != joined) {
+		return
+	}
+	account := s.rdIdentity.account
+	r.rd.stats.Streams--
+	if r.rd.used[account]--; r.rd.used[account] == 0 {
+		delete(r.rd.used, account)
+	}
+}
+
+func (r *Relay) checkRDPair(device *socket) bool {
+	now := time.Now()
+	if !device.rdIdentity.expires.After(now) {
+		r.end(device, CloseForbidden, CloseForbidden)
+		return false
+	}
+	if !device.via.rdIdentity.expires.After(now) {
+		r.end(device.via, CloseUnauthorized, CloseUnauthorized)
+		return false
+	}
+	return true
+}

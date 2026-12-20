@@ -73,6 +73,8 @@ export type RelayRegionConnection = RelayConnection | { state: 'standby' }
 
 /** An available official relay region with its live connection state and host-measured RTT. */
 export type RelayRegionStatus = RelayRegion & {
+  /** Display only. */
+  remoteDesktop?: boolean
   connection: RelayRegionConnection
   rtt: number | null
 }
@@ -979,10 +981,8 @@ export function parseRelayRegionStatuses(value: unknown): RelayRegionStatus[] | 
   const kept: RelayRegionStatus[] = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { id, url, name, names, group, operator, connection, rtt } = entry as Record<
-      string,
-      unknown
-    >
+    const { id, url, name, names, group, operator, remoteDesktop, connection, rtt } =
+      entry as Record<string, unknown>
     const { state, error } = (connection ?? {}) as Record<string, unknown>
     if (typeof id !== 'string' || id.length > 32 || typeof url !== 'string') return null
     if (name !== undefined && !isRegionName(name)) return null
@@ -1000,6 +1000,7 @@ export function parseRelayRegionStatuses(value: unknown): RelayRegionStatus[] | 
       ...(parsedNames ? { names: parsedNames } : {}),
       ...(group !== undefined ? { group: group as RelayGroup } : {}),
       ...(operator === 'sponsor' ? { operator } : {}),
+      ...(operator === 'sponsor' && remoteDesktop === true ? { remoteDesktop: true } : {}),
       connection: (failed ? { state, error } : { state }) as RelayRegionConnection,
       rtt,
     })

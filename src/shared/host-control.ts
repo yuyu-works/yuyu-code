@@ -1576,6 +1576,8 @@ export type RemoteHostToMain =
   // A binary Data Lane bridge port (`rd/control` or `rd/video`) to main; answered by remote-host:port.
   | {
       type: 'remote-host:open-remote-desktop-lane-port'
+      /** Host-issued binding for a dedicated connection. Never derived from stream metadata. */
+      rdSessionId?: string
       requestId: number
       device: PortDevice
       via: 'direct' | 'p2p' | 'relay'

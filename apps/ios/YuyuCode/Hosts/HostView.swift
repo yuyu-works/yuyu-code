@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// One computer's page: its head with how it is reached and its sessions, what this device is on
 /// it, its agents with a switch each, its projects, what the owner manages there, and unpairing.
@@ -480,12 +480,13 @@ private struct HostPageContent: View {
   }
 
   private var remoteDesktopPathSummary: String {
-    let rdRelays = host.remoteDesktopRelayChain
+    var rdRelays = host.remoteDesktopRelayChain.map(slotDisplayName)
+    if let node = app.account.desktopNode(for: host) { rdRelays.append(node.name) }
     if rdRelays.isEmpty {
       return String(localized: "Direct / LAN → P2P only")
     }
     let steps =
-      [String(localized: "Direct / LAN"), String(localized: "P2P")] + rdRelays.map(slotDisplayName)
+      [String(localized: "Direct / LAN"), String(localized: "P2P")] + rdRelays
     return steps.joined(separator: " → ")
   }
 
