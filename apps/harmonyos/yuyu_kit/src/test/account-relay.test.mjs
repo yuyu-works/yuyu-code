@@ -48,10 +48,12 @@ import {
   parseSignedRegionList,
   rankedEndpoints,
   rankRegions,
+  REGIONS_CONTEXT,
   RELAY_REGIONS_FEATURE,
   RelayDialCancelledError,
   relayPreferenceRaw,
   serializeRegionCache,
+  utf8Encode,
   verifySignedRegionList,
 } from '../main/ets/index.ts';
 
@@ -73,6 +75,24 @@ test('the shared signed region list verifies, parses and keeps pin and probe rul
     vectors.regions.list.regions.map((region) => [region.id, region.url, region.pin, region.state, 0]));
   // The test key is not a production key: the built-in set refuses the same list.
   assert.equal(await verifySignedRegionList(signed, vectors.regions.main), null);
+});
+
+test('only a verified list supplies bounded, bare STUN hosts and never TURN, URLs or credentials', async () => {
+  const crypto = currentCryptoPrimitives();
+  const pair = await crypto.generateEd25519KeyPair();
+  const keys = { test: encodeBase64Url(pair.publicKey) };
+  const stun = ['a.invalid:17001', 'a.invalid:17001', '[2001:db8::2]:17002', 'turn:b.invalid:17003',
+    'stun:c.invalid:17004', 'user@d.invalid:17005', 'e.invalid:0', 'f.invalid:65536', 'past-limit.invalid:17006'];
+  const list = { v: 1, serial: 1, issuedAt: 1, regions: [], stun };
+  const encode = value => encodeBase64Url(utf8Encode(JSON.stringify(value)));
+  const payload = encode(list);
+  const signature = encodeBase64Url(await crypto.ed25519Sign(pair.seed, utf8Encode(REGIONS_CONTEXT + payload)));
+  const signed = { key: 'test', payload, signature };
+  const main = 'https://main.invalid';
+  assert.deepEqual((await verifySignedRegionList(signed, main, keys)).stun, [stun[0], stun[2]]);
+  assert.equal(parseRegionListPayload(list, main).stun, undefined);
+  const changed = encode({ ...list, stun: ['new.invalid:17001'] });
+  assert.equal(await verifySignedRegionList({ ...signed, payload: changed }, main, keys), null);
 });
 
 test('parseRegionListPayload parses optional penaltyMs (0..60000), defaults omitted to 0, and rejects invalid values', () => {

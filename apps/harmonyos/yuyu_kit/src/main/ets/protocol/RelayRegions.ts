@@ -2,6 +2,7 @@
 // messages `relay.regions` / `relay.prefer` / `relay.own`, as Kettu's hosts define them.
 
 import { concatBytes, decodeBase64Url, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { normalizeStunUrl } from '../remote-desktop/P2PProtocol';
 import { effectiveRtt, failurePenalty } from './PathTimes';
 import {
   hostOwnRelays,
@@ -59,6 +60,7 @@ export const REGION_TIMING = {
   pingTimeout: 5 * 1000,
 };
 
+const MAX_LISTED_STUN = 8;
 const MAX_REGION_RTT = 60000;
 const MAX_PAYLOAD_CHARS = 16 * 1024;
 const MAX_REGION_NAME = 64;
@@ -123,6 +125,8 @@ export interface RegionList {
   /** Only grows across every place's list. */
   serial: number;
   regions: ListedRegion[];
+  /** Bare host:port or [ipv6]:port entries from the signed payload only. */
+  stun?: string[];
 }
 
 export function regionListRegionById(list: RegionList, id: string): ListedRegion | null {
@@ -204,7 +208,18 @@ export async function verifySignedRegionList(
   } catch {
     return null;
   }
-  return parseRegionListPayload(parsed, main);
+  const list = parseRegionListPayload(parsed, main);
+  const entries = objectOf(parsed)?.stun;
+  if (list && Array.isArray(entries)) {
+    const stun: string[] = [];
+    for (const entry of entries.slice(0, MAX_LISTED_STUN)) {
+      if (typeof entry === 'string' && normalizeStunUrl(entry) === 'stun:' + entry && !stun.includes(entry)) {
+        stun.push(entry);
+      }
+    }
+    if (stun.length > 0) list.stun = stun;
+  }
+  return list;
 }
 
 /** The list a verified payload holds, or null when it is not one; bad regions are dropped. */

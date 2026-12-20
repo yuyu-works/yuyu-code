@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES, MAX_UPLOAD_BYTES, NoiseHandshake,
+  ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
+  MAX_UPLOAD_BYTES, NoiseHandshake,
 } from '../main/ets/index.ts';
+import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 
 async function until(predicate) {
   for (let i = 0; i < 1000; i++) {
@@ -13,7 +15,7 @@ async function until(predicate) {
   assert.fail('Host state did not settle');
 }
 
-async function fixture(t, welcome = () => ({}), options = {}) {
+async function fixture(t, welcome = () => ({}), options = {}, peers) {
   const crypto = currentCryptoPrimitives();
   const hostKey = await crypto.generateX25519KeyPair();
   const key = await crypto.generateX25519KeyPair();
@@ -79,7 +81,7 @@ async function fixture(t, welcome = () => ({}), options = {}) {
     onState(state) { states.push(state); },
     onConnected(host, resumed, deviceId) { connections.push({ host, resumed, deviceId }); },
     onReceive(raw) { received.push(JSON.parse(raw)); },
-  });
+  }, undefined, peers);
   t.after(() => link.close());
   const id = encodeBase64Url(hostKey.publicKey);
   const host = { id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
@@ -88,6 +90,94 @@ async function fixture(t, welcome = () => ({}), options = {}) {
   await until(() => connections.length === 1);
   return { link, rounds, states, connections, received, dialer, host, key };
 }
+
+const peerWelcome = () => ({ role: 'owner', features: ['p2p', 'p2p-data', 'data-lane'] });
+
+test('peer signaling stays on encrypted control, counts for resume and opens a separate IK data lane', async t => {
+  const system = peerSystem();
+  const features = Object.freeze(['relay-regions']);
+  const { link, rounds, dialer, key, host, received } = await fixture(t, peerWelcome, { features }, system);
+  const [control] = rounds;
+  for (const feature of ['relay-regions', 'p2p', 'p2p-data']) assert.ok(control.hello.features.includes(feature));
+  const opening = ClientDataLane.dial({
+    host, appVersion: '1', osVersion: 'test', deviceKey: key, cellularOnly: true,
+    dialer, controlFeatures: link.welcomeFeatures, openPeer: (signal, bypass) => link.openPeerData(signal, bypass),
+  });
+  await until(() => control.messages.some(m => m.type === 'p2p.candidate'));
+  const { id } = control.messages.find(m => m.type === 'p2p.offer');
+  assert.deepEqual(control.messages.filter(m => m.type.startsWith('p2p.')), [
+    { type: 'p2p.offer', id, sdp }, { type: 'p2p.candidate', id, candidate, mid: '0' },
+  ]);
+  await control.send({ type: 'p2p.answer', id: 'stale', sdp });
+  await control.send({ type: 'p2p.answer', id, sdp: 'm=audio 1 RTP' });
+  await control.send({ type: 'p2p.candidate', id, candidate, mid: '0' });
+  await control.send({ type: 'p2p.answer', id, sdp });
+  const [peer] = system.peers;
+  await until(() => peer.answers.length > 0);
+  assert.deepEqual(peer.answers, [sdp]);
+  assert.deepEqual(peer.remoteIce, [[candidate, '0']]);
+  const [data] = peer.channels;
+  assert.equal(data.label, 'kettu-data');
+  const socket = await dialer.dialDirect();
+  data.send = frame => socket.send(frame);
+  socket.onFrame(bytes => data.events.onMessage(bytes));
+  data.open();
+  const lane = await opening;
+  t.after(() => lane.close());
+  assert.equal(lane.route, 'p2p');
+  assert.equal(rounds[1].hello.role, 'data');
+  await until(() => control.messages.some(m => m.type === 'ack' && m.received === 4));
+  assert.deepEqual(received, []);
+  control.drop();
+  await until(() => rounds[2]?.hello !== undefined);
+  assert.equal(rounds[2].hello.resume.received, 4);
+  assert.ok(peer.isClosed && data.isClosed && lane.closed);
+});
+
+test('a peer belongs to its active control connection and foreground interval only', async t => {
+  const system = peerSystem();
+  const { link, rounds, connections, received } = await fixture(t, peerWelcome, {}, system);
+  const closed = { name: 'P2pPunchError', reason: 'closed' };
+  const first = assert.rejects(link.openPeerData(), closed);
+  await until(() => rounds[0].messages.some(m => m.type === 'p2p.offer'));
+  const old = rounds[0].messages.find(m => m.type === 'p2p.offer');
+  const late = system.peers[0].events;
+  rounds[0].drop();
+  await first;
+  await until(() => connections.length === 2);
+  const second = assert.rejects(link.openPeerData(), closed);
+  const next = rounds[1];
+  await until(() => next.messages.some(m => m.type === 'p2p.offer'));
+  late.onIceCandidate(candidate, '0');
+  await next.send({ type: 'p2p.answer', id: old.id, sdp });
+  await next.send({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => received.length === 1);
+  assert.equal(received[0].type, 'event');
+  assert.ok(!next.messages.some(m => m.id === old.id));
+  assert.deepEqual(system.peers[1].answers, []);
+  link.setForeground(false);
+  await second;
+  await assert.rejects(link.openPeerData(), closed);
+  link.setForeground(true);
+  for (const stop of [() => link.networkChanged(true), () => link.accountChanged(), () => link.close()]) {
+    const attempt = assert.rejects(link.openPeerData(), closed);
+    stop();
+    await attempt;
+  }
+  assert.equal(system.peers.length, 5);
+  assert.ok(system.peers.every(peer => peer.isClosed));
+});
+
+test('peer dialing requires a local adapter and data support in the authenticated welcome', async t => {
+  const noAdapter = await fixture(t, peerWelcome);
+  const system = peerSystem();
+  const oldHost = await fixture(t, () => ({ features: ['p2p'] }), {}, system);
+  assert.ok(!noAdapter.rounds[0].hello.features.includes('p2p-data'));
+  for (const { link } of [noAdapter, oldHost]) {
+    await assert.rejects(link.openPeerData(), { name: 'P2pPunchError', reason: 'unsupported' });
+  }
+  assert.deepEqual(system.peers, []);
+});
 
 test('resume preserves read requests, retransmits unread requests with fresh wire IDs and carries receive cursor', async t => {
   const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});

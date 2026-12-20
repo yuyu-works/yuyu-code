@@ -1,3 +1,4 @@
+#include "Peer.h"
 #include "VideoDecoder.h"
 
 #include <charconv>
@@ -124,8 +125,11 @@ napi_value Create(napi_env env, napi_callback_info info)
 
 napi_value Init(napi_env env, napi_value exports)
 {
-    napi_property_descriptor create = {"createDecoder", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr};
-    napi_define_properties(env, exports, 1, &create);
+    napi_property_descriptor methods[] = {
+        {"createDecoder", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"createPeer", nullptr, CreatePeer, nullptr, nullptr, nullptr, napi_default, nullptr},
+    };
+    napi_define_properties(env, exports, 2, methods);
     return exports;
 }
 

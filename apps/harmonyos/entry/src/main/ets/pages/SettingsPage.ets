@@ -1969,27 +1969,34 @@ export struct SettingsPage {
           .fontColor(this.palette.ink)
           .width('100%')
           .margin({ bottom: 4 });
-        ForEach(this.licenseEntries(), (entry: LicenseEntry) => {
-          Row() {
-            Text(entry.name)
-              .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(entry.url !== undefined ? this.palette.control : this.palette.ink)
-              .layoutWeight(1)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text(entry.license)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.ink3);
+        Scroll() {
+          Column({ space: 9 }) {
+            ForEach(this.licenseEntries(), (entry: LicenseEntry) => {
+              Row() {
+                Text(entry.name)
+                  .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(entry.url !== undefined ? this.palette.control : this.palette.ink)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(entry.license)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink3);
+              }
+              .width('100%')
+              .onClick(() => {
+                if (entry.url !== undefined) {
+                  this.openExternal(entry.url);
+                }
+              });
+            }, (entry: LicenseEntry) => entry.name);
           }
-          .width('100%')
-          .onClick(() => {
-            if (entry.url !== undefined) {
-              this.openExternal(entry.url);
-            }
-          });
-        }, (entry: LicenseEntry) => entry.name);
+          .width('100%');
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: '50%' });
         Text(this.strings.aboutTrademarkNote)
           .fontSize(scaledFont(YuyuType.tag.size, this.store.textSizeIndex))
           .fontColor(this.palette.faint)
@@ -2028,6 +2035,11 @@ export struct SettingsPage {
       // Our license, with the notice of what we modified and since when (AGPL section 5).
       { name: yuyuShownName(this.isZh()), license: 'AGPL-3.0', url: YUYU_LICENSE_NOTICE_URL },
       { name: 'OpenHarmony SDK', license: 'Apache-2.0' },
+      { name: 'libdatachannel', license: 'MPL-2.0', url: 'https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0' },
+      { name: 'libjuice', license: 'MPL-2.0', url: 'https://github.com/paullouisageneau/libjuice/tree/9924b454794e00237192c799b7d07d9c7b00af2e' },
+      { name: 'usrsctp', license: 'BSD-3-Clause', url: 'https://github.com/paullouisageneau/usrsctp/tree/6a768c4618ca2442cfda21064075f84ff94c1863' },
+      { name: 'plog', license: 'MIT', url: 'https://github.com/SergiusTheBest/plog/tree/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef' },
+      { name: 'Mbed TLS', license: 'Apache-2.0', url: 'https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.8' },
       { name: 'JetBrains Mono & Frost UI Serif', license: 'OFL-1.1' },
       { name: 'Hugeicons', license: 'MIT' },
     ];

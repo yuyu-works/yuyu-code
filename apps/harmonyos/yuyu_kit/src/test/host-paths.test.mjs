@@ -10,6 +10,7 @@ import {
   RELAY_URL, RELAY_WAITING_ANSWER_MS, RELAY_WAITING_EARLY_COMPARE_MS, RELAY_WAITING_QUIET_MS,
   REPEATED_FAILURE_COOLDOWN_MS, shouldMove, SWEET_SPOT_RTT_MS, SWEET_SPOT_SLOPE,
 } from '../main/ets/index.ts';
+import { peerSystem, sdp } from './rd-p2p-fixture.mjs';
 
 async function until(predicate) {
   for (let i = 0; i < 2000; i++) {
@@ -156,7 +157,7 @@ async function fixture(t, config = {}) {
     onState: state => f.states.push(state),
     onConnected: (host, resumed) => f.connected.push({ host, resumed }),
     onReceive: raw => f.received.push(JSON.parse(raw)),
-  });
+  }, undefined, config.peers);
   f.link = link;
   f.request = (id, method = 'sessions.prompt') => link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
   t.after(() => link.close());
@@ -195,6 +196,32 @@ test('manual relay changes hold new requests and replay each late event once', a
   await f.publish({ type: 'response', id: 2, result: null });
   await queued;
   assert.deepEqual(f.received.filter(message => message.type === 'response').map(message => message.id), [41, 42]);
+});
+
+test('moving the control path retires its pending peer and consumes replayed signaling locally', async t => {
+  const system = peerSystem();
+  const f = await fixture(t, { peers: system, features: ['standby', 'p2p', 'p2p-data'] });
+  const old = f.current;
+  const closed = { name: 'P2pPunchError', reason: 'closed' };
+  const opening = assert.rejects(f.link.openPeerData(), closed);
+  await until(() => old.messages.some(m => m.type === 'p2p.offer'));
+  const { id } = old.messages.find(m => m.type === 'p2p.offer');
+  const greeting = gate();
+  f.beforeHello = () => greeting.promise;
+  f.preferred = f.connected[0].host.relay.urls[1];
+  f.available.push(f.preferred);
+  f.link.relayChanged();
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  await opening;
+  assert.ok(system.peers[0].isClosed);
+  await assert.rejects(f.link.openPeerData(), closed);
+  await f.publish({ type: 'p2p.answer', id, sdp });
+  greeting.resolve();
+  await until(() => f.connected.length === 2);
+  await until(() => f.current.messages.some(m => m.type === 'ack' && m.received === 1));
+  assert.deepEqual(f.received, []);
+  assert.deepEqual(system.peers[0].answers, []);
+  assert.ok(!f.current.messages.some(m => m.type.startsWith('p2p.')));
 });
 
 test('network recovery moves to faster LAN, keeps the relay and promotes it without redial', async t => {

@@ -1134,6 +1134,18 @@ class RelayRegionStore {
     return this.signed;
   }
 
+  /** Only verified lists at the current serial can supply STUN destinations. */
+  stunServers(): ReadonlyArray<string> {
+    if (!this.foreground || !this.officialActive()) return [];
+    const local = this.list;
+    if (local !== null && local.serial === this.serial && local.stun?.length) return local.stun.slice();
+    for (const entry of this.forwardedLists) {
+      const list = entry.list;
+      if (list.serial === this.serial && list.stun?.length) return list.stun.slice();
+    }
+    return [];
+  }
+
   /** Active official origins for discovery, including pinned nodes, main first. */
   regionOrigins(): string[] {
     const active = this.list?.regions.filter((region: ListedRegion): boolean => region.state === 'active') ?? [];

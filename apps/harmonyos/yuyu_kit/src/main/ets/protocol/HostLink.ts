@@ -1,5 +1,7 @@
 import type { X25519KeyPair } from '../crypto/Primitives';
-import type { TransportDialer } from '../transport/Transport';
+import { P2P_DATA_FEATURE, P2P_FEATURE, P2pPunchError, PeerOffer } from '../remote-desktop/P2P';
+import type { P2pMessage, PeerSystem } from '../remote-desktop/P2P';
+import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
 import { HostClosedError, HostConnection, HostUploadError, parseHostAddresses } from './HostConnection';
@@ -36,6 +38,8 @@ export class HostLink {
   private readonly options: LiveHostOptions;
   private readonly callbacks: HostLinkCallbacks;
   private readonly compression?: ChannelCompression;
+  private readonly peerSystem?: PeerSystem;
+  private peer: PeerOffer | null = null;
   private host: PairedHost | null = null;
   private key: X25519KeyPair | null = null;
   private connection: HostConnection | null = null;
@@ -77,8 +81,9 @@ export class HostLink {
   signal: HostSignal = 'connecting';
 
   constructor(dialer: TransportDialer, options: LiveHostOptions, callbacks: HostLinkCallbacks,
-    compression?: ChannelCompression) {
+    compression?: ChannelCompression, peerSystem?: PeerSystem) {
     this.dialer = dialer;
+    this.peerSystem = peerSystem;
     this.options = options;
     this.callbacks = callbacks;
     this.compression = compression;
@@ -132,6 +137,36 @@ export class HostLink {
     await this.connection.send(raw);
   }
 
+  /** Only the active authenticated control path may negotiate a new data transport. */
+  async openPeerData(signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
+    const link = this.connection;
+    if (!link || link.failure !== null || !this.welcomed || this.moving || this.stopped || !this.foreground ||
+      signal?.aborted) throw new P2pPunchError('closed');
+    if (!this.peerSystem || !link.welcomeFeatures.includes(P2P_DATA_FEATURE)) throw new P2pPunchError('unsupported');
+    if (!this.peer) {
+      const offer: PeerOffer = new PeerOffer({
+        system: this.peerSystem,
+        send: (message: P2pMessage): Promise<void> => {
+          if (this.connection !== link || this.peer !== offer) throw new P2pPunchError('closed');
+          return this.sendControl(JSON.stringify(message));
+        },
+      });
+      this.peer = offer;
+    }
+    const peer = this.peer;
+    const transport = await peer.openData(signal, bypassBackoff);
+    if (this.peer !== peer || this.connection !== link || signal?.aborted) {
+      transport.close();
+      throw new P2pPunchError('closed');
+    }
+    return transport;
+  }
+
+  private closePeer(): void {
+    this.peer?.close();
+    this.peer = null;
+  }
+
   async send(raw: string, upload?: Uint8Array): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
@@ -149,6 +184,7 @@ export class HostLink {
   setForeground(foreground: boolean): void {
     if (this.foreground === foreground) return;
     this.foreground = foreground;
+    if (!foreground) this.closePeer();
     if (this.welcomed) {
       this.connection?.setForeground(foreground);
       this.standby?.setForeground(foreground);
@@ -162,6 +198,7 @@ export class HostLink {
 
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
+    this.closePeer();
     if (this.welcomed) {
       this.connection?.probe();
       this.compareSoon();
@@ -175,6 +212,7 @@ export class HostLink {
 
   accountChanged(): void {
     if (this.stopped) return;
+    this.closePeer();
     if (this.belongsElsewhere()) {
       this.welcomed = false;
       this.cancelDial();
@@ -565,7 +603,7 @@ export class HostLink {
       onPathFailed: (pathKey: string, origin?: string): void => {
         this.recordPathFailure(pathKey, origin);
       },
-    }, this.compression, this.times);
+    }, this.compression, this.times, this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : []);
     return link;
   }
 
@@ -914,6 +952,7 @@ export class HostLink {
     }
     const generation = this.pathGeneration;
     this.moving = true;
+    this.closePeer();
     from.hold();
     this.candidates.add(target);
     if (target === this.standby) this.standby = null;
@@ -1076,6 +1115,11 @@ export class HostLink {
 
   private receive(raw: string): void {
     const message = JSON.parse(raw) as Record<string, unknown>;
+    // HostConnection advances the outbox cursor even for unknown or stale signaling.
+    if (typeof message.type === 'string' && message.type.startsWith('p2p.')) {
+      this.peer?.receive(message);
+      return;
+    }
     if ((message.type === 'response' || message.type === 'error') && typeof message.id === 'number') {
       const wireId = message.id;
       const id = this.inFlight.get(wireId);
@@ -1197,6 +1241,7 @@ export class HostLink {
 
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
+    this.closePeer();
     const wasLocalDisconnect = this.localDisconnect === link;
     if (wasLocalDisconnect) {
       this.localDisconnect = null;
@@ -1281,6 +1326,7 @@ export class HostLink {
     clearTimeout(this.retryTimer);
     const link = this.connection;
     this.connection = null;
+    this.closePeer();
     link?.disconnect();
   }
 
