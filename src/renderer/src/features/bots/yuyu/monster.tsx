@@ -1,78 +1,17 @@
-import { memo, useId } from 'react'
-import type { BotAvatarPreset } from '@shared/bots'
+import { memo, type Ref } from 'react'
+import type { BotAvatarOutfit, BotAvatarPreset, BotAvatarSet } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
-import monsters from './monsters.json'
+import { BlobFigure } from './blob'
+import { GeoFigure } from './geo'
+import { ROOMY, SQUARE, type FigureMood, type FigureState, type View } from './paint'
 import './monster.css'
 
-export type FigureState = 'idle' | 'working' | 'needs' | 'paused' | 'done' | 'unread'
-type Eye = (typeof monsters)[BotAvatarPreset]['eyes'][number]
+export type { FigureMood, FigureState } from './paint'
 
-/** One-eyed figures squint when done, since a lone thin lid reads as a missing eye. */
-function SmileEye({ eye, clip }: { eye: Extract<Eye, { smile: unknown }>; clip: string }) {
-  const { cheekX: cx, cheekY: cy, cheekRadius: cr, pupilY } = eye.smile
-  const cheek = `M${cx - cr} ${cy}a${cr} ${cr} 0 1 0 ${2 * cr} 0a${cr} ${cr} 0 1 0 ${-2 * cr} 0Z`
-  return (
-    <span className="ym-eye">
-      <svg viewBox="0 0 512 512">
-        <clipPath id={clip}>
-          <path d={eye.white} />
-        </clipPath>
-        <clipPath id={`${clip}-cheek`}>
-          <path d={`M0 0H512V512H0Z${cheek}`} clipRule="evenodd" />
-        </clipPath>
-        {/* Cutting the eye, rather than painting the cheek over it, leaves no pale fringe. */}
-        <g clipPath={`url(#${clip}-cheek)`}>
-          <path d={eye.white} fill="var(--bot-figure-paper)" />
-          <g clipPath={`url(#${clip})`}>
-            <path d={eye.pupil} transform={`translate(0 ${pupilY})`} />
-          </g>
-        </g>
-      </svg>
-    </span>
-  )
-}
+/** Room for a party hat's tip above the tallest monsters. */
+const TALL: View = { x: -56, y: -100, s: 624 }
 
-function MonsterEye({ eye, state }: { eye: Eye; state: FigureState }) {
-  // Instances of the same preset may be looking in different directions.
-  const clip = useId()
-  const happy = state === 'done' || state === 'unread'
-  if (happy && 'smile' in eye) return <SmileEye eye={eye} clip={clip} />
-  const { x, y, radius: r } = eye
-  const bend = happy ? -r : r
-  const end = y - 0.15 * bend
-  return (
-    <span className="ym-eye" style={{ transformOrigin: `${(x / 512) * 100}% ${(y / 512) * 100}%` }}>
-      {happy || state === 'paused' ? (
-        <svg viewBox="0 0 512 512">
-          <path
-            d={`M${x - r * 0.66} ${end} Q${x} ${y + 0.6 * bend} ${x + r * 0.66} ${end}`}
-            stroke="var(--bot-figure-ink)"
-            strokeWidth={Math.max(12, r * 0.18)}
-            strokeLinecap="round"
-            fill="none"
-          />
-        </svg>
-      ) : (
-        <>
-          <svg>
-            <clipPath id={clip} clipPathUnits="objectBoundingBox">
-              <path d={eye.white} transform={`scale(${1 / 512})`} />
-            </clipPath>
-          </svg>
-          <span className="ym-white" style={{ clipPath: `url(#${clip})` }}>
-            <span className="ym-pupil">
-              <svg viewBox="0 0 512 512">
-                <path d={eye.pupil} />
-              </svg>
-            </span>
-          </span>
-        </>
-      )}
-    </span>
-  )
-}
-
-/** The state's mark in the tile's top-left corner, for avatars of 28 px and up. */
+/** The state's mark in the tile's top-left corner, for 28 and 30 px avatars, which draw no props. */
 function Mark({ state }: { state: FigureState }) {
   if (state === 'working') {
     return (
@@ -113,37 +52,60 @@ function Mark({ state }: { state: FigureState }) {
   return null
 }
 
+/**
+ * A preset's figure in its set, filling the tile. Under 20 px it stays still; up to 30 px it is
+ * drawn without arms, props or outfit. `mood` is a face for a moment; the hover lift, the
+ * reactions and the state's loop each move a layer of their own.
+ */
 export const BotFigure = memo(function BotFigure({
   preset,
+  set,
+  outfit,
   state,
-  small,
+  mood = null,
+  size,
   marks,
   quiet,
+  ref,
 }: {
   preset: BotAvatarPreset
+  set: BotAvatarSet
+  outfit: BotAvatarOutfit
   state: FigureState
-  small: boolean
+  mood?: FigureMood | null
+  size: number
   marks: boolean
   quiet: boolean
+  ref?: Ref<HTMLSpanElement>
 }) {
-  const figure = monsters[preset] ?? monsters.fox
+  const compact = size <= 30
+  const view = set !== 'geo' || compact ? SQUARE : outfit === 'party' ? TALL : ROOMY
   return (
     <span
+      ref={ref}
       aria-hidden
-      className="ym-avatar"
+      className="ym-figure"
+      data-set={set}
       data-state={state}
-      data-small={small || undefined}
+      data-mood={mood ?? undefined}
+      data-still={size < 20 || undefined}
       data-quiet={quiet || undefined}
     >
-      <span className="ym-body">
-        <svg viewBox="0 0 512 512">
-          <path d={figure.body} fill="var(--c)" />
-          {'mouth' in figure && <path d={figure.mouth} />}
-          {'tooth' in figure && <path d={figure.tooth} fill="var(--bot-figure-paper)" />}
-        </svg>
-        {figure.eyes.map((eye) => (
-          <MonsterEye key={eye.x} eye={eye} state={state} />
-        ))}
+      <span className="ym-part ym-hv">
+        <span className="ym-part ym-rx">
+          {set === 'blob' ? (
+            <BlobFigure preset={preset} state={state} mood={mood} compact={compact} />
+          ) : (
+            <GeoFigure
+              preset={preset}
+              outfit={outfit}
+              state={state}
+              mood={mood}
+              view={view}
+              compact={compact}
+            />
+          )}
+        </span>
       </span>
       {marks && <Mark state={state} />}
     </span>

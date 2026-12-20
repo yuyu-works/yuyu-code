@@ -195,6 +195,12 @@
   --bot-figure-light: #ffffff;
   --bot-figure-ink: #18161d;
   --bot-figure-paper: #fffcf4;
+  /* Cheeks, hearts and the tongue of a laughing monster. */
+  --bot-figure-blush: #ff8fa3;
+  /* Stars, a crown and a monocle chain. */
+  --bot-figure-gold: #f5b321;
+  /* The deep plum a plush toy's felt shades toward, which keeps its dye rich. */
+  --bot-figure-felt-shade: #26142a;
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */

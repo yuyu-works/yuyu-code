@@ -383,5 +383,36 @@
     "slow": "Slow connection. Waiting for {{computer}}…",
     "reconnecting": "Connection lost. Reconnecting to {{computer}}…",
     "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself."
+  },
+  "avatar": {
+    "set": "Set",
+    "sets": {
+      "geo": "Monsters",
+      "blob": "Plush"
+    },
+    "outfit": "Outfit",
+    "outfits": {
+      "none": "None",
+      "glasses": "Glasses",
+      "phones": "Headset",
+      "party": "Party hat",
+      "crown": "Crown",
+      "bowtie": "Bow tie"
+    },
+    "noOutfit": "Only monsters wear an outfit",
+    "plush": {
+      "whale": "Bean",
+      "fox": "Pebble",
+      "elephant": "Gem",
+      "penguin": "Puff",
+      "rabbit": "Jelly",
+      "bear": "Cloud",
+      "owl": "Wedge",
+      "lion": "Hexa",
+      "turtle": "Octopus",
+      "snail": "Drop",
+      "bat": "Ghost",
+      "lamb": "Pillow"
+    }
   }
 }
