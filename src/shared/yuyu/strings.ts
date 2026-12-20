@@ -72,8 +72,8 @@ export const YUYU_STRINGS: Strings = {
         },
     bots: {
       ...monsterLabels('en'),
-      'avatar.subtitle': 'Choose a geometric monster, a monogram, or a custom square image',
-      'avatar.tabPresets': 'Monsters',
+      'avatar.subtitle': 'Choose a monster or a plush blob, a monogram, or a custom square image',
+      'avatar.tabPresets': 'Characters',
       'manage.webhookSignInHint':
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
       'manage.webhookRelayUpgradeHint':
@@ -331,8 +331,8 @@ export const YUYU_STRINGS: Strings = {
       : { 'signIn.doneLead': '这台电脑已开启鱼鱼 Code 云服务，随时可以配对手机。' },
     bots: {
       ...monsterLabels('zh'),
-      'avatar.subtitle': '选择 12 个几何小怪之一、双色字标或自定义图片',
-      'avatar.tabPresets': '几何小怪',
+      'avatar.subtitle': '选择几何小怪或毛绒萌团、双色字标或自定义图片',
+      'avatar.tabPresets': '形象',
       'manage.webhookSignInHint':
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':

@@ -632,6 +632,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   botId={bot.id}
                   size={64}
                   status={bot.paused ? 'paused' : undefined}
+                  interactive
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">

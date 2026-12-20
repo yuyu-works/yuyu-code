@@ -1,93 +1,532 @@
-/* Transform HTML layers to keep pupil movement off the SVG layout path.
-   The eye clip uses unit coordinates so it scales with the avatar. */
-.ym-avatar,
-.ym-body,
-.ym-eye,
-.ym-white,
-.ym-pupil,
-.ym-avatar svg {
+/* A Bot's figure: layers stacked over the tile, each moving on its own, so every animation is a
+   transform or an opacity the compositor runs. Shapes without a fill of their own take the ink.
+   Percentages in transforms are of the tile, which every layer fills. */
+.ym-figure,
+.ym-part,
+.ym-figure svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   fill: var(--bot-figure-ink);
 }
+.ym-figure .ym-defs {
+  width: 0;
+  height: 0;
+}
+.ym-figure {
+  --sq: 0.1;
+  --up: 1;
+  --dur: 1;
+  --ease: cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+/* The plush set is soft: it squashes more, jumps less and takes longer to settle. */
+.ym-figure[data-set='blob'] {
+  --sq: 0.17;
+  --up: 0.85;
+  --dur: 1.35;
+  --ease: cubic-bezier(0.25, 0.8, 0.35, 1);
+  --ym-plush: color-mix(in srgb, var(--c) 92%, var(--bot-figure-paper));
+}
+.ym-hv,
+.ym-rx,
+.ym-fig {
+  transform-origin: 50% 92%;
+}
 .ym-white {
   background: var(--bot-figure-paper);
 }
-.ym-avatar[data-state='needs'] .ym-eye {
-  transform: scale(1.06, 1.12);
+.ym-pupil {
+  transform: translate(
+    calc(var(--gx, 0) * var(--pr, 0) * 1%),
+    calc(var(--gy, 0) * var(--pr, 0) * 1%)
+  );
+  transition: transform calc(160ms * var(--motion-scale)) ease-out;
 }
-.ym-avatar[data-state='paused'] .ym-body {
-  opacity: 0.58;
+.ym-figure[data-state='paused'] .ym-fig {
+  opacity: 0.62;
 }
-@keyframes ym-blink {
-  0%,
-  96%,
-  100% {
-    transform: scaleY(1);
-  }
-  98% {
-    transform: scaleY(0.05);
-  }
+.ym-slump[data-slump] {
+  transform: scale(1.05, 0.93);
 }
-@keyframes ym-look {
-  0%,
-  50%,
-  100% {
-    transform: translateX(0);
-  }
-  25% {
-    transform: translateX(2.734375%);
-  }
-  75% {
-    transform: translateX(-2.734375%);
-  }
+/* Felt reaches past the grid on every side for the fibres standing out of the outline. */
+.ym-felt {
+  position: absolute;
+  left: -8.59375%;
+  top: -8.59375%;
+  width: 117.1875%;
+  height: 117.1875%;
+  background-size: 100% 100%;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
 }
-@keyframes ym-bob {
-  50% {
-    transform: translateY(-1.76%);
-  }
+.ym-felt--dye {
+  background-color: var(--ym-plush);
 }
-@keyframes ym-hop {
-  0%,
-  15%,
-  100% {
-    transform: translateY(0);
-  }
-  7% {
-    transform: translateY(-3.52%);
-  }
+.ym-ask,
+.ym-z {
+  color: var(--text-tertiary);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-reduce-motion='always']) .ym-avatar:not([data-small]) {
+  :root:not([data-reduce-motion='always']) .ym-figure:not([data-still]) {
     --ym-repeat: infinite;
     &[data-quiet] {
       --ym-repeat: 1;
     }
-    &[data-state='idle'] .ym-eye {
-      animation: ym-blink calc(4.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+
+    /* Every set */
+    &[data-state='idle']:not([data-mood]) .ym-eye {
+      animation: ym-blink calc(5.2s * var(--motion-scale)) var(--ym-repeat);
     }
-    &[data-state='working'] .ym-body {
-      animation: ym-bob calc(2.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    &[data-blink] .ym-eye {
+      animation: ym-blink2 calc(0.6s * var(--motion-scale)) 1;
     }
-    &[data-state='working'] .ym-pupil {
-      animation: ym-look calc(2.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    &[data-state='needs'] .ym-ask {
+      animation: ym-pop calc(3s * var(--motion-scale)) ease-out var(--ym-repeat);
     }
-    &[data-state='needs'] .ym-body {
-      animation: ym-hop calc(2.6s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    &[data-state='paused'] .ym-z {
+      animation: ym-drift calc(2.6s * var(--motion-scale)) ease-in-out var(--ym-repeat);
     }
-    &[data-state='done'] .ym-body {
-      animation: ym-hop calc(2.6s * var(--motion-scale)) ease-in-out;
+    &[data-state='done'] .ym-spark {
+      animation: ym-twinkle calc(1.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-state='working'] .ym-dot {
+      animation: ym-dot calc(1.1s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-state='needs'] .ym-ring {
+      animation: ym-ring calc(1.6s * var(--motion-scale)) ease-out var(--ym-repeat);
+    }
+    .ym-felt {
+      animation: ym-felt-in calc(240ms * var(--motion-scale)) ease-out;
+    }
+
+    /* Geometric monsters: springy, settling at once */
+    &[data-set='geo']:is([data-state='idle'], [data-state='unread']) .ym-fig {
+      animation: ym-breathe calc(3.8s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-set='geo'][data-state='working'] .ym-fig {
+      animation: ym-bob calc(0.68s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-set='geo'][data-state='needs'] .ym-fig {
+      animation: ym-ask calc(3s * var(--motion-scale)) ease-out var(--ym-repeat);
+    }
+    .ym-arm[data-move='type'] {
+      animation: ym-type calc(0.34s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    .ym-arm[data-move='type'][data-side='right'] {
+      animation-delay: calc(0.17s * var(--motion-scale));
+    }
+    .ym-arm[data-move='wave'] {
+      animation: ym-wave calc(0.9s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    .ym-arm[data-move='cheer'] {
+      animation: ym-cheer calc(0.6s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+
+    /* Plush: soft, slow to settle */
+    &[data-set='blob']:is([data-state='idle'], [data-state='unread']) .ym-fig {
+      animation: ym-breathe-soft calc(3.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-set='blob'][data-state='working'] .ym-fig {
+      animation: ym-bob-soft calc(0.9s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-set='blob'][data-state='needs'] .ym-fig {
+      animation: ym-ask-soft calc(3s * var(--motion-scale)) ease-out var(--ym-repeat);
+    }
+    &[data-set='blob'][data-state='paused'] .ym-fig {
+      animation: ym-sleep calc(4.8s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-set='blob'][data-state='done'] .ym-fig {
+      animation: ym-float calc(2.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+
+    /* Reactions: a new one replaces the one playing. */
+    &[data-react] .ym-rx {
+      --h: 0;
+      --r1: 0deg;
+      --r2: 0deg;
+      --r3: 0deg;
+    }
+    &[data-react='poke'] .ym-rx {
+      --h: 6;
+      animation: ym-jump calc(560ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='hop'] .ym-rx {
+      --h: 3.5;
+      animation: ym-jump calc(520ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='enter-working'] .ym-rx {
+      --h: 3;
+      --r1: -4deg;
+      --r2: 2deg;
+      animation: ym-jump calc(620ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='enter-needs'] .ym-rx {
+      --h: 9;
+      animation: ym-jump calc(700ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='enter-done'] .ym-rx {
+      --h: 13;
+      --r1: -8deg;
+      --r2: 4deg;
+      animation: ym-jump calc(980ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    /* A plush blob flips over when it is done. */
+    &[data-set='blob'][data-react='enter-done'] .ym-rx {
+      --r1: -180deg;
+      --r2: -360deg;
+      --r3: -360deg;
+    }
+    &[data-react='wiggle'] .ym-rx {
+      animation: ym-wiggle calc(620ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='enter-idle'] .ym-rx {
+      animation: ym-wiggle-long calc(640ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='stretch'] .ym-rx {
+      animation: ym-stretch calc(1.1s * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='dizzy'] .ym-rx {
+      animation: ym-spin calc(720ms * var(--dur) * var(--motion-scale)) cubic-bezier(0.5, 0, 0.3, 1);
+    }
+    &[data-react='pet'] .ym-rx {
+      animation: ym-throb calc(720ms * var(--dur) * var(--motion-scale)) var(--ease) infinite;
+    }
+    &[data-react='enter-paused'] .ym-rx {
+      animation: ym-sink calc(820ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    .ym-hv {
+      transition: transform calc(240ms * var(--motion-scale)) cubic-bezier(0.3, 0.7, 0.4, 1);
     }
   }
+  :root:not([data-reduce-motion='always'])
+    [data-interactive]:hover
+    .ym-figure:not([data-still])
+    .ym-hv {
+    transform: translateY(-1.4%) scale(1.045);
+  }
+  :root:not([data-reduce-motion='always']) .ym-bit {
+    animation: ym-bit calc(var(--ms) * var(--motion-scale)) cubic-bezier(0.15, 0.7, 0.4, 1) forwards;
+  }
+  :root:not([data-reduce-motion='always']) .ym-bit[data-kind='heart'] {
+    animation-timing-function: ease-out;
+  }
 }
-:root:is([data-page-hidden], [data-window-blurred]) .ym-avatar * {
+:root:is([data-page-hidden], [data-window-blurred]) .ym-figure *,
+.ym-figure[data-offscreen] * {
   animation-play-state: paused !important;
 }
 
-/* The corner mark that names the state, from 28 px up, in tile coordinates. */
+/* Confetti and hearts fly out past the tile, so they sit beside it rather than in it. */
+.ym-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ym-bit {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  opacity: 0;
+}
+.ym-bit[data-kind='heart'] {
+  top: 32%;
+  fill: var(--bot-figure-blush);
+}
+.ym-bit svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The tile is the reference box for every move: -40% and 40% around a rotation turn it about the
+   figure's middle while it squashes and stretches from its feet. */
+@keyframes ym-jump {
+  0% {
+    transform: translateY(0%) translateY(-40%) rotate(0deg) translateY(40%) scale(1, 1);
+  }
+  14% {
+    transform: translateY(0%) translateY(-40%) rotate(0deg) translateY(40%)
+      scale(calc(1 + var(--sq)), calc(1 - var(--sq)));
+  }
+  42% {
+    transform: translateY(calc(var(--h) * var(--up) * -1%)) translateY(-40%) rotate(var(--r1))
+      translateY(40%) scale(calc(1 - 0.45 * var(--sq)), calc(1 + 0.55 * var(--sq)));
+  }
+  62% {
+    transform: translateY(calc(var(--h) * var(--up) * -0.3%)) translateY(-40%) rotate(var(--r2))
+      translateY(40%) scale(calc(1 - 0.2 * var(--sq)), calc(1 + 0.2 * var(--sq)));
+  }
+  74% {
+    transform: translateY(0%) translateY(-40%) rotate(var(--r3)) translateY(40%)
+      scale(calc(1 + 0.7 * var(--sq)), calc(1 - 0.7 * var(--sq)));
+  }
+  88% {
+    transform: translateY(0%) translateY(-40%) rotate(var(--r3)) translateY(40%)
+      scale(calc(1 - 0.15 * var(--sq)), calc(1 + 0.15 * var(--sq)));
+  }
+  100% {
+    transform: translateY(0%) translateY(-40%) rotate(var(--r3)) translateY(40%) scale(1, 1);
+  }
+}
+@keyframes ym-wiggle {
+  0%,
+  100% {
+    transform: translateY(-40%) rotate(0deg) translateY(40%);
+  }
+  20% {
+    transform: translateY(-40%) rotate(5deg) translateY(40%);
+  }
+  40% {
+    transform: translateY(-40%) rotate(-4deg) translateY(40%);
+  }
+  60% {
+    transform: translateY(-40%) rotate(3deg) translateY(40%);
+  }
+  80% {
+    transform: translateY(-40%) rotate(-2deg) translateY(40%);
+  }
+}
+@keyframes ym-wiggle-long {
+  0%,
+  100% {
+    transform: translateY(-40%) rotate(0deg) translateY(40%);
+  }
+  14.3% {
+    transform: translateY(-40%) rotate(5deg) translateY(40%);
+  }
+  28.6% {
+    transform: translateY(-40%) rotate(-4.3deg) translateY(40%);
+  }
+  42.9% {
+    transform: translateY(-40%) rotate(3.6deg) translateY(40%);
+  }
+  57.1% {
+    transform: translateY(-40%) rotate(-2.9deg) translateY(40%);
+  }
+  71.4% {
+    transform: translateY(-40%) rotate(2.1deg) translateY(40%);
+  }
+  85.7% {
+    transform: translateY(-40%) rotate(-1.4deg) translateY(40%);
+  }
+}
+@keyframes ym-stretch {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  35%,
+  62% {
+    transform: scale(calc(0.95 - 0.3 * var(--sq)), calc(1.08 + 0.5 * var(--sq)));
+  }
+  82% {
+    transform: scale(calc(1 + 0.5 * var(--sq)), calc(1 - 0.5 * var(--sq)));
+  }
+}
+@keyframes ym-spin {
+  0% {
+    transform: translateY(-40%) rotate(0deg) translateY(40%);
+  }
+  100% {
+    transform: translateY(-40%) rotate(360deg) translateY(40%);
+  }
+}
+@keyframes ym-throb {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(calc(1.04 + 0.3 * var(--sq)), calc(0.96 - 0.3 * var(--sq)));
+  }
+}
+@keyframes ym-sink {
+  0%,
+  100% {
+    transform: translateY(0%) scale(1, 1);
+  }
+  45% {
+    transform: translateY(3%) scale(calc(1.05 + 0.6 * var(--sq)), calc(0.92 - 0.6 * var(--sq)));
+  }
+}
+@keyframes ym-breathe {
+  50% {
+    transform: scale(1.014, 0.986);
+  }
+}
+@keyframes ym-breathe-soft {
+  50% {
+    transform: scale(1.032, 0.968);
+  }
+}
+@keyframes ym-sleep {
+  50% {
+    transform: scale(1.028, 0.972);
+  }
+}
+@keyframes ym-float {
+  50% {
+    transform: translateY(-1%);
+  }
+}
+@keyframes ym-bob {
+  50% {
+    transform: translateY(-1.6%);
+  }
+}
+@keyframes ym-bob-soft {
+  50% {
+    transform: translateY(-1.3%) scale(1.018, 0.982);
+  }
+}
+@keyframes ym-ask {
+  0%,
+  14%,
+  100% {
+    transform: none;
+  }
+  4% {
+    transform: translateY(-4%) scale(0.98, 1.03);
+  }
+  8% {
+    transform: scale(1.03, 0.97);
+  }
+  11% {
+    transform: translateY(-2%);
+  }
+}
+@keyframes ym-ask-soft {
+  0%,
+  18%,
+  100% {
+    transform: none;
+  }
+  5% {
+    transform: translateY(-3.6%) scale(0.96, 1.05);
+  }
+  10% {
+    transform: scale(1.07, 0.93);
+  }
+  14% {
+    transform: scale(0.98, 1.02);
+  }
+}
+@keyframes ym-blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.08);
+  }
+}
+@keyframes ym-blink2 {
+  0%,
+  40%,
+  80%,
+  100% {
+    transform: scaleY(1);
+  }
+  20%,
+  60% {
+    transform: scaleY(0.08);
+  }
+}
+@keyframes ym-type {
+  50% {
+    transform: translateY(-2.45%);
+  }
+}
+@keyframes ym-wave {
+  0%,
+  100% {
+    transform: rotate(-12deg);
+  }
+  50% {
+    transform: rotate(16deg);
+  }
+}
+@keyframes ym-cheer {
+  50% {
+    transform: rotate(calc(var(--side) * -9deg));
+  }
+}
+@keyframes ym-pop {
+  0%,
+  16%,
+  100% {
+    transform: none;
+  }
+  5% {
+    transform: scale(1.18) rotate(-8deg);
+  }
+  10% {
+    transform: scale(0.94) rotate(4deg);
+  }
+}
+@keyframes ym-drift {
+  0%,
+  100% {
+    transform: translate(0, 0);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate(1.5%, -2.5%);
+    opacity: 0.85;
+  }
+}
+@keyframes ym-twinkle {
+  0%,
+  100% {
+    transform: scale(0.55) rotate(0deg);
+    opacity: 0.5;
+  }
+  50% {
+    transform: scale(1.1) rotate(20deg);
+    opacity: 1;
+  }
+}
+@keyframes ym-dot {
+  0%,
+  60%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translateY(-1.8%);
+  }
+}
+@keyframes ym-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+@keyframes ym-felt-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ym-bit {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg) scale(var(--from, 0.6));
+    opacity: 1;
+  }
+  to {
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) rotate(var(--spin, 0deg))
+      scale(var(--to, 1));
+    opacity: 0;
+  }
+}
+
+/* The corner mark that names the state at 28 and 30 px, where the figure has no props. */
 .kbf-mark,
 .kbf-mark--z span {
   position: absolute;
