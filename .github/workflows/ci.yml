@@ -111,6 +111,11 @@ jobs:
         run: pnpm test
         env:
           YUYU_MARKET_DIR: ${{ github.workspace }}/out/market
+      - name: Temporary first-attempt failure
+        if: github.run_attempt == 1
+        run: |
+          echo 'Temporary verification failure'
+          exit 1
       - name: Summarize first-attempt failures
         if: always() && github.run_attempt > 1
         continue-on-error: true
