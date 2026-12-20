@@ -2397,10 +2397,16 @@ async function start(): Promise<void> {
       )
       return port2
     },
-    openRemoteDesktopLanePort: ({ device, via, channel, meta }) => {
+    openRemoteDesktopLanePort: ({ device, via, channel, meta, rdSessionId }) => {
       const { port1, port2 } = new MessageChannelMain()
       remoteDesktop.connectDataLanePort(
-        { deviceId: device.id, deviceName: device.name, via, role: 'owner' },
+        {
+          deviceId: device.id,
+          deviceName: device.name,
+          via,
+          role: 'owner',
+          ...(rdSessionId !== undefined ? { rdSessionId } : {}),
+        },
         channel,
         meta,
         portChannelOf<RemoteDesktopLanePortMessage>(port1),

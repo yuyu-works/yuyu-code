@@ -10,6 +10,7 @@ import {
   pathLookup,
   probeWindowsAppExecutionAlias,
   resolveShell,
+  shellEnvironment,
   type ShellLog,
 } from './shell'
 
@@ -554,6 +555,14 @@ describe('probeWindowsAppExecutionAlias', () => {
     expect(result.ok).toBe(false)
     expect(result.reason).toBeTruthy()
   })
+})
+
+// yuyu: the terminal host inherits the app's environment independently of the agent host.
+it('keeps Volta recursion state out of terminal shells', () => {
+  const base = { _VOLTA_TOOL_RECURSION: '1', VOLTA_HOME: '/volta' }
+  const env = shellEnvironment(base, 'darwin', '1.0')
+  expect(env).not.toHaveProperty('_VOLTA_TOOL_RECURSION')
+  expect(env.VOLTA_HOME).toBe(base.VOLTA_HOME)
 })
 
 describe('non-Windows shell detection remains unchanged', () => {

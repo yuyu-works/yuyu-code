@@ -1,0 +1,484 @@
+// Pure TypeScript wire decoders & encoders for Kettu Routines RPCs, live events, and routine_change cards.
+// Mirrors YuyuKit/RoutineTypes.swift, Schedule.swift, and HostClient+Routines.swift.
+
+import type {
+  FromDevice,
+  PermissionScope,
+  PermissionScopeLevel,
+  Routine,
+  RoutineChangeAction,
+  RoutineChangeCardFields,
+  RoutineChangeEntry,
+  RoutineChangeOutcome,
+  RoutineDraft,
+  RoutineListProblem,
+  RoutineListResult,
+  RoutineOption,
+  RoutinePause,
+  RoutinePermissionMode,
+  RoutineRef,
+  RoutineRun,
+  RoutineRunError,
+  RoutineRunPage,
+  RoutineSchedule,
+  RoutineTrigger,
+  RoutineUnseen,
+  RoutineUpdatePatch,
+  RunStatus,
+  RunTrigger,
+  SessionTokenTotals,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+import {
+  STANDARD_PERMISSION_SCOPE,
+  standardRoutineSchedule,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+
+type WireObj = Record<string, unknown>;
+
+function asObj(value: unknown): WireObj | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as WireObj : undefined;
+}
+
+function asArr(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function str(value: unknown, fallback: string = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function optStr(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function num(value: unknown, fallback: number = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function optNum(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function parseFromDeviceLocal(value: unknown): FromDevice | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const id = str(raw.id);
+  const name = str(raw.name);
+  if (id.length === 0 && name.length === 0) return undefined;
+  return { id, name };
+}
+
+function parseScopeLevel(value: unknown): PermissionScopeLevel {
+  const s = str(value);
+  if (s === 'edit' || s === 'commands') return s;
+  return 'read';
+}
+
+export function parsePermissionScope(value: unknown): PermissionScope {
+  const raw = asObj(value);
+  if (raw === undefined) return { level: STANDARD_PERMISSION_SCOPE.level, web: STANDARD_PERMISSION_SCOPE.web };
+  return {
+    level: parseScopeLevel(raw.level),
+    web: raw.web === true,
+  };
+}
+
+export function parseRoutineSchedule(value: unknown): RoutineSchedule {
+  const raw = asObj(value);
+  if (raw === undefined) return { kind: 'unknown', rawKind: '' };
+  const kind = str(raw.kind);
+  if (kind === 'once') {
+    return { kind: 'once', at: str(raw.at) };
+  }
+  if (kind === 'every') {
+    return {
+      kind: 'every',
+      minutes: Math.round(num(raw.minutes, 60)),
+      from: num(raw.from, 0),
+    };
+  }
+  if (kind === 'weekly') {
+    const days: number[] = [];
+    for (const item of asArr(raw.days)) {
+      if (typeof item === 'number' && Number.isFinite(item)) {
+        days.push(Math.round(item));
+      }
+    }
+    return {
+      kind: 'weekly',
+      days,
+      time: str(raw.time, '09:00'),
+    };
+  }
+  if (kind === 'cron') {
+    return { kind: 'cron', expression: str(raw.expression) };
+  }
+  return { kind: 'unknown', rawKind: kind };
+}
+
+export function encodeRoutineSchedule(schedule: RoutineSchedule): WireObj {
+  if (schedule.kind === 'once') {
+    return { kind: 'once', at: schedule.at };
+  }
+  if (schedule.kind === 'every') {
+    return { kind: 'every', minutes: schedule.minutes, from: schedule.from };
+  }
+  if (schedule.kind === 'weekly') {
+    return { kind: 'weekly', days: schedule.days.slice(), time: schedule.time };
+  }
+  if (schedule.kind === 'cron') {
+    return { kind: 'cron', expression: schedule.expression };
+  }
+  return { kind: schedule.rawKind };
+}
+
+export function parseRoutineTrigger(value: unknown): RoutineTrigger {
+  const raw = asObj(value);
+  if (raw === undefined) {
+    return { kind: 'schedule', schedule: standardRoutineSchedule() };
+  }
+  return {
+    kind: str(raw.kind, 'schedule'),
+    schedule: parseRoutineSchedule(raw.schedule),
+  };
+}
+
+function parseRoutineOptions(value: unknown): RoutineOption[] {
+  const out: RoutineOption[] = [];
+  for (const item of asArr(value)) {
+    const raw = asObj(item);
+    if (raw === undefined) continue;
+    const id = str(raw.id);
+    if (id.length === 0) continue;
+    if (typeof raw.value === 'string' || typeof raw.value === 'boolean') {
+      out.push({ id, value: raw.value });
+    }
+  }
+  return out;
+}
+
+function encodeRoutineOptions(options: RoutineOption[]): WireObj[] {
+  const out: WireObj[] = [];
+  for (let i = 0; i < options.length; i++) {
+    out.push({ id: options[i].id, value: options[i].value });
+  }
+  return out;
+}
+
+function parseRunTrigger(value: unknown): RunTrigger {
+  const s = str(value);
+  if (s.length > 0) return s;
+  return 'schedule';
+}
+
+function parseRunStatus(value: unknown): RunStatus {
+  const s = str(value);
+  return s.length > 0 ? s : 'queued';
+}
+
+function parseTokenTotals(value: unknown): SessionTokenTotals | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const input = optNum(raw.input);
+  const output = optNum(raw.output);
+  if (input === undefined && output === undefined) return undefined;
+  const totals: SessionTokenTotals = {
+    input: Math.max(0, Math.round(input ?? 0)),
+    output: Math.max(0, Math.round(output ?? 0)),
+  };
+  const cacheRead = optNum(raw.cacheRead);
+  const cacheWrite = optNum(raw.cacheWrite);
+  if (cacheRead !== undefined) totals.cacheRead = Math.max(0, Math.round(cacheRead));
+  if (cacheWrite !== undefined) totals.cacheWrite = Math.max(0, Math.round(cacheWrite));
+  return totals;
+}
+
+export function parseRoutineRun(value: unknown): RoutineRun | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const id = str(raw.id);
+  const routineId = str(raw.routineId);
+  if (id.length === 0 || routineId.length === 0) return undefined;
+
+  const changedFiles: string[] = [];
+  for (const item of asArr(raw.changedFiles)) {
+    if (typeof item === 'string' && item.length > 0) changedFiles.push(item);
+  }
+
+  let error: RoutineRunError | undefined = undefined;
+  const rawErr = asObj(raw.error);
+  if (rawErr !== undefined) {
+    const msg = str(rawErr.message);
+    if (msg.length > 0) {
+      error = { message: msg, detail: optStr(rawErr.detail) };
+    }
+  }
+
+  const run: RoutineRun = {
+    id,
+    routineId,
+    trigger: parseRunTrigger(raw.trigger),
+    count: Math.max(1, Math.round(num(raw.count, 1))),
+    status: parseRunStatus(raw.status),
+    workingMs: Math.max(0, num(raw.workingMs, 0)),
+    changedFiles,
+    seen: typeof raw.seen === 'boolean' ? raw.seen : true,
+  };
+  const scheduledFor = optNum(raw.scheduledFor);
+  const reason = optStr(raw.reason);
+  const sessionId = optStr(raw.sessionId);
+  const startedAt = optNum(raw.startedAt);
+  const endedAt = optNum(raw.endedAt);
+  const stopReason = optStr(raw.stopReason);
+  const output = optStr(raw.output);
+  const usage = parseTokenTotals(raw.usage);
+  if (scheduledFor !== undefined) run.scheduledFor = scheduledFor;
+  if (reason !== undefined) run.reason = reason;
+  if (sessionId !== undefined) run.sessionId = sessionId;
+  if (startedAt !== undefined) run.startedAt = startedAt;
+  if (endedAt !== undefined) run.endedAt = endedAt;
+  if (stopReason !== undefined) run.stopReason = stopReason;
+  if (error !== undefined) run.error = error;
+  if (output !== undefined) run.output = output;
+  if (usage !== undefined) run.usage = usage;
+  return run;
+}
+
+export function parseRoutineRef(value: unknown): RoutineRef | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const routineId = str(raw.routineId);
+  const runId = str(raw.runId);
+  if (routineId.length === 0 || runId.length === 0) return undefined;
+  const ref: RoutineRef = {
+    routineId,
+    runId,
+    trigger: parseRunTrigger(raw.trigger),
+  };
+  const scheduledFor = optNum(raw.scheduledFor);
+  if (scheduledFor !== undefined) ref.scheduledFor = scheduledFor;
+  return ref;
+}
+
+function parseRoutinePause(value: unknown): RoutinePause | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const agentId = str(raw.agentId);
+  const win = str(raw.window);
+  if (agentId.length === 0 && win.length === 0) return undefined;
+  const pause: RoutinePause = { agentId, window: win };
+  const usedPercent = optNum(raw.usedPercent);
+  const resetsAt = optNum(raw.resetsAt);
+  if (usedPercent !== undefined) pause.usedPercent = usedPercent;
+  if (resetsAt !== undefined) pause.resetsAt = resetsAt;
+  return pause;
+}
+
+function parseRoutineUnseen(value: unknown): RoutineUnseen {
+  const raw = asObj(value);
+  if (raw === undefined) return { failed: 0, ended: 0 };
+  return {
+    failed: Math.max(0, Math.round(num(raw.failed, 0))),
+    ended: Math.max(0, Math.round(num(raw.ended, 0))),
+  };
+}
+
+export function parseRoutine(value: unknown, hostId: string): Routine | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const id = str(raw.id);
+  if (id.length === 0) return undefined;
+  const routine: Routine = {
+    id,
+    hostId,
+    name: str(raw.name),
+    prompt: str(raw.prompt),
+    agentId: str(raw.agentId, 'claude-code'),
+    options: parseRoutineOptions(raw.options),
+    trigger: parseRoutineTrigger(raw.trigger),
+    scope: parsePermissionScope(raw.scope),
+    timeLimitMinutes: Math.max(1, Math.round(num(raw.timeLimitMinutes, 60))),
+    enabled: raw.enabled === true,
+    createdAt: num(raw.createdAt, 0),
+    updatedAt: num(raw.updatedAt, 0),
+    checkedThrough: num(raw.checkedThrough, 0),
+    state: str(raw.state, raw.enabled === true ? 'on' : 'off'),
+    unseen: parseRoutineUnseen(raw.unseen),
+    sessions: Math.max(0, Math.round(num(raw.sessions, 0))),
+  };
+  const projectPath = optStr(raw.projectPath);
+  const botId = optStr(raw.botId);
+  const nextRunAt = optNum(raw.nextRunAt);
+  const pause = parseRoutinePause(raw.pause);
+  const activeRun = parseRoutineRun(raw.activeRun);
+  const lastRun = parseRoutineRun(raw.lastRun);
+  if (projectPath !== undefined) routine.projectPath = projectPath;
+  if (botId !== undefined) routine.botId = botId;
+  if (nextRunAt !== undefined) routine.nextRunAt = nextRunAt;
+  if (pause !== undefined) routine.pause = pause;
+  if (activeRun !== undefined) routine.activeRun = activeRun;
+  if (lastRun !== undefined) routine.lastRun = lastRun;
+  return routine;
+}
+
+export function parseRoutineList(value: unknown, hostId: string): RoutineListResult {
+  const raw = asObj(value);
+  if (raw === undefined) return { routines: [] };
+  const routines: Routine[] = [];
+  for (const item of asArr(raw.routines)) {
+    const parsed = parseRoutine(item, hostId);
+    if (parsed !== undefined) routines.push(parsed);
+  }
+  let problem: RoutineListProblem | undefined = undefined;
+  const rawProb = asObj(raw.problem);
+  if (rawProb !== undefined) {
+    const reason = str(rawProb.reason);
+    if (reason.length > 0) {
+      problem = { reason, backup: optStr(rawProb.backup) };
+    }
+  }
+  return problem !== undefined ? { routines, problem } : { routines };
+}
+
+export function parseRoutineRunPage(value: unknown): RoutineRunPage {
+  const raw = asObj(value);
+  if (raw === undefined) return { runs: [] };
+  const runs: RoutineRun[] = [];
+  for (const item of asArr(raw.runs)) {
+    const parsed = parseRoutineRun(item);
+    if (parsed !== undefined) runs.push(parsed);
+  }
+  const older = optNum(raw.older);
+  return older !== undefined ? { runs, older } : { runs };
+}
+
+export function buildRoutineRunsParams(routineId: string, before?: number): Object {
+  const out: WireObj = { id: routineId };
+  if (before !== undefined && Number.isFinite(before)) {
+    out.before = Math.trunc(before);
+  }
+  return out;
+}
+
+export function encodeRoutineDraft(draft: RoutineDraft): WireObj {
+  return {
+    name: draft.name,
+    prompt: draft.prompt,
+    agentId: draft.agentId,
+    projectPath: draft.projectPath,
+    options: encodeRoutineOptions(draft.options),
+    trigger: {
+      kind: 'schedule',
+      schedule: encodeRoutineSchedule(draft.schedule),
+    },
+    scope: {
+      level: draft.scope.level,
+      web: draft.scope.web,
+    },
+    timeLimitMinutes: draft.timeLimitMinutes,
+  };
+}
+
+export function encodeRoutineUpdateChanges(patch: RoutineUpdatePatch): WireObj {
+  const changes: WireObj = {};
+  if (patch.name !== undefined) changes.name = patch.name;
+  if (patch.prompt !== undefined) changes.prompt = patch.prompt;
+  if (patch.agentId !== undefined) changes.agentId = patch.agentId;
+  if (patch.projectPathSet === true || patch.projectPath !== undefined) {
+    changes.projectPath = patch.projectPath ?? null;
+  }
+  if (patch.options !== undefined) changes.options = encodeRoutineOptions(patch.options);
+  if (patch.schedule !== undefined) {
+    changes.trigger = {
+      kind: 'schedule',
+      schedule: encodeRoutineSchedule(patch.schedule),
+    };
+  }
+  if (patch.scope !== undefined) {
+    changes.scope = { level: patch.scope.level, web: patch.scope.web };
+  }
+  if (patch.timeLimitMinutes !== undefined) changes.timeLimitMinutes = patch.timeLimitMinutes;
+  if (patch.enabled !== undefined) changes.enabled = patch.enabled;
+  return changes;
+}
+
+// MARK: routine_change Thread Entry (iOS PR #95)
+
+function parseRoutinePermissionMode(value: unknown): RoutinePermissionMode | undefined {
+  const s = optStr(value);
+  return s;
+}
+
+function parseRoutineCardFields(value: unknown): RoutineChangeCardFields | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const fields: RoutineChangeCardFields = {
+    name: str(raw.name),
+    prompt: str(raw.prompt),
+    schedule: parseRoutineSchedule(raw.schedule),
+    agentId: str(raw.agentId, 'claude-code'),
+    scope: parsePermissionScope(raw.scope),
+    timeLimitMinutes: Math.max(1, Math.round(num(raw.timeLimitMinutes, 60))),
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+  };
+  const projectPath = optStr(raw.projectPath);
+  const model = optStr(raw.model);
+  const effort = optStr(raw.effort);
+  const permissionMode = parseRoutinePermissionMode(raw.permissionMode);
+  if (projectPath !== undefined) fields.projectPath = projectPath;
+  if (model !== undefined) fields.model = model;
+  if (effort !== undefined) fields.effort = effort;
+  if (permissionMode !== undefined) fields.permissionMode = permissionMode;
+  if (typeof raw.allowSubsessions === 'boolean') fields.allowSubsessions = raw.allowSubsessions;
+  return fields;
+}
+
+function parseRoutineChangeAction(value: unknown): RoutineChangeAction | undefined {
+  const s = str(value);
+  if (s === 'create' || s === 'update' || s === 'delete' || s === 'run') return s;
+  return undefined;
+}
+
+function parseRoutineChangeOutcome(value: unknown, fallbackRoutineId?: string): RoutineChangeOutcome | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const kind = str(raw.kind);
+  if (kind === 'done') {
+    return { kind: 'done', routineId: optStr(raw.routineId) ?? fallbackRoutineId ?? '' };
+  }
+  if (kind === 'declined' || kind === 'expired' || kind === 'ended') {
+    return { kind };
+  }
+  if (kind === 'failed') {
+    return { kind: 'failed', message: str(raw.message) };
+  }
+  return undefined;
+}
+
+export function parseRoutineChangeEntry(value: unknown): RoutineChangeEntry | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const id = str(raw.id);
+  const action = parseRoutineChangeAction(raw.action);
+  const routine = parseRoutineCardFields(raw.routine);
+  if (id.length === 0 || action === undefined || routine === undefined) return undefined;
+  const routineId = optStr(raw.routineId);
+  const entry: RoutineChangeEntry = {
+    id,
+    action,
+    routine,
+    expiresAt: num(raw.expiresAt, 0),
+  };
+  if (routineId !== undefined) entry.routineId = routineId;
+  const before = parseRoutineCardFields(raw.before);
+  if (before !== undefined) entry.before = before;
+  const sessions = optNum(raw.sessions);
+  if (sessions !== undefined) entry.sessions = Math.max(0, Math.round(sessions));
+  const outcome = parseRoutineChangeOutcome(raw.outcome, routineId);
+  if (outcome !== undefined) entry.outcome = outcome;
+  const device = parseFromDeviceLocal(raw.device);
+  if (device !== undefined) entry.device = device;
+  const after = optStr(raw.after);
+  if (after !== undefined) entry.after = after;
+  return entry;
+}

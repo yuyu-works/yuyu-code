@@ -3630,6 +3630,7 @@
     "kinds": {
       "ios": "iOS 应用",
       "android": "Android 应用",
+      "harmonyos": "鸿蒙应用（社区预览）",
       "desktop": "桌面应用",
       "web": "网页版"
     },

@@ -61,6 +61,17 @@ public enum P2pFailureReason: String, Codable, Hashable, Sendable, CaseIterable 
 /// Error thrown when a P2P punch fails, carrying its NAT diagnosis reason and optional cooldown.
 public struct P2pPunchError: Error, Hashable, Sendable, LocalizedError {
   public var reason: P2pFailureReason
+  /// Local evidence for display only. Keep the peer's reason for signaling, stats and backoff.
+  var localDiagnosis: P2pFailureReason?
+
+  static func fromPeer(_ reason: P2pFailureReason, candidates: [String], hadStun: Bool) -> Self {
+    var error = Self(reason: reason)
+    if reason == .iceFailed {
+      let local = P2PValidation.diagnoseNatFromCandidates(candidates, hadStunServers: hadStun, fallback: reason)
+      if local != reason { error.localDiagnosis = local }
+    }
+    return error
+  }
   public var message: String
   public var retryAfterMs: Int?
 
@@ -915,7 +926,9 @@ public final class PeerOffer: Sendable {
       }
 
     case .close(_, let reason):
-      fail(reason ?? .closed, notifyPeer: false)
+      let local = state.withLock { ($0.localCandidates, $0.hadStunServers) }
+      let error = P2pPunchError.fromPeer(reason ?? .closed, candidates: local.0, hadStun: local.1)
+      fail(error.reason, notifyPeer: false, localDiagnosis: error.localDiagnosis)
 
     case .offer:
       break
@@ -1189,8 +1202,9 @@ public final class PeerOffer: Sendable {
     fail(reason, notifyPeer: true)
   }
 
-  private func fail(_ reason: P2pFailureReason, notifyPeer: Bool) {
-    let error = P2pPunchError(reason: reason)
+  private func fail(_ reason: P2pFailureReason, notifyPeer: Bool, localDiagnosis: P2pFailureReason? = nil) {
+    var error = P2pPunchError(reason: reason)
+    error.localDiagnosis = localDiagnosis
     let teardown = state.withLock {
       state -> (
         pc: (any PeerConnection)?,

@@ -27,7 +27,7 @@ object AgentMarkArt {
         "dimcode" -> dimcode
         "dirac" -> dirac
         "droid" -> droid
-        "fake-agent" -> fakeAgent
+        "openclaw", "fake-agent" -> fakeAgent
         "fast-agent" -> fastAgent
         "gemini" -> gemini
         "glm" -> glm
@@ -112,6 +112,7 @@ object AgentMarkArt {
         "zcode",
         "kiro",
         "trae",
+        "openclaw",
         "fake-agent",
     )
 

@@ -64,6 +64,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -149,11 +150,16 @@ import com.anzhiyu.yuyucode.android.ui.composer.buildComposerFooterModel
 import com.anzhiyu.yuyucode.android.ui.composer.buildPromptCacheFooterIndicator
 import com.anzhiyu.yuyucode.android.ui.composer.formatPendingSwitchConfigSummary
 import com.anzhiyu.yuyucode.android.ui.composer.nextPromptCacheTickDelayMs
+import com.anzhiyu.yuyucode.android.ui.composer.insertVoiceTranscript
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerDraft
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerActionControls
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerFooterTierPlan
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
+import com.anzhiyu.yuyucode.android.voice.VoiceMicButton
+import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
+import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
@@ -1088,7 +1094,8 @@ fun BotChatScreen(
     }
 
     fun sendBotMessage(steerNow: Boolean = false) {
-        if (!hasDraftPayload || activeUploading > 0 || preSessionState.sending) return
+        val hasPayload = sessionModel?.state?.value?.hasDraftPayload ?: botComposer.state.value.hasPayload
+        if (!hasPayload || activeUploading > 0 || preSessionState.sending) return
         if (sessionModel != null) {
             haptics.confirm()
             sessionModel.send(steerNow = steerNow)
@@ -2262,6 +2269,7 @@ fun BotChatScreen(
                         formatPendingSwitchConfigSummary(pendingSwitchConfig)
                     }
                     BotComposerBar(
+                        host = host,
                         composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
                         botName = bot.name,
                         hostName = hostState.name,
@@ -3382,6 +3390,7 @@ internal fun botProjectsChipText(bot: BotView): String {
 
 @Composable
 private fun BotComposerBar(
+    host: HostModel,
     composerKey: String,
     botName: String,
     hostName: String,
@@ -3497,13 +3506,18 @@ private fun BotComposerBar(
     }
 
     val uploading = uploadingCount > 0
-    val canSendIdle = hasDraftPayload && !uploading && !sending && (isOnline || hasMainSession)
+    val readyToSend = !uploading && !sending && (hasMainSession || (isOnline && !isRunning))
     val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
-    val canReturnSubmit = if (isRunning) {
-        hasDraftPayload && !uploading && !sending && hasMainSession
-    } else {
-        canSendIdle
+    val canReturnSubmit = hasDraftPayload && readyToSend
+    val voice = compositionKey(composerKey, isChatArchived) {
+        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel) { text, send ->
+            val next = insertVoiceTranscript(effectiveTextFieldValue, text, latestModelDraft())
+                ?: return@rememberVoiceInput
+            textFieldValue = next
+            onTextChange(next.text)
+            if (send && readyToSend && !isChatArchived) onSend(isRunning && steersByDefault)
+        }
     }
 
     ComposerBottomBackdrop(
@@ -3664,6 +3678,11 @@ private fun BotComposerBar(
                 onDismissErrors = onDismissAttachmentErrors,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+
+            if (voice.active) {
+                VoiceRecordingBar(voice, canSend = readyToSend && !isChatArchived)
+                return@Column
+            }
 
             // 4.2 Adaptive multi-line text field with Plan B1 inline next-message suggestion (`→|`)
             val visibleSuggestion = remember(
@@ -3886,6 +3905,8 @@ private fun BotComposerBar(
                     }
                 }
 
+                VoiceMicButton(voice, enabled = !sending && !isChatArchived)
+
                 if (sending) {
                     Box(
                         modifier = Modifier.size(width = 40.dp, height = 40.dp),
@@ -3909,7 +3930,7 @@ private fun BotComposerBar(
                     val canSendPayload = if (isRunning) {
                         !uploading && hasMainSession
                     } else {
-                        canSendIdle
+                        canReturnSubmit
                     }
                     val actionState = resolveComposerActionControls(
                         isRunning = isRunning,

@@ -1,0 +1,892 @@
+// Complete 1:1 iOS-parity Git Changes view (`ChangesPage.swift`):
+// BranchCard + 5-step ProgressLine + BranchSheet trigger + Fetch,
+// tri-state Select All + per-file checkboxes + Discard confirmation,
+// BranchPullRequest card + PullRequestSheet, BranchTree commits + CommitDetails diff,
+// and sticky NextStepDock (Commit, Commit & Push, Pull, Push, Publish branch/repo, Create PR, Composer hand-off).
+
+import { pasteboard } from '@kit.BasicServicesKit';
+import {
+  computeGitJourney,
+  computeGitNextStep,
+  gitDirtyCount,
+  gitPushesToDefault,
+} from '@yuyu/kit';
+import type {
+  DiffFile,
+  DiffLine,
+  GitChangedFileItem,
+  GitCommitDetails,
+  GitCommitSummary,
+  GitJourneyStep,
+  GitNextStep,
+  GitPullRequestFull,
+  GitRepoStatus,
+  GitToolsInfo,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { GitFileDiffResult } from '../state/LiveSessions';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import { gitFilesCopy } from '../theme/GitFilesStrings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { DiffBlock } from './DiffBlock';
+import {
+  BranchSheet,
+  CommitSheet,
+  CreatePullRequestSheet,
+  FullPullRequestSheet,
+  PublishRepoSheet,
+} from './GitSheets';
+import { YuyuIcon } from './YuyuIcon';
+import { askLinkConfirmation } from './LinkConfirmationSheet';
+import { TurnDots } from './TurnDots';
+
+function buildMultiHunkDiff(result: GitFileDiffResult): DiffFile {
+  const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
+  const newLines = result.newText !== undefined ? result.newText.split('\n') : [];
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
+  while (suffix < oldLines.length - prefix && suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
+  const removed = oldLines.length - prefix - suffix;
+  const added = newLines.length - prefix - suffix;
+  const lines: DiffLine[] = [];
+  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
+    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
+  }
+  for (let i = prefix; i < prefix + removed; i++) {
+    lines.push({ kind: 'remove', oldLine: i + 1, text: oldLines[i] });
+  }
+  for (let i = prefix; i < prefix + added; i++) {
+    lines.push({ kind: 'add', newLine: i + 1, text: newLines[i] });
+  }
+  for (let i = 0; i < Math.min(suffix, 3); i++) {
+    lines.push({
+      kind: 'context',
+      oldLine: prefix + removed + 1 + i,
+      newLine: prefix + added + 1 + i,
+      text: newLines[prefix + added + i],
+    });
+  }
+  return { path: result.path, added, removed, lines };
+}
+
+@Component
+export struct ChangesPage {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop projectPath: string = '';
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @State private loading: boolean = true;
+  @State private busy: boolean = false;
+  @State private errorText: string = '';
+  @State private status: GitRepoStatus | null = null;
+  @State private tools: GitToolsInfo | null = null;
+  @State private pr: GitPullRequestFull | null = null;
+  @State private files: GitChangedFileItem[] = [];
+  @State private unticked: string[] = [];
+  @State private selectedDiff: GitFileDiffResult | null = null;
+  @State private selectedDiffIndex: number = -1;
+  @State private selectedDiffList: GitChangedFileItem[] = [];
+  @State private selectedDiffRef: string | null = null;
+  @State private selectedCommit: GitCommitDetails | null = null;
+  @State private expandedCommitOids: string[] = [];
+  @State private commitDetailsByOid: Record<string, GitCommitDetails> = {};
+  @State private loadingCommitOid: string = '';
+  @State private commitSheetOpen: boolean = false;
+  @State private commitPreferPush: boolean = false;
+  @State private prSheetOpen: boolean = false;
+  @State private prInspectOpen: boolean = false;
+  @State private branchSheetOpen: boolean = false;
+  @State private publishRepoOpen: boolean = false;
+  @State private discardTargets: string[] = [];
+  @State private discardConfirmOpen: boolean = false;
+  onHandoffToComposer?: (prompt: string) => void;
+
+  aboutToAppear(): void {
+    void this.reloadAll();
+  }
+
+  private copy() {
+    return gitFilesCopy(this.language);
+  }
+
+  private zh(): boolean {
+    return this.language === 'zh-CN';
+  }
+
+  private tickedPaths(): string[] {
+    return this.files
+      .map((f: GitChangedFileItem): string => f.path)
+      .filter((p: string): boolean => !this.unticked.includes(p));
+  }
+
+  private toggleFileTick(path: string): void {
+    if (this.unticked.includes(path)) {
+      this.unticked = this.unticked.filter((p: string): boolean => p !== path);
+    } else {
+      this.unticked = this.unticked.concat([path]);
+    }
+  }
+
+  private toggleAllTicks(): void {
+    if (this.unticked.length === 0) {
+      this.unticked = this.files.map((f: GitChangedFileItem): string => f.path);
+    } else {
+      this.unticked = [];
+    }
+  }
+
+  async reloadAll(): Promise<void> {
+    if (this.hostId.length === 0 || this.projectPath.length === 0) {
+      this.loading = false;
+      return;
+    }
+    this.loading = true;
+    this.errorText = '';
+    try {
+      const results = await Promise.all([
+        this.store.gitFullStatus(this.hostId, this.projectPath),
+        this.store.gitTools(this.hostId).catch((): GitToolsInfo | null => null),
+        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []),
+        this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => null),
+      ]);
+      this.status = results[0];
+      this.tools = results[1];
+      this.files = results[2];
+      this.pr = results[3];
+      // Drop unticked paths that no longer exist
+      const present = new Set<string>(this.files.map((f: GitChangedFileItem): string => f.path));
+      this.unticked = this.unticked.filter((p: string): boolean => present.has(p));
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private async runGitAction(task: () => Promise<GitRepoStatus>, successMsg: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.errorText = '';
+    try {
+      this.status = await task();
+      this.files = await this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] => []);
+      this.pr = await this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => this.pr);
+      this.store.showToast(successMsg);
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async openDiffAt(index: number, ref: string | null = null, listOverride?: GitChangedFileItem[]): Promise<void> {
+    const list = listOverride !== undefined
+      ? listOverride
+      : (this.selectedCommit !== null ? this.selectedCommit.files : this.files);
+    if (index < 0 || index >= list.length) return;
+    const f = list[index];
+    this.busy = true;
+    try {
+      this.selectedDiff = await this.store.gitFileDiff(this.hostId, this.projectPath, f.path, f.oldPath ?? null, ref);
+      this.selectedDiffIndex = index;
+      this.selectedDiffList = list;
+      this.selectedDiffRef = ref;
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async openCommit(commit: GitCommitSummary): Promise<void> {
+    const cached = this.commitDetailsByOid[commit.oid];
+    if (cached !== undefined) {
+      this.selectedCommit = cached;
+      return;
+    }
+    this.busy = true;
+    try {
+      const details = await this.store.gitCommitDetails(this.hostId, this.projectPath, commit.oid);
+      if (details !== null) {
+        this.putCommitDetails(commit.oid, details);
+      }
+      this.selectedCommit = details;
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private putCommitDetails(oid: string, details: GitCommitDetails): void {
+    const next: Record<string, GitCommitDetails> = {};
+    const keys = Object.keys(this.commitDetailsByOid);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      next[k] = this.commitDetailsByOid[k];
+    }
+    next[oid] = details;
+    this.commitDetailsByOid = next;
+  }
+
+  private async toggleCommitExpanded(commit: GitCommitSummary): Promise<void> {
+    if (this.expandedCommitOids.includes(commit.oid)) {
+      this.expandedCommitOids = this.expandedCommitOids.filter((id: string): boolean => id !== commit.oid);
+      return;
+    }
+    this.expandedCommitOids = this.expandedCommitOids.concat([commit.oid]);
+    if (this.commitDetailsByOid[commit.oid] !== undefined) return;
+    this.loadingCommitOid = commit.oid;
+    try {
+      const details = await this.store.gitCommitDetails(this.hostId, this.projectPath, commit.oid);
+      if (details !== null) {
+        this.putCommitDetails(commit.oid, details);
+      }
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (this.loadingCommitOid === commit.oid) {
+        this.loadingCommitOid = '';
+      }
+    }
+  }
+
+  private confirmDiscard(paths: string[]): void {
+    if (paths.length === 0) return;
+    this.discardTargets = paths;
+    this.discardConfirmOpen = true;
+  }
+
+  private async executeDiscard(): Promise<void> {
+    const paths = this.discardTargets.slice();
+    this.discardConfirmOpen = false;
+    this.discardTargets = [];
+    await this.runGitAction(
+      async (): Promise<GitRepoStatus> => (await this.store.gitDiscardChanges(this.hostId, this.projectPath, paths)).status,
+      this.zh() ? '已放弃更改' : 'Changes discarded',
+    );
+  }
+
+  private statusLetter(status: string): string {
+    if (status === 'added') return 'A';
+    if (status === 'untracked') return 'U';
+    if (status === 'deleted') return 'D';
+    if (status === 'renamed') return 'R';
+    if (status === 'copied') return 'C';
+    if (status === 'conflicted') return '!';
+    return 'M';
+  }
+
+  private statusColor(status: string): string {
+    if (status === 'added' || status === 'untracked' || status === 'copied') return this.palette.added;
+    if (status === 'deleted' || status === 'conflicted') return this.palette.removed;
+    return this.palette.warning;
+  }
+
+  private journeyLabel(step: GitJourneyStep): string {
+    if (step.id === 'uncommitted') return this.zh() ? '更改' : 'Changes';
+    if (step.id === 'local') return this.zh() ? '本地' : 'Local';
+    if (step.id === 'pushed') return this.zh() ? '远程' : 'Remote';
+    if (step.id === 'pr') return step.count !== undefined ? `PR #${step.count}` : 'PR';
+    return this.zh() ? '合并' : 'Merge';
+  }
+
+  @Builder
+  private CommitSheetBuilder() {
+    if (this.status !== null) {
+      CommitSheet({
+        store: this.store,
+        hostId: this.hostId,
+        projectPath: this.projectPath,
+        status: this.status,
+        files: this.files,
+        initialSelectedPaths: this.tickedPaths(),
+        preferPush: this.commitPreferPush,
+        palette: this.palette,
+        language: this.language,
+        onDone: (next: GitRepoStatus): void => {
+          this.status = next;
+          this.commitSheetOpen = false;
+          void this.reloadAll();
+        },
+        onClose: (): void => { this.commitSheetOpen = false; },
+      });
+    }
+  }
+
+  @Builder
+  private CreatePrSheetBuilder() {
+    if (this.status !== null) {
+      CreatePullRequestSheet({
+        store: this.store,
+        hostId: this.hostId,
+        projectPath: this.projectPath,
+        status: this.status,
+        palette: this.palette,
+        language: this.language,
+        onCreated: (created: GitPullRequestFull): void => {
+          this.pr = created;
+          this.prSheetOpen = false;
+          void this.reloadAll();
+        },
+        onClose: (): void => { this.prSheetOpen = false; },
+      });
+    }
+  }
+
+  @Builder
+  private PrInspectSheetBuilder() {
+    if (this.pr !== null) {
+      FullPullRequestSheet({
+        pr: this.pr,
+        palette: this.palette,
+        language: this.language,
+        onClose: (): void => { this.prInspectOpen = false; },
+      });
+    }
+  }
+
+  @Builder
+  private BranchSheetBuilder() {
+    BranchSheet({
+      store: this.store,
+      hostId: this.hostId,
+      projectPath: this.projectPath,
+      currentBranch: this.status?.head.branch ?? '',
+      defaultBranch: this.status?.defaultBranch ?? '',
+      palette: this.palette,
+      language: this.language,
+      onSwitched: (next: GitRepoStatus): void => {
+        this.status = next;
+        this.branchSheetOpen = false;
+        void this.reloadAll();
+      },
+      onClose: (): void => { this.branchSheetOpen = false; },
+    });
+  }
+
+  @Builder
+  private PublishRepoSheetBuilder() {
+    PublishRepoSheet({
+      store: this.store,
+      hostId: this.hostId,
+      projectPath: this.projectPath,
+      initialName: this.status?.repo?.root.split(/[\\/]/).pop() ?? '',
+      palette: this.palette,
+      language: this.language,
+      onPublished: (next: GitRepoStatus): void => {
+        this.status = next;
+        this.publishRepoOpen = false;
+        void this.reloadAll();
+      },
+      onClose: (): void => { this.publishRepoOpen = false; },
+    });
+  }
+
+  @Builder
+  private DiscardConfirmSheet() {
+    Column({ space: 14 }) {
+      Text(this.discardTargets.length === 1
+        ? (this.zh() ? `丢弃 ${this.discardTargets[0]} 的更改？` : `Discard the changes to ${this.discardTargets[0]}?`)
+        : (this.zh() ? `放弃 ${this.discardTargets.length} 个文件的更改？` : `Discard the changes to ${this.discardTargets.length} files?`))
+        .fontSize(17).fontWeight(600).fontColor(this.palette.ink).width('100%');
+      Text(this.copy().discardWarning).fontSize(13.5).fontColor(this.palette.ink2).width('100%');
+      Row({ space: 10 }) {
+        Button(this.copy().cancel)
+          .height(42).layoutWeight(1).fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
+          .onClick((): void => { this.discardConfirmOpen = false; });
+        Button(this.copy().discard)
+          .height(42).layoutWeight(1).fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong).borderRadius(12)
+          .onClick((): void => { void this.executeDiscard(); });
+      }.width('100%');
+    }
+    .padding(20).width('100%').backgroundColor(this.palette.card);
+  }
+
+  @Builder
+  private NextStepDock(st: GitRepoStatus) {
+    Column({ space: 6 }) {
+      this.NextStepButtons(st, computeGitNextStep(st, this.pr, this.tools?.ghState ?? 'not-installed'));
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 10, bottom: 16 })
+    .backgroundColor(this.palette.card)
+    .border({ width: { top: 0.5 }, color: this.palette.lineSubtle });
+  }
+
+  @Builder
+  private NextStepButtons(st: GitRepoStatus, step: GitNextStep) {
+    if (step.kind === 'commit') {
+      Row({ space: 10 }) {
+        Button(this.copy().commitEllipsis)
+          .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
+          .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+          .enabled(!this.busy && this.tickedPaths().length > 0)
+          .onClick((): void => {
+            this.commitPreferPush = false;
+            this.commitSheetOpen = true;
+          });
+        if (step.canPush) {
+          Button(step.setUpstream ? this.copy().commitAndPublishBranch : this.copy().commitAndPush)
+            .height(42).layoutWeight(1).fontSize(13.5).fontWeight(600)
+            .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
+            .enabled(!this.busy && this.tickedPaths().length > 0)
+            .onClick((): void => {
+              this.commitPreferPush = true;
+              this.commitSheetOpen = true;
+            });
+        }
+      }.width('100%');
+    } else if (step.kind === 'pull') {
+      Button(this.zh() ? `拉取 ${step.behind} 个提交` : `Pull ${step.behind}`)
+        .height(42).width('100%').fontSize(14).fontWeight(600)
+        .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+        .enabled(!this.busy)
+        .onClick((): void => {
+          void this.runGitAction(
+            async (): Promise<GitRepoStatus> => (await this.store.gitPull(this.hostId, this.projectPath)).status,
+            this.zh() ? '已拉取最新提交' : 'Pulled latest commits',
+          );
+        });
+    } else if (step.kind === 'publishBranch') {
+      Button(this.copy().publishBranch)
+        .height(42).width('100%').fontSize(14).fontWeight(600)
+        .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+        .enabled(!this.busy)
+        .onClick((): void => {
+          const remote = st.push?.remote ?? st.remote?.name ?? 'origin';
+          void this.runGitAction(
+            async (): Promise<GitRepoStatus> => (await this.store.gitPublishBranch(this.hostId, this.projectPath, remote)).status,
+            this.zh() ? '已推送并跟踪分支' : 'Branch published',
+          );
+        });
+    } else if (step.kind === 'push') {
+      Row({ space: 10 }) {
+        Button(this.zh() ? `推送 ${step.ahead} 个提交` : `Push ${step.ahead} ${step.ahead === 1 ? 'commit' : 'commits'}`)
+          .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
+          .fontColor(this.palette.onFill).backgroundColor(gitPushesToDefault(st) ? this.palette.warning : this.palette.control).borderRadius(12)
+          .enabled(!this.busy)
+          .onClick((): void => {
+            const remote = st.push?.remote ?? st.remote?.name ?? 'origin';
+            const branch = st.push?.branch ?? st.head.branch ?? '';
+            if (branch.length > 0) {
+              void this.runGitAction(
+                async (): Promise<GitRepoStatus> => (await this.store.gitPush(this.hostId, this.projectPath, remote, branch)).status,
+                this.zh() ? '推送完成' : 'Pushed',
+              );
+            }
+          });
+      }.width('100%');
+    } else if (step.kind === 'publishRepo') {
+      Button(this.copy().publishToGitHub)
+        .height(42).width('100%').fontSize(14).fontWeight(600)
+        .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+        .enabled(!this.busy && step.canPush)
+        .onClick((): void => { this.publishRepoOpen = true; });
+    } else if (step.kind === 'createPr') {
+      Row({ space: 10 }) {
+        Button(this.copy().createPrEllipsis)
+          .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
+          .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+          .onClick((): void => { this.prSheetOpen = true; });
+        if (step.compareUrl !== undefined) {
+          Button(this.copy().openOnGitHub)
+            .height(42).fontSize(13.5).fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle).borderRadius(12)
+            .onClick((): void => { if (step.compareUrl !== undefined) askLinkConfirmation(step.compareUrl); });
+        }
+      }.width('100%');
+    } else if (step.kind === 'conflicts' || step.kind === 'diverged' || step.kind === 'prFailing') {
+      Column({ space: 4 }) {
+        Button(step.kind === 'conflicts' ? this.copy().askResolve : step.kind === 'diverged' ? this.copy().askRebase : this.copy().askFix)
+          .height(42).width('100%').fontSize(14).fontWeight(600)
+          .fontColor(this.palette.onFill).backgroundColor(this.palette.fox).borderRadius(12)
+          .onClick((): void => {
+            if (step.handoffPrompt !== undefined) {
+              if (this.onHandoffToComposer !== undefined) {
+                this.onHandoffToComposer(step.handoffPrompt);
+              } else {
+                const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, step.handoffPrompt);
+                void pasteboard.getSystemPasteboard().setData(data);
+                this.store.showToast(this.zh() ? '已复制提示语' : 'Prompt copied');
+              }
+            }
+          });
+        Text(this.copy().handoffFootnote).fontSize(11.5).fontColor(this.palette.ink3);
+      }.width('100%').alignItems(HorizontalAlign.Center);
+    } else if (step.kind === 'continue' && step.continueCommand !== undefined) {
+      Button(this.zh() ? `复制 ${step.continueCommand}` : `Copy ${step.continueCommand}`)
+        .height(42).width('100%').fontSize(13.5).fontFamily(MONO_FONT_FAMILY)
+        .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+        .onClick((): void => {
+          const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, step.continueCommand ?? '');
+          void pasteboard.getSystemPasteboard().setData(data);
+          this.store.showToast(this.zh() ? '已复制命令' : 'Command copied');
+        });
+    } else if (this.pr !== null && (step.kind === 'prReady' || step.kind === 'prWaiting' || step.kind === 'prClosed' || step.kind === 'prMerged')) {
+      Row({ space: 10 }) {
+        if (step.kind === 'prMerged' && st.defaultBranch !== null && st.head.branch !== st.defaultBranch) {
+          Button(this.zh() ? `切换到 ${st.defaultBranch}` : `Switch to ${st.defaultBranch}`)
+            .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
+            .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+            .onClick((): void => {
+              const target = st.defaultBranch ?? '';
+              if (target.length > 0) {
+                void this.runGitAction(
+                  async (): Promise<GitRepoStatus> => (await this.store.gitSwitchBranch(this.hostId, this.projectPath, target, false)).status,
+                  this.zh() ? `已切换到 ${target}` : `Switched to ${target}`,
+                );
+              }
+            });
+        }
+        Button(step.kind === 'prReady' ? this.copy().mergeOnGitHub : this.copy().openOnGitHub)
+          .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
+          .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
+          .onClick((): void => { if (this.pr !== null) askLinkConfirmation(this.pr.url); });
+      }.width('100%');
+    } else {
+      Row({ space: 6 }) {
+        YuyuIcon({ icon: 'check-circle', iconSize: 15, tint: this.palette.ok });
+        Text(this.copy().allUpToDate).fontSize(13.5).fontColor(this.palette.ink3);
+      }
+      .width('100%').justifyContent(FlexAlign.Center).padding({ top: 4, bottom: 4 });
+    }
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      if (this.loading) {
+        Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
+          .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
+      } else if (this.selectedDiff !== null) {
+        Column({ space: 0 }) {
+          Row({ space: 8 }) {
+            Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+              .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
+              .justifyContent(FlexAlign.Center)
+              .onClick((): void => { this.selectedDiff = null; });
+            Text(this.selectedDiff.path)
+              .fontSize(13.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+            if (this.selectedDiffIndex > 0) {
+              Text('‹').fontSize(18).fontColor(this.palette.control).padding(6)
+                .onClick((): void => {
+                  void this.openDiffAt(this.selectedDiffIndex - 1, this.selectedDiffRef, this.selectedDiffList);
+                });
+            }
+            if (this.selectedDiffIndex >= 0 && this.selectedDiffIndex < this.selectedDiffList.length - 1) {
+              Text('›').fontSize(18).fontColor(this.palette.control).padding(6)
+                .onClick((): void => {
+                  void this.openDiffAt(this.selectedDiffIndex + 1, this.selectedDiffRef, this.selectedDiffList);
+                });
+            }
+          }
+          .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+          Scroll() {
+            Column() {
+              DiffBlock({
+                diff: buildMultiHunkDiff(this.selectedDiff),
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+              });
+            }.padding(12);
+          }.layoutWeight(1).width('100%');
+        }.layoutWeight(1).width('100%');
+      } else if (this.selectedCommit !== null) {
+        Column({ space: 0 }) {
+          Row({ space: 8 }) {
+            Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+              .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
+              .justifyContent(FlexAlign.Center)
+              .onClick((): void => { this.selectedCommit = null; });
+            Column({ space: 2 }) {
+              Text(this.selectedCommit.subject).fontSize(14.5).fontWeight(600).fontColor(this.palette.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(`${this.selectedCommit.oid.slice(0, 7)} · ${this.selectedCommit.authorName}`)
+                .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+          }
+          .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+          Scroll() {
+            Column({ space: 6 }) {
+              if (this.selectedCommit.body.trim().length > 0) {
+                Text(this.selectedCommit.body).fontSize(13).fontColor(this.palette.ink2).width('100%').padding({ bottom: 6 });
+              }
+              ForEach(this.selectedCommit.files, (file: GitChangedFileItem, idx: number) => {
+                Row({ space: 8 }) {
+                  Text(this.statusLetter(file.status))
+                    .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600)
+                    .fontColor(this.statusColor(file.status)).width(16);
+                  Text(file.path).fontSize(13).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                  Text(`+${file.insertions} -${file.deletions}`)
+                    .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+                }
+                .width('100%').padding(10).borderRadius(10).backgroundColor(this.palette.subtle)
+                .onClick((): void => { void this.openDiffAt(idx, this.selectedCommit?.oid ?? null); });
+              }, (f: GitChangedFileItem): string => f.path);
+            }.padding(14);
+          }.layoutWeight(1).width('100%');
+        }.layoutWeight(1).width('100%');
+      } else if (this.status === null || this.status.repo === null) {
+        Column({ space: 8 }) {
+          YuyuIcon({ icon: 'branch', iconSize: 28, tint: this.palette.faint });
+          Text(this.tools?.gitFound === false ? this.copy().gitMissing : this.copy().notGitRepo)
+            .fontSize(15).fontWeight(600).fontColor(this.palette.ink);
+          Text(this.copy().notGitRepoHint).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+        }
+        .layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
+      } else {
+        Scroll() {
+          Column({ space: 14 }) {
+            if (this.errorText.length > 0) {
+              Text(this.errorText).fontSize(13).fontColor(this.palette.danger)
+                .padding(10).borderRadius(10).backgroundColor(this.palette.dangerTint).width('100%');
+            }
+
+            // Branch Card + 5-step ProgressLine
+            Column({ space: 12 }) {
+              Row({ space: 10 }) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'branch', iconSize: 16, tint: this.palette.control });
+                  Column({ space: 2 }) {
+                    Text(this.status.head.branch ?? (this.status.head.oid ? `Detached ${this.status.head.oid.slice(0, 7)}` : 'HEAD'))
+                      .fontSize(15).fontWeight(600).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                    Text(this.status.remote !== null
+                      ? `${this.status.remote.name} · ${this.status.defaultBranch ?? ''}`
+                      : this.copy().noRemoteYet)
+                      .fontSize(11.5).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start);
+                }
+                .layoutWeight(1)
+                .onClick((): void => { this.branchSheetOpen = true; });
+
+                Button(this.copy().fetch)
+                  .height(30).fontSize(12.5).fontColor(this.palette.control)
+                  .backgroundColor(this.palette.controlTint).borderRadius(10)
+                  .enabled(!this.busy && this.status.remote !== null)
+                  .onClick((): void => {
+                    void this.runGitAction(
+                      async (): Promise<GitRepoStatus> => (await this.store.gitFetch(this.hostId, this.projectPath)).status,
+                      this.zh() ? '获取完成' : 'Fetched',
+                    );
+                  });
+              }.width('100%').alignItems(VerticalAlign.Center);
+
+              Row({ space: 4 }) {
+                ForEach(computeGitJourney(this.status, this.pr, this.tools?.ghState ?? 'not-installed'), (step: GitJourneyStep) => {
+                  Column({ space: 3 }) {
+                    Row()
+                      .width(8).height(8).borderRadius(4)
+                      .backgroundColor(step.state === 'done' ? this.palette.ok : step.state === 'warn' ? this.palette.warning : step.state === 'active' ? this.palette.control : this.palette.lineStrong);
+                    Text(this.journeyLabel(step))
+                      .fontSize(10.5)
+                      .fontColor(step.state === 'idle' ? this.palette.faint : this.palette.ink2)
+                      .maxLines(1);
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Center);
+                }, (step: GitJourneyStep): string => step.id);
+              }.width('100%');
+            }
+            .width('100%').padding(12).borderRadius(14).backgroundColor(this.palette.subtle)
+            .border({ width: 0.5, color: this.palette.line });
+
+            // Uncommitted files section
+            if (this.files.length === 0) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'check-circle', iconSize: 16, tint: this.palette.ok });
+                Text(this.copy().noUncommitted).fontSize(14).fontColor(this.palette.ink3);
+              }.padding(8);
+            } else {
+              Column({ space: 8 }) {
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    if (this.unticked.length === 0) {
+                      YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+                    } else if (this.unticked.length < this.files.length) {
+                      Column().width(8).height(2).backgroundColor('#FFFFFF');
+                    }
+                  }
+                  .width(18).height(18).borderRadius(5)
+                  .backgroundColor(this.unticked.length < this.files.length ? this.palette.control : this.palette.card)
+                  .border(this.unticked.length < this.files.length ? { width: 0 } : { width: 1.5, color: this.palette.lineStrong })
+                  .onClick((): void => this.toggleAllTicks());
+
+                  Text(this.zh() ? `${this.files.length} 个文件` : `${this.files.length} files`)
+                    .fontSize(13.5).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
+
+                  Text(`+${this.status.changes.insertions} -${this.status.changes.deletions}`)
+                    .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+
+                  Button(this.copy().discardEllipsis)
+                    .height(28).fontSize(12).fontColor(this.palette.danger)
+                    .backgroundColor(this.palette.dangerTint).borderRadius(8)
+                    .enabled(!this.busy && this.tickedPaths().length > 0 && this.status.operation === null)
+                    .onClick((): void => this.confirmDiscard(this.tickedPaths()));
+                }.width('100%').alignItems(VerticalAlign.Center);
+
+                ForEach(this.files, (file: GitChangedFileItem, idx: number) => {
+                  Row({ space: 8 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (!this.unticked.includes(file.path)) {
+                        YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+                      }
+                    }
+                    .width(18).height(18).borderRadius(5)
+                    .backgroundColor(!this.unticked.includes(file.path) ? this.palette.control : this.palette.card)
+                    .border(!this.unticked.includes(file.path) ? { width: 0 } : { width: 1.5, color: this.palette.lineStrong })
+                    .onClick((): void => this.toggleFileTick(file.path));
+
+                    Text(this.statusLetter(file.status))
+                      .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600)
+                      .fontColor(this.statusColor(file.status)).width(16);
+
+                    Text(file.path)
+                      .fontSize(13).fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink)
+                      .decoration({ type: file.status === 'deleted' ? TextDecorationType.LineThrough : TextDecorationType.None })
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                      .onClick((): void => { void this.openDiffAt(idx, null); });
+
+                    if (file.insertions > 0 || file.deletions > 0) {
+                      Text(`+${file.insertions} -${file.deletions}`)
+                        .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+                    }
+                    YuyuIcon({ icon: 'trash', iconSize: 13, tint: this.palette.faint })
+                      .onClick((): void => this.confirmDiscard([file.path]));
+                  }
+                  .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                  .borderRadius(10).backgroundColor(this.palette.subtle)
+                  .alignItems(VerticalAlign.Center);
+                }, (f: GitChangedFileItem): string => f.path);
+              }.width('100%');
+            }
+
+            // Branch Pull Request card
+            if (this.pr !== null) {
+              Column({ space: 6 }) {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'pr', iconSize: 15, tint: this.pr.state === 'merged' ? this.palette.violet : this.palette.success });
+                  Text(`#${this.pr.number} · ${this.pr.title}`)
+                    .fontSize(14).fontWeight(600).fontColor(this.palette.ink)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
+                }.width('100%').alignItems(VerticalAlign.Center);
+                Text(`${this.pr.state} · ${this.pr.checks.passed} passed / ${this.pr.checks.failed} failed`)
+                  .fontSize(12).fontColor(this.palette.ink3);
+              }
+              .width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.subtle)
+              .border({ width: 0.5, color: this.palette.line })
+              .alignItems(HorizontalAlign.Start)
+              .onClick((): void => { this.prInspectOpen = true; });
+            }
+
+            // Recent commits on this branch
+            if (this.status.commits.length > 0) {
+              Column({ space: 6 }) {
+                Row() {
+                  Text(this.copy().onThisBranch).fontSize(13).fontWeight(600).fontColor(this.palette.ink2).layoutWeight(1);
+                  Text(this.copy().newestFirst).fontSize(11.5).fontColor(this.palette.ink3);
+                }.width('100%');
+
+                ForEach(this.status.commits.slice(0, 12), (commit: GitCommitSummary) => {
+                  Column({ space: 4 }) {
+                    Row({ space: 8 }) {
+                      Row() {
+                        YuyuIcon({
+                          icon: this.expandedCommitOids.includes(commit.oid) ? 'chevron-down' : 'chevron-right',
+                          iconSize: 12,
+                          tint: this.palette.ink3,
+                        });
+                      }
+                      .width(24).height(24).borderRadius(6)
+                      .justifyContent(FlexAlign.Center)
+                      .onClick((): void => { void this.toggleCommitExpanded(commit); });
+
+                      Column()
+                        .width(8).height(8).borderRadius(4)
+                        .backgroundColor(commit.pushed ? this.palette.faint : Color.Transparent)
+                        .border({ width: 1.5, color: commit.pushed ? this.palette.faint : this.palette.control });
+                      Text(commit.oid.slice(0, 7))
+                        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control);
+                      Text(commit.subject)
+                        .fontSize(13).fontColor(this.palette.ink)
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                        .onClick((): void => { void this.openCommit(commit); });
+                    }
+                    .width('100%').padding({ left: 6, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(10).backgroundColor(this.palette.subtle)
+                    .alignItems(VerticalAlign.Center);
+
+                    if (this.expandedCommitOids.includes(commit.oid)) {
+                      if (this.loadingCommitOid === commit.oid && this.commitDetailsByOid[commit.oid] === undefined) {
+                        Row({ space: 6 }) {
+                          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
+                        }
+                        .width('100%').padding({ left: 32, top: 4, bottom: 4 });
+                      } else if (this.commitDetailsByOid[commit.oid] !== undefined) {
+                        Column({ space: 4 }) {
+                          ForEach(
+                            this.commitDetailsByOid[commit.oid].files,
+                            (cFile: GitChangedFileItem, cIdx: number) => {
+                              Row({ space: 8 }) {
+                                Text(this.statusLetter(cFile.status))
+                                  .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontWeight(600)
+                                  .fontColor(this.statusColor(cFile.status)).width(14);
+                                Text(cFile.path)
+                                  .fontSize(12.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2)
+                                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                                if (cFile.insertions > 0 || cFile.deletions > 0) {
+                                  Text(`+${cFile.insertions} -${cFile.deletions}`)
+                                    .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.faint);
+                                }
+                              }
+                              .width('100%')
+                              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                              .borderRadius(8)
+                              .backgroundColor(this.palette.card)
+                              .border({ width: 0.5, color: this.palette.lineSubtle })
+                              .onClick((): void => {
+                                const details = this.commitDetailsByOid[commit.oid];
+                                if (details !== undefined) {
+                                  void this.openDiffAt(cIdx, commit.oid, details.files);
+                                }
+                              });
+                            },
+                            (cFile: GitChangedFileItem): string => `${commit.oid}:${cFile.path}`,
+                          );
+                        }
+                        .width('100%')
+                        .padding({ left: 20, top: 2, bottom: 4 });
+                      }
+                    }
+                  }.width('100%');
+                }, (c: GitCommitSummary): string => `${c.oid}:${this.expandedCommitOids.includes(c.oid) ? '1' : '0'}:${this.commitDetailsByOid[c.oid] !== undefined ? 'd' : ''}`);
+              }.width('100%').alignItems(HorizontalAlign.Start);
+            }
+          }
+          .padding(14)
+          .alignItems(HorizontalAlign.Start);
+        }
+        .layoutWeight(1).width('100%');
+
+        // Sticky NextStepDock
+        this.NextStepDock(this.status);
+      }
+      Column().width(0).height(0).bindSheet($$this.commitSheetOpen, this.CommitSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.prSheetOpen, this.CreatePrSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.prInspectOpen, this.PrInspectSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.branchSheetOpen, this.BranchSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.publishRepoOpen, this.PublishRepoSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.discardConfirmOpen, this.DiscardConfirmSheet, { height: SheetSize.MEDIUM, showClose: false });
+    }
+    .width('100%').height('100%');
+  }
+}

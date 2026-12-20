@@ -1,0 +1,266 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildHomeGroups,
+  computeStepDurationMs,
+  latestStepNeed,
+  latestStepRound,
+  startedTaskSteps,
+  workflowLocaleName,
+  workflowStepName,
+} from '../main/ets/index.ts';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+
+const mkSession = (overrides = {}) => ({
+  id: 'h1/s1',
+  hostId: 'h1',
+  hostName: 'Mac mini',
+  title: 'Origin chat',
+  projectName: 'harmonyos',
+  projectPath: '/code/harmonyos',
+  agentId: 'codex',
+  agentName: 'Codex',
+  model: 'gpt-5',
+  effort: 'medium',
+  permissionMode: 'default',
+  phase: 'idle',
+  pendingRequestCount: 0,
+  contextPercent: 0,
+  updatedAt: 1000,
+  createdAt: 500,
+  unread: false,
+  origin: 'user',
+  ...overrides,
+});
+
+const mkTask = (overrides = {}) => ({
+  id: 'task-1',
+  hostId: 'h1',
+  hostName: 'Mac mini',
+  projectPath: '/code/harmonyos',
+  projectName: 'harmonyos',
+  title: '鸿蒙会话功能与 iOS 逐项对齐',
+  workflowId: 'tdd',
+  workflowName: 'Test-first development',
+  status: 'done',
+  steps: [
+    { id: 'spec', name: 'Write spec', state: 'done', rounds: 1, agentId: 'codex', sessionId: 'step-s1', startedAt: 100, endedAt: 1554000 },
+    { id: 'tests', name: 'Write tests', state: 'done', rounds: 4, agentId: 'codex', sessionId: 'step-s2', startedAt: 200, endedAt: 12420200 },
+    { id: 'dev', name: 'Develop', state: 'done', rounds: 4, agentId: 'codex', sessionId: 'step-s3', startedAt: 300, endedAt: 1727300 },
+    { id: 'review', name: 'Code review', state: 'waiting', rounds: 4, agentId: 'codex', sessionId: 'step-s4', startedAt: 400 },
+    { id: 'unstarted', name: 'Ship', state: 'not_reached', rounds: 0 },
+  ],
+  needsYou: false,
+  error: false,
+  running: false,
+  agents: ['codex'],
+  unread: false,
+  createdAt: 100,
+  updatedAt: 5000,
+  from: { sessionId: 'origin-1' },
+  ...overrides,
+});
+
+test('buildHomeGroups folds origin conversation and started steps under one workflow task node', () => {
+  const origin = mkSession({ id: 'h1/origin-1', title: 'Initial idea', updatedAt: 6000 });
+  const standalone = mkSession({ id: 'h1/other-1', title: 'SPlayer Layout Replication', updatedAt: 4000 });
+  const stepS1 = mkSession({ id: 'h1/step-s1', origin: 'task', task: { taskId: 'task-1', stepId: 'spec', roundId: 'r1' } });
+  const stepChild = mkSession({ id: 'h1/sub-1', parentId: 'step-s1', title: 'Follow-up', createdAt: 700, updatedAt: 700 });
+  const task = mkTask();
+
+  const groups = buildHomeGroups([origin, standalone, stepChild], [task], [stepS1], null);
+  assert.equal(groups.needsYou.length, 0);
+  assert.equal(groups.running.length, 0);
+  assert.equal(groups.recent.length, 2);
+
+  // Task comes first because max(task.updatedAt=5000, origin.updatedAt=6000) = 6000 > 4000.
+  const taskNode = groups.recent[0];
+  assert.equal(taskNode.kind, 'task');
+  assert.equal(taskNode.id, 'h1/task/task-1');
+  assert.equal(taskNode.opensByItself, false);
+  assert.equal(taskNode.updatedAt, 6000);
+
+  // Children: Started here -> spec -> nested sub-1 (level 2) -> tests -> dev -> review (unstarted omitted)
+  assert.equal(taskNode.children.length, 6);
+  assert.equal(taskNode.children[0].startedHere, true);
+  assert.equal(taskNode.children[0].sessionId, 'h1/origin-1');
+  assert.equal(taskNode.children[0].placeFirst, true);
+  assert.equal(taskNode.children[0].placeLast, false);
+
+  assert.equal(taskNode.children[1].kind, 'step');
+  assert.equal(taskNode.children[1].step.id, 'spec');
+  assert.equal(taskNode.children[1].sessionId, 'h1/step-s1');
+  assert.equal(taskNode.children[1].level, 1);
+
+  assert.equal(taskNode.children[2].kind, 'session');
+  assert.equal(taskNode.children[2].sessionId, 'h1/sub-1');
+  assert.equal(taskNode.children[2].level, 2);
+  assert.equal(taskNode.children[2].placeFirst, true);
+  assert.equal(taskNode.children[2].placeLast, true);
+  assert.equal(taskNode.children[2].placeOuterLast, false);
+
+  assert.equal(taskNode.children[5].step.id, 'review');
+  assert.equal(taskNode.children[5].placeLast, true);
+
+  // Origin conversation was claimed by the task, leaving only standalone as the second top-level node.
+  assert.equal(groups.recent[1].kind, 'session');
+  assert.equal(groups.recent[1].session.id, 'h1/other-1');
+});
+
+test('buildHomeGroups groups running and waiting tasks and auto-opens sessions with active children', () => {
+  const waitingTask = mkTask({
+    id: 'task-wait',
+    status: 'running',
+    needsYou: true,
+    steps: [{ id: 'review', name: 'Review', state: 'needs_you', rounds: 1, startedAt: 100 }],
+    from: undefined,
+  });
+  const runningTask = mkTask({
+    id: 'task-run',
+    status: 'running',
+    running: true,
+    steps: [{ id: 'dev', name: 'Dev', state: 'running', rounds: 1, startedAt: 100 }],
+    from: undefined,
+  });
+  const parent = mkSession({ id: 'h1/p1', title: 'Parent', updatedAt: 2000 });
+  const runningKid = mkSession({ id: 'h1/k1', parentId: 'p1', phase: 'running', title: 'Child', updatedAt: 3000 });
+
+  const groups = buildHomeGroups([parent, runningKid], [waitingTask, runningTask], [], null);
+  assert.equal(groups.needsYou.length, 1);
+  assert.equal(groups.needsYou[0].task.id, 'task-wait');
+  assert.equal(groups.totalNeedsYou, 1);
+  assert.equal(groups.running.length, 2);
+  const parentNode = groups.running.find(n => n.kind === 'session');
+  assert.ok(parentNode);
+  assert.equal(parentNode.opensByItself, true);
+  assert.equal(parentNode.children.length, 1);
+  assert.equal(parentNode.children[0].placeFirst, true);
+  assert.equal(parentNode.children[0].placeLast, true);
+});
+
+test('workflow helpers localize names and sum multi-round step durations', () => {
+  const task = mkTask();
+  const view = {
+    summary: task,
+    workflow: {
+      name: 'Test-first development',
+      locales: {
+        'zh-CN': {
+          name: '测试先行开发',
+          steps: { spec: '写规格', tests: '写测试', dev: '开发', review: '代码审查' },
+        },
+      },
+      steps: [
+        { id: 'spec', name: 'Write spec' },
+        { id: 'tests', name: 'Write tests' },
+      ],
+    },
+    rounds: [
+      { id: 'r1', stepId: 'tests', n: 1, state: 'done', startedAt: 1000, endedAt: 61000, asking: false },
+      { id: 'r2', stepId: 'tests', n: 2, state: 'done', startedAt: 100000, endedAt: 220000, asking: false },
+    ],
+    needs: [{ kind: 'review', stepId: 'review', roundId: 'r4' }],
+  };
+
+  assert.equal(workflowLocaleName(view, task, 'zh-CN'), '测试先行开发');
+  assert.equal(workflowLocaleName(view, task, 'en'), 'Test-first development');
+  assert.equal(workflowStepName(view, task.steps[0], 'zh-CN'), '写规格');
+  assert.equal(workflowStepName(undefined, task.steps[0], 'zh-CN'), 'Write spec');
+  assert.equal(startedTaskSteps(task).map(s => s.id).join(','), 'spec,tests,dev,review');
+  assert.equal(computeStepDurationMs(task.steps[1], view), 180000);
+  assert.equal(latestStepRound('tests', view).n, 2);
+  assert.equal(latestStepNeed('review', view).kind, 'review');
+});
+
+test('LiveSessions handles tasks.list, tasks.get, tasks.sessions, task.changed, task.removed and preserves step sessions', () => {
+  const wire = new LiveSessions('h1', 'Desk');
+  const listTasksReq = wire.listTasks();
+  assert.equal(listTasksReq.method, 'tasks.list');
+
+  const wireTask = {
+    id: 'task-1',
+    projectPath: '/code/harmonyos',
+    title: '鸿蒙会话功能与 iOS 逐项对齐',
+    workflowId: 'tdd',
+    workflowName: 'Test-first development',
+    status: 'done',
+    steps: [{ id: 'spec', name: 'Write spec', state: 'done', rounds: 1, agentId: 'codex', sessionId: 'step-1', startedAt: 10, endedAt: 20 }],
+    needsYou: false,
+    error: false,
+    running: false,
+    agents: ['codex'],
+    unread: false,
+    createdAt: 10,
+    updatedAt: 20,
+    from: { sessionId: 'orig-1' },
+  };
+
+  const listUpdate = wire.receive({ type: 'response', id: listTasksReq.id, result: [wireTask] });
+  assert.equal(listUpdate.tasks.length, 1);
+  assert.equal(listUpdate.tasks[0].from.sessionId, 'orig-1');
+
+  // Load step sessions
+  const stepReq = wire.listTaskSessions('task-1');
+  const stepUpdate = wire.receive({
+    type: 'response',
+    id: stepReq.id,
+    result: [{
+      id: 'step-1',
+      agentId: 'codex',
+      projectPath: '/code/harmonyos',
+      title: 'Spec step',
+      status: 'ready',
+      attention: 'none',
+      origin: 'task',
+      task: { taskId: 'task-1', stepId: 'spec', roundId: 'r1' },
+      updatedAt: 20,
+      createdAt: 10,
+    }],
+  });
+  assert.equal(stepUpdate.taskSessions.length, 1);
+  assert.equal(stepUpdate.sessions.length, 0);
+
+  // Full sessions.list reload must preserve loaded task step sessions
+  const sessReq = wire.listSessions();
+  const sessUpdate = wire.receive({
+    type: 'response',
+    id: sessReq.id,
+    result: [{
+      id: 'orig-1',
+      agentId: 'codex',
+      projectPath: '/code/harmonyos',
+      title: 'Origin',
+      status: 'ready',
+      attention: 'none',
+      origin: 'user',
+      lastTurn: { reason: 'cancelled' },
+      updatedAt: 30,
+      createdAt: 5,
+    }],
+  });
+  assert.equal(sessUpdate.sessions.length, 1);
+  assert.equal(sessUpdate.sessions[0].lastTurnReason, 'cancelled');
+  assert.equal(sessUpdate.taskSessions.length, 1);
+  assert.equal(sessUpdate.taskSessions[0].id, 'step-1');
+
+  // task.changed with full workflow locales + rounds updates both summary and view
+  const changed = wire.receive({
+    type: 'event',
+    event: {
+      type: 'task.changed',
+      task: {
+        ...wireTask,
+        workflow: { name: 'TDD', locales: { 'zh-CN': { name: '测试先行开发' } }, steps: [{ id: 'spec', name: 'Write spec' }] },
+        rounds: [{ id: 'r1', stepId: 'spec', n: 1, state: 'done', startedAt: 10, endedAt: 50, asking: false }],
+        needs: [],
+      },
+    },
+  });
+  assert.equal(changed.taskChanged.id, 'task-1');
+  assert.equal(changed.taskView.workflow.locales['zh-CN'].name, '测试先行开发');
+
+  // task.removed drops step sessions belonging to that task
+  const removed = wire.receive({ type: 'event', event: { type: 'task.removed', taskId: 'task-1' } });
+  assert.equal(removed.taskRemovedId, 'task-1');
+  assert.equal(removed.taskSessions.length, 0);
+});

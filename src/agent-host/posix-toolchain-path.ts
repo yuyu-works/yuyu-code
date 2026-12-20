@@ -2,10 +2,10 @@
 // from non-interactive desktop or daemon `PATH` values, appending only existing directories at low
 // priority so the user's explicit `PATH` precedence is always preserved.
 
-import { execFile } from 'node:child_process'
 import { open, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { runProgram } from './adapter-install' // yuyu: stop the whole probe group on timeout.
 import { findCommand, isExecutableFile, pathEntries, type Env } from './find-command'
 import { compareVersions, normalizeVersion } from './versions'
 
@@ -56,27 +56,21 @@ export const DEFAULT_POSIX_TOOLCHAIN_FS: PosixToolchainFs = {
 /** Queries `npm prefix -g` using a discovered `npm` binary and returns the prefix directory. */
 export type NpmGlobalPrefixReader = (npmPath: string, env: Env) => Promise<string | null>
 
-export function defaultReadNpmGlobalPrefix(npmPath: string, env: Env): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      npmPath,
-      ['prefix', '-g'],
-      {
-        env: env as NodeJS.ProcessEnv,
-        timeout: NPM_PREFIX_TIMEOUT_MS,
-        maxBuffer: 64 * 1024,
-        windowsHide: true,
-      },
-      (error, stdout) => {
-        if (error) {
-          resolve(null)
-          return
-        }
-        const firstLine = stdout.split(/\r?\n/, 1)[0]?.trim() ?? ''
-        resolve(firstLine || null)
-      },
-    )
+export async function defaultReadNpmGlobalPrefix(
+  npmPath: string,
+  env: Env,
+): Promise<string | null> {
+  const run = await runProgram({
+    program: npmPath,
+    args: ['prefix', '-g'],
+    cwd: '.',
+    env,
+    platform: process.platform,
+    timeoutMs: NPM_PREFIX_TIMEOUT_MS,
+    probe: { maxBuffer: 64 * 1024 },
   })
+  if (run.error || run.timedOut || run.code !== 0) return null
+  return run.stdout.split(/\r?\n/, 1)[0]?.trim() || null
 }
 
 export interface PosixToolchainOptions {

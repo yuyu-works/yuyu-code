@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Observation
 import UIKit
 import YuyuKit
@@ -15,8 +16,8 @@ enum RemoteDesktopMacro: String, CaseIterable, Identifiable {
 
 /// Manages one live Remote Desktop session for a paired desktop host:
 /// - Connects primarily over the encrypted binary Data Lane (`rd/control` + `rd/video`) using
-///   direct LAN/VPN, self-hosted relay, or automatic WebRTC P2P (`kettu-data`), strictly blocking
-///   all official relays (fail-closed, zero fallback).
+///   direct LAN/VPN, WebRTC P2P, a self-hosted relay or a dedicated sponsor connection.
+///   Ordinary community and main relay connections never carry video.
 /// - Falls back to legacy RPC ONLY on non-official routes (LAN direct / self-hosted relay) when
 ///   talking to older hosts lacking `"data-lane"`.
 /// - Sends immediate monotonic receive-acks (`video.ack` with `recvAtUs` and full packet `bytes`),
@@ -70,6 +71,10 @@ final class RemoteDesktopStream {
 
   private(set) var phase: Phase = .connecting
   private(set) var routeKind: RemoteDesktopRouteKind?
+  private(set) var rdNodeName: String?
+  private(set) var pendingNodeName: String?
+  @ObservationIgnored private var nodeApproval: CheckedContinuation<Bool, Never>?
+  @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
   private(set) var mode: RemoteDesktopMode = .view
   private(set) var quality: RemoteDesktopQuality = .auto
@@ -143,6 +148,7 @@ final class RemoteDesktopStream {
   }
 
   isolated deinit {
+    nodeApproval?.resume(returning: false)
     messagesTask?.cancel()
     openTask?.cancel()
     binaryTask?.cancel()
@@ -273,6 +279,7 @@ final class RemoteDesktopStream {
   /// Retries opening a fresh viewer stream after a failure, restriction, or host-side close.
   func reconnect(bypassBackoff: Bool = true) {
     p2pReconnectAttempt = 0
+    requiresManualRetry = false
     guard started else {
       start()
       return
@@ -314,6 +321,7 @@ final class RemoteDesktopStream {
     } else {
       guard pausedByScene else { return }
       pausedByScene = false
+      guard !requiresManualRetry else { return }
       if !usingLegacyRpc {
         if connectionState.isConnected, !phase.isEnded || phase == .paused {
           openStream(bypassBackoff: true)
@@ -628,6 +636,46 @@ final class RemoteDesktopStream {
     host.isOnBlockedRdRelay
   }
 
+  /// Store just the last consent, bound to this sign-in, signed node and policy generation.
+  private func approveNode(_ node: RDNode, generation gen: Int) async -> Bool {
+    guard generation == gen, started, sceneActive, connectionState.isConnected, !Task.isCancelled,
+      let account = host.app?.account, let id = account.signedInId.value,
+      account.relayOn, !account.officialNodesOnly
+    else { return false }
+    let key = "remoteDesktopSponsorApproval.v1"
+    let owner = account.pairingAccount
+    let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
+    let scope = Data(SHA256.hash(data: Data(binding.utf8)))
+    if UserDefaults.standard.data(forKey: key) == scope { return true }
+    let accepted = await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        guard !Task.isCancelled, generation == gen, started, nodeApproval == nil else {
+          continuation.resume(returning: false)
+          return
+        }
+        nodeApproval = continuation
+        pendingNodeName = node.name
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == gen else { return }
+        self.resolveNodeApproval(false)
+      }
+    }
+    guard accepted, !Task.isCancelled, generation == gen, started, sceneActive, connectionState.isConnected,
+      owner.isCurrent, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly
+    else { return false }
+    UserDefaults.standard.set(scope, forKey: key)
+    return true
+  }
+
+  func resolveNodeApproval(_ accepted: Bool) {
+    let continuation = nodeApproval
+    nodeApproval = nil
+    pendingNodeName = nil
+    continuation?.resume(returning: accepted)
+  }
+
   private func openStream(bypassBackoff: Bool, isAutoReconnect: Bool = false) {
     generation += 1
     let gen = generation
@@ -666,7 +714,9 @@ final class RemoteDesktopStream {
         localCursor: localCursorEnabled,
         bypassP2pBackoff: bypassBackoff
       )
-      let session = RemoteDesktopBinarySession.open(via: remote, params: params)
+      let session = RemoteDesktopBinarySession.open(via: remote, params: params) { [weak self] node in
+        await self?.approveNode(node, generation: gen) ?? false
+      }
       binarySession = session
       viewerId = session.viewerId
 
@@ -691,7 +741,10 @@ final class RemoteDesktopStream {
     guard self.generation == gen else { return }
     switch inbound {
     case .phase(let nextPhase, let route):
-      if let route { routeKind = route }
+      if let route {
+        routeKind = route
+        rdNodeName = route == .rdRelay ? binarySession?.rdNodeName : nil
+      }
       switch nextPhase {
       case .connecting:
         if !hasRenderedFrame && phase != .reconnectingP2p { phase = .connecting }
@@ -714,7 +767,7 @@ final class RemoteDesktopStream {
 
     case .fallbackRpc(let route):
       // Strict defense-in-depth: NEVER fall back to legacy RPC over community or main relays.
-      guard !isControlLaneOnBlockedRdRelay, route != .relay else {
+      guard !isControlLaneOnBlockedRdRelay, route != .relay, route != .rdRelay else {
         failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
         return
       }
@@ -729,6 +782,7 @@ final class RemoteDesktopStream {
 
     case .closed(let reason, let transportDropped, let closedRoute):
       let activeRoute = closedRoute ?? routeKind
+      if activeRoute == .rdRelay { requiresManualRetry = true }
       if transportDropped, activeRoute == .p2p, started, sceneActive, !pausedByScene,
         p2pReconnectAttempt < Self.p2pAutoReconnectDelays.count
       {
@@ -811,6 +865,7 @@ final class RemoteDesktopStream {
       hardwareEncoded = stats.hardware
 
     case .sessionClosed(_, let reason, let rawReason):
+      if routeKind == .rdRelay { requiresManualRetry = true }
       teardownActiveSession(closeRemoteViewer: false)
       phase = .closed(reason, rawReason)
 
@@ -884,7 +939,7 @@ final class RemoteDesktopStream {
 
   private func openLegacyRpcStream(routeKind: RemoteDesktopRouteKind, generation gen: Int) {
     // Hard ban: NEVER call legacy `remoteDesktop.open` over community or main relays.
-    guard !isControlLaneOnBlockedRdRelay, routeKind != .relay else {
+    guard !isControlLaneOnBlockedRdRelay, routeKind != .relay, routeKind != .rdRelay else {
       failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
       return
     }
@@ -950,8 +1005,15 @@ final class RemoteDesktopStream {
       guard state == .connected else {
         releaseHeldButtonIfNeeded()
         inputs.clear()
+        if pendingNodeName != nil || routeKind == .rdRelay {
+          generation += 1
+          requiresManualRetry = true
+          teardownActiveSession(closeRemoteViewer: false)
+          phase = .closed(.hostDisconnected, RemoteDesktopCloseReason.hostDisconnected.rawValue)
+        }
         return
       }
+      guard !requiresManualRetry else { return }
       if resumingConnection {
         resumingConnection = false
         if binarySession != nil, sceneActive, !pausedByScene {
@@ -1262,6 +1324,9 @@ final class RemoteDesktopStream {
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
+    resolveNodeApproval(false)
+    routeKind = nil
+    rdNodeName = nil
     openTask?.cancel()
     openTask = nil
     binaryTask?.cancel()
@@ -1308,11 +1373,26 @@ final class RemoteDesktopStream {
 
   private func failStream(with error: any Error) {
     let stages = binarySession?.dialStages ?? []
+    if routeKind == .rdRelay || (error as? HostRequestError)?.code == "forbidden" {
+      requiresManualRetry = true
+    }
     generation += 1
     teardownActiveSession(closeRemoteViewer: false)
     if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
       let gen = generation
       let info = RestrictionInfo(stages: stages, failure: hostErr.dataLaneFailure, p2pReason: hostErr.p2pReason)
+      if let relay = info.failure?.relay {
+        switch relay {
+        case .bandwidth, .streams:
+          requiresManualRetry = true
+          phase = .restricted(info)
+          return
+        case .nodeFailed, .hostSignedOut, .accountMismatch, .disabledByHost, .updateHost:
+          requiresManualRetry = true
+        case .unavailable, .failed:
+          break
+        }
+      }
       openTask = Task { [weak self, client] in
         let disabled = await client.confirmsDisabled()
         guard let self, self.generation == gen, !Task.isCancelled else { return }

@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -151,6 +152,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.estimatePromptBytes
 import com.anzhiyu.yuyucode.android.ui.composer.filterSlashCommands
 import com.anzhiyu.yuyucode.android.ui.composer.findActiveSlashTrigger
 import com.anzhiyu.yuyucode.android.ui.composer.pickMode
+import com.anzhiyu.yuyucode.android.ui.composer.insertVoiceTranscript
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.composer.readUriAttachment
 import com.anzhiyu.yuyucode.android.ui.composer.rememberCameraAttachmentPicker
@@ -158,6 +160,10 @@ import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.projects.ImportSessionsSheet
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectFolderBrowserSheet
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
+import com.anzhiyu.yuyucode.android.voice.VoiceMicButton
+import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
+import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.addAttachment
 import com.anzhiyu.yuyucode.kit.client.addProject
 import com.anzhiyu.yuyucode.kit.client.artifacts
@@ -826,8 +832,7 @@ fun NewSessionScreen(
         if (form.worktree.enabled && customFullBranch != null) BranchName.problem(customFullBranch) else null
     }
     val noAgent = selectedHost != null && isOnline && usableAgents.isEmpty() && form.composeKind == ComposeKind.Session
-    val canSend = (form.draftFieldValue.text.isNotBlank() || attachmentsState.isNotEmpty) &&
-        !attachmentsState.isBusy &&
+    val readyToSend = !attachmentsState.isBusy &&
         !form.submitting &&
         isOnline &&
         !form.projectNeedsChoice &&
@@ -944,7 +949,7 @@ fun NewSessionScreen(
                     isOnline = isOnline,
                     returnToSend = ui.returnToSend,
                     noAgent = noAgent,
-                    canSend = canSend,
+                    readyToSend = readyToSend,
                     pillsState = pillsState,
                     attachmentsState = attachmentsState,
                     availableSlashCommands = availableSlashCommands,
@@ -1397,7 +1402,7 @@ private fun NewSessionComposerBar(
     isOnline: Boolean,
     returnToSend: Boolean,
     noAgent: Boolean,
-    canSend: Boolean,
+    readyToSend: Boolean,
     pillsState: NewSessionComposerPillsState,
     attachmentsState: NewSessionAttachmentsState,
     availableSlashCommands: List<SlashCommand>,
@@ -1415,6 +1420,14 @@ private fun NewSessionComposerBar(
     val haptic = LocalHapticFeedback.current
     val draft = form.draftFieldValue.text
     val effectiveAgentId = form.effectiveAgentId
+    val canSend = readyToSend && (draft.isNotBlank() || attachmentsState.isNotEmpty)
+    val voice = compositionKey(selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
+        rememberVoiceInput(selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel) { text, send ->
+            form.draftFieldValue = insertVoiceTranscript(form.draftFieldValue, text) ?: return@rememberVoiceInput
+            form.errorText = null
+            if (send && readyToSend) onSubmit()
+        }
+    }
 
     ComposerBottomBackdrop(
         modifier = modifier,
@@ -1575,6 +1588,11 @@ private fun NewSessionComposerBar(
                             }
                         }
                     }
+                }
+
+                if (voice.active) {
+                    VoiceRecordingBar(voice, canSend = readyToSend)
+                    return@Column
                 }
 
                 Box(
@@ -1765,6 +1783,8 @@ private fun NewSessionComposerBar(
                         }
                         else -> Spacer(Modifier.weight(1f))
                     }
+
+                    VoiceMicButton(voice, enabled = !form.submitting && isOnline)
 
                     val sendLabel = if (form.composeKind == ComposeKind.Workflow) {
                         YuyuStrings.t("Start task")

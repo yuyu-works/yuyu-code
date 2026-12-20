@@ -159,6 +159,8 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
+import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
+import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.File
 import java.util.Locale
@@ -312,6 +314,12 @@ class AppModel(val context: Context) {
 
     val secureStore = AndroidSecureStore(context)
     private val secretBridge = KeyStoreSecretBridge(secureStore)
+    /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
+    val voiceSecrets = VoiceInputSecretStore(
+        object : SecretStore by secretBridge {
+            override fun delete(account: String) = secureStore.checkedRemove(account)
+        },
+    )
     val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretBridge)
     val deviceKeyStore = DeviceKeyStore(secretBridge)
     val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
@@ -465,6 +473,7 @@ class AppModel(val context: Context) {
     private var publishingPairing = false
     private val demoHostIds = LinkedHashSet<String>()
     private var demoChannel: FixtureChannel? = null
+    internal val isDemoMode: Boolean get() = demoChannel != null
     private var pairingPaused = false
     private val liveUpdateReducer = LiveUpdateReducer()
     private val liveDigestsByKey = LinkedHashMap<String, LiveSessionDigest>()
@@ -1366,6 +1375,30 @@ class AppModel(val context: Context) {
     fun setRunningSendMode(mode: RunningSendMode) {
         prefs.edit().putString(RunningSendMode.STORAGE_KEY, mode.rawValue).apply()
         _state.update { it.copy(runningSendMode = mode) }
+    }
+
+    fun voiceInputUsesVolcengine(): Boolean = !isDemoMode && prefs.getBoolean(KEY_VOICE_VOLCENGINE, false)
+
+    fun setVoiceInputUsesVolcengine(enabled: Boolean) {
+        if (isDemoMode) return
+        prefs.edit().putBoolean(KEY_VOICE_VOLCENGINE, enabled).apply()
+    }
+
+    fun voicePolish(): VolcenginePolishOptions = VolcenginePolishOptions(
+        enablePunctuation = prefs.getBoolean("voicePunctuation", true),
+        enableItn = prefs.getBoolean("voiceItn", true),
+        enableDisfluencyCorrection = prefs.getBoolean("voiceDdc", true),
+        enableTwoPass = prefs.getBoolean("voiceTwoPass", true),
+    )
+
+    fun setVoicePolish(options: VolcenginePolishOptions) {
+        if (isDemoMode) return
+        prefs.edit()
+            .putBoolean("voicePunctuation", options.enablePunctuation)
+            .putBoolean("voiceItn", options.enableItn)
+            .putBoolean("voiceDdc", options.enableDisfluencyCorrection)
+            .putBoolean("voiceTwoPass", options.enableTwoPass)
+            .apply()
     }
 
     fun dismissStar() {
@@ -2986,6 +3019,7 @@ class AppModel(val context: Context) {
         private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
         private const val KEY_TASK_VIEW_MODES = "taskViewModes"
+        private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L

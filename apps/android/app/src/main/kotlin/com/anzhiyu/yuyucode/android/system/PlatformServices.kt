@@ -210,6 +210,10 @@ class AndroidSecureStore(private val context: Context) {
 
     fun getString(key: String): String? = runCatching { getBytes(key)?.toString(Charsets.UTF_8) }.getOrNull()
 
+    fun checkedRemove(key: String) = synchronized(lock) {
+        check(prefs.edit().remove(key).commit()) { "Could not remove the secure entry" }
+    }
+
     fun remove(key: String) = synchronized(lock) {
         prefs.edit().remove(key).commit()
         Unit

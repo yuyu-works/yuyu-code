@@ -1,0 +1,541 @@
+// Native HarmonyOS security & biometric app-lock controller using @kit.UserAuthenticationKit,
+// @kit.CryptoArchitectureKit (challenge generation), @kit.ArkData preferences, and @kit.ArkUI
+// window privacy mode. Publishes immutable SecurityLockSnapshot objects into AppStorage.
+
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { window } from '@kit.ArkUI';
+import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { userAuth } from '@kit.UserAuthenticationKit';
+import {
+  approvalAuthDecision,
+  AuthAttemptOutcome,
+  AuthMethodKind,
+  BiometricCapability,
+  BiometricStatus,
+  defaultSecurityPrefs,
+  emptyCapability,
+  emptySecuritySnapshot,
+  hasAnyEnrolledAuth,
+  mapUserAuthResultCode,
+  normalizeTimeoutMs,
+  SecurityLockPrefs,
+  SecurityLockSnapshot,
+  selectAuthMethods,
+  shouldLockOnForeground,
+  shouldLockOnLaunch,
+  USER_AUTH_GENERAL_ERROR,
+  USER_AUTH_NOT_ENROLLED,
+  USER_AUTH_PIN_EXPIRED,
+  USER_AUTH_SUCCESS,
+  USER_AUTH_TRUST_LEVEL_NOT_SUPPORT,
+  USER_AUTH_TYPE_NOT_SUPPORT,
+} from './SecurityLockModel';
+
+export const SECURITY_LOCK_STATE_KEY: string = 'kettu_security_lock_state';
+
+const PREFS_NAME: string = 'kettu-security';
+const KEY_ENABLED: string = 'lockEnabled';
+const KEY_TIMEOUT_MS: string = 'lockTimeoutMs';
+const KEY_ALLOW_PIN_FALLBACK: string = 'allowPinFallback';
+const KEY_HIDE_IN_RECENTS: string = 'hideInRecents';
+
+const LOG_DOMAIN: number = 0x0000;
+const LOG_TAG: string = 'YuyuSecurity';
+
+interface ProbeResult {
+  status: BiometricStatus;
+  trustLevel: userAuth.AuthTrustLevel;
+}
+
+function errorCodeOf(err: Object | null | undefined): number {
+  if (err === null || err === undefined) {
+    return USER_AUTH_GENERAL_ERROR;
+  }
+  const biz = err as BusinessError;
+  return typeof biz.code === 'number' ? biz.code : USER_AUTH_GENERAL_ERROR;
+}
+
+class SecurityLockStore {
+  private prefs: preferences.Preferences | undefined;
+  private mainWindow: window.Window | undefined;
+  private activeAuth: userAuth.UserAuthInstance | null = null;
+  private backgroundedAt: number | null = null;
+  private config: SecurityLockPrefs = defaultSecurityPrefs();
+  private capability: BiometricCapability = emptyCapability();
+  private faceTrust: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+  private fingerprintTrust: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+  private pinTrust: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+  private loaded: boolean = false;
+  private locked: boolean = false;
+  private authenticating: boolean = false;
+  private lastErrorCode: number = 0;
+  private rev: number = 0;
+
+  initialize(context: common.Context): void {
+    try {
+      this.prefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
+    } catch {
+      this.prefs = undefined;
+    }
+    this.config = this.readPrefs();
+    this.probeCapabilities();
+    this.loaded = true;
+    this.locked = shouldLockOnLaunch(this.config, this.capability);
+    this.lastErrorCode = 0;
+    this.publish();
+    this.applyWindowPrivacy();
+  }
+
+  attachWindow(win: window.Window): void {
+    this.mainWindow = win;
+    this.applyWindowPrivacy();
+  }
+
+  snapshot(): SecurityLockSnapshot {
+    return {
+      loaded: this.loaded,
+      enabled: this.config.enabled,
+      locked: this.locked,
+      authenticating: this.authenticating,
+      timeoutMs: this.config.timeoutMs,
+      allowPinFallback: this.config.allowPinFallback,
+      hideInRecents: this.config.hideInRecents,
+      capability: {
+        face: this.capability.face,
+        fingerprint: this.capability.fingerprint,
+        pin: this.capability.pin,
+      },
+      lastErrorCode: this.lastErrorCode,
+      rev: this.rev,
+    };
+  }
+
+  refreshCapability(): BiometricCapability {
+    this.probeCapabilities();
+    if (this.locked && !hasAnyEnrolledAuth(this.capability)) {
+      this.locked = false;
+    }
+    this.publish();
+    return this.capability;
+  }
+
+  onBackground(): void {
+    if (!this.loaded) {
+      return;
+    }
+    if (this.config.enabled && !this.locked && !this.authenticating) {
+      this.backgroundedAt = this.monotonicMs();
+    }
+  }
+
+  onForeground(): void {
+    if (!this.loaded) {
+      return;
+    }
+    this.probeCapabilities();
+    const bgAt = this.backgroundedAt;
+    this.backgroundedAt = null;
+    if (this.locked && !hasAnyEnrolledAuth(this.capability)) {
+      this.locked = false;
+    } else if (!this.locked && shouldLockOnForeground(
+      this.config.enabled,
+      bgAt,
+      this.monotonicMs(),
+      this.config.timeoutMs,
+      this.capability,
+    )) {
+      this.locked = true;
+      this.lastErrorCode = 0;
+    }
+    this.publish();
+    this.applyWindowPrivacy();
+  }
+
+  lockNow(): void {
+    this.probeCapabilities();
+    if (!this.config.enabled || !hasAnyEnrolledAuth(this.capability)) {
+      return;
+    }
+    this.backgroundedAt = null;
+    this.locked = true;
+    this.lastErrorCode = 0;
+    this.publish();
+    this.applyWindowPrivacy();
+  }
+
+  cancelAuthentication(): void {
+    const active = this.activeAuth;
+    if (active === null) {
+      return;
+    }
+    try {
+      active.cancel();
+    } catch {
+      // Ignore cancellation errors if the system widget already dismissed.
+    }
+  }
+
+  async unlock(promptTitle: string): Promise<AuthAttemptOutcome> {
+    this.probeCapabilities();
+    if (!this.locked) {
+      return 'success';
+    }
+    if (!hasAnyEnrolledAuth(this.capability)) {
+      this.locked = false;
+      this.lastErrorCode = 0;
+      this.publish();
+      this.applyWindowPrivacy();
+      return 'success';
+    }
+    const outcome = await this.authenticate(promptTitle, this.config.allowPinFallback);
+    if (outcome === 'success') {
+      this.locked = false;
+      this.backgroundedAt = null;
+      this.lastErrorCode = 0;
+      this.publish();
+      this.applyWindowPrivacy();
+    }
+    return outcome;
+  }
+
+  /**
+   * Verifies device owner identity via biometrics or lock-screen passcode before approving
+   * sensitive remote actions (such as same-account discovery pairing). Falls back gracefully
+   * only when UserAuthenticationKit reports all auth methods unsupported (Previewer/emulator).
+   */
+  async confirmIdentity(promptTitle: string): Promise<AuthAttemptOutcome> {
+    this.probeCapabilities();
+    const decision = approvalAuthDecision(this.capability);
+    if (decision === 'fallback_unavailable') {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'userAuth unavailable in this environment; allowing graceful fallback');
+      return 'success';
+    }
+    if (decision === 'not_enrolled') {
+      this.lastErrorCode = USER_AUTH_NOT_ENROLLED;
+      this.publish();
+      return 'notEnrolled';
+    }
+    return this.authenticate(promptTitle, true);
+  }
+
+  async setEnabled(next: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
+    this.probeCapabilities();
+    if (next === this.config.enabled) {
+      this.publish();
+      return 'success';
+    }
+    if (next && !hasAnyEnrolledAuth(this.capability)) {
+      this.lastErrorCode = USER_AUTH_NOT_ENROLLED;
+      this.publish();
+      return 'notEnrolled';
+    }
+    // Disabling while the user removed all system credentials must remain possible so they are never stuck.
+    if (!next && !hasAnyEnrolledAuth(this.capability)) {
+      this.config = {
+        enabled: false,
+        timeoutMs: this.config.timeoutMs,
+        allowPinFallback: this.config.allowPinFallback,
+        hideInRecents: this.config.hideInRecents,
+      };
+      this.locked = false;
+      this.backgroundedAt = null;
+      this.lastErrorCode = 0;
+      this.writePref(KEY_ENABLED, false);
+      this.publish();
+      this.applyWindowPrivacy();
+      return 'success';
+    }
+    const outcome = await this.authenticate(promptTitle, true);
+    if (outcome === 'success') {
+      this.config = {
+        enabled: next,
+        timeoutMs: this.config.timeoutMs,
+        allowPinFallback: this.config.allowPinFallback,
+        hideInRecents: this.config.hideInRecents,
+      };
+      if (!next) {
+        this.locked = false;
+        this.backgroundedAt = null;
+      }
+      this.lastErrorCode = 0;
+      this.writePref(KEY_ENABLED, next);
+      this.publish();
+      this.applyWindowPrivacy();
+    } else {
+      // Republish so the UI Toggle snaps back to the persisted state.
+      this.publish();
+    }
+    return outcome;
+  }
+
+  setTimeoutMs(ms: number): void {
+    const normalized = normalizeTimeoutMs(ms);
+    if (this.config.timeoutMs === normalized) {
+      return;
+    }
+    this.config = {
+      enabled: this.config.enabled,
+      timeoutMs: normalized,
+      allowPinFallback: this.config.allowPinFallback,
+      hideInRecents: this.config.hideInRecents,
+    };
+    this.writePref(KEY_TIMEOUT_MS, normalized);
+    this.publish();
+  }
+
+  setAllowPinFallback(allow: boolean): void {
+    if (this.config.allowPinFallback === allow) {
+      return;
+    }
+    this.config = {
+      enabled: this.config.enabled,
+      timeoutMs: this.config.timeoutMs,
+      allowPinFallback: allow,
+      hideInRecents: this.config.hideInRecents,
+    };
+    this.writePref(KEY_ALLOW_PIN_FALLBACK, allow);
+    this.publish();
+  }
+
+  setHideInRecents(hide: boolean): void {
+    if (this.config.hideInRecents === hide) {
+      return;
+    }
+    this.config = {
+      enabled: this.config.enabled,
+      timeoutMs: this.config.timeoutMs,
+      allowPinFallback: this.config.allowPinFallback,
+      hideInRecents: hide,
+    };
+    this.writePref(KEY_HIDE_IN_RECENTS, hide);
+    this.publish();
+    this.applyWindowPrivacy();
+  }
+
+  private authenticate(promptTitle: string, allowPinFallback: boolean): Promise<AuthAttemptOutcome> {
+    if (this.authenticating) {
+      return Promise.resolve('busy');
+    }
+    const methods = selectAuthMethods(this.capability, allowPinFallback);
+    if (methods.length === 0) {
+      this.lastErrorCode = USER_AUTH_NOT_ENROLLED;
+      this.publish();
+      return Promise.resolve('notEnrolled');
+    }
+    const authTypes = this.toUserAuthTypes(methods);
+    const trustLevel = this.selectTrustLevel(methods);
+    const authParam: userAuth.AuthParam = {
+      challenge: this.generateChallenge(),
+      authType: authTypes,
+      authTrustLevel: trustLevel,
+      skipLockedBiometricAuth: methods.includes('pin'),
+    };
+    const widgetParam: userAuth.WidgetParam = {
+      title: promptTitle.length > 0 ? promptTitle : 'Yuyu Code',
+    };
+
+    return new Promise<AuthAttemptOutcome>((resolve: (value: AuthAttemptOutcome) => void): void => {
+      let settled = false;
+      let instance: userAuth.UserAuthInstance | null = null;
+      const finish = (code: number): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.activeAuth = null;
+        this.authenticating = false;
+        const outcome = mapUserAuthResultCode(code);
+        this.lastErrorCode = outcome === 'success' || outcome === 'canceled' ? 0 : code;
+        this.publish();
+        resolve(outcome);
+      };
+
+      try {
+        instance = userAuth.getUserAuthInstance(authParam, widgetParam);
+        this.activeAuth = instance;
+        this.authenticating = true;
+        this.lastErrorCode = 0;
+        this.publish();
+
+        const callback: userAuth.IAuthCallback = {
+          onResult: (result: userAuth.UserAuthResult): void => {
+            try {
+              instance?.off('result', callback);
+            } catch {
+              // Ignore listener cleanup errors.
+            }
+            const code = result !== undefined && typeof result.result === 'number' ?
+              result.result : USER_AUTH_GENERAL_ERROR;
+            hilog.info(LOG_DOMAIN, LOG_TAG, 'userAuth result code %{public}d', code);
+            finish(code);
+          },
+        };
+        instance.on('result', callback);
+        instance.start();
+      } catch (err) {
+        const code = errorCodeOf(err as Object);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'userAuth start failed code %{public}d', code);
+        finish(code);
+      }
+    });
+  }
+
+  private toUserAuthTypes(methods: AuthMethodKind[]): userAuth.UserAuthType[] {
+    const out: userAuth.UserAuthType[] = [];
+    for (const method of methods) {
+      if (method === 'face') {
+        out.push(userAuth.UserAuthType.FACE);
+      } else if (method === 'fingerprint') {
+        out.push(userAuth.UserAuthType.FINGERPRINT);
+      } else if (method === 'pin') {
+        out.push(userAuth.UserAuthType.PIN);
+      }
+    }
+    return out;
+  }
+
+  private selectTrustLevel(methods: AuthMethodKind[]): userAuth.AuthTrustLevel {
+    let level: userAuth.AuthTrustLevel = userAuth.AuthTrustLevel.ATL2;
+    for (const method of methods) {
+      const candidate = method === 'face' ? this.faceTrust :
+        method === 'fingerprint' ? this.fingerprintTrust : this.pinTrust;
+      if (candidate < level) {
+        level = candidate;
+      }
+    }
+    return level;
+  }
+
+  private probeCapabilities(): void {
+    const face = this.probeOne(userAuth.UserAuthType.FACE);
+    const fingerprint = this.probeOne(userAuth.UserAuthType.FINGERPRINT);
+    const pin = this.probeOne(userAuth.UserAuthType.PIN);
+    this.faceTrust = face.trustLevel;
+    this.fingerprintTrust = fingerprint.trustLevel;
+    this.pinTrust = pin.trustLevel;
+    this.capability = {
+      face: face.status,
+      fingerprint: fingerprint.status,
+      pin: pin.status,
+    };
+  }
+
+  private probeOne(authType: userAuth.UserAuthType): ProbeResult {
+    const levels: userAuth.AuthTrustLevel[] = authType === userAuth.UserAuthType.PIN ?
+      [userAuth.AuthTrustLevel.ATL2] :
+      [userAuth.AuthTrustLevel.ATL2, userAuth.AuthTrustLevel.ATL1];
+    for (const level of levels) {
+      try {
+        userAuth.getAvailableStatus(authType, level);
+        return { status: 'available', trustLevel: level };
+      } catch (err) {
+        const code = errorCodeOf(err as Object);
+        if (code === USER_AUTH_TRUST_LEVEL_NOT_SUPPORT) {
+          continue;
+        }
+        if (code === USER_AUTH_NOT_ENROLLED || code === USER_AUTH_PIN_EXPIRED) {
+          return { status: 'notEnrolled', trustLevel: level };
+        }
+        if (code === USER_AUTH_TYPE_NOT_SUPPORT) {
+          return { status: 'unsupported', trustLevel: level };
+        }
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'getAvailableStatus(%{public}d) error %{public}d', authType, code);
+        return { status: 'unsupported', trustLevel: level };
+      }
+    }
+    return { status: 'unsupported', trustLevel: userAuth.AuthTrustLevel.ATL2 };
+  }
+
+  private generateChallenge(): Uint8Array {
+    try {
+      // @SuppressWarnings syscap
+      const rand = cryptoFramework.createRandom();
+      // @SuppressWarnings syscap
+      const blob = rand.generateRandomSync(16);
+      if (blob !== undefined && blob.data !== undefined && blob.data.length > 0) {
+        return blob.data;
+      }
+    } catch {
+      // Fallback below keeps authentication usable even if hardware RNG throws.
+    }
+    const fallback = new Uint8Array(16);
+    for (let i = 0; i < fallback.length; i++) {
+      fallback[i] = Math.floor(Math.random() * 256);
+    }
+    return fallback;
+  }
+
+  private applyWindowPrivacy(): void {
+    const win = this.mainWindow;
+    if (win === undefined) {
+      return;
+    }
+    const privacy = this.config.hideInRecents;
+    void win.setWindowPrivacyMode(privacy).catch((err: BusinessError): void => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowPrivacyMode(%{public}s) failed %{public}d',
+        privacy ? 'true' : 'false', err.code ?? 0);
+    });
+  }
+
+  private monotonicMs(): number {
+    try {
+      return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+    } catch {
+      return Date.now();
+    }
+  }
+
+  private readPrefs(): SecurityLockPrefs {
+    const defaults = defaultSecurityPrefs();
+    if (this.prefs === undefined) {
+      return defaults;
+    }
+    return {
+      enabled: this.readBoolean(KEY_ENABLED, defaults.enabled),
+      timeoutMs: normalizeTimeoutMs(this.readNumber(KEY_TIMEOUT_MS, defaults.timeoutMs)),
+      allowPinFallback: this.readBoolean(KEY_ALLOW_PIN_FALLBACK, defaults.allowPinFallback),
+      hideInRecents: this.readBoolean(KEY_HIDE_IN_RECENTS, defaults.hideInRecents),
+    };
+  }
+
+  private writePref(key: string, value: boolean | number): void {
+    if (this.prefs === undefined) {
+      return;
+    }
+    try {
+      this.prefs.putSync(key, value);
+      void this.prefs.flush().catch((): void => {});
+    } catch {
+      // Ignore transient preference flush failures.
+    }
+  }
+
+  private readBoolean(key: string, fallback: boolean): boolean {
+    try {
+      const value = this.prefs?.getSync(key, fallback);
+      return typeof value === 'boolean' ? value : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private readNumber(key: string, fallback: number): number {
+    try {
+      const value = this.prefs?.getSync(key, fallback);
+      return typeof value === 'number' ? value : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private publish(): void {
+    this.rev += 1;
+    AppStorage.setOrCreate<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY, this.snapshot());
+  }
+}
+
+export const securityLock: SecurityLockStore = new SecurityLockStore();
+export { emptySecuritySnapshot, SecurityLockSnapshot };

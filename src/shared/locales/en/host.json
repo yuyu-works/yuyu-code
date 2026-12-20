@@ -551,6 +551,9 @@
     "antigravityMediaBudgetExceeded": "The images or media attachments in this request exceeded {{agent}}'s {{limit}} per-request inline media limit. Reduce the number or size of media files in a single turn, or start a new session.",
     "initializeTimeout": "{{agent}} did not answer initialize within {{seconds}} s.",
     "initializeFailed": "{{agent}} failed to initialize: {{reason}}",
+    "openclawGatewayUnavailable": "{{agent}} could not reach the OpenClaw Gateway. Start the Gateway or check its configured URL, then retry.",
+    "openclawGatewayAuth": "{{agent}} could not authenticate with the OpenClaw Gateway. Check the Gateway token or password, then retry.",
+    "openclawCapabilities": "OpenClaw's ACP bridge forwards this session to an OpenClaw Gateway. It does not accept per-session MCP servers, client file read/write methods, or client terminal methods. Kettu's browser, artifact, session delegation, and terminal tools are therefore unavailable in this session. Use tools exposed by OpenClaw itself and avoid requesting those unsupported client methods.",
     "hostStopping": "{{agent}} was not started: the host is stopping.",
     "noNpm": "npm was not found on PATH.",
     "incompleteInstall": "{{name}} is incomplete on disk.",
@@ -676,6 +679,7 @@
     "opencodeInstallNotice": "Kettu runs OpenCode 2. OpenCode 1 uses the same command, so remove a Homebrew or npm copy of it before installing; the install script replaces it.",
     "geminiAudience": "Gemini CLI is for Gemini Code Assist Standard and Enterprise, Code Assist for GitHub, and paid Gemini API or Vertex AI keys. Since June 18, 2026, Google serves personal Google accounts, free or Google AI Pro and Ultra, in Google Antigravity.",
     "hermesInstallNotice": "The official installer adds ~/.local/bin to PATH in your shell configuration files. ACP is included; browser and computer-use components are skipped.",
+    "openclawInstallNotice": "OpenClaw must be installed and onboarded separately so its Gateway is configured. Kettu only detects and runs your existing `openclaw` command.",
     "hint": {
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
@@ -699,7 +703,8 @@
       "fakeAgent": "The fake agent runs tools/fake-agent/main.ts from the repository.",
       "claudeCode": "Install Claude Code in Settings › Harnesses, or choose its program there.",
       "codex": "Install Codex in Settings › Harnesses, or choose its program there.",
-      "zcode": "Install the ZCode CLI (`zcode`) or choose its executable in Settings › Harnesses."
+      "zcode": "Install the ZCode CLI (`zcode`) or choose its executable in Settings › Harnesses.",
+      "openclaw": "Install OpenClaw from openclaw.ai, run its onboarding to configure a Gateway, then reload the environment in Settings."
     },
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",

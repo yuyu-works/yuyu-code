@@ -3666,6 +3666,7 @@
     "kinds": {
       "ios": "iOS app",
       "android": "Android app",
+      "harmonyos": "HarmonyOS app (community preview)",
       "desktop": "Desktop app",
       "web": "Web"
     },

@@ -1,0 +1,24 @@
+name: Feature or parity task / 功能与移植任务
+description: Propose a feature, claim an iOS parity module, or discuss HarmonyOS integration
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature summary / 功能说明
+      placeholder: Which iOS/Android capability or HarmonyOS-native feature should we build?
+    validations:
+      required: true
+  - type: input
+    id: reference
+    attributes:
+      label: Reference in KettuAI/ios or KettuAI/android (optional) / 参考实现路径
+      placeholder: "e.g. KettuAI/ios Kettu/Files/ or KettuAI/android ui/terminal/"
+    validations:
+      required: false
+  - type: checkboxes
+    id: volunteer
+    attributes:
+      label: Contribution / 参与意愿
+      options:
+        - label: I would like to implement this via PR / 我愿意认领并提交 PR

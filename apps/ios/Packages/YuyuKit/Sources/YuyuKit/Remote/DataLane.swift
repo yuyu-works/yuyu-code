@@ -111,6 +111,7 @@ public enum DataLaneRouteKind: String, Codable, Hashable, Sendable {
   case ssh
   case p2p
   case ownRelay = "own-relay"
+  case rdRelay = "rd-relay"
   /// Paid Pro Official Relay tier (eligible for Remote Desktop traffic).
   case officialRelay = "official-relay"
   /// Free Community Sponsored Pool relay (blocked for Remote Desktop video).
@@ -119,7 +120,7 @@ public enum DataLaneRouteKind: String, Codable, Hashable, Sendable {
   case mainRelay = "main-relay"
 
   public var isOfficialRelay: Bool {
-    self == .officialRelay || self == .communityRelay || self == .mainRelay
+    self == .rdRelay || self == .officialRelay || self == .communityRelay || self == .mainRelay
   }
 
   public var isCommunityOrMainRelay: Bool {
@@ -131,7 +132,9 @@ public enum DataLaneRouteKind: String, Codable, Hashable, Sendable {
   }
 
   public func satisfies(_ policy: DataLaneRelayPolicy) -> Bool {
-    switch policy {
+    // A viewer-bound socket is never a generic relay endpoint.
+    guard self != .rdRelay else { return false }
+    return switch policy {
     case .any: true
     case .noMain: !isMainRelay
     case .noCommunity: !isCommunityOrMainRelay

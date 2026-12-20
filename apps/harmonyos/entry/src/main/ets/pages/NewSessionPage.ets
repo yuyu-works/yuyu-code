@@ -1,0 +1,1554 @@
+// New Session v21 Block Layout, aligned 1:1 with mobile hi-fi (g2-new) and Kettu for iOS PR #222:
+// - Top bar: Liquid Glass back button + Session | Workflow segmented toggle
+// - Block 0: Compact inline fox + moment greeting
+// - Block 1: Pick up where you left off (latest 3 user sessions) + Latest artifacts row
+// - Block 2: Computer capsules (hidden when <= 1 computer) + All Computers sheet (search, CPU/Mem,
+//   unified Local network / Official relay wording, "Update Kettu on this computer to connect")
+// - Block 3: Project two-line card (Project + Working directory / Worktree) + Project sheet (search,
+//   No project, Recent + N more, Open folder with New folder, Import sessions...) + Worktree sheet with
+//   Worktree settings... entry
+// - Block 4: Agent grid card + smart cross-computer preservation + full Agent sheet listing ready,
+//   turned-off, outdated (Update), and not-installed (Install) agents + Sign in + Manage agents...
+// - Streamlined composer with enabled `@` mentions (project files + plugins), `/` slash commands,
+//   and camera/photo/file attachments.
+
+import { common } from '@kit.AbilityKit';
+import type {
+  ArtifactSummary,
+  BoundModelProvider,
+  HostSummary,
+  SessionCommand,
+  SessionConfig,
+  SessionProviderView,
+  SessionSummary,
+  StepPick,
+  TaskStartInput,
+  WorkflowEntry,
+  WorkflowPace,
+  WorkflowStep,
+} from '@yuyu/kit';
+import {
+  insertMentionSign,
+  isBooleanOption,
+  resolveSessionProviderModelLabel,
+  resolveDraftSessionConfig,
+  sanitizeDraftPicks,
+  smartSwitchComputerSelection,
+  startValues,
+  workflowAwaitsApproval,
+  workflowEntryShownName,
+  workflowStepDisplayName,
+} from '@yuyu/kit';
+import type { AttachmentSource } from '../state/AttachmentPicker';
+import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
+import { NEW_SESSION_DRAFT } from '../state/AppStore';
+import type { AppStore } from '../state/AppStore';
+import type {
+  AgentStartOptions,
+  LiveAgent,
+  LiveProject,
+  PluginRefSource,
+} from '../state/LiveSessions';
+import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage, YuyuStrings } from '../theme/Strings';
+import { scaledFont } from '../theme/Typography';
+import { AgentGuide } from '../components/AgentGuide';
+import { ArtifactPreview } from '../components/ArtifactPreview';
+import { YuyuSegmented } from '../components/ComposerParts';
+import { HostFolderBrowser } from '../components/HostFolderBrowser';
+import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
+import { YuyuIcon } from '../components/YuyuIcon';
+import type { MentionPickPayload, PluginMentionGroupResult } from '../components/MentionList';
+import {
+  NewSessionAgentBlock,
+  NewSessionAgentSheet,
+  NewSessionCompactHero,
+  NewSessionComputerBlock,
+  NewSessionComputerSheet,
+  NewSessionLatestArtifactsBlock,
+  NewSessionPickUpBlock,
+  NewSessionProjectBlock,
+  NewSessionProjectSheet,
+  NewSessionWorktreeBlockSheet,
+  buildAgentDisplayRows,
+} from '../components/NewSessionBlocks';
+import type { AgentDisplayRow } from '../components/NewSessionBlocks';
+import { ComposerMenuLayer, NewSessionComposer } from '../components/NewSessionComposer';
+import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
+import { StepPickSheet } from '../components/StepPickSheet';
+import { showAppToast } from '../components/ToastOverlay';
+import { TurnDots } from '../components/TurnDots';
+import { TaskStepsCard, WorkflowSheet } from '../components/WorkflowSheet';
+import { resolveNewWorktree } from '../components/WorktreeSheet';
+import type { WorktreeDraftChoice } from '../components/WorktreeSheet';
+import { WorktreeSettingsPage } from './WorktreeSettingsPage';
+
+type NewSessionModeTab = 'session' | 'workflow';
+
+interface GitStatusWireParams {
+  path: string;
+}
+
+interface RawGitStatusChanges {
+  staged?: number;
+  unstaged?: number;
+  untracked?: number;
+  conflicted?: number;
+}
+
+interface RawGitStatusPayload {
+  branch?: string;
+  changeCount?: number;
+  changes?: RawGitStatusChanges;
+}
+
+@Component
+export struct NewSessionPage {
+  private editor: TextAreaController = new TextAreaController();
+  @ObjectLink store: AppStore;
+  @Prop @Watch('hostsChanged') hosts: HostSummary[] = [];
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean = false;
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  @Prop initialHostId: string = '';
+  @Prop initialProjectPath: string = '';
+  @Prop initialNoProject: boolean = false;
+  @Prop initialWorkflowId: string = '';
+  @Prop initialPrompt: string = '';
+  onBack: () => void = () => {};
+  onCreated: (id: string) => void = () => {};
+  onCreatedTask?: (hostId: string, taskId: string) => void;
+  onOpenWorkflowLibrary?: (hostId: string) => void;
+  /** Optional integration hooks for Index.ets; inline fallbacks are provided when omitted. */
+  onOpenSession?: (sessionId: string) => void;
+  onOpenWorktreeSettings?: (hostId: string, projectPath: string, projectName: string) => void;
+  onOpenManageAgents?: (hostId: string, agentId?: string) => void;
+  onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onOpenArtifactsTab?: () => void;
+  onAddComputer?: () => void;
+
+  @State modeTab: NewSessionModeTab = 'session';
+  @State browsingFolders: boolean = false;
+  @State showComputerSheet: boolean = false;
+  @State showProjectSheet: boolean = false;
+  @State showAgentSheet: boolean = false;
+  @State showImportSheet: boolean = false;
+  @State showWorktreeSheet: boolean = false;
+  @State worktreeSettingsOpen: boolean = false;
+  @State worktreeChoice: WorktreeDraftChoice = { mode: 'local', base: '', branch: '' };
+  @State showWorkflowSheet: boolean = false;
+  @State selectedWorkflowId: string = '';
+  @State taskPace: WorkflowPace = 'balanced';
+  @State taskPins: Record<string, StepPick> = {};
+  @State pickingStep: WorkflowStep | undefined = undefined;
+  @State previewArtifact: ArtifactSummary | null = null;
+  @State prompt: string = '';
+  @State hostId: string = '';
+  @State agents: LiveAgent[] = [];
+  @State agentId: string = '';
+  @State projects: LiveProject[] = [];
+  @State projectPath: string | null = null;
+  @State noProject: boolean = false;
+  @State projectMissingOnSwitch: boolean = false;
+  @State projectSwitchNote: string = '';
+  @State agentSwitchNote: string = '';
+  @State gitBranch: string = '';
+  @State gitChangeCount: number = 0;
+  @State picks: Map<string, string | boolean> = new Map();
+  @State preparedId: string = '';
+  @State draftProviderSet: boolean = false;
+  @State draftProvider: SessionProviderView | null = null;
+  @State loading: boolean = false;
+  @State starting: boolean = false;
+  @State failed: boolean = false;
+  @State card: ComposerCardKind = 'none';
+  @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
+
+  // `@` mention state
+  @State mentionFiles: string[] = [];
+  @State mentionPluginGroups: PluginMentionGroupResult[] = [];
+  @State mentionSearching: boolean = false;
+  private cachedProjectFilePaths: string[] = [];
+  private cachedProjectFileKey: string = '';
+  private mentionGen: number = 0;
+
+  private visible: boolean = false;
+  private hostOnline: boolean = false;
+  private generation: number = 0;
+
+  aboutToAppear(): void {
+    this.visible = true;
+    this.prompt = this.initialPrompt.length > 0 ? this.initialPrompt : this.store.newSessionText();
+    if (this.initialNoProject) {
+      this.noProject = true;
+      this.projectPath = null;
+    } else if (this.initialProjectPath.length > 0) {
+      this.noProject = false;
+      this.projectPath = this.initialProjectPath;
+    }
+    if (this.initialWorkflowId.length > 0) {
+      this.selectedWorkflowId = this.initialWorkflowId;
+      this.modeTab = 'workflow';
+    }
+    const owner = this.store.newSessionDraftHost();
+    const selected = (this.initialHostId.length > 0 ? this.initialHostId : undefined)
+      ?? this.store.selectedHostId ?? owner ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
+    if (selected !== undefined) void this.chooseHost(selected, false);
+  }
+
+  hostsChanged(): void {
+    if (!this.visible) return;
+    const id = this.hostId || this.onlineHosts()[0]?.id;
+    if (!id) return;
+    const online = this.onlineHosts().some((host: HostSummary): boolean => host.id === id);
+    if (online !== this.hostOnline) void this.chooseHost(id, false);
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.store.flushNewDraft();
+    this.generation++;
+    this.mentionGen++;
+    this.discardCurrentPrepared(this.hostId);
+  }
+
+  private lang(): AppLanguage {
+    return this.strings.language;
+  }
+
+  private onlineHosts(): HostSummary[] {
+    return this.hosts.filter((h: HostSummary): boolean => h.connection !== 'offline');
+  }
+
+  private host(): HostSummary | undefined {
+    return this.onlineHosts().find((h: HostSummary): boolean => h.id === this.hostId);
+  }
+
+  private selectedHostSummary(): HostSummary | undefined {
+    return this.hosts.find((h: HostSummary): boolean => h.id === this.hostId);
+  }
+
+  private project(): LiveProject | undefined {
+    if (this.noProject || this.projectMissingOnSwitch) return undefined;
+    return this.projects.find((p: LiveProject): boolean => p.path === this.projectPath) ?? this.projects[0];
+  }
+
+  private pickUpSessions(): SessionSummary[] {
+    const out: SessionSummary[] = [];
+    for (let i = 0; i < this.store.sessions.length; i++) {
+      const s = this.store.sessions[i];
+      if (s.archivedAt !== undefined) continue;
+      if (s.parentId !== undefined) continue;
+      if (s.origin !== undefined && s.origin !== 'user') continue;
+      out.push(s);
+    }
+    out.sort((a: SessionSummary, b: SessionSummary): number => b.updatedAt - a.updatedAt);
+    return out.slice(0, 3);
+  }
+
+  private latestArtifacts(): ArtifactSummary[] {
+    const list = this.store.artifacts.slice();
+    list.sort((a: ArtifactSummary, b: ArtifactSummary): number => b.updatedAt - a.updatedAt);
+    return list.slice(0, 4);
+  }
+
+  private defaultAgentIdFor(hostId: string): string {
+    return this.store.defaultStartAgentForHost(hostId)?.id ?? '';
+  }
+
+  private agentDisplayRows(): AgentDisplayRow[] {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    return buildAgentDisplayRows(
+      this.agents,
+      this.store.hostRichAgentsByHost[this.hostId] ?? [],
+      this.store.allAgentsByHost[this.hostId] ?? [],
+      this.defaultAgentIdFor(this.hostId),
+      this.lang(),
+      this.store.providersForHost(this.hostId),
+      this.store.agentProvidersByHost[this.hostId] ?? {},
+    );
+  }
+
+  private boundProviders(): BoundModelProvider[] {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    if (this.hostId.length === 0 || this.agentId.length === 0) return [];
+    return this.store.boundProviders(this.hostId, this.agentId);
+  }
+
+  private isOfficialDisabled(): boolean {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    if (this.hostId.length === 0 || this.agentId.length === 0) return false;
+    return this.store.isOfficialDisabled(this.hostId, this.agentId);
+  }
+
+  private effectiveProvider(): SessionProviderView | null {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    if (this.hostId.length === 0 || this.agentId.length === 0) return null;
+    const officialDisabled = this.store.isOfficialDisabled(this.hostId, this.agentId);
+    if (this.draftProviderSet) {
+      if (officialDisabled && this.draftProvider === null) {
+        return this.store.defaultProviderView(this.hostId, this.agentId);
+      }
+      return this.draftProvider;
+    }
+    return this.store.defaultProviderView(this.hostId, this.agentId);
+  }
+
+  private providerArgForStart(): SessionProviderView | null | undefined {
+    if (this.hostId.length === 0 || this.agentId.length === 0) return undefined;
+    const officialDisabled = this.store.isOfficialDisabled(this.hostId, this.agentId);
+    if (this.draftProviderSet) {
+      if (officialDisabled && this.draftProvider === null) {
+        const fb = this.store.defaultProviderView(this.hostId, this.agentId);
+        return fb !== null ? fb : undefined;
+      }
+      return this.draftProvider;
+    }
+    const def = this.store.defaultProviderView(this.hostId, this.agentId);
+    return def !== null ? def : undefined;
+  }
+
+  private hasNoModelSources(): boolean {
+    return this.isOfficialDisabled() && this.effectiveProvider() === null && this.boundProviders().length === 0;
+  }
+
+  private activeProviderName(): string {
+    const prov = this.effectiveProvider();
+    if (prov === null) return '';
+    return this.store.providerForHost(this.hostId, prov.providerId)?.name ?? prov.providerId;
+  }
+
+  private activeProviderModelName(): string {
+    const prov = this.effectiveProvider();
+    if (prov === null) return '';
+    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.hostId));
+  }
+
+  private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
+    if (provider === null) {
+      if (this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
+      const switchingSource = this.effectiveProvider() !== null;
+      this.draftProviderSet = true;
+      this.draftProvider = null;
+      if (officialModelId !== undefined && officialModelId.length > 0) {
+        const modelOpt = this.effectiveConfig().find((item: SessionConfig): boolean => item.category === 'model' && !isBooleanOption(item));
+        if (modelOpt !== undefined) {
+          this.pick(modelOpt.id, officialModelId, switchingSource);
+        }
+        void this.store.setAgentDefaultProvider(this.hostId, this.agentId, { kind: 'official', model: officialModelId });
+      } else {
+        void this.prepare();
+      }
+      return;
+    }
+    const model = this.effectiveConfig().find((item: SessionConfig): boolean => item.category === 'model');
+    if (model !== undefined) this.picks.delete(model.id);
+    this.draftProviderSet = true;
+    this.draftProvider = provider;
+    void this.store.setAgentDefaultProvider(this.hostId, this.agentId, {
+      kind: 'provider',
+      providerId: provider.providerId,
+      model: provider.model,
+    });
+    void this.prepare();
+  }
+
+  private availableSlashCommands(): SessionCommand[] {
+    // Collect slash commands known on this host/agent from live threads, plus standard Kettu commands.
+    const seen = new Set<string>();
+    const out: SessionCommand[] = [];
+    const threads = Object.values(this.store.threads);
+    for (let i = 0; i < threads.length; i++) {
+      const t = threads[i];
+      if (t.commands === undefined) continue;
+      for (let j = 0; j < t.commands.length; j++) {
+        const c = t.commands[j];
+        if (!seen.has(c.name)) {
+          seen.add(c.name);
+          out.push(c);
+        }
+      }
+    }
+    const defaults: SessionCommand[] = [
+      { name: 'compact', description: this.lang() === 'zh-CN' ? '压缩当前会话上下文' : 'Compact conversation context' },
+      { name: 'plan', description: this.lang() === 'zh-CN' ? '先制定执行计划再动手' : 'Create a plan before making edits' },
+      { name: 'review', description: this.lang() === 'zh-CN' ? '审查当前改动' : 'Review current changes' },
+    ];
+    for (let i = 0; i < defaults.length; i++) {
+      if (!seen.has(defaults[i].name)) {
+        seen.add(defaults[i].name);
+        out.push(defaults[i]);
+      }
+    }
+    return out;
+  }
+
+  private toggleCard(kind: ComposerCardKind): void {
+    if (this.card !== kind && kind === 'model') {
+      this.getUIContext().getFocusController().clearFocus();
+    }
+    animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
+      this.card = this.card === kind ? 'none' : kind;
+    });
+  }
+
+  private closeCard(): void {
+    animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
+      this.card = 'none';
+    });
+  }
+
+  private canAttach(): boolean {
+    return !this.starting && this.host() !== undefined &&
+      this.store.newTiles.length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId);
+  }
+
+  private async pickAttachment(source: AttachmentSource): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await this.store.pickFiles(NEW_SESSION_DRAFT, this.hostId, source, context, this.strings.language);
+    } catch (error) {
+      this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
+    }
+  }
+
+  private clearAttachmentsOnHostSwitch(): void {
+    const tiles = this.store.newTiles.slice();
+    for (let i = 0; i < tiles.length; i++) {
+      this.store.removeAttachment(NEW_SESSION_DRAFT, tiles[i].key);
+    }
+  }
+
+  /** Switches target computer with smart cross-computer preservation of project and agent. */
+  private async chooseHost(id: string, userInitiated: boolean): Promise<void> {
+    const previousHost = this.hostId;
+    const isRealSwitch = userInitiated && previousHost.length > 0 && previousHost !== id;
+    const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
+    const prevProjectName = this.project()?.name ?? '';
+    const prevAgentId = this.agentId;
+    const prevAgentName = this.agents.find((a: LiveAgent): boolean => a.id === prevAgentId)?.name ?? prevAgentId;
+
+    this.generation++;
+    const generation = this.generation;
+    this.browsingFolders = false;
+    this.hostId = id;
+    this.hostOnline = this.host() !== undefined;
+    if (isRealSwitch) {
+      this.clearAttachmentsOnHostSwitch();
+      this.selectedWorkflowId = '';
+      this.taskPins = {};
+    } else {
+      this.store.restoreAttachments(NEW_SESSION_DRAFT, id);
+    }
+    this.agents = [];
+    this.agentId = '';
+    this.projects = [];
+    this.draftProviderSet = false;
+    this.draftProvider = null;
+    this.projectMissingOnSwitch = false;
+    this.projectSwitchNote = '';
+    this.agentSwitchNote = '';
+    this.gitBranch = '';
+    this.gitChangeCount = 0;
+    this.cachedProjectFilePaths = [];
+    this.cachedProjectFileKey = '';
+    this.discardCurrentPrepared(previousHost);
+    this.picks = new Map();
+    this.worktreeChoice = { mode: 'local', base: '', branch: '' };
+    this.failed = false;
+    this.loading = this.hostOnline;
+    if (!this.hostOnline) return;
+
+    void this.store.refreshWorkflows(id);
+    void this.store.refreshAgentOptions(id);
+    void this.store.refreshPluginRefs(id);
+    const providersLoad = this.store.refreshHostModelProviders(id);
+    try {
+      const agents = await this.store.availableAgents(id);
+      let projects: LiveProject[] = [];
+      try {
+        projects = await this.store.listProjects(id);
+      } catch {
+        projects = [];
+      }
+      await providersLoad;
+      if (!this.visible || generation !== this.generation || this.hostId !== id) return;
+      const activeProjects = projects.filter((p: LiveProject): boolean => !p.missing && p.archivedAt === undefined);
+      this.agents = agents;
+      this.projects = activeProjects;
+
+      const targetHostName = this.host()?.name ?? id;
+      const hs = homeNewSessionStrings(this.lang());
+      const defaultAgentId = this.defaultAgentIdFor(id);
+
+      if (isRealSwitch) {
+        const preserved = smartSwitchComputerSelection({
+          previousProjectPath: prevProjectPath,
+          previousProjectName: prevProjectName,
+          previousAgentId: prevAgentId,
+          targetProjects: activeProjects,
+          targetAgents: agents,
+          defaultAgentId,
+        });
+        this.projectPath = preserved.projectPath;
+        this.noProject = !preserved.projectMissing && preserved.projectPath === null;
+        this.projectMissingOnSwitch = preserved.projectMissing;
+        if (preserved.projectMissing && prevProjectName.length > 0) {
+          this.projectSwitchNote = hs.projectNotOnHost
+            .replace('{name}', prevProjectName)
+            .replace('{host}', targetHostName);
+        }
+        this.agentId = preserved.agentId;
+        if (preserved.agentMissing && prevAgentName.length > 0) {
+          const nextName = agents.find((a: LiveAgent): boolean => a.id === preserved.agentId)?.name ?? preserved.agentId;
+          this.agentSwitchNote = nextName.length > 0
+            ? hs.agentNotOnHostSwitched
+              .replace('{prev}', prevAgentName)
+              .replace('{host}', targetHostName)
+              .replace('{next}', nextName)
+            : hs.agentNotOnHostNone.replace('{prev}', prevAgentName).replace('{host}', targetHostName);
+        }
+      } else {
+        const preferredAgent = defaultAgentId.length > 0 && agents.some((a: LiveAgent): boolean => a.id === defaultAgentId)
+          ? defaultAgentId
+          : (agents[0]?.id ?? '');
+        this.agentId = preferredAgent;
+        if (!this.noProject && this.projectPath === null && activeProjects.length > 0) {
+          this.projectPath = activeProjects[0].path;
+        }
+      }
+
+      this.loading = false;
+      void this.prepare();
+      void this.refreshGitSummary();
+    } catch {
+      if (this.hostId === id) {
+        this.failed = true;
+        this.loading = false;
+      }
+    }
+  }
+
+  private async refreshGitSummary(): Promise<void> {
+    this.gitBranch = '';
+    this.gitChangeCount = 0;
+    const proj = this.project();
+    if (this.host() === undefined || proj === undefined || !this.canPickWorktree()) return;
+    const currentHost = this.hostId;
+    const currentPath = proj.path;
+    const params: GitStatusWireParams = { path: currentPath };
+    try {
+      const raw = await this.store.requestHost(currentHost, 'git.status', params);
+      if (!this.visible || this.hostId !== currentHost || this.project()?.path !== currentPath) return;
+      if (raw !== null && typeof raw === 'object') {
+        const data = raw as RawGitStatusPayload;
+        this.gitBranch = typeof data.branch === 'string' ? data.branch : '';
+        if (typeof data.changeCount === 'number') {
+          this.gitChangeCount = data.changeCount;
+        } else if (data.changes !== undefined) {
+          const c = data.changes;
+          this.gitChangeCount = (c.staged ?? 0) + (c.unstaged ?? 0) + (c.untracked ?? 0) + (c.conflicted ?? 0);
+        }
+      }
+    } catch {
+      // Optional enrichment; ignore on older hosts or non-git folders.
+    }
+  }
+
+  private discardCurrentPrepared(hostId: string): void {
+    if (this.preparedId.length > 0) {
+      void this.store.discardSession(hostId, this.preparedId);
+      this.preparedId = '';
+    }
+  }
+
+  private currentPreparedConfig(): SessionConfig[] | undefined {
+    return this.preparedId.length > 0 ? this.store.preparedConfigsByKey[this.hostId + '/' + this.preparedId] : undefined;
+  }
+
+  private knownAgentOptions(): AgentStartOptions | undefined {
+    const list = this.store.agentOptionsByHost[this.hostId] ?? [];
+    return list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
+  }
+
+  private effectiveConfig(): SessionConfig[] {
+    const known = this.knownAgentOptions();
+    return resolveDraftSessionConfig(this.currentPreparedConfig() ?? [], known?.config ?? [],
+      this.picks, known?.levels, known?.noLevels, known?.remembered, known?.startMode);
+  }
+
+  private async prepare(): Promise<void> {
+    const generation = ++this.generation;
+    const host = this.host();
+    const agent = this.agentId;
+    const sent = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+    this.discardCurrentPrepared(this.hostId);
+    if (host === undefined || agent.length === 0 || this.hasNoModelSources()) return;
+    const path = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
+    try {
+      const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart());
+      if (prepared === null) return;
+      if (!this.visible || generation !== this.generation) {
+        void this.store.discardSession(host.id, prepared.id);
+        return;
+      }
+      this.preparedId = prepared.id;
+      // Apply choices made while the host was opening the session.
+      const latest = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+      for (const key of Object.keys(latest)) {
+        if (latest[key] !== sent[key]) void this.store.setPreparedConfig(host.id, prepared.id, key, latest[key]);
+      }
+    } catch {
+      // Preparation is optional. The host's agents.options still drives the menu and first send.
+    }
+  }
+
+  private pick(id: string, value: string | boolean, switchingSource: boolean = false): void {
+    const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
+    this.picks = new Map(this.picks).set(id, value);
+    if (option?.category === 'model') {
+      const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+      this.picks = new Map<string, string | boolean>(Object.entries(clean));
+    }
+    if (switchingSource) {
+      void this.prepare();
+    } else if (this.currentPreparedConfig() !== undefined) {
+      void this.store.setPreparedConfig(this.hostId, this.preparedId, id, value);
+    }
+  }
+
+  private async chooseAgent(agentId: string): Promise<void> {
+    if (agentId === this.agentId || this.starting) return;
+    this.discardCurrentPrepared(this.hostId);
+    this.agentId = agentId;
+    this.agentSwitchNote = '';
+    this.picks = new Map();
+    this.draftProviderSet = false;
+    this.draftProvider = null;
+    void this.prepare();
+  }
+
+  private async chooseProject(path: string | null): Promise<void> {
+    this.projectPath = path;
+    this.noProject = path === null;
+    this.projectMissingOnSwitch = false;
+    this.projectSwitchNote = '';
+    this.worktreeChoice = { mode: 'local', base: '', branch: '' };
+    this.cachedProjectFilePaths = [];
+    this.cachedProjectFileKey = '';
+    void this.prepare();
+    void this.refreshGitSummary();
+  }
+
+  private canPickWorktree(): boolean {
+    if (this.host() === undefined || this.noProject || this.projectMissingOnSwitch) return false;
+    const proj = this.project();
+    if (proj === undefined) return false;
+    return proj.isRepository === true || (proj.repositories !== undefined && proj.repositories.length > 0);
+  }
+
+  private selectedWorkflow(): WorkflowEntry | undefined {
+    if (this.selectedWorkflowId.length === 0 || this.hostId.length === 0) return undefined;
+    return this.store.workflowFor(this.hostId, this.selectedWorkflowId);
+  }
+
+  private hasUsableWorkflows(): boolean {
+    if (this.hostId.length === 0) return false;
+    return this.store.workflowsForHost(this.hostId).some((wf: WorkflowEntry): boolean =>
+      wf.problems.length === 0 && !workflowAwaitsApproval(wf) && wf.workflow !== undefined,
+    );
+  }
+
+  private setStepPin(stepId: string, pick: StepPick | null): void {
+    const next: Record<string, StepPick> = {};
+    const keys = Object.keys(this.taskPins);
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i] !== stepId) next[keys[i]] = this.taskPins[keys[i]];
+    }
+    if (pick !== null) next[stepId] = pick;
+    this.taskPins = next;
+  }
+
+  // MARK: - `@` Mentions lookup
+
+  private handleMentionQuery(query: string | null): void {
+    const token = ++this.mentionGen;
+    if (query === null || this.host() === undefined) {
+      this.mentionFiles = [];
+      this.mentionPluginGroups = [];
+      this.mentionSearching = false;
+      return;
+    }
+    void this.runMentionSearch(query, token);
+  }
+
+  private async runMentionSearch(query: string, token: number): Promise<void> {
+    const hostId = this.hostId;
+    const projPath = this.project()?.path ?? '';
+    const needle = query.trim().toLowerCase();
+    this.mentionSearching = true;
+    try {
+      // 1. Project files
+      if (projPath.length > 0) {
+        const cacheKey = `${hostId}::${projPath}`;
+        if (this.cachedProjectFileKey !== cacheKey) {
+          try {
+            const list = await this.store.listProjectFiles(hostId, projPath);
+            if (token !== this.mentionGen) return;
+            this.cachedProjectFilePaths = list.paths;
+            this.cachedProjectFileKey = cacheKey;
+          } catch {
+            this.cachedProjectFilePaths = [];
+          }
+        }
+        const matchedFiles: string[] = [];
+        for (let i = 0; i < this.cachedProjectFilePaths.length && matchedFiles.length < 10; i++) {
+          const fp = this.cachedProjectFilePaths[i];
+          if (needle.length === 0 || fp.toLowerCase().includes(needle)) {
+            matchedFiles.push(fp);
+          }
+        }
+        if (token === this.mentionGen) this.mentionFiles = matchedFiles;
+      } else {
+        this.mentionFiles = [];
+      }
+
+      // 2. Plugin mention sources
+      const sources: PluginRefSource[] = this.store.pluginRefsByHost[hostId] ?? [];
+      const groups: PluginMentionGroupResult[] = [];
+      for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        for (let j = 0; j < src.mentions.length; j++) {
+          const decl = src.mentions[j];
+          const res = await this.store.searchPluginMentions(hostId, src.pluginId, decl.name, query);
+          if (token !== this.mentionGen) return;
+          if (res !== null && res.ok && res.items.length > 0) {
+            groups.push({
+              pluginId: src.pluginId,
+              pluginTitle: src.title,
+              sourceName: decl.name,
+              sourceTitle: decl.title,
+              items: res.items.slice(0, 6),
+            });
+          }
+        }
+      }
+      if (token === this.mentionGen) this.mentionPluginGroups = groups;
+    } finally {
+      if (token === this.mentionGen) this.mentionSearching = false;
+    }
+  }
+
+  private insertMentionTrigger(): void {
+    const next = insertMentionSign(this.prompt, this.prompt.length);
+    this.prompt = next.text;
+    this.store.setDraft(NEW_SESSION_DRAFT, next.text);
+    this.handleMentionQuery('');
+    setTimeout((): void => this.editor.caretPosition(next.caret), 0);
+  }
+
+  private insertSlashTrigger(): void {
+    const next = this.prompt.startsWith('/') ? this.prompt : `/${this.prompt}`;
+    this.prompt = next;
+    this.store.setDraft(NEW_SESSION_DRAFT, next);
+    setTimeout((): void => this.editor.caretPosition(1), 0);
+  }
+
+  // MARK: - Start Session / Workflow Task
+
+  private async start(): Promise<void> {
+    if (this.starting || !attachmentsReady(this.store.newTiles) ||
+      (!this.prompt.trim() && this.store.newTiles.length === 0)) return;
+    const host = this.host();
+    if (host === undefined || this.agentId.length === 0) return;
+    if (this.modeTab !== 'workflow' && this.hasNoModelSources()) return;
+    this.starting = true;
+    this.failed = false;
+    const text = this.prompt.trim();
+    const options = startValues(this.effectiveConfig(), this.picks);
+    const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
+    const projectPath = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
+    const worktree = this.canPickWorktree() ? resolveNewWorktree(this.worktreeChoice) : undefined;
+    const wf = this.modeTab === 'workflow' ? this.selectedWorkflow() : undefined;
+    try {
+      if (wf !== undefined && text.length > 0) {
+        const mergedPins: Record<string, StepPick> = {};
+        const wfKeys = Object.keys(wf.pins);
+        for (let i = 0; i < wfKeys.length; i++) mergedPins[wfKeys[i]] = wf.pins[wfKeys[i]];
+        const ovKeys = Object.keys(this.taskPins);
+        for (let i = 0; i < ovKeys.length; i++) mergedPins[ovKeys[i]] = this.taskPins[ovKeys[i]];
+        const input: TaskStartInput = {
+          projectPath: projectPath ?? '',
+          workflowId: wf.id,
+          text,
+          pace: this.taskPace,
+          agentId: this.agentId,
+          options,
+          pins: Object.keys(mergedPins).length > 0 ? mergedPins : undefined,
+          worktree,
+        };
+        const started = await this.store.startTask(host.id, input);
+        this.store.setDraft(NEW_SESSION_DRAFT, '');
+        if (this.visible) {
+          if (this.onCreatedTask !== undefined) {
+            this.onCreatedTask(host.id, started.summary.id);
+          } else {
+            this.onBack();
+          }
+        }
+        return;
+      }
+      const id = await this.store.createSession(host.id, this.agentId, projectPath, options,
+        text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
+        this.providerArgForStart());
+      this.preparedId = '';
+      if (this.visible) {
+        this.onCreated(id);
+      }
+    } catch {
+      this.failed = true;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private async handleStarLineTap(): Promise<void> {
+    if (this.store.starBusy) return;
+    const hostStarred = await this.store.starViaHost();
+    if (hostStarred) {
+      showAppToast(this.strings.starThanks, 'star-filled');
+      return;
+    }
+    this.store.markStarOpened();
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      void ctx.openLink('https://github.com/yuyu-works/yuyu-code').catch(() => {});
+    } catch {
+      // Ignore browser open failure.
+    }
+  }
+
+  private openExistingSession(sessionId: string): void {
+    if (this.onOpenSession !== undefined) {
+      this.onOpenSession(sessionId);
+    } else {
+      this.onCreated(sessionId);
+    }
+  }
+
+  private openArtifactItem(artifact: ArtifactSummary): void {
+    if (this.onOpenArtifact !== undefined) {
+      this.onOpenArtifact(artifact);
+    } else {
+      this.previewArtifact = artifact;
+    }
+  }
+
+  private openManageAgents(agentId?: string): void {
+    if (this.onOpenManageAgents !== undefined) {
+      this.onOpenManageAgents(this.hostId, agentId);
+    } else {
+      void this.store.refreshHostAgents(this.hostId);
+    }
+  }
+
+  private openWorktreeSettings(): void {
+    const proj = this.project();
+    if (proj === undefined) return;
+    if (this.onOpenWorktreeSettings !== undefined) {
+      this.onOpenWorktreeSettings(this.hostId, proj.path, proj.name);
+    } else {
+      this.worktreeSettingsOpen = true;
+    }
+  }
+
+  private greeting(): string {
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour < 12) return this.strings.nsGreetMorning;
+    if (hour >= 12 && hour < 18) return this.strings.nsGreetAfternoon;
+    if (hour >= 18 && hour < 23) return this.strings.nsGreetEvening;
+    return this.strings.nsGreetLate;
+  }
+
+  private glassBorder(): string {
+    return this.isDark ? '#30FFFFFF' : this.palette.line;
+  }
+
+  @Builder
+  private FolderSheet() {
+    if (this.host() !== undefined) {
+      HostFolderBrowser({
+        hostId: this.hostId,
+        hostName: this.host()?.name ?? '',
+        windows: this.host()?.platform === 'win32',
+        store: this.store,
+        palette: this.palette,
+        strings: this.strings,
+        textStep: this.store.textSizeIndex,
+        onClose: (): void => { this.browsingFolders = false; },
+        onAdded: (hostId: string, project: LiveProject): void => {
+          if (!this.visible || !this.browsingFolders || hostId !== this.hostId) return;
+          this.browsingFolders = false;
+          if (!this.projects.some((item: LiveProject): boolean => item.path === project.path)) {
+            this.projects = this.projects.concat([project]);
+          }
+          void this.chooseProject(project.path);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private TopHeaderBar() {
+    Row({ space: 10 }) {
+      // Liquid Glass round back button
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(38)
+          .height(38)
+          .borderRadius(19)
+          .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+            policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+            colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+            inactiveColor: this.palette.card,
+          });
+        YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+      }
+      .width(38)
+      .height(38)
+      .borderRadius(19)
+      .border({ width: 0.5, color: this.glassBorder() })
+      .shadow({ radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
+      .accessibilityText(this.strings.back)
+      .onClick((): void => this.onBack());
+
+      if (this.host() !== undefined) {
+        Column() {
+          YuyuSegmented({
+            options: ['session', 'workflow'],
+            names: [homeNewSessionStrings(this.lang()).sessionTab, homeNewSessionStrings(this.lang()).workflowTab],
+            selection: this.modeTab,
+            palette: this.palette,
+            onPick: (val: string): void => {
+              this.modeTab = val === 'workflow' ? 'workflow' : 'session';
+              if (this.modeTab === 'workflow' && this.selectedWorkflow() === undefined) {
+                this.showWorkflowSheet = true;
+              }
+            },
+          });
+        }
+        .layoutWeight(1)
+        .constraintSize({ maxWidth: 220 });
+      } else {
+        Text(this.strings.newSession)
+          .fontSize(scaledFont(17, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1);
+      }
+
+      Column().width(38).height(38);
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.SpaceBetween)
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 8 });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        this.TopHeaderBar();
+
+        // Scrollable v21 block layout
+        Scroll() {
+          Column({ space: 16 }) {
+            NewSessionCompactHero({
+              greeting: this.greeting(),
+              palette: this.palette,
+            });
+
+            if (this.host() === undefined) {
+              // No computer connected state
+              Column({ space: 8 }) {
+                YuyuIcon({ icon: 'wifi-off', iconSize: 22, tint: this.palette.warning });
+                Text(homeNewSessionStrings(this.lang()).noComputerConnectedTitle)
+                  .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+                Text(homeNewSessionStrings(this.lang()).noComputerConnectedBody)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .textAlign(TextAlign.Center);
+              }
+              .width('100%')
+              .padding(20)
+              .borderRadius(16)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.lineSubtle })
+              .alignItems(HorizontalAlign.Center);
+
+              // Still let the user inspect paired computers (and Update Kettu warnings)
+              NewSessionComputerBlock({
+                hosts: this.hosts,
+                selectedHostId: this.hostId,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                onSelectHost: (id: string): void => { void this.chooseHost(id, true); },
+                onOpenAllSheet: (): void => { this.showComputerSheet = true; },
+              });
+
+              NewSessionPickUpBlock({
+                sessions: this.pickUpSessions(),
+                multiHost: this.hosts.length > 1,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                isDark: this.isDark,
+                reduceMotion: this.store.reduceMotion,
+                onPickSession: (sid: string): void => this.openExistingSession(sid),
+              });
+            } else if (this.modeTab === 'workflow') {
+              // Workflow mode
+              NewSessionComputerBlock({
+                hosts: this.hosts,
+                selectedHostId: this.hostId,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                onSelectHost: (id: string): void => { void this.chooseHost(id, true); },
+                onOpenAllSheet: (): void => { this.showComputerSheet = true; },
+              });
+
+              NewSessionProjectBlock({
+                project: this.project(),
+                noProject: this.noProject,
+                projectMissing: this.projectMissingOnSwitch,
+                hostName: this.host()?.name ?? '',
+                hostOnline: true,
+                canPickWorktree: this.canPickWorktree(),
+                worktreeChoice: this.worktreeChoice,
+                gitBranch: this.gitBranch,
+                gitChangeCount: this.gitChangeCount,
+                switchNote: this.projectSwitchNote,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                reduceMotion: this.store.reduceMotion,
+                onTapProject: (): void => { this.showProjectSheet = true; },
+                onTapWorktree: (): void => { this.showWorktreeSheet = true; },
+              });
+
+              if (this.selectedWorkflow() !== undefined) {
+                TaskStepsCard({
+                  store: this.store,
+                  hostId: this.hostId,
+                  workflow: this.selectedWorkflow()!,
+                  pace: this.taskPace,
+                  pins: this.taskPins,
+                  palette: this.palette,
+                  lang: this.strings.language,
+                  onChangePace: (p: WorkflowPace): void => { this.taskPace = p; },
+                  onTapStep: (step: WorkflowStep): void => { this.pickingStep = step; },
+                  onClearWorkflow: (): void => {
+                    this.selectedWorkflowId = '';
+                    this.taskPins = {};
+                  },
+                });
+              } else {
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'flowchart', iconSize: 18, tint: this.palette.control });
+                  Text(homeNewSessionStrings(this.lang()).chooseWorkflow)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .layoutWeight(1);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+                }
+                .width('100%')
+                .padding(14)
+                .borderRadius(16)
+                .backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.lineSubtle })
+                .onClick((): void => { this.showWorkflowSheet = true; });
+              }
+            } else {
+              // Session mode v21 blocks
+              NewSessionPickUpBlock({
+                sessions: this.pickUpSessions(),
+                multiHost: this.hosts.length > 1,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                isDark: this.isDark,
+                reduceMotion: this.store.reduceMotion,
+                onPickSession: (sid: string): void => this.openExistingSession(sid),
+              });
+
+              NewSessionLatestArtifactsBlock({
+                artifacts: this.latestArtifacts(),
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                showViewAll: this.onOpenArtifactsTab !== undefined,
+                onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactItem(art),
+                onViewAll: (): void => {
+                  if (this.onOpenArtifactsTab !== undefined) this.onOpenArtifactsTab();
+                },
+              });
+
+              NewSessionComputerBlock({
+                hosts: this.hosts,
+                selectedHostId: this.hostId,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                onSelectHost: (id: string): void => { void this.chooseHost(id, true); },
+                onOpenAllSheet: (): void => { this.showComputerSheet = true; },
+              });
+
+              NewSessionProjectBlock({
+                project: this.project(),
+                noProject: this.noProject,
+                projectMissing: this.projectMissingOnSwitch,
+                hostName: this.host()?.name ?? '',
+                hostOnline: true,
+                canPickWorktree: this.canPickWorktree(),
+                worktreeChoice: this.worktreeChoice,
+                gitBranch: this.gitBranch,
+                gitChangeCount: this.gitChangeCount,
+                switchNote: this.projectSwitchNote,
+                palette: this.palette,
+                lang: this.lang(),
+                textSizeIndex: this.store.textSizeIndex,
+                reduceMotion: this.store.reduceMotion,
+                onTapProject: (): void => { this.showProjectSheet = true; },
+                onTapWorktree: (): void => { this.showWorktreeSheet = true; },
+              });
+
+              if (this.loading) {
+                Row({ space: 8 }) {
+                  TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 16, reduceMotion: this.store.reduceMotion });
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
+                .padding({ top: 12, bottom: 12 });
+              } else if (this.agents.length === 0) {
+                AgentGuide({
+                  store: this.store,
+                  hostId: this.hostId,
+                  palette: this.palette,
+                  lang: this.strings.language,
+                });
+              } else {
+                NewSessionAgentBlock({
+                  rows: this.agentDisplayRows(),
+                  selectedAgentId: this.agentId,
+                  switchNote: this.agentSwitchNote,
+                  palette: this.palette,
+                  lang: this.lang(),
+                  textSizeIndex: this.store.textSizeIndex,
+                  isDark: this.isDark,
+                  onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
+                  onOpenAllSheet: (): void => { this.showAgentSheet = true; },
+                });
+              }
+            }
+
+            if (this.failed) {
+              Text(this.strings.nsStartFailed)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .textAlign(TextAlign.Center)
+                .width('100%');
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 16, right: 16, top: 6, bottom: 20 });
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off);
+
+        // Quiet GitHub star line when prompt empty
+        if (this.store.shouldShowStarPrompt() && this.prompt.trim().length === 0) {
+          Row({ space: 8 }) {
+            if (this.store.starBusy) {
+              TurnDots({ color: this.palette.fox, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
+            } else {
+              YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox });
+            }
+            Text(this.store.starBusy ? this.strings.starStarring : this.strings.starQuietPrompt)
+              .fontSize(13)
+              .fontColor(this.palette.ink2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .onClick((): void => { void this.handleStarLineTap(); });
+            Stack() {
+              YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+            }
+            .width(24)
+            .height(24)
+            .onClick((): void => this.store.dismissStarPrompt());
+          }
+          .width('100%')
+          .padding({ left: 16, right: 12, top: 4, bottom: 4 });
+        }
+
+        // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
+        NewSessionComposer({
+          editor: this.editor,
+          text: this.prompt,
+          enabledState: this.host() !== undefined && this.agentId.length > 0 &&
+            (this.modeTab === 'workflow' || !this.hasNoModelSources()) &&
+            (this.prompt.trim().length > 0 || this.store.newTiles.length > 0),
+          items: this.store.newTiles,
+          canAttach: this.canAttach(),
+          onRemoveAttachment: (key: string): void => {
+            this.failed = false;
+            this.store.removeAttachment(NEW_SESSION_DRAFT, key);
+          },
+          palette: this.palette,
+          strings: this.strings,
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark,
+          host: this.host(),
+          project: this.project(),
+          noProject: this.noProject,
+          hostsCount: this.onlineHosts().length,
+          agents: this.agents,
+          agentId: this.agentId,
+          config: this.effectiveConfig(),
+          activeProvider: this.effectiveProvider(),
+          activeProviderName: this.activeProviderName(),
+          activeProviderModelName: this.activeProviderModelName(),
+          officialDisabled: this.isOfficialDisabled(),
+          hasUsableProvider: this.boundProviders().length > 0,
+          starting: this.starting,
+          openCard: this.card,
+          hideLocationRow: true,
+          commands: this.availableSlashCommands(),
+          mentionFiles: this.mentionFiles,
+          mentionPluginGroups: this.mentionPluginGroups,
+          mentionSearching: this.mentionSearching,
+          workflowName: this.modeTab === 'workflow' && this.selectedWorkflow() !== undefined
+            ? workflowEntryShownName(this.selectedWorkflow()!, this.strings.language)
+            : '',
+          hasWorkflows: this.hasUsableWorkflows(),
+          onText: (text: string): void => {
+            this.failed = false;
+            this.prompt = text;
+            this.store.setDraft(NEW_SESSION_DRAFT, text);
+          },
+          onMentionQuery: (q: string | null): void => this.handleMentionQuery(q),
+          onPickMention: (_payload: MentionPickPayload): void => {},
+          onSend: (): void => { void this.start(); },
+          onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
+          onTapWorktree: (): void => {
+            this.getUIContext().getFocusController().clearFocus();
+            this.closeCard();
+            this.showWorktreeSheet = true;
+          },
+          onTapWorkflow: (): void => {
+            this.getUIContext().getFocusController().clearFocus();
+            this.closeCard();
+            this.modeTab = 'workflow';
+            this.showWorkflowSheet = true;
+          },
+          onGeometry: (geometry: ComposerGeometry): void => { this.geometry = geometry; },
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.app)
+      .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Up) this.editor.stopEditing();
+      });
+
+      // Floating composer menu cards (+ attachments/mentions/commands, permission mode, model)
+      ComposerMenuLayer({
+        canAttach: this.canAttach(),
+        onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
+        onInsertMention: (): void => this.insertMentionTrigger(),
+        onInsertSlash: (): void => this.insertSlashTrigger(),
+        card: this.card,
+        geometry: this.geometry,
+        palette: this.palette,
+        strings: this.strings,
+        textSizeIndex: this.store.textSizeIndex,
+        isDark: this.isDark,
+        topBarHeight: this.topInset + 52,
+        host: this.host(),
+        onlineHosts: this.onlineHosts(),
+        project: this.project(),
+        noProject: this.noProject,
+        projectsList: this.projects,
+        agents: this.agents,
+        agentId: this.agentId,
+        config: this.effectiveConfig(),
+        boundProviders: this.boundProviders(),
+        hostProviders: this.store.providersForHost(this.hostId),
+        activeProvider: this.effectiveProvider(),
+        baseProvider: this.effectiveProvider(),
+        officialDisabled: this.isOfficialDisabled(),
+        hasTurns: false,
+        commands: this.availableSlashCommands(),
+        onPick: (id: string, value: string | boolean): void => this.pick(id, value),
+        onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
+          this.handlePickProvider(provider, officialModelId);
+        },
+        onChooseHost: (hostId: string): void => { void this.chooseHost(hostId, true); },
+        canBrowse: !this.loading && !this.starting && this.host() !== undefined,
+        onBrowseFolder: (): void => {
+          this.getUIContext().getFocusController().clearFocus();
+          this.browsingFolders = true;
+        },
+        onChooseProject: (path: string | null): void => { void this.chooseProject(path); },
+        onChooseAgent: (agentId: string): void => { void this.chooseAgent(agentId); },
+        onPickCommand: (cmd: SessionCommand): void => {
+          const filled = `/${cmd.name} `;
+          this.prompt = filled;
+          this.store.setDraft(NEW_SESSION_DRAFT, filled);
+          setTimeout((): void => this.editor.caretPosition(filled.length), 0);
+        },
+        onClose: (): void => this.closeCard(),
+      });
+
+      // Modal sheets for v21 blocks
+      if (this.showComputerSheet) {
+        NewSessionComputerSheet({
+          store: this.store,
+          hosts: this.hosts,
+          selectedHostId: this.hostId,
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          onDismiss: (): void => { this.showComputerSheet = false; },
+          onSelectHost: (id: string): void => { void this.chooseHost(id, true); },
+        });
+      }
+
+      if (this.showProjectSheet && this.host() !== undefined) {
+        NewSessionProjectSheet({
+          projects: this.projects,
+          selectedPath: this.project()?.path ?? this.projectPath,
+          noProject: this.noProject,
+          hostName: this.host()?.name ?? '',
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          reduceMotion: this.store.reduceMotion,
+          onDismiss: (): void => { this.showProjectSheet = false; },
+          onChooseProject: (path: string | null): void => { void this.chooseProject(path); },
+          onBrowseFolder: (): void => {
+            this.getUIContext().getFocusController().clearFocus();
+            this.browsingFolders = true;
+          },
+          onImportSessions: (): void => { this.showImportSheet = true; },
+        });
+      }
+
+      if (this.showWorktreeSheet && this.project() !== undefined) {
+        NewSessionWorktreeBlockSheet({
+          store: this.store,
+          hostId: this.hostId,
+          projectPath: this.project()!.path,
+          projectName: this.project()!.name,
+          initialChoice: this.worktreeChoice,
+          bottomInset: this.bottomInset,
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          onClose: (): void => { this.showWorktreeSheet = false; },
+          onConfirm: (choice: WorktreeDraftChoice): void => {
+            this.worktreeChoice = choice;
+            this.showWorktreeSheet = false;
+          },
+          onOpenWorktreeSettings: (): void => this.openWorktreeSettings(),
+        });
+      }
+
+      if (this.showAgentSheet && this.host() !== undefined) {
+        NewSessionAgentSheet({
+          store: this.store,
+          hostId: this.hostId,
+          rows: this.agentDisplayRows(),
+          selectedAgentId: this.agentId,
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark,
+          onDismiss: (): void => { this.showAgentSheet = false; },
+          onSelectAgent: (id: string): void => { void this.chooseAgent(id); },
+          onSignInAgent: (id: string): void => this.openManageAgents(id),
+          onInstallAgent: (id: string): void => {
+            void this.store.installHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId));
+          },
+          onUpdateAgent: (id: string): void => {
+            void this.store.updateHostAgent(this.hostId, id).then((): Promise<void> => this.store.refreshHostAgents(this.hostId));
+          },
+          onManageAgents: (): void => this.openManageAgents(),
+        });
+      }
+
+      if (this.showImportSheet && this.project() !== undefined) {
+        ImportSessionsSheet({
+          store: this.store,
+          hostId: this.hostId,
+          projectPath: this.project()!.path,
+          projectName: this.project()!.name,
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark,
+          onDismiss: (): void => { this.showImportSheet = false; },
+          onImported: (sessionId: string | null, count: number): void => {
+            if (count === 1 && sessionId !== null) this.openExistingSession(sessionId);
+          },
+        });
+      }
+
+      if (this.worktreeSettingsOpen && this.project() !== undefined) {
+        WorktreeSettingsPage({
+          store: this.store,
+          hostId: this.hostId,
+          projectPath: this.project()!.path,
+          projectName: this.project()!.name,
+          palette: this.palette,
+          lang: this.lang(),
+          isDark: this.isDark,
+          topInset: this.topInset,
+          onBack: (): void => { this.worktreeSettingsOpen = false; },
+        });
+      }
+
+      if (this.showWorkflowSheet) {
+        WorkflowSheet({
+          store: this.store,
+          hostId: this.hostId,
+          selectedWorkflowId: this.selectedWorkflowId,
+          bottomInset: this.bottomInset,
+          palette: this.palette,
+          lang: this.strings.language,
+          onClose: (): void => { this.showWorkflowSheet = false; },
+          onPickChat: (): void => {
+            this.selectedWorkflowId = '';
+            this.taskPins = {};
+            this.modeTab = 'session';
+          },
+          onPickWorkflow: (wf: WorkflowEntry): void => {
+            this.selectedWorkflowId = wf.id;
+            this.taskPins = {};
+            this.modeTab = 'workflow';
+          },
+          onOpenLibrary: this.onOpenWorkflowLibrary !== undefined
+            ? (): void => {
+              if (this.onOpenWorkflowLibrary !== undefined) this.onOpenWorkflowLibrary(this.hostId);
+            }
+            : undefined,
+        });
+      }
+
+      if (this.pickingStep !== undefined) {
+        StepPickSheet({
+          store: this.store,
+          hostId: this.hostId,
+          stepTitle: this.selectedWorkflow()?.workflow !== undefined
+            ? workflowStepDisplayName(this.selectedWorkflow()!.workflow!, this.pickingStep.id, this.strings.language)
+            : this.pickingStep.name,
+          currentPick: this.taskPins[this.pickingStep.id] ?? this.selectedWorkflow()?.pins[this.pickingStep.id],
+          avoidAgentId: this.pickingStep.reviewOf.length > 0
+            ? (this.taskPins[this.pickingStep.reviewOf[0]]?.agentId ??
+              this.selectedWorkflow()?.pins[this.pickingStep.reviewOf[0]]?.agentId ?? '')
+            : '',
+          allowPinEveryTask: this.selectedWorkflow() !== undefined,
+          bottomInset: this.bottomInset,
+          palette: this.palette,
+          lang: this.strings.language,
+          onClose: (): void => { this.pickingStep = undefined; },
+          onConfirm: (pick: StepPick | null, pinForEveryTask: boolean): void => {
+            const target = this.pickingStep;
+            const wf = this.selectedWorkflow();
+            this.pickingStep = undefined;
+            if (target === undefined) return;
+            this.setStepPin(target.id, pick);
+            if (pinForEveryTask && wf !== undefined) {
+              void this.store.pinWorkflowStep(this.hostId, wf.id, target.id, pick);
+            }
+          },
+        });
+      }
+
+      // Inline Artifact preview overlay when parent does not wire onOpenArtifact
+      if (this.previewArtifact !== null) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#55000000')
+            .onClick((): void => { this.previewArtifact = null; });
+          Column({ space: 10 }) {
+            Row() {
+              Text(this.previewArtifact.title)
+                .fontSize(scaledFont(17, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor(this.palette.subtle)
+              .onClick((): void => { this.previewArtifact = null; });
+            }
+            .width('100%');
+            ArtifactPreview({
+              store: this.store,
+              art: this.previewArtifact,
+              palette: this.palette,
+              dark: this.isDark,
+              offline: !this.store.isHostConnected(this.previewArtifact.hostId),
+              zh: this.lang() === 'zh-CN',
+              detail: true,
+            })
+              .layoutWeight(1)
+              .width('100%');
+          }
+          .width('100%')
+          .height('82%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 20 + this.bottomInset })
+          .borderRadius({ topLeft: 24, topRight: 24 })
+          .backgroundColor(this.palette.card)
+          .onClick((): void => {});
+        }
+        .width('100%')
+        .height('100%');
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.app)
+    .bindSheet($$this.browsingFolders, this.FolderSheet, {
+      height: SheetSize.LARGE,
+      dragBar: false,
+      showClose: false,
+      backgroundColor: this.palette.app,
+    });
+  }
+}

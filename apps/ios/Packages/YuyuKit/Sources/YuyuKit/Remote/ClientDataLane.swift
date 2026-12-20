@@ -17,6 +17,9 @@ public final class NoiseStreamMuxTransport: StreamMuxTransport {
 
   private let transport: any Transport
   private let sendState: Mutex<SendState>
+  private let scope = Mutex<RDStreamScope?>(nil)
+
+  func restrict(to scope: RDStreamScope) { self.scope.withLock { $0 = scope } }
 
   public init(transport: any Transport, channel: NoiseChannel) {
     self.transport = transport
@@ -24,6 +27,11 @@ public final class NoiseStreamMuxTransport: StreamMuxTransport {
   }
 
   public func sendJson(_ message: DataLaneControlMessage) throws {
+    if case .open(_, let target, _, let meta) = message,
+      let scope = scope.withLock({ $0 }), !scope.take(target, meta: meta)
+    {
+      throw HostRequestError(code: "forbidden", message: "Unexpected stream on a desktop connection.")
+    }
     try sendRawJson(message.json)
   }
 
@@ -68,9 +76,12 @@ public struct DataLaneFailure: Hashable, Sendable {
   }
   public enum Peer: Hashable, Sendable {
     case offline, unsupported, negotiation, handshake
+    case hostICEFailed(local: P2pFailureReason)
   }
   public enum Relay: Hashable, Sendable {
     case unavailable, failed
+    case bandwidth(String), streams(Int), nodeFailed(String)
+    case updateHost, hostSignedOut, accountMismatch, disabledByHost
   }
   public var direct: Direct
   public var peer: Peer
@@ -170,6 +181,11 @@ public final class ClientDataLane: Sendable {
     state.withLock { $0.closingReason }
   }
 
+  /// Called before a dedicated lane is handed to the viewer.
+  func restrictDesktop(to viewerId: String) {
+    muxTransport.restrict(to: RDStreamScope(viewerId: viewerId))
+  }
+
   /// Opens a logical stream over this Data Lane.
   public func openStream(
     target: LaneTarget,
@@ -202,9 +218,27 @@ public final class ClientDataLane: Sendable {
     idleTimeout: Duration = DataLaneConstants.idleTimeout,
     onEnded: (@Sendable () -> Void)? = nil
   ) async throws -> ClientDataLane {
+    guard routeKind != .rdRelay else { transport.close(); throw TransportError.invalidAddress }
+    return try await performHandshake(
+      transport: transport, hostKey: hostKey, deviceKey: deviceKey, client: client,
+      routeKind: routeKind, p2pFeature: p2pFeature, welcomeTimeout: welcomeTimeout, idleTimeout: idleTimeout,
+      onEnded: onEnded)
+  }
+
+  static func performHandshake(
+    transport: any Transport,
+    hostKey: Data,
+    deviceKey: NoiseKeyPair,
+    client: ClientInfo,
+    routeKind: DataLaneRouteKind,
+    p2pFeature: Bool, rd: RDViewerBinding? = nil,
+    welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout,
+    idleTimeout: Duration = DataLaneConstants.idleTimeout,
+    onEnded: (@Sendable () -> Void)? = nil
+  ) async throws -> ClientDataLane {
     try await open(
       transport: transport, client: client, routeKind: routeKind, p2pFeature: p2pFeature,
-      welcomeTimeout: welcomeTimeout, idleTimeout: idleTimeout, onEnded: onEnded
+      welcomeTimeout: welcomeTimeout, idleTimeout: idleTimeout, onEnded: onEnded, rd: rd
     ) {
       var handshake = try NoiseHandshake(
         pattern: .ik, role: .initiator(remoteStaticKey: hostKey), staticKey: deviceKey)
@@ -218,7 +252,7 @@ public final class ClientDataLane: Sendable {
     transport: any Transport, client: ClientInfo, routeKind: DataLaneRouteKind, p2pFeature: Bool,
     welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout,
     idleTimeout: Duration = DataLaneConstants.idleTimeout, onEnded: (@Sendable () -> Void)?,
-    authenticate: () async throws -> NoiseTransportCiphers
+    rd: RDViewerBinding? = nil, authenticate: () async throws -> NoiseTransportCiphers
   ) async throws -> ClientDataLane {
     let deadline = Task {
       guard (try? await Task.sleep(for: welcomeTimeout)) != nil else { return }
@@ -228,7 +262,7 @@ public final class ClientDataLane: Sendable {
 
     do {
       var channel = NoiseChannel(ciphers: try await authenticate())
-      let hello = helloMessage(client, role: .data, p2p: p2pFeature)
+      let hello = helloMessage(client, role: .data, p2p: p2pFeature, rd: rd)
       for frame in try channel.seal(.json(hello)) {
         try transport.send(frame)
       }
@@ -237,7 +271,8 @@ public final class ClientDataLane: Sendable {
         try Task.checkCancellation()
         guard case .json(let value)? = try channel.open(try await transport.receive()) else { continue }
         if let welcome = Welcome(json: value) {
-          guard welcome.features.contains(dataLaneFeature) else {
+          guard welcome.features.contains(dataLaneFeature), rd == nil || welcome.features.contains(rdRelayFeature)
+          else {
             transport.close()
             throw HostRequestError(code: "unavailable", message: "Host does not support binary data lanes")
           }
@@ -367,6 +402,7 @@ public final class ClientDataLane: Sendable {
           return try await dialP2p(
             via: remote, ctx: ctx, hostKey: hostKey, deviceKey: key,
             bypassBackoff: bypassP2pBackoff, onStage: onStage, onOpened: { failure.peer = .handshake },
+            onLocalDiagnosis: { failure.peer = .hostICEFailed(local: $0) },
             onEnded: onEnded
           )
         } catch is CancellationError {
@@ -604,6 +640,7 @@ public final class ClientDataLane: Sendable {
     bypassBackoff: Bool,
     onStage: (@Sendable (DialStage) -> Void)?,
     onOpened: () -> Void = {},
+    onLocalDiagnosis: (P2pFailureReason) -> Void = { _ in },
     onEnded: (@Sendable () -> Void)?
   ) async throws -> ClientDataLane {
     guard ctx.isConnected else {
@@ -620,6 +657,7 @@ public final class ClientDataLane: Sendable {
     } catch is CancellationError {
       throw CancellationError()
     } catch let error as P2pPunchError {
+      if let local = error.localDiagnosis { onLocalDiagnosis(local) }
       throw officialRelayRestrictedError(p2pReason: error.reason, retryAfterMs: error.retryAfterMs)
     } catch {
       throw officialRelayRestrictedError(p2pReason: .iceFailed)

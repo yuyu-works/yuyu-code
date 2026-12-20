@@ -1,0 +1,734 @@
+// Workflow library and workflow task models & helpers,
+// ported 1:1 from Kettu for iOS WorkflowTypes.swift, WorkflowSuggestion.swift, and TaskWords.swift.
+// Pure ArkTS-strict TypeScript with zero Node/DOM globals.
+
+export type TaskStatus = 'running' | 'done' | 'dropped' | 'cancelled' | 'unknown';
+export type TaskEnd = 'done' | 'dropped' | 'unknown';
+export type StepState = 'not_reached' | 'waiting' | 'running' | 'needs_you' | 'error' | 'done' | 'unknown';
+export type WorkflowPace = 'quick' | 'balanced' | 'thorough';
+export type WorkflowStepBy = 'agent' | 'you' | 'unknown';
+export type WorkflowHandIn = 'document' | 'outcome' | 'note' | 'unknown';
+export type WorkflowSource = 'official' | 'github' | 'file' | 'agent' | 'user' | 'community' | 'unknown';
+export type WorkflowApproval = 'official' | 'approved' | 'pending' | 'changed' | 'unknown';
+export type WorkflowBlockKind = 'unreadable' | 'problems' | 'pending' | 'changed';
+export type WorkflowGroupKind = 'official' | 'community' | 'added' | 'yours';
+
+export interface SessionTaskRef {
+  taskId: string;
+  stepId: string;
+  roundId: string;
+}
+
+export interface PullRequestRef {
+  url: string;
+  number: number;
+  state?: string;
+}
+
+export interface TaskFromRef {
+  sessionId: string;
+}
+
+export interface WorkflowOutcome {
+  name: string;
+  to: string[];
+  end?: TaskEnd;
+  limit?: number;
+}
+
+export interface WorkflowStepTools {
+  mcp: string[];
+  skills: string[];
+}
+
+export interface WorkflowStep {
+  id: string;
+  name: string;
+  prompt: string;
+  by: WorkflowStepBy;
+  handIn: WorkflowHandIn;
+  outcomes: WorkflowOutcome[];
+  youReview: boolean;
+  hint?: string;
+  reviewOf: string[];
+  tools: WorkflowStepTools;
+}
+
+export interface WorkflowLocale {
+  name?: string;
+  description?: string;
+  steps?: Record<string, string>;
+}
+
+export interface WorkflowStepLite {
+  id: string;
+  name: string;
+}
+
+export interface WorkflowLite {
+  name: string;
+  description?: string;
+  locales: Record<string, WorkflowLocale>;
+  steps: WorkflowStepLite[];
+}
+
+export interface WorkflowDefinition {
+  format: number;
+  name: string;
+  description: string;
+  locales: Record<string, WorkflowLocale>;
+  sendBackLimit: number;
+  steps: WorkflowStep[];
+}
+
+export interface WorkflowProblem {
+  at: string;
+  message: string;
+}
+
+export type WorkflowOriginKind = 'github' | 'file' | 'agent' | 'community' | 'unknown';
+
+export interface WorkflowOrigin {
+  kind: WorkflowOriginKind;
+  url?: string;
+  name?: string;
+  sessionId?: string;
+  agentId?: string;
+  listingId?: string;
+  version?: string;
+  handle?: string;
+  slug?: string;
+}
+
+export interface StepPick {
+  agentId: string;
+  model: string | null;
+  effort: string | null;
+}
+
+export interface WorkflowEntry {
+  id: string;
+  hostId: string;
+  source: WorkflowSource;
+  workflow?: WorkflowDefinition;
+  name: string;
+  problems: WorkflowProblem[];
+  approval: WorkflowApproval;
+  hash: string;
+  origin?: WorkflowOrigin;
+  file?: string;
+  addedAt?: number;
+  approvedAt?: number;
+  changedAt?: number;
+  enabled?: boolean;
+  pins: Record<string, StepPick>;
+}
+
+export interface ApprovedWorkflow {
+  hash: string;
+  text?: string;
+  workflow?: WorkflowDefinition;
+  approvedAt?: number;
+  changedAt?: number;
+}
+
+export interface WorkflowFile {
+  entry: WorkflowEntry;
+  text?: string;
+  approved?: ApprovedWorkflow;
+}
+
+export interface WorkflowRefresh {
+  entry: WorkflowEntry;
+  changed: boolean;
+}
+
+export interface WorkflowSettingsAgent {
+  agentId: string;
+  allowed: boolean;
+  byDefault: boolean;
+}
+
+export interface WorkflowSettings {
+  suggest: boolean;
+  agents: WorkflowSettingsAgent[];
+}
+
+export interface TaskStepSummary {
+  id: string;
+  name: string;
+  state: StepState;
+  rounds: number;
+  agentId?: string;
+  sessionId?: string;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export interface TaskSummary {
+  id: string;
+  hostId: string;
+  hostName: string;
+  projectPath: string;
+  projectName: string;
+  title: string;
+  workflowId: string;
+  workflowName: string;
+  status: TaskStatus;
+  end?: TaskEnd;
+  steps: TaskStepSummary[];
+  at?: number;
+  needsYou: boolean;
+  error: boolean;
+  running: boolean;
+  branch?: string;
+  worktreePath?: string;
+  agents: string[];
+  pinnedAt?: number;
+  archivedAt?: number;
+  unread: boolean;
+  createdAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  from?: TaskFromRef;
+}
+
+export type PickedByKind = 'first' | 'task_pin' | 'workflow_pin' | 'agent' | 'previous' | 'person' | 'unknown';
+
+export interface PickedBy {
+  kind: PickedByKind;
+  stepId?: string;
+  roundId?: string;
+  agentId?: string;
+}
+
+export type RoundState =
+  | 'queued'
+  | 'starting'
+  | 'working'
+  | 'picking'
+  | 'reviewing'
+  | 'person'
+  | 'stuck'
+  | 'done'
+  | 'stopped'
+  | 'unknown';
+
+export type StuckReason =
+  | 'send_back_limit'
+  | 'no_report'
+  | 'no_pick'
+  | 'picks_refused'
+  | 'session_gone'
+  | 'start_failed'
+  | 'merge_failed'
+  | 'unknown';
+
+export interface SentBack {
+  stepId: string;
+  roundId: string;
+  outcome?: string;
+  note?: string;
+  comments: string[];
+  by: string;
+  count: number;
+  limit: number;
+}
+
+export interface HandedDocument {
+  artifactId: string;
+  version: number;
+  title: string;
+}
+
+export interface RoundStuck {
+  reason: StuckReason;
+  detail?: string;
+}
+
+export interface RoundMerge {
+  branches: string[];
+  conflicts: string[];
+  error?: string;
+}
+
+export interface RoundView {
+  id: string;
+  stepId: string;
+  n: number;
+  state: RoundState;
+  by?: StepPick;
+  pickedBy: PickedBy;
+  reason?: string;
+  sessionId?: string;
+  branch?: string;
+  queuedAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  outcome?: string;
+  note?: string;
+  document?: HandedDocument;
+  sentBack?: SentBack;
+  stuck?: RoundStuck;
+  asking: boolean;
+  merge?: RoundMerge;
+}
+
+export type BlockedReasonKind = 'limit' | 'unusable' | 'no_agent' | 'no_picker' | 'picking' | 'unknown';
+
+export interface BlockedReason {
+  kind: BlockedReasonKind;
+  agentId?: string;
+  resetsAt?: number;
+  why?: string;
+  roundId?: string;
+}
+
+export interface HeldPick {
+  by: StepPick;
+  pickedBy: PickedBy;
+  reason?: string;
+}
+
+export interface WaitingView {
+  stepId: string;
+  since: number;
+  blocked?: BlockedReason;
+  pick?: HeldPick;
+}
+
+export type TaskNeedKind = 'person' | 'review' | 'asking' | 'blocked' | 'stuck' | 'end_merge' | 'unknown';
+
+export interface TaskNeedSummary {
+  kind: TaskNeedKind;
+  stepId?: string;
+  roundId?: string;
+  sessionId?: string;
+  blockedReason?: BlockedReason;
+  stuckReason?: StuckReason;
+  detail?: string;
+  conflicts?: string[];
+  error?: string;
+}
+
+export interface ArrowView {
+  from: string;
+  outcome: string;
+  to: string[];
+  back: boolean;
+  taken: number;
+  limit?: number;
+}
+
+export interface TaskNote {
+  at: number;
+  text: string;
+}
+
+export type TaskDeliverableKind = 'pull_request' | 'document' | 'file' | 'link';
+
+export interface TaskDeliverable {
+  kind: TaskDeliverableKind;
+  url?: string;
+  artifactId?: string;
+  version?: number;
+  title?: string;
+  detail?: string;
+  path?: string;
+}
+
+export interface TaskDeliveryWritten {
+  agentId: string;
+}
+
+export type TaskDeliveryStatus = 'done' | 'dropped' | 'cancelled';
+
+export interface TaskDeliveryEntry {
+  id: string;
+  taskId: string;
+  title: string;
+  status: TaskDeliveryStatus;
+  steps: number;
+  durationMs: number;
+  deliverables: TaskDeliverable[];
+  written?: TaskDeliveryWritten;
+  publishAsked?: number;
+}
+
+export interface TaskRoundSummary {
+  id: string;
+  stepId: string;
+  n: number;
+  state: string;
+  sessionId?: string;
+  startedAt?: number;
+  endedAt?: number;
+  asking: boolean;
+}
+
+export interface TaskViewSummary {
+  summary: TaskSummary;
+  workflow?: WorkflowLite;
+  fullWorkflow?: WorkflowDefinition;
+  text?: string;
+  pace?: WorkflowPace;
+  paceReason?: string;
+  workflowHash?: string;
+  pins?: Record<string, StepPick>;
+  notes?: TaskNote[];
+  rounds: TaskRoundSummary[];
+  fullRounds?: RoundView[];
+  waiting?: WaitingView[];
+  arrows?: ArrowView[];
+  needs: TaskNeedSummary[];
+  from?: TaskFromRef;
+  deliverables?: TaskDeliverable[];
+}
+
+export interface TaskStartWorktree {
+  base: string;
+  branch?: string;
+}
+
+export interface TaskStartInput {
+  projectPath: string;
+  workflowId: string;
+  text: string;
+  title?: string;
+  pace: WorkflowPace;
+  paceReason?: string;
+  agentId: string;
+  options: Record<string, string | boolean>;
+  pins?: Record<string, StepPick>;
+  worktree?: TaskStartWorktree;
+  fromSession?: string;
+}
+
+export interface ArtifactCommentAuthor {
+  kind: string;
+  session?: string;
+}
+
+export interface ArtifactCommentItem {
+  id: string;
+  body: string;
+  createdAt: number;
+  byAgent: boolean;
+  authorSession?: string;
+}
+
+export interface ArtifactCommentThread {
+  id: string;
+  resolved: boolean;
+  anchorText: string;
+  anchorMissing: boolean;
+  comments: ArtifactCommentItem[];
+}
+
+// MARK: Workflow Helpers
+
+export function workflowStepIndex(workflow: WorkflowDefinition, stepId: string): number {
+  for (let i = 0; i < workflow.steps.length; i++) {
+    if (workflow.steps[i].id === stepId) return i;
+  }
+  return -1;
+}
+
+export function isWorkflowBackArrow(workflow: WorkflowDefinition, fromStepId: string, outcome: WorkflowOutcome): boolean {
+  const at = workflowStepIndex(workflow, fromStepId);
+  if (at < 0) return false;
+  for (let i = 0; i < outcome.to.length; i++) {
+    const targetIdx = workflowStepIndex(workflow, outcome.to[i]);
+    if (targetIdx >= 0 && targetIdx <= at) return true;
+  }
+  return false;
+}
+
+export function workflowStepDisplayName(workflow: WorkflowDefinition, stepId: string, locale?: string): string {
+  if (locale !== undefined && locale.length > 0) {
+    const loc = workflow.locales[locale];
+    if (loc !== undefined && loc.steps !== undefined) {
+      const localized = loc.steps[stepId];
+      if (localized !== undefined && localized.length > 0) return localized;
+    }
+  }
+  for (let i = 0; i < workflow.steps.length; i++) {
+    if (workflow.steps[i].id === stepId && workflow.steps[i].name.length > 0) {
+      return workflow.steps[i].name;
+    }
+  }
+  return stepId;
+}
+
+export interface WorkflowLocalizedText {
+  name: string;
+  description: string;
+}
+
+export function workflowDisplayText(workflow: WorkflowDefinition, locale?: string): WorkflowLocalizedText {
+  if (locale !== undefined && locale.length > 0) {
+    const loc = workflow.locales[locale];
+    if (loc !== undefined) {
+      return {
+        name: loc.name !== undefined && loc.name.length > 0 ? loc.name : workflow.name,
+        description: loc.description !== undefined ? loc.description : workflow.description,
+      };
+    }
+  }
+  return { name: workflow.name, description: workflow.description };
+}
+
+export function workflowEntryShownName(entry: WorkflowEntry, locale?: string): string {
+  if (entry.workflow !== undefined) {
+    const text = workflowDisplayText(entry.workflow, locale);
+    if (text.name.length > 0) return text.name;
+  }
+  return entry.name;
+}
+
+export function workflowEntryShownDescription(entry: WorkflowEntry, locale?: string): string | undefined {
+  if (entry.workflow === undefined) return undefined;
+  const desc = workflowDisplayText(entry.workflow, locale).description.trim();
+  return desc.length > 0 ? desc : undefined;
+}
+
+export function isWorkflowUsable(entry: WorkflowEntry): boolean {
+  return entry.workflow !== undefined &&
+    entry.problems.length === 0 &&
+    (entry.approval === 'official' || entry.approval === 'approved');
+}
+
+export function workflowBlockKind(entry: WorkflowEntry): WorkflowBlockKind | undefined {
+  if (entry.workflow === undefined) return 'unreadable';
+  if (entry.approval === 'pending') return 'pending';
+  if (entry.approval === 'changed') return 'changed';
+  if (entry.problems.length > 0) return 'problems';
+  return undefined;
+}
+
+export function workflowAwaitsApproval(entry: WorkflowEntry): boolean {
+  return entry.approval === 'pending' || entry.approval === 'changed';
+}
+
+export function workflowGroupOf(entry: WorkflowEntry): WorkflowGroupKind {
+  if (entry.source === 'official') return 'official';
+  if (entry.source === 'community') return 'community';
+  if (entry.source === 'github' || entry.source === 'file') return 'added';
+  return 'yours';
+}
+
+export function workflowStepChain(workflow: WorkflowDefinition, locale?: string): string {
+  const together: Record<string, string[]> = {};
+  for (let i = 0; i < workflow.steps.length; i++) {
+    const step = workflow.steps[i];
+    for (let j = 0; j < step.outcomes.length; j++) {
+      const outcome = step.outcomes[j];
+      if (outcome.to.length > 1) {
+        for (let k = 0; k < outcome.to.length; k++) {
+          together[outcome.to[k]] = outcome.to;
+        }
+      }
+    }
+  }
+  const placed = new Set<string>();
+  const groups: string[] = [];
+  for (let i = 0; i < workflow.steps.length; i++) {
+    const step = workflow.steps[i];
+    if (placed.has(step.id)) continue;
+    const ids = together[step.id] ?? [step.id];
+    const names: string[] = [];
+    for (let j = 0; j < workflow.steps.length; j++) {
+      const cand = workflow.steps[j];
+      if (ids.includes(cand.id) && !placed.has(cand.id)) {
+        placed.add(cand.id);
+        names.push(workflowStepDisplayName(workflow, cand.id, locale));
+      }
+    }
+    if (names.length > 0) {
+      groups.push(names.join(', '));
+    }
+  }
+  return groups.join(' \u2192 ');
+}
+
+export interface WorkflowBackArrowSummary {
+  from: string;
+  outcome: string;
+  to: string[];
+  limit: number;
+}
+
+export function workflowBackArrows(workflow: WorkflowDefinition): WorkflowBackArrowSummary[] {
+  const out: WorkflowBackArrowSummary[] = [];
+  for (let i = 0; i < workflow.steps.length; i++) {
+    const step = workflow.steps[i];
+    for (let j = 0; j < step.outcomes.length; j++) {
+      const outcome = step.outcomes[j];
+      if (isWorkflowBackArrow(workflow, step.id, outcome)) {
+        out.push({
+          from: step.id,
+          outcome: outcome.name,
+          to: outcome.to.slice(),
+          limit: outcome.limit ?? workflow.sendBackLimit,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+export function canAgentDoWorkflowSteps(agentId: string): boolean {
+  const lower = agentId.toLowerCase();
+  const harness = lower.split(':')[0];
+  return harness === 'claude-code' || harness === 'codex' ||
+    lower.startsWith('claude') || lower.startsWith('codex');
+}
+
+/** Started steps in the order they first started, matching iOS TaskSummary.startedSteps. */
+export function startedTaskSteps(task: TaskSummary): TaskStepSummary[] {
+  const out: TaskStepSummary[] = [];
+  for (let i = 0; i < task.steps.length; i++) {
+    const step = task.steps[i];
+    if (step.rounds > 0 && step.startedAt !== undefined) {
+      out.push(step);
+    }
+  }
+  out.sort((a: TaskStepSummary, b: TaskStepSummary): number => {
+    const aStart = a.startedAt ?? 0;
+    const bStart = b.startedAt ?? 0;
+    if (aStart !== bStart) {
+      return aStart - bStart;
+    }
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return out;
+}
+
+/** Workflow name in the active locale when TaskView carries locales, falling back to task.workflowName. */
+export function workflowLocaleName(
+  view: TaskViewSummary | undefined,
+  task: TaskSummary,
+  locale?: string
+): string {
+  if (view !== undefined && view.fullWorkflow !== undefined) {
+    const text = workflowDisplayText(view.fullWorkflow, locale);
+    if (text.name.length > 0) return text.name;
+  }
+  if (view !== undefined && view.workflow !== undefined) {
+    if (locale !== undefined && locale.length > 0) {
+      const loc = view.workflow.locales[locale];
+      if (loc !== undefined && loc.name !== undefined && loc.name.length > 0) {
+        return loc.name;
+      }
+    }
+    if (view.workflow.name.length > 0) {
+      return view.workflow.name;
+    }
+  }
+  return task.workflowName;
+}
+
+/** Step name in the active locale when TaskView carries locales, falling back to step.name. */
+export function workflowStepName(
+  view: TaskViewSummary | undefined,
+  step: TaskStepSummary,
+  locale?: string
+): string {
+  if (view !== undefined && view.fullWorkflow !== undefined) {
+    return workflowStepDisplayName(view.fullWorkflow, step.id, locale);
+  }
+  if (view !== undefined && view.workflow !== undefined) {
+    if (locale !== undefined && locale.length > 0) {
+      const loc = view.workflow.locales[locale];
+      if (loc !== undefined && loc.steps !== undefined) {
+        const localized = loc.steps[step.id];
+        if (localized !== undefined && localized.length > 0) {
+          return localized;
+        }
+      }
+    }
+    for (let i = 0; i < view.workflow.steps.length; i++) {
+      if (view.workflow.steps[i].id === step.id && view.workflow.steps[i].name.length > 0) {
+        return view.workflow.steps[i].name;
+      }
+    }
+  }
+  return step.name.length > 0 ? step.name : step.id;
+}
+
+/** Sum of round durations for a completed step when TaskView is available, else step.endedAt - step.startedAt. */
+export function computeStepDurationMs(
+  step: TaskStepSummary,
+  view?: TaskViewSummary
+): number | undefined {
+  if (view !== undefined && view.rounds.length > 0) {
+    let matched = false;
+    let sum = 0;
+    for (let i = 0; i < view.rounds.length; i++) {
+      const round = view.rounds[i];
+      if (round.stepId !== step.id) continue;
+      matched = true;
+      if (round.startedAt !== undefined && round.endedAt !== undefined && round.endedAt >= round.startedAt) {
+        sum += round.endedAt - round.startedAt;
+      }
+    }
+    if (matched) {
+      return sum;
+    }
+  }
+  if (step.startedAt !== undefined && step.endedAt !== undefined && step.endedAt >= step.startedAt) {
+    return step.endedAt - step.startedAt;
+  }
+  return undefined;
+}
+
+/** Latest round recorded for a step in TaskView, if any. */
+export function latestStepRound(
+  stepId: string,
+  view?: TaskViewSummary
+): TaskRoundSummary | undefined {
+  if (view === undefined) return undefined;
+  for (let i = view.rounds.length - 1; i >= 0; i--) {
+    if (view.rounds[i].stepId === stepId) {
+      return view.rounds[i];
+    }
+  }
+  return undefined;
+}
+
+/** Latest need recorded for a step in TaskView, if any. */
+export function latestStepNeed(
+  stepId: string,
+  view?: TaskViewSummary
+): TaskNeedSummary | undefined {
+  if (view === undefined) return undefined;
+  for (let i = view.needs.length - 1; i >= 0; i--) {
+    if (view.needs[i].stepId === stepId) {
+      return view.needs[i];
+    }
+  }
+  return undefined;
+}
+
+export function workflowToolsUsed(workflow: WorkflowDefinition): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < workflow.steps.length; i++) {
+    const step = workflow.steps[i];
+    for (let j = 0; j < step.tools.mcp.length; j++) {
+      const k = `mcp:${step.tools.mcp[j]}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(step.tools.mcp[j]);
+      }
+    }
+    for (let j = 0; j < step.tools.skills.length; j++) {
+      const k = `skill:${step.tools.skills[j]}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(step.tools.skills[j]);
+      }
+    }
+  }
+  return out;
+}

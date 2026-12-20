@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "The computer reported an ICE failure.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被控电脑报告 ICE 连接失败。"
+          }
+        }
+      }
+    },
     "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.": {
       "extractionState": "manual",
       "localizations": {
@@ -1242,6 +1253,204 @@
           "stringUnit": {
             "state": "translated",
             "value": "P2P 未收到 STUN 响应，当前网络可能限制了 UDP。"
+          }
+        }
+      }
+    },
+    "Video via %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面经 %@"
+          }
+        }
+      }
+    },
+    "Session via %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话经 %@"
+          }
+        }
+      }
+    },
+    "Use %@ for Remote Desktop?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 %@ 传输远程桌面画面？"
+          }
+        }
+      }
+    },
+    "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连和 P2P 都无法连接。这个赞助节点可转发端到端加密的画面。节点能看到连接地址、时间和流量，看不到画面。"
+          }
+        }
+      }
+    },
+    "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如需停用赞助节点，请在「设置」的「连接」中打开「只用官方节点」。"
+          }
+        }
+      }
+    },
+    "Use node": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用节点"
+          }
+        }
+      }
+    },
+    "%@ has no video bandwidth left. Try again later.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的画面带宽已满，请稍后重试。"
+          }
+        }
+      }
+    },
+    "This account is already using all %lld Remote Desktop streams. Close one and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个账号已同时观看 %lld 路远程桌面。请先关闭一路再试。"
+          }
+        }
+      }
+    },
+    "Could not connect to %@ for video. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接画面节点 %@ 失败，请重试。"
+          }
+        }
+      }
+    },
+    "Update Yuyu Code on the computer to use a sponsored node for video.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新被控电脑上的鱼鱼 Code，才能通过赞助节点看画面。"
+          }
+        }
+      }
+    },
+    "Sign in to the same Yuyu Code account on the computer. Free accounts work too.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在被控电脑上登录同一个鱼鱼 Code 账号。免费账号也能用。"
+          }
+        }
+      }
+    },
+    "Check that both devices are signed in to the same Yuyu Code account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请确认两台设备登录了同一个鱼鱼 Code 账号。"
+          }
+        }
+      }
+    },
+    "The computer does not allow sponsored nodes. Check its relay settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被控电脑未允许使用赞助节点。请在电脑上检查中继设置。"
+          }
+        }
+      }
+    },
+    "Sponsored nodes skipped. “Official nodes only” is on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启「只用官方节点」，跳过赞助节点。"
+          }
+        }
+      }
+    },
+    "Supports Remote Desktop": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可传远程桌面画面"
+          }
+        }
+      }
+    },
+    "Used after direct and P2P fail. Sign in on both devices. Free accounts work too.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连和 P2P 失败后使用。两端登录即可，免费账号也能用。"
+          }
+        }
+      }
+    },
+    "Both devices must be signed in and allow sponsored nodes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两端都要登录并允许使用赞助节点。"
+          }
+        }
+      }
+    },
+    "Remote Desktop needs a direct connection, P2P or a supported relay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面需要直连、P2P 或受支持的中继。"
           }
         }
       }

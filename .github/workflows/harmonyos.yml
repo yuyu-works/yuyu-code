@@ -1,0 +1,75 @@
+name: HarmonyOS
+
+# Tests the HarmonyOS kit's pure TypeScript protocol and models, plus string branding, Bot monster
+# generation and leak checks. Full HAP compilation requires Huawei's DevEco Studio toolchain.
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - apps/harmonyos/**
+      - .github/workflows/harmonyos.yml
+      - tools/yuyu/harmonyos-strings.mjs
+      - tools/yuyu/ios-strings.mjs
+      - tools/yuyu/ios-strings.json
+      - src/shared/yuyu/monster-names.json
+      - src/renderer/src/features/bots/yuyu/monsters.json
+      - tools/yuyu/bot-monsters.mjs
+      - tools/yuyu/check-leaks.mjs
+      - tools/yuyu/leak-allowlist.mjs
+      - tools/yuyu/rename/harmonyos.mjs
+  push:
+    branches: [dev]
+    paths:
+      - apps/harmonyos/**
+      - .github/workflows/harmonyos.yml
+      - tools/yuyu/harmonyos-strings.mjs
+      - tools/yuyu/ios-strings.mjs
+      - tools/yuyu/ios-strings.json
+      - src/shared/yuyu/monster-names.json
+      - src/renderer/src/features/bots/yuyu/monsters.json
+      - tools/yuyu/bot-monsters.mjs
+      - tools/yuyu/check-leaks.mjs
+      - tools/yuyu/leak-allowlist.mjs
+      - tools/yuyu/rename/harmonyos.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmonyos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: HarmonyOS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check that the project stays unsigned
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          try {
+            const profile = JSON.parse(readFileSync('apps/harmonyos/build-profile.json5', 'utf8'))
+            const configs = profile.app.signingConfigs
+            if (!Array.isArray(configs) || configs.length !== 0) throw new Error()
+          } catch {
+            console.error('Keep build-profile.json5 valid JSON with an empty app.signingConfigs array.')
+            process.exit(1)
+          }
+          JS
+      - name: Test HarmonyOS kit
+        run: npm --offline --ignore-scripts test --prefix apps/harmonyos/yuyu_kit
+      - name: Check HarmonyOS strings
+        run: node tools/yuyu/harmonyos-strings.mjs --check
+      - name: Check Bot monster data
+        run: node tools/yuyu/bot-monsters.mjs --check
+      - name: Check client branding
+        run: node tools/yuyu/check-leaks.mjs

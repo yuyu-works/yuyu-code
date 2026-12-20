@@ -25,6 +25,11 @@ func (l *rate) set(perSecond int64) {
 }
 
 func (l *rate) reserve(n int, now time.Time) time.Duration {
+	return l.reserveWithin(n, now, 0)
+}
+
+// A reservation beyond the queue deadline must not delay other streams.
+func (l *rate) reserveWithin(n int, now time.Time, limit time.Duration) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.perSecond <= 0 {
@@ -33,15 +38,28 @@ func (l *rate) reserve(n int, now time.Time) time.Duration {
 	if earliest := now.Add(-rateBurst); l.free.Before(earliest) {
 		l.free = earliest
 	}
-	l.free = l.free.Add(time.Duration(float64(n) / float64(l.perSecond) * float64(time.Second)))
-	return l.free.Sub(now)
+	next := l.free.Add(time.Duration(float64(n) / float64(l.perSecond) * float64(time.Second)))
+	delay := next.Sub(now)
+	if limit <= 0 || delay <= limit {
+		l.free = next
+	}
+	return delay
 }
 
 // wait holds a message of n bytes back until its turn; false when dead closed first.
 func (l *rate) wait(n int, dead <-chan struct{}) bool {
 	d := l.reserve(n, time.Now())
+	return waitForRate(d, dead)
+}
+
+func waitForRate(d time.Duration, dead <-chan struct{}) bool {
 	if d <= 0 {
-		return true
+		select {
+		case <-dead:
+			return false
+		default:
+			return true
+		}
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()

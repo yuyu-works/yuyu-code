@@ -1381,6 +1381,16 @@ private fun buildSettingsIndex(
     )
     add(
         SettingIndexEntry(
+            id = "set/voice",
+            title = if (YuyuStrings.isChinese()) "语音输入" else "Voice input",
+            subtitle = if (YuyuStrings.isChinese()) "我 › 系统识别和火山引擎" else "You › System recognition and Volcengine",
+            keywords = listOf("voice", "dictation", "speech", "microphone", "volcengine", "doubao", "语音", "麦克风", "火山", "豆包"),
+            icon = YuyuIcon.Mic,
+            route = AppRoute.YouPage(YouSubPage.VoiceInput),
+        ),
+    )
+    add(
+        SettingIndexEntry(
             id = "set/appearance",
             title = YuyuStrings.t("Appearance"),
             subtitle = YuyuStrings.t("You › Theme, dark mode and text size"),

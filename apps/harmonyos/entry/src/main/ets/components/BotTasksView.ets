@@ -1,0 +1,1767 @@
+// Bot Tasks view + BotTaskDetailSheet + BotMoveRequestSheet + BotNotDoneSheet + BotDoneIssuesSheet —
+// 1:1 port of Kettu for iOS BotTasksView.swift (PRs #130, #138, #142):
+// - Slot / daily usage bar + per-chat filter chips.
+// - Forward-flow sections: Needs you (grant asks + channel reply waits + waiting requests + deliveries),
+//   Running (+ running handoffs), Queued (Move to front), Waiting for computer (Move host sheet),
+//   Done today (swipe Dismiss + Toast Undo).
+// - Floating Liquid Glass Not-Done bottom dock (1 item inline with Retry/Restart/Dismiss,
+//   2+ collapsed summary bar -> BotNotDoneSheet).
+// - 7-day grouped history sheet (All / Not done filter, By day / By chat grouping).
+// - Full BotTaskDetailSheet with status, project/host/agent/branch, delivery block, error, and actions.
+
+import {
+  botDeliveryAwaitsAction,
+  botRequestAwaitsDeliveryAction,
+  botRequestCanArchive,
+  botRequestOneLineError,
+  buildBotTaskSections,
+  groupDoneBotRequestsByChat,
+  groupDoneBotRequestsByDay,
+} from '@yuyu/kit';
+import type {
+  BotChannelReplyWait,
+  BotDeliveryAction,
+  BotDoneChatSection,
+  BotDoneDaySection,
+  BotGrantAsk,
+  BotHandoffView,
+  BotHostTarget,
+  BotRequest,
+  BotResolvedChatInfo,
+  BotTaskSections,
+  BotView,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import {
+  botV2Strings,
+  doneDayTitleText,
+  grantLevelShort,
+  notDoneDockSummaryText,
+  notDoneMetaLineText,
+  notDoneSingleSubtitleText,
+  relativeTimeText,
+  requestEndTs,
+  requestStatusBadge,
+  resolveDoneChatOrigin,
+} from '../theme/BotV2Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { BotSourceBadge } from './BotBadges';
+import {
+  BotDeliveryDetailBlock,
+  BotDetailEmptyStage,
+  BotGrantLevelPill,
+  BotNotDoneStatusDot,
+  BotSshLevelPill,
+} from './BotV2Parts';
+import { YuyuIcon } from './YuyuIcon';
+import { TurnDots } from './TurnDots';
+
+// MARK: Task Detail Modal Sheet
+
+@Component
+export struct BotTaskDetailSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop request: BotRequest;
+  @Prop earlierAttempts: BotRequest[] = [];
+  @Prop online: boolean = true;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  @State busy: boolean = false;
+  @State actionError: string = '';
+  @State showMoveSheet: boolean = false;
+  onDismiss: () => void = () => {};
+  onOpenSession: (fullSessionId: string) => void = () => {};
+
+  private liveReq(): BotRequest {
+    const found = this.store.botRequests.find((r: BotRequest): boolean =>
+      r.hostId === this.hostId && r.id === this.request.id);
+    return found ?? this.request;
+  }
+
+  private fullWorkSessionId(): string {
+    const req = this.liveReq();
+    if (req.sessionId === undefined || req.sessionId.length === 0) return '';
+    const targetHostId = (req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0)
+      ? req.targetHostId : this.hostId;
+    return `${targetHostId}/${req.sessionId}`;
+  }
+
+  private async runDeliveryAction(action: BotDeliveryAction): Promise<void> {
+    if (this.busy || !this.online) return;
+    this.busy = true;
+    this.actionError = '';
+    try {
+      await this.store.botDeliveryAction(this.hostId, this.liveReq().id, action);
+    } catch (error) {
+      this.actionError = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async runRetry(): Promise<void> {
+    if (this.busy || !this.online) return;
+    this.busy = true;
+    this.actionError = '';
+    try {
+      await this.store.retryBotRequest(this.hostId, this.liveReq().id);
+    } catch (error) {
+      this.actionError = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async runCancel(): Promise<void> {
+    if (this.busy || !this.online) return;
+    this.busy = true;
+    this.actionError = '';
+    try {
+      await this.store.cancelBotRequest(this.hostId, this.liveReq().id);
+    } catch (error) {
+      this.actionError = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async runDismissArchive(): Promise<void> {
+    if (this.busy || !this.online) return;
+    const reqId = this.liveReq().id;
+    this.busy = true;
+    try {
+      await this.store.archiveBotRequests(this.hostId, [reqId]);
+      const s = botV2Strings(this.lang);
+      this.store.showToast(s.dismissedOneToast, s.undo, (): void => {
+        void this.store.unarchiveBotRequests(this.hostId, [reqId]).catch(() => {});
+      }, 'archive');
+      this.onDismiss();
+    } catch (error) {
+      this.actionError = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async runCopyAsMine(): Promise<void> {
+    const req = this.liveReq();
+    if (this.busy || !this.online || req.sessionId === undefined || req.sessionId.length === 0) return;
+    const targetHostId = (req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0)
+      ? req.targetHostId : this.hostId;
+    this.busy = true;
+    this.actionError = '';
+    try {
+      const copied = await this.store.copyBotWorkAsMySession(targetHostId, req.sessionId);
+      this.store.showToast(botV2Strings(this.lang).copiedAsMineToast, '', undefined, 'copy');
+      this.onDismiss();
+      if (copied.session.id.length > 0) {
+        const destHost = copied.hostId !== null && copied.hostId.length > 0 ? copied.hostId : targetHostId;
+        this.onOpenSession(`${destHost}/${copied.session.id}`);
+      }
+    } catch (error) {
+      this.actionError = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private progressStageIndex(req: BotRequest): number {
+    // 0: Received, 1: Worktree, 2: Work, 3: Self-check, 4: Deliver
+    if (req.status === 'delivered') return 4;
+    if (req.delivery !== undefined) return 4;
+    if (req.status === 'waiting_user') return 3;
+    if (req.status === 'running') return 2;
+    if (req.branch !== undefined && req.branch.length > 0) return 1;
+    return 0;
+  }
+
+  private sourceSummary(req: BotRequest): string {
+    const s = botV2Strings(this.lang);
+    switch (req.source.kind) {
+      case 'channel': return req.source.channelTitle ?? s.sourceChannel;
+      case 'webhook': return s.sourceWebhook;
+      case 'routine': return s.sourceRoutine;
+      case 'handoff': return s.sourceHandoff;
+      default: return s.sourceYou;
+    }
+  }
+
+  @Builder
+  private ProgressTimeline(req: BotRequest) {
+    Column({ space: 6 }) {
+      Row({ space: 4 }) {
+        ForEach(
+          [
+            botV2Strings(this.lang).progressReceived,
+            botV2Strings(this.lang).progressWorktree,
+            botV2Strings(this.lang).progressWork,
+            botV2Strings(this.lang).progressSelfCheck,
+            botV2Strings(this.lang).progressDeliver,
+          ] as string[],
+          (stepLabel: string, idx: number) => {
+            Column({ space: 4 }) {
+              Row() {
+                Column()
+                  .height(3)
+                  .layoutWeight(1)
+                  .borderRadius(2)
+                  .backgroundColor(idx <= this.progressStageIndex(req)
+                    ? (req.status === 'failed' || req.status === 'expired'
+                      ? this.palette.dangerStrong
+                      : (req.status === 'delivered' ? this.palette.ok : this.palette.control))
+                    : this.palette.line);
+              }
+              .width('100%');
+              Text(stepLabel)
+                .fontSize(scaledFont(10, this.store.textSizeIndex))
+                .fontWeight(idx === this.progressStageIndex(req) ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(idx <= this.progressStageIndex(req) ? this.palette.ink : this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Center);
+          },
+          (label: string, idx: number): string => `prog-${idx}-${label}`,
+        );
+      }
+      .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 10, bottom: 8 })
+    .backgroundColor(this.palette.subtle)
+    .borderRadius(12);
+  }
+
+  @Builder
+  private MetaRow(label: string, value: string, mono: boolean = false) {
+    if (value.length > 0) {
+      Row({ space: 10 }) {
+        Text(label)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .width(86);
+        Text(value)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontFamily(mono ? MONO_FONT_FAMILY : '')
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top);
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => this.onDismiss());
+
+      Column({ space: 0 }) {
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10, bottom: 8 });
+
+        Row({ space: 8 }) {
+          Text(botV2Strings(this.lang).taskDetails)
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          Text(requestStatusBadge(this.liveReq().status, this.palette, this.lang).text)
+            .fontSize(scaledFont(11, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(requestStatusBadge(this.liveReq().status, this.palette, this.lang).ink)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(requestStatusBadge(this.liveReq().status, this.palette, this.lang).tint)
+            .borderRadius(999);
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onDismiss());
+        }
+        .width('100%')
+        .padding({ left: 18, right: 16, bottom: 10 });
+
+        Scroll() {
+          Column({ space: 12 }) {
+            Text(this.liveReq().title.length > 0 ? this.liveReq().title : this.liveReq().projectName)
+              .fontSize(scaledFont(16, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .width('100%');
+
+            if (this.liveReq().prompt.length > 0 && this.liveReq().prompt !== this.liveReq().title) {
+              Text(this.liveReq().prompt)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .width('100%')
+                .padding(11)
+                .backgroundColor(this.palette.subtle)
+                .borderRadius(12);
+            }
+
+            this.ProgressTimeline(this.liveReq());
+
+            Column({ space: 6 }) {
+              this.MetaRow(botV2Strings(this.lang).metaFrom, this.sourceSummary(this.liveReq()));
+              this.MetaRow(
+                botV2Strings(this.lang).metaWhere,
+                `${this.liveReq().workspace === true ? botV2Strings(this.lang).filesTab : this.liveReq().projectName} · ${this.liveReq().targetHostName}`,
+              );
+              this.MetaRow(botV2Strings(this.lang).metaWorktree, this.liveReq().branch ?? '', true);
+              this.MetaRow(
+                botV2Strings(this.lang).metaWho,
+                this.store.agentNameForHost(this.liveReq().targetHostId ?? this.hostId, this.liveReq().agentId),
+              );
+              this.MetaRow(
+                botV2Strings(this.lang).metaLevel,
+                this.liveReq().level !== undefined ? grantLevelShort(this.liveReq().level!, this.lang) : '',
+              );
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(13);
+
+            if (this.liveReq().summary !== undefined && this.liveReq().summary!.trim().length > 0) {
+              Column({ space: 4 }) {
+                Text(botV2Strings(this.lang).summaryLabel)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3);
+                Text(this.liveReq().summary!.trim())
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .width('100%');
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(12)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(13);
+            }
+
+            if (this.liveReq().delivery !== undefined) {
+              BotDeliveryDetailBlock({
+                delivery: this.liveReq().delivery!,
+                branch: this.liveReq().branch ?? '',
+                busy: this.busy,
+                disabledState: !this.online,
+                palette: this.palette,
+                lang: this.lang,
+                textSizeIndex: this.store.textSizeIndex,
+                reduceMotion: this.store.reduceMotion,
+                onAction: (action: BotDeliveryAction): void => { void this.runDeliveryAction(action); },
+              });
+            }
+
+            if ((this.liveReq().error ?? '').trim().length > 0) {
+              Column({ space: 4 }) {
+                Text(botV2Strings(this.lang).errorDetails)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.dangerStrong);
+                Text(this.liveReq().error!.trim())
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.danger)
+                  .width('100%');
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(12)
+              .backgroundColor(this.palette.dangerTint)
+              .borderRadius(13);
+            }
+
+            if (this.earlierAttempts.length > 0) {
+              Column({ space: 6 }) {
+                Text(botV2Strings(this.lang).earlierAttempts.replace('{n}', String(this.earlierAttempts.length)))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3);
+                ForEach(this.earlierAttempts, (att: BotRequest) => {
+                  Row({ space: 8 }) {
+                    Text(`#${att.attempt ?? 1}`)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink3);
+                    Text(requestStatusBadge(att.status, this.palette, this.lang).text)
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontColor(requestStatusBadge(att.status, this.palette, this.lang).ink);
+                    Text(botRequestOneLineError(att) ?? relativeTimeText(requestEndTs(att), this.lang))
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1);
+                  }
+                  .width('100%');
+                }, (att: BotRequest): string => `att-${att.id}`);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(12)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(13);
+            }
+
+            if (this.actionError.length > 0) {
+              Text(this.actionError)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.danger)
+                .width('100%');
+            }
+
+            // Action buttons
+            Column({ space: 8 }) {
+              if (this.fullWorkSessionId().length > 0) {
+                Row({ space: 8 }) {
+                  Button(botV2Strings(this.lang).openWorkSession, { type: ButtonType.Normal })
+                    .layoutWeight(1)
+                    .height(42)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk)
+                    .backgroundColor(this.palette.primaryBg)
+                    .borderRadius(12)
+                    .onClick((): void => {
+                      const fid = this.fullWorkSessionId();
+                      this.onDismiss();
+                      this.onOpenSession(fid);
+                    });
+
+                  Button(botV2Strings(this.lang).copyAsMineAction, { type: ButtonType.Normal })
+                    .height(42)
+                    .padding({ left: 12, right: 12 })
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.busy)
+                    .onClick((): void => { void this.runCopyAsMine(); });
+                }
+                .width('100%');
+              }
+
+              Row({ space: 8 }) {
+                if (this.liveReq().status === 'waiting_host' || this.liveReq().status === 'failed' ||
+                  this.liveReq().status === 'expired' || this.liveReq().status === 'approval_timeout') {
+                  Button(
+                    this.liveReq().status === 'waiting_host'
+                      ? botV2Strings(this.lang).dispatchNow
+                      : botV2Strings(this.lang).retry,
+                    { type: ButtonType.Normal },
+                  )
+                    .layoutWeight(1)
+                    .height(40)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.busy)
+                    .onClick((): void => { void this.runRetry(); });
+                }
+
+                if (this.liveReq().status === 'waiting_host') {
+                  Button(botV2Strings(this.lang).moveComputer, { type: ButtonType.Normal })
+                    .layoutWeight(1)
+                    .height(40)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.busy)
+                    .onClick((): void => { this.showMoveSheet = true; });
+                }
+
+                if (this.liveReq().status === 'queued' || this.liveReq().status === 'running' ||
+                  this.liveReq().status === 'waiting_host' || this.liveReq().status === 'waiting_user') {
+                  Button(botV2Strings(this.lang).stopAction, { type: ButtonType.Normal })
+                    .layoutWeight(1)
+                    .height(40)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.dangerStrong)
+                    .backgroundColor(this.palette.dangerTint)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.busy)
+                    .onClick((): void => { void this.runCancel(); });
+                }
+
+                if (botRequestCanArchive(this.liveReq())) {
+                  Button(botV2Strings(this.lang).dismiss, { type: ButtonType.Normal })
+                    .layoutWeight(1)
+                    .height(40)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink2)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(12)
+                    .enabled(this.online && !this.busy)
+                    .onClick((): void => { void this.runDismissArchive(); });
+                }
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .padding({ top: 4 });
+          }
+          .width('100%')
+          .padding({ left: 18, right: 18, bottom: 24 + this.bottomInset });
+        }
+        .scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: 540 });
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+
+      if (this.showMoveSheet) {
+        BotMoveRequestSheet({
+          store: this.store,
+          hostId: this.hostId,
+          request: this.liveReq(),
+          palette: this.palette,
+          lang: this.lang,
+          onDismiss: (): void => { this.showMoveSheet = false; },
+        });
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
+
+// MARK: Move Waiting-Host Request Sheet
+
+@Component
+export struct BotMoveRequestSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop request: BotRequest;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @State busy: boolean = false;
+  @State errorMsg: string = '';
+  onDismiss: () => void = () => {};
+
+  private hostTargets(): BotHostTarget[] {
+    return (this.store.botTargetsByHost[this.hostId] ?? [])
+      .filter((t: BotHostTarget): boolean => t.online);
+  }
+
+  private async pickHost(targetHostId: string | null): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.errorMsg = '';
+    try {
+      await this.store.moveBotRequest(this.hostId, this.request.id, targetHostId);
+      this.onDismiss();
+    } catch (error) {
+      this.errorMsg = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => this.onDismiss());
+
+      Column({ space: 10 }) {
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10 });
+
+        Row() {
+          Text(botV2Strings(this.lang).moveToComputerTitle)
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onDismiss());
+        }
+        .width('100%')
+        .padding({ left: 18, right: 16 });
+
+        if (this.errorMsg.length > 0) {
+          Text(this.errorMsg)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontColor(this.palette.danger)
+            .padding({ left: 18, right: 18 })
+            .width('100%');
+        }
+
+        Column({ space: 6 }) {
+          // Current computer row with "Now" badge
+          Row({ space: 10 }) {
+            YuyuIcon({ icon: 'computer', iconSize: 16, tint: this.palette.ink3 });
+            Column({ space: 1 }) {
+              Text(this.request.targetHostName.length > 0 ? this.request.targetHostName : this.hostId)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+              Text(botV2Strings(this.lang).currentComputerLabel)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+            Text(botV2Strings(this.lang).nowBadge)
+              .fontSize(scaledFont(11, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink2)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor(this.palette.card)
+              .borderRadius(999)
+              .border({ width: 0.5, color: this.palette.line });
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(13)
+          .opacity(0.75);
+
+          ForEach(this.hostTargets(), (t: BotHostTarget) => {
+            Row({ space: 10 }) {
+              YuyuIcon({ icon: t.platform === 'win32' ? 'windows' : 'computer', iconSize: 16, tint: this.palette.ink2 });
+              Column({ space: 1 }) {
+                Text(t.name)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+                if (t.isSelf) {
+                  Text(botV2Strings(this.lang).homeComputerBadge)
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+              YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(13)
+            .enabled(!this.busy)
+            .onClick((): void => { void this.pickHost(t.isSelf ? null : t.hostId); });
+          }, (t: BotHostTarget): string => `mh-${t.hostId ?? 'self'}`);
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
+
+// MARK: Not-Done Issues Sheet
+
+@Component
+struct BotNotDoneSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop requests: BotRequest[] = [];
+  @Prop online: boolean = true;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @State busyId: string = '';
+  onDismiss: () => void = () => {};
+  onInspect: (req: BotRequest) => void = () => {};
+  onArchiveIds: (ids: string[]) => Promise<void> = async () => {};
+
+  private async retryOne(req: BotRequest): Promise<void> {
+    if (this.busyId.length > 0 || !this.online) return;
+    this.busyId = req.id;
+    try {
+      await this.store.retryBotRequest(this.hostId, req.id);
+    } catch { /* ignore */ }
+    this.busyId = '';
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => this.onDismiss());
+
+      Column({ space: 10 }) {
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10 });
+
+        Row({ space: 8 }) {
+          Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.requests.length)))
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          if (this.requests.length > 0 && this.online) {
+            Text(botV2Strings(this.lang).dismissAll)
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .onClick((): void => {
+                const ids = this.requests.map((r: BotRequest): string => r.id);
+                void this.onArchiveIds(ids);
+                this.onDismiss();
+              });
+          }
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onDismiss());
+        }
+        .width('100%')
+        .padding({ left: 18, right: 16 });
+
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(this.requests, (req: BotRequest) => {
+              Column({ space: 7 }) {
+                Row({ space: 8 }) {
+                  BotNotDoneStatusDot({ status: req.status, palette: this.palette });
+                  Column({ space: 2 }) {
+                    Text(req.title.length > 0 ? req.title : req.projectName)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    Text(notDoneMetaLineText(req, this.lang))
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+                }
+                .width('100%')
+                .onClick((): void => {
+                  this.onDismiss();
+                  this.onInspect(req);
+                });
+
+                Row({ space: 8 }) {
+                  if (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout') {
+                    Text(botV2Strings(this.lang).retry)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryInk)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .backgroundColor(this.palette.primaryBg)
+                      .borderRadius(9)
+                      .opacity(this.online && this.busyId.length === 0 ? 1 : 0.45)
+                      .onClick((): void => { void this.retryOne(req); });
+                  }
+                  Text(botV2Strings(this.lang).dismiss)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink2)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .backgroundColor(this.palette.card)
+                    .borderRadius(9)
+                    .border({ width: 0.5, color: this.palette.line })
+                    .opacity(this.online ? 1 : 0.45)
+                    .onClick((): void => { void this.onArchiveIds([req.id]); });
+                }
+                .width('100%');
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(14);
+            }, (req: BotRequest): string => `nd-${req.id}-${req.updatedAt}`);
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
+        }
+        .scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: 460 });
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
+
+// MARK: Last-7-Days Grouped History Sheet (By day / By chat, All / Not done)
+
+@Component
+struct BotDoneIssuesSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop bot: BotView;
+  @Prop requests: BotRequest[] = [];
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @State filterMode: 'all' | 'not_done' = 'all';
+  @State groupMode: 'day' | 'chat' = 'day';
+  onDismiss: () => void = () => {};
+  onInspect: (req: BotRequest) => void = () => {};
+
+  private sevenDayItems(): BotRequest[] {
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return this.requests.filter((r: BotRequest): boolean => {
+      const end = requestEndTs(r);
+      if (end < cutoff) return false;
+      if (r.status === 'running' || r.status === 'queued' || r.status === 'received' ||
+        r.status === 'waiting_user' || r.status === 'waiting_host') return false;
+      if (this.filterMode === 'not_done') {
+        return r.status !== 'delivered';
+      }
+      return true;
+    });
+  }
+
+  private daySections(): BotDoneDaySection[] {
+    return groupDoneBotRequestsByDay(this.sevenDayItems());
+  }
+
+  private chatSections(): BotDoneChatSection[] {
+    return groupDoneBotRequestsByChat(this.sevenDayItems(), (req: BotRequest): BotResolvedChatInfo => {
+      return resolveDoneChatOrigin(
+        req,
+        this.bot,
+        (sid: string): string | undefined => this.store.findSession(`${this.hostId}/${sid}`)?.title,
+        this.lang,
+      );
+    });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => this.onDismiss());
+
+      Column({ space: 10 }) {
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10 });
+
+        Row() {
+          Text(botV2Strings(this.lang).last7Days)
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onDismiss());
+        }
+        .width('100%')
+        .padding({ left: 18, right: 16 });
+
+        // Filter & Grouping controls
+        Row({ space: 8 }) {
+          Row({ space: 3 }) {
+            Text(botV2Strings(this.lang).filterAll)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontWeight(this.filterMode === 'all' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.filterMode === 'all' ? this.palette.ink : this.palette.ink3)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor(this.filterMode === 'all' ? this.palette.card : Color.Transparent)
+              .borderRadius(8)
+              .onClick((): void => { this.filterMode = 'all'; });
+            Text(botV2Strings(this.lang).filterNotDone)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontWeight(this.filterMode === 'not_done' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.filterMode === 'not_done' ? this.palette.ink : this.palette.ink3)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundColor(this.filterMode === 'not_done' ? this.palette.card : Color.Transparent)
+              .borderRadius(8)
+              .onClick((): void => { this.filterMode = 'not_done'; });
+          }
+          .padding(3)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(10);
+
+          Blank();
+
+          Row({ space: 3 }) {
+            Text(botV2Strings(this.lang).byDay)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontWeight(this.groupMode === 'day' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.groupMode === 'day' ? this.palette.ink : this.palette.ink3)
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .backgroundColor(this.groupMode === 'day' ? this.palette.card : Color.Transparent)
+              .borderRadius(8)
+              .onClick((): void => { this.groupMode = 'day'; });
+            Text(botV2Strings(this.lang).byChat)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontWeight(this.groupMode === 'chat' ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.groupMode === 'chat' ? this.palette.ink : this.palette.ink3)
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .backgroundColor(this.groupMode === 'chat' ? this.palette.card : Color.Transparent)
+              .borderRadius(8)
+              .onClick((): void => { this.groupMode = 'chat'; });
+          }
+          .padding(3)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(10);
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16 });
+
+        Scroll() {
+          Column({ space: 12 }) {
+            if (this.sevenDayItems().length === 0) {
+              Text(botV2Strings(this.lang).noHistoryIn7Days)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .padding({ top: 32, bottom: 32 })
+                .width('100%')
+                .textAlign(TextAlign.Center);
+            } else if (this.groupMode === 'day') {
+              ForEach(this.daySections(), (sec: BotDoneDaySection) => {
+                Column({ space: 6 }) {
+                  Text(doneDayTitleText(sec.dayStartMs, this.lang))
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3)
+                    .width('100%');
+                  ForEach(sec.requests, (req: BotRequest) => {
+                    this.HistoryRow(req);
+                  }, (req: BotRequest): string => `hd-${req.id}`);
+                }
+                .width('100%');
+              }, (sec: BotDoneDaySection): string => `day-${sec.dayStartMs}`);
+            } else {
+              ForEach(this.chatSections(), (sec: BotDoneChatSection) => {
+                Column({ space: 6 }) {
+                  Text(sec.title)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3)
+                    .width('100%');
+                  ForEach(sec.requests, (req: BotRequest) => {
+                    this.HistoryRow(req);
+                  }, (req: BotRequest): string => `hc-${req.id}`);
+                }
+                .width('100%');
+              }, (sec: BotDoneChatSection): string => `chat-${sec.id}`);
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
+        }
+        .scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: 480 });
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private HistoryRow(req: BotRequest) {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(req.title.length > 0 ? req.title : req.projectName)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(`${req.projectName} · ${relativeTimeText(requestEndTs(req), this.lang)}`)
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(1);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      Text(requestStatusBadge(req.status, this.palette, this.lang).text)
+        .fontSize(scaledFont(10.5, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(requestStatusBadge(req.status, this.palette, this.lang).ink)
+        .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+        .backgroundColor(requestStatusBadge(req.status, this.palette, this.lang).tint)
+        .borderRadius(999);
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .backgroundColor(this.palette.subtle)
+    .borderRadius(12)
+    .onClick((): void => {
+      this.onDismiss();
+      this.onInspect(req);
+    });
+  }
+}
+
+// MARK: Main BotTasksView
+
+@Component
+export struct BotTasksView {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop bot: BotView;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+
+  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
+  onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
+
+  @State inspectingRequest: BotRequest | null = null;
+  @State movingRequest: BotRequest | null = null;
+  @State notDoneSheetOpen: boolean = false;
+  @State historySheetOpen: boolean = false;
+  @State busyActionId: string = '';
+
+  private hostOnline(): boolean {
+    return this.store.isHostConnected(this.hostId);
+  }
+
+  private allBotRequests(): BotRequest[] {
+    return this.store.requestsForBot(this.hostId, this.bot.id);
+  }
+
+  private filteredRequests(): BotRequest[] {
+    return this.allBotRequests();
+  }
+
+  private sections(): BotTaskSections {
+    return buildBotTaskSections(this.filteredRequests());
+  }
+
+  private grantAsks(): BotGrantAsk[] {
+    return this.bot.grantAsks ?? [];
+  }
+
+  private channelReplies(): BotChannelReplyWait[] {
+    return this.bot.channelReplies ?? [];
+  }
+
+  private runningHandoffs(): BotHandoffView[] {
+    return (this.bot.handoffs ?? []).filter((h: BotHandoffView): boolean => h.status === 'running');
+  }
+
+  private needsYouTotal(): number {
+    return this.grantAsks().length + this.channelReplies().length + this.sections().needsYou.length;
+  }
+
+  private hasAnyLiveContent(): boolean {
+    const sec = this.sections();
+    return this.needsYouTotal() > 0 ||
+      sec.running.length > 0 ||
+      this.runningHandoffs().length > 0 ||
+      sec.queued.length > 0 ||
+      sec.waitingHost.length > 0 ||
+      sec.todayDone.length > 0;
+  }
+
+  private async archiveRequestsWithUndo(ids: string[]): Promise<void> {
+    if (!this.hostOnline() || ids.length === 0) return;
+    try {
+      await this.store.archiveBotRequests(this.hostId, ids);
+      const s = botV2Strings(this.lang);
+      const msg = ids.length === 1
+        ? s.dismissedOneToast
+        : s.dismissedManyToast.replace('{n}', String(ids.length));
+      this.store.showToast(msg, s.undo, (): void => {
+        void this.store.unarchiveBotRequests(this.hostId, ids).catch(() => {});
+      }, 'archive');
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    }
+  }
+
+  private async moveToFront(req: BotRequest): Promise<void> {
+    if (!this.hostOnline() || this.busyActionId.length > 0) return;
+    this.busyActionId = req.id;
+    try {
+      await this.store.moveBotRequestToFront(this.hostId, req.id);
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyActionId = '';
+    }
+  }
+
+  private async retrySingle(req: BotRequest): Promise<void> {
+    if (!this.hostOnline() || this.busyActionId.length > 0) return;
+    this.busyActionId = req.id;
+    try {
+      await this.store.retryBotRequest(this.hostId, req.id);
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyActionId = '';
+    }
+  }
+
+  private openSessionForRequest(req: BotRequest): void {
+    if (req.sessionId !== undefined && req.sessionId.length > 0) {
+      const th = (req.targetHostId !== null && req.targetHostId !== undefined && req.targetHostId.length > 0)
+        ? req.targetHostId : this.hostId;
+      this.onOpenSession(`${th}/${req.sessionId}`);
+    } else {
+      this.inspectingRequest = req;
+    }
+  }
+
+  @Builder
+  private SectionLabel(title: string, count: number, accent: boolean = false) {
+    Row({ space: 6 }) {
+      Text(title)
+        .fontSize(scaledFont(12, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(accent ? this.palette.att : this.palette.ink3);
+      if (count > 0) {
+        Text(String(count))
+          .fontSize(scaledFont(11, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(accent ? this.palette.att : this.palette.ink3);
+      }
+    }
+    .width('100%')
+    .padding({ left: 4, top: 8, bottom: 3 });
+  }
+
+  @Builder
+  private UsageStrip() {
+    Row({ space: 10 }) {
+      Row({ space: 5 }) {
+        Text(this.bot.limits.maxConcurrent !== null
+          ? botV2Strings(this.lang).slotsUsage
+            .replace('{active}', String(this.bot.activeCount))
+            .replace('{max}', String(this.bot.limits.maxConcurrent))
+          : botV2Strings(this.lang).slotsUsageUnlimited
+            .replace('{active}', String(this.bot.activeCount)))
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink2);
+      }
+      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .backgroundColor(this.palette.card)
+      .borderRadius(999)
+      .border({ width: 0.5, color: this.palette.line });
+
+      Row({ space: 5 }) {
+        Text(this.bot.limits.maxDaily !== null
+          ? botV2Strings(this.lang).todayUsage
+            .replace('{used}', String(this.bot.todayCount))
+            .replace('{max}', String(this.bot.limits.maxDaily))
+          : botV2Strings(this.lang).todayUsageUnlimited
+            .replace('{used}', String(this.bot.todayCount)))
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.bot.limits.maxDaily !== null && this.bot.todayCount >= this.bot.limits.maxDaily
+            ? this.palette.warning
+            : this.palette.ink2);
+      }
+      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .backgroundColor(this.palette.card)
+      .borderRadius(999)
+      .border({ width: 0.5, color: this.palette.line });
+
+      Blank();
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private RequestCard(req: BotRequest, trailingMode: 'none' | 'queue' | 'waiting_host' | 'done') {
+    Row({ space: 10 }) {
+      if (req.status === 'running') {
+        TurnDots({
+          phase: 'chase',
+          color: this.palette.online,
+          dotGridSize: 13,
+          reduceMotion: this.store.reduceMotion,
+        });
+      } else if (req.status === 'waiting_user' || botRequestAwaitsDeliveryAction(req)) {
+        Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+      } else if (req.status === 'waiting_host') {
+        YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
+      } else if (req.status === 'queued' || req.status === 'received') {
+        YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.ink3 });
+      } else {
+        YuyuIcon({ icon: 'check-circle', iconSize: 14, tint: this.palette.ok });
+      }
+
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
+          if (req.source.kind !== 'main' && req.source.kind !== 'ui') {
+            BotSourceBadge({
+              kind: req.source.kind,
+              label: req.source.channelShortLabel ?? req.source.channelTitle ?? '',
+              compact: true,
+              palette: this.palette,
+              lang: this.lang,
+              isDark: this.isDark,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }
+          Text(req.title.length > 0 ? req.title : req.projectName)
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+        }
+        .width('100%');
+
+        Text(`${req.workspace === true ? botV2Strings(this.lang).botSpace : req.projectName} · ${req.targetHostName} · ${relativeTimeText(req.updatedAt, this.lang)}`)
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      if (trailingMode === 'queue' && this.hostOnline()) {
+        Text(botV2Strings(this.lang).moveToFront)
+          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .backgroundColor(this.palette.controlTint)
+          .borderRadius(8)
+          .onClick((): void => { void this.moveToFront(req); });
+      } else if (trailingMode === 'waiting_host' && this.hostOnline()) {
+        Text(botV2Strings(this.lang).moveComputer)
+          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.warning)
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .backgroundColor(this.palette.warningTint)
+          .borderRadius(8)
+          .onClick((): void => { this.movingRequest = req; });
+      } else {
+        if (botRequestAwaitsDeliveryAction(req)) {
+          Text(botV2Strings(this.lang).deliveryReadyBadge)
+            .fontSize(scaledFont(10.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.att)
+            .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+            .backgroundColor(this.palette.attTint)
+            .borderRadius(999);
+        }
+        YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+    .backgroundColor(this.palette.card)
+    .borderRadius(14)
+    .border({
+      width: (req.status === 'waiting_user' || botRequestAwaitsDeliveryAction(req)) ? 1 : 0.5,
+      color: (req.status === 'waiting_user' || botRequestAwaitsDeliveryAction(req)) ? this.palette.attRing : this.palette.line,
+    })
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => {
+      if (req.delivery !== undefined && botDeliveryAwaitsAction(req.delivery)) {
+        this.inspectingRequest = req;
+      } else if (trailingMode === 'done') {
+        this.inspectingRequest = req;
+      } else {
+        this.openSessionForRequest(req);
+      }
+    });
+  }
+
+  @Builder
+  private DoneSwipeDismiss(req: BotRequest) {
+    Row() {
+      Button(botV2Strings(this.lang).dismiss, { type: ButtonType.Normal })
+        .fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(this.palette.ink3)
+        .borderRadius(12)
+        .height('100%')
+        .padding({ left: 12, right: 12 })
+        .onClick((): void => { void this.archiveRequestsWithUndo([req.id]); });
+    }
+    .padding({ left: 8 })
+    .height('100%');
+  }
+
+  @Builder
+  private NotDoneBottomDock() {
+    if (this.sections().notDone.length === 1) {
+      Column() {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            BotNotDoneStatusDot({ status: this.sections().notDone[0].status, palette: this.palette });
+            Column({ space: 2 }) {
+              Text(this.sections().notDone[0].title.length > 0
+                ? this.sections().notDone[0].title : this.sections().notDone[0].projectName)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(notDoneSingleSubtitleText(this.sections().notDone[0], this.lang))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            .onClick((): void => { this.inspectingRequest = this.sections().notDone[0]; });
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          Row({ space: 8 }) {
+            if (this.sections().notDone[0].status === 'failed' ||
+              this.sections().notDone[0].status === 'expired' ||
+              this.sections().notDone[0].status === 'approval_timeout') {
+              Button(botV2Strings(this.lang).retry, { type: ButtonType.Normal })
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryInk)
+                .backgroundColor(this.palette.primaryBg)
+                .borderRadius(10)
+                .enabled(this.hostOnline() && this.busyActionId.length === 0)
+                .onClick((): void => { void this.retrySingle(this.sections().notDone[0]); });
+            }
+            Button(botV2Strings(this.lang).dismiss, { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(10)
+              .enabled(this.hostOnline())
+              .onClick((): void => { void this.archiveRequestsWithUndo([this.sections().notDone[0].id]); });
+          }
+          .width('100%');
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+        .borderRadius(20)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+          inactiveColor: this.palette.tray,
+        })
+        .border({ width: 0.75, color: this.palette.dangerBorder })
+        .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 });
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, bottom: 14 + this.bottomInset });
+    } else if (this.sections().notDone.length > 1) {
+      Column() {
+        Row({ space: 9 }) {
+          Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.dangerStrong);
+          Column({ space: 1 }) {
+            Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.sections().notDone.length)))
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            Text(notDoneDockSummaryText(this.sections().notDone, this.lang))
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+          YuyuIcon({ icon: 'chevron-up', iconSize: 13, tint: this.palette.ink3 });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(20)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+          inactiveColor: this.palette.tray,
+        })
+        .border({ width: 0.75, color: this.palette.dangerBorder })
+        .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#18000000', offsetY: 4 })
+        .onClick((): void => { this.notDoneSheetOpen = true; });
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, bottom: 14 + this.bottomInset });
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      List({ space: 8 }) {
+        // 1. Waiting for you
+        if (this.needsYouTotal() > 0) {
+          ListItem() {
+            this.SectionLabel(botV2Strings(this.lang).waitingForYou, this.needsYouTotal(), true);
+          }
+
+          ForEach(this.grantAsks(), (ask: BotGrantAsk) => {
+            ListItem() {
+              Row({ space: 9 }) {
+                Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+                Column({ space: 2 }) {
+                  Text(ask.ssh !== undefined
+                    ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
+                    : (ask.registerProjectOnly === true
+                      ? `${botV2Strings(this.lang).registerProjectAskTitle}: ${ask.projectName ?? ask.hostName}`
+                      : (ask.projectName ?? ask.hostName)))
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .maxLines(1);
+                  Text(ask.hostName)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start);
+                if (ask.ssh !== undefined) {
+                  BotSshLevelPill({
+                    level: ask.ssh.level,
+                    palette: this.palette,
+                    lang: this.lang,
+                    textSizeIndex: this.store.textSizeIndex,
+                  });
+                } else {
+                  BotGrantLevelPill({
+                    level: ask.level,
+                    palette: this.palette,
+                    lang: this.lang,
+                    textSizeIndex: this.store.textSizeIndex,
+                  });
+                }
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.palette.card)
+              .borderRadius(14)
+              .border({ width: 1, color: this.palette.attRing })
+              .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
+            }
+          }, (ask: BotGrantAsk): string => `ga-${ask.id}`);
+
+          ForEach(this.channelReplies(), (rep: BotChannelReplyWait) => {
+            ListItem() {
+              Row({ space: 9 }) {
+                Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+                Column({ space: 2 }) {
+                  Text(botV2Strings(this.lang).replyAwaitingReview)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  Text(rep.chatTitle)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start);
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.palette.card)
+              .borderRadius(14)
+              .border({ width: 1, color: this.palette.attRing })
+              .onClick((): void => this.onOpenChat(this.hostId, this.bot.id, rep.chatId));
+            }
+          }, (rep: BotChannelReplyWait): string => `cr-${rep.id}`);
+
+          ForEach(this.sections().needsYou, (req: BotRequest) => {
+            ListItem() {
+              this.RequestCard(req, 'none');
+            }
+          }, (req: BotRequest): string => `ny-${req.id}-${req.updatedAt}`);
+        }
+
+        // 2. Working
+        if (this.sections().running.length > 0 || this.runningHandoffs().length > 0) {
+          ListItem() {
+            this.SectionLabel(
+              botV2Strings(this.lang).workingHeader,
+              this.sections().running.length + this.runningHandoffs().length,
+            );
+          }
+
+          ForEach(this.sections().running, (req: BotRequest) => {
+            ListItem() {
+              this.RequestCard(req, 'none');
+            }
+          }, (req: BotRequest): string => `rn-${req.id}-${req.updatedAt}`);
+
+          ForEach(this.runningHandoffs(), (ho: BotHandoffView) => {
+            ListItem() {
+              Row({ space: 9 }) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.online,
+                  dotGridSize: 12,
+                  reduceMotion: this.store.reduceMotion,
+                });
+                Column({ space: 2 }) {
+                  Text(ho.title)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .maxLines(1);
+                  Text(relativeTimeText(ho.createdAt, this.lang))
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start);
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.palette.card)
+              .borderRadius(14)
+              .border({ width: 0.5, color: this.palette.line });
+            }
+          }, (ho: BotHandoffView): string => `ho-${ho.id}`);
+        }
+
+        // 3. Queued
+        if (this.sections().queued.length > 0) {
+          ListItem() {
+            this.SectionLabel(botV2Strings(this.lang).queuedHeader, this.sections().queued.length);
+          }
+          ForEach(this.sections().queued, (req: BotRequest) => {
+            ListItem() {
+              this.RequestCard(req, 'queue');
+            }
+          }, (req: BotRequest): string => `qd-${req.id}-${req.updatedAt}`);
+        }
+
+        // 4. Waiting for a computer
+        if (this.sections().waitingHost.length > 0) {
+          ListItem() {
+            this.SectionLabel(botV2Strings(this.lang).waitingComputerHeader, this.sections().waitingHost.length);
+          }
+          ForEach(this.sections().waitingHost, (req: BotRequest) => {
+            ListItem() {
+              this.RequestCard(req, 'waiting_host');
+            }
+          }, (req: BotRequest): string => `wh-${req.id}-${req.updatedAt}`);
+        }
+
+        // 5. Today (with swipe Dismiss + Undo)
+        if (this.sections().todayDone.length > 0) {
+          ListItem() {
+            this.SectionLabel(botV2Strings(this.lang).todayHeader, this.sections().todayDone.length);
+          }
+          ForEach(this.sections().todayDone, (req: BotRequest) => {
+            ListItem() {
+              this.RequestCard(req, 'done');
+            }
+            .swipeAction({
+              end: { builder: (): void => { this.DoneSwipeDismiss(req); } },
+            });
+          }, (req: BotRequest): string => `td-${req.id}-${req.updatedAt}`);
+        }
+
+        // Empty stage when nothing live
+        if (!this.hasAnyLiveContent()) {
+          ListItem() {
+            BotDetailEmptyStage({
+              icon: 'task-daily',
+              title: this.allBotRequests().length === 0
+                ? botV2Strings(this.lang).noTasksYet
+                : botV2Strings(this.lang).noActiveWork,
+              description: this.sections().notDone.length > 0
+                ? botV2Strings(this.lang).notDoneBelow
+                : botV2Strings(this.lang).noTasksYetBody.replace('{name}', this.bot.name),
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }
+        }
+
+        // Footer: N today · M working · Work record › + 7-day history
+        ListItem() {
+          Column({ space: 0 }) {
+            Row({ space: 8 }) {
+              Text(botV2Strings(this.lang).todayAndWorkingSummary
+                .replace('{today}', String(this.bot.todayCount))
+                .replace('{working}', String(this.bot.activeCount)))
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .layoutWeight(1);
+              Row({ space: 3 }) {
+                Text(botV2Strings(this.lang).workRecord)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control);
+                YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .alignItems(VerticalAlign.Center)
+            .onClick((): void => this.onOpenWorkRecord(this.hostId, this.bot.id));
+
+            if (this.sections().weekCount > 0) {
+              Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+              Row({ space: 10 }) {
+                YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.ink3 });
+                Text(`${botV2Strings(this.lang).last7Days} · ${botV2Strings(this.lang).endedViewByDayOrChat.replace('{n}', String(this.sections().weekCount))}`)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
+                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .onClick((): void => { this.historySheetOpen = true; });
+            }
+          }
+          .width('100%')
+          .backgroundColor(this.palette.card)
+          .borderRadius(14)
+          .border({ width: 0.5, color: this.palette.line })
+          .margin({ top: 10 });
+        }
+
+        ListItem() {
+          Column().height((this.sections().notDone.length > 0 ? 112 : 28) + this.bottomInset);
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 14, right: 14, top: 8 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring);
+
+      // Floating Liquid Glass Not-Done bottom dock
+      this.NotDoneBottomDock();
+
+      if (this.inspectingRequest !== null) {
+        BotTaskDetailSheet({
+          store: this.store,
+          hostId: this.hostId,
+          request: this.inspectingRequest,
+          online: this.hostOnline(),
+          palette: this.palette,
+          lang: this.lang,
+          isDark: this.isDark,
+          onDismiss: (): void => { this.inspectingRequest = null; },
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+        });
+      }
+
+      if (this.movingRequest !== null) {
+        BotMoveRequestSheet({
+          store: this.store,
+          hostId: this.hostId,
+          request: this.movingRequest,
+          palette: this.palette,
+          lang: this.lang,
+          onDismiss: (): void => { this.movingRequest = null; },
+        });
+      }
+
+      if (this.notDoneSheetOpen) {
+        BotNotDoneSheet({
+          store: this.store,
+          hostId: this.hostId,
+          requests: this.sections().notDone,
+          online: this.hostOnline(),
+          palette: this.palette,
+          lang: this.lang,
+          onDismiss: (): void => { this.notDoneSheetOpen = false; },
+          onInspect: (req: BotRequest): void => { this.inspectingRequest = req; },
+          onArchiveIds: (ids: string[]): Promise<void> => this.archiveRequestsWithUndo(ids),
+        });
+      }
+
+      if (this.historySheetOpen) {
+        BotDoneIssuesSheet({
+          store: this.store,
+          hostId: this.hostId,
+          bot: this.bot,
+          requests: this.filteredRequests(),
+          palette: this.palette,
+          lang: this.lang,
+          onDismiss: (): void => { this.historySheetOpen = false; },
+          onInspect: (req: BotRequest): void => { this.inspectingRequest = req; },
+        });
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
