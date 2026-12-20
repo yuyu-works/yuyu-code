@@ -96,6 +96,7 @@ interface Connection {
 }
 
 const HANDSHAKE_MS = 15_000
+const ACCEPT_HEADROOM = 2
 
 /** A registration is shared only by viewers of this host on the same node. */
 export class RdRelay {
@@ -279,6 +280,8 @@ export class RdRelay {
       }
       const accept = (token: string): void => {
         if (!host || !ready || !matches(grant, this.catalog.rdCurrent(grant.id))) return stop()
+        // Count sockets from creation through close, including handshakes and teardown.
+        if (accepted.size >= grant.maxStreams + ACCEPT_HEADROOM) return
         const device = openRelaySocket(
           relaySocketUrl(grant.url, path + '/accept/' + token),
           grant.pin,

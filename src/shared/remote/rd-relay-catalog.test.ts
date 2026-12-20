@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import vector from './rd-relay-vectors.json'
 import { decodeRelayBytes, encodeRelayBytes, rdNodeToken, rdRelaySession } from './relay'
@@ -111,6 +112,26 @@ describe('the Remote Desktop sponsor marker', () => {
 })
 
 describe('credential scope before disclosure', () => {
+  it('agrees with iOS and Android on key IDs and node aliases', () => {
+    const file = new URL(
+      '../../../apps/ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/rd-token-fields.json',
+      import.meta.url,
+    )
+    const cases = JSON.parse(readFileSync(file, 'utf8')) as {
+      name: string
+      fields: Record<string, unknown>
+      valid: boolean
+    }[]
+    const signature = encodeRelayBytes(new Uint8Array(64).fill(1))
+    expect(cases.length).toBeGreaterThan(0)
+    for (const { name, fields, valid } of cases) {
+      const claims = { ...fields, n: id, rd: generation, i: now, e: expiresAt }
+      const payload = encodeRelayBytes(new TextEncoder().encode(JSON.stringify(claims)))
+      const entry = { token: `kr2.${payload}.${signature}`, expiresAt }
+      expect(rdNodeToken(entry, id, generation, now) !== null, name).toBe(valid)
+    }
+  })
+
   it('checks the generation, node, aliases and both expiry fields of the signed sample', () => {
     const claims = { account: vector.a, family: vector.f }
     const entry = { token, expiresAt }

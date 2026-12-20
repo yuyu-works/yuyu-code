@@ -29,7 +29,10 @@ import {
   isDestructivePermission,
   isNewMarketListing,
   isNewMarketVersion,
+  isPermissionCancelled,
+  isPlanApproval,
   isRiskyPermission,
+  isSessionApproval,
   isValidPublisherHandle,
   mcpChangeTurnsOn,
   parsePermissionRisk,
@@ -164,6 +167,80 @@ test('settled permissions keep the host decision after the options are cleared',
   const requests = thread.entries.map(entry => entry.permission);
   assert.deepEqual(requests[0].options, []);
   assert.deepEqual(requests.map(permissionWasAllowed), [false, false, true, true, false, false]);
+});
+
+test('Codex session and persistent grants stay distinct after settlement', () => {
+  const client = new LiveSessions('host-1', 'WorkMac');
+  const options = [
+    { id: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+    { id: 'allow_session', kind: 'allow_always', name: 'Allow for this session' },
+    { id: 'allow_always', kind: 'allow_always', name: 'Always allow' },
+  ];
+  const tool = { kind: 'tool', title: 'Run tests', toolKind: 'execute', status: 'pending' };
+  const { thread } = openEntries(client, [
+    { ...tool, id: 'pending', permission: { requestId: 'r', options } },
+    ...options.map(({ id, kind }) => ({
+      ...tool, id, status: 'completed', permission: null, permissionResult: { optionId: id, kind },
+    })),
+  ]);
+  const [pending, ...results] = thread.entries.map(entry => entry.permission);
+  assert.deepEqual(pending.options.map(o => isSessionApproval(o.optionId, o.kind)), [false, true, false]);
+  assert.deepEqual(results.map(r => isSessionApproval(r.resolvedOptionId, r.resultKind)), [false, true, false]);
+  assert.deepEqual(results.map(permissionWasAllowed), [true, true, true]);
+  for (const id of ['allow_for_session', 'allow_permissions_session', '__kettu_allow_session__', 'kettu:allow-session']) {
+    assert.equal(isSessionApproval(id, 'allow_always'), true);
+  }
+  assert.equal(isSessionApproval('allow_session', 'reject_once'), false);
+  assert.equal(isSessionApproval('__kettu_allow_bot_mcp__', 'allow_always'), false);
+});
+
+test('Codex dismissal cancels the request without denying it', () => {
+  const options = [
+    { id: 'decline', kind: 'reject_once', name: 'Deny, and keep going' },
+    { id: 'dismiss', kind: 'reject_once', name: 'Dismiss without answering' },
+  ];
+  const tool = { kind: 'tool', title: 'Read file', toolKind: 'read' };
+  const { thread } = openEntries(new LiveSessions('host-1', 'WorkMac'), [
+    { ...tool, id: 'pending', permission: { requestId: 'r', options } },
+    ...options.map(({ id, kind }) => ({
+      ...tool, id, status: 'failed', permission: null, permissionResult: { optionId: id, kind },
+    })),
+  ]);
+  const [pending, ...results] = thread.entries.map(entry => entry.permission);
+  assert.deepEqual(pending.options.map(o => isPermissionCancelled(o.optionId, o.kind)), [false, true]);
+  assert.deepEqual(results.map(r => isPermissionCancelled(r.resolvedOptionId, r.resultKind)), [false, true]);
+  assert.deepEqual(results.map(permissionWasAllowed), [false, false]);
+  assert.equal(isPermissionCancelled(undefined, 'cancelled'), true);
+  assert.equal(isPermissionCancelled('dismiss', 'allow_once'), false);
+});
+
+test('Claude plan feedback remains a plan after the host clears the request', () => {
+  const client = new LiveSessions('host-1', 'WorkMac');
+  const tool = { id: 'plan', kind: 'tool', title: 'ExitPlanMode', toolKind: 'other', planVersion: 1 };
+  const permission = {
+    requestId: 'r', plan: { markdown: 'Run tests' },
+    options: [{ id: 'reject', name: 'Keep planning', kind: 'reject_once', note: true }],
+  };
+  const { thread } = openEntries(client, [{ ...tool, status: 'pending', permission }]);
+  assert.equal(isPlanApproval(thread.entries[0].permission), true);
+  const changes = {
+    status: 'failed', permission: null,
+    permissionResult: { optionId: 'reject', name: 'Keep planning', kind: 'reject_once', note: 'Add the offline case.' },
+  };
+  const update = client.receive({
+    type: 'event', event: { type: 'session.patches', batch: {
+      sessionId: 'session-1', from: 1, seq: 1, patches: [{ op: 'entry.update', id: tool.id, changes }],
+    } },
+  });
+  const settled = update.thread.entries[0].permission;
+  assert.equal(settled.plan, undefined);
+  assert.equal(settled.answeredNote, 'Add the offline case.');
+  assert.equal(isPlanApproval(settled), true);
+  const reopened = openEntries(new LiveSessions('host-1', 'WorkMac'), [
+    { ...tool, ...changes },
+    { ...tool, ...changes, id: 'ordinary', planVersion: undefined },
+  ]);
+  assert.deepEqual(reopened.thread.entries.map(e => isPlanApproval(e.permission)), [true, false]);
 });
 
 test('only a matching option can establish approval when the result kind is missing', () => {

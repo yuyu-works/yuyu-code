@@ -167,8 +167,11 @@ interface RdLogin {
     checkedSerial: number
     etag: string | null
     regions: ListedRegion[]
+    suspended?: boolean
   } | null
 }
+
+class TemporaryRegionFailure extends Error {}
 
 /** The main relay's list for this client, kept current. */
 export class RegionSource {
@@ -194,6 +197,11 @@ export class RegionSource {
     return this.options.main
   }
 
+  /** Only existing viewers may use their unexpired credentials until main answers again. */
+  get rdSuspended(): boolean {
+    return this.rdLogin?.view?.suspended === true
+  }
+
   /** Forget the ETag even across a sign-out followed by the same login. */
   setRdSession(session: string | null): void {
     if ((this.rdLogin?.session ?? null) === session) return
@@ -216,7 +224,7 @@ export class RegionSource {
     if (
       !view ||
       !sponsors ||
-      view.list !== sponsors.list ||
+      (!view.suspended && view.list !== sponsors.list) ||
       view.checkedSerial < sponsors.serial.current
     )
       return []
@@ -240,7 +248,7 @@ export class RegionSource {
         next.rd.maxStreams === current.rd.maxStreams
       )
     })
-    this.setRdView(login, { list: view.list, checkedSerial: peer.serial, regions, etag: null })
+    this.setRdView(login, { ...view, checkedSerial: peer.serial, regions, etag: null })
   }
 
   /** Never accept a fallback, a peer's list or an old login's in-flight response. */
@@ -251,6 +259,7 @@ export class RegionSource {
     if (
       !this.running ||
       login !== this.rdLogin ||
+      this.rdSuspended ||
       login.view?.list.serial !== login.view?.checkedSerial
     )
       return []
@@ -383,7 +392,10 @@ export class RegionSource {
       await this.fetchFrom(this.main, etag, undefined, true)
       return
     } catch (primaryError) {
-      if (login) this.setRdView(login, null)
+      if (login && primaryError instanceof TemporaryRegionFailure) {
+        if (login.view && !login.view.suspended)
+          this.setRdView(login, { ...login.view, suspended: true })
+      } else if (login) this.setRdView(login, null)
       if (mainOnly) return
       const fallbacks = this.options.fallbackUrls?.() ?? []
       const seen = new Set<string>([this.main])
@@ -408,8 +420,15 @@ export class RegionSource {
     isMain: boolean,
   ): Promise<void> {
     const login = this.rdLogin
-    const answer = await this.options.fetchList(`${origin}${regionsPath()}`, etag, pin)
+    let answer: RegionListAnswer
+    try {
+      answer = await this.options.fetchList(`${origin}${regionsPath()}`, etag, pin)
+    } catch (error) {
+      throw new TemporaryRegionFailure(error instanceof Error ? error.message : 'unreachable')
+    }
     if (login !== this.rdLogin) return
+    if (answer.status === 429 || (answer.status >= 500 && answer.status < 600))
+      throw new TemporaryRegionFailure(`it answered ${answer.status}`)
     if (answer.status === 304) {
       if (
         isMain &&
@@ -417,6 +436,8 @@ export class RegionSource {
         (!etag || login.view?.etag !== etag || (answer.etag && answer.etag !== etag))
       ) {
         this.setRdView(login, null)
+      } else if (isMain && login?.view?.suspended) {
+        this.setRdView(login, { ...login.view, suspended: false })
       }
       return
     }
@@ -427,6 +448,11 @@ export class RegionSource {
     const taken = sponsors && offered !== undefined ? await sponsors.take(offered) : false
     if (login !== this.rdLogin) return
     if (taken === null) this.options.log('warn', 'The sponsor relay list was refused')
+    if (!isMain && login?.view && sponsors?.list && sponsors.list !== login.view.list) {
+      // A mirror can replace the ordinary list, but cannot validate the main relay's ETag.
+      login.view.etag = null
+      this.restrictRd(sponsors.list)
+    }
     try {
       const own = await this.takeOfficial(answer, isMain && taken !== null, taken === true)
       if (isMain && login) {

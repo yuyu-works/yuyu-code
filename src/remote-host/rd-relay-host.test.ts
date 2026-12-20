@@ -13,6 +13,8 @@ import {
   parseRdRelayPrepared,
   type RdRelayBinding,
 } from '@shared/remote/rd-relay'
+import type { IncomingLaneRequest } from './data-lane'
+import { RdRelayPreparations } from './rd-relay-preparations'
 import type { RemoteServerOptions } from './server'
 import { connectDevice, type TestDevice } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -77,6 +79,99 @@ async function received(device: TestDevice, message: unknown): Promise<void> {
 }
 
 describe('Paired Remote Desktop relay admission', () => {
+  it('requires the same window subscription and purpose through preparation and claim', async () => {
+    const register = vi.fn(async () => null)
+    const env = await setup({ prepareRdRelay: register })
+    const owner = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
+    const window = { ...binding, purpose: 'computer-live-v1' as const }
+    const send = vi.fn()
+    let visible = true
+    const offers = new RdRelayPreparations(env.server.options, {
+      owns: (id) => id === window.viewerId,
+      allowed: (control, id) => control === owner && id === window.viewerId && visible,
+      open: vi.fn(),
+    })
+    const refused = async (control: typeof owner, request: RdRelayBinding) => {
+      await offers.prepare(control, request, send)
+      expect(send).toHaveBeenLastCalledWith({ ...prepared, ...request, reason: 'forbidden' })
+    }
+    await refused(owner, binding)
+    await refused({ ...owner }, window)
+    await refused(owner, { ...window, viewerId: 'unknown' })
+    expect(register).not.toHaveBeenCalled()
+    const pending = refused(owner, window)
+    visible = false
+    await pending
+    expect(offers.candidates(window)).toHaveLength(0)
+    visible = true
+    await offers.prepare(owner, window, send)
+    expect(send).toHaveBeenLastCalledWith({ ...prepared, purpose: window.purpose })
+    expect(parseRdRelayPrepared({ ...prepared, purpose: window.purpose })).toEqual({
+      ...prepared,
+      purpose: window.purpose,
+    })
+    expect(parseRdRelayPrepared({ ...prepared, purpose: 'unknown' })).toBeNull()
+    offers.cancel(owner, binding)
+    const candidates = offers.candidates(window)
+    expect(candidates).toHaveLength(1)
+    expect(offers.claim(candidates, env.device, binding, vi.fn(), vi.fn())).toBeNull()
+    visible = false
+    expect(offers.claim(candidates, env.device, window, vi.fn(), vi.fn())).toBeNull()
+    offers.reset()
+  })
+
+  it('isolates one window stream from desktop, files, other viewers and repeated opens', async () => {
+    const env = await setup()
+    vi.useFakeTimers()
+    const owner = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
+    const window = { ...binding, purpose: 'computer-live-v1' as const }
+    const open = vi.fn((request: IncomingLaneRequest) => {
+      request.accept()
+    })
+    const drop = vi.fn()
+    let visible = true
+    const offers = new RdRelayPreparations(env.server.options, {
+      owns: () => true,
+      allowed: (control) => control === owner && visible,
+      open,
+    })
+    await offers.prepare(owner, window, vi.fn())
+    const lane = offers.claim(offers.candidates(window), env.device, window, drop, vi.fn())!
+    const request: IncomingLaneRequest = {
+      streamId: 1,
+      device: env.device,
+      via: 'relay',
+      acceptVia: 'rd-relay',
+      viaOfficialRelay: true,
+      target: { kind: 'core', service: 'computer-live' },
+      initWindow: 262_144,
+      meta: { v: 1, viewerId: window.viewerId },
+      accept: vi.fn(),
+      reject: vi.fn(),
+    }
+    expect(lane.router.resolve(controlTarget)).toBeNull()
+    expect(lane.router.resolve({ kind: 'core', service: 'file-transfer' })).toBeNull()
+    await lane.router.dispatch({ ...request, acceptVia: 'official-relay' })
+    await lane.router.dispatch({ ...request, meta: { v: 1, viewerId: 'other' } })
+    await lane.router.dispatch({ ...request, viaMainRelay: true })
+    visible = false
+    await lane.router.dispatch(request)
+    expect(open).not.toHaveBeenCalled()
+    visible = true
+    await lane.router.dispatch(request)
+    await lane.router.dispatch({ ...request, streamId: 3 })
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(request.accept).toHaveBeenCalledTimes(1)
+    expect(request.reject).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(31_000)
+    offers.cancelViewer({ ...owner }, window.viewerId)
+    expect(drop).not.toHaveBeenCalled()
+    offers.cancelViewer(owner, window.viewerId)
+    expect(drop).toHaveBeenCalledOnce()
+    lane.release()
+    expect(drop).toHaveBeenCalledOnce()
+  })
+
   it('keeps addresses, route hints and credentials out of the binding', () => {
     expect(parseRdRelayBinding({ ...binding, url: 'https://example.test', token: 'fake' })).toEqual(
       binding,
@@ -130,6 +225,33 @@ describe('Paired Remote Desktop relay admission', () => {
     await control.send(prepare)
     await received(control, { ...prepared, reason: 'policy' })
     expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  it('leaves pending slots for other devices across control reconnects', async () => {
+    const register = vi.fn(async () => null)
+    const env = await setup({ prepareRdRelay: register })
+    const other = await env.server.options.devices.add({
+      publicKey: Buffer.from((await generateKeyPair()).publicKey).toString('base64'),
+      name: 'Other',
+      kind: 'desktop',
+      platform: 'macOS',
+      model: 'Test',
+    })
+    const relay = env.server.rdRelay
+    const control = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
+    const answer = vi.fn()
+    for (let i = 0; i < 8; i++) {
+      await relay.prepare(control, { ...binding, viewerId: 'pending_' + i }, answer)
+    }
+    await relay.prepare({ ...control }, binding, answer)
+    expect(answer).toHaveBeenLastCalledWith({ ...prepared, reason: 'failed' })
+    expect(register).toHaveBeenCalledTimes(8)
+    await relay.prepare({ ...control, device: other }, binding, answer)
+    expect(answer).toHaveBeenLastCalledWith(prepared)
+    relay.cancel(control, { ...binding, viewerId: 'pending_0' })
+    await relay.prepare(control, { ...binding, viewerId: 'replacement' }, answer)
+    expect(answer).toHaveBeenLastCalledWith({ ...prepared, viewerId: 'replacement' })
+    relay.reset()
   })
 
   it('requires the paired device, dedicated socket, matching generation and data role', async () => {
