@@ -611,6 +611,7 @@ class HostSession {
       this.keepalive?.heard()
       this.pass({ kind: 'bytes', stream, data })
     })
+    this.channel.onPart((more) => this.keepalive?.coming(more))
     void this.channel.closed.then(() => this.end())
   }
 

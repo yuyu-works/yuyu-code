@@ -393,6 +393,7 @@ describe('Data Lane 60 秒空闲回收与透明重建', () => {
       onBytes: (listener) => {
         clientBytesListener = listener
       },
+      onPart: () => {},
       closed: clientClosed,
       send: async (value) => {
         if (transportClosed) return
@@ -968,6 +969,7 @@ describe('Data Lane 跨版本不支持 lane.open 快失败与脱敏诊断日志'
         clientJsonListener = listener
       },
       onBytes: () => {},
+      onPart: () => {},
       closed: clientClosed,
       send: async (value) => {
         if (transportClosed) return

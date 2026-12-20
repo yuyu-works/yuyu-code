@@ -178,6 +178,22 @@ describe('Channel', () => {
     expect(host.messages).toEqual([{ kind: 'bytes', stream: 3, data: bytes(200_000) }])
   })
 
+  it('tells of each frame of a message longer than one', async () => {
+    const [device, host] = await connect()
+    const sender = side(device)
+    const came: string[] = []
+    const receiver = new Channel(host, {
+      write: () => {},
+      part: (more) => came.push(more ? 'part' : 'last part'),
+      message: () => came.push('message'),
+      end: () => came.push('end'),
+    })
+    await sender.channel.send({ kind: 'bytes', stream: 2, data: bytes(2 * MAX_PAYLOAD) })
+    await sender.channel.send({ kind: 'json', value: { type: 'ping' } })
+    for (const frame of sender.frames) await receiver.receive(frame)
+    expect(came).toEqual(['part', 'part', 'last part', 'message', 'message'])
+  })
+
   it('carries a message of 32 MiB and refuses one byte more', async () => {
     const { device, host } = await pair()
     const data = bytes(MAX_MESSAGE - 4)

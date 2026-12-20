@@ -30,6 +30,8 @@ export interface KeepaliveTimings {
    * comparison so a healthy standby or alternate relay can take over seamlessly.
    */
   waitingEarlyCompareMs?: number
+  /** How often a side pings while something long comes in, BEAT_MS unless a test shortens it. */
+  beatMs?: number
 }
 
 /** Direct / SSH waiting-for-request-answer keepalive: 2s quiet -> ping -> 3s answer (5s drop). */
@@ -75,6 +77,15 @@ export const TRANSFER_PATIENCE_MS = 15_000
  */
 export const TRANSFER_BEAT_MS = 5_000
 
+/**
+ * How often a side pings while something long comes in: sooner than a device that waits for an
+ * answer does once it hears nothing.
+ */
+export const BEAT_MS = 1_500
+
+/** With nothing more for this long, the other side sends no longer, or cannot. */
+const COMING_MS = 10_000
+
 /** Whether `value` is a ping or a pong, which only the connection reads. */
 export function keepaliveMessage(value: unknown): 'ping' | 'pong' | null {
   const type = (value as { type?: unknown } | null)?.type
@@ -109,6 +120,8 @@ export class Keepalive {
   private waiting = false
   private waitingSince: number | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  private beat: ReturnType<typeof setInterval> | null = null
+  private comingUntil = 0
   private stopped = false
 
   constructor(private readonly options: KeepaliveOptions) {
@@ -124,6 +137,22 @@ export class Keepalive {
   /** Something came from the other side. */
   heard(): void {
     this.heardAt = this.now()
+  }
+
+  /**
+   * More of something long came, such as a picture or a big answer, and with `more` there is more
+   * on its way. The side that sends it hears nothing meanwhile, as its own ping waits behind it,
+   * and on a slow link would give this side up and start over. So this side pings as long as it
+   * comes.
+   */
+  coming(more = true): void {
+    this.heard()
+    this.comingUntil = more ? this.heardAt + COMING_MS : 0
+    if (!more || this.stopped) return
+    this.beat ??= setInterval(() => {
+      if (this.now() < this.comingUntil) return this.options.ping()
+      this.stopBeat()
+    }, this.options.beatMs ?? BEAT_MS)
   }
 
   /** Switches between idle keepalive and shorter waiting-for-request-answer keepalive timings. */
@@ -158,6 +187,12 @@ export class Keepalive {
     this.stopped = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.stopBeat()
+  }
+
+  private stopBeat(): void {
+    if (this.beat) clearInterval(this.beat)
+    this.beat = null
   }
 
   private now(): number {

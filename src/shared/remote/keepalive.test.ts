@@ -4,6 +4,7 @@ import {
   DEVICE_RELAY_KEEPALIVE,
   DIRECT_WAITING_ANSWER_MS,
   DIRECT_WAITING_QUIET_MS,
+  HOST_KEEPALIVE,
   Keepalive,
   RELAY_WAITING_ANSWER_MS,
   RELAY_WAITING_EARLY_COMPARE_MS,
@@ -150,6 +151,43 @@ describe('two-tier waiting-request keepalive', () => {
     expect(pings).toBe(0)
     vi.advanceTimersByTime(1)
     expect(pings).toBe(1)
+    keepalive.stop()
+  })
+})
+
+describe('while something long comes in', () => {
+  const start = (): { keepalive: Keepalive; pings: () => number; silents: () => number } => {
+    let pings = 0
+    let silents = 0
+    const keepalive = new Keepalive({
+      ...HOST_KEEPALIVE,
+      ping: () => pings++,
+      silent: () => silents++,
+    })
+    return { keepalive, pings: () => pings, silents: () => silents }
+  }
+
+  it('pings sooner than the side that sends it waits, until the last of it', () => {
+    const { keepalive, pings } = start()
+    for (let second = 0; second < 30; second += 3) {
+      keepalive.coming()
+      const before = pings()
+      vi.advanceTimersByTime(DIRECT_WAITING_QUIET_MS)
+      expect(pings()).toBeGreaterThan(before)
+      vi.advanceTimersByTime(1_000)
+    }
+    keepalive.coming(false)
+    const all = pings()
+    vi.advanceTimersByTime(10_000)
+    expect(pings()).toBe(all)
+    keepalive.stop()
+  })
+
+  it('gives up a side that stopped halfway as any other', () => {
+    const { keepalive, silents } = start()
+    keepalive.coming()
+    vi.advanceTimersByTime(HOST_KEEPALIVE.quietMs + HOST_KEEPALIVE.answerMs)
+    expect(silents()).toBe(1)
     keepalive.stop()
   })
 })

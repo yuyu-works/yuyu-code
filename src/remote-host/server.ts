@@ -1046,6 +1046,7 @@ class DeviceConnection {
     this.channel = new Channel(ciphers, {
       write: (frame) => this.transport.send(frame),
       message: (channelMessage) => this.receive(channelMessage),
+      part: (more) => this.keepalive?.coming(more),
       end: () => this.end(),
     })
     this.state = discovered && discovered !== 'refused' ? 'commit' : 'hello'
@@ -1220,6 +1221,7 @@ class DeviceConnection {
       if (keepalive === 'ping') this.sendNow({ type: 'pong' } satisfies Pong)
       if (keepalive) return
     }
+    this.uploading(message)
     if (this.session) return this.session.receive(this, message)
     // A device has nothing to upload before its welcome.
     if (message.kind === 'bytes') return
@@ -1553,6 +1555,13 @@ class DeviceConnection {
         this.end()
       },
     })
+  }
+
+  /** Keeps a device that uploads from giving the host up, which it hears nothing from meanwhile. */
+  private uploading(message: ChannelMessage): void {
+    const type = message.kind === 'json' && (message.value as { type?: unknown } | null)?.type
+    if (message.kind === 'bytes' || type === 'stream.open') this.keepalive?.coming()
+    else if (type === 'stream.end') this.keepalive?.coming(false)
   }
 
   /** Sends on this connection, outside the session's numbered messages. */
