@@ -469,6 +469,63 @@ describe('BotManager & BotTools', () => {
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
   })
 
+  it('keeps an avatar set and outfit in bot.json and through a save from an app before sets', async () => {
+    const look = {
+      kind: 'preset',
+      preset: 'owl',
+      palette: 'indigo',
+      set: 'blob',
+      outfit: 'glasses',
+    } as const
+    const bot = await manager.create({
+      name: 'Plush',
+      handle: 'plush',
+      agentId: 'claude-code',
+      avatar: look,
+    })
+    expect(bot.avatar).toEqual(look)
+    const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+    const saved = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    expect(saved.avatar).toEqual(look)
+
+    // Apps from before sets send the whole avatar without them on every save.
+    const recolored = await manager.update(bot.id, {
+      avatar: { kind: 'preset', preset: 'bat', palette: 'plum' },
+    })
+    expect(recolored.avatar).toEqual({ ...look, preset: 'bat', palette: 'plum' })
+    const picked = { kind: 'preset', preset: 'bat', palette: 'plum', set: 'geo', outfit: 'none' }
+    expect((await manager.update(bot.id, { avatar: picked as Bot['avatar'] })).avatar).toEqual(
+      picked,
+    )
+
+    // A bot.json from before sets, and one from a newer app, load as written.
+    await manager.dispose()
+    const restart = async (avatar: unknown) => {
+      await writeFile(file, JSON.stringify({ ...saved, avatar }))
+      const restarted = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'MacBook Pro',
+        settings: () => settings,
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        sessions: sessions.bridge,
+        emit: () => {},
+        log: () => {},
+      })
+      try {
+        await restarted.load()
+        return (await restarted.get(bot.id)).avatar
+      } finally {
+        await restarted.dispose()
+      }
+    }
+    const before = { kind: 'preset', preset: 'lamb', palette: 'amber' }
+    expect(await restart(before)).toEqual(before)
+    const newer = { ...before, set: 'robot', outfit: 'cape' }
+    expect(await restart(newer)).toEqual(newer)
+  })
+
   it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {
     const bot = await manager.create({
       name: 'OldBot',
