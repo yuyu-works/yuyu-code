@@ -23617,10 +23617,13 @@ export class SessionManager {
     return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
   }
 
-  // Retrying a turn does not authorize sending the user's paused queue, even after a handoff.
+  // A retry resumes the entire queue or none of it. Even a background session can have
+  // a user's paused message behind a channel message, a report or a system reminder.
   private resumeBackgroundQueue(live: Live): void {
-    if (live.record.origin === 'user' || this.isPersonalBotMain(live.record)) return
-    if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
+    const { queue, queuePaused } = live.thread.session
+    if (!queuePaused || queue.length === 0) return
+    if (queue.some((item) => !item.kettu && !item.from && !item.approval && !item.channel)) return
+    this.update(live, { queuePaused: false })
   }
 
   private retryUnsentPrompt(

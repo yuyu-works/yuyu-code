@@ -2459,13 +2459,14 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     ],
   }
 
-  it.each([false, true])('retries stalled Bot reports (outside=%s) (#4723)', async (outside) => {
+  const sources = ['personal', 'channel', 'mixed']
+  it.each(sources)('retries stalled Bot reports with a %s queue (#4723)', async (source) => {
     const harness = createStallHarness({
       initialConfig: [agyMode],
       botReportSilentStallMs: 35,
       cancelFallbackMs: 15,
       onPrompt: (inv) => {
-        if (inv.index === 2 || inv.index === 3) {
+        if (inv.index >= 2) {
           inv.target?.apply({
             patches: [
               {
@@ -2493,7 +2494,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
       workspaceScoped: true,
       title: bot.name,
       level: 'commands',
-      outside: outside ? true : undefined,
+      outside: source === 'personal' ? undefined : true,
     })
 
     await harness.sessions.queue(
@@ -2506,10 +2507,20 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     )
     await harness.waitForPromptCount(1)
 
-    const followUp = await harness.sessions.queue(sessionId, [
-      { type: 'text', text: 'Next: run release checks' },
-    ])
+    const followUp = await harness.sessions.queue(
+      sessionId,
+      [{ type: 'text', text: 'Next: run release checks' }],
+      undefined,
+      undefined,
+      undefined,
+      source === 'personal'
+        ? undefined
+        : { channel: { channelKey: 'plugin:test:chat', title: 'Chat' } },
+    )
     expect(followUp.itemId).not.toBeNull()
+    if (source === 'mixed') {
+      await harness.sessions.queue(sessionId, [{ type: 'text', text: 'User follow-up' }])
+    }
 
     await vi.waitFor(
       () => expect(harness.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'),
@@ -2517,10 +2528,10 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     )
     const stalledSnap = await harness.sessions.snapshot(sessionId)
     expect(stalledSnap.session.queuePaused).toBe(true)
-    expect(stalledSnap.session.queue).toHaveLength(1)
+    expect(stalledSnap.session.queue).toHaveLength(source === 'mixed' ? 2 : 1)
 
     await harness.sessions.retry(sessionId)
-    if (!outside) {
+    if (source !== 'channel') {
       await harness.waitForPromptCount(3)
       await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'))
       const retried = await harness.sessions.snapshot(sessionId)
@@ -2529,7 +2540,9 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
       expect(harness.promptCalls).toHaveLength(3)
       await harness.sessions.resumeQueue(sessionId)
     }
-    await harness.waitForPromptCount(4)
+    await harness.waitForPromptCount(source === 'mixed' ? 5 : 4)
+    if (source === 'mixed')
+      expect(JSON.stringify(harness.promptCalls[4]!.blocks)).toContain('User follow-up')
     await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'), {
       timeout: 2000,
       interval: 5,
