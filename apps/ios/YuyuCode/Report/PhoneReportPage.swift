@@ -531,6 +531,7 @@ struct PhoneReportPage: View {
     switch error {
     case let error as AccountServiceError:
       switch error.code {
+      case "report_quota_exceeded": ReportWords.quota(error.message)
       case "rate_limited": String(localized: "Too many reports for now. Try again later.")
       case "report_too_large": String(localized: "The bundle is too large to send.")
       default: String(localized: "The report wasn't sent. Try again.")

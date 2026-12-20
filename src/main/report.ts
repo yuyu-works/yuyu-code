@@ -19,8 +19,8 @@ import {
   type ReportFileInfo,
   type ReportFileView,
   type ReportRequest,
-  type ReportSubmitFailure,
   type ReportSubmitResult,
+  type ReportUploadResult,
 } from '@shared/report'
 import type { SettingsFile } from '@shared/settings'
 import type { ReportRecording } from '@shared/ipc'
@@ -65,9 +65,7 @@ export interface ReportDeps {
   /** A recording ended: the dialog opens with its span. */
   onRecorded(span: { from: number; to: number }): void
   /** Submits with this computer's sign-in; null for its id once it is. */
-  submit(
-    upload: ReportUpload,
-  ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }>
+  submit(upload: ReportUpload): Promise<ReportUploadResult>
   /** This app's version and system, as a bug report names them. */
   about(): Promise<{ version: string; system: string }>
 }

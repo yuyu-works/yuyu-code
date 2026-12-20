@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.system
 
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,9 +15,14 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.settings.formatReportFailure
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
 import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
+import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.submitReport
 import com.anzhiyu.yuyucode.kit.model.ReportNotBuiltException
 import com.anzhiyu.yuyucode.kit.model.ReportNotSubmittedException
 import java.io.ByteArrayInputStream
@@ -170,6 +176,33 @@ class DiagnosticBundleTest {
                     ),
                 ),
             )
+        }
+    }
+
+    @Test
+    fun `phone and host report quotas prefer the server message and otherwise use the app language`() = runTest {
+        suspend fun failures(message: String?): List<Throwable> {
+            val detail = message?.let { ",\"message\":\"$it\"" }.orEmpty()
+            val service = AccountService(fetcher = {
+                val body = """{"error":"report_quota_exceeded","error_description":"Forbidden"$detail}"""
+                AccountHttpResponse(403, body.toByteArray())
+            })
+            val channel = FixtureChannel().respondJson(
+                "host.submitReport", """{"ok":false,"reason":"report_quota_exceeded"$detail}""",
+            )
+            return listOf(
+                runCatching { service.submitReport("token", byteArrayOf(), "test", "1", "android") }.exceptionOrNull()!!,
+                runCatching { HostClient(channel).submitReport("ref") }.exceptionOrNull()!!,
+            )
+        }
+        for (error in failures("Delete a report.")) {
+            assertEquals("Delete a report.", formatReportFailure(error))
+        }
+        for (error in failures(null) + failures(" ") + failures("report_quota_exceeded")) {
+            YuyuStrings.currentLocale = "en"
+            assertTrue(formatReportFailure(error).contains("My account › Feedback"))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertTrue(formatReportFailure(error).contains("我的账号 › 反馈"))
         }
     }
 

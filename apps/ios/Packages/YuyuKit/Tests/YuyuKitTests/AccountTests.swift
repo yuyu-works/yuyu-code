@@ -436,6 +436,16 @@ private struct AccountSetup {
     #expect(setup.service.state.withLock { $0.reportAttempts == 4 && $0.refreshes == 2 && $0.reports.count == 1 })
   }
 
+  @Test func prefersTheReportQuotaMessageToTheErrorDescription() async {
+    let service = AccountService(fetch: { request in
+      let body = #"{"error":"report_quota_exceeded","error_description":"report quota exceeded","message":"No room left."}"#
+      return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+    })
+    await #expect(throws: AccountServiceError(code: "report_quota_exceeded", message: "No room left.", status: 403)) {
+      try await service.submitReport("test", bundle: Data(), description: "test", version: "1", platform: "ios")
+    }
+  }
+
   @Test func sendsAProblemReportOfThisDeviceWithTheAccount() async throws {
     let setup = AccountSetup()
     let account = await setup.signedIn()

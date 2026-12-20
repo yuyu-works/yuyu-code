@@ -372,6 +372,24 @@ describe('MarketApi versions', () => {
 })
 
 describe('MarketApi errors', () => {
+  it('prefers the service message for unreviewed versions and explains a missing message', async () => {
+    const error = 'unreviewed_quota_exceeded'
+    const publish = (details: object) => {
+      const { fetch } = fake(() => json(403, { error, ...details }))
+      return api(fetch).publish({} as PublishManifest, [])
+    }
+    const message = 'Wait for review before submitting more versions.'
+    await expect(publish({ message, bytes: 2048, limit: 4096 })).rejects.toMatchObject({
+      failure: { code: error, status: 403, message, bytes: 2048, limit: 4096 },
+    })
+    await expect(publish({ message: '  ', bytes: 2048, limit: 4096 })).rejects.toMatchObject({
+      failure: { message: expect.stringMatching(/pending.*2.*4.*approval/i) },
+    })
+    await expect(publish({})).rejects.toMatchObject({
+      failure: { message: expect.stringMatching(/pending.*approval/i) },
+    })
+  })
+
   it('carries the service’s code, problems and limits', async () => {
     const checked = fake(() =>
       json(422, {

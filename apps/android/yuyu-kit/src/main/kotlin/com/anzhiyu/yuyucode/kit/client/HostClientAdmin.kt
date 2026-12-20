@@ -454,7 +454,7 @@ suspend fun HostClient.submitReport(ref: String): SubmittedReport {
     val answer = channel.request("host.submitReport", buildJsonObject { put("ref", ref) }) as? JsonObject
     val id = answer?.str("id")
     if (answer?.bool("ok") != true || id == null) {
-        throw ReportNotSubmittedException(answer?.str("reason") ?: "failed")
+        throw ReportNotSubmittedException(answer?.str("reason") ?: "failed", answer?.str("message"))
     }
     return SubmittedReport(
         id = id,

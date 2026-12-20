@@ -420,7 +420,9 @@ class AccountService(
                 message = "$path 返回状态码 ${response.statusCode}",
                 status = response.statusCode,
             )
-        val message = parsed.str("error_description") ?: parsed.str("message") ?: code
+        // For report quotas, error_description just spells out the code. Only message is localized.
+        val description = if (code == "report_quota_exceeded") null else parsed.str("error_description")
+        val message = description ?: parsed.str("message") ?: code
         val reason = parsed.str("reason")?.takeIf { it.isNotEmpty() }
         val devices = (parsed as? JsonObject)?.get("devices")?.primOrNull()?.takeIf { !it.isString }?.intOrNull?.takeIf { it >= 0 }
         val maxDevices = (parsed as? JsonObject)?.get("maxDevices")?.primOrNull()?.takeIf { !it.isString }?.intOrNull?.takeIf { it >= 0 }

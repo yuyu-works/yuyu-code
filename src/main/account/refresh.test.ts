@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
+import { reportSubmitResult } from '@shared/report'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { desktopCipher } from '../secret-storage'
@@ -270,6 +271,30 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     refused.resolve(json({ error: 'invalid_token' }, 401))
     expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
     expect(reports).toBe(1)
+  })
+
+  it('keeps report quota errors distinct from daily limits, including across hosts', async () => {
+    const reason = 'report_quota_exceeded'
+    const message = 'Remove old reports and try again.'
+    const fetch = vi.fn<AccountFetch>(async (url) =>
+      new URL(url).pathname === '/api/oauth/token'
+        ? json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+        : json({ error: reason, error_description: 'report quota exceeded', message }, 403),
+    )
+    const account = await loadAccount(fetch)
+    const result = await account.submitReport(upload)
+    expect(result).toEqual({ ok: false, reason, message })
+    expect(reportSubmitResult(result)).toEqual(result)
+    expect(reportSubmitResult({ ok: false, reason, message: '  ' })).toEqual({ ok: false, reason })
+    expect(reportSubmitResult({ ok: false, reason: 'unknown', message })).toEqual({
+      ok: false,
+      reason: 'failed',
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    fetch.mockResolvedValueOnce(
+      json({ error: reason, error_description: 'report quota exceeded' }, 403),
+    )
+    expect(await account.submitReport(upload)).toEqual({ ok: false, reason })
   })
 
   it('does not retry a rate-limited report', async () => {

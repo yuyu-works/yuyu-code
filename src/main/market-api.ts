@@ -542,7 +542,7 @@ function problemLines(problems: readonly MarketProblem[]): string {
 function failureText(
   code: string,
   status: number,
-  found: { problems?: MarketProblem[]; bytes?: number; limit?: number },
+  found: { problems?: MarketProblem[]; bytes?: number; limit?: number; message?: string },
   sent: Sent,
 ): string | null {
   switch (code) {
@@ -557,6 +557,14 @@ function failureText(
         : t('market.failure.checkFailed')
     case 'too_large':
       return t('market.failure.tooLarge')
+    case 'unreviewed_quota_exceeded':
+      if (found.message?.trim()) return found.message.trim()
+      return found.bytes !== undefined && found.limit !== undefined
+        ? t('market.failure.unreviewedQuotaUsed', {
+            used: sizeText(found.bytes),
+            limit: sizeText(found.limit),
+          })
+        : t('market.failure.unreviewedQuota')
     case 'storage_full':
       return found.bytes !== undefined && found.limit !== undefined
         ? t('market.failure.storageFullUsed', {
@@ -588,18 +596,18 @@ function failureText(
 }
 
 /**
- * The service's error body, `{ error: <code>, message, ... }`, as a failure. Its `message` is
- * English, so a code Kettu knows gets a sentence of its own, and the service's words stay for a
- * code it does not.
+ * The service localizes some failures in the requested language. Keep that text for
+ * unreviewed versions and use the local catalog when no explanation was provided.
  */
 function failureOf(status: number, body: Fields | null, sent: Sent = {}): MarketFailure {
   const code = text(body?.error) ?? (status === 404 ? 'not_found' : 'failed')
   const problems = parseProblems(body?.problems)
   const bytes = isCount(body?.bytes) ? body.bytes : undefined
   const limit = isCount(body?.limit) ? body.limit : undefined
+  const serviceMessage = text(body?.message)?.slice(0, MAX_MESSAGE)
   const message =
-    failureText(code, status, { problems, bytes, limit }, sent) ??
-    text(body?.message)?.slice(0, MAX_MESSAGE) ??
+    failureText(code, status, { problems, bytes, limit, message: serviceMessage }, sent) ??
+    serviceMessage ??
     t('market.answeredStatus', { status })
   return {
     code,

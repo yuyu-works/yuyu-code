@@ -145,6 +145,10 @@ function brandTable(source) {
     ['Retry with %@', '用 %@ 重试'],
     ['Retries the failed turn immediately', '选择后立即重试失败的这一轮'],
     ['Publish a theme', '发布主题'],
+    [
+      'There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.',
+      '问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。',
+    ],
     // Upstream dropped the translation but still shows the text.
     [
       'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
