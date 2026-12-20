@@ -9,6 +9,7 @@ import {
   permissionAllows,
   permissionRiskOf,
   permissionSubject,
+  permissionWasAllowed,
 } from '@yuyu/kit';
 import type { DiffFile, PermissionOption, PermissionRequest, PermissionRisk } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
@@ -159,37 +160,30 @@ export struct ApprovalCard {
     return opt.label;
   }
 
-  private settledAllowed(): boolean {
-    if (this.request.resultKind === 'cancelled' || this.request.resultKind === 'withdrawn') return false;
-    if (permissionAllows(this.request.resultKind)) return true;
-    const matched = this.request.options.find((o: PermissionOption): boolean => o.optionId === this.request.resolvedOptionId);
-    if (matched !== undefined) return permissionAllows(matched.kind);
-    return this.request.resolvedOptionId !== 'cancelled' && this.request.resolvedOptionId !== 'withdrawn';
-  }
-
   private settledTone(): DoneLineTone {
     if (this.request.toolStatus === 'error') return 'danger';
     if (this.request.resultKind === 'cancelled' || this.request.resultKind === 'withdrawn') return 'muted';
-    return this.settledAllowed() ? 'ok' : 'danger';
+    return permissionWasAllowed(this.request) ? 'ok' : 'danger';
   }
 
   private settledIcon(): string {
     if (this.request.resultKind === 'cancelled' || this.request.resultKind === 'withdrawn') return 'minus-circle';
-    return this.settledAllowed() ? 'check-circle' : 'x-circle';
+    return permissionWasAllowed(this.request) ? 'check-circle' : 'x-circle';
   }
 
   private settledText(): string {
     const s = requestStrings(this.strings.language);
+    const allowed = permissionWasAllowed(this.request);
     let prefix = s.allowed;
     if (this.request.resultKind === 'cancelled') prefix = s.cancelled;
     else if (this.request.resultKind === 'withdrawn') prefix = s.withdrawn;
-    else if (!this.settledAllowed()) prefix = s.denied;
+    else if (!allowed) prefix = s.denied;
     else if (this.request.resolvedOptionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) prefix = s.alwaysAllowForBot;
     else if (this.request.resolvedOptionId === KETTU_ALLOW_SESSION_OPTION_ID) prefix = s.allowForSession;
     else if (this.request.resultKind === 'allow_always') prefix = s.alwaysAllow;
     else if (this.request.resultLabel !== undefined && this.request.resultLabel.length > 0) prefix = this.request.resultLabel;
     const subj = this.subjectText();
-    const tail = this.request.toolStatus === 'error' ? ` · ${s.failed}` : '';
+    const tail = allowed && this.request.toolStatus === 'error' ? ` · ${s.failed}` : '';
     return subj.length > 0 ? `${prefix} · ${subj}${tail}` : `${prefix}${tail}`;
   }
 
