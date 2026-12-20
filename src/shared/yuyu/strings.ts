@@ -148,9 +148,11 @@ export const YUYU_STRINGS: Strings = {
       'remote.keywords':
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
       'remote.devices.emptyHint':
-        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Hosts › Add host…',
+        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Hosts › Add computer…',
       'remote.pair.scan':
         'Scan with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview).',
+      'remote.pair.otherComputer':
+        'Or enter the 8-character code or paste the link in the app or under Settings › Hosts › Add computer.',
       'remote.relay.note.pinned':
         'The desktop, iPhone, iPad, Android and HarmonyOS (community preview) apps support pinned certificates. Browsers need a relay with a domain.',
       ...(!CLOUD_SYNC && {

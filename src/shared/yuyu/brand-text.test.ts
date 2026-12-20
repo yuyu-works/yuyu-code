@@ -289,6 +289,30 @@ describe('the official relay', () => {
 })
 
 describe('YUYU_STRINGS', () => {
+  it('labels the HarmonyOS preview and points to the actual pairing controls', () => {
+    for (const [locale, preview, keyword] of [
+      ['en', 'community preview', 'harmonyos'],
+      ['zh-CN', '社区预览', '鸿蒙'],
+    ] as const) {
+      const resources = {
+        [locale]: { settings: upstream(locale, 'settings') },
+      } as Parameters<typeof brandResources>[0]
+      const settings = brandResources(resources)[locale].settings
+      for (const key of [
+        'kinds.harmonyos',
+        'devices.emptyHint',
+        'pair.scan',
+        'relay.note.pinned',
+      ]) {
+        expect(at(settings, 'remote.' + key)).toContain(preview)
+      }
+      expect(at(settings, 'remote.keywords')).toContain(keyword)
+      const path = [at(settings, 'sections.hosts'), at(settings, 'hosts.add.title')].join(' › ')
+      expect(at(settings, 'remote.devices.emptyHint')).toContain(path)
+      expect(at(settings, 'remote.pair.otherComputer')).toContain(path)
+    }
+  })
+
   it('replaces only strings upstream still has', () => {
     for (const [locale, namespaces] of Object.entries(YUYU_STRINGS)) {
       for (const [namespace, strings] of Object.entries(namespaces)) {
