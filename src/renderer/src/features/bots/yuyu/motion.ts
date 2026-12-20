@@ -1,18 +1,21 @@
 // What keeps a figure alive. A short move when its state changes, now and then something small on
 // its own, and where the avatar is the page's subject, reactions to a click, three quick clicks
-// and a long press. Each move is CSS started from here; a new one cuts off the one playing and
-// nothing queues. Nothing moves with reduced motion, off screen or in a hidden window.
+// and a long press, from the keyboard too. Each move is CSS started from here; a new one cuts off
+// the one playing and nothing queues. Nothing moves with reduced motion, off screen or in a hidden
+// window.
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type PointerEvent,
   type RefObject,
 } from 'react'
 import { usePrefersReducedMotion } from '@renderer/stores/settings'
 import type { FigureMood, FigureState } from './paint'
+import { createPress, type Press } from './press'
 
 type Move =
   | 'poke'
@@ -121,7 +124,10 @@ export interface FigureMotion {
   ref: RefObject<HTMLSpanElement | null>
   mood: FigureMood | null
   particles: Particle[]
-  /** Pointer handlers for an avatar that reacts to the user, when it may. */
+  /**
+   * Pointer and key handlers for an avatar that reacts to the user, when it may. Enter pokes it, and
+   * Space does what a click does: a poke when let go, a pet when held.
+   */
   bind?: {
     onPointerEnter: () => void
     onPointerLeave: () => void
@@ -130,6 +136,9 @@ export interface FigureMotion {
     onPointerUp: () => void
     onPointerCancel: () => void
     onClick: () => void
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => void
+    onKeyUp: (event: KeyboardEvent<HTMLElement>) => void
+    onBlur: () => void
   }
 }
 
@@ -166,10 +175,8 @@ export function useFigureMotion({
   const timers = useRef(new Set<number>())
   const moodTimer = useRef(0)
   const hover = useRef(false)
-  const petting = useRef(false)
+  const press = useRef<Press | null>(null)
   const swallow = useRef(false)
-  const holdTimer = useRef(0)
-  const heartTimer = useRef(0)
   const clicks = useRef<number[]>([])
   const pointerFrame = useRef(0)
 
@@ -186,8 +193,6 @@ export function useFigureMotion({
     return () => {
       for (const id of pending) window.clearTimeout(id)
       window.clearTimeout(moodTimer.current)
-      window.clearTimeout(holdTimer.current)
-      window.clearInterval(heartTimer.current)
       cancelAnimationFrame(pointerFrame.current)
     }
   }, [])
@@ -287,7 +292,7 @@ export function useFigureMotion({
           const pool = BEHAVIOR[el.dataset.state as FigureState]
           const busy =
             hover.current ||
-            petting.current ||
+            press.current?.petting ||
             el.hasAttribute('data-react') ||
             el.hasAttribute('data-mood') ||
             el.hasAttribute('data-offscreen') ||
@@ -302,23 +307,58 @@ export function useFigureMotion({
     return () => window.clearTimeout(timer)
   }, [idle, aim, home, after, play])
 
-  const endPet = useCallback(() => {
-    window.clearTimeout(holdTimer.current)
-    if (!petting.current) return
-    petting.current = false
-    swallow.current = true
-    window.clearInterval(heartTimer.current)
-    ref.current?.removeAttribute('data-react')
-    setMood(null)
-  }, [setMood])
+  // A long press pets the figure. A window that loses focus or hides ends it, as the press may never
+  // end there, and so does motion stopping.
+  useEffect(() => {
+    if (!interactive || !live) return
+    const now = createPress(
+      {
+        pet: () => {
+          setMood('happy')
+          play('pet')
+        },
+        beat: () => burst('heart'),
+        end: () => {
+          ref.current?.removeAttribute('data-react')
+          setMood(null)
+        },
+      },
+      { quiet: quietPage },
+    )
+    press.current = now
+    const stop = () => now.cancel()
+    const hide = () => {
+      if (document.visibilityState !== 'visible') now.cancel()
+    }
+    window.addEventListener('blur', stop)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      now.cancel()
+      press.current = null
+      window.removeEventListener('blur', stop)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [interactive, live, setMood, play, burst])
 
-  // A long press or a move cut short leaves nothing behind when motion stops; the face it made
-  // goes with `live` below.
+  // A move cut short leaves nothing behind when motion stops; the face it made goes with `live`.
   useEffect(() => {
     if (live) return
-    endPet()
     ref.current?.removeAttribute('data-react')
-  }, [live, endPet])
+  }, [live])
+
+  /** A click, or Enter: a poke, and three quick ones make it dizzy. */
+  const react = () => {
+    const now = performance.now()
+    clicks.current = [...clicks.current.filter((t) => now - t <= 900), now]
+    if (clicks.current.length >= 3) {
+      clicks.current = []
+      setMood('dizzy', 1500)
+      play('dizzy')
+      return
+    }
+    setMood('surprised', 520)
+    play('poke')
+  }
 
   const bind: FigureMotion['bind'] =
     interactive && live
@@ -329,7 +369,7 @@ export function useFigureMotion({
           onPointerLeave: () => {
             hover.current = false
             home()
-            endPet()
+            press.current?.cancel()
           },
           onPointerMove: (event) => {
             const el = event.currentTarget
@@ -344,35 +384,37 @@ export function useFigureMotion({
             })
           },
           onPointerDown: () => {
-            window.clearTimeout(holdTimer.current)
-            holdTimer.current = window.setTimeout(() => {
-              petting.current = true
-              setMood('happy')
-              play('pet')
-              if (bursts) {
-                burst('heart')
-                heartTimer.current = window.setInterval(() => burst('heart'), 1100)
-              }
-            }, 480)
+            swallow.current = false
+            press.current?.down(bursts)
           },
-          onPointerUp: endPet,
-          onPointerCancel: endPet,
+          onPointerUp: () => {
+            // The click that follows a long press is part of it.
+            if (press.current?.up()) swallow.current = true
+          },
+          onPointerCancel: () => press.current?.cancel(),
           onClick: () => {
             if (swallow.current) {
               swallow.current = false
               return
             }
-            const now = performance.now()
-            clicks.current = [...clicks.current.filter((t) => now - t <= 900), now]
-            if (clicks.current.length >= 3) {
-              clicks.current = []
-              setMood('dizzy', 1500)
-              play('dizzy')
-              return
-            }
-            setMood('surprised', 520)
-            play('poke')
+            react()
           },
+          onKeyDown: (event) => {
+            if (event.repeat) return
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              react()
+            } else if (event.key === ' ') {
+              event.preventDefault()
+              press.current?.down(bursts)
+            }
+          },
+          onKeyUp: (event) => {
+            if (event.key !== ' ') return
+            event.preventDefault()
+            if (!press.current?.up()) react()
+          },
+          onBlur: () => press.current?.cancel(),
         }
       : undefined
 
