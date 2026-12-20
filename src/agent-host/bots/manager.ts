@@ -5044,9 +5044,12 @@ export class BotManager {
         handle: resolvedHandle,
         description,
         // Preserve local custom image avatars when incoming payload carries only a fallback preset.
+        // Anything else is stored as it came: a set or outfit kept from here would make this copy
+        // differ from the cloud's and go back up, then come back without them, on every sync with a
+        // computer that has an image or an app from before sets.
         avatar:
           rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
-            ? keepStoredAvatarLook(keepOwnAvatar(safeAvatar, current.avatar), current.avatar)
+            ? keepOwnAvatar(safeAvatar, current.avatar)
             : current.avatar,
         agentId: keepOwnAgent(item.agentId, current.agentId),
         model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,

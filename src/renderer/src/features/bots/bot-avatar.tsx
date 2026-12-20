@@ -252,17 +252,21 @@ export function BotAvatar({
   // 30 px avatars need the corner mark.
   const marks = !quiet && preset !== null && size >= 28 && size <= 30
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
+  const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
+  // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
       className={cn('relative inline-flex shrink-0 select-none', className)}
       data-interactive={bind ? '' : undefined}
+      {...(bind && { role: 'button', tabIndex: 0, 'aria-label': name })}
       {...bind}
       style={
         {
           '--bot-avatar-base': `${size}px`,
           width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
           height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+          ...(bind && { borderRadius: radius }),
         } as CSSProperties
       }
     >
@@ -272,11 +276,7 @@ export function BotAvatar({
           size >= 28 && 'shadow-2xs',
           paused && !preset && 'opacity-55 grayscale',
         )}
-        style={{
-          ...paletteStyle,
-          borderRadius:
-            size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
-        }}
+        style={{ ...paletteStyle, borderRadius: radius }}
       >
         {avatar.kind === 'image' && resolvedImage ? (
           <img

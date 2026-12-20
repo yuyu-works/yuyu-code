@@ -5,6 +5,13 @@
 // page is idle: a whole shape takes tens of milliseconds, which would stall the figures' motion.
 import { useEffect, useSyncExternalStore } from 'react'
 import type { BotAvatarPreset } from '@shared/bots'
+import {
+  isPageHidden,
+  isWindowBlurred,
+  subscribePageVisibility,
+  subscribeWindowBlurred,
+} from '@renderer/lib/page-visibility'
+import { createFeltQueue, type Steps } from './felt-queue'
 import { PLUSH } from './rig'
 
 /** How far the canvas reaches past the 512 grid on each side, for fibres past the outline. */
@@ -19,9 +26,6 @@ export interface Felt {
 }
 
 const made = new Map<BotAvatarPreset, Felt>()
-/** Shapes asked for once: a shape that fails to draw stays flat rather than being tried again. */
-const asked = new Set<BotAvatarPreset>()
-const queued = new Set<BotAvatarPreset>()
 const listeners = new Set<() => void>()
 let version = 0
 
@@ -43,10 +47,7 @@ function withAlpha(probe: CanvasRenderingContext2D, color: string, alpha: number
   return /^#[\da-f]{6}$/i.test(hex) ? `${hex}${a}` : hex
 }
 
-/** Drawing a felt: each step is short enough to run between two frames. */
-type Steps = Generator<void, Promise<Felt> | null, void>
-
-function* paint(preset: BotAvatarPreset): Steps {
+function* paint(preset: BotAvatarPreset): Steps<Felt> {
   const shape = PLUSH[preset]
   const root = getComputedStyle(document.documentElement)
   const light = root.getPropertyValue('--bot-figure-light').trim()
@@ -196,53 +197,27 @@ function* paint(preset: BotAvatarPreset): Steps {
   }))
 }
 
-const idle = (run: (deadline?: IdleDeadline) => void) =>
-  typeof window.requestIdleCallback === 'function'
-    ? window.requestIdleCallback(run, { timeout: 2000 })
-    : window.setTimeout(run, 60)
-
-/** Runs `steps` in idle periods, at least one step each, as many as the period has room for. */
-function drain(steps: Steps, done: (felt: Promise<Felt> | null) => void) {
-  idle((deadline) => {
-    const until = performance.now() + 4
-    const room = () => (deadline ? deadline.timeRemaining() > 2 : performance.now() < until)
-    let step: IteratorResult<void, Promise<Felt> | null>
-    try {
-      do {
-        step = steps.next()
-      } while (!step.done && room())
-    } catch {
-      done(null)
-      return
+const felts = createFeltQueue<BotAvatarPreset, Felt>({
+  draw: paint,
+  idle: (run) =>
+    typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(run, { timeout: 2000 })
+      : window.setTimeout(run, 60),
+  quiet: () => isPageHidden() || isWindowBlurred(),
+  onWake: (run) => {
+    const stopVisibility = subscribePageVisibility(run)
+    const stopBlur = subscribeWindowBlurred(run)
+    return () => {
+      stopVisibility()
+      stopBlur()
     }
-    if (step.done) done(step.value)
-    else drain(steps, done)
-  })
-}
-
-let busy = false
-function pump() {
-  if (busy) return
-  const next = queued.values().next()
-  if (next.done) return
-  busy = true
-  const preset = next.value
-  queued.delete(preset)
-  drain(paint(preset), (pending) => {
-    void (pending ?? Promise.resolve(null))
-      .then((felt) => {
-        if (!felt) return
-        made.set(preset, felt)
-        version += 1
-        for (const listener of listeners) listener()
-      })
-      .catch(() => {})
-      .finally(() => {
-        busy = false
-        pump()
-      })
-  })
-}
+  },
+  done: (preset, felt) => {
+    made.set(preset, felt)
+    version += 1
+    for (const listener of listeners) listener()
+  },
+})
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener)
@@ -253,11 +228,6 @@ const snapshot = () => version
 /** The felt for a plush shape, or null until it is drawn; the flat shape stands in till then. */
 export function useFelt(preset: BotAvatarPreset): Felt | null {
   useSyncExternalStore(subscribe, snapshot, snapshot)
-  useEffect(() => {
-    if (asked.has(preset)) return
-    asked.add(preset)
-    queued.add(preset)
-    pump()
-  }, [preset])
+  useEffect(() => felts.want(preset), [preset])
   return made.get(preset) ?? null
 }

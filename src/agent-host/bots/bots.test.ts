@@ -26,6 +26,8 @@ import {
   type BotRequest,
   type BotWorkSessionState,
 } from '@shared/bots'
+import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
+import { IMAGE_AVATAR_STAND_IN } from '@shared/left-out-values'
 import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
@@ -524,6 +526,52 @@ describe('BotManager & BotTools', () => {
     expect(await restart(before)).toEqual(before)
     const newer = { ...before, set: 'robot', outfit: 'cape' }
     expect(await restart(newer)).toEqual(newer)
+  })
+
+  it('keeps a local image only for the stand-in and stores a synced avatar as it came', async () => {
+    const bot = await manager.create({
+      name: 'Pictured',
+      handle: 'pictured',
+      agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'owl', palette: 'indigo', set: 'blob', outfit: 'none' },
+    })
+    const { roleMarkdown } = await manager.get(bot.id)
+    const persona = (avatar: HostSyncBotPersonaItem['avatar']): HostSyncBotPersonaItem => ({
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar,
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown,
+      limits: { ...DEFAULT_BOT_LIMITS },
+    })
+    const exported = async () =>
+      (await manager.exportPersonasForSync()).find((item) => item.bot.id === bot.id)?.bot.avatar
+
+    // Another computer has an image and sends the stand-in. Keeping this computer's set on it would
+    // send the avatar back changed, and the two computers would trade it on every sync.
+    await manager.syncUpsertPersona(persona({ ...IMAGE_AVATAR_STAND_IN }))
+    expect(await exported()).toEqual(IMAGE_AVATAR_STAND_IN)
+
+    // With an image here, only the stand-in keeps it: the same fox picked in an app that draws sets
+    // is a choice, and so is going back to the default.
+    const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+    await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+    await manager.syncUpsertPersona(persona({ ...IMAGE_AVATAR_STAND_IN }))
+    expect((await manager.get(bot.id)).avatar.kind).toBe('image')
+    for (const picked of [
+      { ...IMAGE_AVATAR_STAND_IN, set: 'blob', outfit: 'none' },
+      { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'crown' },
+      { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'none' },
+    ]) {
+      await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+      await manager.syncUpsertPersona(persona(picked))
+      expect(await exported()).toEqual(picked)
+    }
   })
 
   it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {

@@ -12,7 +12,6 @@ import {
   BOT_AVATAR_PRESETS,
   BOT_AVATAR_SETS,
   botAvatarOutfit,
-  botAvatarPreset,
   botAvatarSet,
   type BotAvatar as BotAvatarSpec,
   type BotAvatarMimeType,
@@ -23,16 +22,21 @@ import {
 } from '@shared/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Segmented, SetButton, SetInput } from '@renderer/features/settings/controls'
+import {
+  currentAvatar,
+  pickPreset,
+  presetBase,
+  sameAvatar,
+  sendPick,
+  showAvatar,
+  type Look,
+  type Picks,
+  type PresetPick,
+} from './avatar-picks'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
 import './bot-editor.css'
 
 type Tab = 'preset' | 'monogram' | 'upload'
-
-/** A preset's set and outfit as stored, ids only a newer app draws included, so a save keeps them. */
-interface Look {
-  set?: string
-  outfit?: string
-}
 
 const SWATCH_COLOR: Record<BotAvatarPalette, CSSProperties> = {
   fox: { backgroundColor: 'var(--bot-avatar-fox-fg)' },
@@ -117,49 +121,39 @@ export function AvatarPicker({
     setTab(value.kind === 'image' ? 'upload' : value.kind === 'monogram' ? 'monogram' : 'preset')
   }, [value.kind])
 
-  const currentPalette: BotAvatarPalette = value.kind === 'image' ? 'fox' : value.palette
-  const currentPreset = (value.kind === 'preset' && botAvatarPreset(value.preset)) || 'fox'
-  const currentText =
-    value.kind === 'monogram' ? value.text : [...(name.trim() || 'B')].slice(0, 2).join('')
+  // Bot settings pass a pick back only once the host has saved it, so until then the picker shows
+  // and builds on its own last pick.
+  const [picks, setPicks] = useState<Picks>({ sent: [], shown: value })
+  if (!sameAvatar(picks.shown, value)) setPicks(showAvatar(picks, value))
+  const avatar = currentAvatar(picks)
 
   // A monogram or an upload stores no set, so coming back to the characters keeps the last look.
   const [kept, setKept] = useState<Look>(() =>
     value.kind === 'preset' ? { set: value.set, outfit: value.outfit } : {},
   )
-  const look: Look = value.kind === 'preset' ? { set: value.set, outfit: value.outfit } : kept
-  const shown: BotAvatarSpec = {
+  const { preset: currentPreset, palette: currentPalette, look } = presetBase(avatar, kept)
+  const currentText =
+    avatar.kind === 'monogram' ? avatar.text : [...(name.trim() || 'B')].slice(0, 2).join('')
+  const drawn: BotAvatarSpec = {
     kind: 'preset',
     preset: currentPreset,
     palette: currentPalette,
     ...look,
   }
-  const currentSet = botAvatarSet(shown)
-  const currentOutfit = botAvatarOutfit(shown)
-  // Plush blobs wear nothing, so trying them stores no outfit, and coming back to the monsters puts
-  // the last one on again.
+  const currentSet = botAvatarSet(drawn)
+  const currentOutfit = botAvatarOutfit(drawn)
+  // The outfit put away while trying the plush set, which wears none.
   const [worn, setWorn] = useState(look.outfit)
 
-  const pickPreset = (change: {
-    preset?: BotAvatarPreset
-    palette?: BotAvatarPalette
-    set?: BotAvatarSet
-    outfit?: BotAvatarOutfit
-  }) => {
-    let outfit = change.outfit ?? look.outfit ?? 'none'
-    if (change.set === 'blob') {
-      setWorn(look.outfit)
-      outfit = 'none'
-    } else if (change.set === 'geo') {
-      outfit = worn ?? 'none'
-    }
-    const next: Look = { set: change.set ?? look.set ?? 'geo', outfit }
-    setKept(next)
-    onChange({
-      kind: 'preset',
-      preset: change.preset ?? currentPreset,
-      palette: change.palette ?? currentPalette,
-      ...next,
-    })
+  const send = (next: BotAvatarSpec) => {
+    setPicks((now) => sendPick(now, next))
+    onChange(next)
+  }
+  const choose = (pick: PresetPick) => {
+    const made = pickPreset(avatar, kept, worn, pick)
+    setWorn(made.worn)
+    setKept({ set: made.avatar.set, outfit: made.avatar.outfit })
+    send(made.avatar)
   }
   const presetName = (preset: BotAvatarPreset, full: boolean) =>
     currentSet === 'blob'
@@ -228,10 +222,10 @@ export function AvatarPicker({
             setTab(id)
             if (id === 'preset') {
               onUploadReady(null)
-              pickPreset({})
+              choose({})
             } else if (id === 'monogram') {
               onUploadReady(null)
-              onChange({
+              send({
                 kind: 'monogram',
                 text: currentText || 'B',
                 palette: currentPalette,
@@ -254,12 +248,12 @@ export function AvatarPicker({
                   value: set,
                   label: own(`avatar.sets.${set}`),
                 }))}
-                onChange={(set) => pickPreset({ set })}
+                onChange={(set) => choose({ set })}
               />
             </div>
             <div className="kbe-preset-grid">
               {BOT_AVATAR_PRESETS.map((preset) => {
-                const active = value.kind === 'preset' && currentPreset === preset
+                const active = avatar.kind === 'preset' && currentPreset === preset
                 return (
                   <button
                     key={preset}
@@ -267,7 +261,7 @@ export function AvatarPicker({
                     title={presetName(preset, true)}
                     aria-pressed={active}
                     data-active={active ? 'true' : undefined}
-                    onClick={() => pickPreset({ preset })}
+                    onClick={() => choose({ preset })}
                     className="kbe-preset-btn"
                   >
                     <BotPresetGlyph
@@ -283,7 +277,7 @@ export function AvatarPicker({
                 )
               })}
             </div>
-            {paletteRow((palette) => pickPreset({ palette }))}
+            {paletteRow((palette) => choose({ palette }))}
             <div className="kbe-look">
               <span className="kbe-look__label">{own('avatar.outfit')}</span>
               {currentSet === 'geo' ? (
@@ -295,7 +289,7 @@ export function AvatarPicker({
                     value: outfit,
                     label: own(`avatar.outfits.${outfit}`),
                   }))}
-                  onChange={(outfit) => pickPreset({ outfit })}
+                  onChange={(outfit) => choose({ outfit })}
                 />
               ) : (
                 <span className="kbe-look__hint">{own('avatar.noOutfit')}</span>
@@ -308,7 +302,7 @@ export function AvatarPicker({
           <div className="kbe-monogram-bar">
             <div className="kbe-monogram-lead">
               <BotAvatar
-                avatar={value}
+                avatar={avatar}
                 name={name || 'Bot'}
                 botId={botId}
                 imageDataUrl={pendingUpload?.previewUrl ?? null}
@@ -318,9 +312,9 @@ export function AvatarPicker({
                 type="text"
                 maxLength={2}
                 aria-label={t('avatar.monogramLabel')}
-                value={value.kind === 'monogram' ? value.text : currentText}
+                value={avatar.kind === 'monogram' ? avatar.text : currentText}
                 onChange={(e) =>
-                  onChange({
+                  send({
                     kind: 'monogram',
                     text: e.target.value.slice(0, 2) || 'B',
                     palette: currentPalette,
@@ -329,9 +323,7 @@ export function AvatarPicker({
                 className="kbe-monogram-input"
               />
             </div>
-            {paletteRow((palette) =>
-              onChange({ kind: 'monogram', text: currentText || 'B', palette }),
-            )}
+            {paletteRow((palette) => send({ kind: 'monogram', text: currentText || 'B', palette }))}
           </div>
         )}
 
@@ -339,7 +331,7 @@ export function AvatarPicker({
           <div className="flex flex-col gap-2">
             <div className="kbe-upload-bar">
               <BotAvatar
-                avatar={value}
+                avatar={avatar}
                 name={name || 'Bot'}
                 botId={botId}
                 imageDataUrl={pendingUpload?.previewUrl ?? null}
