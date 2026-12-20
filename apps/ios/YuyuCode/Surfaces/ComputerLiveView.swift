@@ -36,7 +36,7 @@ struct ComputerLiveView: View {
   private var canSend: Bool {
     !composing && !typedText.isEmpty && typedText.utf8.count <= 4096 && window.canType && !switching
   }
-  private var isAgentUsing: Bool { computer != nil && !heldByYou }
+  private var isAgentUsing: Bool { computer != nil && !paused }
 
   private var appDisplayName: String {
     if let app = computer?.app, !app.isEmpty { return app }
@@ -164,12 +164,6 @@ struct ComputerLiveView: View {
           .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if !paused, window.image == nil, window.failure == nil, let action = computer.action, !action.isEmpty {
-          Text(verbatim: action == "read" ? String(localized: "Reading window") : String(localized: "Operating"))
-            .font(Typography.scaled(13.5, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-        }
         Spacer(minLength: 8)
         if window.image != nil {
           if let route = window.route {
@@ -222,7 +216,7 @@ struct ComputerLiveView: View {
 
           if let loc = tapBubbleLocation, isAgentUsing, window.canTakeOver {
             SurfaceTapGuardBubble(
-              title: Text("\(agentName) is using \(appDisplayName)"),
+              title: Text("\(agentName) is using it"),
               detail: Text("Take over to click and type in it yourself."),
               busy: switching,
               onTakeOver: {
@@ -249,24 +243,31 @@ struct ComputerLiveView: View {
           }
           typingInputBar
         }
-        if paused && !heldByYou && host.state.isConnected {
-          Button("Hand back") { Task { await handBack() } }
-            .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .regular, pill: true))
-            .disabled(switching || window.viewer.pending)
-        }
         if heldByYou {
           SurfaceOperatorCard(
             mode: .you(
-              title: Text("You took over \(appDisplayName)"),
-              subtitle: Text("\(agentName) is waiting"),
+              title: Text("You’re using \(appDisplayName)", tableName: "Yuyu"),
+              subtitle: Text("Tap Hand back when you’re done", tableName: "Yuyu"),
               busy: switching,
               onHandBack: { Task { await handBack() } }
             )
           )
-        } else {
+        } else if paused && host.state.isConnected {
+          SurfaceOperatorCard(
+            mode: .paused(
+              title: Text("Paused for you", tableName: "Yuyu"),
+              subtitle: Text(
+                "\(agentName) is waiting. Hand back to let the agent continue, or take over again.", tableName: "Yuyu"),
+              busy: switching || window.viewer.pending,
+              onHandBack: { Task { await handBack() } },
+              canTakeOver: window.canTakeOver,
+              onTakeOver: { window.takeOver() }
+            )
+          )
+        } else if window.reason != "host_offline" {
           SurfaceOperatorCard(
             mode: .agent(
-              title: paused ? Text("\(agentName) paused") : Text("\(agentName) is using \(appDisplayName)"),
+              title: Text("\(agentName) is using \(appDisplayName)"),
               subtitle: operatorSubtitle,
               busy: switching || window.viewer.pending,
               onStop: { Task { await stopUsing() } },
@@ -305,7 +306,7 @@ struct ComputerLiveView: View {
                 guard bounds.size.width > 0, bounds.size.height > 0 else { return }
                 if heldByYou && !switching {
                   window.click(seq: seq, u: point.x / bounds.size.width, v: point.y / bounds.size.height)
-                } else if window.canTakeOver {
+                } else if isAgentUsing && window.canTakeOver {
                   withAnimation(.snappy(duration: 0.18)) {
                     tapBubbleLocation = CGPoint(
                       x: min(max(point.x + 16, 130), max(130, bounds.size.width - 98)),
@@ -334,7 +335,7 @@ struct ComputerLiveView: View {
     VStack(spacing: 12) {
       if let name = window.pendingNodeName {
         Image(icon: .shieldCheck).font(Typography.icon(26)).foregroundStyle(Palette.switchOn)
-        Text("Use \(name) for Remote Desktop?", tableName: "Yuyu")
+        Text("Send window images through \(name)?", tableName: "Yuyu")
           .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
         Text(
           "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
@@ -353,7 +354,9 @@ struct ComputerLiveView: View {
         .buttonBorderShape(.capsule)
       } else if let reason = window.failure {
         Image(icon: .eye).font(Typography.icon(24)).foregroundStyle(Palette.ink3)
-        Text("Window unavailable", tableName: "Yuyu")
+        (reason == "host_offline"
+          ? Text("Disconnected from the computer", tableName: "Yuyu")
+          : Text("Window unavailable", tableName: "Yuyu"))
           .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink)
         if officialOnly {
@@ -407,7 +410,7 @@ struct ComputerLiveView: View {
     HStack(spacing: 7) {
       if paused {
         Image(icon: .pause).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-        Text("\(agentName) paused")
+        Text("Paused for you", tableName: "Yuyu")
           .foregroundStyle(Palette.ink3)
       } else {
         DotMatrix(phase: .chase, size: 12, tint: Palette.paneAgent)

@@ -1,6 +1,72 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Paused for you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为你暂停"
+          }
+        }
+      }
+    },
+    "%@ is waiting. Hand back to let the agent continue, or take over again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 在等你：交还让它继续，或再次接管"
+          }
+        }
+      }
+    },
+    "You’re using %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你正在操作 %@"
+          }
+        }
+      }
+    },
+    "Tap Hand back when you’re done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作完成后点击“交还”"
+          }
+        }
+      }
+    },
+    "Disconnected from the computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已与电脑断开"
+          }
+        }
+      }
+    },
+    "Send window images through %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过“%@”传输窗口画面？"
+          }
+        }
+      }
+    },
     "Takeover requires a current window image": {
       "extractionState": "manual",
       "localizations": {
@@ -45,13 +111,13 @@
         }
       }
     },
-    "No new picture arrived. Refresh the window.": {
+    "No new picture arrived. Try again.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "未能及时收到画面，请刷新窗口。"
+            "value": "未能及时收到画面，请重试。"
           }
         }
       }
@@ -155,13 +221,13 @@
         }
       }
     },
-    "Disconnected from the computer. Waiting to reconnect.": {
+    "Waiting to reconnect to the computer.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "与电脑的连接已断开，正在等待重新连接。"
+            "value": "正在等待重新连接。"
           }
         }
       }

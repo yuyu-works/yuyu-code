@@ -12,7 +12,7 @@ extension ComputerWindowStream {
       case "host_timeout": return windowText("The computer did not respond in time. Try again.")
       case "no_window": return windowText("The agent hasn’t selected a window yet.")
       case "idle": return windowText("The computer is no longer in use.")
-      case "frame_timeout": return windowText("No new picture arrived. Refresh the window.")
+      case "frame_timeout": return windowText("No new picture arrived. Try again.")
       case "relay_restricted":
         return windowText(
           "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.")
@@ -26,7 +26,7 @@ extension ComputerWindowStream {
       case "account-limit": return windowText("Close another viewing session for this account and try again.")
       case "update_host": return windowText("Update Yuyu Code on the computer to see the window.")
       case "update_viewer": return windowText("Update Yuyu Code on this device to see the window.")
-      case "host_offline": return windowText("Disconnected from the computer. Waiting to reconnect.")
+      case "host_offline": return windowText("Waiting to reconnect to the computer.")
       case "disabled":
         return windowText("On the computer, enable Computer use in Settings and allow the agent to use this app.")
       case "remote_disabled":

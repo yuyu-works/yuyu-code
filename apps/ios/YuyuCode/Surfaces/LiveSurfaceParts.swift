@@ -125,10 +125,17 @@ struct SurfaceOperatorCard: View {
     case agent(
       title: Text,
       subtitle: Text,
-      stopLabel: Text = Text("Stop"),
       busy: Bool = false,
       onStop: () -> Void,
       canTakeOver: Bool = true,
+      onTakeOver: () -> Void
+    )
+    case paused(
+      title: Text,
+      subtitle: Text,
+      busy: Bool,
+      onHandBack: () -> Void,
+      canTakeOver: Bool,
       onTakeOver: () -> Void
     )
     case asks(
@@ -148,16 +155,28 @@ struct SurfaceOperatorCard: View {
 
   let mode: Mode
 
+  private var paused: Bool {
+    if case .paused = mode { return true }
+    return false
+  }
+
   var body: some View {
     Group {
       switch mode {
-      case .agent(let title, let subtitle, let stopLabel, let busy, let onStop, let canTakeOver, let onTakeOver):
+      case .agent(let title, let subtitle, let busy, let onSecondary, let canTakeOver, let onTakeOver),
+        .paused(let title, let subtitle, let busy, let onSecondary, let canTakeOver, let onTakeOver):
         VStack(alignment: .leading, spacing: 12) {
           HStack(spacing: 11) {
             Circle()
               .fill(Palette.attTint)
               .frame(width: 32, height: 32)
-              .overlay { DotMatrix(phase: .chase, size: 13, tint: Palette.paneAgent) }
+              .overlay {
+                if paused {
+                  Image(icon: .pause).font(Typography.icon(13)).foregroundStyle(Palette.paneAgent)
+                } else {
+                  DotMatrix(phase: .chase, size: 13, tint: Palette.paneAgent)
+                }
+              }
             VStack(alignment: .leading, spacing: 1) {
               title
                 .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
@@ -166,19 +185,19 @@ struct SurfaceOperatorCard: View {
               subtitle
                 .font(Typography.scaled(13, relativeTo: .footnote))
                 .foregroundStyle(Palette.ink3)
-                .lineLimit(1)
+                .lineLimit(paused ? nil : 1)
             }
             Spacer(minLength: 0)
           }
           HStack(spacing: 8) {
-            Button(action: onStop) {
+            Button(action: onSecondary) {
               HStack(spacing: 6) {
-                Image(icon: .stop).font(Typography.icon(15))
-                stopLabel.lineLimit(1)
+                Image(icon: paused ? .reply : .stop).font(Typography.icon(15))
+                (paused ? Text("Hand back") : Text("Stop")).lineLimit(1)
               }
               .frame(maxWidth: .infinity)
             }
-            .buttonStyle(YuyuButtonStyle(kind: .danger, size: .large, fill: true, pill: true))
+            .buttonStyle(YuyuButtonStyle(kind: paused ? .secondary : .danger, size: .large, fill: true, pill: true))
             .disabled(busy)
 
             Button(action: onTakeOver) {
