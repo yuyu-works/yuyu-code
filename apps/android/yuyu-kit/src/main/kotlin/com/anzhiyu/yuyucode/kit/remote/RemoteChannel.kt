@@ -1756,6 +1756,7 @@ class RemoteChannel private constructor(
                             toolOutputAppend = true,
                             responseStream = true,
                             deviceListWatch = true,
+                            rdRelay = true,
                             p2p = peers != null,
                         )
                         if (pairingDev != null) synchronized(lock) {
@@ -3365,6 +3366,7 @@ class RemoteChannel private constructor(
                         toolOutputAppend = true,
                         responseStream = true,
                         deviceListWatch = true,
+                        rdRelay = true,
                         p2p = peers != null,
                     )
                     try {
@@ -3459,6 +3461,7 @@ class RemoteChannel private constructor(
                 toolOutputAppend = true,
                 responseStream = true,
                 deviceListWatch = true,
+                rdRelay = true,
                 p2p = peers != null,
             )
             for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {

@@ -337,10 +337,11 @@ fun helloMessage(
     role: HelloRole = HelloRole.CONTROL,
     p2p: Boolean = false,
     pairingRollback: Boolean = false,
+    rdRelay: Boolean = false,
     rd: RdRelayBinding? = null,
 ): JsonObject {
     val features = mutableListOf<String>(IMAGE_REFS_FEATURE, TOOL_DIGESTS_FEATURE)
-    if ((role == HelloRole.CONTROL && YuyuBrand.SPONSOR_NODES) || rd != null) features.add(RD_RELAY_FEATURE)
+    if ((rdRelay && role == HelloRole.CONTROL && YuyuBrand.SPONSOR_NODES) || rd != null) features.add(RD_RELAY_FEATURE)
     if (pairingRollback && pairing != null) features.add(PAIRING_ROLLBACK_FEATURE)
     if (toolOutputAppend) features.add(TOOL_OUTPUT_APPEND_FEATURE)
     if (responseStream) features.add(RESPONSE_STREAM_FEATURE)

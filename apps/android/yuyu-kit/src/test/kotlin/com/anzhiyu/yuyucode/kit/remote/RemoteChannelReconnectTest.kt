@@ -131,7 +131,9 @@ class RemoteChannelReconnectTest {
         for (role in HelloRole.entries) {
             val ordinary = helloMessage(testClient, role = role)
             assertFalse(ordinary.containsKey("rd"))
-            assertEquals(role == HelloRole.CONTROL, JsonPrimitive(RD_RELAY_FEATURE) in ordinary["features"] as JsonArray)
+            assertFalse(JsonPrimitive(RD_RELAY_FEATURE) in ordinary["features"] as JsonArray)
+            val enabled = helloMessage(testClient, role = role, rdRelay = true)
+            assertEquals(role == HelloRole.CONTROL, JsonPrimitive(RD_RELAY_FEATURE) in enabled["features"] as JsonArray)
         }
     }
 
