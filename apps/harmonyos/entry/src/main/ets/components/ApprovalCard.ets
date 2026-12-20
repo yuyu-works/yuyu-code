@@ -3,8 +3,9 @@
 
 import {
   isDestructivePermission,
+  isPermissionCancelled,
+  isSessionApproval,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
-  KETTU_ALLOW_SESSION_OPTION_ID,
   parseMarkdown,
   permissionAllows,
   permissionRiskOf,
@@ -21,6 +22,7 @@ import { DiffBlock } from './DiffBlock';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
 import {
+  permissionOptionLabel,
   RequestAgentHeading,
   RequestDoneLine,
   RequestReasonBar,
@@ -150,24 +152,19 @@ export struct ApprovalCard {
     return this.isDestructive() && option.kind === 'allow_once';
   }
 
-  private optionLabel(opt: PermissionOption): string {
-    const s = requestStrings(this.strings.language);
-    if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return s.alwaysAllowForBot;
-    if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return s.allowForSession;
-    if (opt.kind === 'allow_once') return s.allowOnce;
-    if (opt.kind === 'allow_always') return s.alwaysAllow;
-    if (opt.kind === 'reject_once') return s.deny;
-    return opt.label;
+  private wasCancelled(): boolean {
+    return isPermissionCancelled(this.request.resolvedOptionId, this.request.resultKind);
   }
 
   private settledTone(): DoneLineTone {
+    if (this.wasCancelled()) return 'muted';
     if (this.request.toolStatus === 'error') return 'danger';
-    if (this.request.resultKind === 'cancelled' || this.request.resultKind === 'withdrawn') return 'muted';
+    if (this.request.resultKind === 'withdrawn') return 'muted';
     return permissionWasAllowed(this.request) ? 'ok' : 'danger';
   }
 
   private settledIcon(): string {
-    if (this.request.resultKind === 'cancelled' || this.request.resultKind === 'withdrawn') return 'minus-circle';
+    if (this.wasCancelled() || this.request.resultKind === 'withdrawn') return 'minus-circle';
     return permissionWasAllowed(this.request) ? 'check-circle' : 'x-circle';
   }
 
@@ -175,11 +172,11 @@ export struct ApprovalCard {
     const s = requestStrings(this.strings.language);
     const allowed = permissionWasAllowed(this.request);
     let prefix = s.allowed;
-    if (this.request.resultKind === 'cancelled') prefix = s.cancelled;
+    if (this.wasCancelled()) prefix = s.cancelled;
     else if (this.request.resultKind === 'withdrawn') prefix = s.withdrawn;
     else if (!allowed) prefix = s.denied;
     else if (this.request.resolvedOptionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) prefix = s.alwaysAllowForBot;
-    else if (this.request.resolvedOptionId === KETTU_ALLOW_SESSION_OPTION_ID) prefix = s.allowForSession;
+    else if (isSessionApproval(this.request.resolvedOptionId, this.request.resultKind)) prefix = s.allowForSession;
     else if (this.request.resultKind === 'allow_always') prefix = s.alwaysAllow;
     else if (this.request.resultLabel !== undefined && this.request.resultLabel.length > 0) prefix = this.request.resultLabel;
     const subj = this.subjectText();
@@ -421,7 +418,7 @@ export struct ApprovalCard {
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
               ForEach(this.orderedInlineOptions(), (option: PermissionOption) => {
                 if (this.isDestructiveAllowOnce(option)) {
-                  Button(this.optionLabel(option))
+                  Button(permissionOptionLabel(option, this.strings.language))
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.danger)
@@ -445,7 +442,7 @@ export struct ApprovalCard {
                   Button() {
                     Row({ space: 5 }) {
                       YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.control });
-                      Text(this.optionLabel(option))
+                      Text(permissionOptionLabel(option, this.strings.language))
                         .fontSize(scaledFont(13.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.control);
@@ -460,7 +457,7 @@ export struct ApprovalCard {
                   .margin({ right: 8, bottom: 6 })
                   .onClick((): void => { void this.respond(option); });
                 } else {
-                  Button(this.optionLabel(option))
+                  Button(permissionOptionLabel(option, this.strings.language))
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(

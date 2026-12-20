@@ -15,7 +15,6 @@ import {
   isNewMarketVersion,
   isValidPublisherHandle,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
-  KETTU_ALLOW_SESSION_OPTION_ID,
   mcpChangeTurnsOn,
   parseMarkdown,
   permissionAllows,
@@ -79,7 +78,7 @@ import { McpChangeDock, ProjectSettingsDock } from './McpChangeCards';
 import { RoutineChangeDock } from './RoutineChangeCards';
 import { SshAccessDock, SshExecDock, SshRolloutDock } from './SshSessionCards';
 import { TurnDots } from './TurnDots';
-import { RequestCountdown, RequestReasonBar } from './RequestCardParts';
+import { permissionOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
 
 interface DockActionSpec {
   id: string;
@@ -427,16 +426,6 @@ export struct RequestDock {
     }
   }
 
-  private permissionOptionLabel(opt: PermissionOption): string {
-    const s = requestStrings(this.lang);
-    if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return s.alwaysAllowForBot;
-    if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return s.allowForSession;
-    if (opt.kind === 'allow_once') return s.allowOnce;
-    if (opt.kind === 'allow_always') return s.alwaysAllow;
-    if (opt.kind === 'reject_once') return s.deny;
-    return opt.label;
-  }
-
   private standardActions(req: OpenRequest): DockActionSpec[] {
     const s = requestStrings(this.lang);
     const bs = botStrings(this.lang);
@@ -473,7 +462,7 @@ export struct RequestDock {
           shown.add(first.optionId);
           out.push({
             id: first.optionId,
-            label: this.permissionOptionLabel(first),
+            label: permissionOptionLabel(first, this.lang),
             icon: first.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? 'bot' : 'check',
             role: 'main',
             destructiveOutline: destructive && first === onceOpt,
@@ -481,13 +470,14 @@ export struct RequestDock {
         }
         if (denyOpt !== undefined) {
           shown.add(denyOpt.optionId);
-          out.push(decline(denyOpt.optionId, s.deny));
+          const label = denyOpt.kind === 'reject_once' ? permissionOptionLabel(denyOpt, this.lang) : s.deny;
+          out.push(decline(denyOpt.optionId, label));
         }
         if (alwaysOpt !== undefined && onceOpt !== undefined && !shown.has(alwaysOpt.optionId)) {
           shown.add(alwaysOpt.optionId);
           out.push({
             id: alwaysOpt.optionId,
-            label: this.permissionOptionLabel(alwaysOpt),
+            label: permissionOptionLabel(alwaysOpt, this.lang),
             icon: alwaysOpt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? 'bot' : 'check-double',
             role: 'more',
             tint: alwaysOpt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? this.palette.control : this.palette.ok,
@@ -497,7 +487,7 @@ export struct RequestDock {
           shown.add(botMcpOpt.optionId);
           out.push({
             id: botMcpOpt.optionId,
-            label: this.permissionOptionLabel(botMcpOpt),
+            label: permissionOptionLabel(botMcpOpt, this.lang),
             icon: 'bot',
             role: 'extra',
             tint: this.palette.control,
@@ -507,7 +497,7 @@ export struct RequestDock {
           if (!shown.has(opts[i].optionId)) {
             out.push({
               id: opts[i].optionId,
-              label: this.permissionOptionLabel(opts[i]),
+              label: permissionOptionLabel(opts[i], this.lang),
               icon: opts[i].optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID
                 ? 'bot'
                 : (permissionAllows(opts[i].kind) ? 'check' : 'close'),
