@@ -99,6 +99,8 @@ export type DeviceChangeFailure = 'not_renamed' | 'not_removed'
 
 /** The device a port to the agent host serves. */
 export interface PortDevice {
+  /** Private handle of the original device port, never supplied by a remote client. */
+  livePortId?: string
   id: string
   name: string
   /** The device is a desktop app, whose main runs the browser calls of the turns it sends. */
@@ -162,11 +164,13 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     toolOutputAppend,
     structuredDiff,
     deviceListWatch,
+    livePortId,
   } = value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
   return {
     id,
     name,
+    ...(typeof livePortId === 'string' && /^[a-f0-9-]{36}$/.test(livePortId) ? { livePortId } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),

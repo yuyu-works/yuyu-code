@@ -1,5 +1,6 @@
 // These messages run inside the paired control channel. Both peers select and
 // authorize the route locally. A binding carries no address or credential.
+import { COMPUTER_LIVE_FEATURE } from './computer-live'
 import { isRegionId } from './relay-regions'
 
 export const RD_RELAY_FEATURE = 'rd-relay-v1'
@@ -26,6 +27,8 @@ export interface RdRelayBinding {
   regionId: string
   generation: number
   viewerId: string
+  /** Omitted only for the original Remote Desktop control and video pair. */
+  purpose?: typeof COMPUTER_LIVE_FEATURE
 }
 
 const reasons = [
@@ -45,17 +48,24 @@ export type RdRelayPrepared = RdRelayBinding & { type: 'rd.prepared'; reason?: R
 
 export function parseRdRelayBinding(value: unknown): RdRelayBinding | null {
   if (!value || typeof value !== 'object') return null
-  const { regionId, generation, viewerId } = value as Record<string, unknown>
+  const { regionId, generation, viewerId, purpose } = value as Record<string, unknown>
   if (!isRegionId(regionId) || regionId === 'main') return null
   if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1) {
     return null
   }
   if (typeof viewerId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(viewerId)) return null
-  return { regionId, generation, viewerId }
+  if (purpose === undefined) return { regionId, generation, viewerId }
+  if (purpose !== COMPUTER_LIVE_FEATURE) return null
+  return { regionId, generation, viewerId, purpose }
 }
 
 export function sameRdRelayBinding(a: RdRelayBinding, b: RdRelayBinding): boolean {
-  return a.regionId === b.regionId && a.generation === b.generation && a.viewerId === b.viewerId
+  return (
+    a.regionId === b.regionId &&
+    a.generation === b.generation &&
+    a.viewerId === b.viewerId &&
+    a.purpose === b.purpose
+  )
 }
 
 export function parseRdRelayPrepared(value: unknown): RdRelayPrepared | null {
