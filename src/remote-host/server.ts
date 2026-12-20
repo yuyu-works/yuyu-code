@@ -2095,10 +2095,6 @@ class DeviceSession {
     this.readsSponsors = sponsorsOffered && connection.readsSponsors
     this.responseStream = connection.responseStream
     this.offersP2p = this.server.peers() !== null
-    this.server.options.log(
-      'info',
-      `Data lane: routes direct=${this.server.addresses.length} p2p=${this.offersP2p}`,
-    )
     const clientId =
       this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
     const daemon = this.server.options.daemon?.() ?? null
@@ -2232,7 +2228,9 @@ class DeviceSession {
     if (!message) return
     const { log } = this.server.options
     // Only log fixed stages and parsed reasons. SDP and candidates contain network addresses.
-    if (message.type === 'p2p.offer') log('info', 'Data lane: P2P offer received')
+    if (message.type === 'p2p.offer') {
+      log('info', `Data lane: P2P offer received (direct=${this.server.addresses.length})`)
+    }
     if (message.type === 'p2p.close') {
       log('info', `Data lane: P2P peer closed (${message.reason ?? 'closed'})`)
     }
@@ -2334,6 +2332,12 @@ class DeviceSession {
       return
     }
     if (isRemoteDesktopRpcMethod(method)) {
+      if (method === 'remoteDesktop.status') {
+        this.server.options.log(
+          'info',
+          `Data lane: desktop status direct=${this.server.addresses.length} p2p=${this.offersP2p}`,
+        )
+      }
       this.remoteDesktop?.request({ type, id, method, params })
       return
     }
