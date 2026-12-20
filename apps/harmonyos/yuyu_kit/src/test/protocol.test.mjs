@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 
 import {
   bytesEqual,
@@ -82,7 +83,10 @@ test('Harmony relay delivers the first binary frame and close after joining', as
   assert.deepEqual(closures, [1001]);
 });
 
-async function liveHostFixture({ pairing = true, route = 'direct', rejectHello = false, relayUrl = 'https://yuyu-code-relay.anzhiyu.com' } = {}) {
+async function liveHostFixture({
+  pairing = true, route = 'direct', rejectHello = false, relayUrl = 'https://yuyu-code-relay.anzhiyu.com',
+  welcomeFields = {}, onRequest,
+} = {}) {
   const crypto = currentCryptoPrimitives();
   const hostKey = await crypto.generateX25519KeyPair();
   const deviceKey = await crypto.generateX25519KeyPair();
@@ -118,6 +122,7 @@ async function liveHostFixture({ pairing = true, route = 'direct', rejectHello =
           write(bytes) { frameHandler(bytes); },
           message(message) {
             messages.push(message.value);
+            if (message.value.type === 'request') onRequest?.(message.value);
             if (message.value.type === 'ack') acknowledgedResolve();
           },
           end(error) { throw error; },
@@ -130,7 +135,7 @@ async function liveHostFixture({ pairing = true, route = 'direct', rejectHello =
             type: 'welcome', protocol: 4,
             host: { name: 'Test desktop', platform: 'linux', version: '1.0.0' },
             device: { id: 'device-1', name: 'Phone' }, role: 'owner', terminal: false,
-            features: [], addresses: [],
+            features: [], addresses: [], ...welcomeFields,
           };
           await hostChannel.send({ kind: 'json', value: welcome });
         }
@@ -158,12 +163,171 @@ async function liveHostFixture({ pairing = true, route = 'direct', rejectHello =
     relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [relayUrl] },
   };
   return {
-    connection, payload, deviceKey, messages, received, disconnected, tokens, handshake,
+    connection, payload, deviceKey, messages, received, disconnected, tokens, handshake, dialer,
     verified, messageReceived, acknowledged,
     verification: () => verification, tokenCalls: () => tokenCalls, closed: () => closed,
     send: (value) => hostChannel.send({ kind: 'json', value }),
   };
 }
+
+const daemonInfo = { name: 'Workshop', os: 'linux', arch: 'arm64', version: null, user: 'dev' };
+const daemonWelcome = {
+  features: ['account-attach'],
+  daemon: { ownRelayOnly: false, clientInfo: { kind: 'daemon', ...daemonInfo } },
+};
+const grant = {
+  familyId: 'family-1', account: { id: 'account-1', email: 'one@example.invalid' },
+  subscription: 'none', refreshToken: 'test-only',
+};
+const signedOut = { state: 'on', service: true, account: null };
+
+test('pairing daemon metadata requires an eligible authenticated welcome and a local comparison', async (t) => {
+  const badInfo = [
+    { kind: 'mobile' }, { name: '' }, { os: 'x'.repeat(65) }, { arch: 7 }, { version: undefined }, { user: null },
+  ];
+  for (const patch of [
+    { features: [] }, { account: 'signed-in' }, { account: 0 }, { role: 'guest' },
+    { daemon: undefined }, { daemon: { ...daemonWelcome.daemon, ownRelayOnly: true } },
+    ...badInfo.map(fields => ({ daemon: { ownRelayOnly: false, clientInfo: { ...daemonWelcome.daemon.clientInfo, ...fields } } })),
+  ]) {
+    const f = await liveHostFixture({ welcomeFields: { ...daemonWelcome, ...patch } });
+    t.after(() => f.connection.disconnect());
+    const pending = f.connection.pair(f.payload, f.deviceKey);
+    await f.verified;
+    const unverified = f.connection.pairingDaemon;
+    f.connection.confirmPairing(true);
+    await pending;
+    assert.equal(unverified, null);
+    assert.equal(f.connection.pairingDaemon, null);
+    f.connection.disconnect();
+  }
+  const regular = await liveHostFixture({ pairing: false, welcomeFields: daemonWelcome });
+  t.after(() => regular.connection.disconnect());
+  const key = encodeBase64Url(regular.payload.hostKey);
+  await regular.connection.connect({ id: key, hostKey: key, addresses: regular.payload.addresses }, regular.deviceKey);
+  assert.equal(regular.connection.pairingDaemon, null);
+});
+
+// Use the real pairing channel and RPC codec, with in-memory substitutes for native services.
+async function pairedDaemon(t) {
+  const sent = { 'remote.status': Promise.withResolvers(), 'account.attach': Promise.withResolvers() };
+  const fixture = await liveHostFixture({
+    welcomeFields: daemonWelcome, onRequest: request => sent[request.method].resolve(request),
+  });
+  const source = readFileSync(new URL('../../../entry/src/main/ets/state/LiveHost.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export \{.*$/gm, '').replace(/^export /gm, '');
+  const timers = new Set();
+  const deps = {
+    currentCryptoPrimitives, parsePairingLink, HostConnection, HostSessions,
+    HarmonyTransportDialer: function () { return fixture.dialer; },
+    HarmonyChannelCompression: class {}, registerHarmonyCrypto() {},
+    setTimeout(fn, ms) { assert.equal(ms, 15000); timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  };
+  const LiveHost = new Function(...Object.keys(deps), stripTypeScriptTypes(source) + '\nreturn LiveHost;')(...Object.values(deps));
+  const saved = [];
+  LiveHost.savePairedHost = async host => saved.push(host);
+  const current = { account: grant.account.id };
+  const host = new LiveHost({
+    appVersion: '1', osVersion: '1', device: { name: 'Phone', model: 'test' }, account: grant.account.id,
+    getAccount: () => current.account,
+  }, {
+    onVerificationCode() { host.confirmPairing(true); }, onDisconnect() {}, onReceive() {},
+  });
+  t.after(() => host.disconnect());
+  const paired = await host.pair(pairingLink(fixture.payload));
+  assert.deepEqual(saved, [paired]);
+  assert.equal('daemon' in paired, false);
+  const requests = () => fixture.messages.filter(message => message.type === 'request');
+  async function reply(method, result, error = false) {
+    const request = await sent[method].promise;
+    await fixture.send(error ? { type: 'error', id: request.id, error: { code: 'failed', message: 'Failed' } }
+      : { type: 'response', id: request.id, result });
+  }
+  return { host, current, requests, reply, timers, send: fixture.send, attached: sent['account.attach'].promise };
+}
+
+test('pairing account status must explicitly name a running signed-out service', async (t) => {
+  for (const status of [{ ...signedOut, state: 'off' }, { ...signedOut, service: false },
+    { ...signedOut, account: 'account-2', relay: { state: 'signed_out' } }, { state: 'on', service: true }, null]) {
+    const f = await pairedDaemon(t);
+    assert.deepEqual(f.host.pairingDaemon, daemonInfo);
+    const pending = f.host.pairingSignedOut();
+    await f.reply('remote.status', status);
+    assert.equal(await pending, false);
+    assert.equal(await f.host.attachPairedDaemon(grant), false);
+    assert.deepEqual(f.requests().map(r => r.method), ['remote.status']);
+    f.host.disconnect();
+    assert.equal(f.host.pairingDaemon, null);
+  }
+});
+
+test('daemon attachment stays with the account that paired until the receipt arrives', async (t) => {
+  const f = await pairedDaemon(t);
+  assert.equal(await f.host.attachPairedDaemon(grant), false);
+  const checking = f.host.pairingSignedOut();
+  await f.reply('remote.status', signedOut);
+  assert.equal(await checking, true);
+  assert.equal(await f.host.attachPairedDaemon({ ...grant, account: { ...grant.account, id: 'other' } }), false);
+  assert.deepEqual(f.requests().map(r => r.method), ['remote.status']);
+  const pending = f.host.attachPairedDaemon(grant);
+  await f.attached;
+  f.current.account = 'other';
+  await f.reply('account.attach', { status: 'attached', accountId: grant.account.id, clientId: null });
+  assert.equal(await pending, false);
+});
+
+test('daemon attachment is single-use and checks both account and client on the pairing connection', async (t) => {
+  const ok = { status: 'attached', accountId: grant.account.id, clientId: null };
+  for (const [result, accepted] of [
+    [ok, true], [{ ...ok, status: 'already_signed_in', clientId: grant.familyId }, true],
+    [{ ...ok, status: 'other_account' }, false], [{ ...ok, status: 'unsupported' }, false],
+    [{ ...ok, clientId: 'different' }, false], [{ ...ok, clientId: undefined }, false],
+    [{ ...ok, status: 'already_signed_in', accountId: 'different' }, false], [{ ...ok, accountId: null }, false],
+  ]) {
+    const f = await pairedDaemon(t);
+    const target = f.host.pairingDaemon;
+    const checking = f.host.pairingSignedOut();
+    await f.reply('remote.status', signedOut);
+    assert.equal(await checking, true);
+    assert.equal(f.host.pairingDaemon, target);
+    const pending = f.host.attachPairedDaemon(grant);
+    await f.attached;
+    assert.equal(await f.host.attachPairedDaemon(grant), false);
+    await f.send({ type: 'response', id: 999, result: ok });
+    await f.reply('account.attach', result);
+    assert.equal(await pending, accepted);
+    assert.equal(await f.host.attachPairedDaemon(grant), false);
+    assert.deepEqual(f.requests().map(r => r.method), ['remote.status', 'account.attach']);
+    assert.deepEqual(f.requests()[1].params, {
+      account: { ...grant.account, name: null, avatarUrl: null }, refreshToken: grant.refreshToken,
+      subscription: grant.subscription,
+    });
+    assert.equal(f.timers.size, 0);
+    f.host.disconnect();
+  }
+});
+
+test('daemon attachment fails closed on timeout, RPC error or disconnect and cannot replay', async (t) => {
+  for (const failure of ['timeout', 'error', 'disconnect']) {
+    const f = await pairedDaemon(t);
+    const checking = f.host.pairingSignedOut();
+    await f.reply('remote.status', signedOut);
+    assert.equal(await checking, true);
+    const pending = f.host.attachPairedDaemon(grant);
+    await f.attached;
+    if (failure === 'timeout') {
+      assert.equal(f.timers.size, 1);
+      for (const timer of f.timers) timer();
+    } else if (failure === 'error') await f.reply('account.attach', null, true);
+    else f.host.disconnect();
+    assert.equal(await pending, false);
+    assert.equal(await f.host.attachPairedDaemon(grant), false);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.requests().length, 2);
+    f.host.disconnect();
+  }
+});
 
 test('live pairing uses the handshake hash and waits for both local comparison and host welcome', { timeout: 5000 }, async (t) => {
   const fixture = await liveHostFixture();

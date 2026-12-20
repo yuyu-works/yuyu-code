@@ -23,6 +23,7 @@ import {
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
   AccountComputer,
+  AccountError,
   AccountHost,
   AccountPairing,
   AccountPairingFailure,
@@ -125,7 +126,6 @@ import {
   ConversationRows,
   ClaudeSettings,
   CloudflareConnectionResult,
-  DaemonClientInfo,
   deriveHostRelayCapabilities,
   DeviceAccessChoice,
   DeviceActivityEntry,
@@ -372,7 +372,7 @@ import {
   parseSkillUpdatesResult,
   parseVersionFilesResult,
 } from '@yuyu/kit';
-import { accountSession, accountTransport } from './AccountState';
+import { accountSession, accountTransport, daemonRequests } from './AccountState';
 import {
   listAllAgentProviders,
   listModelProviders,
@@ -430,7 +430,7 @@ import type { DraftTile, UploadData } from './AttachmentDraft';
 import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
-  AccountAttachResult, AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
+  AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
   ConversationSearch, FileSearchResult, GitChangedFile, GitFileDiffResult, GitPullRequestDetail, HostFileContent,
   HostFileList, HostFolderListing, HostMobileDevice, HostTerminalInfo, HostWireEvent, LiveAgent, LiveAgentStatus, LiveProject, LiveSessionRequest,
   LiveSessions, LiveSessionUpdate, ModelRequestsOverviewData, ModelRequestsPageData, PluginMentionSearchResult, PluginRefSource,
@@ -699,7 +699,10 @@ export interface PairingFlowState {
   active: boolean;
   /** link: pairing link or QR scan; account: quick-connect to an account or own-relay computer. */
   kind: 'link' | 'account';
-  step: 'input' | 'connecting' | 'verifying' | 'paired' | 'error';
+  step: 'input' | 'connecting' | 'verifying' | 'daemonAdd' | 'adding' | 'paired' | 'error';
+  computerName?: string;
+  accountLabel?: string;
+  decisionId?: number;
   verificationCode: string;
   matched?: boolean;
   /** Target host platform (`darwin`, `win32`, `linux`) when pairing via discovery. */
@@ -1154,8 +1157,8 @@ export class AppStore {
   private sessionIssues: Map<string, string> = new Map();
   private activeRunState: TurnRunState = 'idle';
   private browserTabsUnsupportedHosts: Set<string> = new Set();
-  private accountAttachAttempted: Set<string> = new Set();
-  private accountAttachInFlight: Set<string> = new Set();
+  private daemonDecisionId: number = 0;
+  private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
   // Integration hooks registered by Index.ets (null in isolated unit tests).
@@ -3540,56 +3543,6 @@ export class AppStore {
     } catch {
       this.promptSuggestionsByHost = recordSet(this.promptSuggestionsByHost, hostId, previous);
       return false;
-    }
-  }
-
-  /** Attaches the signed-in Kettu account to an unsigned daemon that supports `account-attach`. */
-  async attachDaemonAccountIfNeeded(hostId: string): Promise<void> {
-    if (accountSession.state.status !== 'signedIn') return;
-    const accountId = accountSession.state.reading?.account.id ?? '';
-    if (accountId.length === 0) return;
-    const attemptKey = `${hostId}:${accountId}`;
-    if (this.accountAttachAttempted.has(attemptKey) || this.accountAttachInFlight.has(hostId)) return;
-    const link = this.connections.get(hostId);
-    const client = this.clients.get(hostId);
-    const saved = this.savedHosts.get(hostId);
-    if (link === undefined || client === undefined || !this.hostOnline(hostId) || !link.accountAttachSupported) {
-      return;
-    }
-    if (saved?.relayPreference === 'own') return;
-    this.accountAttachInFlight.add(hostId);
-    try {
-      const remoteVal = await this.requestHost(hostId, 'remote.status', null).catch((): Object | null => null);
-      if (remoteVal !== null) {
-        this.applyRemoteStatusRaw(hostId, remoteVal);
-        if (this.remoteAccessStatusByHost[hostId]?.accountSignedIn) {
-          this.accountAttachAttempted.add(attemptKey);
-          return;
-        }
-      }
-      const clientInfo: DaemonClientInfo = {
-        name: saved?.name || hostId,
-        os: saved?.platform || 'linux',
-        arch: 'unknown',
-        version: saved?.version || '0.0.0',
-        deviceId: hostId,
-      };
-      const delegated = await accountSession.delegateDaemon(clientInfo, 'new');
-      if (delegated === null) return;
-      try {
-        const update = await client.call(client.wire.accountAttach(delegated));
-        const attachRes: AccountAttachResult | undefined = update.accountAttachResult;
-        this.accountAttachAttempted.add(attemptKey);
-        if (attachRes === undefined || attachRes.status !== 'attached') {
-          await accountSession.revokeDaemon(delegated.refreshToken);
-        } else {
-          void this.refreshDevices();
-        }
-      } catch {
-        await accountSession.revokeDaemon(delegated.refreshToken);
-      }
-    } finally {
-      this.accountAttachInFlight.delete(hostId);
     }
   }
 
@@ -6708,6 +6661,9 @@ export class AppStore {
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
+    if (!foreground && (this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
+      this.closePairingSheet();
+    }
     if (foreground) this.usageFeed?.tick();
     if (foreground) {
       this.pruneExpiredPairingRequests();
@@ -6744,13 +6700,6 @@ export class AppStore {
     this.preferSent.clear();
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
-    if (account !== undefined && account.length > 0) {
-      for (let i = 0; i < this.hosts.length; i++) {
-        if (this.hostOnline(this.hosts[i].id)) {
-          void this.attachDaemonAccountIfNeeded(this.hosts[i].id);
-        }
-      }
-    }
     void this.refreshDevices();
   }
 
@@ -6782,8 +6731,6 @@ export class AppStore {
     this.browserTabsBySession = {};
     this.pluginRefsByHost = {};
     this.browserTabsUnsupportedHosts.clear();
-    this.accountAttachAttempted.clear();
-    this.accountAttachInFlight.clear();
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
     this.gitPanelWatches.clear();
@@ -8000,6 +7947,7 @@ export class AppStore {
   }
 
   closePairingSheet(): void {
+    this.answerDaemonAdd(this.daemonDecisionId, false);
     this.pairingGeneration++;
     const link = this.pendingPair;
     this.pendingPair = null;
@@ -8817,7 +8765,6 @@ export class AppStore {
     void this.refreshPendingDiscovery(host.id);
     void this.refreshHostSettings(host.id);
     void this.refreshStarState(host.id);
-    void this.attachDaemonAccountIfNeeded(host.id);
     void this.reconcileHostUpdateOnConnect(host.id, host.version);
     if ((this.hostLoadWatchCounts.get(host.id) ?? 0) > 0 && this.connections.get(host.id)?.loadSupported === true) {
       void this.renewHostLoadLease(host.id);
@@ -8951,6 +8898,87 @@ export class AppStore {
     }
   }
 
+  // Numeric comparison pairs the computer. Only a separate, live Add approves sign-in.
+  private askDaemonAdd(name: string, account: string, reason: string): Promise<boolean> {
+    const decisionId = ++this.daemonDecisionId;
+    return new Promise<boolean>((resolve: (approved: boolean) => void): void => {
+      const timeout = setTimeout((): void => this.answerDaemonAdd(decisionId, false), 60000);
+      this.daemonDecision = (approved: boolean): void => {
+        clearTimeout(timeout);
+        resolve(approved);
+      };
+      this.pairing = {
+        active: true, kind: 'link', step: 'daemonAdd', verificationCode: '', errorMessage: '',
+        computerName: name, accountLabel: account, failure: reason, decisionId,
+      };
+    });
+  }
+
+  answerDaemonAdd(decisionId: number, approved: boolean): void {
+    if (decisionId !== this.daemonDecisionId || this.daemonDecision === null) return;
+    const decide = this.daemonDecision;
+    this.daemonDecision = null;
+    this.pairing = { active: true, kind: 'link', step: 'adding', verificationCode: '', errorMessage: '', failure: '' };
+    decide(approved);
+  }
+
+  private async offerDaemonAdd(link: LiveHost, host: PairedHost, known: boolean): Promise<string> {
+    const account = accountSession.state.reading?.account;
+    const info = link.pairingDaemon;
+    if (!account || !account.id || !account.email || !info) return '';
+    const owner = account.id;
+    const label = account.email;
+    const generation = accountSession.sessionGeneration;
+    const id = host.id;
+    const key = host.hostKey;
+    let started = Date.now();
+    const current = (): boolean => {
+      const elapsed = Date.now() - started;
+      return elapsed >= 0 && elapsed < 60000 && this.foreground && this.pendingPair === link &&
+        this.pairing.active && link.pairingDaemon === info && this.savedHosts.get(id) === host && !this.connections.has(id) &&
+        host.id === id && host.hostKey === key && key === id && !host.account &&
+        host.relayPreference !== 'own' && !host.lastRelayOwn && !this.resolveHostRelayIsOwn(host, host.lastRelay) &&
+        accountSession.sessionGeneration === generation && accountSession.state.status === 'signedIn' &&
+        accountSession.state.reading?.account.id === owner && accountSession.state.reading?.account.email === label;
+    };
+    const signedOut = async (): Promise<boolean> => {
+      if (!current()) return false;
+      try {
+        return await link.pairingSignedOut() && current();
+      } catch {
+        return false;
+      }
+    };
+    if (!current()) return '';
+    this.pairing = { active: true, kind: 'link', step: 'adding', verificationCode: '', errorMessage: '', failure: '' };
+    if (!(await signedOut()) || !current()) return '';
+    const confirm = async (reason: string): Promise<boolean> => {
+      if (!current()) return false;
+      started = Date.now();
+      const accepted = await this.askDaemonAdd(host.name, label, reason);
+      if (!accepted || !current()) return false;
+      started = Date.now();
+      return true;
+    };
+    if (!(await confirm(''))) return '';
+    let delivered = false;
+    try {
+      await daemonRequests.run(owner, key, async (requestId: string): Promise<void> => {
+        if (!(await signedOut()) || !current()) throw new AccountError('cancelled');
+        const grant = await accountSession.grantDaemon(info, known ? 'existing' : 'new', requestId, current, signedOut);
+        delivered = true;
+        // A missing reply may mean the computer has already stored and refreshed the grant.
+        if (grant.account.id !== owner || !(await signedOut()) || !current() ||
+          !(await link.attachPairedDaemon(grant))) throw new AccountError('unconfirmed');
+      }, confirm);
+      void this.refreshDevices();
+      return '';
+    } catch (error) {
+      if (delivered) return 'unconfirmed';
+      return error instanceof AccountError ? error.code : 'service';
+    }
+  }
+
   async submitPairingLink(rawLink: string): Promise<boolean> {
     this.closePairingSheet();
     const generation = this.pairingGeneration;
@@ -8991,8 +9019,10 @@ export class AppStore {
     try {
       const host = await link.pair(resolvedLink);
       if (this.pendingPair !== link) { return false; }
-      this.pendingPair = null;
-      const wasKnown = this.savedHosts.has(host.id);
+      if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
+      const previous = this.savedHosts.get(id);
+      const wasKnown = previous !== undefined;
+      const hostGeneration = this.hostGeneration;
       const wasOnboarding = this.showsOnboarding;
       const existing = this.connections.get(host.id);
       this.connections.delete(host.id);
@@ -9000,19 +9030,28 @@ export class AppStore {
       this.clients.get(host.id)?.close();
       this.clients.delete(host.id);
       this.deviceListWatchersByHost.get(host.id)?.disconnected();
-      link.disconnect();
       this.savedHosts.set(host.id, host);
       this.showHost(host, 'connecting');
-      await this.reconnect(host.id);
       this.finishOnboarding();
+      const failure = previous?.relayPreference === 'own' ? '' : await this.offerDaemonAdd(link, host, wasKnown);
+      if (this.pendingPair === link) {
+        this.pendingPair = null;
+        link.disconnect();
+      }
+      if (hostGeneration !== this.hostGeneration || this.savedHosts.get(id) !== host) return true;
+      if (!this.connections.has(id)) await this.reconnect(id);
+      if (this.pairingGeneration !== generation) return true;
       this.closePairingSheet();
-      if (!wasKnown && !wasOnboarding) {
-        this.newlyPairedHostId = host.id;
+      if (failure.length > 0) {
+        this.pairing = { active: true, kind: 'link', step: 'paired', verificationCode: '', errorMessage: '', failure };
+      } else if (!wasKnown && !wasOnboarding) {
+        this.newlyPairedHostId = id;
       }
       return true;
     } catch {
       if (this.pendingPair === link) {
         this.pendingPair = null;
+        link.disconnect();
         this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
       }
       return false;

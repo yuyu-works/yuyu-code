@@ -503,6 +503,234 @@ function serviceFixture() {
   return fixture;
 }
 
+const prepare = '/api/v1/me/clients/daemon/prepare';
+const handoff = '/api/v1/me/clients/daemon/handoff';
+const daemon = { name: 'Workshop', os: 'linux', arch: 'arm64', version: '1.2.3' };
+const requestId = 'd1_' + 'a'.repeat(43);
+const reservation = {
+  familyId: '7a14f754-70c0-4ddd-9846-4458eb243f73', ticket: 't'.repeat(43),
+  account: { id: 'account-id', email: 'test@example.invalid' }, subscription: { status: 'active' },
+};
+const delivery = { refresh_token: 'ycr_' + 'r'.repeat(43) };
+const reply = (body, status = 200) => ({ status, body: JSON.stringify(body) });
+const approved = () => true;
+const ready = async () => true;
+
+async function daemonFixture() {
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  f.respond = async (path) => reply(path === prepare ? reservation : delivery);
+  f.grant = (current = approved, canDeliver = ready) =>
+    f.session.grantDaemon(daemon, 'new', requestId, current, canDeliver);
+  return f;
+}
+
+test('daemon grant prepares metadata, rechecks the host, then delivers only the reservation', async () => {
+  const f = await daemonFixture();
+  const before = f.vault.value;
+  let checked = 0;
+  const grant = await f.grant(approved, async () => {
+    checked++;
+    return f.requests.length === 1;
+  });
+  assert.equal(checked, 1);
+  assert.deepEqual(grant, {
+    familyId: reservation.familyId, refreshToken: delivery.refresh_token,
+    account: { ...reservation.account, name: null, avatarUrl: null }, subscription: 'active',
+  });
+  assert.equal(f.vault.value, before);
+  assert.deepEqual(f.requests.map((r) => r.path), [prepare, handoff]);
+  for (const r of f.requests) {
+    assert.equal(r.method, 'POST');
+    assert.equal(r.headers['Content-Type'], 'application/json');
+    assert.equal(r.headers.Authorization, 'Bearer access-1');
+  }
+  assert.deepEqual(JSON.parse(f.requests[0].body), {
+    mode: 'new', client_info: { ...daemon, kind: 'daemon', device_id: requestId },
+  });
+  assert.deepEqual(JSON.parse(f.requests[1].body), {
+    familyId: reservation.familyId, ticket: reservation.ticket, action: 'deliver',
+  });
+});
+
+test('daemon prepare uses a pending id and the existing mode, never an installation id', async () => {
+  const f = serviceFixture();
+  f.respond = async () => reply(reservation);
+  const info = { ...daemon, name: ' Workshop ', version: null, user: ' test ', deviceId: 'ignored' };
+  await f.service.prepareDaemon('access', info, 'existing', requestId);
+  assert.deepEqual(JSON.parse(f.requests[0].body), {
+    mode: 'existing', client_info: { ...daemon, version: null, user: 'test', kind: 'daemon', device_id: requestId },
+  });
+  for (const [mode, id] of [['reissue', requestId], ['new', 'installation-id'], ['new', requestId + 'x']]) {
+    await assert.rejects(f.service.prepareDaemon('access', info, mode, id), { code: 'invalid_request' });
+  }
+  assert.equal(f.requests.length, 1);
+});
+
+test('daemon endpoints enforce exact status and separate preparation, delivery and discard replies', async () => {
+  const f = serviceFixture();
+  for (const response of [
+    reply(reservation, 201), reply(null), { status: 200, body: '{' },
+    reply({ ...reservation, ...delivery }), reply({ ...reservation, familyId: 'family' }),
+    reply({ ...reservation, ticket: 'short' }), reply({ ...reservation, subscription: 'active' }),
+    reply({ ...reservation, account: { ...reservation.account, name: 3 } }),
+    reply({ ...reservation, account: { ...reservation.account, email: 'a'.repeat(321) } }),
+  ]) {
+    f.respond = async () => response;
+    await assert.rejects(f.service.prepareDaemon('access', daemon, 'new', requestId), { code: 'service' });
+  }
+  for (const response of [reply(delivery, 201), reply({ ...delivery, ticket: reservation.ticket }),
+    reply({ refresh_token: reservation.ticket }), reply({ refresh_token: 'ycr_bad' }), reply(null)]) {
+    f.respond = async () => response;
+    await assert.rejects(f.service.deliverDaemon('access', reservation), { code: 'service' });
+  }
+  f.respond = async () => reply({});
+  await assert.rejects(f.service.discardDaemon('access', reservation), { code: 'service' });
+});
+
+test('daemon grant recognizes a revoked request only in a current prepare refusal', async () => {
+  const revoked = { error: 'device_conflict', reason: 'request_revoked' };
+  for (const [status, body, code, reason] of [
+    [409, revoked, 'device_conflict', 'request_revoked'],
+    [409, { error: 'device_conflict', detail: revoked }, 'device_conflict', ''],
+    [409, { ...revoked, error: 'other' }, 'device_conflict', ''],
+    [409, { ...revoked, error: 'device_limit', devices: 4, maxDevices: 4 }, 'device_limit', ''],
+    [400, { error: 'invalid_request' }, 'invalid_request', ''],
+    [500, revoked, 'service', ''], [403, { error: 'invalid_token' }, 'service', ''],
+  ]) {
+    const f = await daemonFixture();
+    f.respond = async () => reply(body, status);
+    await assert.rejects(f.grant(), (error) => {
+      assert.ok(error instanceof AccountError);
+      assert.equal(error.status, status);
+      assert.equal(error.code, code);
+      assert.equal(error.reason, reason);
+      if (code === 'device_limit') assert.deepEqual([error.devices, error.maxDevices], [4, 4]);
+      return true;
+    });
+    assert.deepEqual(f.requests.map((r) => r.path), [prepare]);
+    assert.equal(f.session.state.status, 'signedIn');
+  }
+});
+
+test('daemon grant uses only the issuer to discard a reservation the host no longer needs', async () => {
+  const f = await daemonFixture();
+  f.respond = async (path) => path === prepare ? reply(reservation) : { status: 204, body: '' };
+  await assert.rejects(f.grant(approved, async () => false), { code: 'cancelled' });
+  assert.deepEqual(f.requests.map((r) => r.path), [prepare, handoff]);
+  assert.equal(f.requests[1].headers.Authorization, f.requests[0].headers.Authorization);
+  assert.deepEqual(JSON.parse(f.requests[1].body), {
+    familyId: reservation.familyId, ticket: reservation.ticket, action: 'discard',
+  });
+});
+
+test('daemon grant stops on a changed target, a mismatched owner or a replacement phone login', async () => {
+  const f = await daemonFixture();
+  await assert.rejects(f.grant(() => false), { code: 'cancelled' });
+  assert.equal(f.requests.length, 0);
+  f.respond = async () => reply({ ...reservation, account: { ...reservation.account, id: 'different' } });
+  await assert.rejects(f.grant(), { code: 'cancelled' });
+  assert.deepEqual(f.requests.map((r) => r.path), [prepare]);
+  f.respond = async () => reply(reservation);
+  let current = true;
+  await assert.rejects(f.grant(() => current, async () => {
+    current = false;
+    return true;
+  }), { code: 'cancelled' });
+  assert.deepEqual(f.requests.map((r) => r.path), [prepare, prepare]);
+  await assert.rejects(f.grant(approved, async () => {
+    f.respond = null;
+    await f.session.signOut();
+    await f.login();
+    return true;
+  }), { code: 'cancelled' });
+  assert.equal(f.session.state.status, 'signedIn');
+  assert.equal(f.requests.some((r) => r.path === handoff), false);
+});
+
+test('daemon grant retries only the rejected step once on 401 invalid_token', async () => {
+  for (const target of [prepare, handoff]) {
+    const f = await daemonFixture();
+    let rejected = false;
+    f.respond = async (path) => {
+      if (path === target && !rejected) {
+        rejected = true;
+        return reply({ error: 'invalid_token' }, 401);
+      }
+      if (path === '/api/oauth/token') return reply({ access_token: 'new', refresh_token: 'next', expires_in: 3600 });
+      return reply(path === prepare ? reservation : delivery);
+    };
+    assert.equal((await f.grant()).refreshToken, delivery.refresh_token);
+    assert.deepEqual(f.requests.map((r) => r.path), target === prepare
+      ? [prepare, '/api/oauth/token', prepare, handoff]
+      : [prepare, handoff, '/api/oauth/token', handoff]);
+    const attempts = f.requests.filter((r) => r.path === target);
+    assert.equal(attempts[0].body, attempts[1].body);
+    assert.equal(attempts[1].headers.Authorization, 'Bearer new');
+  }
+});
+
+test('daemon grant stops after one bearer refresh, even for a second 401 on the same step', async () => {
+  for (const target of [prepare, handoff]) {
+    const f = await daemonFixture();
+    f.respond = async (path) => {
+      if (path === target) return reply({ error: 'invalid_token' }, 401);
+      if (path === '/api/oauth/token') return reply({ access_token: 'new', refresh_token: 'next', expires_in: 3600 });
+      return reply(reservation);
+    };
+    await assert.rejects(f.grant(), { code: target === prepare ? 'invalid_token' : 'unconfirmed' });
+    assert.deepEqual(f.requests.map((r) => r.path), target === prepare
+      ? [prepare, '/api/oauth/token', prepare]
+      : [prepare, handoff, '/api/oauth/token', handoff]);
+    assert.equal(f.session.state.status, 'signedIn');
+  }
+});
+
+test('daemon grant stops on lost prepare, late refusal or late delivery', async () => {
+  for (const target of ['lost', 'stale', 'delivered']) {
+    const f = await daemonFixture();
+    let current = true;
+    f.respond = async (path) => {
+      if (target === 'lost') throw new Error('lost reply');
+      if (target === 'delivered' && path === prepare) return reply(reservation);
+      current = false;
+      return path === handoff ? reply(delivery) : reply({ error: 'device_conflict', reason: 'request_revoked' }, 409);
+    };
+    const code = target === 'lost' ? 'network' : target === 'stale' ? 'cancelled' : 'unconfirmed';
+    await assert.rejects(f.grant(() => current), { code, reason: '' });
+    assert.deepEqual(f.requests.map((r) => r.path), target === 'delivered' ? [prepare, handoff] : [prepare]);
+  }
+});
+
+test('daemon grant never treats a host check or failed discard as a revoked prepare', async () => {
+  const f = await daemonFixture();
+  f.respond = async (path) => path === prepare
+    ? reply(reservation) : reply({ error: 'device_conflict', reason: 'request_revoked' }, 409);
+  await assert.rejects(f.grant(approved, async () => {
+    throw new AccountError('device_conflict', 'request_revoked', 409);
+  }), { code: 'cancelled', reason: '' });
+  assert.deepEqual(f.requests.map((r) => r.path), [prepare, handoff]);
+  assert.equal(JSON.parse(f.requests[1].body).action, 'discard');
+});
+
+test('daemon grant never replays, discards or revokes an uncertain delivery', async () => {
+  for (const response of [
+    null, reply({ error: 'invalid_grant' }, 400), reply(delivery, 201),
+    reply({ error: 'invalid_token' }, 500), reply({ error: 'device_conflict', reason: 'request_revoked' }, 409),
+  ]) {
+    const f = await daemonFixture();
+    f.respond = async (path) => {
+      if (path === prepare) return reply(reservation);
+      if (!response) throw new Error('reply lost');
+      return response;
+    };
+    await assert.rejects(f.grant(), { code: response?.status === 409 ? 'device_conflict' : 'unconfirmed', reason: '' });
+    assert.deepEqual(f.requests.map((r) => r.path), [prepare, handoff]);
+    assert.equal(f.session.state.status, 'signedIn');
+  }
+});
+
 test('clients parse keeps unknown kinds, drops invalid rows, signOutClient deletes by id', async () => {
   const f = serviceFixture();
   f.respond = async () => ({
