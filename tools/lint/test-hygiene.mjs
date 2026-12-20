@@ -53,6 +53,7 @@ const STATIC_RENDER_REGRESSIONS = new Set([
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
   'src/renderer/src/features/bots/avatar-picks.test.ts',
+  'src/renderer/src/features/bots/yuyu/felt-queue.test.ts',
   'src/renderer/src/features/bots/yuyu/press.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
