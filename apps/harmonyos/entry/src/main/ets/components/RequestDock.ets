@@ -13,9 +13,9 @@ import {
   isDestructivePermission,
   isNewMarketListing,
   isNewMarketVersion,
+  isSessionApproval,
   isValidPublisherHandle,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
-  KETTU_ALLOW_SESSION_OPTION_ID,
   mcpChangeTurnsOn,
   parseMarkdown,
   permissionAllows,
@@ -430,7 +430,7 @@ export struct RequestDock {
   private permissionOptionLabel(opt: PermissionOption): string {
     const s = requestStrings(this.lang);
     if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return s.alwaysAllowForBot;
-    if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return s.allowForSession;
+    if (isSessionApproval(opt.optionId, opt.kind)) return s.allowForSession;
     if (opt.kind === 'allow_once') return s.allowOnce;
     if (opt.kind === 'allow_always') return s.alwaysAllow;
     if (opt.kind === 'reject_once') return s.deny;

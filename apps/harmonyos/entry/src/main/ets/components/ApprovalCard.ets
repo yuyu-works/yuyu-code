@@ -3,8 +3,8 @@
 
 import {
   isDestructivePermission,
+  isSessionApproval,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
-  KETTU_ALLOW_SESSION_OPTION_ID,
   parseMarkdown,
   permissionAllows,
   permissionRiskOf,
@@ -153,7 +153,7 @@ export struct ApprovalCard {
   private optionLabel(opt: PermissionOption): string {
     const s = requestStrings(this.strings.language);
     if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return s.alwaysAllowForBot;
-    if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return s.allowForSession;
+    if (isSessionApproval(opt.optionId, opt.kind)) return s.allowForSession;
     if (opt.kind === 'allow_once') return s.allowOnce;
     if (opt.kind === 'allow_always') return s.alwaysAllow;
     if (opt.kind === 'reject_once') return s.deny;
@@ -179,7 +179,7 @@ export struct ApprovalCard {
     else if (this.request.resultKind === 'withdrawn') prefix = s.withdrawn;
     else if (!allowed) prefix = s.denied;
     else if (this.request.resolvedOptionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) prefix = s.alwaysAllowForBot;
-    else if (this.request.resolvedOptionId === KETTU_ALLOW_SESSION_OPTION_ID) prefix = s.allowForSession;
+    else if (isSessionApproval(this.request.resolvedOptionId, this.request.resultKind)) prefix = s.allowForSession;
     else if (this.request.resultKind === 'allow_always') prefix = s.alwaysAllow;
     else if (this.request.resultLabel !== undefined && this.request.resultLabel.length > 0) prefix = this.request.resultLabel;
     const subj = this.subjectText();
