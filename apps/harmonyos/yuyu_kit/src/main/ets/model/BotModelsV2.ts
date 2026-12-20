@@ -7,12 +7,12 @@
 
 import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
-import { standardBotLimits } from './BotModels';
+import { standardBotLimits } from './BotLimits';
+import type { BotLimits } from './BotLimits';
 import type {
   BotAvatar,
   BotChannelConnectionState,
   BotHostProjectMode,
-  BotLimits,
   BotPairingCode,
   BotRequestSourceKind,
   BotRequestStatus,
