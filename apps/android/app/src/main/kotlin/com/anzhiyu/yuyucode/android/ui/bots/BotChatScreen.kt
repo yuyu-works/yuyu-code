@@ -224,6 +224,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
+import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.RequestDock
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.rememberProblemReportCardController
@@ -1247,7 +1248,10 @@ fun BotChatScreen(
         botProjectsChipText(bot)
     }
 
-    CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
+    CompositionLocalProvider(
+        LocalYuyuHazeState provides hazeState,
+        LocalGivenAnswers provides (sessionState?.answers ?: SessionAnswers()),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1931,7 +1935,7 @@ fun BotChatScreen(
                                                 selectedOptionId = selectedId,
                                                 onSelectOption = { optId -> decisionSelections[d.id] = optId },
                                                 onOpenCompare = { comparingDecision = d },
-                                                onJumpToDock = if (d.isWaiting && d.blocking) {
+                                                onJumpToDock = if (d.isWaiting && d.blocking && !sessionState.answers.hides(ThreadRequest.Decision(d))) {
                                                     {
                                                         val idx = dockMainPendingRequests.indexOfFirst { it.id == d.id }
                                                         if (idx >= 0) {

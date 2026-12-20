@@ -187,6 +187,7 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchState
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
+import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.RequestDock
 import com.anzhiyu.yuyucode.android.ui.requests.rememberProblemReportCardController
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
@@ -998,7 +999,10 @@ fun SessionScreen(
         }
     }
 
-    CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
+    CompositionLocalProvider(
+        LocalYuyuHazeState provides hazeState,
+        LocalGivenAnswers provides sessionState.answers,
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1554,7 +1558,7 @@ fun SessionScreen(
                                             selectedOptionId = selectedId,
                                             onSelectOption = { optId -> decisionSelections[d.id] = optId },
                                             onOpenCompare = { comparingDecision = d },
-                                            onJumpToDock = if (d.isWaiting && d.blocking) {
+                                            onJumpToDock = if (d.isWaiting && d.blocking && !sessionState.answers.hides(ThreadRequest.Decision(d))) {
                                                 {
                                                     val idx = pendingRequests.indexOfFirst { it.id == d.id }
                                                     if (idx >= 0) {
