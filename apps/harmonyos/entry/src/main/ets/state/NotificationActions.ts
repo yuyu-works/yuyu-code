@@ -1,5 +1,10 @@
-import { parseExternalDeepLink, permissionRiskOf } from '@yuyu/kit';
-import type { ExternalDeepLink, NotificationDeepLinkParams, PermissionOption, PermissionRequest } from '@yuyu/kit';
+import { parseExternalDeepLink, permissionRiskOf } from '../../../../../yuyu_kit/src/main/ets/index';
+import type {
+  ExternalDeepLink,
+  NotificationDeepLinkParams,
+  PermissionOption,
+  PermissionRequest,
+} from '../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem } from './RequestStore';
 
 export interface NotificationApprovalPolicy {
