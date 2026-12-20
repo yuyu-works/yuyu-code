@@ -146,6 +146,7 @@ extension HostRequestError {
       return safeReason
     }
     switch dataLaneFailure?.relay {
+    case .declined: return "relay_declined"
     case .bandwidth: return "busy"
     case .streams: return "account-limit"
     case .hostSignedOut: return "signed-out"
@@ -205,8 +206,13 @@ extension ClientDataLane {
       return await remote.rdCurrent(context)
     }
 
-    guard await valid(grant), await approve(node), !Task.isCancelled, await valid(grant)
-    else { throw original }
+    guard await valid(grant) else { throw original }
+    let approved = await approve(node)
+    try Task.checkCancellation()
+    guard await valid(grant) else { throw original }
+    guard approved else {
+      throw purpose == .computerLive ? failure.restricted(.declined, p2p: p2p) : original
+    }
     let binding = RDViewerBinding(node: node, viewerId: viewerId, purpose: purpose)
     let pending = RDPreparation(binding, connection: context.controlConnection)
     // Once the host has been asked, withdraw its reservation even if the reply

@@ -33,6 +33,16 @@ struct ComputerLiveView: View {
   private var paused: Bool { heldByYou || computer?.heldByYou == true }
   private var visible: Bool { appeared && scenePhase == .active && host.app?.lock.locked != true }
   private var watching: Bool { visible && computer != nil && host.state.isConnected }
+  private struct WindowScope: Equatable {
+    let welcome: Int
+    let accountId: String?
+  }
+
+  private var windowScope: WindowScope? {
+    guard watching else { return nil }
+    return WindowScope(welcome: host.welcomeGeneration, accountId: host.app?.account.account?.profile.id)
+  }
+
   private var canSend: Bool {
     !composing && !typedText.isEmpty && typedText.utf8.count <= 4096 && window.canType && !switching
   }
@@ -109,7 +119,7 @@ struct ComputerLiveView: View {
       leaveWindow()
       host.screens.disappear(screen)
     }
-    .onChange(of: watching ? host.welcomeGeneration : nil, initial: true) { _, _ in updateWindow() }
+    .onChange(of: windowScope, initial: true) { _, _ in updateWindow() }
     .onChange(of: sessionId) { _, next in
       guard appeared else { return }
       host.screens.appear(screen, sessionId: next)

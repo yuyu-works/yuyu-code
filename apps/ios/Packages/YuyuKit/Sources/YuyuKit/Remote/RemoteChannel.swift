@@ -348,6 +348,7 @@ public actor RemoteChannel: HostChannel {
   private var connection = 0
   private struct WindowSubscription {
     let connection: Int
+    let account: String?
     let events: AsyncStream<ComputerLiveStatus>.Continuation
     var viewerId: String?
   }
@@ -848,6 +849,9 @@ public actor RemoteChannel: HostChannel {
   public func accountChanged() {
     guard !stopped, !ended else { return }
     let signedIn = account()
+    // A direct connection can stay up across accounts. A visible page may already
+    // have replaced its subscription by the time this notification arrives.
+    for (id, window) in windows where window.account != signedIn { unsubscribeComputerLive(id) }
     let mustDropOfficial = signedIn == nil || signedIn != sentAccount
     var closedOfficialStandby = false
     if mustDropOfficial {
@@ -3497,7 +3501,8 @@ public actor RemoteChannel: HostChannel {
   // The subscription is local to one welcome. In particular these messages must not
   // enter the RPC queue that survives a transport handoff.
   public func subscribeComputerLive(requestId: String, sessionId: String) throws -> AsyncStream<ComputerLiveStatus> {
-    guard foreground, !stopped, !ended, !holdsRequests, let session,
+    let signedIn = account()
+    guard foreground, !stopped, !ended, !holdsRequests, let session, !host.belongsElsewhere(signedIn: signedIn),
       windows[requestId] == nil, !cancelledWindows.contains(requestId), !Task.isCancelled
     else { throw TransportError.closed }
     guard session.features.contains(computerLiveFeature), session.features.contains(dataLaneFeature) else {
@@ -3508,7 +3513,7 @@ public actor RemoteChannel: HostChannel {
     events.continuation.onTermination = { [weak self] _ in
       Task { await self?.unsubscribeComputerLive(requestId) }
     }
-    windows[requestId] = WindowSubscription(connection: connection, events: events.continuation)
+    windows[requestId] = WindowSubscription(connection: connection, account: signedIn, events: events.continuation)
     guard
       sendJSON(["type": "computer.live.subscribe", "requestId": .string(requestId), "sessionId": .string(sessionId)])
     else {
@@ -3532,6 +3537,7 @@ public actor RemoteChannel: HostChannel {
       window.viewerId == nil || window.viewerId == status.viewerId
     else { return }
     windows[id]?.viewerId = status.viewerId
+    guard window.account == account() else { return unsubscribeComputerLive(id) }
     window.events.yield(status)
     if status.state == .ended || status.state == .unavailable {
       windows.removeValue(forKey: id)?.events.finish()
@@ -3540,8 +3546,13 @@ public actor RemoteChannel: HostChannel {
 
   public func renewComputerLive(_ requestId: String) -> Bool {
     guard foreground, !holdsRequests, let window = windows[requestId],
-      window.connection == connection, let id = window.viewerId
+      window.connection == connection
     else { return false }
+    guard window.account == account() else {
+      unsubscribeComputerLive(requestId)
+      return false
+    }
+    guard let id = window.viewerId else { return false }
     return sendJSON(["type": "computer.live.renew", "viewerId": .string(id)])
   }
 

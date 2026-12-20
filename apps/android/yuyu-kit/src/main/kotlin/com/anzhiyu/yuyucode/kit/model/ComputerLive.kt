@@ -311,12 +311,15 @@ class ComputerLiveViewer(val requestId: String) {
 
     private fun receiveFrame(next: ComputerLiveFrame): Boolean {
         val revision = status?.rev ?: 0L
-        if (next.seq <= lastSeq || next.rev < revision || next.rev < (ahead?.rev ?: 0L) ||
+        // An early image occupies the same slot as one being decoded or awaiting display.
+        // A newer revision can invalidate the slot before its status arrives on the control lane.
+        if (next.seq <= lastSeq || next.rev < revision || next.rev <= (ahead?.rev ?: 0L) ||
             next.rev < (grant?.rev ?: 0L)
         ) return false
         if (next.rev == revision) {
             if (status?.state != ComputerLiveStatus.State.STREAMING) return false
-            if (frame != null && frame?.epoch != next.epoch) return false
+            val previous = frame
+            if (previous != null && (previous.seq != acknowledged || previous.epoch != next.epoch)) return false
             present(next)
         } else {
             // A future frame invalidates the old one but waits for matching status.
@@ -411,6 +414,8 @@ class ComputerLiveViewer(val requestId: String) {
     fun revoke() {
         intent = null
         grant = null
+        frame = null
+        ahead = null
         staleThrough = lastSeq
         refusal = null
     }

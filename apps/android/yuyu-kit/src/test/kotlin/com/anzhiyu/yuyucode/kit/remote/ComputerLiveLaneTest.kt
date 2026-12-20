@@ -197,10 +197,12 @@ class ComputerLiveLaneTest {
                 fixture.sendJson(server, ch, DataLaneControlMessage.AckOk(open.stream, open.initWindow).toJson())
             }
             val lost = CompletableDeferred<HostRpcException>()
+            val prompts = AtomicInteger()
             val result = runCatching {
                 ClientDataLane.openComputerLive(
                     channel, viewerId,
                     approveNode = {
+                        prompts.incrementAndGet()
                         if (mode == "background") channel.setForeground(false)
                         mode != "decline"
                     },
@@ -238,12 +240,14 @@ class ComputerLiveLaneTest {
                         "old-control", "old-data" -> "update_host"
                         "policy", "signed-out", "no_rd_node" -> mode
                         "background" -> "host_offline"
+                        "decline" -> "relay_declined"
                         else -> "relay_restricted"
                     }
                     assertEquals(reason, failure.computerLiveReason, mode)
                     if (!mode.startsWith("old")) assertNotNull(failure.dataLaneAttempts)
                 }
             }
+            if (mode == "decline") assertEquals(1, prompts.get())
             assertEquals(if (mode == "own") 1 else 0, ordinary.get())
             assertEquals(if (mode == "dedicated") 1 else 0, prepared.get())
             assertEquals(prepared.get(), dedicated.get())

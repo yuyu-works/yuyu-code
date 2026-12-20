@@ -305,12 +305,15 @@ public struct ComputerLiveViewer: Sendable {
       guard next.seq > lastSeq, next.rev >= revision, next.rev >= (ahead?.rev ?? 0),
         next.rev >= (grant?.rev ?? 0)
       else { return false }
+      // One frame per revision may be waiting for display, even if its status is still in flight.
+      // A new revision retires that slot without waiting for an obsolete acknowledgment.
+      if ahead?.rev == next.rev { return false }
       if next.rev == revision {
         guard status?.state == .streaming else { return false }
-        if let frame, frame.epoch != next.epoch { return false }
+        if let frame, frame.epoch != next.epoch || frame.seq != acknowledged { return false }
         present(next)
       } else {
-        // A different connection carries status. Retain only the newest future frame.
+        // A different connection carries status. Keep only the latest revision.
         frame = nil
         ahead = next
         if let grant, grant.rev < next.rev { self.grant = nil }
@@ -405,6 +408,8 @@ public struct ComputerLiveViewer: Sendable {
   public mutating func revoke() {
     intent = nil
     grant = nil
+    frame = nil
+    ahead = nil
     staleThrough = lastSeq
     refusal = nil
   }

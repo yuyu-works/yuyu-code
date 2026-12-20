@@ -10,6 +10,7 @@ internal val WindowState.message: String
         "no_window" -> YuyuStrings.t("The agent hasn’t selected a window yet.")
         "idle" -> YuyuStrings.t("The computer is no longer in use.")
         "frame_timeout" -> YuyuStrings.t("No new picture arrived. Try again.")
+        "relay_declined" -> YuyuStrings.t("You canceled the connection to the sponsored node. No window images were sent.")
         "relay_restricted" -> YuyuStrings.t("Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.")
         "policy" -> YuyuStrings.t("Check the allowed nodes on both devices, or try the same local network or a VPN.")
         "no_rd_node" -> YuyuStrings.t("No Remote Desktop node is available. Try the same local network or a VPN.")

@@ -38,6 +38,9 @@ import java.util.UUID
 
 internal class WindowPicture(val frame: ComputerLiveFrame, val image: ImageBitmap)
 
+// BitmapFactory can finish a synchronous decode after the subscription was cancelled.
+private val windowDecodeLock = Mutex()
+
 internal class WindowState(
     val picture: WindowPicture? = null,
     val stage: ClientDataLane.DialStage? = null,
@@ -106,6 +109,7 @@ internal class ComputerWindowStream(
         var closing = false
         var stage: ClientDataLane.DialStage? = null
         var picture: WindowPicture? = null
+        var decoding = false
         var lastStatus = 0L
         var receivedAt = 0L
         var stale = false
@@ -274,18 +278,39 @@ internal class ComputerWindowStream(
             }
             if (frame.epoch != picture?.frame?.epoch || frame.rev != picture?.frame?.rev) picture = null
             receivedAt = SystemClock.elapsedRealtime()
+            // A target change can invalidate the in-flight decode. The worker will pick up the
+            // current frame directly from the viewer, without queuing another job or image.
+            if (decoding) return
+            decoding = true
             jobs.launch {
-                val decoded = withContext(Dispatchers.Default) { decodeWindow(frame) }
-                if (frame !== viewer.frame || closing) return@launch
-                if (decoded == null) return@launch stop("capture_failed")
-                picture = WindowPicture(frame, decoded)
-                stale = false
-                publish()
+                try {
+                    while (active()) {
+                        val pending = viewer.frame ?: return@launch
+                        val decoded = withContext(Dispatchers.Default) {
+                            windowDecodeLock.withLock {
+                                try {
+                                    decodeWindow(pending)
+                                } catch (_: RuntimeException) {
+                                    null
+                                }
+                            }
+                        }
+                        if (!active()) return@launch
+                        if (pending !== viewer.frame) continue
+                        if (decoded == null) return@launch stop("capture_failed")
+                        picture = WindowPicture(pending, decoded)
+                        stale = false
+                        publish()
+                        return@launch
+                    }
+                } finally {
+                    decoding = false
+                }
             }
         }
 
         fun displayed(shown: WindowPicture) {
-            if (shown !== picture || closing) return
+            if (shown !== picture || !active()) return
             val ack = viewer.ack(shown.frame) ?: return
             if (!viewer.pending) deadline?.cancel()
             send(ack)
