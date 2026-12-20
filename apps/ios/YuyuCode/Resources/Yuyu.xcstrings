@@ -1037,6 +1037,17 @@
         }
       }
     },
+    "How to set up your own relay": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如何自建中继"
+          }
+        }
+      }
+    },
     "Change remote access, permissions, direct connections and relays on the host computer.": {
       "extractionState": "manual",
       "localizations": {

@@ -52,11 +52,12 @@ The facts a client of a self-hosted relay relies on:
 
 | Field | Meaning |
 | --- | --- |
-| `relay` | Always `"kettu"`. |
+| `relay` | `"yuyu"` for Yuyu Code or `"kettu"` for Kettu. |
 | `protocol` | `1`. A client refuses a relay of another protocol. |
 | `regions` | Other relays a client may use. Always `[]` on a self-hosted relay; clients require the field. |
 | `features` | What the relay offers beyond the protocol; see Features. |
 | `version` | The relay program's version, when it names one. |
+| `source` | Optional URL for the relay's AGPL-3.0 source code. Yuyu Code links to the build's release tag or commit when known. |
 
 `GET /v1/ping` answers 204 with no body, for timing a round trip.
 

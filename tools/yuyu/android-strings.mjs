@@ -298,6 +298,8 @@ function brandTable(source) {
       'The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.',
       '名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。',
     ],
+    // The link to the website's guide to running a relay, which upstream has no text for.
+    ['How to set up your own relay', '如何自建中继'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

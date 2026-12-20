@@ -10,6 +10,7 @@
 </p>
 
 <p>
+  <a href="https://code.anzhiyu.com/en/docs/relay/">Setup guide</a> &nbsp;·&nbsp;
   <a href="./docs/deploy.md">Deployment guide</a> &nbsp;·&nbsp;
   <a href="./PROTOCOL.md">Protocol</a> &nbsp;·&nbsp;
   <a href="https://code.anzhiyu.com/en/">Website</a> &nbsp;·&nbsp;
@@ -17,10 +18,6 @@
 </p>
 
 </div>
-
-> [!NOTE]
-> Yuyu Code has no release yet, so the relay has no download either. Build it from source as
-> below.
 
 ## Based on Kettu's relay
 
@@ -41,8 +38,18 @@ account service of your own instead of the access key (`KETTU_RELAY_TOKEN_KEYS`,
 
 ## Quick start
 
-Point a domain at your server and open ports 80 and 443. Then, in `services/relay` of a checkout
-of this repository, build the image and run it:
+On a Linux server with systemd, point a domain at it, open ports 80 and 443, and run:
+
+```sh
+curl -fsSL https://code.anzhiyu.com/relay/install | sudo sh -s -- --domain relay.example.com
+```
+
+It downloads the latest release, checks it against `SHA256SUMS`, sets up the `yuyu-relay` service
+and prints the relay's link. Paste that link into Yuyu Code under **Settings › Remote access ›
+Relay › Use your own relay** on each computer, and into **Find on your own relay** on your phone. The
+[setup guide](https://code.anzhiyu.com/en/docs/relay/) on Yuyu Code's website walks through it.
+
+With Docker, build the image in `services/relay` of a checkout of this repository and run it:
 
 ```sh
 docker build -t yuyu-relay .
@@ -54,10 +61,8 @@ docker run -d --name yuyu-relay --restart unless-stopped \
 docker exec yuyu-relay yuyu-relay link
 ```
 
-Paste the link it prints into Yuyu Code under **Settings › Remote access › Relay › Your own
-relay**. Without Docker, build the program with `go build -o yuyu-relay ./cmd/yuyu-relay` and run
-it as a service. The [deployment guide](./docs/deploy.md) covers that, running behind your own
-proxy or on an IP address alone, and every setting.
+The [deployment guide](./docs/deploy.md) covers the install script's options, building the program
+from source, running behind your own proxy or on an IP address alone, and every setting.
 
 ## Security
 

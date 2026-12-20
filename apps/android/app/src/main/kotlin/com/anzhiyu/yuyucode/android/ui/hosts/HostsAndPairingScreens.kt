@@ -1340,6 +1340,7 @@ fun HostsListScreen(
         val editing = editingOwnRelaySummary
         OwnRelayDiscoverySetupSheet(
             summary = editing,
+            guideUrl = app.account.page("/docs/relay/"),
             onSave = { link -> app.addOwnRelayDiscovery(link) },
             onClear = {
                 if (editing != null) {
@@ -2408,6 +2409,7 @@ fun AddComputerScreen(
         OwnRelayDiscoverySetupSheet(
             summary = editing,
             initialLink = ownRelaySetupPrefill,
+            guideUrl = app.account.page("/docs/relay/"),
             onSave = { link -> app.addOwnRelayDiscovery(link) },
             onClear = {
                 if (editing != null) {
@@ -4868,6 +4870,7 @@ private fun OwnRelayDiscoveredHostRow(
 internal fun OwnRelayDiscoverySetupSheet(
     summary: OwnRelayDiscoverySummary?,
     initialLink: String? = null,
+    guideUrl: String? = null,
     onSave: (String) -> SaveOwnRelayDiscoveryResult,
     onClear: () -> Unit,
     onSaved: (OwnRelayDiscoverySummary) -> Unit,
@@ -4875,6 +4878,8 @@ internal fun OwnRelayDiscoverySetupSheet(
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var confirmUrl by remember { mutableStateOf<String?>(null) }
     var linkText by remember(initialLink) { mutableStateOf(initialLink.orEmpty()) }
     var inputError by remember(initialLink) { mutableStateOf<String?>(null) }
 
@@ -4928,6 +4933,16 @@ internal fun OwnRelayDiscoverySetupSheet(
                 style = YuyuType.facts,
                 color = colors.ink2,
             )
+
+            if (summary == null && guideUrl != null) {
+                YuyuButton(
+                    text = YuyuStrings.t("How to set up your own relay"),
+                    icon = YuyuIcon.Book,
+                    style = YuyuButtonStyle.Ghost,
+                    compact = true,
+                    onClick = { confirmUrl = guideUrl },
+                )
+            }
 
             if (summary != null) {
                 YuyuCard(
@@ -5034,5 +5049,16 @@ internal fun OwnRelayDiscoverySetupSheet(
             )
             Spacer(Modifier.height(6.dp))
         }
+    }
+
+    confirmUrl?.let { url ->
+        LinkConfirmationDialog(
+            url = url,
+            onConfirm = {
+                confirmUrl = null
+                openExternalUrl(context, url)
+            },
+            onDismiss = { confirmUrl = null },
+        )
     }
 }
