@@ -11548,41 +11548,46 @@ export class AgentManager {
       openLink: SignInClient['openLink']
     },
   ): Promise<void> {
-    const runtime = await this.ensureReady(agentId)
-    const method = runtime.init.authMethods.find((m) => m.id === methodId)
-    if (!method) {
-      throw invalidParams(
-        t('agent.noSignInMethod', { agent: this.name(agentId), method: methodId }),
-      )
-    }
-    if (method.type === 'env') {
-      throw invalidParams(
-        t('agent.keyInSettings', { method: method.name, agent: this.name(agentId) }),
-      )
-    }
-    if (method.type !== 'agent') {
-      throw invalidParams(t('agent.signInInTerminal', { method: method.name }))
-    }
-    const slot = this.slot(agentId)
+    const slot = this.registeredSlot(agentId)
     if (client.device && !handsOverPage(slot.def, methodId)) {
       throw new HostError('forbidden', t('agent.signInOnComputer', { agent: slot.name }))
     }
+    // The client can cancel while an idle agent is still starting up.
     slot.signInAbort?.abort()
     const abort = new AbortController()
     slot.signInAbort = abort
     slot.signInId = client.signInId
     slot.signInCallback = undefined
     const isAntigravity = slot.def.id === 'antigravity'
-    const prevAgyEmail = slot.agyEmail
-    const prevClearedKey = slot.agyClearedIdentityKey
-    if (isAntigravity) {
-      slot.agyStateEpoch++
-      if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
-        slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
-      }
-      slot.agyEmail = null
-    }
+    let runtime: AgentRuntime
+    let previousAgy: Pick<Slot, 'agyEmail' | 'agyClearedIdentityKey'> | undefined
     try {
+      runtime = await this.ensureReady(agentId)
+      abort.signal.throwIfAborted()
+      const method = runtime.init.authMethods.find((m) => m.id === methodId)
+      if (!method) {
+        throw invalidParams(
+          t('agent.noSignInMethod', { agent: this.name(agentId), method: methodId }),
+        )
+      }
+      if (method.type === 'env') {
+        throw invalidParams(
+          t('agent.keyInSettings', { method: method.name, agent: this.name(agentId) }),
+        )
+      }
+      if (method.type !== 'agent') {
+        throw invalidParams(t('agent.signInInTerminal', { method: method.name }))
+      }
+      if (isAntigravity) {
+        previousAgy = { agyEmail: slot.agyEmail, agyClearedIdentityKey: slot.agyClearedIdentityKey }
+        slot.agyStateEpoch++
+        if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
+          const key = await this.captureAgyIdentityKey(slot)
+          abort.signal.throwIfAborted()
+          slot.agyClearedIdentityKey = key
+        }
+        slot.agyEmail = null
+      }
       await runtime.connection.authenticate(methodId, {
         openLink: client.openLink,
         onBrowserCallback: (submit) => {
@@ -11599,10 +11604,11 @@ export class AgentManager {
         },
         signal: abort.signal,
       })
+      abort.signal.throwIfAborted()
     } catch (error) {
-      if (isAntigravity) {
-        slot.agyEmail = prevAgyEmail
-        slot.agyClearedIdentityKey = prevClearedKey
+      if (previousAgy && slot.signInAbort === abort) {
+        slot.agyEmail = previousAgy.agyEmail
+        slot.agyClearedIdentityKey = previousAgy.agyClearedIdentityKey
       }
       if (abort.signal.aborted) {
         throw new HostError('agent_error', t('agent.signInCancelled', { agent: slot.name }))

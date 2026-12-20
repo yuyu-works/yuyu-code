@@ -251,6 +251,67 @@ async function createTestHarness(options: {
 }
 
 describe('Cross-harness sign-in callback and refresh flows', () => {
+  it('cancels Codex sign-in while the idle agent restarts', async () => {
+    const restarting = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const authenticate = vi.fn(async () => {})
+    const { agents, signedInEvents, accountChangedEvents } = await createTestHarness({
+      def: CODEX,
+      version: '0.179.0',
+      protocolKey: 'codex-app-server',
+      createConnection: (_hooks, startIndex) =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => {
+            if (startIndex > 0) {
+              restarting.resolve()
+              await resume.promise
+            }
+            return {
+              name: 'Codex',
+              version: '0.179.0',
+              capabilities: BASE_CAPS,
+              authMethods: [{ id: 'chat-gpt', name: 'ChatGPT', type: 'agent', args: [], env: {} }],
+              raw: {},
+            }
+          },
+          authenticate,
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await agents.ensureReady('codex')
+    await agents.stop('codex')
+    expect(agents.status('codex').authMethods).toContainEqual(
+      expect.objectContaining({ id: 'chat-gpt' }),
+    )
+    const login = agents.authenticate('codex', 'chat-gpt', {
+      device: false,
+      signInId: 'cancelled',
+      openLink: () => {},
+    })
+    await Promise.race([restarting.promise, login])
+    agents.cancelSignIn('codex', 'cancelled')
+    resume.resolve()
+    await expect(login).rejects.toMatchObject({
+      code: 'agent_error',
+      message: expect.stringContaining('cancelled'),
+    })
+    expect(authenticate).not.toHaveBeenCalled()
+    expect(signedInEvents).toEqual([])
+    expect(accountChangedEvents).toEqual([])
+
+    const retry = agents.authenticate('codex', 'chat-gpt', {
+      device: false,
+      signInId: 'retry',
+      openLink: () => {},
+    })
+    agents.cancelSignIn('codex', 'cancelled')
+    await retry
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(signedInEvents).toEqual(['codex'])
+  })
+
   it('restricts the Codex callback to the port and attempt waiting for browser sign-in', async () => {
     const ready = Promise.withResolvers<void>()
     const done = Promise.withResolvers<void>()
