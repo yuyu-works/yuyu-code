@@ -53,6 +53,7 @@ type RDReport struct {
 // Node is one node's row. Change it only within Server.Update.
 type Node struct {
 	ID, Region, Operator string
+	STUNAllowed          bool
 	Status               string
 	PublicKey            ed25519.PublicKey
 	Pin                  string
@@ -467,6 +468,9 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		"state": "online", "yield": n.LimitBytes != nil && n.Used*10 >= *n.LimitBytes*9,
 		"usedBytes": n.Used, "limitBytes": n.LimitBytes, "resetsAt": n.ResetsAt, "limitMbps": n.LimitMbps,
 		"operator": n.Operator, "tokenKeys": s.tokenKeys(), "latestVersion": "0.2.0", "serverTime": now.UnixMilli(),
+	}
+	if n.STUNAllowed {
+		response["stunAllowed"] = true
 	}
 	if p := n.RDPolicy; p.V != 0 && in.RDVersion == 1 {
 		if p.Lifetime == 0 {

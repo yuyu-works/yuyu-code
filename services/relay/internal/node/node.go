@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/certs"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/stunserver"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
@@ -86,12 +87,13 @@ func (t Timing) withDefaults() Timing {
 // Options configure a Node.
 type Options struct {
 	// Account is the account service's origin.
-	Account string
-	Dir     string
-	Listen  string
-	Port    int
-	Version string
-	Logf    func(string, ...any)
+	Account    string
+	Dir        string
+	Listen     string
+	STUNListen string
+	Port       int
+	Version    string
+	Logf       func(string, ...any)
 	// Relay holds the limits; the node fills in the rest.
 	Relay  relay.Options
 	Timing Timing
@@ -123,10 +125,12 @@ type Node struct {
 	joining bool
 	// distrusted is set while the service refuses the node's heartbeats.
 	distrusted bool
-	mode       mode
-	rd         *rdListener
-	lastRD     rdPolicy
-	stopping   bool
+	// Sponsor approval comes from the latest heartbeat and is never saved.
+	stunApproved bool
+	mode         mode
+	rd           *rdListener
+	lastRD       rdPolicy
+	stopping     bool
 }
 
 // mode is what the node does for clients.
@@ -350,6 +354,8 @@ func (n *Node) Run(ctx context.Context) error {
 
 // live is the node's talk with the account service; nil when ctx is done.
 func (n *Node) live(ctx context.Context, code string) error {
+	var stun *stunserver.Server
+	defer func() { stun.Close() }()
 	if code != "" {
 		if err := n.join(ctx, code); err != nil {
 			if ctx.Err() != nil {
@@ -359,9 +365,27 @@ func (n *Node) live(ctx context.Context, code string) error {
 		}
 	}
 	for {
-		wait, err := n.beat(ctx)
-		if err != nil {
-			return err
+		wait, removed := n.beat(ctx)
+		if removed {
+			// Only existing relay connections get time to move.
+			stun.Close()
+			stun = nil
+			return n.leave(ctx)
+		}
+		if n.opts.STUNListen != "" {
+			n.mu.Lock()
+			allowed := !n.distrusted && (n.state.Operator == operatorOfficial || n.stunApproved)
+			n.mu.Unlock()
+			if !allowed && stun != nil {
+				stun.Close()
+				stun = nil
+			} else if allowed && stun == nil {
+				var err error
+				stun, err = stunserver.Start(n.opts.STUNListen, n.opts.Logf)
+				if err != nil {
+					return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
+				}
+			}
 		}
 		if !sleep(ctx, wait) {
 			return nil
@@ -574,8 +598,8 @@ func (n *Node) giveUp(reason, address string) error {
 	return ErrStopped
 }
 
-// beat sends one heartbeat and returns how long to wait for the next.
-func (n *Node) beat(ctx context.Context) (time.Duration, error) {
+// beat reports when to try again or whether the node was removed.
+func (n *Node) beat(ctx context.Context) (wait time.Duration, removed bool) {
 	t := n.opts.Timing
 	every := t.Heartbeat
 	if every <= 0 {
@@ -600,14 +624,19 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 		err = n.report(ctx)
 		errors.As(err, &refused)
 	}
+	if err != nil {
+		n.mu.Lock()
+		n.stunApproved = false
+		n.mu.Unlock()
+	}
 	switch {
 	case ctx.Err() != nil:
-		return 0, nil
+		return 0, false
 	case err == nil:
 	case refused == nil:
 		n.opts.Logf("heartbeat not sent: %v", err)
 	case refused.Status == http.StatusGone:
-		return 0, n.leave(ctx)
+		return 0, true
 	case refused.Status == http.StatusUnauthorized && refused.Code != "clock_skew":
 		n.distrust("the account service no longer knows this node's key")
 		every = t.Distrust
@@ -623,7 +652,7 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 	if err := n.save(); err != nil {
 		n.opts.Logf("could not keep the node's state: %v", err)
 	}
-	return every, nil
+	return every, false
 }
 
 func (n *Node) distrust(why string) {
@@ -692,6 +721,7 @@ func (n *Node) report(ctx context.Context) error {
 	n.state.ClockOffset = answer.ServerTime - n.opts.Now().UnixMilli()
 	n.state.LastContact = answer.ServerTime
 	n.state.LimitMbps = answer.LimitMbps
+	n.stunApproved = answer.Operator == operatorSponsor && answer.State == "online" && answer.STUNAllowed
 	if answer.Operator == operatorOfficial || answer.Operator == operatorSponsor {
 		n.state.Operator = answer.Operator
 	}

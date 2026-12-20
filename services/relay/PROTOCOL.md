@@ -533,6 +533,25 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
   - Desktop and daemon clients accept additional custom region signing keys via `KETTU_REGION_KEYS`
     (`id=base64urlKey,...`).
 
+## Optional STUN listener
+
+Set `KETTU_RELAY_STUN_LISTEN=:3478` and allow inbound UDP on that port to answer STUN Binding
+requests. Leave it unset to keep the listener off. Use `127.0.0.1:3478` or `[::1]:3478` for local
+testing. In node mode an official node can run the listener. A sponsor node also needs
+explicit approval from the account service for that node. Its latest successful heartbeat
+response must include `"operator": "sponsor"`, `"state": "online"` and `"stunAllowed": true`.
+A failed heartbeat or a response without approval closes the sponsor's UDP listener. Approval
+is never persisted and does not change the node's operator or relay permissions. On removal,
+the node closes UDP before giving existing relay connections time to move.
+
+Publish the reachable addresses of two servers with distinct public IPs in the signed main
+list's `stun` array, as `host:port` or `[IPv6]:port`. Leave the sponsor list's array empty.
+Clients use the mapped addresses to try a direct connection.
+
+The UDP service answers unauthenticated RFC 5389/8489 Binding requests with XOR-MAPPED-ADDRESS.
+It provides no TURN service. It drops packets over 512 bytes and accepts at most 20 requests
+per source IP and 512 across all sources per second. Only aggregate packet counts are logged.
+
 ## Self-hosted account service contract
 
 Desktop and daemon clients can point to a compatible self-hosted account service and main relay via
