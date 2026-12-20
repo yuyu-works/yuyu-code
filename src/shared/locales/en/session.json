@@ -1701,7 +1701,7 @@
   "signIn": {
     "codex": {
       "browserHint": "Open this link on the computer running Codex. You can paste it into a private window there. If the browser cannot connect back, use a device code.",
-      "deviceHint": "Recommended for private windows, other browsers and other devices.",
+      "deviceHint": "Use a device code for private windows, other browsers or other devices.",
       "start": "Starting Codex sign-in…",
       "wait": "Waiting for ChatGPT",
       "instructions": "Open the verification page and enter this one-time code. Never share it.",

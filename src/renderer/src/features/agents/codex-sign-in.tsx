@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentAuthMethod } from '@shared/agent-host'
+import { CODEX_DEVICE_PAGE } from '@shared/codex-login'
 import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -30,7 +31,7 @@ export function CodexSignIn({
               <Button
                 key={method.id}
                 size="compact"
-                variant="outline"
+                variant={method.id === 'chat-gpt-device-code' ? 'default' : 'outline'}
                 disabled={busy}
                 onClick={() => onStart(method)}
               >
@@ -85,15 +86,17 @@ function SignInValue({ value, code = false }: { value: string; code?: boolean })
     }
   }
   return (
-    <div>
+    <div className="min-w-0 [contain:inline-size]">
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-muted py-1.5 pr-1.5 pl-2.5">
         <code
           data-selectable=""
           dir="ltr"
           className={
             code
-              ? 'flex-1 select-all font-mono text-lg font-semibold tracking-wider'
-              : 'min-w-32 flex-1 truncate select-all font-mono text-xs'
+              ? 'flex-auto select-all font-mono text-lg font-semibold tracking-wider whitespace-nowrap'
+              : value === CODEX_DEVICE_PAGE
+                ? 'min-w-0 flex-auto select-all font-mono text-xs wrap-anywhere'
+                : 'min-w-0 grow basis-56 truncate select-all font-mono text-xs'
           }
         >
           {value}

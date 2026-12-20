@@ -193,9 +193,11 @@ export function SignIn({
                   : 'signIn.expiredDescription'
                 : modelProviders
                   ? 'signIn.providerDescription'
-                  : methods.some((method) => method.type === 'env')
-                    ? 'signIn.descriptionWithKey'
-                    : 'signIn.description',
+                  : codex
+                    ? 'signIn.codex.accountHint'
+                    : methods.some((method) => method.type === 'env')
+                      ? 'signIn.descriptionWithKey'
+                      : 'signIn.description',
               { agent: name },
             )}
           </EmptyDescription>

@@ -1134,7 +1134,7 @@
       },
       "deviceCode": {
         "name": "ChatGPT device code",
-        "description": "Recommended for private windows, other browsers and other devices."
+        "description": "Use a device code for private windows, other browsers or other devices."
       },
       "apiKey": {
         "name": "API key",
