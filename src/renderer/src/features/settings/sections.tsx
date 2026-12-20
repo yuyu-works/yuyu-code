@@ -249,7 +249,6 @@ export function GeneralSwitch({
     | 'sessionTitles'
     | 'localizeUpstreamTitles'
     | 'continueAfterLimit'
-    | 'autoSwitchAccountOnLimit'
     | 'autoArchiveFinishedSessions'
     | 'autoArchiveFinishedBotWork'
     | 'promptSuggestions'

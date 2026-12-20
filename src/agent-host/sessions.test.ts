@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
-import { botSessionTitle } from '@shared/bots'
+import { botSessionTitle, DEFAULT_BOT_LIMITS } from '@shared/bots'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -30070,7 +30070,7 @@ describe('entryHolds', () => {
   })
 })
 
-describe('sessions.retry switchAgent & auto-switch backup account on plan limit (#4627)', () => {
+describe('sessions.retry switchAgent and manual account selection on plan limits', () => {
   const LIMIT_ERR = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
 
   function createMultiAccountHarness(initialNow: number) {
@@ -30317,6 +30317,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
 
     return {
       makeManager,
+      getRuntime,
       emitReply,
       promptCalls,
       setConfigCalls,
@@ -30478,353 +30479,502 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     }
   })
 
-  it('autoSwitchAccountOnLimit 默认关闭时不自动切号；开启后严格同 Harness + 同模型自动接力并写入透明系统提示', async () => {
-    const repo = path.join(dir, 'repo-auto-switch-limit')
-    await mkdir(repo, { recursive: true })
-    const now = 1_800_000_000_000
-    const resetsAt = now + 2 * 3_600_000
+  const queueSessions = ['user', 'bot_main', 'routine', 'task', 'remote'] as const
 
-    // 1) 默认关闭：即使有就绪同模型备用号，也留在原号并走常规限额等待继续。
-    const hOff = createMultiAccountHarness(now)
-    hOff.agentLimits.antigravity = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      },
-    ]
-    hOff.agentLimits['antigravity~2'] = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 10,
-        resetsAt,
-        state: 'ok',
-        observedAt: now,
-      },
-    ]
-    hOff.setPromptHandler(async (agentId) => {
-      if (agentId === 'antigravity') throw new AgentRequestError('agent_error', LIMIT_ERR)
-      return { stopReason: 'end_turn', tokens: null }
-    })
-    const { sessions: offSessions } = hOff.makeManager({ autoSwitchAccountOnLimit: false })
-    try {
-      await offSessions.load()
-      const sOff = await offSessions.create({
-        agentId: 'antigravity',
-        projectPath: repo,
-        prompt: [{ type: 'text', text: 'Default off test' }],
+  async function startQueueSession(
+    sessions: SessionManager,
+    kind: (typeof queueSessions)[number],
+    repo: string,
+    now: number,
+  ): Promise<string> {
+    const start = {
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: 'Retry this turn',
+      options: {},
+    } as const
+    if (kind === 'routine') {
+      const run = await sessions.createRun({
+        ...start,
+        routine: { routineId: 'daily', runId: 'run', trigger: 'schedule', scheduledFor: now },
+        scope: { level: 'read', web: false },
+        mode: null,
       })
-      await vi.waitFor(() => {
-        expect(offSessions.summary(sOff.id).lastTurn?.reason).toBe('limit')
-      })
-      expect(offSessions.summary(sOff.id).agentId).toBe('antigravity')
-      expect(offSessions.summary(sOff.id).lastTurn?.continuesAt).toBe(resetsAt)
-      expect(hOff.promptCalls.some((c) => c.agentId === 'antigravity~2')).toBe(false)
-    } finally {
-      offSessions.shutdown()
+      return run.id
     }
-
-    // 2) 开启开关：同 Harness + 同模型就绪备用号自动接力，并写入 info 透明提示与 takeover 分隔线。
-    const hOn = createMultiAccountHarness(now)
-    hOn.agentLimits.antigravity = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      },
-    ]
-    hOn.agentLimits['antigravity~2'] = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 6,
-        resetsAt,
-        state: 'ok',
-        observedAt: now,
-      },
-    ]
-    hOn.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
-      if (agentId === 'antigravity') throw new AgentRequestError('agent_error', LIMIT_ERR)
-      hOn.emitReply(target, 'Relayed ok!')
-      return { stopReason: 'end_turn', tokens: null }
-    })
-    const { sessions: onSessions } = hOn.makeManager({ autoSwitchAccountOnLimit: true })
-    try {
-      await onSessions.load()
-      const sOn = await onSessions.create({
-        agentId: 'antigravity',
-        projectPath: repo,
-        prompt: [{ type: 'text', text: 'Auto switch on test' }],
+    if (kind === 'task') {
+      const step = await sessions.createStep({
+        ...start,
+        task: { taskId: 'task', stepId: 'step', roundId: 'round' },
+        title: 'Step',
+        prepare: false,
+        worktree: null,
       })
-      await vi.waitFor(() => {
-        expect(onSessions.summary(sOn.id).agentId).toBe('antigravity~2')
-        expect(onSessions.summary(sOn.id).lastTurn?.reason).toBe('end_turn')
-      })
-      const snap = await onSessions.open(sOn.id)
-      const infoNotices = snap.entries.filter((e) => e.kind === 'notice' && e.severity === 'info')
-      expect(infoNotices).toHaveLength(1)
-      expect(infoNotices[0]).toMatchObject({ kind: 'notice', severity: 'info' })
-      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
-        'Antigravity',
-      )
-      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
-        'Antigravity 2nd',
-      )
-      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
-        true,
-      )
-    } finally {
-      onSessions.shutdown()
+      return step.id
     }
-  })
-
-  it('autoSwitchAccountOnLimit 严格排除跨 Harness 与不同模型候选，并在连续限额时防止 A -> B -> A 循环', async () => {
-    const repo = path.join(dir, 'repo-auto-switch-guards')
-    await mkdir(repo, { recursive: true })
-    const now = 1_800_000_000_000
-    const resetsAt = now + 2 * 3_600_000
-
-    // 场景 A：仅存在跨 Harness (claude-code) 或同 Harness 不含同模型的账号 -> 绝不自动切换。
-    const hMismatch = createMultiAccountHarness(now)
-    hMismatch.setRegisteredAgents(['antigravity', 'antigravity~2', 'claude-code'])
-    hMismatch.agentOptionsMap['antigravity~2'] = [
-      {
-        id: 'model',
-        name: 'Model',
-        category: 'model',
-        type: 'select',
-        value: 'gemini-4-carbon',
-        choices: [
-          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon', modelId: 'gemini-4-carbon' },
-        ],
-      },
-    ]
-    hMismatch.agentLimits.antigravity = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      },
-    ]
-    hMismatch.setPromptHandler(async () => {
-      throw new AgentRequestError('agent_error', LIMIT_ERR)
-    })
-    const { sessions: mismatchSessions } = hMismatch.makeManager({ autoSwitchAccountOnLimit: true })
-    try {
-      await mismatchSessions.load()
-      const s = await mismatchSessions.create({
-        agentId: 'antigravity',
-        projectPath: repo,
-        prompt: [{ type: 'text', text: 'No matching backup' }],
+    const prompt = [{ type: 'text' as const, text: start.prompt }]
+    if (kind === 'bot_main') {
+      const main = await sessions.createBotMainSession({
+        bot: {
+          id: 'bot-retry',
+          name: 'Helper',
+          handle: 'helper',
+          description: '',
+          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+          agentId: 'antigravity',
+          model: null,
+          effort: null,
+          grants: [],
+          limits: DEFAULT_BOT_LIMITS,
+          paused: false,
+          mainSessionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        workspaceDir: repo,
+        workspaceScoped: true,
+        title: 'Personal chat',
       })
-      await vi.waitFor(() => {
-        expect(mismatchSessions.summary(s.id).lastTurn?.reason).toBe('limit')
-      })
-      expect(mismatchSessions.summary(s.id).agentId).toBe('antigravity')
-      expect(hMismatch.promptCalls).toHaveLength(1)
-    } finally {
-      mismatchSessions.shutdown()
+      await sessions.queue(main.sessionId, prompt)
+      return main.sessionId
     }
+    const session = await sessions.create({
+      agentId: start.agentId,
+      projectPath: repo,
+      prompt,
+      ...(kind === 'remote'
+        ? { remoteStartedBy: { hostId: 'peer', hostName: 'Desktop', sessionId: 'parent' } }
+        : {}),
+    })
+    return session.id
+  }
 
-    // 场景 B：A 撞限额切到 B 后，B 同样撞限额（且 A 缓存看似恢复），绝不反向回切 A 造成死循环。
-    const hLoop = createMultiAccountHarness(now)
-    hLoop.agentLimits.antigravity = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      },
-    ]
-    hLoop.setPromptHandler(async (agentId) => {
-      if (agentId === 'antigravity~2') {
-        // 即使把 A 的限额读数人为清成 ok，也必须被防循环链拦截不再切回 A。
-        hLoop.agentLimits.antigravity = [
-          {
-            window: 'five_hour',
-            label: '5-hour',
-            usedPercent: 10,
-            resetsAt,
-            state: 'ok',
-            observedAt: now,
-          },
-        ]
-        hLoop.agentLimits['antigravity~2'] = [
-          {
-            window: 'five_hour',
-            label: '5-hour',
-            usedPercent: 100,
-            resetsAt,
-            state: 'reached',
-            observedAt: now,
-          },
-        ]
+  it.each([
+    ['composer', 'user', 'Quota pool exhausted.', 'limit', false, 'success'],
+    ['composer', 'user', 'API Error: 403 MODEL_NOT_ALLOWED', 'failed', false, 'success'],
+    ['composer', 'user', 'Quota reached. Resets in 2h.', 'limit', true, 'success'],
+    ['composer', 'user', 'Quota reached.', 'limit', false, 'retry'],
+    ['composer', 'user', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['composer', 'bot_main', 'Quota reached.', 'limit', false, 'retry'],
+    ['composer', 'bot_main', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['direct message', 'bot_main', 'Quota reached.', 'limit', false, 'retry'],
+    ['direct message', 'bot_main', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['inbox answer', 'user', 'Quota reached.', 'limit', false, 'retry'],
+    ['inbox answer', 'user', 'Quota exhausted.', 'limit', false, 'reset'],
+    ...queueSessions.flatMap((kind) => [
+      ['mixed', kind, 'Quota reached.', 'limit', false, 'retry'] as const,
+      ['mixed', kind, 'Quota exhausted.', 'limit', false, 'reset'] as const,
+    ]),
+  ] as const)(
+    'keeps queued prompts paused for %s in %s after %s (%s, partial=%s, next=%s)',
+    async (source, kind, message, reason, partial, next) => {
+      const repo = path.join(dir, 'repo-switch-paused')
+      await mkdir(repo, { recursive: true })
+      const now = 1_800_000_000_000
+      const h = createMultiAccountHarness(now)
+      if (kind === 'task') {
+        // Workflow steps require a mode within the step's permission ceiling on both accounts.
+        const mode: ConfigOption = {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [{ value: 'default', name: 'Default' }],
+        }
+        h.agentOptionsMap.antigravity.push(mode)
+        h.agentOptionsMap['antigravity~2'].push(mode)
       }
-      throw new AgentRequestError('agent_error', LIMIT_ERR)
-    })
-    const { sessions: loopSessions } = hLoop.makeManager({ autoSwitchAccountOnLimit: true })
-    try {
-      await loopSessions.load()
-      const s = await loopSessions.create({
-        agentId: 'antigravity',
-        projectPath: repo,
-        prompt: [{ type: 'text', text: 'Anti loop test' }],
+      const gate = Promise.withResolvers<void>()
+      h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+        if (agentId === 'antigravity') {
+          if (partial) h.emitReply(target, 'Work in progress')
+          await gate.promise
+          throw new AgentRequestError('agent_error', message)
+        }
+        if (next !== 'success' && h.promptCalls.length === 2) {
+          throw new AgentRequestError('agent_error', 'Quota exhausted. Resets in 1m.')
+        }
+        h.emitReply(target, 'Done.')
+        return { stopReason: 'end_turn', tokens: null }
       })
-      await vi.waitFor(() => {
-        expect(loopSessions.summary(s.id).agentId).toBe('antigravity~2')
-        expect(loopSessions.summary(s.id).lastTurn?.reason).toBe('limit')
-        expect(loopSessions.summary(s.id).lastTurn?.continuesAt).toBe(resetsAt)
-      })
-      // 仅调用 A 一次、B 一次，未回切 A。
-      expect(hLoop.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity~2'])
-    } finally {
-      loopSessions.shutdown()
-    }
-  })
+      const { sessions } = h.makeManager()
+      try {
+        await sessions.load()
+        const id = await startQueueSession(sessions, kind, repo, now)
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+        const text = 'Wait for my approval'
+        const reminder = 'Background reminder'
+        const channel = { channelKey: 'plugin:test:chat', title: 'Chat', messageId: 'dm-1' }
+        const phone = { id: 'phone', name: 'Phone' }
+        if (source === 'inbox answer') {
+          const delivered = await sessions.deliverInboxAnswer(id, text, {
+            kind: 'inbox_answer',
+            inboxId: 'question',
+            inboxKind: 'hand_off',
+            note: text,
+          })
+          expect(delivered).toBe(true)
+        } else {
+          if (source === 'mixed') {
+            expect(await sessions.sendFromKettu(id, reminder)).toBe('queued')
+          }
+          const queued = await sessions.queue(
+            id,
+            [{ type: 'text', text }],
+            undefined,
+            source === 'mixed' ? phone : undefined,
+            undefined,
+            source === 'direct message' ? { channel } : undefined,
+          )
+          expect(queued.itemId).toBeTruthy()
+          expect((await sessions.snapshot(id)).session.queue.at(-1)?.id).toBe(queued.itemId)
+        }
+        gate.resolve()
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
+        const before = (await sessions.snapshot(id)).session
+        expect(before.origin).toBe(kind === 'remote' ? 'user' : kind)
+        expect(before.queuePaused).toBe(true)
+        const messages = source === 'mixed' ? [reminder, text] : [text]
+        expect(before.queue.map((item) => item.content)).toEqual(
+          messages.map((text) => [{ type: 'text', text }]),
+        )
+        if (source === 'mixed') {
+          expect(before.queue[0]?.kettu).toBe(true)
+          expect(before.queue[1]?.device).toEqual(phone)
+        }
+        if (source === 'direct message') expect(before.queue[0]?.channel).toEqual(channel)
+        if (source === 'inbox answer') {
+          expect(before.queue[0]).toMatchObject({
+            kettu: true,
+            from: { event: { kind: 'inbox_answer' } },
+          })
+        }
 
-  it('限额读数延迟通过 turnLimited 到达时，autoSwitchAccountOnLimit 开启也会自动接力至同模型备用账号', async () => {
-    const repo = path.join(dir, 'repo-auto-switch-delayed')
+        if (next === 'reset') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await sessions.retry(id, undefined, {
+          agentId: 'antigravity~2',
+          options: { model: 'gemini-4-neon' },
+          provider: null,
+        })
+        if (next !== 'success') {
+          await vi.waitFor(() =>
+            expect(sessions.summary(id).lastTurn?.continuesAt).toBe(now + 60_000),
+          )
+          if (next === 'retry') await sessions.retry(id)
+          else {
+            h.setClock(now + 90_000)
+            await vi.advanceTimersByTimeAsync(90_000)
+          }
+        }
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+        const expected = next === 'success' ? 2 : 3
+        for (const message of messages) expect(JSON.stringify(h.promptCalls)).not.toContain(message)
+        expect(h.promptCalls).toHaveLength(expected)
+        expect(h.promptCalls.slice(1).every((call) => call.agentId === 'antigravity~2')).toBe(true)
+        const after = (await sessions.snapshot(id)).session
+        expect(after.queuePaused).toBe(true)
+        expect(after.queue).toEqual(before.queue)
+
+        await sessions.resumeQueue(id)
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(expected + messages.length))
+        for (const [index, message] of messages.entries()) {
+          const call = h.promptCalls[expected + index]!
+          expect(call.agentId).toBe('antigravity~2')
+          expect(JSON.stringify(call.blocks)).toContain(message)
+        }
+        expect((await sessions.snapshot(id)).session.queue).toEqual([])
+      } finally {
+        gate.resolve()
+        sessions.shutdown()
+        if (next === 'reset') vi.useRealTimers()
+      }
+    },
+  )
+
+  it('keeps quota failures and history on the selected account until an explicit retry', async () => {
+    const repo = path.join(dir, 'repo-quota-switch')
     await mkdir(repo, { recursive: true })
-    const now = 1_800_000_000_000
-    const resetsAt = now + 2 * 3_600_000
-    const h = createMultiAccountHarness(now)
-    h.agentLimits['antigravity~2'] = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 15,
-        resetsAt,
-        state: 'ok',
-        observedAt: now,
-      },
-    ]
+    const h = createMultiAccountHarness(1_800_000_000_000)
+    h.setRegisteredAgents(['antigravity', 'antigravity~2', 'antigravity~3'])
     h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
-      if (agentId === 'antigravity') {
-        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      if (agentId === 'antigravity' && h.promptCalls.length > 1) {
+        throw new AgentRequestError('agent_error', 'Quota pool exhausted.')
       }
-      h.emitReply(target, 'Delayed relay succeeded.')
+      h.emitReply(target, 'Done.')
       return { stopReason: 'end_turn', tokens: null }
     })
-
     const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: true })
     try {
       await sessions.load()
-      const created = await sessions.create({
+      const { id } = await sessions.create({
         agentId: 'antigravity',
         projectPath: repo,
-        prompt: [{ type: 'text', text: 'Delayed limit detection test' }],
+        prompt: [{ type: 'text', text: 'First message' }],
       })
-      const sid = created.id
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      await sessions.prompt(id, [{ type: 'text', text: 'Failed message' }])
+      await vi.waitFor(() => expect(h.promptCalls.length).toBeGreaterThanOrEqual(2))
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(sessions.summary(id).agentId).toBe('antigravity')
+      expect(sessions.summary(id).lastTurn?.reason).toBe('limit')
+      expect((await sessions.open(id)).entries.some((e) => e.kind === 'takeover')).toBe(false)
+      expect(h.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity'])
 
-      // 初始失败瞬间尚无限额读数，先落为 failed。
-      await vi.waitFor(() => {
-        expect(sessions.summary(sid).lastTurn?.reason).toBe('failed')
+      // Explicitly choose the third account, even though the second is also ready.
+      await sessions.retry(id, undefined, {
+        agentId: 'antigravity~3',
+        options: { model: 'gemini-4-neon' },
+        provider: null,
       })
-
-      const reached5h: PlanLimit = {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      }
-      h.agentLimits.antigravity = [reached5h]
-      sessions.turnLimited(sid, h.statusOf('antigravity') as never, reached5h)
-
-      await vi.waitFor(() => {
-        expect(sessions.summary(sid).agentId).toBe('antigravity~2')
-        expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
-      })
-      const snap = await sessions.open(sid)
-      expect(snap.entries.some((e) => e.kind === 'notice' && e.severity === 'info')).toBe(true)
-      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
-        true,
-      )
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(h.promptCalls.map((c) => c.agentId)).toEqual([
+        'antigravity',
+        'antigravity',
+        'antigravity~3',
+      ])
+      expect(JSON.stringify(h.promptCalls[2]!.blocks)).toContain('First message')
+      expect(JSON.stringify(h.promptCalls[2]!.blocks)).toContain('Failed message')
     } finally {
       sessions.shutdown()
     }
   })
 
-  it('recognizes Antigravity quota errors directly without waiting for cached limits refresh and triggers auto-switch or continue (#6460)', async () => {
+  it('does not hand off a quota failure while reconnecting the agent session', async () => {
+    const repo = path.join(dir, 'repo-limit-connect')
+    await mkdir(repo, { recursive: true })
+    const h = createMultiAccountHarness(1_800_000_000_000)
+    h.getRuntime('antigravity').connection.resumeSession = async () => {
+      throw new AgentRequestError('agent_error', 'Quota pool exhausted. Resets in 2h.')
+    }
+    const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Open a new session' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      await sessions.close(id)
+      await sessions.prompt(id, [{ type: 'text', text: 'Reconnect' }])
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('limit'))
+      expect(sessions.summary(id).lastTurn).toMatchObject({
+        reason: 'limit',
+        continuesAt: 1_800_000_000_000 + 2 * 3_600_000,
+      })
+      expect(sessions.summary(id).agentId).toBe('antigravity')
+      expect(h.promptCalls.map((c) => c.agentId)).toEqual(['antigravity'])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('retries the unsent prompt on the same account when a reconnect limit resets', async () => {
+    const repo = path.join(dir, 'repo-reconnect-reset')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const h = createMultiAccountHarness(now)
+    const connection = h.getRuntime('antigravity').connection
+    const gate = Promise.withResolvers<void>()
+    const reconnect = vi.spyOn(connection, 'resumeSession').mockImplementationOnce(async () => {
+      await gate.promise
+      throw new AgentRequestError('agent_error', 'Quota pool exhausted. Resets in 1m.')
+    })
+    const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First turn' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      await sessions.close(id)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await sessions.prompt(id, [{ type: 'text', text: 'Unsent request' }])
+      await vi.waitFor(() => expect(reconnect).toHaveBeenCalledTimes(1))
+      const queued = await sessions.queue(id, [{ type: 'text', text: 'Stay paused' }])
+      gate.resolve()
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.continuesAt).toBe(now + 60_000))
+      expect(sessions.summary(id).status).toBe('failed')
+      expect(h.promptCalls).toHaveLength(1)
+
+      h.setClock(now + 90_000)
+      await vi.advanceTimersByTimeAsync(90_000)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+      expect(h.promptCalls[1]!.agentId).toBe('antigravity')
+      expect(JSON.stringify(h.promptCalls[1]!.blocks)).toContain('Unsent request')
+      expect(JSON.stringify(h.promptCalls[1]!.blocks)).not.toContain('Stay paused')
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      const after = (await sessions.snapshot(id)).session
+      expect(after.queuePaused).toBe(true)
+      expect(after.queue.map((item) => item.id)).toEqual([queued.itemId])
+    } finally {
+      gate.resolve()
+      reconnect.mockRestore()
+      sessions.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['cached', 'delayed'] as const)(
+    'keeps a %s limit on the original account with the legacy switch setting enabled',
+    async (timing) => {
+      const repo = path.join(dir, 'repo-limit-timing')
+      await mkdir(repo, { recursive: true })
+      const now = 1_800_000_000_000
+      const h = createMultiAccountHarness(now)
+      const limit: PlanLimit = {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: now + 2 * 3_600_000,
+        state: 'reached',
+        observedAt: now,
+      }
+      if (timing === 'cached') h.agentLimits.antigravity = [limit]
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      })
+      const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: true })
+      try {
+        await sessions.load()
+        const { id } = await sessions.create({
+          agentId: 'antigravity',
+          projectPath: repo,
+          prompt: [{ type: 'text', text: 'Check the limit' }],
+        })
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn).toBeTruthy())
+        if (timing === 'delayed') {
+          expect(sessions.summary(id).lastTurn?.reason).toBe('failed')
+          h.agentLimits.antigravity = [limit]
+          sessions.turnLimited(id, h.statusOf('antigravity') as never, limit)
+        }
+        expect(sessions.summary(id).lastTurn).toMatchObject({
+          reason: 'limit',
+          continuesAt: limit.resetsAt,
+        })
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls.map((c) => c.agentId)).toEqual(['antigravity'])
+      } finally {
+        sessions.shutdown()
+      }
+    },
+  )
+
+  it.each([
+    [
+      'HTTP 429 RESOURCE_EXHAUSTED: Too many requests per minute. Please retry in 12 seconds.',
+      null,
+    ],
+    ['HTTP 429: quota exceeded. Please retry in 12s.', null],
+    ['quota exceeded. Retry after 15 seconds.', 429],
+    ['HTTP 429: Rate limit exceeded. Resets in 30s.', null],
+    ['Rate limit exceeded. Try again later.', null],
+    ['Provider refused the request.\nToo many requests.', null],
+    ['Provider busy', 429],
+  ] as const)(
+    'keeps short-term throttling retryable even after a limit update: %s',
+    async (message, code) => {
+      const repo = path.join(dir, 'repo-throttle')
+      await mkdir(repo, { recursive: true })
+      const now = 1_800_000_000_000
+      const h = createMultiAccountHarness(now)
+      h.setRegisteredAgents(['gemini'])
+      const limit: PlanLimit = {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt: now + 3_600_000,
+        state: 'reached',
+        observedAt: now,
+      }
+      if (code === 429) h.agentLimits.gemini = [limit]
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', message, code)
+      })
+      const { sessions } = h.makeManager()
+      try {
+        await sessions.load()
+        const { id } = await sessions.create({
+          agentId: 'gemini',
+          projectPath: repo,
+          prompt: [{ type: 'text', text: 'Test throttling' }],
+        })
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn).toBeTruthy())
+        const turn = sessions.summary(id).lastTurn!
+        expect(turn.reason).toBe('failed')
+        expect(turn.switchAgentNoticeId).toBeUndefined()
+        expect(turn.continuesAt).toBeUndefined()
+        expect(h.refreshLimitCalls).toEqual([])
+        sessions.turnLimited(id, h.statusOf('gemini') as never, limit)
+        expect(sessions.summary(id).lastTurn?.reason).toBe('failed')
+        expect(sessions.summary(id).lastTurn?.continuesAt).toBeUndefined()
+        h.setPromptHandler(async () => ({ stopReason: 'end_turn', tokens: null }))
+        await sessions.retry(id)
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+        expect(h.promptCalls.map((c) => c.agentId)).toEqual(['gemini', 'gemini'])
+      } finally {
+        sessions.shutdown()
+      }
+    },
+  )
+
+  it.each([
+    [
+      'antigravity',
+      'Quota pool exhausted. Contact your administrator to enable overages.',
+      'limit',
+      false,
+    ],
+    ['gemini', 'You have reached your usage limit', 'limit', false],
+    ['gemini', 'The selected model is not available for your account', 'failed', true],
+    ['gemini', 'API Error: 403 MODEL_NOT_ALLOWED', 'failed', true],
+    ['gemini', 'ECONNRESET while contacting the model', 'failed', false],
+    ['gemini', 'Agent process exited with code 1', 'failed', false],
+  ] as const)(
+    'routes the actionable notice for %s: %s',
+    async (agentId, message, reason, offerSwitch) => {
+      const repo = path.join(dir, 'repo-failure-notice')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      h.setRegisteredAgents([agentId])
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', message)
+      })
+      const { sessions } = h.makeManager()
+      try {
+        await sessions.load()
+        const { id } = await sessions.create({
+          agentId,
+          projectPath: repo,
+          prompt: [{ type: 'text', text: 'Try this model' }],
+        })
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
+        const turn = sessions.summary(id).lastTurn!
+        const notice = (await sessions.open(id)).entries.find(
+          (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+        )
+        expect(notice).toBeDefined()
+        expect(turn.switchAgentNoticeId).toBe(offerSwitch ? notice!.id : undefined)
+        if (reason === 'limit') {
+          expect(turn.limit).toMatchObject({ window: 'quota', resetsAt: null })
+          expect(turn.continuesAt).toBeUndefined()
+        }
+      } finally {
+        sessions.shutdown()
+      }
+    },
+  )
+
+  it('recognizes Antigravity quota errors before refresh and schedules same-account continuation (#6460)', async () => {
     const repo = path.join(dir, 'repo-agy-quota-direct')
     await mkdir(repo, { recursive: true })
     const now = 1_800_000_000_000
     const resetDeltaMs = (4 * 3600 + 37 * 60 + 44) * 1000
 
-    // Case 1: Cached status.limits on account A has NOT refreshed to reached yet,
-    // but AGY returns "Individual quota reached... Resets in 4h37m44s." ->
-    // classifies immediately as `limit`, refreshes limits, and hands off to backup account B.
-    const hAuto = createMultiAccountHarness(now)
-    hAuto.agentLimits.antigravity = [
-      {
-        window: 'five_hour_gemini_models',
-        label: '5-hour · Gemini Models',
-        usedPercent: 88,
-        resetsAt: now + 4 * 3_600_000,
-        state: 'ok',
-        observedAt: now - 600_000,
-        models: ['Gemini 4 Neon', 'Gemini 4 Hydrogen'],
-      },
-    ]
-    hAuto.agentLimits['antigravity~2'] = [
-      {
-        window: 'five_hour_gemini_models',
-        label: '5-hour · Gemini Models',
-        usedPercent: 10,
-        resetsAt: now + 4 * 3_600_000,
-        state: 'ok',
-        observedAt: now,
-        models: ['Gemini 4 Neon', 'Gemini 4 Hydrogen'],
-      },
-    ]
-    hAuto.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
-      if (agentId === 'antigravity') {
-        throw new AgentRequestError(
-          'agent_error',
-          'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
-        )
-      }
-      hAuto.emitReply(target, 'Switched to backup account automatically.')
-      return { stopReason: 'end_turn', tokens: null }
-    })
-    const autoMgr = hAuto.makeManager({
-      autoSwitchAccountOnLimit: true,
-      continueAfterLimit: true,
-    })
-    try {
-      await autoMgr.sessions.load()
-      const created = await autoMgr.sessions.create({
-        agentId: 'antigravity',
-        projectPath: repo,
-        prompt: [{ type: 'text', text: 'Direct AGY quota auto-switch' }],
-      })
-      await vi.waitFor(() => {
-        expect(autoMgr.sessions.summary(created.id).agentId).toBe('antigravity~2')
-        expect(autoMgr.sessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
-      })
-      expect(hAuto.refreshLimitCalls).toContain('antigravity')
-      const snap = await autoMgr.sessions.open(created.id)
-      expect(snap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity~2')).toBe(
-        true,
-      )
-    } finally {
-      autoMgr.sessions.shutdown()
-    }
-
-    // Case 2: No backup account and cached limits empty -> schedules continueAfterLimit from parsed Resets in duration.
+    // A reset in the error is enough to schedule a continuation on this account.
     const hContinue = createMultiAccountHarness(now)
     hContinue.setRegisteredAgents(['antigravity'])
     hContinue.setPromptHandler(async () => {
@@ -30855,8 +31005,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       contMgr.sessions.shutdown()
     }
 
-    // Case 3: RESOURCE_EXHAUSTED without Resets in duration classifies as `limit` with resetsAt: null,
-    // then delayed turnLimited enriches resetsAt and schedules continueAfterLimit.
+    // A later reading can supply the missing reset time.
     const hEnrich = createMultiAccountHarness(now)
     hEnrich.setRegisteredAgents(['antigravity'])
     hEnrich.setPromptHandler(async () => {

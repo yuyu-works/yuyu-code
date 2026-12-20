@@ -554,6 +554,32 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
+  it.each([{ rateLimited: true } as const, { switchAgentNoticeId: 'n:42' }])(
+    'preserves failure markers across a session index reload: %j',
+    async (marker) => {
+      const saved = { ...session, lastTurn: { reason: 'failed' as const, endedAt: 10, ...marker } }
+      const store = sessionsFile(dir, log)
+      store.save({ version: 1, sessions: [saved] })
+      await store.flush()
+      expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [saved] })
+    },
+  )
+
+  it('rejects malformed failure markers without dropping the turn', () => {
+    const lastTurn = { reason: 'failed', endedAt: 10 }
+    for (const marker of [
+      { rateLimited: 'true' },
+      { switchAgentNoticeId: 1 },
+      { switchAgentNoticeId: '' },
+    ]) {
+      const saved = { ...session, lastTurn: { ...lastTurn, ...marker } }
+      expect(parseSessionsFile({ sessions: [saved] })).toEqual({
+        version: 1,
+        sessions: [{ ...session, lastTurn }],
+      })
+    }
+  })
+
   it('keeps when a limit-stopped session is carried on, and its cancellation', () => {
     const lastTurn = {
       reason: 'limit' as const,

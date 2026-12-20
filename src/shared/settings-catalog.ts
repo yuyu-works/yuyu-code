@@ -991,17 +991,6 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'promptCacheExpiryNotice', (file) => file.thread.promptCacheExpiryNotice),
   },
-  'conversation.auto-switch-account-on-limit': {
-    section: 'agents',
-    row: 'auto-switch-account-on-limit',
-    group: 'agents.groups.limits',
-    name: 'conversation.autoSwitchAccountOnLimit.name',
-    description: 'conversation.autoSwitchAccountOnLimit.description',
-    keywords: 'conversation.autoSwitchAccountOnLimit.keywords',
-    part: 'host',
-    access: 'change',
-    ...flag('general', 'autoSwitchAccountOnLimit', (file) => file.general.autoSwitchAccountOnLimit),
-  },
   'conversation.auto-archive-finished-bot-work': {
     section: 'bots',
     row: 'auto-archive-finished-bot-work',

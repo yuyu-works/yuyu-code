@@ -1,6 +1,5 @@
-// Pure matching and ranking logic for same-harness, same-canonical-model backup account handoff
-// when a plan limit window is reached. Shared between the renderer's limit-reached notice card
-// ("Retry with <backup>") and the agent host's optional automatic limit relay.
+// Suggest a same-harness, same-model account for the user to choose on a plan limit card.
+// Only an explicit retry can hand the session over to the suggested account.
 
 import type { AgentState, AgentStatus, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
@@ -186,7 +185,7 @@ export interface SelectLimitBackupAccountInput {
   summaryModel?: string | null
   candidates: readonly LimitBackupAccountCandidate[]
   now: number
-  /** Optional accounts already attempted in the current auto-relay chain (loop prevention). */
+  /** Accounts to omit from the retry suggestion. */
   excludeAgentIds?: ReadonlySet<AgentId>
 }
 

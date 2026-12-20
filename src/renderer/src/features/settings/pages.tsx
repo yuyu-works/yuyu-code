@@ -453,10 +453,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
             : [row],
         ),
-        ...under(limits, [
-          ...take(agents, ['continue-after-limit']),
-          ...take(conversation, ['auto-switch-account-on-limit']),
-        ]),
+        ...under(limits, take(agents, ['continue-after-limit'])),
       ],
       [agents],
     )
