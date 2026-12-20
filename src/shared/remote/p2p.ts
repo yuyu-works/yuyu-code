@@ -912,7 +912,7 @@ export class PeerAnswers {
       case 'p2p.close': {
         const current = this.pending
         if (!current || current.id !== message.id || current.opened) return
-        this.dropPending(current, false)
+        this.dropPending(current)
         break
       }
       case 'p2p.answer':
@@ -926,7 +926,7 @@ export class PeerAnswers {
     if (this.closed) return
     this.closed = true
     if (this.pending && !this.pending.opened) {
-      this.dropPending(this.pending, false)
+      this.dropPending(this.pending)
     }
     this.pending = null
   }
@@ -955,7 +955,7 @@ export class PeerAnswers {
     }
     // Replace any earlier un-opened pending attempt (established peers stay independent).
     if (this.pending && !this.pending.opened) {
-      this.dropPending(this.pending, false)
+      this.dropPending(this.pending)
     }
 
     const iceServers = iceServersOf(this.options.system.stun())
@@ -972,7 +972,7 @@ export class PeerAnswers {
       id,
       pc,
       timer: setTimeout(() => {
-        if (!attempt.opened) this.dropPending(attempt, true)
+        if (!attempt.opened) this.dropPending(attempt, 'timeout')
       }, timeoutMs),
       pendingCandidates: [],
       queuedLocalCandidates: [],
@@ -1014,7 +1014,10 @@ export class PeerAnswers {
 
     const onStateChange = (): void => {
       if (attempt.closed || attempt.opened) return
-      if (isPeerFailedState(pc)) this.dropPending(attempt, true)
+      if (isPeerFailedState(pc)) {
+        const failed = pc.iceConnectionState === 'failed' || pc.connectionState === 'failed'
+        this.dropPending(attempt, failed ? 'ice_failed' : 'closed')
+      }
     }
     pc.onconnectionstatechange = onStateChange
     if ('oniceconnectionstatechange' in pc) {
@@ -1100,7 +1103,7 @@ export class PeerAnswers {
       if (attempt.closed) return
       const localSdp = attempt.pc.localDescription?.sdp ?? answer.sdp
       if (!onlyDataSection(localSdp)) {
-        this.dropPending(attempt, true)
+        this.dropPending(attempt, 'closed')
         return
       }
       attempt.answerSent = true
@@ -1110,11 +1113,11 @@ export class PeerAnswers {
         this.options.send(candidate)
       }
     } catch {
-      this.dropPending(attempt, true)
+      this.dropPending(attempt, 'closed')
     }
   }
 
-  private dropPending(attempt: PendingHostAttempt, notify: boolean): void {
+  private dropPending(attempt: PendingHostAttempt, reason?: P2pFailureReason): void {
     if (attempt.closed || attempt.opened) return
     attempt.closed = true
     clearTimeout(attempt.timer)
@@ -1125,8 +1128,8 @@ export class PeerAnswers {
     if ('oniceconnectionstatechange' in attempt.pc) {
       attempt.pc.oniceconnectionstatechange = null
     }
-    if (notify) {
-      this.options.send({ type: 'p2p.close', id: attempt.id })
+    if (reason) {
+      this.options.send({ type: 'p2p.close', id: attempt.id, reason })
     }
     try {
       attempt.pc.close()

@@ -1249,6 +1249,7 @@ class DeviceConnection {
       }
     }
     if (hello.role === 'data') {
+      this.server.options.log('info', `Data lane: ${this.acceptVia} authenticated`)
       const welcome: Welcome = {
         type: 'welcome',
         protocol: version,
@@ -1260,7 +1261,10 @@ class DeviceConnection {
         addresses: [],
         ...(this.server.account !== null ? { account: this.server.account } : {}),
       }
-      this.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
+      void this.channel!.send({ kind: 'json', value: welcome }).then(
+        () => this.server.options.log('info', `Data lane: ${this.acceptVia} welcome sent`),
+        () => this.server.options.log('warn', `Data lane: ${this.acceptVia} welcome failed`),
+      )
       const lane = new HostDataLane({
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
@@ -1472,6 +1476,11 @@ class DeviceConnection {
 
   private end(): void {
     if (this.state === 'closed') return
+    if (this.dataLane) {
+      this.server.options.log('info', `Data lane: ${this.acceptVia} closed`)
+    } else if (this.acceptVia === 'p2p' && (this.state === 'handshake' || this.state === 'hello')) {
+      this.server.options.log('info', `Data lane: P2P closed during ${this.state}`)
+    }
     this.state = 'closed'
     clearTimeout(this.timer)
     this.keepalive?.stop()
@@ -2086,6 +2095,10 @@ class DeviceSession {
     this.readsSponsors = sponsorsOffered && connection.readsSponsors
     this.responseStream = connection.responseStream
     this.offersP2p = this.server.peers() !== null
+    this.server.options.log(
+      'info',
+      `Data lane: routes direct=${this.server.addresses.length} p2p=${this.offersP2p}`,
+    )
     const clientId =
       this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
     const daemon = this.server.options.daemon?.() ?? null
@@ -2216,18 +2229,35 @@ class DeviceSession {
   /** Handles authenticated `p2p.*` signaling without forwarding it to the agent host. */
   private signalP2p(value: unknown): void {
     const message = parseP2p(value)
-    if (!message || !this.offersP2p) return
+    if (!message) return
+    const { log } = this.server.options
+    // Only log fixed stages and parsed reasons. SDP and candidates contain network addresses.
+    if (message.type === 'p2p.offer') log('info', 'Data lane: P2P offer received')
+    if (message.type === 'p2p.close') {
+      log('info', `Data lane: P2P peer closed (${message.reason ?? 'closed'})`)
+    }
+    if (!this.offersP2p) return
     const system = this.server.peers()
     if (!system) {
       if (message.type === 'p2p.offer') {
+        log('info', 'Data lane: P2P unavailable')
         this.send({ type: 'p2p.close', id: message.id, reason: 'unsupported' })
       }
       return
     }
     this.p2p ??= new PeerAnswers({
       system,
-      send: (answer) => this.send(answer),
-      accept: (transport) => this.server.accept(transport, 'p2p'),
+      send: (answer) => {
+        if (answer.type === 'p2p.answer') log('info', 'Data lane: P2P answer sent')
+        if (answer.type === 'p2p.close') {
+          log('info', `Data lane: P2P failed (${answer.reason ?? 'closed'})`)
+        }
+        this.send(answer)
+      },
+      accept: (transport) => {
+        log('info', 'Data lane: P2P channel opened')
+        this.server.accept(transport, 'p2p')
+      },
       now: this.now,
     })
     this.p2p.signal(message)

@@ -159,6 +159,7 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
     log,
   )
 
+  const diagnostics: string[] = []
   const server = new RemoteServer({
     staticKey: hostKey,
     devices,
@@ -178,7 +179,9 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
     dataLaneRouter: router,
     peers: () => hostPeers,
     changed: () => {},
-    log,
+    log: (_, message) => {
+      if (message.startsWith('Data lane:')) diagnostics.push(message)
+    },
   })
 
   const mainOrigin = relayOrigin(MAIN)
@@ -281,6 +284,7 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
     knownHost,
     acceptedViaList,
     punchEvents,
+    diagnostics,
   }
 }
 
@@ -394,6 +398,14 @@ describe('Real WebRTC P2P DataChannel integration (node-datachannel)', () => {
     expect(env.relays.relay(MAIN).sockets.length).toBe(mainSocketsBefore)
     expect(env.relays.relay(REGIONAL).sockets.length).toBe(regionalSocketsBefore)
     expect(env.acceptedViaList).toEqual(['p2p', 'p2p'])
+    expect(env.diagnostics).toEqual([
+      'Data lane: routes direct=0 p2p=true',
+      'Data lane: P2P offer received',
+      'Data lane: P2P answer sent',
+      'Data lane: P2P channel opened',
+      'Data lane: p2p authenticated',
+      'Data lane: p2p welcome sent',
+    ])
     expect(env.punchEvents).toEqual([{ opened: true }])
 
     await videoStream.cancel()
