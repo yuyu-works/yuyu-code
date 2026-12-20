@@ -63,6 +63,8 @@ const (
 	FeatureSync = "sync"
 	// FeatureRegions: the relay's origin serves a signed list of other relays at GET /v1/regions.
 	FeatureRegions = "regions"
+	// FeatureRDRelay is advertised only on a dedicated Remote Desktop listener.
+	FeatureRDRelay = "rd-relay-v1"
 )
 
 // Close codes, each with the reason clients show.
@@ -78,6 +80,8 @@ const (
 	CloseTimeout      = 4408
 	CloseReplaced     = 4409
 	CloseTooMany      = 4429
+	CloseRDBandwidth  = 4430
+	CloseRDStreams    = 4431
 )
 
 // Refusal names the reason behind a relay close code, as clients do; "" for any other code.
@@ -99,6 +103,10 @@ func Refusal(code int) string {
 		return "too_big"
 	case CloseTooMany:
 		return "too_many"
+	case CloseRDBandwidth:
+		return "rd_bandwidth"
+	case CloseRDStreams:
+		return "rd_streams"
 	}
 	return ""
 }

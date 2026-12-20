@@ -123,6 +123,9 @@ type Node struct {
 	// distrusted is set while the service refuses the node's heartbeats.
 	distrusted bool
 	mode       mode
+	rd         *rdListener
+	lastRD     rdPolicy
+	stopping   bool
 }
 
 // mode is what the node does for clients.
@@ -175,6 +178,8 @@ func New(opts Options) (*Node, error) {
 	core := opts.Relay
 	core.Admission = tokencheck.Admission{Verifier: n.verifier}
 	core.Origin = func(*http.Request) string { return "https://" + n.address() }
+	core.RDAdmission = tokencheck.RDAdmission{Verifier: n.verifier}
+	core.RDOrigin = n.rdOrigin
 	core.Address = remoteAddress
 	core.Features = func() []string { return []string{relay.FeatureRelayTokens, relay.FeatureDrain} }
 	core.Version = opts.Version
@@ -267,6 +272,24 @@ func (n *Node) hello(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+func (n *Node) tlsServer(handler http.Handler) *http.Server {
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// Its errors name client addresses, which a node does not keep.
+		ErrorLog:  log.New(io.Discard, "", 0),
+		Protocols: &protocols,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{n.cert},
+			MinVersion:   tls.VersionTLS12,
+			NextProtos:   []string{"http/1.1"},
+		},
+	}
+}
+
 // Run listens, joins when a code waits, and reports until ctx is done.
 func (n *Node) Run(ctx context.Context) error {
 	code, err := n.store.code()
@@ -296,21 +319,7 @@ func (n *Node) Run(ctx context.Context) error {
 		n.status("state=failed", "error=port_in_use")
 		return err
 	}
-	var protocols http.Protocols
-	protocols.SetHTTP1(true)
-	server := &http.Server{
-		Handler:           n,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		// Its errors name client addresses, which a node does not keep.
-		ErrorLog:  log.New(io.Discard, "", 0),
-		Protocols: &protocols,
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{n.cert},
-			MinVersion:   tls.VersionTLS12,
-			NextProtos:   []string{"http/1.1"},
-		},
-	}
+	server := n.tlsServer(n)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, 2)
@@ -325,6 +334,10 @@ func (n *Node) Run(ctx context.Context) error {
 	<-watched
 	stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
+	n.mu.Lock()
+	n.stopping = true
+	n.stopRDLocked()
+	n.mu.Unlock()
 	n.relay.Shutdown(stop)
 	server.Shutdown(stop)
 	n.refresh()
@@ -394,6 +407,9 @@ func (n *Node) refresh() {
 		next = closed
 	case left == yielding:
 		next = moving
+	}
+	if n.rd != nil && (next != serving || !n.rd.expires.After(time.Now()) || now.UnixMilli() >= n.lastRD.ExpiresAt) {
+		n.stopRDLocked()
 	}
 	if next == n.mode {
 		if next == cut {
@@ -621,12 +637,16 @@ func (n *Node) distrust(why string) {
 
 // report sends one heartbeat and takes its answer.
 func (n *Node) report(ctx context.Context) error {
+	rd := n.relay.RDStats()
 	st := n.relay.Stats()
 	out, in := n.meter.count(st.BytesOut, st.BytesIn)
 	nonce := relay.NewToken()
 	body, err := json.Marshal(heartbeatRequest{
 		RevocationNonce: nonce,
-		BootID:          n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
+		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
+		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
+		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
+		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
 		Computers: st.Hosts, Devices: st.Pairs, Uptime: int64(time.Since(n.started).Seconds()),
 	})
 	if err != nil {
@@ -639,6 +659,7 @@ func (n *Node) report(ctx context.Context) error {
 	id := n.state.Node
 	n.mu.Unlock()
 
+	started := time.Now()
 	var answer heartbeatAnswer
 	err = n.post(ctx, heartbeatPath, body, http.Header{
 		"X-Node": {id}, "X-Node-Time": {strconv.FormatInt(at, 10)}, "X-Node-Signature": {signHeartbeat(n.key, at, body)},
@@ -674,9 +695,12 @@ func (n *Node) report(ctx context.Context) error {
 	// Use the token keys from this authenticated heartbeat even on the first
 	// snapshot after a key rotation.
 	n.applyRole()
-	if answer.Revocations != nil && !n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations) {
+	revocationsOK := answer.Revocations != nil && n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations)
+	if answer.Revocations != nil && !revocationsOK {
 		n.opts.Logf("ignored invalid revocation snapshot")
 	}
+	n.refresh()
+	n.applyRD(answer, started, revocationsOK)
 	if back {
 		n.status("state=online", "address="+address, "port="+strconv.Itoa(n.opts.Port))
 	}
