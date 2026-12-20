@@ -444,7 +444,9 @@ accounts use the same rules. The request parameter alone grants nothing.
   under the whole-node budget, allowing 5% overhead. At 95% of its share over
   five seconds, stop admitting additional pairs for that account until usage
   stays below 90% for five seconds. A new account can still join. Reclaim a
-  share when its last pair ends. A stalled pair may close with 4430.
+  share when its last pair ends. Keep recent usage briefly across reconnects
+  so a new first pair does not reset the admission window. A stalled pair may
+  close with 4430.
 
 The signed heartbeat adds these top-level fields:
 

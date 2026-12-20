@@ -38,6 +38,7 @@ type rdState struct {
 	timer  *time.Timer
 	stats  RDStats
 	used   map[string]*rdAccount
+	recent map[string]*rdAccount
 	rate   rate
 }
 
@@ -45,6 +46,7 @@ type rdAccount struct {
 	streams int
 	window  rdWindow
 	free    time.Time
+	idle    *time.Timer
 }
 
 func (rd *rdState) share() int64 {
@@ -107,6 +109,10 @@ func (r *Relay) setRDPolicy(p RDPolicy) {
 				r.end(s, CloseGoingAway, CloseGoingAway)
 			}
 		}
+		for _, usage := range rd.recent {
+			usage.idle.Stop()
+		}
+		clear(rd.recent)
 	}
 	rd.policy = p
 	rd.rate.set(p.BytesPerSecond)
@@ -208,7 +214,13 @@ func (r *Relay) reserveRD(s, host *socket, own Grant) int {
 		rd.used = make(map[string]*rdAccount)
 	}
 	if usage == nil {
-		usage = &rdAccount{}
+		usage = rd.recent[account]
+		if usage != nil {
+			usage.idle.Stop()
+			delete(rd.recent, account)
+		} else {
+			usage = &rdAccount{}
+		}
 		rd.used[account] = usage
 	}
 	usage.streams++
@@ -229,8 +241,31 @@ func (r *Relay) releaseRD(s *socket) {
 		usage.streams--
 		if usage.streams == 0 {
 			delete(r.rd.used, account)
+			r.rememberRDUsage(account, usage)
 		}
 	}
+}
+
+// Preserve recent pressure across a reconnect without reserving an idle share.
+// Bound the cache independently of the number of logins seen over time.
+func (r *Relay) rememberRDUsage(account string, usage *rdAccount) {
+	const maxRecentAccounts = 256
+	if usage.window.total == 0 || len(r.rd.recent) >= maxRecentAccounts {
+		return
+	}
+	if r.rd.recent == nil {
+		r.rd.recent = make(map[string]*rdAccount)
+	}
+	// A fresh entry also distinguishes an earlier timer finishing during a reconnect.
+	entry := &rdAccount{window: usage.window, free: usage.free}
+	r.rd.recent[account] = entry
+	entry.idle = time.AfterFunc(2*rdInterval, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.rd.recent[account] == entry {
+			delete(r.rd.recent, account)
+		}
+	})
 }
 
 func (r *Relay) checkRDPair(device *socket) bool {

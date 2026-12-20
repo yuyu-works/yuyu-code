@@ -362,3 +362,26 @@ func TestRDAdmissionUsesOnlyTheRequestingShare(t *testing.T) {
 		}
 	})
 }
+
+func TestRDRejoiningKeepsRecentUsageWithoutHoldingAShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, a := testRDRelay(t)
+		host := testRDHost(t, r, "host", a.grants["host"])
+		watching := testRDConnect(host, "one")
+		testRDConnect(testRDHost(t, r, "guest", a.grants["other"]), "other")
+		r.writtenRD(watching, 2375)
+		r.mu.Lock()
+		r.end(watching, CloseNormal, CloseNormal)
+		remaining := r.rd.share()
+		r.mu.Unlock()
+		if remaining != 1000 {
+			t.Fatal("an idle account kept a share")
+		}
+		if testRDConnect(host, "one").ended {
+			t.Fatal("could not reconnect the first pair")
+		}
+		if next := testRDConnect(host, "two"); next.code != CloseRDBandwidth || r.RDStats().TopAccount != "a" {
+			t.Fatal("rejoining erased recent usage")
+		}
+	})
+}
