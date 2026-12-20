@@ -853,6 +853,13 @@ async function start(): Promise<void> {
   let remoteBrowserRef: RemoteBrowser | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
     remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
+  const hostName = (): string => settings.get().remote.name?.trim() || hostname()
+  const onLocalBrowserBound = (sessionId: string): void => {
+    if (isDraftBrowserSession(sessionId)) return
+    const hostId = browserSessionHostOf(sessionId)
+    if (hostId === null) hostRef.current?.browserBound([sessionId])
+    else hostSessionsRef.current?.request(hostId, 'browser.bind', { sessionId })
+  }
   const browserTabsReporter = new BrowserTabsReporter({
     hostOf: browserSessionHostOf,
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
@@ -917,6 +924,8 @@ async function start(): Promise<void> {
   browserViewsRef.current = browserViews
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
+    hostName,
+    onTabShared: onLocalBrowserBound,
     env: {
       platform: process.platform,
       home: app.getPath('home'),
@@ -1714,7 +1723,6 @@ async function start(): Promise<void> {
       }),
   })
   hostRef.current = agentHost
-  const hostName = (): string => settings.get().remote.name?.trim() || hostname()
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
@@ -3357,11 +3365,7 @@ async function start(): Promise<void> {
     genUiFrames,
     browserViews,
     externalBrowser,
-    onLocalBrowserBound: (sessionId) => {
-      if (!isDraftBrowserSession(sessionId) && browserSessionHostOf(sessionId) === null) {
-        hostRef.current?.browserBound([sessionId])
-      }
-    },
+    onLocalBrowserBound,
     browserExtensionUpdater,
     siteIcons,
     mediaGrants,
