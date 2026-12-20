@@ -132,7 +132,7 @@ export interface DesktopLocalSyncAdapterDeps {
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'> &
     Partial<Pick<MarketKeys, 'serversReturned'>>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
-  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten'>
+  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten' | 'readOnly'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -383,6 +383,7 @@ function workflowExtRank(name: string): number {
 async function readWorkflowsDir(
   dir: string,
   pluginWorkflowIds: ReadonlySet<string>,
+  wanted?: ReadonlySet<string>,
 ): Promise<{
   state: FolderState
   entries: LocalWorkflowInput[]
@@ -405,6 +406,7 @@ async function readWorkflowsDir(
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
     if (seenStems.has(lowerStem)) continue
     seenStems.add(lowerStem)
+    if (wanted && !wanted.has(stem)) continue
     try {
       const content = await readListedFile(join(dir, name))
       if (content === null) continue
@@ -593,6 +595,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return this.deps.marketKeys?.contentsForHost().providerKeys?.[id]
   }
 
+  async readConflictWorkflows(ids: ReadonlySet<string>): Promise<LocalSyncInput> {
+    if (this.deps.settings.readOnly) return {}
+    const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
+    const plugins = await readPluginWorkflowIdsFromState(
+      this.workflowsStateFile,
+      host?.pluginWorkflowIds,
+    )
+    const workflows = await readWorkflowsDir(this.workflowsDir, plugins, ids)
+    return {
+      workflows: workflows.entries,
+      unavailableScopes: host?.unavailableScopes ?? [],
+      unavailableItems: [...workflows.unreadable, ...(host?.unavailableItems ?? [])],
+    }
+  }
+
   async readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput> {
     if (this.deps.settings.readOnly) {
       throw new Error('settings.json is from a newer version, so this computer does not sync')
@@ -697,7 +714,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
         }
       }
-      if (this.deps.sshSecrets) {
+      if (this.deps.sshSecrets?.readOnly) {
+        unavailableScopes.push('secrets.ssh')
+      } else if (this.deps.sshSecrets) {
         try {
           vault.sshSecrets = this.deps.sshSecrets.pushPayload().byId
         } catch {

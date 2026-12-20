@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +78,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
+import com.anzhiyu.yuyucode.android.ui.session.buildLinkedText
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -98,6 +100,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.agentInboxViewModeOf
 import com.anzhiyu.yuyucode.kit.model.isSafeAgentInboxUrl
 import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxPrimary
@@ -348,6 +351,11 @@ internal fun OverviewDecisionStage(
 
     val connected = item.hostState.linkVisual == HostLinkVisual.Online
 
+    fun openLink(url: String) {
+        contextSheetTab = null
+        app.openOverviewLink(url, item.host.id) { pendingExternalUrl = it }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -379,6 +387,7 @@ internal fun OverviewDecisionStage(
             StageItemHeader(
                 item = item,
                 row = row,
+                onOpenLink = ::openLink,
                 allHostStates = allHostStates,
                 nowMs = nowMs,
             )
@@ -396,6 +405,7 @@ internal fun OverviewDecisionStage(
                     onBusyChange = { busy = it },
                     onError = { inlineError = it },
                     onOpenSource = openSourceLabelAndAction.second,
+                    onOpenLink = ::openLink,
                     onNavigate = onNavigate,
                     onResolved = { label, declined, undoSid ->
                         recordBlockingResolved(row.title, label, declined)
@@ -415,9 +425,7 @@ internal fun OverviewDecisionStage(
                     selectedOptionId = selectedOptionId,
                     onPickOption = { selectedOptionId = it },
                     onPickSuggestion = { draftNote = it },
-                    onOpenLink = { url ->
-                        if (isSafeAgentInboxUrl(url)) pendingExternalUrl = url
-                    },
+                    onOpenLink = ::openLink,
                 )
             }
 
@@ -710,6 +718,7 @@ internal fun OverviewDecisionStage(
             initialArtifactId = contextSheetArtifactId,
             sessionOutputs = sessionOutputs,
             cachedTaskView = cachedTaskView,
+            onOpenLink = ::openLink,
             onDismiss = { contextSheetTab = null },
             onNavigate = onNavigate,
         )
@@ -833,6 +842,7 @@ private fun StepIconChip(
 private fun StageItemHeader(
     item: OverviewReviewItem,
     row: OverviewReviewRowPresentation,
+    onOpenLink: (String) -> Unit,
     allHostStates: Map<String, HostUiState>,
     nowMs: Long,
 ) {
@@ -880,7 +890,9 @@ private fun StageItemHeader(
         }
 
         Text(
-            text = row.title,
+            text = if (item is OverviewReviewItem.InboxMessage) {
+                overviewMessageText(row.title, onOpenLink)
+            } else AnnotatedString(row.title),
             style = if (row.isTitleMono) {
                 YuyuType.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             } else {
@@ -903,6 +915,20 @@ private fun StageItemHeader(
     }
 }
 
+internal fun AppModel.openOverviewLink(url: String, hostId: String, confirmWebLink: (String) -> Unit) {
+    when {
+        YuyuLink.parse(url) is YuyuLink.Artifact -> handleIncomingUri(Uri.parse(url.trim()), preferredHostId = hostId)
+        isSafeAgentInboxUrl(url) -> confirmWebLink(url)
+    }
+}
+
+@Composable
+internal fun overviewMessageText(text: String, onOpenLink: (String) -> Unit): AnnotatedString {
+    if (!text.contains("kettu://artifact/", ignoreCase = true)) return AnnotatedString(text)
+    val colors = Palette.colors
+    return buildLinkedText(text, "", colors.searchMark, colors.control, onOpenLink)
+}
+
 @Composable
 private fun BlockingStageBody(
     app: AppModel,
@@ -915,6 +941,7 @@ private fun BlockingStageBody(
     onBusyChange: (Boolean) -> Unit,
     onError: (String?) -> Unit,
     onOpenSource: () -> Unit,
+    onOpenLink: (String) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onResolved: (label: String, declined: Boolean, undoSessionId: String?) -> Unit,
 ) {
@@ -1012,7 +1039,7 @@ private fun BlockingStageBody(
                         color = colors.ink3,
                     )
                     Text(
-                        text = lastAgentText.take(500),
+                        text = overviewMessageText(lastAgentText.take(500), onOpenLink),
                         style = YuyuType.body.copy(fontSize = 13.5.sp),
                         color = colors.ink2,
                     )
@@ -1032,7 +1059,7 @@ private fun BlockingStageBody(
                     .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
                     .padding(14.dp),
             ) {
-                YuyuMarkdown(markdown = req.plan.markdown)
+                YuyuMarkdown(markdown = req.plan.markdown, onLinkClick = onOpenLink)
             }
             sessionAnswers.failure(req)?.let { err ->
                 HostBanner(text = err)
@@ -1320,7 +1347,7 @@ private fun AgentInboxStageBody(
 
     val itemContext = item.context
     if (!itemContext.isNullOrBlank()) {
-        YuyuMarkdown(markdown = itemContext)
+        YuyuMarkdown(markdown = itemContext, onLinkClick = onOpenLink)
     }
 
     if (item.kind == AgentInboxKind.DEFAULT_CHOSEN) {
@@ -1337,7 +1364,7 @@ private fun AgentInboxStageBody(
         )
     }
 
-    item.link?.takeIf { isSafeAgentInboxUrl(it.url) }?.let { link ->
+    item.link?.takeIf { isSafeAgentInboxUrl(it.url) || YuyuLink.parse(it.url) is YuyuLink.Artifact }?.let { link ->
         val hostLabel = remember(link.url) {
             runCatching { URI(link.url).host ?: link.url }.getOrDefault(link.url)
         }

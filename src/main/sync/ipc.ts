@@ -45,6 +45,7 @@ export type ConfigSyncIpcHost = Pick<
   | 'resolveConflict'
   | 'restoreSnapshot'
   | 'resetCloudVault'
+  | 'leavePendingReset'
 >
 
 /** 与 `src/main/ipc.ts` 内 `handle` 一致的安全 IPC 注册签名。 */
@@ -239,4 +240,7 @@ export function registerConfigSyncIpc(
     service.restoreSnapshot(nonEmptyStringArg(snapshotId, 'snapshotId', 128)),
   )
   handle('config-sync:reset-cloud-vault', 0, () => service.resetCloudVault())
+  handle('config-sync:leave-pending-reset', 1, (_, id) =>
+    service.leavePendingReset(nonEmptyStringArg(id, 'pendingResetId')),
+  )
 }

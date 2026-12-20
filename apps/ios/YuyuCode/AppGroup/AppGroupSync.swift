@@ -496,7 +496,7 @@ extension OpenRequest {
   fileprivate func widgetLine(folder: String?) -> String? {
     guard case .permission(let tool) = self else { return nil }
     let subject = PermissionSubject.of(tool, folder: folder)
-    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.title }
+    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.displayTitle }
     switch tool.toolKind {
     case .execute: return String(localized: "Run \(subject)")
     case .edit: return String(localized: "Edit \(subject)")
@@ -504,7 +504,7 @@ extension OpenRequest {
     case .move: return String(localized: "Move \(subject)")
     case .read: return String(localized: "Read file \(subject)")
     case .fetch: return String(localized: "Fetch \(subject)")
-    default: return tool.title
+    default: return tool.displayTitle
     }
   }
 }

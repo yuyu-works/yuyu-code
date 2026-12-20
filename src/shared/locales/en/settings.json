@@ -621,6 +621,11 @@
       "description": "Reveal and scroll to the active session in the sidebar when switching via search, history, or links. Turn off to keep your sidebar scroll and fold state.",
       "keywords": "sidebar auto follow reveal locate active session scroll expand sync"
     },
+    "sidebarActivityTime": {
+      "name": "Show last activity time on session rows",
+      "description": "Show compact times like 5m or 2h at the end of idle session rows; hidden when a status mark is shown.",
+      "keywords": "sidebar session last activity time relative timestamp compact ago row"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",
@@ -1593,6 +1598,13 @@
       "model-provider-managed": "Your model provider manages this plan usage.",
       "not-yet-supported": "Kettu does not read this agent's plan usage yet.",
       "console-managed": "With this sign-in, its usage is in Google AI Studio or Google Cloud."
+    },
+    "modelApiReasons": {
+      "vendor-models-only": "{{name}} only runs {{vendor}}'s own models, so it cannot use a model API.",
+      "approved-partners": "{{name}} only takes custom models from partners its vendor has approved, so it cannot use a model API.",
+      "vendor-cloud": "{{name}} sends every request through its vendor's cloud and the account connected to it, so it cannot use a model API.",
+      "vendor-gateway": "{{name}} sends every request to its vendor's own gateway, so it cannot use a model API.",
+      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here."
     },
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
@@ -2811,6 +2823,39 @@
     "goToUpdates": "Go to Updates",
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectedGroup": "Connected computers",
+    "twoWay": {
+      "choice": "Allow both computers to access each other",
+      "choiceHint": "After {{target}} confirms, it can also read and edit files and run commands on {{self}}.",
+      "since": "{{self}} has had access to {{target}} since {{date}}. This lets {{target}} access {{self}} too.",
+      "sinceDevice": "{{target}} has had access to {{self}} since {{date}}. This lets {{self}} access {{target}} too.",
+      "upgrade": "{{target}} can already access {{self}}. This lets {{self}} access {{target}} too.",
+      "permissions": "Once both owners confirm, each computer can read and edit files and run commands on the other.",
+      "oneWay": "One-way access",
+      "active": "Two-way access",
+      "both": "{{self}} and {{target}} can access each other.",
+      "request": "Request two-way access",
+      "ask": "Ask for two-way access",
+      "start": "Enable two-way access",
+      "confirm": "Allow two-way access with {{name}}?",
+      "allow": "Allow",
+      "decline": "Don’t allow",
+      "enableHint": "First turn on Remote access here. This also lets previously paired devices reconnect.",
+      "enable": "Turn on Remote access",
+      "remove": "Its key stops working at once, and this computer loses access to it too. To use it again, add it again.",
+      "result": {
+        "waiting": "Waiting for {{name}} to confirm…",
+        "added": "Two-way access with {{name}} is on.",
+        "rejected": "{{name}} declined. Access stays one-way.",
+        "timeout": "{{name}} didn’t answer in time. Access stays one-way.",
+        "offline": "{{name}} is offline. Access stays one-way.",
+        "unsupported": "Kettu on {{name}} is too old for two-way access. Access stays one-way.",
+        "disabled": "Remote access is unavailable on one of the computers. Access with {{name}} stays one-way.",
+        "failed": "Could not turn on two-way access with {{name}}. Access stays one-way.",
+        "pending": "A request from this computer is still waiting for the other computer to confirm.",
+        "cooldown": "{{name}} didn’t approve the last request. You can ask again 10 minutes after it ended.",
+        "busy": "Can’t ask {{name}} right now. Try again later."
+      }
+    },
     "connectPhone": {
       "button": "Connect phone…",
       "title": "Connect phone",
@@ -2966,7 +3011,7 @@
       "added": "Added {{name}}",
       "connectedTitle": "Connected to {{name}}",
       "connectedPill": "Connected",
-      "oneWayCallout": "<strong>One-way connection:</strong> You can now access and control <strong>{{self}} → {{target}}</strong>. {{target}} receives no permission to access {{self}}. If you want reverse access later, start a separate connection and approval from that computer.",
+      "oneWayCallout": "<strong>One-way connection:</strong> {{self}} can access {{target}}. {{target}} has no access to {{self}}.",
       "updated": "Updated {{name}}",
       "updatedBody": "{{name}} was already paired. Its relay and addresses have been updated and it is connected again.",
       "nameLabel": "Name shown on {{name}}",
@@ -3113,7 +3158,7 @@
         "description": "This computer stops connecting to {{name}}; the sessions and projects on {{name}} stay as they are. To use it again, add it again.",
         "button": "Remove…",
         "title": "Remove “{{name}}” from this computer?",
-        "body": "This computer disconnects from {{name}} at once. Nothing changes on {{name}}, which lists this computer among its devices until it is removed there. To use it again, add it again.",
+        "body": "This computer disconnects from {{name}} at once. If two-way access is on, {{name}} loses access to this computer too. To use it again, add it again.",
         "confirm": "Remove"
       },
       "removed": {
@@ -3408,7 +3453,9 @@
         "copied": "Copied {{url}}",
         "copyUrl": "Copy local URL",
         "openBrowser": "Open in browser",
-        "close": "Close tunnel"
+        "close": "Close tunnel",
+        "refreshFailed": "Could not refresh the tunnel list. Showing the last known tunnels, which may be out of date.",
+        "refreshFailedReason": "Could not refresh the tunnel list: {{error}}"
       }
     },
     "inbox": {
@@ -4615,6 +4662,13 @@
       "user": "User",
       "password": "Password",
       "saveAndCheck": "Save and check",
+      "retryBindAndCheck": "Retry binding",
+      "updateAndBind": "Update and bind",
+      "saveFailedTitle": "Couldn’t save credential",
+      "updateFailedTitle": "Couldn’t update saved credential “{{name}}”",
+      "bindFailedTitle": "Credential “{{name}}” was saved, but couldn’t be bound to this server",
+      "savedReuseNote": "Credential “{{name}}” is already saved. Retrying will bind it without creating a duplicate.",
+      "savedUpdateNote": "Credential “{{name}}” is already saved. Submitting will update it in place and retry binding.",
       "keepMacKeychain": "Kept in the macOS Keychain on this Mac. Agents never see it.",
       "keepKeychain": "Kept in this computer’s keychain. Agents never see it.",
       "keepFile": "Kept in a private 0600 file in Kettu’s data folder. Agents never see it."
@@ -5411,7 +5465,10 @@
       "group": "Cloud sync status",
       "masterName": "End-to-end encrypted cloud sync",
       "syncNow": "Sync now",
+      "syncNowPausedHint": "Turn on cloud sync to sync now",
       "syncing": "Syncing encrypted workspace…",
+      "paused": "Paused · Local settings and sync master key are kept; turn back on anytime",
+      "generationMismatch": "Cloud vault was reset on another device · Open “View recovery code” to replace this computer’s key",
       "neverSynced": "Not synced yet",
       "syncedWithRelay": "Synced · {{age}} · Live push over relay · Official cloud for offline",
       "syncedCloudOnly": "Synced · {{age}} · Synced via encrypted cloud vault",
@@ -5562,7 +5619,10 @@
       "ownRelayStorageDescStateful": "Encrypted vault is bound to {{relay}}. Changing relay routing order or failing over never moves your sync vault.",
       "ownRelayStatefulNote": "E2EE Cloud Sync stays bound to the specific self-hosted relay you choose and will not drift automatically during relay failover.",
       "syncSupportedBadge": "Sync supported",
-      "syncUnsupportedBadge": "Sync unavailable"
+      "syncUnsupportedBadge": "Sync unavailable",
+      "pluginUnavailableBadge": "Plugin unavailable",
+      "pluginUnavailableDesc": "The configured storage backend plugin is no longer installed or enabled. Choose another backend or re-enable the plugin.",
+      "selectBackendPlaceholder": "Choose a backend"
     },
     "danger": {
       "group": "Danger zone",
@@ -5578,6 +5638,11 @@
       "title": "Enable end-to-end encrypted workspace sync",
       "description": "Bring your preferences, themes, skills, memories, E2EE credentials vault, MCP definitions, workflows, slash commands, agent roles, hosts and plugins automatically across devices.",
       "startFresh": "Start new cloud sync",
+      "resume": "Turn on sync with existing key",
+      "pendingTitle": "We couldn’t confirm whether the cloud copy was erased",
+      "pendingDesc": "Restart the app to check again, or stop waiting on this computer. Stopping keeps your local files and any saved key, leaves sync off and makes no changes to the cloud copy.",
+      "leaveReset": "Stop waiting on this computer",
+      "masterKeyExistsToast": "A sync master key already exists on this computer. Refreshed to the sync management page.",
       "handoffFromPeer": "Transfer key from online computer",
       "restoreWithCode": "Restore with recovery code",
       "webHostOnlyNote": "To create a brand-new master key or restore a recovery code, run `kettu sync init` on the host or open Settings on the desktop app.",
@@ -5647,6 +5712,12 @@
         "copied": "Copied",
         "loadingCode": "Reading recovery code from your OS keychain…",
         "zeroKnowledgeWarn": "Save this in your password manager. Kettu stores ciphertext only and can never recover this code; if all synced devices and this code are lost, you must reset the cloud vault.",
+        "replaceWithRecoveryCode": "Replace local key with another recovery code",
+        "replaceLabel": "Replace this computer’s master key with another recovery code",
+        "replaceWarn": "If another device reset the cloud vault with a new key, enter the new 256-bit recovery code here to replace this computer’s old key and resume syncing. Local files will not be deleted.",
+        "replaceSubmit": "Verify & replace key",
+        "backToRecovery": "Back to recovery code",
+        "replaceSuccessToast": "Replaced local sync master key and resumed syncing.",
         "restoreLabel": "Enter 256-bit sync recovery code",
         "restorePlaceholder": "e.g. KTSK-7N4P-9W2K-...",
         "restoreSubmit": "Verify & restore sync",

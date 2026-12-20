@@ -781,6 +781,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       resolveConflict: () => unsupported('resolve E2EE sync conflicts from the browser'),
       restoreSnapshot: () => unsupported('restore E2EE sync snapshots from the browser'),
       resetCloudVault: () => unsupported('reset E2EE sync vault from the browser'),
+      leavePendingReset: () => unsupported('stop checking a local reset from the browser'),
       onChange: (listener) => adminEvent('sync.changed', (event) => listener(event.state)),
     },
     // This page reaches only the host that served it, which Settings > Hosts shows from the
@@ -798,6 +799,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       discover: () => unsupported('connect to other hosts'),
       pairDiscovered: () => unsupported('connect to other hosts'),
       matchPairing: () => unsupported('connect to other hosts'),
+      requestTwoWay: () => unsupported('connect to other hosts'),
+      answerTwoWay: () => unsupported('connect to other hosts'),
+      onTwoWay: never,
       rename: () => unsupported('connect to other hosts'),
       setDisplayName: () => unsupported('connect to other hosts'),
       setAddresses: () => unsupported('connect to other hosts'),

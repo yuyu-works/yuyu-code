@@ -254,7 +254,10 @@ clients store and pull end-to-end encrypted workspace sync blobs without any Ket
   - `GET /v1/sync/items/<domain>/<itemId>`
   - `PUT /v1/sync/items/<domain>/<itemId>` (`X-Sync-Schema-Version`, `X-Sync-Vault-Generation`, optional `If-Match` / `If-None-Match` / `X-Sync-Device-Id`, 2 MiB max blob)
   - `DELETE /v1/sync/items/<domain>/<itemId>` (90-day tombstone, deletes ciphertext blob immediately)
-  - `POST /v1/sync/reset` (deletes all blobs, bumps `vaultGeneration`, resets revision cursor)
+  - `POST /v1/sync/reset` requires the current `X-Sync-Vault-Generation`. A missing or invalid
+    generation returns 400 `invalid_request`. A mismatch returns 409 `vault_generation_mismatch`
+    with the current `vaultGeneration` and leaves the vault intact. A successful reset deletes
+    all blobs, increments `vaultGeneration` and resets the revision cursor.
 - **Item ids**: 1–128 runes (at most 240 UTF-8 bytes) of any characters except `/` and `\`,
   with no control characters; an id may not be `.` or `..` or contain `..`, since it is used
   verbatim as a blob path segment.

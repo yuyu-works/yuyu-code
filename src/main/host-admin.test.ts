@@ -641,6 +641,30 @@ describe('host-admin-remote', () => {
       })
     })
 
+    it('does not let the legacy reverse RPC add a host to a desktop', async () => {
+      const { admin, remote } = createAdmin(await SettingsStore.load(dir))
+      const host = {
+        relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+        publicKey: Buffer.alloc(32, 1).toString('base64'),
+        name: 'Laptop',
+        platform: 'darwin',
+        version: '1.0.0',
+        relays: ['https://relay.example.test'],
+      }
+      expect(await admin.answer(DESKTOP_ID, 'remote.addReverseHost', host)).toEqual({
+        result: 'unsupported',
+      })
+      expect(remote.addReverseHost).not.toHaveBeenCalled()
+    })
+
+    it('marks remote device renames as peer changes for permission prompts', async () => {
+      const { admin, remote } = createAdmin(await SettingsStore.load(dir))
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.renameDevice', { id: DESKTOP_ID, name: 'Office' }),
+      ).toEqual({ result: null })
+      expect(remote.renameDevice).toHaveBeenCalledWith(DESKTOP_ID, 'Office', 'device')
+    })
+
     it('allows remote.removeDevice only for the calling device itself and forbids removing other devices', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin, remote } = createAdmin(settings)

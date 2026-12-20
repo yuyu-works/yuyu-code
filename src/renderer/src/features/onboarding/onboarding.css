@@ -272,6 +272,15 @@
   margin-top: 1px;
   color: var(--warning);
 }
+/* yuyu: a failure can name a path, which has no place to break. */
+.kob-notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* yuyu: beside words that wrap, an icon keeps its size. */
+:is(.kob-notice, .kob-fine) > svg {
+  flex: none;
+}
 .kob-notice p {
   margin-top: 3px;
   font-size: calc(12.5px * var(--type-scale-small));

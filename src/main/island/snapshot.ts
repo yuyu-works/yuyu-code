@@ -15,7 +15,8 @@ import {
 import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isActivelyRunning, type SessionActivity, type SessionSummary } from '@shared/agent-host'
-import { mcpCallOf } from '@shared/mcp-call'
+import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
+import { builtinToolTitle } from '@shared/yuyu/tool-labels'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
 import { listed, needsYou } from '@shared/session-groups'
@@ -289,7 +290,10 @@ function safeMcpActivity(title: string): string | null {
   const server = sanitizeIdent(call.server)
   const tool = sanitizeIdent(call.tool)
   if (!server || !tool) return null
-  return sanitizeText(`${server}: ${tool}`, MAX_ACTIVITY_CHARS)
+  return sanitizeText(
+    server === KETTU_SERVER ? builtinToolTitle(tool, 'en') : `${server}: ${tool}`,
+    MAX_ACTIVITY_CHARS,
+  )
 }
 
 function safePendingToolActivity(tool: PendingTool): string {

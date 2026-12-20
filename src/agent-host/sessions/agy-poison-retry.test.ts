@@ -853,6 +853,7 @@ describe('Antigravity degraded mode-only session/new protection (#6524)', () => 
     await h.sessions.retry(created.id)
     await vi.waitFor(() => {
       expect(h.newSessionCount()).toBeGreaterThan(countBeforeRetry)
+      expect(h.sessions.summary(created.id).status).toBe('ready')
     })
     expect(h.closedSessionIds).toContain(`acp-degraded-${countBeforeRetry + 1}`)
     expect(

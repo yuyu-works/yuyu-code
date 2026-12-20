@@ -216,7 +216,7 @@ struct ProjectIconMark: View {
   var body: some View {
     Group {
       switch icon {
-      case nil:
+      case nil, .image:
         switch fallback {
         case .line(let tint):
           Image(icon: .folder)
@@ -262,7 +262,7 @@ extension Image {
       return
     }
     switch icon {
-    case nil:
+    case nil, .image:
       if let rendered = ProjectMenuImageCache.folder(repo: repo, size: size) {
         self.init(uiImage: rendered)
       } else {

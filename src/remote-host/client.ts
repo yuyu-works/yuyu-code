@@ -5,6 +5,8 @@
 // acknowledges what it receives, resumes with the welcome's token, keeps main's port, and sends
 // again the requests the host did not read.
 
+import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
+import type { TwoWayPairing, TwoWayPeer, OfferedHost } from './two-way'
 import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
@@ -406,6 +408,7 @@ type AccountHosts =
   { state: 'ok'; hosts: AccountHost[] } | Exclude<DiscoveredHosts, { state: 'ok' }>
 
 export interface HostClientOptions {
+  twoWay?: TwoWayPairing
   /** The desktop app's own key as a device, separate from its key as a host. */
   key: KeyPair
   hosts: HostStore
@@ -543,6 +546,7 @@ class HostSession {
   private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
   /** 交接给 HostLink 前已在本会话内消费掉的 outbox 消息数，供交接后精确对齐 ack 序号。 */
   private preConsumed = 0
+  private returnCommit: { id: string; resolve(saved: boolean): void } | null = null
 
   constructor(
     readonly channel: DeviceChannel,
@@ -611,6 +615,15 @@ class HostSession {
     const count = this.preConsumed
     this.preConsumed = 0
     return count
+  }
+
+  /** Finish on this authenticated channel before exposing it as a host link. */
+  commitReturn(id: string): Promise<boolean> {
+    if (!this.open || this.returnCommit) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      this.returnCommit = { id, resolve }
+      this.send({ type: 'two-way', step: 'done', id })
+    })
   }
 
   /** One pre-adoption request at a time. Id 0 stays outside the link's request sequence. */
@@ -743,6 +756,15 @@ class HostSession {
   private pass(message: ChannelMessage): void {
     if (this.over || !this.welcome) return
     // 拦截交接前内部 RPC（id=0）的响应并计入已消费 outbox 计数，其他消息保留给 HostLink。
+    if (this.returnCommit && message.kind === 'json') {
+      const raw = message.value as Record<string, unknown> | null
+      if (raw?.type === 'two-way' && raw.step === 'saved' && raw.id === this.returnCommit.id) {
+        this.preConsumed++
+        this.returnCommit.resolve(true)
+        this.returnCommit = null
+        return
+      }
+    }
     if (this.pendingPreCall && message.kind === 'json') {
       const value = message.value as {
         type?: unknown
@@ -771,6 +793,8 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.waiting.length = 0
+    this.returnCommit?.resolve(false)
+    this.returnCommit = null
     this.pendingPreCall?.({ error: 'closed' })
     this.handlers.ended({ welcomed: this.welcome !== null, reason: this.reason })
   }
@@ -891,6 +915,29 @@ class HostLink {
 
   private get host(): KnownHost | null {
     return this.client.options.hosts.get(this.id)
+  }
+
+  twoWayPeer(): TwoWayPeer | 'offline' | 'unsupported' {
+    const session = this.session
+    const host = this.host
+    if (!host || host.removed || !session?.open || !session.welcome || this.folded())
+      return 'offline'
+    if (host.ssh || session.welcome.daemon || !session.welcome.features.includes(TWO_WAY_FEATURE))
+      return 'unsupported'
+    return {
+      session,
+      target: { kind: 'host', id: host.id },
+      name: host.displayName ?? host.pairingName ?? host.name,
+      addedAt: host.addedAt,
+      current: () =>
+        !this.closed &&
+        session.open &&
+        this.session === session &&
+        !!this.host &&
+        !this.host.removed &&
+        !this.folded(),
+      send: (value) => session.send(value),
+    }
   }
 
   private nextStream(): number {
@@ -1127,6 +1174,7 @@ class HostLink {
   /** Ends the session without its end counting as the host's. */
   private drop(): void {
     const session = this.session
+    if (session) this.client.options.twoWay?.disconnected(session)
     this.session = null
     this.taking = null
     this.acks.pause()
@@ -2123,7 +2171,7 @@ class HostLink {
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       return this.requests.request(data as Record<string, unknown>)
     }
-    if (this.session?.open) this.session.send(data)
+    if (type !== 'two-way' && this.session?.open) this.session.send(data)
   }
 
   private message(session: HostSession, message: ChannelMessage): void {
@@ -2142,6 +2190,12 @@ class HostLink {
       return
     }
     const { type, allowed } = value as { type?: unknown; allowed?: unknown }
+    if (type === 'two-way') {
+      const peer = this.twoWayPeer()
+      if (typeof peer !== 'string' && peer.session === session)
+        this.client.options.twoWay?.receive(peer, value as Record<string, unknown>)
+      return
+    }
     // The host moves to another relay: reached through that one from now on.
     if (type === 'relay') {
       const moved = parseRelayMoved(value)
@@ -2251,6 +2305,7 @@ class HostLink {
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
+    this.client.options.twoWay?.disconnected(session)
     this.forwards.dropConnections()
     if (this.closed) return
     this.acks.pause()
@@ -2278,11 +2333,8 @@ class HostLink {
       // Counted from the first drop, which a promotion or a move after it does not put off.
       if (!this.keptTimer) {
         const resumeMs = this.client.options.resumeMs ?? RESUME_MS
-        this.keptUntil = Date.now() + resumeMs
-        this.keptTimer = setTimeout(() => {
-          this.keptTimer = null
-          this.expireKept()
-        }, resumeMs)
+        this.keptUntil = performance.now() + resumeMs
+        this.scheduleKeptExpiry(resumeMs)
       }
       // The connection a move left, or the standby, takes the session over at once.
       const aside = this.aside?.open ? this.aside : this.standby?.standby ? this.standby : null
@@ -2290,8 +2342,15 @@ class HostLink {
     } else if (welcomed || taking) {
       this.lose()
     }
+    if (reason === 'expired') {
+      // This direction expired. The owner did not revoke the other grant.
+      this.client.options.twoWay?.hostExpired(this.id)
+      void this.client.remove(this.id, false)
+      return
+    }
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
+      void this.client.options.twoWay?.hostRemoved(this.id, 'peer')
       return this.set({ state: 'stopped', reason: 'removed' })
     }
     if (reason === 'update_client') return this.set({ state: 'stopped', reason })
@@ -2465,10 +2524,19 @@ class HostLink {
     this.client.options.hostPortClosed?.(this.id)
   }
 
+  private scheduleKeptExpiry(delay: number): void {
+    // A failed dial can check the deadline while the original timer is still pending.
+    this.keptTimer ??= setTimeout(() => {
+      this.keptTimer = null
+      this.expireKept()
+    }, Math.ceil(delay))
+  }
+
   /** Gives up the session the host kept once it would keep it no longer. */
   private expireKept(): void {
     if (this.resumeToken === null || this.session) return
-    if (Date.now() < this.keptUntil) return
+    const remaining = this.keptUntil - performance.now()
+    if (remaining > 0) return this.scheduleKeptExpiry(remaining)
     const wasTrying = this.trying !== null
     this.lose()
     if (wasTrying) {
@@ -3070,6 +3138,7 @@ class DiscoveryPairing {
     const { options } = this.client
     this.say({ state: 'connecting' })
     // Listed again, so the key and relays are the relay's now and not a page's.
+    const account = this.client.account()
     const listed = await this.client.accountHosts(ownKey)
     if (this.done) return
     if (listed.state !== 'ok') {
@@ -3123,7 +3192,7 @@ class DiscoveryPairing {
     this.session = session
     session.start(
       {
-        welcomed: (welcome) => void this.added(session, found, welcome),
+        welcomed: (welcome) => void this.added(session, found, welcome, account),
         addresses: () => {},
         renamed: () => {},
         hostRenamed: () => {},
@@ -3163,7 +3232,12 @@ class DiscoveryPairing {
     this.client.ended(this)
   }
 
-  private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
+  private async added(
+    session: HostSession,
+    found: AccountHost,
+    welcome: Welcome,
+    account: string | null,
+  ): Promise<void> {
     const main = this.client.options.relay?.main
     const ownEntry = found.relays.find((entry) => entry.own === true)
     const officialRelays = found.relays.filter((entry) => !entry.own)
@@ -3193,7 +3267,12 @@ class DiscoveryPairing {
     this.done = true
     this.client.ended(this)
     const { status, updated } = kept
-    const extra = updated ? { updated: true as const } : {}
+    const extra = {
+      ...(updated ? { updated: true as const } : {}),
+      ...(account && account === this.client.account() && officialRelays.length > 0
+        ? { discoveredAccount: account }
+        : {}),
+    }
     if (!this.reverse) return this.say({ state: 'added', host: status, ...extra })
     // The channel was verified by the codes, so the host takes this computer's own host on it.
     const reverse = welcome.features.includes(REVERSE_HOST_FEATURE)
@@ -5180,6 +5259,7 @@ export class HostClient {
       client: this.options.client,
       // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
+        ...(this.options.twoWay && canPairTwoWay(this.options.client) ? [TWO_WAY_FEATURE] : []),
         ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
@@ -5377,6 +5457,7 @@ export class HostClient {
         }
         const kept = byId.get(entry.id)
         if (kept) {
+          if (kept.publicKey !== publicKey) continue
           if (!kept.relays.some((item) => item.url === target.url)) kept.relays.push(target)
           if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
           // 若同时经官方中继发现，则保留官方优先语义，清空仅自建中继标记。
@@ -5712,6 +5793,98 @@ export class HostClient {
     }
   }
 
+  twoWayPeer(id: string): TwoWayPeer | 'offline' | 'unsupported' {
+    return this.links.get(id)?.twoWayPeer() ?? 'offline'
+  }
+
+  /** Dial the offered key under the normal account and relay policy before publishing it. */
+  async keepTwoWayHost(
+    host: OfferedHost,
+    exchangeId: string,
+    signal: AbortSignal,
+    link: (session: object) => Promise<(() => Promise<void>) | null>,
+  ): Promise<'added' | 'failed' | 'offline' | 'unsupported'> {
+    const hostKey = publicKeyBytes(host.publicKey)
+    if (this.stopped || !hostKey) return 'offline'
+    const relay = this.relayRoute(host.relay, null)
+    const { key, hosts, log, keepalive } = this.options
+    const result = await dial({
+      addresses: host.addresses,
+      connect: this.connect,
+      relay: typeof relay === 'function' ? relay : null,
+      start: (transport) => startDeviceChannel({ transport, hostKey, key, hello: null }),
+      hello: this.hello(),
+      timeoutMs: this.timeoutMs,
+      signal,
+    })
+    if (result.kind !== 'open') return 'offline'
+    const session = new HostSession(result.channel, result.via, log, keepalive)
+    const close = () => session.close()
+    signal.addEventListener('abort', close, { once: true })
+    let rollback: (() => Promise<void>) | null = null
+    let adopted = false
+    try {
+      if (signal.aborted) return 'offline'
+      const welcome = await new Promise<Welcome | null>((resolve) => {
+        session.start(
+          { ...IGNORED, welcomed: resolve, ended: () => resolve(null) },
+          WELCOME_TIMEOUT_MS,
+        )
+      })
+      if (!welcome || !session.open || signal.aborted) return 'offline'
+      if (welcome.daemon || !welcome.features.includes(TWO_WAY_FEATURE)) return 'unsupported'
+      if (
+        welcome.device.id !== (await deviceId(key.publicKey)) ||
+        (welcome.account && this.account() && welcome.account !== this.account())
+      )
+        return 'failed'
+      if (this.stopped || signal.aborted) return 'offline'
+      rollback = await link(session)
+      if (!rollback || signal.aborted || this.stopped) return 'failed'
+      // Keep the locally known device name as the alias. The regular welcome
+      // handler still tracks the peer's current hostname separately.
+      const localName = normalizeHostDisplayName(host.name)
+      const kept = await hosts.add(
+        {
+          ...host,
+          name: welcome.host.name,
+          ...(localName && localName !== welcome.host.name ? { displayName: localName } : {}),
+          deviceName: welcome.device.name,
+          account: welcome.account ?? null,
+        },
+        true,
+      )
+      if (!kept) return 'failed'
+      if (
+        signal.aborted ||
+        this.stopped ||
+        !(await session.commitReturn(exchangeId)) ||
+        signal.aborted ||
+        !session.open ||
+        !(await hosts.commitReturn(kept)) ||
+        this.stopped ||
+        signal.aborted ||
+        hosts.get(kept.id) !== kept
+      ) {
+        hosts.discardReturn(kept)
+        if (hosts.get(kept.id) === kept) await hosts.remove(kept.id)
+        return 'offline'
+      }
+      this.adopt(kept, session)
+      adopted = true
+      return 'added'
+    } finally {
+      signal.removeEventListener('abort', close)
+      if (!adopted) {
+        try {
+          await rollback?.()
+        } finally {
+          close()
+        }
+      }
+    }
+  }
+
   /** A known host with its connection now, or null when it is not known. */
   statusOf(id: string): HostStatus | null {
     const host = this.options.hosts.get(id)
@@ -5779,7 +5952,13 @@ export class HostClient {
     const normalized = displayName === null ? null : normalizeHostDisplayName(displayName)
     const next = normalized && normalized !== host.name ? normalized : undefined
     if (next === host.displayName) return true
-    if (!this.options.hosts.update(id, { displayName: next })) return false
+    if (
+      !this.options.hosts.update(id, {
+        displayName: next,
+        pairingName: next ?? normalizeDeviceName(host.name) ?? undefined,
+      })
+    )
+      return false
     void this.options.hosts.flush()
     this.options.changed()
     return true
@@ -5933,13 +6112,17 @@ export class HostClient {
     }
   }
 
-  /** Forgets a host here: its connection ends, and the host is told nothing. */
-  async remove(id: string): Promise<boolean> {
+  /** Forgets a host here. Only a linked two-way grant is also revoked. */
+  async remove(id: string, linked = true): Promise<boolean> {
+    const { hosts, twoWay } = this.options
+    const revoker = linked && hosts.get(id) ? twoWay : undefined
+    revoker?.cancelHost(id)
     this.dataLanes.closeHost(id)
     this.links.get(id)?.close()
     this.links.delete(id)
     this.healedRelays.delete(id)
-    const removed = await this.options.hosts.remove(id)
+    const removed = await hosts.remove(id, !!revoker)
+    if (await revoker?.hostRemoved(id, 'local')) await hosts.finishRevocations([id])
     if (removed) this.options.changed()
     return removed
   }

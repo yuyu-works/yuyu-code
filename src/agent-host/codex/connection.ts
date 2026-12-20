@@ -1707,7 +1707,7 @@ export class CodexConnection implements AgentConnection {
     threadId: string,
     cwd: string,
     options: SessionOptions,
-  ): Promise<ThreadRecord> {
+  ): Promise<{ record: ThreadRecord; thread: Thread }> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
     if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
@@ -1800,7 +1800,7 @@ export class CodexConnection implements AgentConnection {
         ])
       }
     }
-    return record
+    return { record, thread: response.thread }
   }
 
   /**
@@ -1878,7 +1878,7 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
-    const record = await this.resume(sessionId, cwd, options)
+    const { record } = await this.resume(sessionId, cwd, options)
     this.scheduleContextSync(record.id)
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
@@ -1906,7 +1906,7 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
-    const record = await this.resume(sessionId, cwd, options)
+    const { record, thread } = await this.resume(sessionId, cwd, options)
     const replayed = new Set<string>([record.id])
     const queue: Array<{ childId: string; parentId: string }> = []
     const enqueue = (parentId: string, children: string[]): void => {
@@ -1916,7 +1916,7 @@ export class CodexConnection implements AgentConnection {
         queue.push({ childId, parentId })
       }
     }
-    const rootReplay = await this.replay(record)
+    const rootReplay = await this.replay(record, Boolean(thread.preview))
     enqueue(record.id, rootReplay.children)
     while (queue.length > 0) {
       const { childId, parentId } = queue.shift()!
@@ -1955,6 +1955,7 @@ export class CodexConnection implements AgentConnection {
   /** The thread's history, oldest first, each item with its turn and optional thread metadata. */
   private async readHistory(
     threadId: string,
+    hasPreview = false,
   ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
     const readTurns = async (): Promise<{
       entries: ThreadItemsListResponse['data']
@@ -1984,22 +1985,24 @@ export class CodexConnection implements AgentConnection {
         entries.push(...page.data)
         cursor = page.nextCursor
       } while (cursor)
-      return { entries, thread: null }
+      // The item listing can be empty while the stored thread still has turns.
+      if (entries.length > 0 || !hasPreview) return { entries, thread: null }
     } catch (error) {
-      if (isUnsupportedRpcError(error)) {
-        return readTurns()
-      }
-      throw error
+      if (!isUnsupportedRpcError(error)) throw error
     }
+    return readTurns()
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */
-  private async replay(record: ThreadRecord): Promise<{
+  private async replay(
+    record: ThreadRecord,
+    hasPreview = false,
+  ): Promise<{
     children: string[]
     thread: Thread | null
     firstUserText: string | null
   }> {
-    const { entries, thread } = await this.readHistory(record.id)
+    const { entries, thread } = await this.readHistory(record.id, hasPreview)
     record.mapper.resetSubagentFallbackTitles()
     const children: string[] = []
     const codexHome = this.effectiveCodexHome()

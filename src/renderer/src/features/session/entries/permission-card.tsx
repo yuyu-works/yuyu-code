@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useMemo, useRef, type ReactNode, type Ref } from 'react'
 import {
   Cancel01Icon,
@@ -188,7 +190,11 @@ function answersOf(options: readonly PermissionOption[]): Answers {
 /** An option's name as plain words, for a button that sets no code. */
 const plainName = (name: string): string =>
   codeSpans(name)
-    .map((part) => part.text)
+    .map((part) =>
+      part.code && part.text.startsWith('mcp__kettu__')
+        ? displayToolTitle(part.text, currentLocale())
+        : part.text,
+    )
     .join('')
 
 const isAllow = (option: PermissionOption): boolean =>
@@ -295,11 +301,15 @@ export function PermissionEntry({
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
   const action = t(`permission.card.action.${ACTION_KEY[entry.toolKind]}`)
-  const target = command
-    ? command.split('\n')[0]!
-    : label.kind === 'tool'
-      ? labelText(label)
-      : label.target
+  const title = displayToolTitle(entry.title, currentLocale())
+  const target =
+    title !== entry.title && !label.target
+      ? title
+      : command
+        ? command.split('\n')[0]!
+        : label.kind === 'tool'
+          ? labelText(label)
+          : label.target
   const preview = previewOf(entry, projectPath, (diff) => cachedStats([diff]))
   const decision = permission ? null : result ? decisionOf(result) : null
   const busy = away || answering !== null

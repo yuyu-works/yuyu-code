@@ -1,5 +1,7 @@
 // 计算侧边栏 Bot 卡片的展示内容：实时状态行、空闲摘要（最新回复/职责）、活跃时间、未读对话与模型短名。
 
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import type { SessionSummary } from '@shared/agent-host'
 import { botDeliveryWaits } from '@shared/bot-delivery'
 import type { BotLiveSidebarState } from '@shared/bot-sidebar-state'
@@ -130,7 +132,9 @@ export function botRowLine(
   if (waiting || bot.needsYouCount > 0 || (live && live.liveWaitingCount > 0)) {
     return {
       kind: 'needs',
-      title: waiting?.waitingTitle ?? waiting?.title ?? live?.waitingWorkflowTitle ?? null,
+      title: waiting?.waitingTitle
+        ? displayToolTitle(waiting.waitingTitle, currentLocale())
+        : (waiting?.title ?? live?.waitingWorkflowTitle ?? null),
     }
   }
 
@@ -163,7 +167,13 @@ export function botRowLine(
   if (failed) return { kind: 'failed', title: failed.title }
 
   const timedOut = newest(activeRows.filter((r) => r.status === 'approval_timeout'))
-  if (timedOut) return { kind: 'failed', title: timedOut.waitingTitle ?? timedOut.title }
+  if (timedOut)
+    return {
+      kind: 'failed',
+      title: timedOut.waitingTitle
+        ? displayToolTitle(timedOut.waitingTitle, currentLocale())
+        : timedOut.title,
+    }
 
   if (bot.unread) {
     const done = activeRows

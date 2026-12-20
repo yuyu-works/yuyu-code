@@ -175,7 +175,9 @@ struct ToolName: Equatable {
     let args = call.direct ? arguments(tool.rawInput) : [:]
     for target in targets {
       if let (text, mono) = value(target, args, projectPath: projectPath, session: session) {
-        return ToolName(name: kettuName(call.tool), target: text, mono: mono, icon: icon)
+        return ToolName(
+          name: kettuName(call.tool), target: call.tool == "call_kettu_tool" ? YuyuBrand.builtinToolName(text) : text,
+          mono: mono, icon: icon)
       }
     }
     return ToolName(name: kettuName(call.tool), target: nil, mono: false, icon: icon)
@@ -283,7 +285,7 @@ extension ToolEntry {
       case .think: done ? String(localized: "Thought") : String(localized: "Thinking")
       case .switchMode, .other: nil
       }
-    guard let verb else { return (label ?? title, nil, false) }
+    guard let verb else { return (label.map(YuyuBrand.toolTitle) ?? displayTitle, nil, false) }
     switch toolKind {
     case .read, .edit, .delete, .move:
       if let path { return (verb, Self.relative(path, to: projectPath), true) }

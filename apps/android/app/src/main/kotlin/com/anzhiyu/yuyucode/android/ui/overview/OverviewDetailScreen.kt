@@ -307,7 +307,13 @@ fun OverviewDetailScreen(
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Text(text = YuyuStrings.t("Summary"), style = YuyuType.section, color = colors.ink3)
                             Spacer(Modifier.height(6.dp))
-                            Text(text = summary, style = YuyuType.body, color = colors.ink)
+                            Text(
+                                text = overviewMessageText(summary) { url ->
+                                    app.openOverviewLink(url, host.id) { pendingExternalUrl = it }
+                                },
+                                style = YuyuType.body,
+                                color = colors.ink,
+                            )
                         }
                     }
                 }

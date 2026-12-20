@@ -3,6 +3,7 @@ import { Edit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { otherAccount, type PairedDevice } from '@shared/remote/device'
+import { canPairTwoWay } from '@shared/remote/two-way'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,7 +24,8 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSettingsItem } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
+import { CONFIRM, ControlError, DangerButton, IconAction, Pill, SetButton, Skel } from './controls'
+import { useComputerName, useTwoWayRequest } from './use-two-way-pairing'
 import { useDeviceRemove } from './device-remove'
 import { DeviceIcon, DeviceTile, ThisBrowserBadge } from './remote-parts'
 import { changeDevice, deviceLine, nextDeviceName, whenAt } from './remote-text'
@@ -121,6 +123,12 @@ function DevicePageBody({
           </RowGroup>
           {away && <GroupNote>{t('remote.device.otherAccount', onHost)}</GroupNote>}
         </section>
+        {!readOnly &&
+          !away &&
+          events &&
+          canPairTwoWay({ kind: device.kind, ssh: paired?.via === 'ssh' }) && (
+            <DeviceAccess key={device.id} device={device} online={online} />
+          )}
         <Activity device={device} events={events} />
         {canRemove ? (
           <section aria-label={t('remote.device.remove.name')} className="k-group">
@@ -129,7 +137,11 @@ function DevicePageBody({
                 text={
                   <RowText
                     name={t('remote.device.remove.name')}
-                    description={t('remote.device.remove.description', onHost)}
+                    description={
+                      device.twoWayHostId
+                        ? t('hosts.twoWay.remove')
+                        : t('remote.device.remove.description', onHost)
+                    }
                   />
                 }
               >
@@ -153,6 +165,54 @@ function DevicePageBody({
         )}
       </div>
     </>
+  )
+}
+
+function DeviceAccess({ device, online }: { device: PairedDevice; online: boolean }) {
+  const { t } = useTranslation('settings')
+  const self = useComputerName()
+  const { result, waiting, send } = useTwoWayRequest({ kind: 'device', id: device.id })
+  const linked = !!device.twoWayHostId
+  const status = waiting || online ? result : 'offline'
+  const name = t(linked ? 'hosts.twoWay.active' : 'hosts.twoWay.oneWay')
+  return (
+    <section aria-label={name} className="k-group">
+      <RowGroup>
+        <RowFrame
+          text={
+            <RowText
+              name={name}
+              description={
+                linked
+                  ? t('hosts.twoWay.both', { self, target: device.name })
+                  : t('hosts.twoWay.upgrade', { self, target: device.name })
+              }
+            />
+          }
+        >
+          {!linked && (
+            <SetButton
+              disabled={!online || waiting || result === 'added'}
+              loading={waiting}
+              onClick={() => void send()}
+            >
+              {t('hosts.twoWay.start')}
+            </SetButton>
+          )}
+        </RowFrame>
+      </RowGroup>
+      {/* The note tells what confirming grants, which is past once the two are linked. */}
+      {!linked && (
+        <GroupNote>
+          {t('hosts.twoWay.permissions')}
+          {status && (
+            <span className="block" role="status">
+              {t(`hosts.twoWay.result.${status}`, { name: device.name })}
+            </span>
+          )}
+        </GroupNote>
+      )}
+    </section>
   )
 }
 
@@ -456,7 +516,11 @@ function RemoveDevice({ device }: { device: PairedDevice }) {
                 : t('remote.device.remove.title', { name: device.name })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {own ? t('remote.web.removeBody') : t('remote.device.remove.body', onHost)}
+              {own
+                ? t('remote.web.removeBody')
+                : device.twoWayHostId
+                  ? t('hosts.twoWay.remove')
+                  : t('remote.device.remove.body', onHost)}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {error && <p className="text-xs text-danger">{error}</p>}

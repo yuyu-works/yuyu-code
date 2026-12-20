@@ -64,17 +64,14 @@ type Failure struct {
 
 // Server is the account service. Make one with New.
 type Server struct {
-	// Now is the service's clock.
-	Now func() time.Time
-	// Source is the address a request counts as coming from.
-	Source func(*http.Request) string
-
 	key ed25519.PrivateKey
 
-	mu    sync.Mutex
-	nodes map[string]*Node
-	fail  map[string]Failure
-	seen  []string
+	mu     sync.Mutex
+	now    func() time.Time
+	source func(*http.Request) string
+	nodes  map[string]*Node
+	fail   map[string]Failure
+	seen   []string
 }
 
 // New makes an account service without nodes.
@@ -84,13 +81,27 @@ func New() *Server {
 		panic(err)
 	}
 	return &Server{
-		Now: time.Now,
-		Source: func(req *http.Request) string {
+		now: time.Now,
+		source: func(req *http.Request) string {
 			host, _, _ := net.SplitHostPort(req.RemoteAddr)
 			return host
 		},
 		key: key, nodes: map[string]*Node{}, fail: map[string]Failure{},
 	}
+}
+
+// SetNow changes the service's clock.
+func (s *Server) SetNow(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
+}
+
+// SetSource changes the address a request counts as coming from.
+func (s *Server) SetSource(source func(*http.Request) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.source = source
 }
 
 func encode(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -114,7 +125,7 @@ func (s *Server) Code(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.nodes[id]
-	n.code, n.expires, n.used = "yn1_"+encode(random(32)), s.Now().Add(24*time.Hour), false
+	n.code, n.expires, n.used = "yn1_"+encode(random(32)), s.now().Add(24*time.Hour), false
 	return n.code
 }
 
@@ -157,7 +168,10 @@ func (s *Server) FamilyToken(region, account, family string) string {
 	if region != "" {
 		prefix, signed, named = "kr2.", "yuyu-relay-token/2\n", fmt.Sprintf(`"n":%q,`, region)
 	}
-	now := s.Now().UnixMilli()
+	s.mu.Lock()
+	clock := s.now
+	s.mu.Unlock()
+	now := clock().UnixMilli()
 	payload := encode(fmt.Appendf(nil, `{"k":"k1",%s"a":%q,"f":%q,"i":%d,"e":%d}`, named, account, family, now, now+3600_000))
 	return prefix + payload + "." + encode(ed25519.Sign(s.key, []byte(signed+payload)))
 }
@@ -218,9 +232,8 @@ func (s *Server) join(w http.ResponseWriter, req *http.Request, body []byte) {
 		refuse(w, 400, "invalid_request")
 		return
 	}
-	source := s.Source(req)
-
 	s.mu.Lock()
+	source := s.source(req)
 	s.seen = append(s.seen, in.Code)
 	n, status, code := s.match(in.Code, key, in.Pin, source, in.Port)
 	again := n != nil && n.used
@@ -250,7 +263,7 @@ func (s *Server) join(w http.ResponseWriter, req *http.Request, body []byte) {
 	}
 	answer(w, 200, map[string]any{
 		"node": n.ID, "regionId": n.Region, "operator": n.Operator, "address": source, "tokenKeys": s.tokenKeys(),
-		"limitMbps": n.LimitMbps, "heartbeatSeconds": 60, "serverTime": s.Now().UnixMilli(),
+		"limitMbps": n.LimitMbps, "heartbeatSeconds": 60, "serverTime": s.now().UnixMilli(),
 	})
 }
 
@@ -258,7 +271,7 @@ func (s *Server) join(w http.ResponseWriter, req *http.Request, body []byte) {
 func (s *Server) match(code string, key ed25519.PublicKey, pin, source string, port int) (*Node, int, string) {
 	var found *Node
 	for _, n := range s.nodes {
-		if code != "" && n.code == code && s.Now().Before(n.expires) {
+		if code != "" && n.code == code && s.now().Before(n.expires) {
 			found = n
 		}
 	}
@@ -355,7 +368,7 @@ func CheckHeartbeat(key ed25519.PublicKey, last int64, now time.Time, at, signat
 func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.Now()
+	now := s.now()
 	signature := req.Header.Get("X-Node-Signature")
 	s.seen = append(s.seen, signature)
 	n := s.nodes[req.Header.Get("X-Node")]
@@ -377,7 +390,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		refuse(w, 410, "removed")
 		return
 	}
-	if s.Source(req) != n.Address {
+	if s.source(req) != n.Address {
 		n.Status = "offline"
 		refuse(w, 409, "address_changed")
 		return

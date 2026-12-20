@@ -492,9 +492,9 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
 
   func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
     guard case .link(let url) = textItem.content else { return defaultAction }
-    guard ReplyTextView.opens(url) else { return nil }
+    guard ReplyLink.canOpen(url) else { return nil }
     // Through the reply's own action, which opens a pull request in its sheet.
-    guard let openURL else { return defaultAction }
+    guard let openURL else { return ArtifactLink(url) == nil ? defaultAction : nil }
     return UIAction { _ in openURL(url) }
   }
 
@@ -502,7 +502,7 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
     -> UITextItem.MenuConfiguration?
   {
     guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
-    guard ReplyTextView.opens(url) else { return nil }
+    guard ReplyLink.canOpen(url) else { return nil }
     if LocalFileLink.isLocalURL(url) {
       var actions: [UIMenuElement] = []
       if let openURL {
@@ -788,6 +788,8 @@ final class ReplyTextView: UIView {
     view.attributedText = text
     view.frame = bounds
     addSubview(view)
+    // This view is created during hit testing. Its links must be laid out for this very touch.
+    view.layoutIfNeeded()
     overlay = view
     Self.overlaid = self
     CATransaction.begin()
@@ -812,26 +814,22 @@ final class ReplyTextView: UIView {
   private func linkActions() -> [UIAccessibilityCustomAction]? {
     var actions: [UIAccessibilityCustomAction] = []
     text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-      guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)), Self.opens(url) else { return }
+      guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)), ReplyLink.canOpen(url) else {
+        return
+      }
       let name = Self.spokenText(in: text, range: range)
       actions.append(
         UIAccessibilityCustomAction(name: name.isEmpty ? url.absoluteString : name) { [weak self] _ in
           guard let self else { return false }
           if let openURL = self.coordinator.openURL {
             openURL(url)
-          } else if !LocalFileLink.isLocalURL(url) {
+          } else if !LocalFileLink.isLocalURL(url), ArtifactLink(url) == nil {
             UIApplication.shared.open(url)
           }
           return true
         })
     }
     return actions.isEmpty ? nil : actions
-  }
-
-  /// Links that open from a reply: web links, mailto links, and local file-path references routed
-  /// to the media viewer or file preview.
-  static func opens(_ url: URL) -> Bool {
-    ["http", "https", "mailto", LocalFileLink.scheme].contains(url.scheme ?? "") || LocalFileLink.isLocalURL(url)
   }
 
   /// VoiceOver-readable text for `range` (or the whole text), substituting labeled attachments such
@@ -912,6 +910,8 @@ struct OpenFileLinkAction: Equatable {
 extension EnvironmentValues {
   /// Opens the side chat about a selected passage; nil where there is none.
   @Entry var sideChatPassage: SideChatPassage? = nil
+  /// The computer that supplied this message, even when the active filter is different.
+  @Entry var artifactLinkHost: HostModel? = nil
   /// Opens a local file-path link in the media viewer or file preview; nil where none is wired.
   @Entry var openFileLink: OpenFileLinkAction? = nil
 }

@@ -12,6 +12,17 @@ struct SheetArtifactView: View {
   @State private var activeSheetIndex = 0
   @State private var selectedCell: CellAt?
 
+  init(workbook: Workbook, top: CGFloat, initialPlace: ArtifactLink.Place?) {
+    self.workbook = workbook
+    self.top = top
+    if case .range(let name, let range) = initialPlace,
+      let index = workbook.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+    {
+      _activeSheetIndex = State(initialValue: index)
+      _selectedCell = State(initialValue: CellAt(row: range.r1, col: range.c1))
+    }
+  }
+
   private var safeIndex: Int {
     guard !workbook.sheets.isEmpty else { return 0 }
     return min(max(0, activeSheetIndex), workbook.sheets.count - 1)
@@ -251,6 +262,7 @@ private struct SheetGridView: View {
   let grid: SheetGridData
   @Binding var selectedCell: CellAt?
 
+  @State private var position = ScrollPosition()
   private let rowHeaderWidth: CGFloat = 42
   private let colHeaderHeight: CGFloat = 28
 
@@ -265,6 +277,14 @@ private struct SheetGridView: View {
         }
       }
       .background(Palette.card)
+    }
+    .scrollPosition($position)
+    .onAppear {
+      guard let cell = selectedCell else { return }
+      position.scrollTo(
+        point: CGPoint(
+          x: grid.colWidths.prefix(cell.col).reduce(0, +),
+          y: grid.rowHeights.prefix(cell.row).reduce(0, +)))
     }
   }
 

@@ -1,5 +1,12 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.android.ui.common.InlineMdNode
+import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.documentBlockIndex
+import com.anzhiyu.yuyucode.android.ui.common.parseInlineMarkdown
+import com.anzhiyu.yuyucode.android.ui.common.parseMarkdownBlocks
+import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -18,6 +25,55 @@ class YuyuLinkResolverTest {
             if (throwOnProbe) throw IllegalStateException("network timeout")
             return artifactId in artifacts
         }
+    }
+
+    @Test
+    fun `message frame links stay on the source computer even when another has the same id`() = runTest {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+        val message = "[Points (18 frames)](kettu://artifact/$id/frame/rewards)"
+        val link = parseInlineMarkdown(message).single() as InlineMdNode.Link
+        val tap = routeLinkTap(link.url, projectPath = null) as LinkTapDecision.OpenYuyuUri
+        val other = FakeHost("other", "Studio", artifacts = setOf(id))
+        suspend fun resolve(source: FakeHost) = resolveYuyuLink(
+            rawUri = tap.uri,
+            hosts = listOf(other, source),
+            preferredHostId = source.id,
+            hostFilter = other.id,
+        )
+
+        assertEquals(
+            YuyuLinkResolution.OpenRoute(AppRoute.Artifact("source", id, initialPlace = "frame/rewards")),
+            resolve(FakeHost("source", "Laptop", artifacts = setOf(id))),
+        )
+        assertEquals(
+            YuyuLinkResolution.Notice("%@ is offline. Connect to open this artifact.", "Laptop"),
+            resolve(FakeHost("source", "Laptop", isOnline = false)),
+        )
+        assertEquals(
+            YuyuLinkResolution.Notice(
+                "Artifact not found on %@. It may have been deleted or created on another computer.",
+                "Laptop",
+            ),
+            resolve(FakeHost("source", "Laptop")),
+        )
+    }
+
+    @Test
+    fun `frame names containing callback are artifact links`() = runTest {
+        val host = FakeHost("source", "Laptop", artifacts = setOf("art-demo"))
+        assertEquals(
+            YuyuLinkResolution.OpenRoute(AppRoute.Artifact("source", "art-demo", initialPlace = "frame/auth-callback")),
+            resolveYuyuLink("kettu://artifact/art-demo/frame/auth-callback", listOf(host), preferredHostId = host.id),
+        )
+    }
+
+    @Test
+    fun `document links resolve repeated headings and moved paragraphs in their own section`() {
+        val blocks = parseMarkdownBlocks("# Points\n\nSummary\n\n## Points\n\nNew text\n\nEarlier text\n\n# End")
+        val section = YuyuLink.Artifact.Place.Section("points-1", 1, "earlier-text")
+        assertEquals(4, documentBlockIndex(blocks, section))
+        assertEquals(3, documentBlockIndex(blocks, section.copy(paragraphSlug = "renamed")))
+        assertEquals(2, documentBlockIndex(blocks, section.copy(paragraphNumber = 5, paragraphSlug = null)))
     }
 
     @Test
@@ -45,7 +101,7 @@ class YuyuLinkResolverTest {
     }
 
     @Test
-    fun `opens artifact found on another online computer and reports cross-host notice`() = runTest {
+    fun `external artifact links can open on a computer outside the current filter`() = runTest {
         val artId = "art_01M8YG41KWYR99RSENN8EMKZHW"
         val hostA = FakeHost("h-a", "Work Mac", artifacts = emptySet())
         val hostB = FakeHost("h-b", "Dev Container", artifacts = setOf(artId))
@@ -53,7 +109,7 @@ class YuyuLinkResolverTest {
         val res = resolveYuyuLink(
             rawUri = "kettu://artifact/$artId",
             hosts = listOf(hostA, hostB),
-            preferredHostId = "h-a",
+            hostFilter = "h-a",
         )
 
         assertEquals(
@@ -91,7 +147,7 @@ class YuyuLinkResolverTest {
             resolveYuyuLink(
                 rawUri = "kettu://artifact/$missing",
                 hosts = listOf(singleHost, secondHost),
-                preferredHostId = "h-a",
+                hostFilter = "h-a",
             ),
         )
     }

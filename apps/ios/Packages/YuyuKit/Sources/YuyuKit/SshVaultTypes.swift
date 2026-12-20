@@ -463,7 +463,8 @@ public struct SshProbeResult: Codable, Hashable, Sendable, Identifiable {
     port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
     username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
     jumpAlias = try c.decodeIfPresent(String.self, forKey: .jumpAlias)
-    status = try c.decodeIfPresent(SshProbeStatus.self, forKey: .status) ?? .error
+    let rawStatus = try c.decodeIfPresent(String.self, forKey: .status)
+    status = rawStatus.flatMap(SshProbeStatus.init(rawValue:)) ?? .error
     algorithm = try c.decodeIfPresent(String.self, forKey: .algorithm)
     fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
     expectedAlgorithm = try c.decodeIfPresent(String.self, forKey: .expectedAlgorithm)
@@ -473,7 +474,9 @@ public struct SshProbeResult: Codable, Hashable, Sendable, Identifiable {
     } else {
       latencyMs = try c.decodeIfPresent(Int.self, forKey: .latencyMs)
     }
-    error = try c.decodeIfPresent(String.self, forKey: .error)
+    error =
+      try c.decodeIfPresent(String.self, forKey: .error)
+      ?? (rawStatus == "git_only" ? "Git-only SSH host" : nil)
   }
 }
 

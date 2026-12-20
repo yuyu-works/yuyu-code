@@ -28,6 +28,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case surfaceAccess(SurfaceAccessEntry)
   case taskDelivery(TaskDeliveryEntry)
   case pluginDenial(PluginDenialEntry)
+  case extensionChange(ExtensionChangeEntry)
   case mcpChange(McpChangeEntry)
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
@@ -78,6 +79,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .surfaceAccess(let e): e.id
     case .taskDelivery(let e): e.id
     case .pluginDenial(let e): e.id
+    case .extensionChange(let e): e.id
     case .mcpChange(let e): e.id
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
@@ -134,6 +136,15 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "surface_access": self = decode(ThreadEntry.surfaceAccess)
     case "task_delivery": self = decode(ThreadEntry.taskDelivery)
     case "plugin_denial": self = decode(ThreadEntry.pluginDenial)
+    case "extension_change":
+      if json["outcome"] != nil, let entry = try? value.decode(as: ExtensionChangeEntry.self),
+        entry.action == .install
+          ? entry.install != nil && entry.items.isEmpty : entry.install == nil && !entry.items.isEmpty
+      {
+        self = .extensionChange(entry)
+      } else {
+        self = .unsupported(id: id, kind: kind)
+      }
     case "mcp_change": self = decode(ThreadEntry.mcpChange)
     case "bot_dispatch": self = decode(ThreadEntry.botDispatch)
     case "bot_handoff": self = decode(ThreadEntry.botHandoff)
@@ -389,6 +400,8 @@ public struct ToolEntry: Codable, Hashable, Sendable {
 }
 
 extension ToolEntry {
+  public var displayTitle: String { YuyuBrand.toolTitle(title) }
+
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
     public var lines: Int

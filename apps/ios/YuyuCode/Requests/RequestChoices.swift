@@ -134,6 +134,11 @@ extension OpenRequest {
         decline("skip", Text("Don’t use")) { answerer.projectMcp(e.id, .skip) },
         alwaysAnswer("all", Text("Use all")) { answerer.projectMcp(e.id, .all) },
       ]
+    case .extensionChange(let e):
+      return [
+        main("confirm", e.action == .install ? Text("Install") : Text("Apply")) { answerer.extensionChange(e.id, .confirm) },
+        decline("decline", Text("Decline")) { answerer.extensionChange(e.id, .decline) },
+      ]
     case .mcpChange(let e):
       let act: Text = e.action == .add ? Text("Add") : e.turnsOn ? Text("Turn on") : Text("Turn off")
       return [
@@ -367,7 +372,7 @@ extension OpenRequest {
     case .questions: .chatQuestion
     case .plan: .plan
     case .mcpAsk: .mcp
-    case .publish: .marketplace
+    case .extensionChange, .publish: .marketplace
     case .report: .bug
     case .suggestion: .flow
     case .genui: .sliders
@@ -389,7 +394,7 @@ extension OpenRequest {
       let subject = mono(PermissionSubject.of(tool, folder: folder))
       // Without a path or a command, the step's own title says it all.
       if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil {
-        return Text(verbatim: tool.title)
+        return Text(verbatim: tool.displayTitle)
       }
       switch tool.toolKind {
       case .execute: return Text("Run \(subject)")
@@ -420,6 +425,7 @@ extension OpenRequest {
     case .projectMcp(let e):
       if e.whole { return bold(String(localized: "This project’s own settings")) }
       return Text("Start \(bold(String(localized: "\(e.servers.count) MCP servers")))")
+    case .extensionChange(let e): return e.heading
     case .mcpChange(let e):
       if let server = e.server { return Text("Add \(bold(server.name)) on \(computer)") }
       let titles = Set(e.items.map(\.title))
@@ -494,7 +500,7 @@ extension OpenRequest {
     case .fileAccess(let e):
       return Text("Access \(bold(e.shortSummary)) on \(computer)")
     case .questions(let tool):
-      return Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.title)
+      return Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.displayTitle)
     case .plan(let tool):
       let steps = PlanSteps.of(tool.permission?.plan?.markdown ?? "").count
       return steps > 0 ? Text("\(Text("Plan ready")) · \(Text("\(steps) steps"))") : Text("Plan ready")
@@ -502,7 +508,7 @@ extension OpenRequest {
       switch tool.permission?.elicitation {
       case .form(let server, _, _), .url(let server, _, _):
         return Text("\(Text(verbatim: server).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks for input")
-      default: return Text(verbatim: tool.title)
+      default: return Text(verbatim: tool.displayTitle)
       }
     case .publish(let e):
       switch e.action {

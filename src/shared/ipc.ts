@@ -83,6 +83,7 @@ import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
+import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
 import type { HostInboxStatus } from './remote/inbox'
 import type {
@@ -846,9 +847,13 @@ export interface IpcInvokeContract {
   }
   'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
+  'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
   'hosts:answer-add': { args: [answer: AddDecision]; result: boolean }
   'hosts:answer-reapproval': { args: [answer: ReapprovalDecision]; result: boolean }
+  'hosts:request-two-way': { args: [target: TwoWayTarget]; result: TwoWayResult }
+  'hosts:pending-two-way': { args: []; result: TwoWayPrompt | null }
+  'hosts:answer-two-way': { args: [requestId: string, allow: boolean]; result: void }
   'hosts:pair-redeemed': {
     args: [link: string, hostId: string | null, redemptionId: string]
     result: HostPairStart
@@ -1169,6 +1174,7 @@ export interface IpcEventContract {
   'hosts:changed': HostsStatus
   /** Sent only to the page that pasted the link. */
   'hosts:confirm-add': AddConfirmation
+  'hosts:two-way-prompt': TwoWayPrompt | null
   'hosts:pairing': HostPairingEvent
   'browser:state': BrowserState
   /** Updated external browser state (tabs, connection, control, private count) for a session. */
@@ -1599,6 +1605,9 @@ export interface YuyuApi {
     onConfirmAdd(listener: (request: AddConfirmation) => void): () => void
     answerAdd(answer: AddDecision): Promise<boolean>
     answerReapproval(answer: ReapprovalDecision): Promise<boolean>
+    requestTwoWay(target: TwoWayTarget): Promise<TwoWayResult>
+    answerTwoWay(requestId: string, allow: boolean): Promise<void>
+    onTwoWay(listener: (prompt: TwoWayPrompt | null) => void): () => void
     pair(link: string, hostId?: string, redemptionId?: string): Promise<HostPairStart>
     /** The machines of the user's SSH config, resolved by the system's ssh. */
     sshConfig(): Promise<SshConfigHosts>

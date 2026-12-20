@@ -3,7 +3,9 @@ import { DragDropProvider, PointerSensor, type DragEndEvent } from '@dnd-kit/rea
 import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ProviderBalance } from '@shared/agent-host'
+import type { AgentStatus, ProviderBalance } from '@shared/agent-host'
+import { resolveAgentDefaultProviderView, resolveBotActiveProvider } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
@@ -39,16 +41,31 @@ import { cn } from '@renderer/lib/utils'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
+import { focusedPane } from '@renderer/features/split/layout'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { isAgentOfficialDisabled, useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import {
+  isAgentOfficialDisabled,
+  useAgentProviderConfig,
+  useAgentProvidersStore,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
-import { agentsOn, planReadingsOf, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import {
+  agentName,
+  agentsOn,
+  planReadingsOf,
+  useAgentsStore,
+  usePlanReadings,
+} from '@renderer/stores/agents'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { pendingForPane, usePendingSession } from '@renderer/stores/pending-sessions'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useShownProviderStore } from '@renderer/stores/shown-provider'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
-import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
+import { newSessionViewHost, ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
 import {
   activeHostId,
   shownHostAgents,
@@ -58,13 +75,18 @@ import {
   useWindowHost,
   useWindowHosts,
 } from '@renderer/stores/window-host'
+import { apiReadingText } from './api-reading'
 import { closeAccountMenu } from './menu-close'
 import {
+  apiCard,
   balanceTotal,
+  bareCard,
   fullWidthCards,
+  hasRingDisplay,
   planCards,
   popoverCards,
   resolvePlanRingCard,
+  ringCardRef,
   ringSummaryFor,
   type PlanCard,
   type RingCardRef,
@@ -162,6 +184,8 @@ function useAccountsWithLimits(focusHost?: string | null): AccountAgent[] {
 interface ShownPlanTarget extends ShownAgentTarget {
   key: string | null
   model: ConfigOption | undefined
+  /** The shown agent as its host reports it. */
+  status: AgentStatus | undefined
 }
 
 /**
@@ -194,13 +218,36 @@ function useShownPlanTarget(): ShownPlanTarget {
   const pendingSwitch = useAgentSwitchStore((s) =>
     targetSessionId ? (s.pending[targetSessionId] ?? null) : null,
   )
+  // The provider the session's composer shows, a switch the agent has not taken yet included.
+  const composerProviderId = useShownProviderStore((s) =>
+    targetSessionId ? s.sessions[targetSessionId]?.providerId : undefined,
+  )
+  const focusedPaneId = useViewStore((s) => focusedPane(s.layout).id)
+  const draft = useShownProviderStore((s) =>
+    main.kind === 'new' ? s.drafts[focusedPaneId] : undefined,
+  )
+  // Once sent, New session shows the session it is starting in its composer's place.
+  const starting = usePendingSession((s) =>
+    main.kind === 'new' ? pendingForPane(s, focusedPaneId) : null,
+  )
+  const newPane = useViewStore((s) => {
+    const view = main.kind === 'new' ? focusedPane(s.layout).view : null
+    return view?.kind === 'new' ? view : null
+  })
+  const projects = useProjectsStore((s) => (newPane ? s.projects : null))
+  // The host New session's screen starts on: a project still selected on another host is not it.
+  const newSessionHostId = useMemo(
+    () => (newPane ? newSessionViewHost(newPane, projectPath, projects ?? []) : null),
+    [newPane, projectPath, projects],
+  )
   const botHostId = main.kind === 'bot' ? (botHome ?? botHost(main.botId)) : null
 
   const target = useMemo(
     () =>
       resolveShownAgent({
         main,
-        projectPath,
+        newSessionHostId,
+        startingSession: starting,
         bot,
         botHostId,
         botChat,
@@ -211,7 +258,8 @@ function useShownPlanTarget(): ShownPlanTarget {
       }),
     [
       main,
-      projectPath,
+      newSessionHostId,
+      starting,
       bot,
       botHostId,
       botChat,
@@ -222,9 +270,66 @@ function useShownPlanTarget(): ShownPlanTarget {
     ],
   )
 
+  const status = useAgentsStore((s) =>
+    target.agent ? agentsOn(s, target.agent.hostId).byId[target.agent.agentId] : undefined,
+  )
+  const { config: providerConfig, providers } = useAgentProviderConfig(
+    target.agent?.hostId ?? null,
+    target.agent?.agentId ?? null,
+  )
+  const cachedEntry = useAgentOptionsStore((s) =>
+    target.agent ? optionsOn(s, target.agent.hostId)[target.agent.agentId] : undefined,
+  )
+  // A New session or unsent Bot chat starts on what its composer shows: the provider picked there,
+  // else the Bot's model or the agent's default provider.
+  const unsentBot =
+    main.kind === 'bot' && bot && botChat.activeChat?.sessionId === null ? bot : null
+  const providerId = useMemo(() => {
+    // What the composer shows wins, unless a switch to another agent names its own provider.
+    if (composerProviderId !== undefined && !pendingSwitch) return composerProviderId
+    if (!target.agent || (main.kind !== 'new' && !unsentBot)) return target.providerId
+    // A session being started runs on the provider its first message named, else the default.
+    if (starting) {
+      if (starting.provider !== undefined) return starting.provider?.providerId ?? null
+    } else if (draft?.agentId === target.agent.agentId && draft.hostId === target.agent.hostId) {
+      return draft.providerId
+    }
+    const route = {
+      harnessId: harnessOf(target.agent.agentId),
+      providerConfig,
+      providers,
+      missingNativeSignIn:
+        status !== undefined && (status.signIn === 'required' || status.account?.kind === 'none'),
+    }
+    const view = unsentBot
+      ? resolveBotActiveProvider({
+          ...route,
+          botModel: resolveBotEmptyStart(unsentBot, emptyStart).model,
+          officialModelValues: cachedEntry?.config
+            .find((o) => o.category === 'model' && isSelect(o))
+            ?.choices?.map((choice) => choice.value),
+        })
+      : resolveAgentDefaultProviderView(route)
+    return view?.providerId ?? null
+  }, [
+    composerProviderId,
+    pendingSwitch,
+    target.agent,
+    target.providerId,
+    main.kind,
+    unsentBot,
+    starting,
+    draft,
+    providerConfig,
+    providers,
+    status,
+    emptyStart,
+    cachedEntry,
+  ])
+
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const key = useAgentsStore((s) => {
-    if (!target.agent || target.customProvider) return null
+    if (!target.agent || providerId !== null) return null
     const status = agentsOn(s, target.agent.hostId).byId[target.agent.agentId]
     if (!status || isAgentOfficialDisabled(providersByHost, target.agent.hostId, status)) {
       return null
@@ -235,9 +340,6 @@ function useShownPlanTarget(): ShownPlanTarget {
       : accountCardKey(account)
   })
 
-  const cachedEntry = useAgentOptionsStore((s) =>
-    target.agent ? optionsOn(s, target.agent.hostId)[target.agent.agentId] : undefined,
-  )
   const newSessionConfig = useStartConfig(
     main.kind === 'new' && target.agent ? target.agent.agentId : null,
     undefined,
@@ -245,7 +347,7 @@ function useShownPlanTarget(): ShownPlanTarget {
   )
 
   const model = useMemo<ConfigOption | undefined>(() => {
-    if (!target.agent || target.customProvider) return undefined
+    if (!target.agent || providerId !== null) return undefined
     const cachedModel = cachedEntry?.config.find((o) => o.category === 'model' && isSelect(o))
     if (main.kind === 'new') {
       return newSessionConfig?.find((o) => o.category === 'model' && isSelect(o)) ?? cachedModel
@@ -276,7 +378,7 @@ function useShownPlanTarget(): ShownPlanTarget {
     return modelOptionForValue(cachedModel, fallbackModelValue)
   }, [
     target.agent,
-    target.customProvider,
+    providerId,
     cachedEntry,
     main.kind,
     newSessionConfig,
@@ -288,7 +390,7 @@ function useShownPlanTarget(): ShownPlanTarget {
     summary?.model,
   ])
 
-  return { ...target, key, model }
+  return { ...target, providerId, key, model, status }
 }
 
 /** Rings that fit 20 px, by how many there are. */
@@ -310,15 +412,28 @@ function balanceText(
 
 function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean {
   if (a === null || b === null) return a === b
-  return a.key === b.key && a.hostId === b.hostId && a.agentId === b.agentId && a.email === b.email
+  return (
+    a.key === b.key &&
+    a.hostId === b.hostId &&
+    a.agentId === b.agentId &&
+    a.email === b.email &&
+    a.providerId === b.providerId
+  )
 }
 
 /** The current account's plan windows or balance, with a popover for all accounts. */
 export function PlanRing() {
-  const { t } = useTranslation(['sidebar', 'composer', 'usage'])
+  const { t } = useTranslation(['sidebar', 'composer', 'usage', 'common'])
   const now = useNow()
   const shownTarget = useShownPlanTarget()
-  const { hasAgent, key: shownKey, agent: shownAgent, model: activeModel } = shownTarget
+  const {
+    hasAgent,
+    key: shownKey,
+    agent: shownAgent,
+    model: activeModel,
+    providerId,
+    status: shownStatus,
+  } = shownTarget
   const activeModelValue = typeof activeModel?.value === 'string' ? activeModel.value : null
   const cards = planCards(useAccountsWithLimits(shownAgent ? shownAgent.hostId : undefined), now)
   const windowHost = useWindowHost()
@@ -331,13 +446,33 @@ export function PlanRing() {
   )
   useOverlayPresence(open, { dismissible: true })
 
-  const { card, kept: nextKept } = resolvePlanRingCard(
-    cards,
-    shownKey,
-    kept,
-    hasAgent,
-    activeModelValue,
+  // The custom API the ring follows: the shown session's, else on a page without an agent the one
+  // it showed last. Its balance is the one Settings reads and refreshes.
+  const api =
+    providerId !== null && shownAgent
+      ? { ...shownAgent, providerId }
+      : !hasAgent && kept?.providerId !== undefined
+        ? { hostId: kept.hostId, agentId: kept.agentId, providerId: kept.providerId }
+        : null
+  const apiProviders = useHostModelProviders(api?.hostId ?? shownAgent?.hostId ?? null)
+  const apiAgentName = useAgentsStore((s) =>
+    api ? agentsOn(s, api.hostId).byId[api.agentId]?.name : undefined,
   )
+  const shownApi = api
+    ? apiCard({
+        ...api,
+        harnessId: harnessOf(api.agentId),
+        agentName: apiAgentName ?? agentName(api.agentId, api.hostId),
+        provider: apiProviders.loaded
+          ? apiProviders.providers.find((provider) => provider.id === api.providerId)
+          : undefined,
+        fallbackName: t('sidebar:account.customApi'),
+      })
+    : null
+
+  const { card, kept: nextKept } = shownApi
+    ? { card: shownApi, kept: ringCardRef(shownApi) }
+    : resolvePlanRingCard(cards, shownKey, kept, hasAgent, activeModelValue)
   if (!sameRingCardRef(kept, nextKept)) setKept(nextKept)
   const keptKey = card?.key ?? null
 
@@ -378,21 +513,54 @@ export function PlanRing() {
   const exhaustedSecondary = activeRingSummary?.exhaustedSecondary ?? card?.exhaustedSecondary ?? []
   const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
-  const shown = card !== null && (windows.length > 0 || balance !== null)
-  if (!shown && open) setOpen(false)
-  if (!shown && hoverOpen) setHoverOpen(false)
-  if (!shown) return null
+  // An agent without limits of its own, such as one on an API key, keeps an empty ring that opens
+  // the panel while other accounts have limits.
+  const bare =
+    card === null && hasAgent && shownAgent && shownStatus && cards.some(hasRingDisplay)
+      ? bareCard(shownAgent.hostId, shownStatus)
+      : null
+  const ringCard =
+    card !== null && (card.api !== undefined || windows.length > 0 || balance !== null)
+      ? card
+      : bare
+  if (!ringCard && open) setOpen(false)
+  if (!ringCard && hoverOpen) setHoverOpen(false)
+  if (!ringCard) return null
 
   const accountLabel =
-    windowHost.kind === 'all' && card.hostScoped
-      ? `${card.name} · ${hostName(card.hostId)}`
-      : card.name
+    windowHost.kind === 'all' && ringCard.hostScoped
+      ? `${ringCard.name} · ${hostName(ringCard.hostId)}`
+      : ringCard.name
   const units: Record<string, string> = {
     credits: t('usage:limits.units.credits'),
     requests: t('usage:limits.units.premiumRequests'),
   }
+  const apiText = ringCard.api ? apiReadingText(ringCard.api.reading, view) : null
   let label: string
-  if (balance) {
+  if (apiText) {
+    const reading = apiText.ring
+      ? [
+          t(view === 'left' ? 'sidebar:account.ringWindowLeft' : 'sidebar:account.ringWindow', {
+            window: apiText.label,
+            percent: apiText.ring.percent,
+          }),
+          t('sidebar:account.ringReading', {
+            label: t('common:planView.left'),
+            value: apiText.value,
+          }),
+        ].join(' · ')
+      : apiText.value !== null
+        ? t('sidebar:account.ringReading', { label: apiText.label, value: apiText.value })
+        : null
+    label = reading
+      ? t('sidebar:account.ring', { account: accountLabel, windows: reading })
+      : accountLabel
+  } else if (ringCard === bare) {
+    const plan = ringCard.account?.label
+    label = plan
+      ? t('sidebar:account.ring', { account: accountLabel, windows: plan })
+      : accountLabel
+  } else if (balance) {
     const amount = balanceText(balance, units)
     label =
       balance.wallets.length > 1
@@ -445,22 +613,39 @@ export function PlanRing() {
               onClick={toggle}
               className={cn(
                 'ui-as-icon-btn ui-as-user-action kettu-plan-ring__button',
-                balance && 'kettu-plan-ring__button--amount',
+                (balance || apiText?.amount) && 'kettu-plan-ring__button--amount',
               )}
             />
           }
         >
-          {balance ? (
+          {apiText ? (
+            <>
+              <PlanRings
+                rings={[{ id: 'api', percent: 0, level: 'ok', ...apiText.ring }]}
+                size={20}
+                {...ringSizes(1)}
+                track="neutral"
+                className="size-5"
+              />
+              {apiText.amount !== null && (
+                <span className="tabular text-small text-secondary">{apiText.amount}</span>
+              )}
+            </>
+          ) : balance ? (
             <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
           ) : (
             <PlanRings
-              rings={[...windows].reverse().map((w) => ({
-                id: w.id,
-                percent: shownPercent(w.percent, view),
-                level: w.level,
-              }))}
+              rings={
+                ringCard === bare
+                  ? [{ id: 'none', percent: 0, level: 'ok' }]
+                  : [...windows].reverse().map((w) => ({
+                      id: w.id,
+                      percent: shownPercent(w.percent, view),
+                      level: w.level,
+                    }))
+              }
               size={20}
-              {...ringSizes(windows.length)}
+              {...ringSizes(Math.max(1, windows.length))}
               track="neutral"
               className="size-5"
             />
@@ -474,7 +659,7 @@ export function PlanRing() {
           collisionPadding={8}
           className="w-77 max-w-[calc(100vw-16px)] p-3"
         >
-          <PlanLimitCardDetails card={card} holding={activeHolding} />
+          <PlanLimitCardDetails card={ringCard} holding={activeHolding} />
         </HoverCardContent>
       </HoverCard>
       <Popover
@@ -483,7 +668,13 @@ export function PlanRing() {
         side="top"
         className="ui-as-user-pop kettu-plan-ring__pop"
       >
-        {open && <PlanPopover currentKey={card.key} close={() => setOpen(false)} />}
+        {open && (
+          <PlanPopover
+            currentKey={ringCard.key}
+            api={ringCard.api ? ringCard : null}
+            close={() => setOpen(false)}
+          />
+        )}
       </Popover>
     </span>
   )
@@ -493,10 +684,20 @@ export function PlanRing() {
 const NAVIGABLE = 'button:not([role="radio"])'
 const PLAN_CARD_SENSORS = [PointerSensor]
 
-/** Every account's plan cards on an inset panel, then Open Usage. */
-function PlanPopover({ currentKey, close }: { currentKey: string | null; close: () => void }) {
+/** Every account's plan cards on an inset panel, a custom API's first, then Open Usage. */
+export function PlanPopover({
+  currentKey,
+  api,
+  close,
+}: {
+  currentKey: string | null
+  /** The card of the custom API the ring shows. */
+  api: PlanCard | null
+  close: () => void
+}) {
   const { t } = useTranslation('sidebar')
-  const cards = planCards(useAccountsWithLimits(), useNow())
+  const accounts = planCards(useAccountsWithLimits(), useNow())
+  const cards = api ? [api, ...accounts] : accounts
   const current = cards.find((card) => card.key === currentKey) ?? null
   const [order, setOrder] = useState(readCardOrder)
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)

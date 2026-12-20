@@ -2,10 +2,11 @@
 // host's private key and kept the same way: encrypted by the system where it can, and in a file
 // only the user can read either way. The access token is never written down.
 
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { normalizeDeviceId } from '@shared/account-api'
+import { webCryptoPrimitives } from '@shared/remote/primitives'
 import type { IdentityCipher } from '../remote-identity'
 import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 
@@ -26,7 +27,7 @@ export interface StoredProfile {
 export interface StoredAccount {
   profile: StoredProfile
   subscription: string
-  /** The refresh token as kept: the system's encryption of it in base64, or itself. */
+  /** A system ciphertext, a wrapped rotation, or the daemon's unencrypted token. */
   token: string
   encrypted: boolean
   /** Kept without the system's encryption, as on Linux without a keyring. */
@@ -138,11 +139,11 @@ export async function readAccount(
   return null
 }
 
+type StoredToken = Pick<StoredAccount, 'token' | 'encrypted' | 'plainText'>
+export type SealRotation = (token: string) => Promise<StoredToken>
+
 /** The refresh token kept as the system can keep it. */
-export async function sealToken(
-  token: string,
-  cipher: IdentityCipher,
-): Promise<Pick<StoredAccount, 'token' | 'encrypted' | 'plainText'>> {
+export async function sealToken(token: string, cipher: IdentityCipher): Promise<StoredToken> {
   const encrypted = await cipher.available()
   return {
     token: encrypted ? (await cipher.encrypt(token)).toString('base64') : token,
@@ -151,8 +152,63 @@ export async function sealToken(
   }
 }
 
+// A colon cannot occur in the base64 ciphertext of a directly sealed token.
+const WRAPPED = 'rotation-v1:'
+const NONCE_BYTES = 12
+
+/**
+ * The server spends the old token on receipt. Secure a one-use key before sending it, so
+ * even a keyring that locks during the request cannot strand the replacement in memory.
+ */
+export async function prepareRotation(
+  cipher: IdentityCipher,
+  accountId: string,
+): Promise<SealRotation> {
+  // Only the daemon opts out. The desktop cipher throws if protection is unavailable.
+  if (!(await cipher.available())) return (token) => sealToken(token, cipher)
+  if (cipher.plainText()) throw new Error('System keyring unavailable')
+  const key = randomBytes(32)
+  const encoded = key.toString('base64')
+  const wrapped = await cipher.encrypt(encoded)
+  if (cipher.plainText() || (await cipher.decrypt(wrapped)).result !== encoded) {
+    throw new Error('System keyring unavailable')
+  }
+  const aes = await webCryptoPrimitives.aesGcm(key)
+  return async (token) => {
+    // Keep the existing file format whenever the keyring is still available.
+    const direct = await sealToken(token, cipher).catch(() => null)
+    if (direct && !direct.plainText) return direct
+    const nonce = randomBytes(NONCE_BYTES)
+    const body = await aes.seal(nonce, Buffer.from(token), Buffer.from(WRAPPED + accountId))
+    return {
+      token:
+        WRAPPED +
+        wrapped.toString('base64') +
+        ':' +
+        Buffer.concat([nonce, body]).toString('base64'),
+      encrypted: true,
+      plainText: false,
+    }
+  }
+}
+
 export async function openToken(stored: StoredAccount, cipher: IdentityCipher): Promise<string> {
   if (!stored.encrypted) return stored.token
+  if (stored.token.startsWith(WRAPPED)) {
+    const [wrapped, payload, extra] = stored.token.slice(WRAPPED.length).split(':')
+    if (!wrapped || !payload || extra !== undefined) throw new Error('Invalid token envelope')
+    const { result } = await cipher.decrypt(Buffer.from(wrapped, 'base64'))
+    const key = Buffer.from(result, 'base64')
+    if (key.length !== 32) throw new Error('Invalid rotation key')
+    const aes = await webCryptoPrimitives.aesGcm(key)
+    const data = Buffer.from(payload, 'base64')
+    const token = await aes.open(
+      data.subarray(0, NONCE_BYTES),
+      data.subarray(NONCE_BYTES),
+      Buffer.from(WRAPPED + stored.profile.id),
+    )
+    return Buffer.from(token).toString()
+  }
   const { result } = await cipher.decrypt(Buffer.from(stored.token, 'base64'))
   return result
 }

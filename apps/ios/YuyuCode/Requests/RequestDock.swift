@@ -115,7 +115,7 @@ struct RequestDock: View {
   /// A card that closes on its own when nobody answers, rather than denying.
   private var isSettings: Bool {
     switch request {
-    case .settings, .mcpChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
+    case .settings, .extensionChange, .mcpChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
     default: false
     }
   }
@@ -125,6 +125,8 @@ struct RequestDock: View {
     switch request {
     case .projectMcp(let entry):
       DockScroll { ProjectSettingsDock(entry: entry, agentName: agentName) }
+    case .extensionChange(let entry):
+      DockScroll { ExtensionPreview(entry: entry) }
     case .mcpChange(let entry):
       DockScroll { McpChangeDock(entry: entry, host: answerer.host) }
     case .botChange(let entry):
@@ -314,14 +316,14 @@ enum PermissionSubject {
   static func of(_ tool: ToolEntry, folder: String?) -> String {
     switch tool.toolKind {
     case .read, .edit, .delete, .move:
-      guard let path = tool.locations.first?.path else { return tool.title }
+      guard let path = tool.locations.first?.path else { return tool.displayTitle }
       // macOS reports /tmp as /private/tmp on one side or the other.
       let unprivate = { (p: String) in p.hasPrefix("/private/") ? String(p.dropFirst(8)) : p }
       let root = unprivate(folder ?? "")
       let file = unprivate(path)
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
     default:
-      return tool.rawInput ?? tool.title
+      return tool.rawInput ?? tool.displayTitle
     }
   }
 }

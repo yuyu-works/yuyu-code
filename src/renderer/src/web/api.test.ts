@@ -150,6 +150,26 @@ describe('webApi avatars and resync recovery', () => {
     })
   })
 
+  it('rejects two-way pairing locally in the web client', async () => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const fake = createFakeLink(async () => null)
+    const api = webApi(fake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    await expect(
+      api.hosts.requestTwoWay({ kind: 'host', id: 'a'.repeat(32) }),
+    ).rejects.toMatchObject({
+      code: 'unknown_method',
+    })
+    expect(fake.request).not.toHaveBeenCalled()
+  })
+
   it('bridges remote pairing and own-relay RPCs and pairing events over HostAdmin', async () => {
     stubBrowserGlobals()
     const { webApi } = await import('./api')

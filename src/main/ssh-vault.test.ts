@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { saveAndBindQuickSshCredential } from '@shared/ssh-vault'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
@@ -977,6 +978,64 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     }
   })
 
+  it('leaves SSH credentials read-only when the login keyring cannot be opened', async () => {
+    const file = sshSecretsFile(dir)
+    const load = (cipher: IdentityCipher) =>
+      SshSecretsStore.load({ file, cipher, changed: () => {}, log: createLogger('ssh-test') })
+    await (await load(fakeCipher())).set('test', { password: 'fake-original' })
+    const before = await readFile(file)
+    const locked = await load({
+      ...fakeCipher(),
+      decrypt: async () => {
+        throw new Error('Keyring locked')
+      },
+    })
+    expect(locked.has('test')).toBe(false)
+    await expect(locked.set('fresh', { password: 'fake-new' })).rejects.toThrow()
+    expect(await readFile(file)).toEqual(before)
+    expect((await load(fakeCipher())).get('test')).toEqual({ password: 'fake-original' })
+  })
+
+  it('keeps SSH credentials when the keyring locks during startup re-encryption', async () => {
+    const file = sshSecretsFile(dir)
+    const cipher = fakeCipher()
+    const options = { file, cipher, changed: () => {}, log: createLogger('ssh-test') }
+    const original = { password: 'fake-original' }
+    await (await SshSecretsStore.load(options)).set('test', original)
+    const before = await readFile(file)
+    let attempts = 0
+    const store = await SshSecretsStore.load({
+      ...options,
+      cipher: {
+        ...cipher,
+        decrypt: async (bytes) => ({ ...(await cipher.decrypt(bytes)), shouldReEncrypt: true }),
+        encrypt: async (plain) => {
+          if (++attempts === 1) throw new Error('Keyring locked')
+          return cipher.encrypt(plain)
+        },
+      },
+    })
+    expect(attempts).toBe(1)
+    expect(store.get('test')).toEqual(original)
+    expect(await readFile(file)).toEqual(before)
+    await store.set('new', { password: 'fake-new' })
+    const reopened = await SshSecretsStore.load(options)
+    expect(reopened.get('test')).toEqual(original)
+    expect(reopened.get('new')).toEqual({ password: 'fake-new' })
+  })
+
+  it('refuses to save SSH passwords with basic_text', async () => {
+    const file = sshSecretsFile(dir)
+    const secrets = await SshSecretsStore.load({
+      file,
+      cipher: { ...fakeCipher(), plainText: () => true },
+      changed: () => {},
+      log: createLogger('ssh-test'),
+    })
+    await expect(secrets.set('test', { password: 'fake-new' })).rejects.toThrow()
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('recovers SshSecretsStore write queue after transient encryption and atomic write failures', async () => {
     let failEncrypt = true
     const flakyCipher: IdentityCipher = {
@@ -1128,5 +1187,139 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     expect(reloaded.snapshot().servers.map((s) => s.alias)).toEqual(['prod-retry'])
     expect(reloaded.snapshot().credentials).toHaveLength(0)
+  })
+
+  it('avoids duplicate credentials when quick-add server binding fails and the user retries', async () => {
+    const secretsFile = sshSecretsFile(dir)
+    const vaultFile = sshVaultFile(dir)
+    const secrets = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-quick-bind'),
+    })
+    const vault = await SshVault.load({
+      file: vaultFile,
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-quick-bind'),
+    })
+
+    const savedServer = await vault.upsertServer({
+      alias: 'prod-quick',
+      host: '10.0.1.60',
+      username: 'deploy',
+      tier: 'standard',
+    })
+
+    const serverInput = {
+      id: savedServer.id,
+      alias: savedServer.alias,
+      host: savedServer.host,
+      port: savedServer.port,
+      username: savedServer.username,
+      groups: savedServer.groups,
+      tier: savedServer.tier,
+      note: savedServer.note,
+    }
+    const passwordInput = {
+      name: 'prod-quick',
+      authType: 'managed_password' as const,
+      password: 'initial-password',
+    }
+
+    // 1. Fail vault persistence on upsertServer right after upsertCredential succeeds.
+    const tmpBlocker = `${vaultFile}.tmp`
+    let blockNextServerWrite = true
+    const api = {
+      upsertCredential: (input: Parameters<SshVault['upsertCredential']>[0]) =>
+        vault.upsertCredential(input),
+      upsertServer: async (input: Parameters<SshVault['upsertServer']>[0]) => {
+        if (blockNextServerWrite) {
+          blockNextServerWrite = false
+          await mkdir(tmpBlocker)
+          try {
+            return await vault.upsertServer(input)
+          } finally {
+            await rm(tmpBlocker, { recursive: true, force: true })
+          }
+        }
+        return vault.upsertServer(input)
+      },
+    }
+
+    const first = await saveAndBindQuickSshCredential({
+      api,
+      credentialInput: passwordInput,
+      serverInput,
+    })
+    expect(first.ok).toBe(false)
+    if (first.ok || first.phase !== 'bind') throw new Error('expected first bind to fail')
+    expect(vault.snapshot().credentials).toHaveLength(1)
+    expect(vault.snapshot().credentials[0]?.id).toBe(first.savedCredential.id)
+    expect(
+      vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId,
+    ).toBeUndefined()
+
+    // 2. Retrying unchanged reuses the saved credential id and binds with no duplicate created.
+    const retry = await saveAndBindQuickSshCredential({
+      api,
+      credentialInput: passwordInput,
+      serverInput,
+      savedCredential: first.savedCredential,
+    })
+    expect(retry.ok).toBe(true)
+    if (!retry.ok) throw new Error('expected retry to bind existing credential')
+    expect(retry.credentialId).toBe(first.savedCredential.id)
+    expect(vault.snapshot().credentials).toHaveLength(1)
+    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
+      first.savedCredential.id,
+    )
+
+    // 3. Retrying with edited credential values updates the same credential in place.
+    const updatedInput = {
+      name: 'prod-quick-updated',
+      authType: 'managed_password' as const,
+      password: 'rotated-password',
+    }
+    const edited = await saveAndBindQuickSshCredential({
+      api,
+      credentialInput: updatedInput,
+      serverInput,
+      savedCredential: first.savedCredential,
+    })
+    expect(edited.ok).toBe(true)
+    if (!edited.ok) throw new Error('expected edited retry to update credential in place')
+    expect(edited.credentialId).toBe(first.savedCredential.id)
+    expect(vault.snapshot().credentials).toHaveLength(1)
+    expect(vault.snapshot().credentials[0]?.name).toBe('prod-quick-updated')
+    expect(secrets.get(first.savedCredential.id)).toEqual({ password: 'rotated-password' })
+
+    // 4. If the saved credential is deleted before an unchanged retry, it is recreated cleanly once.
+    await vault.deleteCredential(first.savedCredential.id)
+    const recovered = await saveAndBindQuickSshCredential({
+      api,
+      credentialInput: updatedInput,
+      serverInput,
+      savedCredential: edited.savedCredential,
+    })
+    expect(recovered.ok).toBe(true)
+    if (!recovered.ok) throw new Error('expected recovery after external credential deletion')
+    expect(recovered.credentialId).not.toBe(first.savedCredential.id)
+    expect(vault.snapshot().credentials).toHaveLength(1)
+    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
+      recovered.credentialId,
+    )
+
+    const reloaded = await SshVault.load({
+      file: vaultFile,
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-quick-bind-reload'),
+    })
+    expect(reloaded.snapshot().credentials).toHaveLength(1)
+    expect(reloaded.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
+      recovered.credentialId,
+    )
   })
 })

@@ -247,7 +247,7 @@ struct YuyuEventLine: View {
       let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
       switch ask {
       case "permission":
-        return clean.isEmpty ? String(localized: "asks for approval") : String(localized: "asks to approve: \(clean)")
+        return clean.isEmpty ? String(localized: "asks for approval") : String(localized: "asks to approve: \(YuyuBrand.toolTitle(clean))")
       case "question":
         return clean.isEmpty ? String(localized: "has a question") : String(localized: "asks: \(clean)")
       case "plan":

@@ -879,9 +879,15 @@ export function WorkflowBlueprint({
                 <div className="truncate text-ui font-semibold text-primary">{workflowLabel}</div>
                 <div className="truncate text-small text-tertiary">
                   {t('newSession.workflow.expandedSubtitle', {
-                    steps: workflow.steps.length,
-                    agents: summaryStats.agents.length,
-                    pauses: summaryStats.pauses,
+                    steps: t('newSession.workflow.stepCountShort', {
+                      count: workflow.steps.length,
+                    }),
+                    agents: t('newSession.workflow.agentCountSummary', {
+                      count: summaryStats.agents.length,
+                    }),
+                    pauses: t('newSession.workflow.manualGateCount', {
+                      count: summaryStats.pauses,
+                    }),
                   })}
                 </div>
               </div>

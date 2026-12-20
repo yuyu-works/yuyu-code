@@ -161,12 +161,75 @@ func TestSyncStoreFullLifecycleAndIsolation(t *testing.T) {
 	srv2 := httptest.NewServer(store2)
 	defer srv2.Close()
 
-	resp = doReq(t, srv2, http.MethodPost, "/v1/sync/reset", "krk_alice", nil, nil)
+	resp = doReq(t, srv2, http.MethodPost, "/v1/sync/reset", "krk_alice", nil, map[string]string{
+		"X-Sync-Vault-Generation": "1",
+	})
 	var resetOut map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&resetOut)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || int(resetOut["vaultGeneration"].(float64)) != 2 {
 		t.Fatalf("unexpected reset result: %d %+v", resp.StatusCode, resetOut)
+	}
+}
+
+func TestSyncStoreResetRequiresCurrentGeneration(t *testing.T) {
+	store, err := New(Options{Dir: t.TempDir(), Auth: mapAuth{"krk_a": "alice"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+
+	reset := func(target string, wantStatus int, wantError string, wantGeneration int) {
+		t.Helper()
+		headers := map[string]string{}
+		if target != "" {
+			headers["X-Sync-Vault-Generation"] = target
+		}
+		resp := doReq(t, srv, http.MethodPost, "/v1/sync/reset", "krk_a", nil, headers)
+		defer resp.Body.Close()
+		var reply struct {
+			Error           string `json:"error"`
+			VaultGeneration int    `json:"vaultGeneration"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != wantStatus || reply.Error != wantError || reply.VaultGeneration != wantGeneration {
+			t.Fatalf("reset targeting %q: got %d %+v, want %d %q generation %d", target, resp.StatusCode, reply, wantStatus, wantError, wantGeneration)
+		}
+	}
+
+	reset("1", http.StatusOK, "", 2)
+	const path = "/v1/sync/items/memory/replacement"
+	payload := []byte("new ciphertext")
+	resp := doReq(t, srv, http.MethodPut, path, "krk_a", payload, map[string]string{
+		"X-Sync-Schema-Version":   "1",
+		"X-Sync-Vault-Generation": "2",
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("put in generation 2: got %d", resp.StatusCode)
+	}
+
+	// A second device replays its reset after the first one has filled the new vault.
+	reset("1", http.StatusConflict, "vault_generation_mismatch", 2)
+	reset("3", http.StatusConflict, "vault_generation_mismatch", 2)
+	for _, target := range []string{"", "0", "-1", "invalid"} {
+		reset(target, http.StatusBadRequest, "invalid_request", 0)
+	}
+	resp = doReq(t, srv, http.MethodGet, path, "krk_a", nil, nil)
+	got, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.Equal(got, payload) {
+		t.Fatalf("read after refused resets: got %d %q, err %v", resp.StatusCode, got, err)
+	}
+
+	reset("2", http.StatusOK, "", 3)
+	resp = doReq(t, srv, http.MethodGet, path, "krk_a", nil, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("read after current reset: got %d, want 404", resp.StatusCode)
 	}
 }
 

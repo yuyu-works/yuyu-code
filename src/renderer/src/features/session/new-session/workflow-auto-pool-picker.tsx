@@ -255,6 +255,7 @@ export function AutoModelPoolPicker({
               <Glyph icon={Alert02Icon} size={13} className="mt-0.5 shrink-0" />
               <span>
                 {t('workflow.autoPool.pinConflictWarning', {
+                  count: preflight.pinConflicts.length,
                   steps: preflight.pinConflicts.map((c) => c.stepName).join(', '),
                 })}
               </span>

@@ -10,6 +10,7 @@ import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import type { IdentityCipher } from './remote-identity'
+import { canProtectSecrets, openSecretJson } from './secret-storage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const VERSION = 1
@@ -159,6 +160,7 @@ export class SshSecretsStore {
     _log: Logger,
     secrets: Record<string, SshCredentialSecret>,
     plainText: boolean,
+    readonly readOnly = false,
   ) {
     this.secrets = secrets
     this.plainText = plainText
@@ -171,8 +173,7 @@ export class SshSecretsStore {
     log: Logger
   }): Promise<SshSecretsStore> {
     const read = await readJsonFile(options.file)
-    const canEncrypt = options.cipher ? await options.cipher.available() : false
-    const defaultPlainText = !canEncrypt || (options.cipher?.plainText() ?? true)
+    const defaultPlainText = !options.cipher
 
     if (read.kind === 'missing') {
       return new SshSecretsStore(
@@ -196,17 +197,22 @@ export class SshSecretsStore {
       let shouldReEncrypt = false
 
       if (encrypted) {
-        if (typeof payload === 'string' && payload.length <= MAX_SEALED_CHARS && options.cipher) {
-          try {
-            const dec = await options.cipher.decrypt(Buffer.from(payload, 'base64'))
-            shouldReEncrypt = dec.shouldReEncrypt
-            decoded = sanitizeSecretsMap(JSON.parse(dec.result) as unknown)
-          } catch (error) {
-            options.log.error('Could not decrypt ssh-secrets.json', error)
-            throw new Error('Could not decrypt SSH credentials from system keychain.', {
-              cause: error,
-            })
-          }
+        const opened = await openSecretJson(options.cipher, payload, MAX_SEALED_CHARS)
+        if (opened.kind === 'unavailable') {
+          options.log.warn('System keyring unavailable. Keeping ssh-secrets.json read-only.')
+          return new SshSecretsStore(
+            options.file,
+            options.cipher,
+            options.changed,
+            options.log,
+            {},
+            false,
+            true,
+          )
+        }
+        if (opened.kind === 'ok') {
+          shouldReEncrypt = opened.shouldReEncrypt
+          decoded = sanitizeSecretsMap(opened.value)
         }
       } else {
         decoded = sanitizeSecretsMap(payload)
@@ -221,7 +227,13 @@ export class SshSecretsStore {
           decoded,
           !encrypted || read.value.plainText === true,
         )
-        if (shouldReEncrypt) await store.persist()
+        if (shouldReEncrypt) {
+          try {
+            await store.persist()
+          } catch {
+            options.log.warn('Could not re-encrypt ssh-secrets.json. Keeping the original file.')
+          }
+        }
         return store
       }
     }
@@ -347,28 +359,29 @@ export class SshSecretsStore {
 
   private persist(): Promise<void> {
     const write = this.writeQueue.then(async () => {
+      if (this.readOnly || (this.cipher && !(await canProtectSecrets(this.cipher)))) {
+        throw new Error('System keyring unavailable')
+      }
       this.landed = false
-      const canEncrypt = this.cipher ? await this.cipher.available() : false
-      this.plainText = !canEncrypt || (this.cipher?.plainText() ?? true)
-      const data: SecretsFile =
-        canEncrypt && this.cipher
-          ? {
-              version: VERSION,
-              encrypted: true,
-              plainText: this.plainText,
-              payload: (await this.cipher.encrypt(JSON.stringify(this.secrets))).toString('base64'),
-            }
-          : {
-              version: VERSION,
-              encrypted: false,
-              plainText: true,
-              payload: this.secrets,
-            }
+      const data: SecretsFile = this.cipher
+        ? {
+            version: VERSION,
+            encrypted: true,
+            plainText: false,
+            payload: (await this.cipher.encrypt(JSON.stringify(this.secrets))).toString('base64'),
+          }
+        : {
+            version: VERSION,
+            encrypted: false,
+            plainText: true,
+            payload: this.secrets,
+          }
       await writeFileAtomic(
         this.file,
         `${JSON.stringify(stamped(this.file, data), null, 2)}\n`,
         FILE_MODE,
       )
+      this.plainText = data.plainText
       this.landed = true
     })
     // A failed write must not stop the next one, which holds its change too.

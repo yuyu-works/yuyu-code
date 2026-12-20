@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.content.Intent
@@ -426,7 +427,7 @@ fun BotChatScreen(
             out.add(
                 BotWorkApprovalItem(
                     key = "req:${req.id}",
-                    title = req.waitingTitle?.takeIf { it.isNotBlank() }
+                    title = req.waitingTitle?.let { McpCall.displayTitle(it) }?.takeIf { it.isNotBlank() }
                         ?: req.title.ifBlank { req.projectName.ifBlank { YuyuStrings.t("Waiting for approval") } },
                     projectName = req.projectName.ifBlank { req.projectPath.substringAfterLast('/') },
                     hostName = req.targetHostName.ifBlank { targetHost?.state?.value?.name ?: hostState.name },
@@ -2038,6 +2039,7 @@ fun BotChatScreen(
                                         }
 
                                         is ThreadEntry.DeviceAccess,
+                                        is ThreadEntry.ExtensionChange,
                                         is ThreadEntry.ProjectMcp,
                                         is ThreadEntry.HostRequest,
                                         is ThreadEntry.Memory,

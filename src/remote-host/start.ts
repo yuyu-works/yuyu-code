@@ -3,6 +3,8 @@
 // over or taken by the direct listener; in the desktop app it also connects to other hosts as a
 // device. index.ts runs it in Electron's utility process, node-main.ts under Node.js.
 
+import { TwoWayPairing } from './two-way'
+import { isTwoWayTarget, type TwoWayResult } from '@shared/remote/two-way'
 import { DAEMON_GRANT_TIMEOUT_MS, PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import os from 'node:os'
 import path from 'node:path'
@@ -572,6 +574,13 @@ export function startRemoteHost(
   let regions: RemoteRegions | null = null
   // What serves devices now, for the regions to reach.
   let live: Serving | null = null
+  const twoWay = new TwoWayPairing({
+    client: () => client,
+    server: () => live?.server ?? null,
+    own: () => live?.ownHost() ?? null,
+    prompt: (prompt) => send({ type: 'remote-host:two-way-prompt', prompt }),
+    revokedWhileDisabled: (hostId) => send({ type: 'remote-host:two-way-revoked', hostId }),
+  })
   let hostRelayId: string | null = null
   // Serialized snapshot last sent in `remote-host:hosts`, to skip no-op relay-node broadcasts.
   let lastRelayNodesKey = ''
@@ -1161,6 +1170,7 @@ export function startRemoteHost(
       relay: onRelay,
       relayId: () => relayId,
       peers: peerSystem,
+      ...(init?.twoWay && client ? { twoWay } : {}),
       reverseHosts: () => init?.reverseHosts === true && client !== null,
       ...(daemonInfo
         ? {
@@ -1254,6 +1264,24 @@ export function startRemoteHost(
             log,
           })
         : null
+    // Revocations must take effect even if the outbound client could not start.
+    // Do this before enabling listeners or relays, while no peer can reconnect.
+    if (init?.twoWay) {
+      const hosts =
+        client?.options.hosts ??
+        (await HostStore.load(userDataPath, log).catch((error: unknown) => {
+          log('warn', `Cannot read host revocations: ${(error as Error).message}`)
+          return null
+        }))
+      if (hosts?.hasSnapshot) await twoWay.reconcile(server, hosts)
+      else {
+        for (const device of devices.list()) {
+          if (device.twoWayHostId) server.suspendedLinks.add(device.id)
+        }
+        if (server.suspendedLinks.size)
+          log('warn', 'Linked devices cannot connect until host revocations can be checked')
+      }
+    }
     notifications?.setWaiting(waiting)
     if (liveActivity) notifications?.setActivity(liveActivity)
     if (present !== null) notifications?.setPresent(present)
@@ -1623,6 +1651,7 @@ export function startRemoteHost(
   ): Promise<null> {
     liveActivity = null
     if (!current) return null
+    twoWay.cancel()
     if (live === current) live = null
     userForwards.dropActive('Remote access stopped')
     current.notifications?.stop()
@@ -1687,6 +1716,7 @@ export function startRemoteHost(
         }
       },
       pairing: (pairId, pairing) => send({ type: 'remote-host:host-pairing', pairId, pairing }),
+      ...(init?.twoWay ? { twoWay } : {}),
       reverse: {
         own: () => live?.ownHost() ?? null,
         grant: async (grant) => {
@@ -2070,6 +2100,30 @@ export function startRemoteHost(
         if (!answered) reply(false)
         break
       }
+      case 'remote-host:two-way': {
+        const { requestId, target } = message
+        const reply = (result: TwoWayResult) =>
+          send({ type: 'remote-host:two-way-result', requestId, result })
+        if (!init?.twoWay || !isTwoWayTarget(target)) reply('unsupported')
+        else if (
+          !withServing(
+            () => twoWay.request(target).then(reply, () => reply('failed')),
+            () => reply('disabled'),
+          )
+        )
+          reply('disabled')
+        break
+      }
+      case 'remote-host:two-way-answer': {
+        const { requestId, allow } = message
+        if (allow === true)
+          withServing(
+            () => twoWay.answer(requestId, true),
+            () => twoWay.answer(requestId, false),
+          )
+        else twoWay.answer(requestId, false)
+        break
+      }
       case 'remote-host:add-reverse-host': {
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
@@ -2137,6 +2191,7 @@ export function startRemoteHost(
         const next = isAccountId(message.account) ? message.account : null
         const epoch = message.daemonEpoch ?? null
         if (next === account && epoch === daemonEpoch) break
+        twoWay.cancel()
         daemonEpoch = epoch
         if (next === account) break
         account = next
@@ -2500,7 +2555,11 @@ export function startRemoteHost(
         const started = withServing(
           async ({ server: s }) => {
             try {
-              const renamed = await s.renameDevice(id, name, 'owner')
+              const renamed = await s.renameDevice(
+                id,
+                name,
+                message.by === 'device' ? 'device' : 'owner',
+              )
               if (!renamed) {
                 log('warn', 'A device to rename was not there or its name was not one')
               }
@@ -2786,7 +2845,16 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:remove-host':
-        if (typeof message.id === 'string') withClient((c) => c.remove(message.id))
+        if (typeof message.id === 'string') {
+          withClient((c) => {
+            // A fresh pairing may have replaced a revocation while main owned the devices.
+            if (message.ifRemoved) {
+              if (c.statusOf(message.id)?.removed) return c.remove(message.id, false)
+              return c.options.hosts.finishRevocations([message.id])
+            }
+            return c.remove(message.id)
+          })
+        }
         break
       case 'remote-host:manage-ssh': {
         const { requestId, id } = message

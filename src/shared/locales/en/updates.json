@@ -139,8 +139,6 @@
   },
   "dialog": {
     "title": "Kettu {{version}} is ready",
-    "versionCount_one": "{{count}} release",
-    "versionCount_other": "{{count}} releases",
     "note": "Your sessions and drafts come back after the restart.",
     "working": "These sessions are still working:",
     "running": "Restarting stops these:",
@@ -171,7 +169,6 @@
     "title": "Kettu {{version}}",
     "rangeTitle": "What’s new in Kettu",
     "installedBadge": "Installed",
-    "latestBadge": "Latest",
     "readyMeta": "Ready to install on restart",
     "publishedOn": "Released {{date}}",
     "releaseCount_one": "{{count}} release",
@@ -187,11 +184,6 @@
     "loadingMeta": "Loading release notes for v{{version}}…",
     "loadingRangeMeta": "Loading updates from v{{from}} to v{{version}}…",
     "errorMeta": "v{{version}} · Couldn’t load release notes",
-    "tags": {
-      "added": "New",
-      "improved": "Improved",
-      "fixed": "Fixed"
-    },
     "filters": {
       "label": "Filter release notes",
       "all": "All",
@@ -237,16 +229,6 @@
     "errorLoadBodyPending": "Could not reach the download service or GitHub (using your current proxy settings). The downloaded update is still ready to install.",
     "retry": "Retry",
     "openPrHint": "Open #{{number}} on GitHub",
-    "details": "Details",
-    "detailsAria": "View full GitHub release notes for v{{version}}",
-    "expandVersion": "Expand v{{version}} release notes",
-    "collapseVersion": "Collapse v{{version}} release notes",
-    "itemCount_one": "{{count}} change",
-    "itemCount_other": "{{count}} changes",
-    "partialNotice": "Showing available cached release summaries. View full history on ",
-    "truncatedNotice": "Showing the latest {{count}} releases in this range. View all intermediate releases on ",
-    "compareLink": "GitHub Compare v{{from}}…v{{to}}",
-    "allReleasesLink": "GitHub Releases",
     "footnotePrefix": "Full technical details and checksums on ",
     "footnoteLink": "GitHub Release v{{version}}",
     "footnoteSuffix": ". Links only open in your browser when clicked.",
@@ -460,7 +442,9 @@
     "updateCount_other": "{{count}} updates available",
     "reviewAndUpdates": "{{review}} · {{updates}}",
     "deferredOnly_one": "1 update queued after disconnect",
-    "deferredOnly_other": "{{count}} updates queued after disconnect"
+    "deferredOnly_other": "{{count}} updates queued after disconnect",
+    "showAll": "Show all",
+    "showFewer": "Show fewer"
   },
   "browserExtension": {
     "name": "Browser extension",
