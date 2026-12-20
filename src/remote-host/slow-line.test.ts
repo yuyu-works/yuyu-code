@@ -1,0 +1,254 @@
+// A connection that is slow but works while it carries what takes longer than either side waits for
+// a sign of life: it stays, with the desktop's client and the browser's, and carries it once.
+
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, type TestContext } from 'vitest'
+import type { PortChannel } from '@shared/port-channel'
+import {
+  BEAT_MS,
+  DEVICE_KEEPALIVE,
+  HOST_KEEPALIVE,
+  type KeepaliveTimings,
+} from '@shared/remote/keepalive'
+import { hello, HostLink } from '@shared/remote/link'
+import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
+import type { Transport } from '@shared/remote/transport'
+import { ActivityLog } from './activity'
+import { HostClient } from './client'
+import { DeviceStore } from './devices'
+import { HostStore } from './hosts'
+import { PairingCodes } from './pairing'
+import { RemoteServer } from './server'
+import { clearUploads } from './uploads'
+import { memoryPorts, memoryTransports } from './testing/memory'
+import { shaped } from './testing/shaped'
+
+/** The tests play a line of 20 KiB/s, and how long each side waits on it, this much faster. */
+const FASTER = 10
+const SLOW = { bytesPerSec: 20 * 1024 * FASTER }
+/** A line on which a single frame takes longer than a device waits for an answer. */
+const SLOWER = { bytesPerSec: 12 * 1024 * FASTER }
+const faster = (timings: KeepaliveTimings): KeepaliveTimings => ({
+  quietMs: timings.quietMs / FASTER,
+  answerMs: timings.answerMs / FASTER,
+  ...(timings.waitingQuietMs ? { waitingQuietMs: timings.waitingQuietMs / FASTER } : {}),
+  ...(timings.waitingAnswerMs ? { waitingAnswerMs: timings.waitingAnswerMs / FASTER } : {}),
+  beatMs: BEAT_MS / FASTER,
+})
+
+/** On its way for 25 s, longer than either side waits. */
+const LONG = 512 * 1024
+
+const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
+const digest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+/** Text that compression brings back to LONG. */
+const longText = (): string => base64(randomBytes(LONG))
+const log = (): void => {}
+
+interface Client {
+  start(): Promise<void>
+  stop(): Promise<void> | void
+  request(method: string, params: unknown): Promise<unknown>
+  /** The agent host's events, as they came. */
+  events: unknown[]
+}
+
+interface ClientOptions {
+  dir: string
+  key: KeyPair
+  hostKey: Uint8Array
+  connect: () => Promise<Transport>
+}
+
+async function desktop({ dir, key, hostKey, connect }: ClientOptions): Promise<Client> {
+  const hosts = await HostStore.load(path.join(dir, 'client'), log)
+  await hosts.add({
+    publicKey: base64(hostKey),
+    name: 'Studio',
+    platform: 'darwin',
+    version: '1.0.0-test',
+    addresses: [{ host: '192.168.1.8', port: 47821 }],
+    deviceName: 'Laptop',
+  })
+  const [port, main] = memoryPorts()
+  const events: unknown[] = []
+  const answers = new Map<unknown, (message: Record<string, unknown>) => void>()
+  main.onMessage((data) => {
+    const message = data as Record<string, unknown>
+    if (message.type === 'event') events.push(message.event)
+    else answers.get(message.id)?.(message)
+  })
+  const client = new HostClient({
+    key,
+    hosts,
+    client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS' },
+    name: () => 'Laptop',
+    openMainPort: async () => port,
+    changed: () => {},
+    pairing: () => {},
+    log,
+    networkCheckMs: null,
+    keepalive: faster(DEVICE_KEEPALIVE),
+    connect,
+  })
+  let id = 0
+  return {
+    events,
+    start: async () => {
+      client.start()
+      await expect.poll(() => client.list()[0]?.connection.state).toBe('online')
+    },
+    stop: () => client.stop(),
+    request: (method, params) =>
+      new Promise((resolve, reject) => {
+        answers.set(++id, (message) =>
+          message.type === 'response' ? resolve(message.result) : reject(message.error),
+        )
+        main.send({ type: 'request', id, method, params })
+      }),
+  }
+}
+
+async function browser({ key, hostKey, connect }: ClientOptions): Promise<Client> {
+  const link = new HostLink({
+    dial: connect,
+    hostKey,
+    key,
+    hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'Chrome' }),
+    keepalive: faster(DEVICE_KEEPALIVE),
+  })
+  const events: unknown[] = []
+  link.onHostEvent((event) => events.push(event))
+  return {
+    events,
+    start: async () => {
+      link.start()
+      await expect.poll(() => link.state.kind).toBe('connected')
+    },
+    stop: () => link.stop(),
+    request: (method, params) => link.request(method, params),
+  }
+}
+
+/** A client on a slow line to a host whose agent host answers as `answer` does. */
+async function connect(
+  { onTestFinished }: TestContext,
+  make: (options: ClientOptions) => Promise<Client>,
+  answer: (agent: PortChannel, request: { id: number; params: unknown }) => void = () => {},
+  line = SLOW,
+) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-slow-line-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  await clearUploads(path.join(dir, 'uploads'))
+  const hostKey = await generateKeyPair()
+  const key = await generateKeyPair()
+  const devices = await DeviceStore.load(dir, log)
+  await devices.add({
+    publicKey: base64(key.publicKey),
+    name: 'Laptop',
+    kind: 'desktop',
+    platform: 'macOS',
+    model: '',
+  })
+  const agents: PortChannel[] = []
+  const server = new RemoteServer({
+    staticKey: hostKey,
+    devices,
+    activity: await ActivityLog.load(dir, log),
+    pairing: new PairingCodes({ hostKey: hostKey.publicKey, addresses: () => [], send: () => {} }),
+    host: { name: 'Studio', platform: 'darwin', version: '1.0.0-test' },
+    uploads: path.join(dir, 'uploads'),
+    keepalive: faster(HOST_KEEPALIVE),
+    openAgentPort: async () => {
+      const [port, agent] = memoryPorts()
+      agent.onMessage((message) => {
+        const request = message as { type: string; id: number; params: unknown }
+        if (request.type === 'request') answer(agent, request)
+      })
+      agents.push(agent)
+      return port
+    },
+    changed: () => {},
+    log,
+  })
+  onTestFinished(() => server.stop('stopping'))
+  let connections = 0
+  const client = await make({
+    dir,
+    key,
+    hostKey: hostKey.publicKey,
+    connect: async () => {
+      connections++
+      const [deviceEnd, hostEnd] = memoryTransports()
+      server.accept(shaped(hostEnd, line), 'direct')
+      return shaped(deviceEnd, line)
+    },
+  })
+  onTestFinished(() => client.stop())
+  await client.start()
+  return { client, agent: agents[0]!, connections: () => connections }
+}
+
+describe.each([
+  { name: 'desktop', make: desktop },
+  { name: 'browser', make: browser },
+])("a slow line to the $name's client", ({ make }) => {
+  it.concurrent('stays while a long event comes in', { timeout: 20_000 }, async (context) => {
+    const { client, agent, connections } = await connect(context, make)
+    const event = { type: 'test.long', text: longText() }
+    agent.send({ type: 'event', event })
+    await expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
+    expect(connections()).toBe(1)
+  })
+
+  it.concurrent('lets what is short pass a long answer', { timeout: 20_000 }, async (context) => {
+    const text = longText()
+    const short = { type: 'test.short' }
+    const { client, connections } = await connect(context, make, (agent, { id }) => {
+      agent.send({ type: 'response', id, result: { text } })
+      agent.send({ type: 'event', event: short })
+    })
+    const result = await client.request('test.long', {})
+    expect(client.events).toEqual([short])
+    expect(result).toEqual({ text })
+    expect(connections()).toBe(1)
+  })
+
+  it.concurrent('carries a long upload once', { timeout: 20_000 }, async (context) => {
+    const { client, connections } = await connect(context, make, (agent, { id, params }) => {
+      const { data } = params as { data: ArrayBuffer }
+      agent.send({ type: 'response', id, result: digest(new Uint8Array(data)) })
+    })
+    const data = new Uint8Array(randomBytes(LONG))
+    await expect(client.request('test.upload', { data: data.buffer })).resolves.toBe(digest(data))
+    expect(connections()).toBe(1)
+  })
+
+  it.concurrent(
+    'carries an upload and the long request for it once',
+    { timeout: 20_000 },
+    async (context) => {
+      // As a picture goes, with its thumbnail in the request: its first frame comes a while after
+      // the upload's end.
+      const { client, connections } = await connect(
+        context,
+        make,
+        (agent, { id, params }) => {
+          const { data, thumb } = params as { data: ArrayBuffer; thumb: string }
+          agent.send({ type: 'response', id, result: [digest(new Uint8Array(data)), thumb.length] })
+        },
+        SLOWER,
+      )
+      const data = new Uint8Array(randomBytes(LONG / 2))
+      const thumb = base64(randomBytes(LONG / 4))
+      await expect(client.request('test.upload', { data: data.buffer, thumb })).resolves.toEqual([
+        digest(data),
+        thumb.length,
+      ])
+      expect(connections()).toBe(1)
+    },
+  )
+})

@@ -41,6 +41,7 @@ function channelOf(kept: Route): DeviceChannel {
     handshakeMs: 1,
     onMessage: () => {},
     onBytes: () => {},
+    onPart: () => {},
     closed: new Promise(() => {}),
     send: async (value) => void kept.sent.push(value),
     sendBytes: async () => {},

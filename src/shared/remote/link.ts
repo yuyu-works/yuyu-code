@@ -10,7 +10,7 @@
 
 import type { PortError, PortErrorCode } from '../port-rpc'
 import { Acknowledger } from './acks'
-import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
+import { BYTES_PER_FRAME, readJson, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
@@ -50,6 +50,7 @@ import {
   IMAGE_REFS_FEATURE,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
+  RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
   STRUCTURED_DIFF_FEATURE,
@@ -318,14 +319,15 @@ export function hello(
     client,
     ...(device ? { device } : {}),
     // The web client loads stored images by hash, expands digested tool calls on demand,
-    // applies incremental tool outputs, renders structured diff hunks natively, and watches
-    // the device list only while a device list view is visible.
+    // applies incremental tool outputs, renders structured diff hunks natively, watches the
+    // device list only while a device list view is visible, and takes long answers as streams.
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
       DEVICE_LIST_WATCH_FEATURE,
+      RESPONSE_STREAM_FEATURE,
     ],
     ...(account ? { account } : {}),
   }
@@ -921,6 +923,7 @@ export class HostLink {
           session.pingedAt = Date.now()
           void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
         },
+        beat: () => void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {}),
         earlyCompare: () => {
           if (this.session === session && !this.stopped) void this.compareEarly(session)
         },
@@ -957,6 +960,7 @@ export class HostLink {
     }
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
+    opened.channel.onPart(() => session.keepalive?.coming())
     void opened.channel.closed.then(() => this.ended(session))
     if (resumable(session) && this.paceMs !== 0) {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)
@@ -1433,11 +1437,15 @@ export class HostLink {
       return
     }
     switch (message.type) {
-      case 'response': {
+      case 'response':
+      case 'response.stream': {
         const outgoing = this.takeOutgoing(message.id)
         if (!outgoing) return
         // Registered now, before the bytes that follow the result on the channel.
-        const done = this.withDownloads(message.result, 0, outgoing.streams)
+        const done =
+          message.type === 'response'
+            ? this.withDownloads(message.result, 0, outgoing.streams)
+            : this.streamedResult(message, outgoing.streams)
         if (outgoing.aborted) {
           for (const stream of outgoing.streams) this.cancelDownload(stream)
           done.catch(() => {})
@@ -1521,6 +1529,22 @@ export class HostLink {
     if (!outgoing) return null
     this.settle(outgoing)
     return outgoing
+  }
+
+  /** A long answer, whose JSON comes as the stream that `header` names. */
+  private async streamedResult(
+    header: Record<string, unknown>,
+    streams: number[],
+  ): Promise<unknown> {
+    const ref = { $stream: header.stream, size: header.size }
+    const { encoding } = header
+    const malformed = linkError('internal', 'The host sent a malformed answer')
+    if (!isStreamRef(ref) || (encoding !== undefined && encoding !== 'deflate')) throw malformed
+    const body = new Uint8Array((await this.withDownloads(ref, 0, streams)) as ArrayBuffer)
+    if (body.length !== ref.size) throw malformed
+    return readJson(body, encoding === 'deflate').catch(() => {
+      throw malformed
+    })
   }
 
   /**

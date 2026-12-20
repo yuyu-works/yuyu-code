@@ -611,6 +611,7 @@ class HostSession {
       this.keepalive?.heard()
       this.pass({ kind: 'bytes', stream, data })
     })
+    this.channel.onPart(() => this.keepalive?.coming())
     void this.channel.closed.then(() => this.end())
   }
 
@@ -741,6 +742,7 @@ class HostSession {
             this.pingedAt = Date.now()
             this.send({ type: 'ping' } satisfies Ping)
           },
+          beat: () => this.send({ type: 'ping' } satisfies Ping),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
