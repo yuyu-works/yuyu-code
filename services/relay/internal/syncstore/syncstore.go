@@ -405,6 +405,7 @@ func (s *Store) handleStatus(w http.ResponseWriter, st *namespaceState, now time
 	}
 	count, used := st.statsLocked(nowMs)
 	gen := st.index.Generation
+	cursor := st.index.NextRevision
 	updatedAt := st.index.UpdatedAt
 	st.mu.Unlock()
 
@@ -416,6 +417,7 @@ func (s *Store) handleStatus(w http.ResponseWriter, st *namespaceState, now time
 		"enabled":         true,
 		"pro":             true,
 		"vaultGeneration": gen,
+		"cursor":          cursor,
 		"usedBytes":       used,
 		"quotaBytes":      quotaOut,
 		"itemCount":       count,

@@ -437,6 +437,8 @@ interface SyncRound {
   rerun: false | 'write' | 'folder'
   /** The cursor may not move past this revision, since something above it did not land. */
   holdBelow: number | null
+  /** An older relay's list also supplies the cursor needed to open the vault. */
+  earlyList?: { since: number; list: Awaited<ReturnType<SyncStorageBackend['list']>> }
   peerChanges: SyncPeerChangeEntry[]
   deferredSettings: Set<string>
 }
@@ -2235,7 +2237,10 @@ export class ConfigSyncManager {
       const relearn = this.coverNewDomains(round.state)
       this.reconcileLocal(round, first, { includeUnknown: false, relearn })
 
-      const list = await this.backend.list({ since: round.state.cursor, includeDeleted: true })
+      const list =
+        round.earlyList?.since === round.state.cursor
+          ? round.earlyList.list
+          : await this.backend.list({ since: round.state.cursor, includeDeleted: true })
       if (list.vaultGeneration > 0 && list.vaultGeneration !== round.state.vaultGeneration) {
         const result = this.generationMismatch(round, list.vaultGeneration)
         return { result, rerun: false }
@@ -2368,7 +2373,17 @@ export class ConfigSyncManager {
     const known = state.vaultGeneration > 0
     const replaced =
       known && status.vaultGeneration > 0 && status.vaultGeneration !== state.vaultGeneration
-    if (replaced || (known && isAheadOf(state, status.cursor))) {
+    let cursor = status.cursor
+    if (known && !replaced && cursor === null) {
+      const since = state.cursor
+      const list = await this.backend.list({ since, includeDeleted: true })
+      if (list.vaultGeneration !== status.vaultGeneration) {
+        return this.generationMismatch(round, list.vaultGeneration)
+      }
+      round.earlyList = { since, list }
+      cursor = list.nextCursor
+    }
+    if (replaced || (known && cursor !== null && isAheadOf(state, cursor))) {
       if (!options.acceptGenerationReset) {
         return this.generationMismatch(round, status.vaultGeneration)
       }

@@ -6,6 +6,7 @@ import {
   CONFIG_SYNC_SCHEMA_VERSION,
   encodeSyncItemId,
   isConfigSyncDomain,
+  isOwnRelaySyncBackendId,
   type ConfigSyncDomain,
   type SyncDeleteResult,
   type SyncPutResult,
@@ -359,11 +360,12 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
       }
     }
     if (!res.ok || !body) throw this.failure('status', res, body)
+    const fallbackCursor = isOwnRelaySyncBackendId(this.id) ? null : 0
     return {
       enabled: body.enabled ?? true,
       ...(body.proRequired ? { proRequired: true } : {}),
       vaultGeneration: typeof body.vaultGeneration === 'number' ? body.vaultGeneration : 1,
-      cursor: typeof body.cursor === 'number' ? body.cursor : 0,
+      cursor: typeof body.cursor === 'number' ? body.cursor : fallbackCursor,
       usedBytes: typeof body.usedBytes === 'number' ? body.usedBytes : 0,
       quotaBytes: typeof body.quotaBytes === 'number' ? body.quotaBytes : null,
       ...(typeof body.itemCount === 'number' ? { itemCount: body.itemCount } : {}),
@@ -387,6 +389,15 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     const res = await this.request(`/items${suffix}`, { method: 'GET' })
     const body = readJson(res) as (ParsedBody & { nextCursor?: number; items?: unknown[] }) | null
     if (!res.ok || !body) throw this.failure('list', res, body)
+    // A relay's list may be the only evidence of its progress. Never substitute our own.
+    if (
+      isOwnRelaySyncBackendId(this.id) &&
+      (body.nextCursor === undefined ||
+        !Number.isSafeInteger(body.nextCursor) ||
+        body.nextCursor < 0)
+    ) {
+      throw new SyncBackendError('http_error', 'Missing or invalid relay sync cursor')
+    }
     const items: SyncRemoteItemMeta[] = []
     for (const raw of Array.isArray(body.items) ? body.items : []) {
       if (!raw || typeof raw !== 'object') continue

@@ -4,7 +4,7 @@
 import { access, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { resolveSyncPageMode } from '@shared/config-sync'
+import { encodeSyncItemId, resolveSyncPageMode } from '@shared/config-sync'
 import type { SyncPeerChangeNotification, SyncPeerNotifier } from '@shared/config-sync'
 import { encodeRecoveryCode, generateMasterKey } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
@@ -125,6 +125,117 @@ describe('setting up a key', () => {
       expect(await computer.names()).toEqual(['from-0.md', 'from-1.md'])
     }
     for (const sync of services) sync.stop()
+  })
+})
+
+describe('a self-hosted relay without a status cursor', () => {
+  async function setup() {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    const start = () =>
+      service(
+        computer,
+        gateway,
+        { id: 'acc' },
+        {
+          createBackend: undefined,
+          getOwnRelaySyncConfig: () => ({
+            url: gateway.baseUrl + '/api',
+            pin: null,
+            supportsSync: true,
+            getAccessKey: async () => gateway.tokenOf('acc'),
+            fetch: async (url, init) => {
+              const headers = new Headers(init?.headers)
+              headers.set('X-Sync-Account', 'acc')
+              const response = await gateway.fetch(url, { ...init, headers })
+              if (!String(url).endsWith('/status')) return response
+              const status = (await response.json()) as { cursor?: number }
+              delete status.cursor
+              return Response.json(status)
+            },
+          }),
+        },
+      )
+    const sync = start()
+    await sync.setBackend('own-relay')
+    await computer.write('kept', 'original')
+    const { state } = await sync.enableFresh()
+    expect(state.status).toBe('idle')
+    return { gateway, computer, start, sync, state }
+  }
+
+  it.each(['turning sync off', 'an interrupted reset'])(
+    'resumes with the original key after %s',
+    async (reason) => {
+      const { gateway, computer, start, sync, state } = await setup()
+      let resumed = sync
+      if (reason === 'turning sync off') {
+        await sync.setEnabled(false)
+      } else {
+        gateway.offline = true
+        await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_unconfirmed' })
+        sync.stop()
+        gateway.offline = false
+        gateway.requests.length = 0
+        resumed = start()
+        await resumed.start()
+        expect(gateway.requests.map(({ step }) => step)).toEqual(['status'])
+      }
+      try {
+        expect((await resumed.getState()).enabled).toBe(false)
+        await computer.write('kept', 'edited')
+        gateway.requests.length = 0
+        expect(await resumed.setEnabled(true)).toMatchObject({
+          status: 'idle',
+          keyFingerprint: state.keyFingerprint,
+          vaultGeneration: state.vaultGeneration,
+          conflicts: [],
+        })
+        expect(gateway.writes('acc')).toEqual([`PUT ${encodeSyncItemId('command:kept')}`])
+        expect(gateway.requests.filter(({ step }) => step === 'list')).toHaveLength(1)
+        expect((await resumed.syncNow()).status).toBe('idle')
+        expect(await computer.read('kept')).toBe('edited')
+      } finally {
+        resumed.stop()
+      }
+    },
+  )
+
+  it('does not write if neither response gives the relay cursor', async () => {
+    const { gateway, computer, sync, state } = await setup()
+    try {
+      await computer.write('kept', 'edited')
+      gateway.requests.length = 0
+      gateway.fault = ({ step }) =>
+        step === 'list'
+          ? { status: 200, extra: { vaultGeneration: state.vaultGeneration, items: [] } }
+          : null
+      expect((await sync.syncNow()).status).toBe('error')
+      expect(gateway.writes('acc')).toEqual([])
+    } finally {
+      sync.stop()
+    }
+  })
+
+  it('still stops when the relay loses revisions in the same generation', async () => {
+    const { gateway, computer, sync } = await setup()
+    try {
+      const older = gateway.snapshot('acc')
+      await computer.write('kept', 'edited')
+      expect((await sync.syncNow()).status).toBe('idle')
+      gateway.restore('acc', older)
+      gateway.requests.length = 0
+      expect((await sync.syncNow()).status).toBe('generation_mismatch')
+      expect(gateway.writes('acc')).toEqual([])
+      expect(await computer.read('kept')).toBe('edited')
+
+      // Confirmation rewinds the local cursor. The earlier incremental list no longer covers it.
+      gateway.requests.length = 0
+      expect((await sync.confirmSync('generation')).status).toBe('idle')
+      expect(gateway.requests.some(({ step }) => step === 'get')).toBe(true)
+    } finally {
+      sync.stop()
+    }
   })
 })
 
