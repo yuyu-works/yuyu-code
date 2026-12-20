@@ -27,8 +27,8 @@ data class PastedText(
 )
 
 /**
- * A message the user sent that has not reached its session: held while the computer is away, or
- * not taken, with why.
+ * A message the computer has not answered: on its way, held while the computer is away, or not
+ * taken, with why.
  */
 @Serializable
 data class UnsentMessage(
@@ -55,6 +55,8 @@ data class UnsentMessage(
     val handoffContextSummary: String? = null,
     /** Why it was not sent; null while it waits for the computer to be back. */
     val failure: String? = null,
+    /** Where the thread was when it went, which tells later whether it arrived; null while it never did. */
+    val sent: SentMark? = null,
 ) {
     fun resolveSwitchProviderArg(): SessionProviderArg? = when {
         switchProvider != null -> SessionProviderArg.Provider(switchProvider)

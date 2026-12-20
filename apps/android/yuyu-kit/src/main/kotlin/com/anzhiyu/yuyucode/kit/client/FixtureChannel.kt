@@ -1204,17 +1204,20 @@ class FixtureChannel(
             channel.respondJson("agentInbox.list", """{ "items": [] }""")
             channel.respondJson("agentInbox.markAllRead", """{ "count": 0 }""")
             channel.respondJson("agentInbox.archiveReports", """{ "count": 0 }""")
-            channel.handle("sessions.prompt") { params ->
-                val sid = params.str("sessionId") ?: sessionId
-                channel.tryEmitEvent(
-                    "session.patches",
-                    buildJsonObject {
-                        put("sessionId", sid)
-                        put("seq", 3)
-                        put("patches", JsonArray(emptyList()))
-                    },
-                )
-                JsonNull
+            // The composer queues, which sends at once while the session is idle: no item to name.
+            for (method in listOf("sessions.prompt", "sessions.queue")) {
+                channel.handle(method) { params ->
+                    val sid = params.str("sessionId") ?: sessionId
+                    channel.tryEmitEvent(
+                        "session.patches",
+                        buildJsonObject {
+                            put("sessionId", sid)
+                            put("seq", 3)
+                            put("patches", JsonArray(emptyList()))
+                        },
+                    )
+                    JsonNull
+                }
             }
             if (includeInboxSamples) {
                 registerRichDemoFixtures(
