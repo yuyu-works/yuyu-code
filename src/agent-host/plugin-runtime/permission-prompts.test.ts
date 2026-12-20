@@ -51,6 +51,19 @@ describe('optional permission prompts', () => {
     expect(await disabled).toBe(false)
   })
 
+  it('rejects a reply after the deadline even before the timeout callback runs', async () => {
+    vi.useFakeTimers()
+    try {
+      const { prompts, ask, id } = setup()
+      const pending = ask()
+      vi.setSystemTime(Date.now() + 20_000)
+      prompts.answer(id(), true, 'local')
+      expect(await pending).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('expires without a grant', async () => {
     vi.useFakeTimers()
     try {

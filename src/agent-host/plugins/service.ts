@@ -341,7 +341,10 @@ function highRisk(contents: PluginContents): boolean {
     ...contents.permissions,
     ...(contents.platform?.permissions ?? []),
     ...(contents.platform?.optionalPermissions ?? []),
-  ].some((name) => permissionRisk(name) === 'high' || risks[name] === 'high')
+  ].some(
+    (name) =>
+      name === 'yuyu.agents.delegate' || permissionRisk(name) === 'high' || risks[name] === 'high',
+  )
 }
 
 /** Check both sides: dropping a declaration or reverting to v1 needs consent too. */
@@ -2251,14 +2254,16 @@ export class PluginsService {
   load(): Promise<PluginsFile> {
     if (this.data) return Promise.resolve(this.data)
     this.loading ??= this.deps.file.load().then(
-      (file) => {
+      async (file) => {
+        let changed = false
         for (const record of Object.values(file.plugins)) {
           const issues = this.platformIssues(record.contents)
-          if (issues.length > 0) {
-            record.enabled = false
-            record.updateError = issues.join(' ')
-          }
+          if (!issues.length) continue
+          // Disable the skill and MCP entries too, keeping the package and its data for a newer host.
+          if (await this.setEnabledLocked(record, false)) changed = true
+          record.updateError = issues.join(' ')
         }
+        if (changed) this.deps.file.save(file)
         return (this.data = file)
       },
       (error: unknown) => {

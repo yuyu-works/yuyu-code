@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
-import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import type { MarketSkill } from '@shared/marketplace'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
@@ -90,6 +90,7 @@ async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
     appVersion?: { kettu: string; app: string }
+    restoredSettings?: PluginSettings
     published?: Record<string, Files>
     autoUpdateSafeExtensions?: boolean
     removeDir?: (dir: string) => Promise<void>
@@ -98,7 +99,10 @@ async function host(
     onLog?: (level: string, message: string) => void
   } = {},
 ) {
-  const settings = { skills: [] as MarketSkill[], servers: [] as MarketServer[] }
+  const settings = {
+    skills: [...(options.restoredSettings?.skills ?? [])],
+    servers: [...(options.restoredSettings?.servers ?? [])],
+  }
   let autoUpdateSafe = options.autoUpdateSafeExtensions ?? true
   let saved = structuredClone(data)
   // What the Kettu Marketplace lists under the one listing, as the service would download it.
@@ -745,10 +749,64 @@ describe('updating a plugin', () => {
     await expect(h.plugins.install(plan.token)).rejects.toThrow()
     const saved = parsePluginsFile({ ...h.saved() }) as PluginsFile
     expect(saved.plugins[plugin.id]?.contents.platform).toEqual(plugin.contents.platform)
-    const old = await host(saved, { appVersion: { kettu: '0.3.0', app: '0.2.0' } })
+    const old = await host(saved, {
+      appVersion: { kettu: '0.3.0', app: '0.2.0' },
+      restoredSettings: h.settings,
+    })
     expect(old.plugins.scripts()).toEqual([])
+    expect(old.settings.skills).toHaveLength(1)
+    expect(old.settings.servers).toHaveLength(2)
+    expect([...old.settings.skills, ...old.settings.servers].every((item) => !item.on)).toBe(true)
+    expect(old.saved().plugins[plugin.id]?.enabled).toBe(false)
     expect(await old.plugins.view(plugin.id)).toMatchObject({ enabled: false })
     await expect(old.plugins.setEnabled(plugin.id, true)).rejects.toThrow()
+  })
+
+  it('compares nested platform declarations even when permissions stay identical', async () => {
+    const h = await host()
+    h.market.files = platformPackage({
+      optional: ['yuyu.pages@1', 'yuyu.profiles@1'],
+      pages: [{ id: 'gallery', title: { en: 'Gallery' } }],
+      sidebar: [{ id: 'art', page: 'gallery', icon: 'image' }],
+      profiles: [
+        {
+          id: 'service',
+          kind: 'endpoint',
+          auth: 'bearer',
+          downloadDomains: ['assets.example.org'],
+          secret: { key: 'token', title: 'Key', type: 'secret', sync: false, access: 'inject' },
+          operations: [
+            {
+              id: 'create',
+              method: 'POST',
+              body: 'json',
+              path: 'images',
+              parameters: { model: { from: 'profile.model' } },
+              result: { kind: 'binary' },
+            },
+          ],
+        },
+      ],
+    })
+    const { contents } = await h.plugins.inspect(fromMarket, true)
+    const platform = contents.platform!
+    const profile = platform.profiles[0]!
+    expect(reviewPackageChange(fromMarket, contents, structuredClone(contents))).toBe(false)
+    for (const change of [
+      { pages: [{ id: 'gallery', title: { en: 'Other' } }] },
+      { sidebar: [{ ...platform.sidebar[0]!, icon: 'images' }] },
+      { profiles: [{ ...profile, downloadDomains: ['other.example.org'] }] },
+      { profiles: [{ ...profile, operations: [{ ...profile.operations[0]!, path: 'new' }] }] },
+      { profiles: [{ ...profile, secret: { ...profile.secret!, required: true } }] },
+      { optionalPermissions: ['yuyu.agents.delegate'] },
+    ]) {
+      expect(
+        reviewPackageChange(fromMarket, contents, {
+          ...contents,
+          platform: { ...platform, ...change },
+        }),
+      ).toBe(true)
+    }
   })
 
   it('requires approval of the exact update, including changes to optional declarations', async () => {

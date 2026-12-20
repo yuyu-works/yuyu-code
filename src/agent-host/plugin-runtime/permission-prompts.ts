@@ -34,14 +34,20 @@ export class PluginPermissionPrompts {
       }
     }
 
+    const installDir = owner.dir
     const requestId = randomUUID()
     // Leave time for the call itself within the script's usual 30-second answer window.
     const timeout = 20_000
+    const expiresAt = Date.now() + timeout
     const { promise, resolve } = Promise.withResolvers<boolean>()
     const finish = (allow: boolean): void => {
       if (!this.pending.delete(requestId)) return
       clearTimeout(timer)
-      resolve(allow && this.deps.owner(pluginId, permission)?.dir === owner.dir)
+      resolve(
+        allow &&
+          Date.now() < expiresAt &&
+          this.deps.owner(pluginId, permission)?.dir === installDir,
+      )
       this.deps.send(ports, { type: 'plugins.permissionSettled', requestId })
     }
     const timer = setTimeout(() => finish(false), timeout)
@@ -54,7 +60,7 @@ export class PluginPermissionPrompts {
         title: owner.title,
         source: owner.source,
         permission,
-        expiresAt: Date.now() + timeout,
+        expiresAt,
       },
     })
     return promise
