@@ -19,10 +19,12 @@ import { Trans } from '@renderer/components/trans'
 import { botOpeningPrompt } from '@shared/bot-prompts'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
+import { LOCALES } from '@shared/locale' // yuyu: recognize stored turn failure headings
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
   isYuyuDividerEvent,
+  localizeTurnFailedTitle,
   parseAgyInlineWarning,
   sessionReportFrom,
   turnFailedNoticeState,
@@ -39,6 +41,7 @@ import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answ
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dayTime } from '@renderer/features/routines/model'
 import { PANEL } from './helpers'
+import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -443,11 +446,15 @@ export const SessionMessageEntry = memo(function SessionMessageEntry({
 
 const NOTICE_ICON = { info: InformationCircleIcon, warning: Alert02Icon, error: AlertCircleIcon }
 
+// yuyu: match only the built-in headings, including ones saved in a previous language.
+const TURN_FAILURE_TITLES = LOCALES.map((lng) => i18n.t('yuyu:turnFailure.generic', { lng }))
+
 export const NoticeEntry = memo(function NoticeEntry({
   sessionId,
   entryId,
   projectPath,
 }: EntryProps & { projectPath?: string }) {
+  const { t } = useTranslation('yuyu')
   const entry = useEntry(sessionId, entryId, 'notice')
   const animation = useEntryAnimation(sessionId, entryId)
   const workCreditFailure = useSessionsStore(
@@ -459,12 +466,13 @@ export const NoticeEntry = memo(function NoticeEntry({
       : null,
   )
   if (!entry || entry.dismissed) return null
+  const title = localizeTurnFailedTitle(entry, TURN_FAILURE_TITLES, t('turnFailure.generic'))
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (
       <RecoveredTurnFailedNotice
         sessionId={sessionId}
         entryId={entryId}
-        title={entry.title}
+        title={title}
         description={entry.description}
         className={animation}
       />
@@ -524,7 +532,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       className={cn('ks-notice', animation)}
     >
       <HugeiconsIcon icon={glyph} strokeWidth={1.9} aria-hidden />
-      <AlertTitle>{entry.title}</AlertTitle>
+      <AlertTitle>{title}</AlertTitle>
       {entry.description && (
         <AlertDescription className="whitespace-pre-wrap" data-selectable="">
           {splitLinks(entry.description).map((part, i) =>

@@ -9,6 +9,8 @@ import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/c
 import { MAX_PACE_MS, type Resync } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 import { coalescePatches, type Patch } from '@shared/thread'
+import { HIGH_WATER } from './downloads'
+import { StreamWindow, type Departure } from './stream-window'
 
 export interface OutboxLimits {
   /** Messages written and not acknowledged, past which the next ones wait. */
@@ -42,9 +44,6 @@ export const OUTBOX_LIMITS: OutboxLimits = {
 
 /** 视为大块消息的字节阈值，高于该值的 JSON 回答排入低优大块通道。 */
 const BULK_MESSAGE_BYTES = 64 * 1024
-
-/** Stream bytes a device of version 2 may have on their way before downloads wait. */
-export const IN_FLIGHT_BYTES = 1024 * 1024
 
 export interface OutboxConnection {
   channel: Pick<Channel, 'send'>
@@ -133,6 +132,8 @@ interface Entry {
   merged: number
   /** 是否已上报首次写出完成，避免断线重传重复记录。 */
   recorded: boolean
+  /** When it was written to the connection that has it now. */
+  departure: Departure | null
 }
 
 export class Outbox {
@@ -157,6 +158,8 @@ export class Outbox {
   private acked = 0
   /** Stream bytes waiting or not acknowledged. */
   private streamBytes = 0
+  /** How many of them the device's link takes without holding up everything else. */
+  private readonly streamWindow = new StreamWindow()
   private paceMs = 0
   private lastPatches = Number.NEGATIVE_INFINITY
   private paceTimer: ReturnType<typeof setTimeout> | null = null
@@ -188,6 +191,9 @@ export class Outbox {
     if (this.closed) return
     this.connection = connection
     if (!this.options.acks) return
+    // How long the last connection's messages took says nothing about this one.
+    for (const entry of this.unacked) entry.departure = null
+    this.streamWindow.moved()
     this.trim(received)
     for (const entry of this.unacked) this.transmit(connection, entry)
     this.pump()
@@ -268,20 +274,23 @@ export class Outbox {
     if (received <= this.acked || received > this.written) return false
     this.acked = received
     let done = 0
-    let freed = false
+    let freed = 0
+    let departure: Departure | null = null
     while (done < this.unacked.length && this.unacked[done]!.seq <= received) {
       const entry = this.unacked[done++]!
+      departure = entry.departure
       this.unackedBytes = Math.max(0, this.unackedBytes - entry.size)
       if (entry.priority === 'high') {
         this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.size)
       }
       if (entry.stream) {
         this.streamBytes -= entry.size
-        freed = true
+        freed += entry.size
       }
     }
     this.unacked = this.unacked.slice(done)
-    if (freed) this.wake()
+    if (departure) this.streamWindow.acknowledged(departure, freed, this.now())
+    if (freed > 0) this.wake()
     if (this.unacked.length === 0 && this.queued.length === 0) this.flushed()
     return true
   }
@@ -298,6 +307,11 @@ export class Outbox {
   buffered(): number {
     if (this.options.acks) return this.streamBytes
     return this.connection?.transport.buffered() ?? 0
+  }
+
+  /** The stream bytes past which streams wait for some to arrive, as the device's link goes. */
+  highWater(): number {
+    return this.options.acks ? this.streamWindow.bytes : HIGH_WATER
   }
 
   /** Settles once some stream bytes on their way have arrived, or the session ended. */
@@ -539,6 +553,7 @@ export class Outbox {
   private transmit(connection: OutboxConnection, entry: Entry): void {
     const sendStartedAt = this.now()
     const bytes = entry.size
+    entry.departure = this.streamWindow.departed(entry.stream ? bytes : 0, sendStartedAt)
     this.writingBytes += bytes
     // A channel fails only as its connection ends, and the entry waits for the next one.
     connection.channel.send(entry.message).then(
@@ -622,6 +637,7 @@ function entryOf(
     queuedBytes,
     merged: 1,
     recorded: false,
+    departure: null,
   }
 }
 

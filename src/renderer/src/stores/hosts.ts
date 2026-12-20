@@ -1,5 +1,6 @@
 import { useCallback } from 'react'
 import { create } from 'zustand'
+import { browserProfileHostName } from '@shared/browser'
 import type { Platform } from '@shared/platform'
 import type { DiscoveredHost, DiscoveredHosts } from '@shared/remote/discovery'
 import {
@@ -88,6 +89,10 @@ export const useHostsStore = create<HostsStore>()(() => ({
   connecting: null,
   sshUpdates: {},
 }))
+
+export function useBrowserProfileHostName(): string | undefined {
+  return useHostsStore(({ status }) => browserProfileHostName(status?.self.name, status?.hosts))
+}
 
 function syncKnownHostPlatforms(state: Pick<HostsStore, 'status' | 'kept'>): void {
   const platforms: Record<string, Platform> = {}

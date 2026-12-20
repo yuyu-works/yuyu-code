@@ -79,6 +79,7 @@ class RemoteChannelReconnectTest {
         features: List<String> = listOf(STANDBY_FEATURE),
         account: String? = "acct_1",
         relay: HostRelay? = null,
+        addresses: List<DirectAddress> = emptyList(),
     ): JsonObject {
         val map = LinkedHashMap<String, JsonElement>()
         map["type"] = JsonPrimitive("welcome")
@@ -86,7 +87,7 @@ class RemoteChannelReconnectTest {
         map["host"] = jsonObj("name" to "Test Mac", "platform" to "darwin", "version" to "0.1.25")
         map["features"] = JsonArray(features.map { JsonPrimitive(it) })
         map["terminal"] = JsonPrimitive(true)
-        map["addresses"] = JsonArray(emptyList())
+        map["addresses"] = JsonArray(addresses.map { jsonObj("host" to it.host, "port" to it.port) })
         if (relay != null) {
             map["relay"] = jsonObj(
                 "id" to relay.id,
@@ -410,9 +411,11 @@ class RemoteChannelReconnectTest {
         val directAddr = DirectAddress("192.168.1.52", 42420)
         val host = testHost(hostKey = hostKey, addresses = listOf(directAddr))
         val monoClock = AtomicLong(1_000L)
+        val answerMs = 150L
         val connectionCount = AtomicInteger(0)
-        val answerPings = AtomicBoolean(true)
-        val firstPingReceived = CompletableDeferred<Unit>()
+        val initial = MemoryTransport.pair()
+        val halfOpen = MemoryTransport.pair()
+        val probeReceived = CompletableDeferred<Unit>()
         val serverJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
 
         val channel = RemoteChannel(
@@ -426,13 +429,17 @@ class RemoteChannelReconnectTest {
                 hostSilenceMs = 20_000L,
                 waitingQuietMs = 2_000L,
                 quietMs = 10_000L,
-                answerMs = 150L,
-                waitingAnswerMs = 150L,
+                answerMs = answerMs,
+                waitingAnswerMs = answerMs,
             ),
             nowMonotonicMs = { monoClock.get() },
             connect = {
                 val idx = connectionCount.incrementAndGet()
-                val (cMem, sMem) = MemoryTransport.pair()
+                val (cMem, sMem) = when (idx) {
+                    1 -> initial
+                    2 -> halfOpen
+                    else -> MemoryTransport.pair()
+                }
                 val job = launch(Dispatchers.Default) {
                     try {
                         val ch = acceptHostHandshake(sMem, hostKey)
@@ -442,11 +449,15 @@ class RemoteChannelReconnectTest {
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             if (msg.value.str("type") == "ping") {
-                                if (idx == 2) firstPingReceived.complete(Unit)
-                                if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                                if (cMem === halfOpen.first) {
+                                    probeReceived.complete(Unit)
+                                } else {
+                                    sendJson(sMem, ch, pongMessage())
+                                }
                             }
                         }
-                    } catch (_: Throwable) {
+                    } catch (e: TransportException) {
+                        if (e.reason != TransportException.Reason.CLOSED) throw e
                     }
                 }
                 serverJobs.add(job)
@@ -454,37 +465,39 @@ class RemoteChannelReconnectTest {
             },
         )
 
+        suspend fun awaitConnection(index: Int) {
+            withTimeout(15_000L) {
+                // A quiet reconnect can stay Online throughout the next handshake.
+                channel.welcomeState.first { it?.resume == "tok_$index" }
+                channel.connectionState.first { it is ConnectionState.Online }
+            }
+            assertEquals(index, connectionCount.get())
+        }
+
         try {
             channel.start()
-            withTimeout(15_000L) { channel.connectionState.first { it is ConnectionState.Online } }
-            assertEquals(1, connectionCount.get())
+            awaitConnection(1)
 
             // Case A: Doze sleep exceeds hostSilenceMs (20s) -> returning to foreground closes
             // stale socket immediately and reconnects (connection #2).
             channel.setForeground(false)
             monoClock.addAndGet(25_000L)
             channel.setForeground(true)
-
-            withTimeout(15_000L) {
-                while (connectionCount.get() < 2) delay(15L)
-                channel.connectionState.first { it is ConnectionState.Online }
-            }
+            assertTrue(initial.first.isClosed)
+            awaitConnection(2)
 
             // Case B: Brief background (5s >= waitingQuietMs, < hostSilenceMs) with a half-open
             // peer that stops answering pings -> foreground immediately pings, times out in
             // answerMs (150ms), and opens fresh connection #3.
-            answerPings.set(false)
             channel.setForeground(false)
             monoClock.addAndGet(5_000L)
             channel.setForeground(true)
 
-            withTimeout(15_000L) { firstPingReceived.await() }
-            monoClock.addAndGet(300L)
-            answerPings.set(true)
-            withTimeout(15_000L) {
-                while (connectionCount.get() < 3) delay(15L)
-                channel.connectionState.first { it is ConnectionState.Online }
-            }
+            withTimeout(15_000L) { probeReceived.await() }
+            assertFalse(halfOpen.first.isClosed)
+            monoClock.addAndGet(answerMs)
+            awaitConnection(3)
+            assertTrue(halfOpen.first.isClosed)
         } finally {
             channel.stop()
             serverJobs.forEach { it.cancel() }
@@ -497,7 +510,8 @@ class RemoteChannelReconnectTest {
         val deviceKey = NoiseKeyPair.generate()
         val primaryAddr = DirectAddress("192.168.1.53", 42420)
         val altAddr = DirectAddress("192.168.1.54", 42420)
-        val host = testHost(hostKey = hostKey, addresses = listOf(primaryAddr, altAddr))
+        // Advertise the alternate route only in the welcome so the initial dial cannot signal the probe.
+        val host = testHost(hostKey = hostKey, addresses = listOf(primaryAddr))
         val altProbeStarted = CompletableDeferred<Unit>()
         val serverJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
 
@@ -513,15 +527,19 @@ class RemoteChannelReconnectTest {
             connect = { addr ->
                 if (addr == altAddr) {
                     altProbeStarted.complete(Unit)
-                    delay(10_000L)
-                    throw IOException("never")
+                    awaitCancellation()
                 }
                 val (cMem, sMem) = MemoryTransport.pair()
                 val job = launch(Dispatchers.Default) {
                     try {
                         val ch = acceptHostHandshake(sMem, hostKey)
                         ch.open(sMem.receive())
-                        sendJson(sMem, ch, welcomeJson(resumeToken = "tok_cmp", features = emptyList()))
+                        val welcome = welcomeJson(
+                            resumeToken = "tok_cmp",
+                            features = emptyList(),
+                            addresses = listOf(primaryAddr, altAddr),
+                        )
+                        sendJson(sMem, ch, welcome)
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             if (msg.value.str("type") == "request") {
@@ -545,6 +563,7 @@ class RemoteChannelReconnectTest {
             withTimeout(15_000L) { altProbeStarted.await() }
             compareJob.cancel()
             compareJob.join()
+            assertTrue(compareJob.isCancelled)
 
             // After cancellation, channel must not be stuck holding requests or deadlocking serveLoop.
             val resp = withTimeout(15_000L) { channel.request("health.check", jsonObj()) }

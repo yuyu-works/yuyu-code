@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { HostStatus } from './remote/hosts'
 import enArtifacts from './locales/en/artifacts.json'
 import zhArtifacts from './locales/zh-CN/artifacts.json'
 import enBrowser from './locales/en/browser.json'
@@ -14,6 +15,8 @@ import {
   BROWSER_EXTENSION_DOWNLOAD_URL_ZH,
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
+  browserProfileHostName,
+  browserProfileLabel,
   canonicalBrowserUrl,
   canonicalExternalBrowserName,
   classifyExternalChromeError,
@@ -468,6 +471,28 @@ describe('browserExtensionDownloadUrl & browserExtensionDocsUrl', () => {
     expect(browserExtensionDocsUrl('zh-Hans')).toBe(BROWSER_EXTENSION_DOCS_URL_ZH)
     expect(browserExtensionDocsUrl('en')).toBe(BROWSER_EXTENSION_DOCS_URL)
   })
+})
+
+it('names the browser computer only when another computer is paired', () => {
+  const other: HostStatus = {
+    id: 'other',
+    publicKey: 'key',
+    name: 'Notebook',
+    platform: 'linux',
+    version: '1',
+    addresses: [],
+    deviceName: 'Studio',
+    addedAt: 1,
+    lastOnlineAt: null,
+    removed: false,
+    connection: { state: 'offline' },
+  }
+  const profile = (hosts: HostStatus[] | null) =>
+    browserProfileLabel('Chrome', 'Work', browserProfileHostName('Studio', hosts))
+  expect(profile([])).toBe('Chrome · Work')
+  expect(profile([{ ...other, removed: true }])).toBe('Chrome · Work')
+  expect(profile(null)).toBe('Chrome · Work')
+  expect(profile([other])).toBe('Chrome · Work · Studio')
 })
 
 describe('external browser extension identity resolution & dedupe (#4265)', () => {

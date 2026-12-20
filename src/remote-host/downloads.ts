@@ -1,11 +1,13 @@
 // Byte streams the host sends a device: the binary values of the agent host's results and the
 // media files it reads. Each goes a frame at a time, so the channel's JSON slips in between, and
 // waits while the transport holds more than a little, so a device that stops reading stops it.
+// What waits in memory goes one at a time, an answer before a picture, so a slow link finishes
+// some of it instead of carrying a little of everything.
 
 import type { FileHandle } from 'node:fs/promises'
 import { words } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
-import { BYTES_PER_FRAME, type Channel } from '@shared/remote/channel'
+import { streamBytesWithin, type Channel } from '@shared/remote/channel'
 import type { StreamCancel, StreamEnd } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
 
@@ -14,6 +16,8 @@ export const HIGH_WATER = 256 * 1024
 
 export interface DownloadSource {
   readonly size: number
+  /** Whether the bytes are in memory, so reading them never keeps another stream waiting. */
+  readonly held?: boolean
   /** `length` bytes from `offset`; fewer only when a file ends early. */
   read(offset: number, length: number): Promise<Uint8Array>
   close(): Promise<void>
@@ -22,6 +26,7 @@ export interface DownloadSource {
 /** An unknown-length streaming source (e.g. a live ZIP archive) sent frame-by-frame until EOF. */
 export interface StreamDownloadSource {
   readonly size: null
+  readonly held?: false
   readonly stream: AsyncIterable<Uint8Array>
   /** Optional immediate abort hook invoked when the receiver cancels the download. */
   abort?(): void
@@ -49,6 +54,7 @@ export function chunkStreamSource(
 export function bytesSource(data: Uint8Array): DownloadSource {
   return {
     size: data.length,
+    held: true,
     read: async (offset, length) => data.subarray(offset, offset + length),
     close: async () => {},
   }
@@ -80,6 +86,10 @@ export function fileSource(handle: FileHandle, start: number, length: number): D
 interface Download {
   stream: number
   source: AnyDownloadSource
+  /** An answer's own text, which its user waits for, rather than something it shows. */
+  answer: boolean
+  /** Bytes not sent yet, or more than any source has when it cannot tell. */
+  left: number
   started: boolean
   over: boolean
   /** Settles when the download is cancelled, so a wait for the transport ends with it. */
@@ -95,7 +105,8 @@ export interface DownloadsOptions {
   send(message: StreamEnd | StreamCancel): void
   /** The host gave a download up, for the log; `reason` never names the file. */
   failed(reason: string): void
-  highWater?: number
+  /** What the transport may hold now before a stream waits for it to drain. */
+  highWater?: () => number
 }
 
 /** A file that is shorter than when it was opened. */
@@ -110,21 +121,35 @@ function errorCode(error: unknown): string {
   )
 }
 
+/** Whether `other`, whose bytes are in memory, goes before `download`. */
+function goesBefore(other: Download, download: Download): boolean {
+  if (!download.source.held) return true
+  if (other.answer !== download.answer) return other.answer
+  if (other.left !== download.left) return other.left < download.left
+  return other.stream < download.stream
+}
+
 /** One connection's downloads; the host's stream ids are even, from 2 up. */
 export class Downloads {
   private readonly downloads = new Map<number, Download>()
   private next = 2
-  private readonly highWater: number
+  /** Those waiting for another to be over, called as one is. */
+  private readonly behind = new Set<() => void>()
+  private readonly highWater: () => number
 
   constructor(private readonly options: DownloadsOptions) {
-    this.highWater = options.highWater ?? HIGH_WATER
+    this.highWater = options.highWater ?? (() => HIGH_WATER)
   }
 
   /**
    * A stream for `source`, which sends nothing until `start`, so the message that names it goes
-   * first; `finished` settles once it is over, sent, cancelled or failed.
+   * first; `finished` settles once it is over, sent, cancelled or failed. An `answer` goes before
+   * everything that is none.
    */
-  open(source: AnyDownloadSource): { stream: number; finished: Promise<void> } {
+  open(
+    source: AnyDownloadSource,
+    { answer = false }: { answer?: boolean } = {},
+  ): { stream: number; finished: Promise<void> } {
     const stream = this.next
     this.next += 2
     let cancel!: () => void
@@ -134,6 +159,8 @@ export class Downloads {
     this.downloads.set(stream, {
       stream,
       source,
+      answer,
+      left: source.size ?? Number.POSITIVE_INFINITY,
       started: false,
       over: false,
       cancelled,
@@ -166,37 +193,61 @@ export class Downloads {
     for (const stream of [...this.downloads.keys()]) this.cancel(stream)
   }
 
+  /** What the next frame carries: several fit on the way, even on a link that takes little. */
+  private frameBytes(): number {
+    return streamBytesWithin(this.highWater() / 4)
+  }
+
+  /** Whether another download goes first, as long as it has bytes to send. */
+  private isBehind(download: Download): boolean {
+    for (const other of this.downloads.values()) {
+      if (other === download || !other.started || other.over || !other.source.held) continue
+      if (goesBefore(other, download)) return true
+    }
+    return false
+  }
+
+  /**
+   * Sends a download's next frame once its turn comes and the transport has room. Both are looked
+   * at again after every wait: one acknowledgement wakes all that wait, with room for a few.
+   */
+  private async sendFrame(download: Download, data: Uint8Array): Promise<void> {
+    const { channel, transport } = this.options
+    while (!download.over) {
+      if (this.isBehind(download)) {
+        const turn = new Promise<void>((resolve) => this.behind.add(resolve))
+        await Promise.race([turn, download.cancelled])
+      } else if (transport.buffered() > this.highWater()) {
+        await Promise.race([transport.drained(), download.cancelled])
+      } else {
+        download.left -= data.length
+        return channel.send({ kind: 'bytes', stream: download.stream, data })
+      }
+    }
+  }
+
   private async pump(download: Download): Promise<void> {
     const { stream, source } = download
-    const { channel, transport } = this.options
     try {
       if (source.size === null) {
         for await (const chunk of source.stream) {
           if (download.over) return
-          for (let offset = 0; offset < chunk.length; offset += BYTES_PER_FRAME) {
-            if (transport.buffered() > this.highWater) {
-              await Promise.race([transport.drained(), download.cancelled])
-            }
+          for (let offset = 0; offset < chunk.length;) {
+            const data = chunk.subarray(offset, offset + this.frameBytes())
+            await this.sendFrame(download, data)
             if (download.over) return
-            const slice =
-              offset === 0 && chunk.length <= BYTES_PER_FRAME
-                ? chunk
-                : chunk.subarray(offset, offset + BYTES_PER_FRAME)
-            await channel.send({ kind: 'bytes', stream, data: slice })
+            offset += data.length
           }
         }
       } else {
         let sent = 0
         while (sent < source.size) {
-          if (transport.buffered() > this.highWater) {
-            await Promise.race([transport.drained(), download.cancelled])
-          }
-          if (download.over) return
-          const want = Math.min(BYTES_PER_FRAME, source.size - sent)
+          const want = Math.min(this.frameBytes(), source.size - sent)
           const data = await source.read(sent, want)
           if (download.over) return
           if (data.length < want) throw new EndedEarly()
-          await channel.send({ kind: 'bytes', stream, data })
+          await this.sendFrame(download, data)
+          if (download.over) return
           sent += data.length
         }
       }
@@ -219,6 +270,8 @@ export class Downloads {
   /** Ends a download's turn before its source closes, so its place is free at once. */
   private async settle(download: Download): Promise<void> {
     this.downloads.delete(download.stream)
+    for (const resolve of this.behind) resolve()
+    this.behind.clear()
     download.finish()
     await download.source.close().catch(() => {})
   }

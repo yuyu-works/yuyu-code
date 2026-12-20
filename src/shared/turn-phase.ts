@@ -1,6 +1,8 @@
 // What a session's running turn is doing now, read from its latest entries: the thread's
 // nine dots act it out, and the agent host carries it in the session's summary.
 
+import { isActivelyRunning, type SessionSummary } from './agent-host' // yuyu: turn outcomes
+import { lastTurnError } from './bots'
 import type { Patch, ThreadState, ToolEntry, ToolKind } from './thread'
 
 /**
@@ -36,6 +38,36 @@ const TOOL_PHASES: Partial<Record<ToolKind, TurnPhase['phase']>> = {
 }
 
 const WORKING: TurnPhase = { phase: 'working', count: 1 }
+
+// yuyu: reading the error clears attention but leaves the failed turn in a ready session.
+export function turnHasFailed(
+  summary: Pick<SessionSummary, 'status' | 'attention' | 'lastTurn'>,
+): boolean {
+  return (
+    summary.status === 'failed' ||
+    summary.attention === 'error' ||
+    lastTurnError(summary.lastTurn) !== null
+  )
+}
+
+/** yuyu: a retry can start and end between two frames, leaving two ready summaries. */
+export function turnEndAnnouncement(
+  before: SessionSummary,
+  current: SessionSummary,
+): 'finished' | 'failed' | null {
+  if (before.id !== current.id || current.interrupted || current.lastTurn?.reason === 'cancelled')
+    return null
+  const stopped =
+    isActivelyRunning(before) &&
+    (current.status === 'ready' || current.phase === 'waiting_background')
+  const batched =
+    before.status === 'ready' &&
+    current.status === 'ready' &&
+    current.lastTurn != null &&
+    (before.lastTurn == null || current.lastTurn.endedAt > before.lastTurn.endedAt)
+  if (!stopped && !batched) return null
+  return turnHasFailed(current) ? 'failed' : 'finished'
+}
 
 // Entries that carry no output of their own, so the phase comes from what is before them.
 const QUIET = new Set([
