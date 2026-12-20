@@ -7,6 +7,7 @@ import {
   brandText,
   brandTools,
   brandTypeText,
+  closeUpProductName,
   OWN_NAMESPACE,
 } from './brand-text'
 import { YUYU_STRINGS } from './strings'
@@ -87,6 +88,21 @@ describe('brandText', () => {
   it('returns text without Kettu as it is', () => {
     const text = 'Nothing to change'
     expect(brandText(text)).toBe(text)
+  })
+})
+
+describe('closeUpProductName', () => {
+  it('drops the space a catalog sets between a Han character and the Chinese name', () => {
+    expect(closeUpProductName('退出 鱼鱼 Code？')).toBe('退出鱼鱼 Code？')
+    expect(closeUpProductName('属于 鱼鱼 Code。或者让 鱼鱼 Code 新建')).toBe(
+      '属于鱼鱼 Code。或者让鱼鱼 Code 新建',
+    )
+  })
+
+  it('keeps the spaces around Latin text', () => {
+    expect(closeUpProductName('鱼鱼 Code 的窗口')).toBe('鱼鱼 Code 的窗口')
+    expect(closeUpProductName('退出 Yuyu Code')).toBe('退出 Yuyu Code')
+    expect(closeUpProductName('Quit 鱼鱼 Code')).toBe('Quit 鱼鱼 Code')
   })
 })
 

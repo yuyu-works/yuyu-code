@@ -198,6 +198,8 @@ linux:
   desktop:
     entry:
       StartupWMClass: yuyu-code
+      # yuyu: launchers show this on a Chinese desktop (zh matches zh_CN, zh_TW and the rest).
+      'Name[zh]': 鱼鱼 Code
   files:
     - out/**/*
     - package.json

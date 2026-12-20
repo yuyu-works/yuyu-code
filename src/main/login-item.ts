@@ -1,6 +1,6 @@
 // Registers the app to start at login and decides how such a start opens its window.
 
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 import { app } from 'electron'
@@ -57,6 +57,8 @@ export function autostartEntry(execPath: string): string {
     '[Desktop Entry]',
     'Type=Application',
     `Name=${PRODUCT_NAME}`,
+    // yuyu: as the launcher's entry names it on a Chinese desktop.
+    `Name[zh]=${PRODUCT_NAME_ZH}`,
     `Exec=${execArgument(execPath)} ${OPENED_AT_LOGIN_FLAG}`,
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',
