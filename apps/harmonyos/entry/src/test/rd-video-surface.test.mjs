@@ -96,6 +96,23 @@ test('limit JPEG work, reject implausible image sizes and resume AVC with the ca
   video.close();
 });
 
+test('a persistently oversized desktop asks for lower quality once instead of requesting keyframes', () => {
+  const { video, events, tick } = harness();
+  video.onResolutionLimit = () => events.push('lower quality');
+  video.onSurfaceCreated('1');
+  for (let round = 0; round < 4; round++) {
+    for (const kind of ['config', 'key', 'delta']) {
+      video.submit({ ...packet(kind), width: 6016, height: 3384 });
+    }
+    tick();
+  }
+  assert.deepEqual(events, ['lower quality']);
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  assert.deepEqual(events.slice(-3), ['open 1', 'submit 1', 'submit 2']);
+  video.close();
+});
+
 test('report native failure once and release a late JPEG after surface loss', async () => {
   const { video, events, tick, status } = harness();
   video.onSurfaceCreated('1');

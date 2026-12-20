@@ -40,6 +40,7 @@ const TABLES = [
   'entry/src/main/ets/theme/ProjectStrings.ets',
   'entry/src/main/ets/theme/ProvidersThemesStrings.ets',
   'entry/src/main/ets/theme/RelayComboStrings.ets',
+  'entry/src/main/ets/theme/RemoteDesktopStrings.ets',
   'entry/src/main/ets/theme/RequestStrings.ets',
   'entry/src/main/ets/theme/RoutineStrings.ets',
   'entry/src/main/ets/theme/SessionStrings.ets',

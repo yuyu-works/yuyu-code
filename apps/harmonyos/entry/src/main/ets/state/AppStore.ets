@@ -584,6 +584,7 @@ import {
 } from './BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
+import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
@@ -7801,6 +7802,12 @@ export class AppStore {
         await this.loadHostList(host.id, client);
         void this.refreshTasks(host.id);
     }));
+  }
+
+  desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
+    onDisconnect: () => void): DesktopConnection | undefined {
+    if (!this.foreground || !this.hostOnline(hostId)) return undefined;
+    return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 
   hostOnline(id: string): boolean {

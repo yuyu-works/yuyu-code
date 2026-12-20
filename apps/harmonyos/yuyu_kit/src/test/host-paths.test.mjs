@@ -36,7 +36,7 @@ async function fixture(t, config = {}) {
     current: null, standby: null, preferred: null, available: [RELAY_URL], direct: false,
     protocol: 4, features: ['standby', 'bytes'], handshakeDelay: {}, dials: [], denied: [], ...config,
   };
-  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL, 'https://hk.yuyu-code-relay.anzhiyu.com'] };
+  const relay = config.relay ?? { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL, 'https://hk.yuyu-code-relay.anzhiyu.com'] };
   const address = { host: '192.168.1.2', port: 1234 };
   async function dial(path, onDrain) {
     const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
@@ -222,6 +222,59 @@ test('moving the control path retires its pending peer and consumes replayed sig
   assert.deepEqual(f.received, []);
   assert.deepEqual(system.peers[0].answers, []);
   assert.ok(!f.current.messages.some(m => m.type.startsWith('p2p.')));
+});
+
+test('desktop cloud control allows status only and cannot follow a relay change', async t => {
+  const f = await fixture(t);
+  let ended = 0;
+  const events = [];
+  const binding = f.link.desktopConnection(f.connected[0].host.id, e => events.push(e), () => { ended++; });
+  assert.equal(binding.link.route, 'cloud');
+  assert.deepEqual(binding.options.relayTargets, []);
+  const raw = JSON.stringify({ type: 'request', id: 1, method: 'remoteDesktop.input', params: {} });
+  await assert.rejects(f.link.send(raw), /viewer binding/);
+  await assert.rejects(f.link.sendControl(raw), /viewer binding/);
+  await assert.rejects(binding.link.request('remoteDesktop.input', {}));
+  await assert.rejects(binding.link.request('sessions.list', {}));
+  const status = binding.link.request('remoteDesktop.status', {});
+  await until(() => f.current.requests.length === 1);
+  assert.equal(f.current.requests[0].method, 'remoteDesktop.status');
+  await f.publish({ type: 'event', event: { type: 'remoteDesktop.frame', data: 'AA' } });
+  await f.publish({ type: 'response', id: 1, result: { enabled: false } });
+  assert.deepEqual(await status, { enabled: false });
+  assert.deepEqual(events, []);
+  assert.deepEqual(f.received, []);
+  f.preferred = f.connected[0].host.relay.urls[1];
+  f.available.push(f.preferred);
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(ended, 1);
+  assert.ok(binding.options.signal.aborted);
+  await assert.rejects(binding.link.request('remoteDesktop.status', {}), /offline/);
+});
+
+test('desktop legacy control requires an explicit owner route outside the verified public list', async t => {
+  const origin = 'https://owner.invalid';
+  const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin } };
+  const owner = await fixture(t, { relay, available: [origin] });
+  const id = owner.connected[0].host.id;
+  const desktop = owner.link.desktopConnection(id, () => {}, () => {});
+  assert.equal(desktop.link.route, 'ownRelay');
+  const call = assert.rejects(desktop.link.request('remoteDesktop.open', { mode: 'view' }), /Viewer busy/);
+  await until(() => owner.current.requests.length === 1);
+  await owner.publish({ type: 'error', id: 1, error: { code: 'busy', message: 'Viewer busy' } });
+  await call;
+  await owner.publish({ type: 'relay', relay: null });
+  await until(() => desktop.options.signal.aborted);
+  await assert.rejects(desktop.link.request('remoteDesktop.status', {}), /offline/);
+  desktop.dispose();
+
+  const cloud = await fixture(t, { relay, available: [origin], linkOptions: { getRelayPin: () => 'verified' } });
+  const restricted = cloud.link.desktopConnection(cloud.connected[0].host.id, () => {}, () => {});
+  assert.equal(restricted.link.route, 'cloud');
+  assert.deepEqual(restricted.options.relayTargets, []);
+  await assert.rejects(restricted.link.request('remoteDesktop.open', { mode: 'view' }));
+  assert.deepEqual(cloud.current.requests, []);
 });
 
 test('network recovery moves to faster LAN, keeps the relay and promotes it without redial', async t => {

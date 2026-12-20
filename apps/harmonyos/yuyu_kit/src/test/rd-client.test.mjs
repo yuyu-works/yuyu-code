@@ -4,7 +4,7 @@ import {
   RemoteDesktopBinarySession, RemoteDesktopClient, RemoteDesktopControlDecoder, RemoteDesktopDisabled,
   RemoteDesktopKeyTracker, StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
   harmonyKeyCodeToW3C, sanitizeRemoteDesktopInputEvent, pluginSupportsRemoteDesktopInputReleaseAll,
-  currentCryptoPrimitives, encodeBase64Url, DataLaneFailure,
+  currentCryptoPrimitives, encodeBase64Url, DataLaneFailure, CancelController,
 } from '../main/ets/index.ts';
 
 const config = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
@@ -15,7 +15,7 @@ function video(kind, seq, displayIndex = 0, payload = kind === 'config' ? config
   });
 }
 
-async function pair(t, version = '1.1.1', rejectVideo = false) {
+async function pair(t, version = '1.1.1', rejectVideo = false, signal) {
   const opens = [], controls = [], frames = [], closed = [];
   const decoder = new RemoteDesktopControlDecoder();
   const state = { now: 5000, depth: 0 };
@@ -43,7 +43,7 @@ async function pair(t, version = '1.1.1', rejectVideo = false) {
   const pending = RemoteDesktopBinarySession.attach(viewer, { mode: 'control' }, {
     nowUs: () => state.now, decoderQueueDepth: () => state.depth, pluginVersion: version,
     onControl() {}, onVideo(frame) { frames.push(frame); }, onClose(error) { closed.push(error); },
-  });
+  }, signal);
   if (rejectVideo) {
     await assert.rejects(pending, /Unavailable/);
     assert.ok(viewer.closed);
@@ -111,6 +111,42 @@ test('view-only releases held keys, including the old plugin fallback, then bloc
     assert.equal(session.keys.size, 0);
     session.close();
   }
+});
+
+test('cancelling an established viewer stops both streams and closes the lane exactly once', async t => {
+  const cancel = new CancelController();
+  const { viewer, session, closed } = await pair(t, '1.1.1', false, cancel.signal);
+  cancel.abort();
+  assert.equal(viewer.closed, true);
+  assert.equal(session.closed, true);
+  session.close();
+  assert.equal(closed.length, 1);
+});
+
+test('legacy input requires confirmed control of that viewer and stops on demotion or close', async () => {
+  const calls = [];
+  const client = new RemoteDesktopClient({
+    route: 'direct', features: [],
+    async request(method, params) {
+      calls.push(method);
+      if (method === 'remoteDesktop.open') return { viewerId: 'v', mode: 'view' };
+      if (method === 'remoteDesktop.setMode') return { mode: params.mode };
+      return {};
+    },
+  });
+  const input = { kind: 'text', text: 'hello' };
+  await client.openLegacy({ mode: 'view' });
+  await assert.rejects(client.input('v', input), /view-only/);
+  await client.setMode('v', 'control');
+  await assert.rejects(client.input('other', input), /view-only/);
+  await client.input('v', input);
+  const lock = client.setMode('v', 'view');
+  await assert.rejects(client.input('v', input), /view-only/);
+  await lock;
+  await client.setMode('v', 'control');
+  await client.close('v');
+  await assert.rejects(client.input('v', input), /view-only/);
+  assert.equal(calls.filter(m => m === 'remoteDesktop.input').length, 1);
 });
 
 test('legacy RPC requires an unrestricted old host and rechecks each send', async () => {

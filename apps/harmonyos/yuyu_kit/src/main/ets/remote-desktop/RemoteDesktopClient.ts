@@ -46,8 +46,10 @@ function displayIndex(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15;
 }
 
+export type DesktopEvent = Record<string, unknown>;
+
 export interface RemoteDesktopSink {
-  onControl: (message: Record<string, unknown>) => void;
+  onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onClose: (error?: Error) => void;
   decoderQueueDepth: () => number;
@@ -68,6 +70,9 @@ export class RemoteDesktopDisabled extends Error {}
 // Only status is safe on a restricted control link. A failed binary dial never enables legacy RPCs.
 export class RemoteDesktopClient {
   private readonly link: DesktopControlLink;
+  private viewer = '';
+  private controls = false;
+  private modeRevision = 0;
 
   constructor(link: DesktopControlLink) {
     this.link = link;
@@ -115,14 +120,42 @@ export class RemoteDesktopClient {
     return this.link.request('remoteDesktop.' + method, params);
   }
 
-  openLegacy(params: RemoteDesktopOpenParams): Promise<unknown> {
-    return this.legacy('open', openParams(params));
+  async openLegacy(params: RemoteDesktopOpenParams): Promise<unknown> {
+    const result = await this.legacy('open', openParams(params)) as DesktopEvent;
+    this.viewer = typeof result?.viewerId === 'string' ? result.viewerId : '';
+    this.legacyMode(this.viewer, params.mode === 'control' && result?.mode === 'control' ? 'control' : 'view');
+    return result;
   }
 
-  close(viewerId: string): Promise<unknown> { return this.legacy('close', { viewerId }); }
-  takeOver(viewerId: string): Promise<unknown> { return this.legacy('takeOver', { viewerId }); }
+  legacyMode(viewerId: string, mode: RemoteDesktopMode): void {
+    if (viewerId !== this.viewer) return;
+    this.modeRevision++;
+    this.controls = mode === 'control' && viewerId.length > 0;
+  }
+
+  close(viewerId: string): Promise<unknown> {
+    if (viewerId === this.viewer) {
+      this.legacyMode(viewerId, 'view');
+      this.viewer = '';
+    }
+    return this.legacy('close', { viewerId });
+  }
+
+  private async changeMode(viewerId: string, mode: RemoteDesktopMode, takeOver: boolean): Promise<unknown> {
+    if (!viewerId || viewerId !== this.viewer) throw new Error('Unknown desktop viewer');
+    this.legacyMode(viewerId, 'view');
+    const revision = this.modeRevision;
+    const reply = await (takeOver ? this.legacy('takeOver', { viewerId }) :
+      this.legacy('setMode', { viewerId, mode })) as DesktopEvent;
+    if (revision === this.modeRevision && mode === 'control' && reply?.mode === 'control') {
+      this.legacyMode(viewerId, 'control');
+    }
+    return reply;
+  }
+
+  takeOver(viewerId: string): Promise<unknown> { return this.changeMode(viewerId, 'control', true); }
   setMode(viewerId: string, mode: RemoteDesktopMode): Promise<unknown> {
-    return this.legacy('setMode', { viewerId, mode });
+    return this.changeMode(viewerId, mode, false);
   }
   selectDisplay(viewerId: string, index: number): Promise<unknown> {
     if (!displayIndex(index)) return Promise.reject(new RangeError('Invalid display'));
@@ -137,6 +170,7 @@ export class RemoteDesktopClient {
     return this.legacy('ack', { viewerId, seq, recvAtUs, bytes, decodeMs });
   }
   input(viewerId: string, input: RemoteDesktopInputEvent): Promise<unknown> {
+    if (!this.controls || viewerId !== this.viewer) return Promise.reject(new Error('Desktop is view-only'));
     const event = sanitizeRemoteDesktopInputEvent(input);
     if (!event) return Promise.reject(new RangeError('Invalid desktop input'));
     return this.legacy('input', { viewerId, event });
@@ -158,6 +192,7 @@ export class RemoteDesktopBinarySession {
   private mode: RemoteDesktopMode = 'view';
   private display?: number;
   private previousUs = 0;
+  private unsubscribe?: () => void;
 
   private constructor(lane: ClientDataLane, sink: RemoteDesktopSink) {
     this.lane = lane;
@@ -169,8 +204,9 @@ export class RemoteDesktopBinarySession {
   static async attach(lane: ClientDataLane, params: Record<string, unknown>, sink: RemoteDesktopSink,
     signal?: DataLaneOptions['signal']): Promise<RemoteDesktopBinarySession> {
     const session = new RemoteDesktopBinarySession(lane, sink);
-    const cancel = signal?.onCancel((): void => session.close(new DataLaneCancelled()));
+    session.unsubscribe = signal?.onCancel((): void => session.close(new DataLaneCancelled()));
     try {
+      if (signal?.aborted) throw new DataLaneCancelled();
       const viewerId = session.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
       const control = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
@@ -186,8 +222,6 @@ export class RemoteDesktopBinarySession {
       session.close(error instanceof Error ? error : new Error('Failed to open desktop'));
       if (signal?.aborted) throw new DataLaneCancelled();
       throw error;
-    } finally {
-      cancel?.();
     }
   }
 
@@ -332,6 +366,8 @@ export class RemoteDesktopBinarySession {
   close(error?: Error): void {
     if (this.ended) return;
     this.ended = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     this.keys.clear();
     this.acks.reset();
     this.lane.close(error);

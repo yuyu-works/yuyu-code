@@ -158,6 +158,7 @@ import { HostUpdatesPage } from './HostUpdatesPage';
 import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
+import { RemoteDesktopPage } from './RemoteDesktopPage';
 import { MarketplacePluginPage } from './MarketplacePluginPage';
 import { McpServerPage } from './McpServerPage';
 import { HostAddedSetupSheet, HostsView } from './HostsView';
@@ -217,6 +218,7 @@ type NavRouteKind =
   | 'hosts'
   | 'host_view'
   | 'host_load'
+  | 'host_desktop'
   | 'host_diagnostics'
   | 'host_report'
   | 'host_computer_use'
@@ -919,6 +921,7 @@ struct Index {
     }
     let kind: NavRouteKind = 'host_general';
     if (dest === 'load') kind = 'host_load';
+    else if (dest === 'remoteDesktop') kind = 'host_desktop';
     else if (dest === 'diagnostics') kind = 'host_diagnostics';
     else if (dest === 'computerUse') kind = 'host_computer_use';
     else if (dest === 'updates') kind = 'host_updates';
@@ -2041,6 +2044,14 @@ struct Index {
           this.openHostManage(route.hostId ?? '', dest, span),
         onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
       });
+    } else if (route.kind === 'host_desktop') {
+      RemoteDesktopPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
     } else if (route.kind === 'host_load') {
       HostLoadPage({
         store: this.store,
@@ -2668,7 +2679,7 @@ struct Index {
             workbenchOpen: this.workbenchOpen,
             canOpenWorkbench: this.canOpenWorkbenchInSplit(),
             workbenchHasAttention: this.workbenchHasAttention(),
-            artifactFullScreen: this.topRoute()?.kind === 'artifact_viewer',
+            artifactFullScreen: this.topRoute()?.kind === 'artifact_viewer' || this.topRoute()?.kind === 'host_desktop',
             showNavigationRail: false,
             showDetailSidebarToggle: this.showsDetailSidebarToggleOverlay(),
             currentTab: this.currentTab,

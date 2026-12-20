@@ -17,6 +17,7 @@ export class RemoteDesktopVideoController extends XComponentController {
   onDecodeFailed?: () => void;
   onDecoderDrained?: () => void;
   onHardwareDecoderUnavailable?: () => void;
+  onResolutionLimit?: () => void;
   onVideoSizeChanged?: (width: number, height: number) => void;
 
   private present?: PresentVideo;
@@ -27,6 +28,8 @@ export class RemoteDesktopVideoController extends XComponentController {
   private depth: number = 0;
   private needsKeyframe: boolean = false;
   private unavailable: boolean = false;
+  private oversized: boolean = false;
+  private jpegSizeFailures: number = 0;
   private closed: boolean = false;
   private width: number = 0;
   private height: number = 0;
@@ -82,6 +85,13 @@ export class RemoteDesktopVideoController extends XComponentController {
 
   submit(packet: RemoteDesktopVideoPacket): void {
     if (this.closed) return;
+    if (packet.width > 8192 || packet.height > 8192 || packet.width * packet.height > 16777216) {
+      this.resolutionLimit();
+      return;
+    }
+    if (this.oversized && packet.kind !== 'config' && packet.kind !== 'jpeg') return;
+    if (packet.kind !== 'jpeg') this.jpegSizeFailures = 0;
+    if (packet.kind === 'config') this.oversized = false;
     if (!packet.payload.length || packet.payload.length > REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES) {
       this.onDecodeFailed?.();
       return;
@@ -106,6 +116,15 @@ export class RemoteDesktopVideoController extends XComponentController {
     }
     if (packet.kind === 'config') this.config = packet;
     if (this.surfaceId && !this.unavailable) this.submitAvc(packet);
+  }
+
+  private resolutionLimit(): void {
+    if (this.oversized) return;
+    this.oversized = true;
+    this.config = undefined;
+    this.stopDecoder();
+    this.clearJpeg();
+    this.onResolutionLimit?.();
   }
 
   private submitAvc(packet: RemoteDesktopVideoPacket): void {
@@ -210,11 +229,22 @@ export class RemoteDesktopVideoController extends XComponentController {
       const info = await source.getImageInfo(0);
       if (generation !== this.generation) return;
       // Check the encoded dimensions before decoding, regardless of the wire hints.
+      if (info.mimeType === 'image/jpeg' && info.size.width > 0 && info.size.height > 0 &&
+        !validSize(info.size.width, info.size.height)) {
+        // A single corrupt JPEG may disagree with otherwise valid wire dimensions.
+        if (++this.jpegSizeFailures < 2) throw new Error('Invalid desktop JPEG size');
+        this.resolutionLimit();
+        return;
+      }
       if (info.mimeType !== 'image/jpeg' || !validSize(info.size.width, info.size.height)) {
         throw new Error('Invalid desktop JPEG');
       }
       const pixels = await source.createPixelMap({ desiredDynamicRange: image.DecodingDynamicRange.SDR });
-      if (generation === this.generation) this.show(info.size.width, info.size.height, pixels);
+      if (generation === this.generation) {
+        this.oversized = false;
+        this.jpegSizeFailures = 0;
+        this.show(info.size.width, info.size.height, pixels);
+      }
       else releasePixels(pixels);
     } catch {
       if (generation === this.generation) this.onDecodeFailed?.();

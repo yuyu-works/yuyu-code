@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import {
+  ClientDataLane, DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopControlDecoder,
+  encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
+} from '@yuyu/kit';
+import { RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+
+const ready = { supported: true, installed: true, enabled: true, permissionsReady: true };
+const viewerId = 'test-viewer';
+const displays = [{ index: 0 }, { index: 1 }];
+const opened = { viewerId, mode: 'control', activeDisplayIndex: 0, displays };
+const move = { kind: 'mouseMove', x: 0.4, y: 0.2 };
+const frame = (seq, displayIndex = 0) => ({
+  kind: 'jpeg', displayIndex, seq, timestampUs: seq * 1000, width: 640, height: 480,
+  cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
+});
+
+function fixture(t, route = 'direct', version = '1.1.1') {
+  const f = { calls: [], states: [], cursors: [], packets: [], disposed: 0, depth: 0, now: 1000 };
+  f.viewer = new RemoteDesktopViewer({
+    update(state) { f.state = state; f.states.push(state); },
+    cursor(...args) { f.cursors.push(args); },
+    video(packet) { f.packets.push(packet); },
+    depth: () => f.depth,
+    nowMs: () => f.now,
+  }, version);
+  f.answers = {
+    status: () => ready,
+    open: () => opened,
+    setMode: params => ({ mode: params.mode }),
+    takeOver: () => ({ mode: 'control' }),
+    selectDisplay: params => ({ activeDisplayIndex: params.displayIndex }),
+  };
+  const hostId = 'fixture-host';
+  f.binding = {
+    link: {
+      hostId, route, features: [],
+      async request(method, params) {
+        assert.ok(method.startsWith('remoteDesktop.'));
+        const name = method.slice('remoteDesktop.'.length);
+        f.calls.push({ name, params });
+        return f.answers[name]?.(params) ?? {};
+      },
+    },
+    options: { host: { id: hostId } },
+    dispose() { f.disposed++; },
+  };
+  f.start = (retry = false) => f.viewer.start(f.binding, 'auto', false, retry);
+  f.emit = (name, data = {}) => f.viewer.event({ type: 'remoteDesktop.' + name, viewerId, ...data });
+  f.frame = (seq, screen = 0) => f.emit('frame', { ...frame(seq, screen), data: Uint8Array.of(seq) });
+  f.sent = name => f.calls.filter(call => call.name === name).map(call => call.params);
+  t.after(() => f.viewer.close('paused'));
+  return f;
+}
+
+test('setup stops at the first missing prerequisite before opening or dialing', async t => {
+  for (const [field, issue] of [['supported', 'unsupported'], ['installed', 'install'],
+    ['enabled', 'enable'], ['permissionsReady', 'permission']]) {
+    const f = fixture(t, 'cloud');
+    f.answers.status = () => ({ ...ready, [field]: false });
+    await f.start();
+    assert.equal(f.state.phase, 'stopped');
+    assert.equal(f.state.issue, issue);
+    assert.deepEqual(f.calls.map(c => c.name), ['status']);
+    assert.equal(f.disposed, 1);
+  }
+  const f = fixture(t);
+  await f.viewer.start(undefined, 'auto', false, false);
+  assert.equal(f.state.issue, 'offline');
+  assert.deepEqual(f.calls, []);
+});
+
+test('public relay and peer control links never carry legacy viewer calls', async t => {
+  for (const route of ['cloud', 'p2p']) {
+    const f = fixture(t, route);
+    await f.start();
+    f.viewer.input(move);
+    assert.deepEqual(f.calls.map(c => c.name), ['status']);
+    assert.equal(f.state.issue, 'restricted');
+    assert.ok(f.state.failure instanceof DataLaneFailure);
+    assert.equal(f.disposed, 1);
+  }
+});
+
+test('early legacy events replay in order for the accepted viewer only, with bounded ACK deferral', async t => {
+  const f = fixture(t, 'ownRelay');
+  f.depth = 3;
+  f.answers.open = () => {
+    f.emit('closed', { viewerId: 'another' });
+    f.emit('cursor', { x: 0.25, y: 0.75, visible: false });
+    f.emit('frame', { ...frame(1), data: 'AQ==' });
+    f.frame(2);
+    return opened;
+  };
+  await f.start();
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.state.route, 'ownRelay');
+  assert.deepEqual(f.cursors, [[0.25, 0.75, false]]);
+  assert.deepEqual(f.packets.map(p => p.payload[0]), [1, 2]);
+  assert.equal(f.sent('ack').length, 0);
+  f.depth = 0;
+  f.viewer.drained();
+  assert.deepEqual(f.sent('ack').map(p => [p.seq, p.recvAtUs, p.bytes]), [[1, 1000000, 1], [2, 1000000, 1]]);
+  f.emit('frame', { ...frame(3), data: '%' });
+  f.viewer.decodeFailed();
+  assert.equal(f.sent('requestKeyframe').length, 1);
+  f.now += 1000;
+  f.viewer.decodeFailed();
+  assert.equal(f.sent('requestKeyframe').length, 2);
+});
+
+test('legacy early queue overflow stops and a late open cannot resurrect a closed viewer', async t => {
+  const f = fixture(t);
+  f.answers.open = () => {
+    for (let i = 1; i <= 33; i++) f.frame(i);
+    return opened;
+  };
+  await f.start();
+  assert.equal(f.state.phase, 'stopped');
+  assert.equal(f.disposed, 1);
+  assert.equal(f.packets.length, 0);
+  assert.deepEqual(f.sent('close'), [{ viewerId }]);
+});
+
+test('legacy input requires live control and ignores stale takeover replies after demotion', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.viewer.input(move);
+  assert.deepEqual(f.sent('input'), []);
+  f.frame(1);
+  f.viewer.input(move);
+  f.emit('modeChanged', { mode: 'view', activeController: { viewerId: 'other', deviceName: 'Tablet' } });
+  assert.equal(f.state.owner, 'Tablet');
+  const gate = Promise.withResolvers();
+  f.answers.takeOver = () => gate.promise;
+  f.viewer.setMode('control', true);
+  f.emit('status', { status: { ...ready, activeController: {
+    viewerId: 'other', callerKind: 'agent', agentName: 'Helper',
+  } } });
+  gate.resolve({ mode: 'control' });
+  await setImmediate();
+  assert.equal(f.state.control, false);
+  assert.equal(f.state.owner, 'Helper');
+  assert.equal(f.state.operator, true);
+  f.viewer.input(move);
+  assert.deepEqual(f.sent('input'), [{ viewerId, event: move }]);
+  f.viewer.setMode('control', true);
+  await setImmediate();
+  assert.equal(f.state.control, true);
+  f.viewer.setMode('view');
+  f.emit('modeChanged', { mode: 'control' });
+  await setImmediate();
+  assert.equal(f.state.control, false);
+  assert.equal(f.sent('releaseAll').length, 1);
+});
+
+test('older plugins receive key ups in reverse order before display selection and stale frames stay hidden', async t => {
+  const f = fixture(t, 'direct', '1.1.0');
+  await f.start();
+  f.frame(1);
+  for (const code of ['ShiftLeft', 'KeyF']) f.viewer.input({ kind: 'key', code, action: 'down' });
+  f.viewer.selectDisplay(8);
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  assert.deepEqual(f.sent('input').slice(2).map(p => [p.event.action, p.event.code]), [['up', 'KeyF'], ['up', 'ShiftLeft']]);
+  assert.deepEqual(f.sent('selectDisplay'), [{ viewerId, displayIndex: 1 }]);
+  assert.equal(f.sent('releaseAll').length, 0);
+  f.frame(2);
+  f.frame(3, 1);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+  f.viewer.setQuality('smooth');
+  assert.equal(f.state.quality, 'smooth');
+  assert.deepEqual(f.sent('setQuality'), [{ viewerId, quality: 'smooth' }]);
+});
+
+test('a display-list update takes priority over an older selection reply', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  const gate = Promise.withResolvers();
+  f.answers.selectDisplay = () => gate.promise;
+  f.viewer.selectDisplay(1);
+  f.emit('displays', { activeDisplayIndex: 0, displays: [{ index: 0 }] });
+  gate.resolve({ activeDisplayIndex: 1 });
+  await setImmediate();
+  assert.deepEqual(f.state.screens, [0]);
+  assert.equal(f.state.screen, 0);
+});
+
+test('permission loss and disconnect release the binding exactly once and drop further input and video', async t => {
+  for (const reason of ['permission', 'disconnected']) {
+    const f = fixture(t);
+    await f.start();
+    f.frame(1);
+    if (reason === 'permission') f.emit('notice', { code: 'permission_lost' });
+    else f.emit('closed');
+    const sent = f.calls.length;
+    f.viewer.close('paused');
+    f.viewer.input(move);
+    f.viewer.setQuality('crisp');
+    f.frame(2);
+    f.emit('modeChanged', { mode: 'control' });
+    assert.equal(f.state.issue, reason);
+    assert.equal(f.state.control, false);
+    assert.equal(f.disposed, 1);
+    assert.equal(f.packets.length, 1);
+    assert.equal(f.calls.length, sent);
+  }
+});
+
+test('a missing first frame times out and a retry uses a fresh binding and JPEG request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.start();
+  assert.equal(f.state.phase, 'opening');
+  t.mock.timers.tick(15001);
+  assert.equal(f.state.issue, 'timeout');
+  const next = fixture(t);
+  await next.viewer.start(next.binding, 'smooth', true, true);
+  next.frame(1);
+  assert.equal(next.state.phase, 'live');
+  assert.equal(next.sent('open')[0].codec, 'jpeg');
+  assert.equal(next.sent('open')[0].quality, 'smooth');
+  assert.equal(next.binding.options.bypassPeerBackoff, true);
+  assert.equal(f.disposed, 1);
+});
+
+// Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
+async function binary(t) {
+  const f = fixture(t, 'cloud');
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.messages = [];
+  f.laneClosed = 0;
+  const decoder = new RemoteDesktopControlDecoder();
+  const streams = new Map();
+  const dial = t.mock.method(ClientDataLane, 'dial', async options => {
+    options.onStage('direct');
+    options.onStage('p2p');
+    return {
+      async openStream(target, config) {
+        const channel = target.channel;
+        if (channel === 'rd/control') f.id = config.meta.viewerId;
+        assert.equal(config.meta.viewerId, f.id);
+        return {
+          onData(callback) { streams.set(channel, callback); },
+          onEnd(callback) { f.end = callback; },
+          onClose() {},
+          consume() {},
+          async write(bytes) {
+            const result = decoder.push(bytes);
+            assert.ok(result.ok);
+            f.messages.push(...result.messages);
+          },
+        };
+      },
+      close() { f.laneClosed++; },
+    };
+  });
+  await f.start(true);
+  assert.equal(dial.mock.calls[0].arguments[0].bypassPeerBackoff, true);
+  assert.deepEqual([...streams.keys()], ['rd/control', 'rd/video']);
+  assert.equal(f.state.route, 'p2p');
+  f.control = (type, data = {}) => streams.get('rd/control')(
+    encodeRemoteDesktopControlMessage({ type, viewerId: f.id, ...data }));
+  f.video = (seq, index = 0) => streams.get('rd/video')(encodeRemoteDesktopVideoFrame(frame(seq, index)));
+  f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
+  return f;
+}
+
+test('an early binary frame for another display cannot mark the active screen live or enable input', async t => {
+  const f = await binary(t);
+  f.video(1, 1);
+  f.ready();
+  f.viewer.input(move);
+  assert.equal(f.state.phase, 'opening');
+  assert.equal(f.packets.length, 0);
+  assert.equal(f.messages.some(m => m.type === 'input'), false);
+  f.video(2);
+  assert.equal(f.state.phase, 'live');
+  assert.deepEqual(f.packets.map(p => p.seq), [2]);
+});
+
+test('binary view lock releases once and holds during a late control event', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.viewer.input(move);
+  f.viewer.setMode('view');
+  await setImmediate();
+  f.control('mode.changed', { mode: 'control' });
+  f.viewer.input(move);
+  assert.equal(f.state.control, false);
+  assert.deepEqual(f.messages.map(m => m.type), ['video.ack', 'input', 'input.releaseAll', 'session.setMode']);
+  assert.deepEqual(f.calls.map(c => c.name), ['status']);
+});
+
+test('binary stats, ping, quality and display controls stay on the lane and stop after disconnect', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.viewer.setQuality('smooth');
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.video(2);
+  f.video(3, 1);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+  f.control('session.stats', { fps: 25, rttMs: 5, bitrateBps: 100000, droppedFrames: 1 });
+  assert.deepEqual([f.state.fps, f.state.rtt, f.state.bitrate, f.state.dropped], [25, 5, 100000, 1]);
+  t.mock.timers.tick(2000);
+  const ping = f.messages.at(-1);
+  assert.equal(ping.type, 'session.ping');
+  f.now += 42;
+  f.control('session.pong', { id: ping.id, sentAtMs: ping.sentAtMs });
+  assert.equal(f.state.rtt, 42);
+  assert.ok(f.messages.some(m => m.type === 'session.setQuality' && m.quality === 'smooth'));
+  assert.ok(f.messages.some(m => m.type === 'session.selectDisplay' && m.displayIndex === 1));
+  f.end();
+  await setImmediate();
+  const count = f.messages.length;
+  t.mock.timers.tick(5000);
+  f.viewer.input(move);
+  assert.equal(f.messages.length, count);
+  assert.equal(f.state.issue, 'disconnected');
+  assert.equal(f.laneClosed, 1);
+  assert.equal(f.disposed, 1);
+  assert.deepEqual(f.calls.map(c => c.name), ['status']);
+});
+
+test('a failed binary route keeps its diagnostics and never falls back to legacy', async t => {
+  const f = fixture(t);
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  const failed = new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'unavailable');
+  t.mock.method(ClientDataLane, 'dial', async () => { throw failed; });
+  await f.start();
+  assert.equal(f.state.failure, failed);
+  assert.equal(f.state.issue, 'restricted');
+  assert.deepEqual(f.calls.map(c => c.name), ['status', 'status']);
+  assert.equal(f.disposed, 1);
+});
+
+test('a late status reply cannot restart an abandoned connection or open a second host', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  const gate = Promise.withResolvers();
+  f.answers.status = () => gate.promise;
+  const checking = f.start();
+  t.mock.timers.tick(12001);
+  assert.equal(f.state.issue, 'timeout');
+  gate.resolve(ready);
+  await checking;
+  const next = fixture(t);
+  await f.viewer.start(next.binding, 'auto', false, true);
+  assert.deepEqual(f.calls.map(c => c.name), ['status']);
+  assert.equal(f.disposed, 1);
+  assert.equal(next.disposed, 1);
+  assert.equal(next.calls.length, 0);
+});
+
+test('a disabled desktop reported during binary dialing takes priority over a network diagnosis', async t => {
+  const f = fixture(t, 'cloud');
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.answers.status = () => ({ ...ready, enabled: f.sent('status').length === 1 });
+  t.mock.method(ClientDataLane, 'dial', async () => {
+    throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'unavailable');
+  });
+  await f.start();
+  assert.equal(f.state.issue, 'enable');
+  assert.equal(f.state.failure, undefined);
+  assert.deepEqual(f.calls.map(c => c.name), ['status', 'status']);
+});
+
+test('the selected display replays early binary frames in order only after session readiness', async t => {
+  const f = await binary(t);
+  f.video(1);
+  f.video(2, 1);
+  f.video(3);
+  assert.deepEqual(f.packets, []);
+  f.ready();
+  assert.equal(f.state.phase, 'live');
+  assert.deepEqual(f.packets.map(packet => packet.seq), [1, 3]);
+});
+
+test('a missing binary ready event cannot grow the early frame queue indefinitely', async t => {
+  const f = await binary(t);
+  for (let i = 1; i <= 17; i++) f.video(i);
+  f.ready();
+  assert.equal(f.state.phase, 'stopped');
+  assert.equal(f.state.issue, 'disconnected');
+  assert.equal(f.laneClosed, 1);
+  assert.equal(f.disposed, 1);
+  assert.deepEqual(f.packets, []);
+});

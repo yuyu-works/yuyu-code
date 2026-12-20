@@ -661,6 +661,31 @@ function listHost(f, id, answer) {
   return { link, client, host, requests: () => requests };
 }
 
+test('desktop binding only delegates to the foreground online host', () => {
+  const f = storeFixture();
+  const h = listHost(f, 'desktop', async () => {});
+  const event = () => {};
+  const disconnected = () => {};
+  const open = () => f.store.desktopConnection(h.host.id, event, disconnected);
+  let calls = 0;
+  const binding = {};
+  h.link.desktopConnection = (...args) => {
+    calls++;
+    assert.deepEqual(args, [h.host.id, event, disconnected]);
+    return binding;
+  };
+  assert.equal(open(), undefined);
+  f.store.savedHosts.set(h.host.id, h.host);
+  f.store.hosts = [{ id: h.host.id, signal: 'connected' }];
+  assert.equal(open(), binding);
+  f.store.setForeground(false);
+  assert.equal(open(), undefined);
+  f.store.setForeground(true);
+  h.link.callbacks.onState('reconnecting');
+  assert.equal(open(), undefined);
+  assert.equal(calls, 1);
+});
+
 test('a cold start repeats a failed list read on the connected link without user input', async () => {
   const f = storeFixture();
   const h = listHost(f, 'one', async request => { if (request.id === 1) throw new Error('invalid_message'); });

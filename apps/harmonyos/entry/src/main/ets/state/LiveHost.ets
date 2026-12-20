@@ -7,6 +7,7 @@ import {
   LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
+import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
@@ -305,6 +306,11 @@ export class LiveHost {
   async sendControl(rawJson: string): Promise<void> {
     if (this.link === null) throw new Error('offline');
     await this.link.sendControl(rawJson);
+  }
+
+  desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
+    onDisconnect: () => void): DesktopConnection | undefined {
+    return this.link?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 
   async openPeerData(signal?: CancelSignal, bypassBackoff: boolean = false): Promise<FrameTransport> {

@@ -45,6 +45,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
+import { desktopStrings } from '../theme/RemoteDesktopStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
@@ -80,6 +81,7 @@ export type HostManageDestination =
   | 'mobileDevices'
   | 'archived'
   | 'load'
+  | 'remoteDesktop'
   | 'providers'
   | 'ssh'
   | 'sync'
@@ -630,6 +632,24 @@ export struct HostViewPage {
               this.StatBox(hostAdminStrings(this.strings.language).hostStatAll, this.counts()[2], this.palette.control);
             }
             .width('100%');
+
+            if (this.online()) {
+              Row({ space: 12 }) {
+                Row() {
+                  YuyuIcon({ icon: 'computer', iconSize: 20, tint: this.palette.control });
+                }.width(36).height(36).justifyContent(FlexAlign.Center).backgroundColor(this.palette.controlTint).borderRadius(11);
+                Column({ space: 3 }) {
+                  Text(desktopStrings(this.strings.language).title)
+                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                  Text(desktopStrings(this.strings.language).entry)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+              }
+              .width('100%').padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .onClick((): void => this.onNavigate('remoteDesktop'));
+            }
 
             // Live Load summary row
             if (this.online() && this.store.isHostLoadSupported(this.hostId)) {
