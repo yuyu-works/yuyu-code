@@ -53,11 +53,13 @@ import {
 import {
   openToken,
   peekAccount,
+  prepareRotation,
   readAccount,
   removeAccount,
   sealToken,
   withAccountRefreshLock,
   writeAccount,
+  type SealRotation,
   type StoredAccount,
 } from './store'
 
@@ -138,7 +140,7 @@ function isBetaAuthRefused(error: unknown): boolean {
 /** The stored sign-in went while a request was out, as by Sign out. */
 class SignedOut extends Error {}
 
-/** The refresh token could not be decrypted, as in a data folder copied from another computer. */
+/** The keyring cannot open the saved token or protect its replacement. */
 class TokenUnreadable extends Error {}
 
 interface ClientMetadataTarget {
@@ -1002,8 +1004,7 @@ export class Account {
       if (error instanceof SignedOut || generation !== this.generation) {
         return { ok: false, reason: 'signed_out' }
       }
-      const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
-      if (ended) await this.failed(error)
+      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) await this.failed(error)
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       return { ok: false, reason: submitFailure(error) }
     }
@@ -1089,7 +1090,7 @@ export class Account {
    * Re-reads `account.json` before a refresh attempt or retry so a refresh token rotated or
    * removed by another local process is observed before spending a stale token.
    */
-  private async loadLatestRefreshToken(generation: number): Promise<string> {
+  private async prepareRefresh(generation: number): Promise<{ token: string; seal: SealRotation }> {
     if (!this.options.cloud() || generation !== this.generation || !this.stored) {
       throw new SignedOut()
     }
@@ -1111,9 +1112,11 @@ export class Account {
       }
     }
     try {
-      return await openToken(this.stored, this.options.cipher)
-    } catch (error) {
-      throw new TokenUnreadable((error as Error).message)
+      const token = await openToken(this.stored, this.options.cipher)
+      const seal = await prepareRotation(this.options.cipher, this.stored.profile.id)
+      return { token, seal }
+    } catch {
+      throw new TokenUnreadable('System keyring unavailable')
     }
   }
 
@@ -1131,7 +1134,9 @@ export class Account {
       const abort = new AbortController()
       this.refreshBackoffAbort = abort
       this.refreshStartedAt = this.now()
-      let result: { kind: 'cached'; token: string } | { kind: 'rotated'; tokens: TokenSet }
+      let result:
+        | { kind: 'cached'; token: string }
+        | { kind: 'rotated'; tokens: TokenSet; seal: SealRotation }
       try {
         result = await retryRefresh(
           async () => {
@@ -1146,9 +1151,12 @@ export class Account {
             ) {
               return { kind: 'cached' as const, token: currentAccess.token }
             }
-            const token = await this.loadLatestRefreshToken(generation)
+            const { token, seal } = await this.prepareRefresh(generation)
+            if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+              throw new SignedOut()
+            }
             const tokens = await this.options.api.refresh(this.client, token)
-            return { kind: 'rotated' as const, tokens }
+            return { kind: 'rotated' as const, tokens, seal }
           },
           {
             delaysMs: this.options.refreshRetryDelaysMs,
@@ -1176,18 +1184,24 @@ export class Account {
         }
         throw new SignedOut()
       }
-      const sealed = await sealToken(tokens.refreshToken, this.options.cipher)
+      const sealed = await result.seal(tokens.refreshToken)
       const committed = await this.enqueuePersist(async () => {
         if (generation !== this.generation || !this.stored) return null
         const next: StoredAccount = { ...this.stored, ...sealed }
         // Persist the rotated refresh token atomically before exposing the new access token or
         // releasing the single-flight lock, so subsequent callers and restarts never reuse the old
         // refresh token.
+        // Retry the same sealed bytes under the lock, never the exchange.
         let persisted = true
-        await writeAccount(this.options.file, next).catch((error: unknown) => {
-          persisted = false
-          this.options.log.error(`Could not write ${this.options.file}`, error)
-        })
+        try {
+          await writeAccount(this.options.file, next)
+        } catch {
+          if (generation !== this.generation || !this.stored) return null
+          await writeAccount(this.options.file, next).catch((error: unknown) => {
+            persisted = false
+            this.options.log.error(`Could not write ${this.options.file}`, error)
+          })
+        }
         if (generation !== this.generation || !this.stored) return null
         this.stored = next
         if (persisted) this.lastPersistedToken = next.token
@@ -1209,8 +1223,7 @@ export class Account {
   private async failed(error: unknown): Promise<void> {
     if (error instanceof SignedOut) return
     if (error instanceof TokenUnreadable) {
-      this.options.log.error(`The sign-in in ${this.options.file} cannot be decrypted`, error)
-      await this.forget('invalid')
+      this.options.log.warn('System keyring unavailable. Keeping the saved sign-in for a retry.')
       return
     }
     if (isRevokedRefreshError(error)) {

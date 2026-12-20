@@ -23,6 +23,7 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import { isAwaited, removeEmptiedFile } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
+import { canProtectSecrets, openSecretJson } from './secret-storage'
 import { MAX_MARKET_SERVERS } from './settings-schema'
 
 /** The values of each server's inputs, by server id and input name, for the agent host alone. */
@@ -457,8 +458,7 @@ export class MarketKeys {
       backupKey: null,
       providerKeys: new Map(),
     }
-    const canEncrypt = await cipher.available()
-    let storedPlainText = !canEncrypt
+    let storedPlainText = false
     let readOnly: ReadOnly | null = null
     let resave = false
     const quarantine = async (reason: string): Promise<void> => {
@@ -495,28 +495,17 @@ export class MarketKeys {
         } else await quarantine('the values are not valid')
         // Encrypted from now on where the system can.
         resave = parsed !== null && (version !== VERSION || !options.plainTextAllowed)
-      } else if (!(await cipher.available())) {
-        log.warn(`${file} is encrypted, which this system cannot undo now; its keys are not used`)
-        readOnly = 'undecryptable'
       } else {
-        try {
-          if (typeof stored !== 'string' || stored.length > MAX_SEALED_CHARS) {
-            throw new Error('the values are not sealed')
-          }
-          const { result, shouldReEncrypt } = await cipher.decrypt(Buffer.from(stored, 'base64'))
-          let decrypted: unknown
-          try {
-            decrypted = JSON.parse(result)
-          } catch {
-            throw new Error('the values do not decrypt to JSON')
-          }
-          const parsed = parseContents(decrypted, version)
-          if (!parsed) throw new Error('the values are not valid')
-          contents = parsed
-          storedPlainText = false
-          resave = shouldReEncrypt || version !== VERSION
-        } catch (error) {
-          await quarantine((error as Error)?.message ?? String(error))
+        const opened = await openSecretJson(cipher, stored, MAX_SEALED_CHARS)
+        if (opened.kind === 'unavailable') {
+          log.warn('System keyring unavailable. Keeping market-keys.json read-only.')
+          readOnly = 'undecryptable'
+        } else {
+          const parsed = opened.kind === 'ok' ? parseContents(opened.value, version) : null
+          if (opened.kind === 'ok' && parsed) {
+            contents = parsed
+            resave = opened.shouldReEncrypt || version !== VERSION
+          } else await quarantine('the values are not valid')
         }
       }
     }
@@ -1060,6 +1049,10 @@ export class MarketKeys {
 
   private async save(contents: Contents): Promise<void> {
     const { file, cipher, plainTextAllowed } = this.options
+    const encrypted = await canProtectSecrets(cipher)
+    if (!encrypted && !plainTextAllowed) {
+      throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
+    }
     if (
       contents.keys.size === 0 &&
       contents.oauth.size === 0 &&
@@ -1072,10 +1065,6 @@ export class MarketKeys {
     ) {
       await removeEmptiedFile(dirname(file), 'market-keys.json')
       return
-    }
-    const encrypted = await cipher.available()
-    if (!encrypted && !plainTextAllowed) {
-      throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
     }
     this.storedPlainText = !encrypted
     const plain = contentsObject(contents)

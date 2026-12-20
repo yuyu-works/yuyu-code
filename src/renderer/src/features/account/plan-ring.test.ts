@@ -36,6 +36,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   isHosted: false,
   platform: 'win32',
+  menuCollisionPadding: { top: 40, right: 5, bottom: 5, left: 5 },
 }))
 
 beforeAll(async () => {
