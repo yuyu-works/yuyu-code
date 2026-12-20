@@ -25,6 +25,7 @@ import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
+import type { ComputerLiveCheck } from '@shared/remote/computer-live-port'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   byteToFrameKind,
@@ -115,6 +116,8 @@ export interface RemoteDesktopHostServiceDeps {
   /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
   getComputerUseEnabled?: () => boolean
   isScreenLocked?(): boolean
+  hasAccessibility?(): boolean
+  hasScreenRecording?(): boolean
   revokeComputerLive?(reason: ComputerLiveReason): void
   /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
   getAllowRemoteAgentAutomation?: () => boolean
@@ -363,6 +366,8 @@ export class RemoteDesktopHostService {
   private lastNotifiedViewerCount = 0
 
   private activeControllerId: string | null = null
+  private readonly windowGates = new Set<PortChannel>()
+  private windowController: PortChannel | null = null
   private pluginState: RemoteDesktopPluginState
   private hasProbedState: boolean
   private initialProbeInFlight: Promise<boolean> | null = null
@@ -419,6 +424,8 @@ export class RemoteDesktopHostService {
       if (runState.state === 'failed' || runState.state === 'off') {
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
+        } else if (this.windowGates.size > 0) {
+          this.revokeComputerLive('remote_disabled')
         }
       }
       this.broadcastStatus()
@@ -514,7 +521,74 @@ export class RemoteDesktopHostService {
       return 'remote_disabled'
     if (this.deps.getComputerUseEnabled?.() === false) return 'disabled'
     if (this.deps.isScreenLocked?.()) return 'locked'
+    if (this.platform === 'darwin' && this.deps.hasScreenRecording?.() === false)
+      return 'screen_recording'
     return null
+  }
+
+  /** Each transferred port represents one viewer. No identity is accepted in a check. */
+  connectComputerLiveGate(port: PortChannel): void {
+    this.windowGates.add(port)
+    let last = 0
+    const release = (): void => {
+      if (this.windowController === port) this.windowController = null
+    }
+    const close = (): void => {
+      if (!this.windowGates.delete(port)) return
+      release()
+      port.close()
+    }
+    port.onClose(close)
+    port.onMessage((raw) => {
+      if (!this.windowGates.has(port)) return
+      if (!raw || typeof raw !== 'object') return close()
+      const { type, id, action } = raw as Record<string, unknown>
+      if (type === 'release') return release()
+      if (
+        type !== 'check' ||
+        typeof id !== 'number' ||
+        id !== last + 1 ||
+        (action !== 'inspect' && action !== 'claim' && action !== 'verify')
+      )
+        return close()
+      last = id
+      try {
+        const reason = this.checkWindowControl(port, action)
+        if (reason) release()
+        port.send({ type: 'checked', id, reason })
+      } catch {
+        close()
+      }
+    })
+  }
+
+  private checkWindowControl(
+    port: PortChannel,
+    action: ComputerLiveCheck,
+  ): ComputerLiveReason | null {
+    const unavailable = this.computerLiveUnavailable()
+    if (unavailable) return unavailable
+    if (!this.hasDesktopControlPermission()) {
+      return action === 'inspect' ? 'input_unsupported' : 'forbidden'
+    }
+    if (this.platform === 'darwin' && !this.deps.hasAccessibility?.()) return 'accessibility'
+    if (action === 'inspect') return null
+    if (action === 'verify' && this.windowController !== port) return 'not_controller'
+    if (
+      this.activeControllerId !== null ||
+      (this.windowController && this.windowController !== port)
+    ) {
+      return 'control_busy'
+    }
+    this.windowController = port
+    return null
+  }
+
+  revokeComputerLive(reason: ComputerLiveReason): void {
+    this.windowController = null
+    this.deps.revokeComputerLive?.(reason)
+    for (const gate of this.windowGates) gate.close()
+    this.windowGates.clear()
   }
 
   /** Returns the current host status snapshot (safe to expose to local UI and paired owner devices). */
@@ -574,7 +648,7 @@ export class RemoteDesktopHostService {
   onSettingsChanged(next: RemoteDesktopSettings): void {
     if (!next.enabled) {
       if (this.viewers.size > 0) void this.disconnectAll('disabled')
-      else this.deps.revokeComputerLive?.('remote_disabled')
+      else this.revokeComputerLive('remote_disabled')
     }
     for (const viewer of this.viewers.values()) {
       if (viewer.mapPrimaryModifier !== next.smartModifierMap) {
@@ -606,7 +680,7 @@ export class RemoteDesktopHostService {
    * `allowRemoteAgentAutomation` off immediately terminates cross-host agent vision sessions.
    */
   onComputerUseSettingsChanged(next: ComputerUseSettings): void {
-    if (!next.enabled) this.deps.revokeComputerLive?.('disabled')
+    if (!next.enabled) this.revokeComputerLive('disabled')
     if (next.enabled && next.allowRemoteAgentAutomation) return
     for (const session of [...this.agentSessions.values()]) {
       if (next.enabled && session.deviceId === 'local') continue
@@ -746,6 +820,7 @@ export class RemoteDesktopHostService {
 
     if (!session || !viewer || viewer.closing) {
       // Shared single-controller mutex: never steal control from an active human viewer or another Agent.
+      if (this.windowController) return agentFailure('busy', 'A window viewer holds control.')
       if (this.activeControllerId !== null) {
         const active = this.viewers.get(this.activeControllerId)
         if (active && active.viewerId !== session?.viewerId) {
@@ -948,6 +1023,8 @@ export class RemoteDesktopHostService {
         y: parsed.actPoint?.y ?? null,
       }
       for (const event of parsed.events) {
+        if (this.activeControllerId !== viewer.viewerId || this.windowController)
+          return agentFailure('busy', 'Desktop control changed.')
         await viewer.pluginStreams.sendControl({ type: 'input', event })
       }
 
@@ -1207,6 +1284,7 @@ export class RemoteDesktopHostService {
    * indicator pill's "Read-only" button).
    */
   async demoteActiveControllerToReadOnly(): Promise<void> {
+    if (this.windowController) this.revokeComputerLive('not_controller')
     if (!this.activeControllerId) return
     const controller = this.viewers.get(this.activeControllerId)
     this.activeControllerId = null
@@ -1233,7 +1311,7 @@ export class RemoteDesktopHostService {
 
   /** Immediately disconnects all active remote desktop viewers and stops capture. */
   async disconnectAll(reason: RemoteDesktopCloseReason = 'host_disconnected'): Promise<void> {
-    this.deps.revokeComputerLive?.(
+    this.revokeComputerLive(
       reason === 'plugin_stopped' || reason === 'disabled' ? 'remote_disabled' : 'idle',
     )
     const active = [...this.viewers.values()]
@@ -1516,6 +1594,8 @@ export class RemoteDesktopHostService {
         this.assertDesktopControlPermission()
         this.trackViewerInput(viewer, sanitized)
         await this.pauseAgentComputerUseIfNeeded()
+        if (this.activeControllerId !== viewer.viewerId || this.windowController)
+          return { ok: true }
         await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
         return { ok: true }
       }
@@ -1830,6 +1910,7 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
         this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
+        if (this.activeControllerId !== viewer.viewerId || this.windowController) return
         await viewer.pluginStreams
           .sendControl({ type: 'input', event: parsed.event })
           .catch(() => {})
@@ -2042,7 +2123,7 @@ export class RemoteDesktopHostService {
     // Enforce Single-Controller Mutex atomically.
     let grantedMode: RemoteDesktopMode = 'view'
     let demotedPrevious: ViewerRecord | null = null
-    if (requestedMode === 'control') {
+    if (requestedMode === 'control' && !this.windowController) {
       if (this.activeControllerId === null) {
         grantedMode = 'control'
         this.activeControllerId = viewerId
@@ -2154,6 +2235,9 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
   ): Promise<{ mode: 'control'; activeController: RemoteDesktopControllerInfo }> {
     this.assertDesktopControlPermission()
+    if (this.windowController) {
+      throw new PortRequestError({ code: 'busy', message: 'A window viewer holds control.' })
+    }
     const previousId = this.activeControllerId
     if (previousId !== viewer.viewerId) {
       const previous = previousId ? this.viewers.get(previousId) : undefined
@@ -2228,7 +2312,10 @@ export class RemoteDesktopHostService {
 
     // Requesting `control` via `setMode` only succeeds when no other viewer holds control;
     // taking over from another controller requires explicit `remoteDesktop.takeOver`.
-    if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
+    if (
+      !this.windowController &&
+      (this.activeControllerId === null || this.activeControllerId === viewer.viewerId)
+    ) {
       return this.promoteToController(viewer)
     }
 
@@ -2858,7 +2945,10 @@ export class RemoteDesktopHostService {
       via: fullCaller.via === 'p2p' ? 'direct' : fullCaller.via,
     })
 
-    const initialMode: RemoteDesktopMode = this.hasDesktopControlPermission() ? 'control' : 'view'
+    const initialMode: RemoteDesktopMode =
+      this.hasDesktopControlPermission() && !this.windowController && !this.activeControllerId
+        ? 'control'
+        : 'view'
     const viewer: ViewerRecord = {
       viewerId,
       caller: fullCaller,
@@ -3005,7 +3095,7 @@ export class RemoteDesktopHostService {
   }
 
   private async reacquireAgentControlIfFree(viewer: ViewerRecord): Promise<void> {
-    if (viewer.closing || !this.hasDesktopControlPermission()) return
+    if (viewer.closing || this.windowController || !this.hasDesktopControlPermission()) return
     if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
       this.activeControllerId = viewer.viewerId
       if (viewer.mode !== 'control') {

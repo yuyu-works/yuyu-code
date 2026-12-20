@@ -17,6 +17,7 @@ import {
 } from '@shared/plugin-stream-bus'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
+import { createComputerLiveGate } from '@shared/remote/computer-live-port'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { PairedDevice } from '@shared/remote/device'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
@@ -262,6 +263,156 @@ function createMemoryPortPair(): {
 
   return { client, host, clientEvents, rpc }
 }
+
+describe('Computer window input gate', () => {
+  function setupInput() {
+    const bridge = new MockPluginBridge()
+    const state = { control: true, accessibility: true, locked: false, recording: true }
+    const revoke = vi.fn()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      hasPermission: (permission) =>
+        permission === 'remote.stream' || (permission === 'desktop.control' && state.control),
+      hasAccessibility: () => state.accessibility,
+      hasScreenRecording: () => state.recording,
+      revokeComputerLive: revoke,
+      isScreenLocked: () => state.locked,
+      bridge,
+    })
+    function watch() {
+      const { client, host } = createMemoryPortPair()
+      service.connectComputerLiveGate(host)
+      return createComputerLiveGate(client)
+    }
+    return { service, state, watch, revoke, bridge }
+  }
+
+  it('keeps late viewing checks valid on release but rejects stale input grants', async () => {
+    const messages: unknown[] = []
+    let receive!: (value: unknown) => void
+    const gate = createComputerLiveGate({
+      send: (value) => messages.push(value),
+      onMessage: (handler) => {
+        receive = handler
+      },
+      onClose: vi.fn(),
+      close: vi.fn(),
+    })
+    const pending = gate.check('inspect')
+    const claim = gate.check('claim')
+    gate.release()
+    expect(messages).toHaveLength(3)
+    receive({ type: 'checked', id: 1, reason: null })
+    receive({ type: 'checked', id: 2, reason: null })
+    expect(await pending).toBeNull()
+    expect(await claim).toBe('not_controller')
+    gate.close()
+  })
+
+  it('holds control for one window port and checks permission again before input', async () => {
+    const { service, state, watch } = setupInput()
+    const first = watch()
+    const second = watch()
+    expect(await first.check('inspect')).toBeNull()
+    state.recording = false
+    expect(await first.check('inspect')).toBe('screen_recording')
+    state.recording = true
+    expect(await first.check('verify')).toBe('not_controller')
+    expect(await second.check('claim')).toBeNull()
+    expect(await first.check('claim')).toBe('control_busy')
+    second.release()
+    expect(await first.check('claim')).toBeNull()
+    expect(await first.check('verify')).toBeNull()
+    state.accessibility = false
+    expect(await first.check('verify')).toBe('accessibility')
+    state.accessibility = true
+    expect(await first.check('verify')).toBe('not_controller')
+    state.control = false
+    expect(await second.check('inspect')).toBe('input_unsupported')
+    expect(await second.check('claim')).toBe('forbidden')
+    state.control = true
+    expect(await second.check('claim')).toBeNull()
+    second.close()
+    expect(await first.check('claim')).toBeNull()
+    state.locked = true
+    expect(await first.check('verify')).toBe('locked')
+    state.locked = false
+    expect(await first.check('claim')).toBeNull()
+    await service.disconnectAll('host_disconnected')
+    expect(await first.check('claim')).not.toBeNull()
+    await service.dispose()
+  })
+
+  it('cannot steal control in either direction across desktop and window streams', async () => {
+    const { service, watch, revoke } = setupInput()
+    const gate = watch()
+    const desktop = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'a'.repeat(32), deviceName: 'Other', via: 'direct' },
+      desktop.host,
+    )
+    expect(await gate.check('claim')).toBeNull()
+    const { viewerId, mode } = (await desktop.rpc('remoteDesktop.open', {
+      mode: 'control',
+      takeOver: true,
+    })) as { viewerId: string; mode: string }
+    expect(mode).toBe('view')
+    await expect(
+      desktop.rpc('remoteDesktop.setMode', { viewerId, mode: 'control' }),
+    ).resolves.toMatchObject({ mode: 'view' })
+    await expect(desktop.rpc('remoteDesktop.takeOver', { viewerId })).rejects.toMatchObject({
+      code: 'busy',
+    })
+    expect(await gate.check('verify')).toBeNull()
+    await service.demoteActiveControllerToReadOnly()
+    expect(revoke).toHaveBeenCalledWith('not_controller')
+    expect(await gate.check('verify')).toBe('not_controller')
+    await expect(desktop.rpc('remoteDesktop.takeOver', { viewerId })).resolves.toMatchObject({
+      mode: 'control',
+    })
+    const next = watch()
+    expect(await next.check('claim')).toBe('control_busy')
+    await desktop.rpc('remoteDesktop.close', { viewerId })
+    expect(await next.check('claim')).toBeNull()
+    next.close()
+    await service.dispose()
+  })
+
+  it('revokes an active window when the plugin stops with no desktop viewer', async () => {
+    const { service, watch, bridge, revoke } = setupInput()
+    const gate = watch()
+    expect(await gate.check('claim')).toBeNull()
+    await bridge.stop()
+    expect(revoke).toHaveBeenCalledWith('remote_disabled')
+    expect(await gate.check('verify')).toBe('not_controller')
+    await service.dispose()
+  })
+
+  it('fails closed on malformed replies, port loss, stale checks or timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const response of ['unknown', 'closed', 'late', 'timeout']) {
+        const { host, client } = createMemoryPortPair()
+        const gate = createComputerLiveGate(client)
+        const pending = gate.check('claim')
+        if (response === 'unknown') host.send({ type: 'checked', id: 1, reason: 'unknown' })
+        if (response === 'closed') host.close()
+        if (response === 'late') {
+          gate.release()
+          host.send({ type: 'checked', id: 1, reason: null })
+        }
+        if (response === 'timeout') await vi.advanceTimersByTimeAsync(5000)
+        expect(await pending).not.toBeNull()
+        gate.close()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integration', () => {
   it('authorizes a live window without starting desktop capture and revokes it without desktop viewers', async () => {

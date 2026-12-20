@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import ScreenCaptureKit
 
-private func checkAccess() throws {
+func checkAccess() throws {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
           session[kCGSessionOnConsoleKey as String] as? Bool == true,
           session[kCGSessionLoginDoneKey as String] as? Bool == true,
@@ -12,7 +12,7 @@ private func checkAccess() throws {
 }
 
 @available(macOS 14.2, *)
-private func resolve(_ request: CaptureRequest, previous: WindowIdentity? = nil) async throws -> (WindowIdentity, SCContentFilter) {
+func resolve(_ request: CaptureRequest, previous: WindowIdentity? = nil) async throws -> (WindowIdentity, SCContentFilter) {
     try checkAccess()
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
     guard let window = content.windows.first(where: { $0.windowID == request.windowId }),
@@ -25,7 +25,17 @@ private func resolve(_ request: CaptureRequest, previous: WindowIdentity? = nil)
                                   bundleId: owner.bundleIdentifier, started: started.timeIntervalSince1970 * 1000,
                                   frame: window.frame, onScreen: window.isOnScreen,
                                   scale: CGFloat(filter.pointPixelScale))
-    try request.check(identity, previous: previous)
+    func siblingFrames() -> [CGRect?] {
+        content.windows.filter { $0.owningApplication?.processID == request.pid }.map { $0.frame }
+    }
+    do {
+        try request.check(identity, previous: previous)
+    } catch Failure.hidden {
+        throw request.visibilityReason(identity, siblings: siblingFrames(), minimized: confirmedMinimized(identity))
+    }
+    if request.op == "click" || request.op == "type" {
+        _ = try uniqueWindow(siblingFrames(), matching: identity.frame)
+    }
     guard filter.contentRect.size == identity.frame.size else { throw Failure.stale }
     try checkAccess()
     return (identity, filter)
@@ -66,11 +76,21 @@ private struct ComputerWindow {
             guard #available(macOS 14.2, *) else { throw Failure.unsupported }
             let input = try FileHandle.standardInput.readToEnd() ?? Data()
             let request = try JSONDecoder().decode(CaptureRequest.self, from: input)
-            try request.validate()
-            let frame = try await capture(request)
-            let data = try frame.record()
-            try checkAccess()
-            print(String(decoding: data, as: UTF8.self))
+            let operation = try request.validate()
+            switch operation {
+            case .visibility:
+                _ = try await resolve(request)
+                // The host's driver still considers this window hidden.
+                throw Failure.hidden
+            case .capture:
+                let frame = try await capture(request)
+                let data = try frame.record()
+                try checkAccess()
+                print(String(decoding: data, as: UTF8.self))
+            case .click, .type:
+                try await performInput(request, operation)
+                print(#"{"ok":true}"#)
+            }
         } catch let error as SCStreamError where error.code == .userDeclined {
             print(#"{"reason":"screen_recording"}"#)
         } catch {

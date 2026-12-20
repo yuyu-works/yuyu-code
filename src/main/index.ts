@@ -1319,6 +1319,8 @@ async function start(): Promise<void> {
       return state === 'locked' || state === 'unknown'
     },
     revokeComputerLive: (reason) => hostRef.current?.revokeComputerLive(reason),
+    hasAccessibility: () => systemPreferences.isTrustedAccessibilityClient(false),
+    hasScreenRecording: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
     getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
@@ -2402,7 +2404,11 @@ async function start(): Promise<void> {
     openPort: (device) => agentHost.connectDevice(device),
     computerLive: {
       unavailable: () => remoteDesktop.computerLiveUnavailable(),
-      connect: (binding) => agentHost.connectComputerLive(binding),
+      connect: (binding) => {
+        const { port1, port2 } = new MessageChannelMain()
+        remoteDesktop.connectComputerLiveGate(portChannelOf(port1))
+        return agentHost.connectComputerLive(binding, port2)
+      },
     },
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
@@ -3248,7 +3254,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
-      if (!next.remote.enabled) agentHost.revokeComputerLive('remote_disabled')
+      if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
         void refreshOwnRelayCapabilities()
       } else {
@@ -3620,14 +3626,14 @@ async function start(): Promise<void> {
   powerMonitor.on('shutdown', () => handleSystemShutdown())
   powerMonitor.on('lock-screen', () => {
     screenLocked = true
-    agentHost.revokeComputerLive('locked')
+    remoteDesktop.revokeComputerLive('locked')
   })
   powerMonitor.on('unlock-screen', () => {
     screenLocked = false
   })
   powerMonitor.on('suspend', () => {
     suspended = true
-    agentHost.revokeComputerLive('locked')
+    remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
     account.onSuspend()
     agentHost.power('suspend')
