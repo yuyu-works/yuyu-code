@@ -2435,6 +2435,54 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(updated.status.protocols?.chat).toBeUndefined()
   })
 
+  it('keeps edits when a discovered model disappears and returns after a restart', async () => {
+    const userDataPath = await makeTempDir()
+    let ids = ['edited', 'untouched', 'available']
+    const open = async () => {
+      const library = new ProviderLibrary({
+        userDataPath,
+        saveSecretKey: async () => {},
+        fetch: async () =>
+          Response.json({ data: ids.map((id) => ({ id, context_length: 32_000 })) }),
+      })
+      await library.load()
+      return library
+    }
+    let library = await open()
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'http://127.0.0.1:8080/v1' },
+    })
+    const refresh = async () => {
+      await library.refreshModels({ providerIds: [id], force: true })
+      return library.get(id)!.models
+    }
+    const listed = await refresh()
+    expect(listed.find((m) => m.id === 'edited')).toMatchObject({ source: 'synced', enabled: true })
+    const edits = {
+      contextWindow: 123_456,
+      price: { currency: 'CNY', input: 2.23, output: 5.43 },
+      enabled: false,
+      userModified: true,
+    }
+    const models = listed.map((m) => (m.id === 'edited' ? { ...m, ...edits, isNew: undefined } : m))
+    await library.update(id, validateProviderUpdate({ providerId: id, patch: { models } }).patch)
+
+    ids = ['available']
+    const missing = await refresh()
+    library = await open()
+    ids = ['available', 'edited']
+    const returned = (await refresh()).find((m) => m.id === 'edited')
+    expect(returned).toMatchObject({ ...edits, source: 'synced' })
+    expect(returned?.missingUpstream).toBeUndefined()
+    expect(returned?.isNew).toBeUndefined()
+    expect(missing.find((m) => m.id === 'edited')).toMatchObject({
+      ...edits,
+      missingUpstream: true,
+    })
+    expect(missing.some((m) => m.id === 'untouched')).toBe(false)
+  })
+
   it('refreshes local proxy models live on /v1/models changes, preserves userModified toggles, and throttles within cooldown', async () => {
     const dir = await makeTempDir()
     let nowMs = 1_000_000
@@ -4496,7 +4544,11 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     await library.refreshModels({ providerIds: [custom.id], force: true })
     const afterCompleteEmpty = library.get(custom.id)!
     expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b')).toBe(false)
-    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b-disabled')).toBe(false)
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      enabled: false,
+      userModified: true,
+      missingUpstream: true,
+    })
     expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
       true,
     )
