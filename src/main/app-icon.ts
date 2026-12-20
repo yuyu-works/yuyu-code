@@ -18,6 +18,8 @@ import {
 import { DEFAULT_SETTINGS, normalizeAppIcon, type AppIcon } from '@shared/settings'
 import { createLogger } from './log'
 import { APP_ID } from '@shared/yuyu/brand'
+import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
+import { systemAppName } from './yuyu/system-name'
 
 const log = createLogger('app-icon')
 
@@ -190,7 +192,8 @@ export interface WindowsShortcutCandidate {
 
 export interface WindowsShortcutSyncDeps {
   execPath: string
-  appName: string
+  // yuyu: the installer names the shortcuts in Windows' language, which may have changed since.
+  appNames: readonly string[]
   baseAppId: string
   dirs: WindowsShortcutDirs
   fileExists: (filePath: string) => boolean
@@ -209,14 +212,13 @@ export interface WindowsShortcutSyncResult {
   updated: string[]
 }
 
-/** Collects existing Windows `.lnk` paths that may point to Kettu. */
+/** Collects existing Windows `.lnk` paths that may point to Kettu, named any of `appNames`. */
 export function windowsShortcutCandidates(
   dirs: WindowsShortcutDirs,
-  appName: string,
+  appNames: readonly string[],
   fileExists: (filePath: string) => boolean,
   listDir: (dirPath: string) => readonly string[],
 ): WindowsShortcutCandidate[] {
-  const linkName = `${appName}.lnk`
   const seen = new Map<string, WindowsShortcutCandidate>()
   const add = (candidatePath: string, pinned: boolean): void => {
     const key = normalizeWindowsPath(candidatePath)
@@ -242,34 +244,46 @@ export function windowsShortcutCandidates(
         add(join(pinnedDir, entry), true)
       }
     }
+  }
 
-    const userStartMenu = join(dirs.appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-    for (const candidate of [
-      join(userStartMenu, linkName),
-      join(userStartMenu, appName, linkName),
-    ]) {
+  for (const appName of appNames) {
+    const linkName = `${appName}.lnk`
+
+    if (dirs.appData) {
+      const userStartMenu = join(dirs.appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+      for (const candidate of [
+        join(userStartMenu, linkName),
+        join(userStartMenu, appName, linkName),
+      ]) {
+        if (fileExists(candidate)) add(candidate, false)
+      }
+    }
+
+    if (dirs.desktop) {
+      const candidate = join(dirs.desktop, linkName)
       if (fileExists(candidate)) add(candidate, false)
     }
-  }
 
-  if (dirs.desktop) {
-    const candidate = join(dirs.desktop, linkName)
-    if (fileExists(candidate)) add(candidate, false)
-  }
+    if (dirs.programData) {
+      const commonStartMenu = join(
+        dirs.programData,
+        'Microsoft',
+        'Windows',
+        'Start Menu',
+        'Programs',
+      )
+      for (const candidate of [
+        join(commonStartMenu, linkName),
+        join(commonStartMenu, appName, linkName),
+      ]) {
+        if (fileExists(candidate)) add(candidate, false)
+      }
+    }
 
-  if (dirs.programData) {
-    const commonStartMenu = join(dirs.programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
-    for (const candidate of [
-      join(commonStartMenu, linkName),
-      join(commonStartMenu, appName, linkName),
-    ]) {
+    if (dirs.publicDir) {
+      const candidate = join(dirs.publicDir, 'Desktop', linkName)
       if (fileExists(candidate)) add(candidate, false)
     }
-  }
-
-  if (dirs.publicDir) {
-    const candidate = join(dirs.publicDir, 'Desktop', linkName)
-    if (fileExists(candidate)) add(candidate, false)
   }
 
   return [...seen.values()]
@@ -288,7 +302,7 @@ export function syncWindowsShortcuts(
   const desiredIcon = isDefault ? deps.execPath : icoPath
   const candidates = windowsShortcutCandidates(
     deps.dirs,
-    deps.appName,
+    deps.appNames,
     deps.fileExists,
     deps.listDir,
   )
@@ -725,14 +739,15 @@ export function initAppIcon<T extends WindowIconTarget>(
     appUserModelId: baseAppId,
     initialPinnedAppId: options?.initialPinnedAppId,
     onPinnedAppIdChanged: options?.onPinnedAppIdChanged,
-    appName: app.name,
+    // yuyu: the name a pin of the window keeps, as the installer names the shortcuts.
+    appName: systemAppName(),
     execPath: process.execPath,
     syncMacDockPlugin: macDockSync ? (state) => macDockSync.sync(state) : undefined,
     flushMacDockPlugin: macDockSync ? () => macDockSync.flush() : undefined,
     syncWindowsShortcuts: (icon, icoPath) =>
       syncWindowsShortcuts(icon, icoPath, {
         execPath: process.execPath,
-        appName: app.name,
+        appNames: [PRODUCT_NAME, PRODUCT_NAME_ZH],
         baseAppId,
         dirs: defaultWindowsShortcutDirs(),
         fileExists: (filePath) => existsSync(filePath),

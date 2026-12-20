@@ -147,3 +147,27 @@ describe("the Mac app's name", () => {
     }
   })
 })
+
+describe("the Windows and Linux app's name", () => {
+  const config = parse(read('electron-builder.yml')) as {
+    nsis: { include: string; shortcutName: string; uninstallDisplayName: string }
+    linux: { desktop: { entry: Record<string, string> } }
+  }
+
+  it('is Chinese on a Chinese Windows, in the shortcuts and Installed apps', () => {
+    // The template keeps naming everything after the product name; the include renames the
+    // shortcuts through the hook the patch adds to setLinkVars.
+    expect(config.nsis.shortcutName).toBe('${productName}')
+    expect(config.nsis.uninstallDisplayName).toBe('${productName}')
+    expect(read('patches/app-builder-lib@26.18.0.patch')).toMatch(
+      /\+ {4}!insertmacro customLinkVars\n/,
+    )
+    const include = read(config.nsis.include)
+    expect(include).toContain(`!define YUYU_NAME_ZH "${PRODUCT_NAME_ZH}"`)
+    expect(include).toMatch(/^!macro customLinkVars$/m)
+  })
+
+  it('is Chinese in a launcher on a Chinese desktop', () => {
+    expect(config.linux.desktop.entry['Name[zh]']).toBe(PRODUCT_NAME_ZH)
+  })
+})
