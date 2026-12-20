@@ -81,7 +81,7 @@ public struct DataLaneFailure: Hashable, Sendable {
     case hostICEFailed(local: P2pFailureReason)
   }
   public enum Relay: Hashable, Sendable {
-    case unavailable, failed
+    case unavailable, failed, declined
     case bandwidth(String), streams(Int), nodeFailed(String)
     case updateHost, hostSignedOut, accountMismatch, disabledByHost
   }

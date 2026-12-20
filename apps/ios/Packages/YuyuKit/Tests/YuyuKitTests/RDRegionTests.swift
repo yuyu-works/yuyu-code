@@ -530,7 +530,7 @@ extension TestHost {
 }
 
 extension RDRegionTests {
-  @Test(arguments: ["old-host", "old-catalog", "decline", "capacity", "two-nodes", "policy", "direct"])
+  @Test(arguments: ["old-host", "old-catalog", "decline", "window-decline", "capacity", "two-nodes", "policy", "direct"])
   func preparesOnlyAfterFallbackAndConsent(_ mode: String) async throws {
     let cloud = RDCloud()
     let (regions, account) = await cloud.connected()
@@ -542,7 +542,9 @@ extension RDRegionTests {
     await host.advertiseDesktopNode(cloud.main)
     let key = NoiseKeyPair()
     await host.pair(key.publicKey)
-    await host.offer(features: mode == "old-host" ? [dataLaneFeature] : [dataLaneFeature, rdRelayFeature])
+    var features = mode == "old-host" ? [dataLaneFeature] : [dataLaneFeature, rdRelayFeature]
+    if mode == "window-decline" { features.append(computerLiveFeature) }
+    await host.offer(features: features)
     let address = DirectAddress(host: "192.168.1.10", port: 47123)
     if mode == "direct" { await host.advertise([address]) }
     let opened = Mutex(0)
@@ -569,6 +571,22 @@ extension RDRegionTests {
       #expect(lane.routeKind == .lanDirect)
       lane.close()
       #expect(cloud.state.withLock { $0.exchanges } == 0)
+    } else if mode == "window-decline" {
+      let prompts = Mutex(0)
+      do {
+        let connection = try await ClientDataLane.openComputerLive(
+          via: control, viewerId: UUID().uuidString.lowercased(),
+          approveNode: { _ in
+            prompts.withLock { $0 += 1 }
+            return false
+          })
+        connection.lane.close()
+        Issue.record("Declining a sponsored node must end the window dial")
+      } catch let error as HostRequestError {
+        #expect(error.computerLiveReason == "relay_declined")
+      }
+      #expect(prompts.withLock { $0 } == 1)
+      #expect(await host.hellos.count == 1)
     } else {
       let prompts = Mutex(0)
       let viewer = RemoteDesktopBinarySession.open(via: control) { node in

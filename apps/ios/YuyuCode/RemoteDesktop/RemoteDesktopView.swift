@@ -845,6 +845,8 @@ struct ViewerRouteDiagnostics {
 
   func relayDiagnosis(_ relay: DataLaneFailure.Relay) -> String {
     switch relay {
+    case .declined:
+      String(localized: "Relay skipped. You chose not to use a sponsored node.", table: "Yuyu")
     case .bandwidth(let name):
       String(localized: "\(name) has no video bandwidth left. Try again later.", table: "Yuyu")
     case .streams(let limit):

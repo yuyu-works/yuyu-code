@@ -1380,7 +1380,7 @@ final class RemoteDesktopStream {
           requiresManualRetry = true
           phase = .restricted(info)
           return
-        case .nodeFailed, .hostSignedOut, .accountMismatch, .disabledByHost, .updateHost:
+        case .declined, .nodeFailed, .hostSignedOut, .accountMismatch, .disabledByHost, .updateHost:
           requiresManualRetry = true
         case .unavailable, .failed:
           break

@@ -13,6 +13,8 @@ extension ComputerWindowStream {
       case "no_window": return windowText("The agent hasn’t selected a window yet.")
       case "idle": return windowText("The computer is no longer in use.")
       case "frame_timeout": return windowText("No new picture arrived. Try again.")
+      case "relay_declined":
+        return windowText("You canceled the connection to the sponsored node. No window images were sent.")
       case "relay_restricted":
         return windowText(
           "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.")

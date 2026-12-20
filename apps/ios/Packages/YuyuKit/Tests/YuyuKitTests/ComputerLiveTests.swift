@@ -120,6 +120,65 @@ private func success(_ rev: Int) -> ComputerLivePacket {
   #expect(!viewer.controlling)
 }
 
+@Test func computerLiveWaitsForDisplayBeforeAdmittingAnotherFrame() {
+  var viewer = ComputerLiveViewer(requestId: "req")
+  viewer.receive(status(1))
+  let first = image(1, 1)
+  let second = image(1, 2)
+  let acceptedFirst = viewer.receive(.frame(first))
+  #expect(acceptedFirst)
+  let acceptedSecond = viewer.receive(.frame(second))
+  #expect(!acceptedSecond)
+  #expect(viewer.frame == first)
+  #expect(viewer.ack(second) == nil)
+  #expect(viewer.ack(first) != nil)
+  let acceptedAfterDisplay = viewer.receive(.frame(second))
+  #expect(acceptedAfterDisplay)
+  #expect(!viewer.canTakeOver)
+  #expect(viewer.ack(second) != nil)
+  #expect(viewer.canTakeOver)
+}
+
+@Test func computerLiveBoundsImagesThatArriveBeforeTheirStatus() {
+  var viewer = ComputerLiveViewer(requestId: "req")
+  viewer.receive(status(1, "ready"))
+  let first = image(2, 1)
+  let acceptedEarly = viewer.receive(.frame(first))
+  #expect(acceptedEarly)
+  let acceptedDuplicate = viewer.receive(.frame(image(2, 2)))
+  #expect(!acceptedDuplicate)
+  viewer.receive(status(2))
+  #expect(viewer.frame == first)
+  let acceptedWhilePending = viewer.receive(.frame(image(2, 3)))
+  #expect(!acceptedWhilePending)
+  // A target change supersedes outstanding work even when control messages lag behind.
+  let replacement = image(4, 4, viewerId)
+  let acceptedReplacement = viewer.receive(.frame(replacement))
+  #expect(acceptedReplacement)
+  #expect(viewer.frame == nil)
+  #expect(viewer.ack(first) == nil)
+  viewer.receive(status(3, "ready"))
+  viewer.receive(status(4))
+  #expect(viewer.frame == replacement)
+  #expect(viewer.ack(replacement) != nil)
+}
+
+@Test func computerLiveRevocationDiscardsUndisplayedFrames() {
+  var viewer = ComputerLiveViewer(requestId: "req")
+  viewer.receive(status(1))
+  let current = image(1, 1)
+  viewer.receive(.frame(current))
+  viewer.revoke()
+  #expect(viewer.frame == nil)
+  #expect(viewer.ack(current) == nil)
+  let early = image(2, 2)
+  viewer.receive(.frame(early))
+  viewer.revoke()
+  viewer.receive(status(2))
+  #expect(viewer.frame == nil)
+  #expect(viewer.ack(early) == nil)
+}
+
 @Test func computerLiveKeepsLateResultsBoundToTheirOriginalTarget() {
   var viewer = ComputerLiveViewer(requestId: "req")
   viewer.receive(status(2))

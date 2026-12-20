@@ -376,6 +376,10 @@ function brandTable(source) {
     ['The computer is no longer in use.', '当前没有使用电脑。'],
     ['No new picture arrived. Try again.', '未能及时收到画面，请重试。'],
     [
+      'You canceled the connection to the sponsored node. No window images were sent.',
+      '你已取消使用赞助节点，本次没有传输窗口画面。',
+    ],
+    [
       'Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.',
       '当前只连上官方中继，不能传窗口画面。可试同一局域网或 VPN。',
     ],

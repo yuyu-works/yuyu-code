@@ -7,7 +7,8 @@ import YuyuKit
 @MainActor @Observable
 final class ComputerWindowStream {
   private(set) var viewer = ComputerLiveViewer(requestId: "")
-  private(set) var image: UIImage?
+  private var picture: (seq: Int, image: UIImage)?
+  @ObservationIgnored private var decoding = false
   private(set) var failure: String?
   private(set) var stage: ClientDataLane.DialStage?
   private(set) var pendingNodeName: String?
@@ -33,7 +34,8 @@ final class ComputerWindowStream {
   var controlling: Bool { viewer.hasControl }
   var canType: Bool { viewer.canType }
   var canTakeOver: Bool { viewer.canTakeOver }
-  var sequence: Int? { viewer.frame?.seq }
+  var image: UIImage? { picture?.image }
+  var sequence: Int? { picture?.seq }
 
   func start(_ host: HostModel, sessionId: String) {
     stop()
@@ -71,9 +73,9 @@ final class ComputerWindowStream {
             return stop(status.reason ?? "unknown")
           case .waiting:
             deadline?.cancel()
-            image = nil
+            picture = nil
           case .ready:
-            image = nil
+            picture = nil
             if reading == nil, let viewerId = status.viewerId {
               open(remote, host: host, id: id, viewerId: viewerId)
             } else if connected {
@@ -86,6 +88,7 @@ final class ComputerWindowStream {
               start(host, sessionId: sessionId)
               return
             }
+            picture = nil
             present()
           }
         }
@@ -99,7 +102,7 @@ final class ComputerWindowStream {
   func stop(_ reason: String? = nil) {
     let id = viewer.requestId
     viewer = ComputerLiveViewer(requestId: "")
-    image = nil
+    picture = nil
     failure = reason
     stage = nil
     connected = false
@@ -190,7 +193,7 @@ final class ComputerWindowStream {
                 present()
               case .result(let result):
                 deadline?.cancel()
-                if viewer.frame == nil { image = nil }
+                if viewer.frame == nil { picture = nil }
                 if result.ok && !(viewer.canClick || viewer.canType) { timeout("frame_timeout") }
                 if viewer.reason == "stale_frame" { refresh() }
               }
@@ -214,7 +217,7 @@ final class ComputerWindowStream {
     guard current(id), failure == nil else { return }
     // The control connection may still have a more precise terminal reason in flight.
     let reason = error?.computerLiveReason ?? "host_offline"
-    image = nil
+    picture = nil
     viewer.revoke()
     connected = false
     stream = nil
@@ -252,11 +255,31 @@ final class ComputerWindowStream {
   }
 
   private func present() {
-    guard let frame = viewer.frame else {
-      image = nil
+    guard viewer.frame != nil else {
+      picture = nil
       timeout("frame_timeout")
       return
     }
+    receivedAt = .now
+    guard !decoding else { return }
+    decoding = true
+    // The worker also spans resubscriptions. Don't queue a decode for every status change.
+    Task {
+      defer { decoding = false }
+      while let frame = viewer.frame, failure == nil {
+        let id = viewer.requestId
+        let decoded = await Task.detached(priority: .userInitiated) { Self.decode(frame) }.value
+        guard id == viewer.requestId, viewer.frame?.seq == frame.seq else { continue }
+        guard let decoded else { return stop("capture_failed") }
+        stale = false
+        // Publish the pixels and their sequence together. A pending decode is never tappable.
+        picture = (frame.seq, decoded)
+        return
+      }
+    }
+  }
+
+  nonisolated private static func decode(_ frame: ComputerLiveFrame) -> UIImage? {
     guard let source = CGImageSourceCreateWithData(frame.jpeg as CFData, nil),
       CGImageSourceGetCount(source) == 1,
       let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -266,14 +289,12 @@ final class ComputerWindowStream {
         source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
       CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
       pixels.width == frame.width, pixels.height == frame.height
-    else { return stop("capture_failed") }
-    receivedAt = .now
-    stale = false
-    image = UIImage(cgImage: pixels)
+    else { return nil }
+    return UIImage(cgImage: pixels)
   }
 
   func displayed(_ seq: Int, requestId: String) {
-    guard viewer.requestId == requestId, image != nil, let frame = viewer.frame, frame.seq == seq,
+    guard viewer.requestId == requestId, picture?.seq == seq, let frame = viewer.frame, frame.seq == seq,
       let ack = viewer.ack(frame)
     else { return }
     if !viewer.pending { deadline?.cancel() }
@@ -317,6 +338,7 @@ final class ComputerWindowStream {
 
   func revoke() {
     deadline?.cancel()
+    picture = nil
     viewer.revoke()
   }
 

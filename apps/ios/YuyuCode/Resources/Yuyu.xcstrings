@@ -122,6 +122,17 @@
         }
       }
     },
+    "You canceled the connection to the sponsored node. No window images were sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你已取消使用赞助节点，本次没有传输窗口画面。"
+          }
+        }
+      }
+    },
     "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.": {
       "extractionState": "manual",
       "localizations": {
@@ -1825,6 +1836,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳过中继。没有可传输远程桌面画面的中继。"
+          }
+        }
+      }
+    },
+    "Relay skipped. You chose not to use a sponsored node.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过中继。你选择了暂不使用赞助节点。"
           }
         }
       }

@@ -47,6 +47,7 @@ val HostRpcException.computerLiveReason: String
     get() {
         computerLiveReasonCode(reason)?.takeUnless { it == "unknown" }?.let { return it }
         return when (dataLaneAttempts?.relay) {
+            DataLaneAttempts.Relay.DECLINED -> "relay_declined"
             DataLaneAttempts.Relay.BUSY -> "busy"
             DataLaneAttempts.Relay.ACCOUNT_LIMIT -> "account-limit"
             DataLaneAttempts.Relay.HOST_SIGNED_OUT -> "signed-out"
