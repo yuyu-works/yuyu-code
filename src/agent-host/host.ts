@@ -490,6 +490,10 @@ import { WorktreeManager } from './worktrees/manager'
 import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
+import { ComputerLive, denyWindow } from './computer/live'
+import { windowCapture } from './computer/window'
+import type { ComputerLiveBinding, FromComputerLive } from '@shared/remote/computer-live-port'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
@@ -905,6 +909,7 @@ export class AgentHost {
   private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
+  private readonly computerLive: ComputerLive | null
   /** Routes `computer_*` calls locally or across HostBridge when targeting a paired host. */
   private readonly computerRouter: ComputerToolsRouter
   private localComputerHold: ComputerHold | null = null
@@ -2529,11 +2534,33 @@ export class AgentHost {
       createLocalSession: (params) => this.sessions.create(params),
       log,
     })
+    this.computerLive =
+      computer && this.computer
+        ? new ComputerLive(
+            this.computer,
+            windowCapture(
+              path.resolve(
+                path.dirname(computer.driverPath),
+                '..',
+                'computer-window',
+                'computer-window',
+              ),
+            ),
+          )
+        : null
     this.computerRouter = new ComputerToolsRouter({
       local: this.computer,
       enabled: () => this.settings.computerUse.enabled,
       resolveHost: (hostRef) => this.dispatcher.resolveHost(hostRef),
-      bridge: (call) => this.hostBridgeCall(call),
+      bridge: (call) => {
+        if (call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call') {
+          this.computer?.setLiveSurface(
+            call.caller.sourceSessionId,
+            call.kind === 'computer_call' ? 'remote_target' : 'screen_only',
+          )
+        }
+        return this.hostBridgeCall(call)
+      },
       localHostName: () => this.localHostName(),
       turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -2541,7 +2568,13 @@ export class AgentHost {
         id: this.sessions.sessionAgent(sessionId) ?? '',
         name: this.sessions.agentName(sessionId),
       }),
-      using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
+      using: (sessionId, view) => {
+        this.computer?.setLiveSurface(
+          sessionId,
+          view?.remoteHost ? 'remote_target' : view?.surface === 'screen' ? 'screen_only' : null,
+        )
+        this.sessions.computerUsing(sessionId, view)
+      },
       stopped: (sessionId) => this.sessions.computerStopped(sessionId),
       held: (hold) => {
         this.remoteComputerHold = hold
@@ -5363,6 +5396,27 @@ export class AgentHost {
       else local = true
     }
     return { any: ports.length > 0, local, devices: [...new Set(devices)] }
+  }
+
+  connectComputerLive(binding: ComputerLiveBinding, port: PortChannel<FromComputerLive>): void {
+    if (!this.computerLive || this.options.platform !== 'darwin')
+      return denyWindow(port, 'capture_unsupported')
+    const { deviceId, sessionId, livePortId } = binding
+    const turn = this.sessions.runningTurn(sessionId)
+    if (!turn) return denyWindow(port, 'idle')
+    const current = (): boolean => {
+      if (this.sessions.runningTurn(sessionId) !== turn || this.sessions.computerRefusal(sessionId))
+        return false
+      return this.sessions.showing(sessionId).some((portId) => {
+        const device = this.hub.deviceOf(portId)
+        return device?.id === deviceId && device.livePortId === livePortId
+      })
+    }
+    this.computerLive.connect(sessionId, port, current)
+  }
+
+  revokeComputerLive(reason: ComputerLiveReason): void {
+    this.computerLive?.revoke(reason)
   }
 
   private sendToRetainers(projectPath: string, event: HostEvent): void {
@@ -9502,6 +9556,7 @@ export class AgentHost {
       if (reopenItems.length > 0) {
         await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
       }
+      this.computerLive?.revoke('host_offline')
       this.fileAccessTools.shutdown()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()

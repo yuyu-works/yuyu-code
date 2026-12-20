@@ -366,6 +366,7 @@ onMac('with the tools of macOS', () => {
     'Contents/Resources/helpers/kettu-ios-device',
     'Contents/Resources/helpers/kettu-ios-usb-capture',
     'Contents/Resources/cua-driver/cua-driver',
+    'Contents/Resources/computer-window/computer-window',
     `${MODULES}/node-pty/build/Release/pty.node`,
     `${MODULES}/node-pty/build/Release/spawn-helper`,
     `${MODULES}/@node-datachannel/darwin-${arch}/node_datachannel.node`,
@@ -461,7 +462,7 @@ onMac('with the tools of macOS', () => {
       copyFileSync(path.join(programs, arch === 'x64' ? 'arm64' : 'x64'), helper)
       await expect(checkApp(app, CONFIG, VERSION)).rejects.toThrow('kettu-mcp-bridge')
     }
-  })
+  }, 30_000)
 
   it('checks the signature of every program, down to the helpers', async () => {
     const app = await makeApp(tempDir(), 'arm64')

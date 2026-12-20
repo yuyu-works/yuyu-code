@@ -24,6 +24,7 @@ import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/nat
 import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   byteToFrameKind,
@@ -113,6 +114,8 @@ export interface RemoteDesktopHostServiceDeps {
   getSettings(): RemoteDesktopSettings
   /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
   getComputerUseEnabled?: () => boolean
+  isScreenLocked?(): boolean
+  revokeComputerLive?(reason: ComputerLiveReason): void
   /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
   getAllowRemoteAgentAutomation?: () => boolean
   /** Display name of this host for clear cross-host setup/error guidance. */
@@ -496,6 +499,24 @@ export class RemoteDesktopHostService {
     }
   }
 
+  /** Check local viewing consent without starting the desktop plugin or a capture session. */
+  computerLiveUnavailable(): ComputerLiveReason | null {
+    if (this.disposed || !this.deps.supported || !this.deps.getSettings().enabled) {
+      return 'remote_disabled'
+    }
+    const plugin = this.deps.getInstalledBinary()
+    if (
+      !plugin.installed ||
+      !plugin.enabled ||
+      !plugin.binaryPath ||
+      !this.deps.hasPermission?.('remote.stream')
+    )
+      return 'remote_disabled'
+    if (this.deps.getComputerUseEnabled?.() === false) return 'disabled'
+    if (this.deps.isScreenLocked?.()) return 'locked'
+    return null
+  }
+
   /** Returns the current host status snapshot (safe to expose to local UI and paired owner devices). */
   getStatus(): RemoteDesktopHostStatus {
     const settings = this.deps.getSettings()
@@ -551,8 +572,9 @@ export class RemoteDesktopHostService {
 
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
-    if (!next.enabled && this.viewers.size > 0) {
-      void this.disconnectAll('disabled')
+    if (!next.enabled) {
+      if (this.viewers.size > 0) void this.disconnectAll('disabled')
+      else this.deps.revokeComputerLive?.('remote_disabled')
     }
     for (const viewer of this.viewers.values()) {
       if (viewer.mapPrimaryModifier !== next.smartModifierMap) {
@@ -584,6 +606,7 @@ export class RemoteDesktopHostService {
    * `allowRemoteAgentAutomation` off immediately terminates cross-host agent vision sessions.
    */
   onComputerUseSettingsChanged(next: ComputerUseSettings): void {
+    if (!next.enabled) this.deps.revokeComputerLive?.('disabled')
     if (next.enabled && next.allowRemoteAgentAutomation) return
     for (const session of [...this.agentSessions.values()]) {
       if (next.enabled && session.deviceId === 'local') continue
@@ -1210,6 +1233,9 @@ export class RemoteDesktopHostService {
 
   /** Immediately disconnects all active remote desktop viewers and stops capture. */
   async disconnectAll(reason: RemoteDesktopCloseReason = 'host_disconnected'): Promise<void> {
+    this.deps.revokeComputerLive?.(
+      reason === 'plugin_stopped' || reason === 'disabled' ? 'remote_disabled' : 'idle',
+    )
     const active = [...this.viewers.values()]
     const hadRemoteController = active.some(
       (v) => v.mode === 'control' && v.caller.via !== 'local' && v.caller.kind !== 'agent',

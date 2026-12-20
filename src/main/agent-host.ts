@@ -76,6 +76,8 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
+import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -700,6 +702,19 @@ export class AgentHost {
     port1.close()
     port2.close()
     return null
+  }
+
+  connectComputerLive(binding: ComputerLiveBinding): MessagePortMain | null {
+    if (this.host.state !== 'ready') return null
+    const { port1, port2 } = new MessageChannelMain()
+    if (this.host.post({ type: 'host:computer-live', binding }, [port1])) return port2
+    port1.close()
+    port2.close()
+    return null
+  }
+
+  revokeComputerLive(reason: ComputerLiveReason): void {
+    this.host.post({ type: 'host:revoke-computer-live', reason })
   }
 
   /** Tells the agent host whether live activity snapshots are consumed by remote access. */
