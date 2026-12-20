@@ -9,6 +9,12 @@ on:
     paths:
       - apps/android/**
       - .github/workflows/android.yml
+  # Only the same PR can reuse its own cache. Seed a shared one on dev when it is missing.
+  push:
+    branches: [dev]
+    paths:
+      - apps/android/**
+      - .github/workflows/android.yml
 
 permissions:
   contents: read
@@ -32,11 +38,23 @@ jobs:
           persist-credentials: false
       - name: Use Java 17
         run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Cache Gradle dependencies
+        id: gradle
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-*
+            ~/.gradle/caches/modules-2/metadata-*
+          key: android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', 'apps/android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-
       # On their own, since the protocol tests time out when Kotlin compiles beside them.
       - name: Test the protocol
+        id: protocol
+        if: github.event_name == 'pull_request' || steps.gradle.outputs.cache-hit != 'true'
         run: ./gradlew --no-parallel --continue :yuyu-kit:test
       - name: Test, build and lint the app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}
         run: ./gradlew --continue :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
