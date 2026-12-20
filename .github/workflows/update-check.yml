@@ -28,6 +28,27 @@ on:
         type: string
         required: false
         default: none
+  workflow_dispatch:
+    inputs:
+      to:
+        description: Version, Release run id, or latest
+        type: string
+        required: true
+        default: latest
+      from:
+        description: Version or Release run id; empty selects the previous public release
+        type: string
+        required: false
+        default: ''
+      fault:
+        description: Break the check on purpose
+        type: choice
+        options: [none, lose-session, wrong-package]
+        default: none
+
+permissions:
+  contents: read
+  actions: read
 
 defaults:
   run:

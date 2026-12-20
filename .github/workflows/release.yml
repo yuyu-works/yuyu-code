@@ -376,7 +376,7 @@ jobs:
   # which release.mjs checks its own downloads against.
   record:
     name: Record the build
-    needs: [desktop, protocol-bridge, relay, web, extension, test]
+    needs: [desktop, protocol-bridge, relay, web, extension, test, update]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
