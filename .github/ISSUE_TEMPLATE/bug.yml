@@ -30,6 +30,7 @@ body:
         - Daemon or Docker · 守护进程或 Docker
         - iPhone or iPad app · iPhone 或 iPad 应用
         - Android app · Android 应用
+        - HarmonyOS app (community preview) · 鸿蒙应用（社区预览）
         - Not sure · 不确定
     validations:
       required: true
