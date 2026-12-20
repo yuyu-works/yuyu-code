@@ -9701,6 +9701,7 @@ export class AgentHost {
       'agents.authenticate': ({ agentId, methodId, signInId }, ctx) =>
         agents.authenticate(agentId, methodId, {
           device: ctx.device !== null,
+          portId: ctx.portId,
           signInId,
           openLink: (url, deviceCode) =>
             this.hub.send([ctx.portId], {
@@ -9712,6 +9713,8 @@ export class AgentHost {
             }),
         }),
       'agents.cancelSignIn': ({ agentId, signInId }) => agents.cancelSignIn(agentId, signInId),
+      'agents.submitCodexCallback': ({ agentId, signInId, callbackUrl }, ctx) =>
+        agents.submitCodexCallback(agentId, ctx.portId, signInId, callbackUrl),
       'agents.startAgyLogin': ({ agentId }) => agents.startAntigravityLogin(agentId),
       'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
       'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),

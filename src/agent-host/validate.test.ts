@@ -43,6 +43,18 @@ describe('createValidators', () => {
     rejects(() => posix['agents.cancelSignIn']({ ...target, signInId: 1 }))
   })
 
+  it('requires a bounded callback and attempt without accepting a destination override', () => {
+    const submit = posix['agents.submitCodexCallback']
+    const target = {
+      agentId: 'codex',
+      signInId: 'attempt',
+      callbackUrl: 'http://127.0.0.1:1455/auth/callback?code=test&state=example',
+    }
+    expect(submit({ ...target, port: 1234 })).toEqual(target)
+    rejects(() => submit({ ...target, signInId: undefined }))
+    rejects(() => submit({ ...target, callbackUrl: 'x'.repeat(8193) }))
+  })
+
   it('returns only the known fields', () => {
     expect(posix['sessions.open']({ sessionId: 's', other: 'x' })).toEqual({ sessionId: 's' })
     expect(posix['agents.check']({})).toEqual({})

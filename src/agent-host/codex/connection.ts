@@ -12,6 +12,7 @@ import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '
 import {
   programFailure,
   runProgram,
+  type ProgramChild,
   type ProgramOptions,
   type ProgramRun,
 } from '../adapter-install'
@@ -119,6 +120,7 @@ import {
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
 import { codexLoginOutput } from './login'
+import { codexBrowserCallback } from './callback'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import {
   configWarningDedupeKey,
@@ -1196,6 +1198,24 @@ export class CodexConnection implements AgentConnection {
     const device = methodId === 'chat-gpt-device-code'
     const failed = () => new AgentRequestError('agent_error', t('codex.auth.failed'))
     if (!launch || !client || (!device && methodId !== 'chat-gpt')) throw failed()
+    let child: ProgramChild | undefined
+    const output = codexLoginOutput(device, {
+      ...client,
+      openLink: (page, code) => {
+        if (!device && child?.pid) {
+          client.onBrowserCallback?.(
+            codexBrowserCallback(
+              page,
+              child.pid,
+              client.signal,
+              () => child?.exitCode === null && child.signalCode === null,
+            ),
+          )
+        }
+        if (code) client.openLink(page, code)
+        else client.openLink(page)
+      },
+    })
     const run = await (launch.run ?? runProgram)({
       program: launch.spec.command,
       args: device ? ['login', '--device-auth'] : ['login'],
@@ -1205,10 +1225,17 @@ export class CodexConnection implements AgentConnection {
       signal: client.signal,
       timeoutMs: 15 * 60_000,
       lingerMs: 1000,
-      onOutput: codexLoginOutput(device, client),
-    }).catch(() => {
-      throw failed()
+      onSpawn: (process) => {
+        child = process
+      },
+      onOutput: output,
     })
+      .catch(() => {
+        throw failed()
+      })
+      .finally(() => {
+        child = undefined
+      })
     // programFailure includes raw process output, which can contain a login URL or device code.
     if (run.aborted || client.signal.aborted || run.timedOut || run.error || run.code !== 0) {
       throw failed()

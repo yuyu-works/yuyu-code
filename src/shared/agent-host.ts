@@ -2007,6 +2007,11 @@ export interface HostContract {
   }
   // Stops the agent's sign-in in progress, whose `agents.authenticate` then rejects.
   'agents.cancelSignIn': { params: { agentId: AgentId; signInId?: string }; result: void }
+  // One browser login on the initiating port. The CLI remains the only token recipient.
+  'agents.submitCodexCallback': {
+    params: { agentId: AgentId; signInId: string; callbackUrl: string }
+    result: boolean
+  }
   // Starts `agy acp --login` for an Antigravity agent and returns the Google OAuth URL.
   'agents.startAgyLogin': { params: { agentId: AgentId }; result: { url: string } }
   // Submits the authorization code or callback URL to the running `agy acp --login` process.
@@ -4561,6 +4566,7 @@ export const HOST_METHODS = [
   'agents.environment',
   'agents.authenticate',
   'agents.cancelSignIn',
+  'agents.submitCodexCallback',
   'agents.startAgyLogin',
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',

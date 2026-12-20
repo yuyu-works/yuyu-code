@@ -3,10 +3,12 @@
 // limits and sign-in.
 
 import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
+import { codexCallbackUrl, codexRedirect } from '@shared/codex-login'
 import type { MarketServer } from '@shared/marketplace'
 import {
   applyPatches,
@@ -39,6 +41,7 @@ import {
 } from '../testing/fake-app-server'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
+import { codexBrowserCallback } from './callback'
 import type { Model } from './protocol'
 import {
   isSubagentNotification,
@@ -248,6 +251,122 @@ describe('the handshake', () => {
     output: new TextRing(64),
     stdout: '',
   }
+
+  it('matches only the complete callback from the current Codex browser login', () => {
+    const base = 'http://127.0.0.1:1455/auth/callback'
+    const callback = base + '?code=sample&state=example'
+    expect(codexRedirect(page)).toBe(base)
+    expect(codexCallbackUrl(page, callback + '&scope=openid+profile')).toBe(callback)
+    expect(codexCallbackUrl(page, '  ' + callback + '  ')).toBe(callback)
+    for (const bad of [
+      page,
+      base,
+      callback.replace('example', 'different'),
+      callback.replace('sample', ''),
+      callback.replace('1455', '1555'),
+      callback.replace('127.0.0.1', 'localhost'),
+      callback.replace('127.0.0.1', 'localhost@127.0.0.1'),
+      callback.replace('auth/', 'a/../auth/'),
+      callback.replace('callback', 'callback/'),
+      callback + '#fragment',
+      callback + '&code=duplicate',
+      callback + '&%73tate=duplicate',
+      callback + '&access_token=fixture',
+      callback + '&error=denied',
+      callback.replace('sample', 'one%0atwo'),
+      callback + '&scope=' + 'x'.repeat(8192),
+    ])
+      expect(codexCallbackUrl(page, bad)).toBeNull()
+    expect(codexCallbackUrl(page + '&state=other', callback)).toBeNull()
+    expect(codexCallbackUrl(verification, callback)).toBeNull()
+  })
+
+  it('writes no callback to a different process or after the CLI exits', async () => {
+    const received = vi.fn()
+    const listener = createServer((socket) => {
+      socket.on('error', () => {})
+      socket.once('data', () => {
+        received()
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+      })
+    })
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = listener.address()
+      if (!address || typeof address === 'string') throw new Error('Expected TCP')
+      const link = page.replace('1455', String(address.port))
+      const url = codexRedirect(link) + '?code=demo&state=example'
+      const controller = new AbortController()
+      const attempt = (pid: number, active: boolean) =>
+        codexBrowserCallback(link, pid, controller.signal, () => active)(url)
+      expect(await attempt(2147483647, true)).toBe(false)
+      expect(await attempt(process.pid, false)).toBe(false)
+      controller.abort()
+      expect(await attempt(process.pid, true)).toBe(false)
+      expect(received).not.toHaveBeenCalled()
+    } finally {
+      listener.close()
+    }
+  })
+
+  it('delivers one verified callback to the live CLI and ignores the redirect location', async () => {
+    const paths: string[] = []
+    const listener = createServer((socket) => {
+      socket.on('error', () => {})
+      socket.once('data', (bytes) => {
+        const path = bytes.toString().split(' ')[1]!
+        paths.push(path)
+        if (path === '/success') socket.end('HTTP/1.1 200 OK\r\n\r\n')
+        else {
+          socket.write('HTTP/1.')
+          setTimeout(
+            () =>
+              socket.end(
+                '1 302 Found\r\nLocation: http://example.invalid/success?private=fixture\r\n\r\n',
+              ),
+            15,
+          )
+        }
+      })
+    })
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = listener.address()
+      if (!address || typeof address === 'string') throw new Error('Expected TCP')
+      const link = page.replace('1455', String(address.port))
+      const callback = codexRedirect(link) + '?code=fixture&state=example'
+      const controller = new AbortController()
+      let submit!: (value: string) => Promise<boolean>
+      const done = Promise.withResolvers<void>()
+      const { connection, logs } = await connect({
+        run: async (options) => {
+          options.onSpawn?.({ pid: process.pid, exitCode: null, signalCode: null })
+          options.onOutput?.(link + '\n')
+          await done.promise
+          return success
+        },
+      })
+      const login = connection.authenticate('chat-gpt', {
+        signal: controller.signal,
+        openLink: () => {},
+        onBrowserCallback: (accept) => {
+          submit = accept
+        },
+      })
+      expect(await submit(callback.replace('example', 'stale'))).toBe(false)
+      const sent = submit(callback)
+      expect(await submit(callback)).toBe(false)
+      const delivered = await sent
+      done.resolve()
+      await login
+      expect(await submit(callback)).toBe(false)
+      expect(paths).toEqual(['/auth/callback?code=fixture&state=example', '/success'])
+      expect(delivered).toBe(true)
+      expect(logs.join(' ')).not.toMatch(/fixture|state=example/)
+    } finally {
+      listener.close()
+    }
+  })
 
   it('hands over only the complete Codex browser link from the running CLI', async () => {
     const openLink = vi.fn()

@@ -10,6 +10,7 @@ export function isCodexLoginLink(text: string): boolean {
   if (
     !params ||
     params.get('response_type') !== 'code' ||
+    params.getAll('state').length !== 1 ||
     !params.get('state') ||
     !params.get('code_challenge')
   )
@@ -25,4 +26,42 @@ export function isCodexLoginLink(text: string): boolean {
     if (/^(?:code|.*token|client_secret|code_verifier)$/i.test(name)) allowed = false
   })
   return allowed
+}
+
+export const MAX_CODEX_CALLBACK_LENGTH = 8192
+
+/** Take the destination only from the running CLI's validated authorization prompt. */
+export function codexRedirect(page: string): string | null {
+  if (!isCodexLoginLink(page)) return null
+  const redirect = new URL(page).searchParams.get('redirect_uri')!
+  const port = Number(URL.parse(redirect)?.port)
+  return port >= 1024 && port <= 65535 ? redirect : null
+}
+
+/** Compare the literal origin and path before URL parsing can normalize them. */
+export function codexCallbackUrl(page: string, input: string): string | null {
+  if (input.length > MAX_CODEX_CALLBACK_LENGTH) return null
+  const url = input.trim()
+  const redirect = codexRedirect(page)
+  if (!redirect || !url.startsWith(redirect + '?') || /[#\s\\]/.test(url)) return null
+  const params = new URLSearchParams(url.slice(redirect.length + 1))
+  const code = params.get('code')
+  const state = params.get('state')
+  if (
+    !code ||
+    !/^[a-zA-Z0-9._~+/=-]+$/.test(code) ||
+    !state ||
+    state !== new URL(page).searchParams.get('state')
+  )
+    return null
+  // Optional OAuth metadata is never sent to the listener.
+  let valid = true
+  params.forEach((_, key) => {
+    if (
+      !['code', 'state', 'scope', 'iss', 'session_state'].includes(key) ||
+      params.getAll(key).length !== 1
+    )
+      valid = false
+  })
+  return valid ? redirect + '?' + new URLSearchParams({ code, state }).toString() : null
 }

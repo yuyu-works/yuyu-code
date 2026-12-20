@@ -456,6 +456,8 @@ function without<T>(
 
 /** A sign-in this window started: its page once the agent handed one over, else null. */
 export interface StartedSignIn {
+  hostId: string | null
+  agentId: AgentId
   signInId: string
   methodId: string
   deviceCode?: string
@@ -497,7 +499,7 @@ export async function signInAgent(
 ): Promise<boolean> {
   const key = signInKey(hostId, agentId)
   const signInId = crypto.getRandomValues(new Uint32Array(4)).join('-')
-  setStarted(key, () => ({ signInId, methodId, page: null, cancelled: false }))
+  setStarted(key, () => ({ hostId, agentId, signInId, methodId, page: null, cancelled: false }))
   try {
     await hostAt(hostId, 'agents.authenticate', { agentId, methodId, signInId })
     return true
@@ -508,6 +510,17 @@ export async function signInAgent(
   } finally {
     setStarted(key, (current) => (current?.signInId === signInId ? null : (current ?? null)))
   }
+}
+
+/** The user confirmed a matching callback. Never store it in the sign-in state. */
+export async function submitCodexCallback(
+  started: StartedSignIn,
+  callbackUrl: string,
+): Promise<boolean> {
+  const { hostId, agentId, signInId } = started
+  const current = useStartedSignIns.getState().started[signInKey(hostId, agentId)]
+  if (current !== started || current.cancelled || current.methodId !== 'chat-gpt') return false
+  return hostAt(hostId, 'agents.submitCodexCallback', { agentId, signInId, callbackUrl })
 }
 
 /** Stops the agent's sign-in this window started. */

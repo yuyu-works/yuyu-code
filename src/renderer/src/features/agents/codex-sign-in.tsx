@@ -1,11 +1,18 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentAuthMethod } from '@shared/agent-host'
-import { CODEX_DEVICE_PAGE } from '@shared/codex-login'
+import {
+  CODEX_DEVICE_PAGE,
+  codexRedirect,
+  codexCallbackUrl,
+  MAX_CODEX_CALLBACK_LENGTH,
+} from '@shared/codex-login'
 import { Button } from '@renderer/components/ui/button'
+import { Checkbox } from '@renderer/components/ui/checkbox'
+import { Input } from '@renderer/components/ui/input'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { openSignInPage, type StartedSignIn } from '@renderer/stores/agents'
+import { openSignInPage, submitCodexCallback, type StartedSignIn } from '@renderer/stores/agents'
 
 export function CodexSignIn({
   methods,
@@ -63,6 +70,7 @@ export function CodexSignIn({
             </p>
             {deviceCode && <SignInValue value={deviceCode} code />}
             <SignInValue value={page} />
+            {!deviceCode && <BrowserCallback page={page} started={started} />}
             {deviceCode && (
               <p className="text-xs text-muted-foreground">{t('signIn.codex.security')}</p>
             )}
@@ -70,6 +78,126 @@ export function CodexSignIn({
         )}
       </div>
     </ProtectedSurface>
+  )
+}
+
+function BrowserCallback({ page, started }: { page: string; started: StartedSignIn }) {
+  const { t } = useTranslation('session')
+  const id = useId()
+  const [address, setAddress] = useState('')
+  const [autoFill, setAutoFill] = useState(false)
+  const [status, setStatus] = useState<
+    'idle' | 'reading' | 'unavailable' | 'invalid' | 'sending' | 'sent' | 'failed'
+  >('idle')
+  const revision = useRef(0)
+  const redirect = codexRedirect(page)
+  const callback = codexCallbackUrl(page, address)
+  const locked = status === 'sending' || status === 'sent' || status === 'failed'
+  const fill = useCallback(async () => {
+    const read = ++revision.current
+    setAutoFill(false)
+    setStatus('reading')
+    try {
+      const value = codexCallbackUrl(page, await navigator.clipboard.readText())
+      if (revision.current !== read) return
+      if (value) setAddress(value)
+      setStatus(value ? 'idle' : 'invalid')
+    } catch {
+      if (revision.current === read) setStatus('unavailable')
+    }
+  }, [page])
+  useEffect(() => {
+    if (!autoFill) return
+    const onReturn = () => void fill()
+    window.addEventListener('focus', onReturn, { once: true })
+    return () => window.removeEventListener('focus', onReturn)
+  }, [autoFill, fill])
+
+  const submit = async () => {
+    if (!callback || locked) return
+    revision.current++
+    setAutoFill(false)
+    setStatus('sending')
+    setAddress('')
+    const sent = await submitCodexCallback(started, callback).catch(() => false)
+    setStatus(sent ? 'sent' : 'failed')
+  }
+  if (!redirect) return null
+  if (locked)
+    return (
+      <p
+        role="status"
+        className={status === 'failed' ? 'text-xs text-danger' : 'text-xs text-muted-foreground'}
+      >
+        {t(status === 'failed' ? 'signIn.codex.returnFailed' : 'signIn.codex.returning')}
+      </p>
+    )
+  const invalid = status === 'invalid' || (!!address.trim() && !callback)
+  return (
+    <div className="flex min-w-0 flex-col gap-2 border-t pt-2">
+      <label htmlFor={id} className="font-medium">
+        {t('signIn.codex.callback')}
+      </label>
+      <p className="text-xs text-muted-foreground">{t('signIn.codex.returnHint')}</p>
+      <Input
+        id={id}
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        dir="ltr"
+        placeholder={redirect + '?…'}
+        value={address}
+        maxLength={MAX_CODEX_CALLBACK_LENGTH}
+        aria-invalid={invalid}
+        onPaste={(event) => {
+          // Reject overlong pastes before the control can truncate them into a different URL.
+          if (event.clipboardData.getData('text/plain').length <= MAX_CODEX_CALLBACK_LENGTH) return
+          event.preventDefault()
+          revision.current++
+          setAutoFill(false)
+          setStatus('invalid')
+        }}
+        onChange={(event) => {
+          revision.current++
+          setAutoFill(false)
+          setStatus('idle')
+          setAddress(event.target.value)
+        }}
+      />
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Checkbox
+          checked={autoFill}
+          onCheckedChange={setAutoFill}
+          disabled={!!address || status === 'reading'}
+        />
+        {t('signIn.codex.autoFill')}
+      </label>
+      {(invalid || status === 'unavailable') && (
+        <p role="alert" className="text-xs text-danger">
+          {t(
+            status === 'unavailable' ? 'signIn.codex.pasteManually' : 'signIn.codex.wrongCallback',
+          )}
+        </p>
+      )}
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button
+          size="compact"
+          variant="outline"
+          disabled={status === 'reading'}
+          onClick={() => void fill()}
+        >
+          {status === 'reading' && <Spinner className="size-3" />}
+          {t('signIn.codex.fill')}
+        </Button>
+        <Button
+          size="compact"
+          disabled={!callback || invalid || status !== 'idle'}
+          onClick={() => void submit()}
+        >
+          {t('signIn.codex.submit')}
+        </Button>
+      </div>
+    </div>
   )
 }
 

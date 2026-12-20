@@ -300,6 +300,19 @@ export class HostSessions {
         error: { code: 'unknown_method', message: `Unknown method "${String(method)}"` },
       })
     }
+    if (method === 'agents.submitCodexCallback') {
+      const target = params as InFlight['signIn']
+      const active =
+        target?.signInId &&
+        [...this.inFlight.values()].some(
+          (request) =>
+            request.asker.window === window &&
+            request.hostId === hostId &&
+            request.signIn?.agentId === target.agentId &&
+            request.signIn?.signInId === target.signInId,
+        )
+      if (!active) return asker.answer({ type: 'response', result: false })
+    }
     const media = this.options.media
     if (media && method === 'media.open') return this.openMedia(media, asker, hostId, params)
     if (media && method === 'files.read') {

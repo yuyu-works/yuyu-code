@@ -3,6 +3,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
 import { START_MODE_CHARS } from '@shared/agents'
+import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
 import {
   isPinnedSessionSortMode,
   isSessionPinScope,
@@ -2999,6 +3000,14 @@ export function createValidators(platform: Platform): Validators {
       return { ...signInTarget(o), methodId: string(o, 'methodId', ID_CHARS) }
     },
     'agents.cancelSignIn': signInTarget,
+    'agents.submitCodexCallback': (params) => {
+      const o = fields(params)
+      return {
+        agentId: agentId(o),
+        signInId: string(o, 'signInId', 128),
+        callbackUrl: string(o, 'callbackUrl', MAX_CODEX_CALLBACK_LENGTH),
+      }
+    },
     'agents.startAgyLogin': agent,
     'agents.finishAgyLogin': (params) => {
       const o = fields(params)

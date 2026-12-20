@@ -49,6 +49,46 @@ const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
 
 describe('HostSessions remote harness update proxy', () => {
+  it('allows only the requesting window to return a callback while login is pending', () => {
+    const relay = new HostSessions({ directWindowEvents: true })
+    const [owner, ownerPort] = portPair()
+    const [other, otherPort] = portPair()
+    const [host, hostPort] = portPair()
+    relay.attach(ownerPort)
+    relay.attach(otherPort)
+    relay.opened(HOST_A, hostPort)
+    const params = { agentId: 'codex', signInId: 'active' }
+    owner.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 1,
+        method: 'agents.authenticate',
+        params: { ...params, methodId: 'chat-gpt' },
+      },
+    })
+    const { id } = hostPort.sent[0] as { id: number }
+    const send = (port: FakePort, signInId = 'active') =>
+      port.postMessage({
+        hostId: HOST_A,
+        message: {
+          type: 'request',
+          id: 2,
+          method: 'agents.submitCodexCallback',
+          params: { ...params, signInId, callbackUrl: 'synthetic' },
+        },
+      })
+    send(other)
+    send(owner, 'old')
+    expect(hostPort.sent).toHaveLength(1)
+    send(owner)
+    expect(hostPort.sent).toHaveLength(2)
+    host.postMessage({ type: 'response', id, result: null })
+    send(owner)
+    expect(hostPort.sent).toHaveLength(2)
+    relay.close()
+  })
+
   it('delivers a remote sign-in prompt only to the window with the matching pending attempt', () => {
     const relay = new HostSessions({ directWindowEvents: true })
     const [owner, ownerPort] = portPair()

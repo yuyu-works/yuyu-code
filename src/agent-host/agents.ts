@@ -1028,6 +1028,7 @@ class Slot {
   /** Stops the sign-in in progress; the agent is not stopped for being idle while it runs. */
   signInAbort: AbortController | null = null
   signInId?: string
+  signInCallback?: { portId: string; submit: (callbackUrl: string) => Promise<boolean> }
   /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
   signInChecked: AgentRun | null = null
   signInCheck: Promise<void> | null = null
@@ -11535,7 +11536,12 @@ export class AgentManager {
   async authenticate(
     agentId: AgentId,
     methodId: string,
-    client: { device: boolean; signInId?: string; openLink: SignInClient['openLink'] },
+    client: {
+      device: boolean
+      portId?: string
+      signInId?: string
+      openLink: SignInClient['openLink']
+    },
   ): Promise<void> {
     const runtime = await this.ensureReady(agentId)
     const method = runtime.init.authMethods.find((m) => m.id === methodId)
@@ -11560,6 +11566,7 @@ export class AgentManager {
     const abort = new AbortController()
     slot.signInAbort = abort
     slot.signInId = client.signInId
+    slot.signInCallback = undefined
     const isAntigravity = slot.def.id === 'antigravity'
     const prevAgyEmail = slot.agyEmail
     const prevClearedKey = slot.agyClearedIdentityKey
@@ -11573,6 +11580,18 @@ export class AgentManager {
     try {
       await runtime.connection.authenticate(methodId, {
         openLink: client.openLink,
+        onBrowserCallback: (submit) => {
+          if (
+            slot.def.id === 'codex' &&
+            methodId === 'chat-gpt' &&
+            client.portId &&
+            client.signInId &&
+            slot.signInAbort === abort &&
+            !abort.signal.aborted
+          ) {
+            slot.signInCallback = { portId: client.portId, submit }
+          }
+        },
         signal: abort.signal,
       })
     } catch (error) {
@@ -11588,6 +11607,7 @@ export class AgentManager {
       if (slot.signInAbort === abort) {
         slot.signInAbort = null
         slot.signInId = undefined
+        slot.signInCallback = undefined
         this.sessionsChanged(agentId)
       }
     }
@@ -11662,6 +11682,23 @@ export class AgentManager {
       }
       this.scheduleOptionsRefresh(slot)
     }
+  }
+
+  async submitCodexCallback(
+    agentId: AgentId,
+    portId: string,
+    signInId: string,
+    callbackUrl: string,
+  ): Promise<boolean> {
+    const slot = this.slots.get(agentId)
+    if (
+      !slot?.signInCallback ||
+      slot.signInId !== signInId ||
+      slot.signInCallback.portId !== portId ||
+      slot.signInAbort?.signal.aborted
+    )
+      return false
+    return slot.signInCallback.submit(callbackUrl)
   }
 
   /** Stops the agent's sign-in in progress, whose `authenticate` then rejects. */
