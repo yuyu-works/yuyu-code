@@ -79,7 +79,7 @@ export function RefreshCacheFooter({
   className?: string
   onRefresh?: () => Promise<void> | void
 }) {
-  const { t } = useTranslation('web')
+  const { t } = useTranslation(['web', 'marketplace'])
   const [busy, setBusy] = useState(false)
 
   const handleClick = (): void => {
