@@ -82,12 +82,18 @@ type Grant struct {
 	Account string
 	Family  string
 	Expires time.Time
+
+	rdGeneration int64
+	rdDeadline   time.Time
 }
 
 // Deadline 返回授权过期时刻（含时钟宽限），供中继核心在到期后自动关闭主机控制套接字。
 func (g *Grant) Deadline() time.Time {
 	if g == nil || g.Expires.IsZero() {
 		return time.Time{}
+	}
+	if g.rdGeneration > 0 {
+		return g.rdDeadline
 	}
 	return g.Expires.Add(TokenGrace)
 }
