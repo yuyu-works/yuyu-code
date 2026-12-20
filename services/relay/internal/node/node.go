@@ -124,10 +124,12 @@ type Node struct {
 	joining bool
 	// distrusted is set while the service refuses the node's heartbeats.
 	distrusted bool
-	mode       mode
-	rd         *rdListener
-	lastRD     rdPolicy
-	stopping   bool
+	// Sponsor approval comes from the latest heartbeat and is never saved.
+	stunApproved bool
+	mode         mode
+	rd           *rdListener
+	lastRD       rdPolicy
+	stopping     bool
 }
 
 // mode is what the node does for clients.
@@ -368,12 +370,12 @@ func (n *Node) live(ctx context.Context, code string) error {
 		}
 		if n.opts.STUNListen != "" {
 			n.mu.Lock()
-			official := n.state.Operator == operatorOfficial && !n.distrusted
+			allowed := !n.distrusted && (n.state.Operator == operatorOfficial || n.stunApproved)
 			n.mu.Unlock()
-			if !official && stun != nil {
+			if !allowed && stun != nil {
 				stun.Close()
 				stun = nil
-			} else if official && stun == nil {
+			} else if allowed && stun == nil {
 				stun, err = stunserver.Start(n.opts.STUNListen, n.opts.Logf)
 				if err != nil {
 					return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
@@ -617,6 +619,11 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 		err = n.report(ctx)
 		errors.As(err, &refused)
 	}
+	if err != nil {
+		n.mu.Lock()
+		n.stunApproved = false
+		n.mu.Unlock()
+	}
 	switch {
 	case ctx.Err() != nil:
 		return 0, nil
@@ -702,6 +709,7 @@ func (n *Node) report(ctx context.Context) error {
 	n.state.ClockOffset = answer.ServerTime - n.opts.Now().UnixMilli()
 	n.state.LastContact = answer.ServerTime
 	n.state.LimitMbps = answer.LimitMbps
+	n.stunApproved = answer.Operator == operatorSponsor && answer.State == "online" && answer.STUNAllowed
 	if answer.Operator == operatorOfficial || answer.Operator == operatorSponsor {
 		n.state.Operator = answer.Operator
 	}

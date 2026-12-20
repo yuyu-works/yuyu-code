@@ -332,6 +332,32 @@ func TestSTUNFollowsOperator(t *testing.T) {
 	wait(t, "STUN shutdown", func() bool { return strings.Contains(w.log.String(), "STUN stopped") })
 }
 
+func TestSTUNFollowsApproval(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.joined()
+	approve := func(enabled bool) {
+		w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = enabled })
+	}
+	waitFor := func(event string, count int) {
+		t.Helper()
+		wait(t, event, func() bool { return strings.Count(w.log.String(), event) == count })
+	}
+	approve(true)
+	waitFor("STUN listening", 1)
+	approve(false)
+	waitFor("STUN stopped", 1)
+	if !w.taking() {
+		t.Fatal("withdrawing STUN approval stopped the relay")
+	}
+	approve(true)
+	waitFor("STUN listening", 2)
+	w.api.Fail("heartbeat", fakeapi.Failure{Status: 503, Code: "unavailable"})
+	waitFor("STUN stopped", 2)
+	w.api.Fail("heartbeat", fakeapi.Failure{})
+	waitFor("STUN listening", 3)
+}
+
 func TestN02TokensAtNodes(t *testing.T) {
 	w := newWorld(t, "sponsor")
 	w.joined()

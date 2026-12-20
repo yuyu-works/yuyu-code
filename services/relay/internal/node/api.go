@@ -74,6 +74,7 @@ type heartbeatRequest struct {
 }
 
 type heartbeatAnswer struct {
+	STUNAllowed bool                    `json:"stunAllowed"`
 	RDPolicy    json.RawMessage         `json:"rdPolicy"`
 	Revocations *tokencheck.Revocations `json:"revocations"`
 	State       string                  `json:"state"`
