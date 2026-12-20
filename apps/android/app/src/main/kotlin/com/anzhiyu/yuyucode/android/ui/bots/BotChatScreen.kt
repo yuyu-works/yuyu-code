@@ -394,8 +394,7 @@ fun BotChatScreen(
     }
     if (sessionModel != null) {
         DisposableEffect(host.id, mainSessionId) {
-            sessionModel.open()
-            onDispose { sessionModel.close() }
+            onDispose(sessionModel.retainScreen())
         }
     }
     val sessionState = sessionModel?.state?.collectAsState()?.value

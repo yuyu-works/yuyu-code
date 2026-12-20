@@ -1172,6 +1172,17 @@ class HostModel(
         trimOldSessionModels()
     }
 
+    /** Confirm this connection's complete visible set before requesting a window. */
+    internal suspend fun confirmShowing(sessionId: String): Boolean {
+        val generation = remote?.computerLiveConnection?.value
+        fun visible() = isOnline && isAppForeground && sessionId in shownSessionIds &&
+            app?.lock?.locked?.value != true && app?.lock?.obscured?.value != true &&
+            remote?.computerLiveConnection?.value == generation
+        if (!visible()) return false
+        client.show(shownSessionIds.toList())
+        return visible()
+    }
+
     private fun syncShownSessions() {
         if (!isOnline) return
         val desired = if (isAppForeground) shownSessionIds.toList() else emptyList()

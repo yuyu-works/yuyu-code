@@ -11,7 +11,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -46,6 +48,7 @@ import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.model.ComputerLiveStatus
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
 import com.anzhiyu.yuyucode.kit.push.PushException
@@ -176,6 +179,7 @@ class RemoteChannel private constructor(
         val hasLocalPeers: Boolean,
         val isConnected: Boolean,
         val rdSession: Any? = null,
+        internal val windowGeneration: Int? = null,
     ) {
         val supportsDataLane: Boolean
             get() = DATA_LANE_FEATURE in hostFeatures
@@ -381,6 +385,10 @@ class RemoteChannel private constructor(
     private val _hostState = MutableStateFlow(initialHost)
     private val _reachState = MutableStateFlow<HostReach?>(null)
     private val _welcomeState = MutableStateFlow<Welcome?>(null)
+    private val _computerLiveConnection = MutableStateFlow<Int?>(null)
+    private var computerLiveGeneration = 0
+    private val windows = mutableMapOf<String, WindowSubscription>()
+    private val cancelledWindows = ArrayDeque<String>()
     // Keeps every message until it is read, as on iOS: the channel starts before its model listens,
     // and a change to Online that nobody hears does not come again.
     private val _messages = Channel<ChannelMessage>(Channel.UNLIMITED)
@@ -402,6 +410,9 @@ class RemoteChannel private constructor(
     /** 最近一次收到的主机 Welcome 快照（包含 daemon 元数据与能力列表）。 */
     val welcomeState: StateFlow<Welcome?>
         get() = _welcomeState.asStateFlow()
+
+    /** A fresh generation on foreground and every welcome, including quiet resumes that stay Online. */
+    val computerLiveConnection: StateFlow<Int?> = _computerLiveConnection.asStateFlow()
 
     /** All the channel says (states, events, features, terminals and more), from its first message. For one reader. */
     val messages: Flow<ChannelMessage> = _messages.consumeAsFlow()
@@ -879,6 +890,7 @@ class RemoteChannel private constructor(
                 }
                 destination.save(_host)
                 provisionalPairing = false
+                publishComputerLiveLocked()
                 replacing?.store = null
                 store = destination
                 _host
@@ -893,6 +905,7 @@ class RemoteChannel private constructor(
             if (foreground == isForeground) return
             foreground = isForeground
             if (!isForeground) {
+                releaseWindowsLocked()
                 p2pToClose = detachP2pConnectionsLocked()
                 sendPaceLocked()
             } else {
@@ -909,6 +922,7 @@ class RemoteChannel private constructor(
                     current.transport.close()
                 } else {
                     sendPaceLocked()
+                    publishComputerLiveLocked()
                     if (current != null && current.version >= KEEPALIVE_VERSION &&
                         (now - heardAtMs) >= timing.waitingQuietMs
                     ) {
@@ -1398,6 +1412,7 @@ class RemoteChannel private constructor(
                         lastRouteTransitionMs = nowMonotonicMs() - if (asked) timing.failbackCooldownMs else 0L
                         setStateLocked(ConnectionState.Online)
                         finishPairingLocked()
+                        publishComputerLiveLocked()
                         val again = if (resumed) resendingCallsLocked(welcome.resumed ?: 0) else emptyList()
                         val waiting = (again + queuedCallIds).sorted()
                         queuedCallIds.clear()
@@ -1453,7 +1468,8 @@ class RemoteChannel private constructor(
                             synchronized(lock) {
                                 val current = session
                                 if (current != null) {
-                                    movedTarget = PendingMove(current, ending.welcome, reclaimedResume)
+                                    // A reclaimed transport still has a new welcome and new viewer leases.
+                                    movedTarget = PendingMove(current.copy(), ending.welcome, reclaimedResume)
                                 }
                                 reclaimedResume = null
                                 closeConnectionLocked(closingTransport = false)
@@ -1757,6 +1773,7 @@ class RemoteChannel private constructor(
                             responseStream = true,
                             deviceListWatch = true,
                             rdRelay = true,
+                            computerLive = true,
                             p2p = peers != null,
                         )
                         if (pairingDev != null) synchronized(lock) {
@@ -3367,6 +3384,7 @@ class RemoteChannel private constructor(
                         responseStream = true,
                         deviceListWatch = true,
                         rdRelay = true,
+                        computerLive = true,
                         p2p = peers != null,
                     )
                     try {
@@ -3462,6 +3480,7 @@ class RemoteChannel private constructor(
                 responseStream = true,
                 deviceListWatch = true,
                 rdRelay = true,
+                computerLive = true,
                 p2p = peers != null,
             )
             for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
@@ -3564,6 +3583,7 @@ class RemoteChannel private constructor(
                             countedLocked(0)
                         }
                         when (type) {
+                            "computer.live.status" -> ComputerLiveStatus.fromJson(value)?.let(::windowStatusLocked)
                             "rd.prepared" -> {
                                 if (value is JsonObject) active.preparations[value.str("viewerId")]?.receive(value)
                             }
@@ -4545,6 +4565,114 @@ class RemoteChannel private constructor(
 
     // ==================== Data Lane & WebRTC P2P ====================
 
+    private class WindowSubscription {
+        val events = Channel<ComputerLiveStatus>(8, BufferOverflow.DROP_OLDEST)
+        var viewerId: String? = null
+
+        fun finish(terminal: ComputerLiveStatus? = null) {
+            // close() alone leaves a buffered ready status that could start a stale data dial.
+            while (events.tryReceive().isSuccess) Unit
+            if (terminal != null) events.trySend(terminal)
+            events.close()
+        }
+    }
+
+    private fun publishComputerLiveLocked() {
+        if (foreground && !stopped && !ended && session != null && pairing == null && !provisionalPairing) {
+            _computerLiveConnection.value = ++computerLiveGeneration
+        }
+    }
+
+    private fun windowSessionLocked(): ActiveSession? = session?.takeIf {
+        foreground && !stopped && !ended && !holdsRequestsLocked() && movedTarget == null &&
+            pairing == null && !provisionalPairing && _computerLiveConnection.value != null
+    }
+
+    /** Never put a viewer lease in the RPC queue, which can survive a connection handoff. */
+    suspend fun subscribeComputerLive(requestId: String, sessionId: String): ReceiveChannel<ComputerLiveStatus> {
+        val caller = coroutineContext
+        return synchronized(lock) {
+            caller.ensureActive()
+            val active = windowSessionLocked()
+            if (active == null || requestId in windows || requestId in cancelledWindows) {
+                throw HostRpcException("offline", "Window connection unavailable.", reason = "host_offline")
+            }
+            if (COMPUTER_LIVE_FEATURE !in active.features || DATA_LANE_FEATURE !in active.features) {
+                throw HostRpcException("unavailable", "Update the host to view a window.", reason = "update_host")
+            }
+            require(Regex("[A-Za-z0-9_-]{1,128}").matches(requestId) && sessionId.length in 1..256)
+            val window = WindowSubscription()
+            windows[requestId] = window
+            window.events.invokeOnClose {
+                synchronized(lock) {
+                    if (windows[requestId] === window) unsubscribeComputerLive(requestId)
+                }
+            }
+            val message = jsonObj("type" to "computer.live.subscribe", "requestId" to requestId, "sessionId" to sessionId)
+            if (!sendJsonLocked(message)) {
+                unsubscribeComputerLive(requestId)
+                throw HostRpcException("offline", "Window connection closed.", reason = "host_offline")
+            }
+            window.events
+        }
+    }
+
+    private fun windowStatusLocked(status: ComputerLiveStatus) {
+        val id = status.requestId
+        val viewer = status.viewerId
+        if (cancelledWindows.remove(id)) {
+            if (viewer != null && !holdsRequestsLocked() && movedTarget == null) {
+                sendJsonLocked(jsonObj("type" to "computer.live.unsubscribe", "viewerId" to viewer))
+            }
+            return
+        }
+        val window = windows[id] ?: return
+        if (window.viewerId != null && window.viewerId != viewer) return
+        window.viewerId = viewer
+        if (status.terminal) {
+            windows.remove(id)
+            window.finish(status)
+        } else {
+            window.events.trySend(status)
+        }
+    }
+
+    fun renewComputerLive(requestId: String): Boolean = synchronized(lock) {
+        val viewer = windows[requestId]?.viewerId ?: return false
+        windowSessionLocked() != null &&
+            sendJsonLocked(jsonObj("type" to "computer.live.renew", "viewerId" to viewer))
+    }
+
+    fun unsubscribeComputerLive(requestId: String) {
+        synchronized(lock) {
+            val window = windows.remove(requestId) ?: return
+            window.finish()
+            if (session == null || holdsRequestsLocked() || movedTarget != null) return
+            val viewer = window.viewerId
+            if (viewer != null) {
+                sendJsonLocked(jsonObj("type" to "computer.live.unsubscribe", "viewerId" to viewer))
+            } else {
+                // A page can leave before the first status supplies the viewer to release.
+                if (cancelledWindows.size == 16) cancelledWindows.removeFirst()
+                cancelledWindows.addLast(requestId)
+            }
+        }
+    }
+
+    private fun releaseWindowsLocked() {
+        _computerLiveConnection.value = null
+        for (id in windows.keys.toList()) unsubscribeComputerLive(id)
+        if (session == null) cancelledWindows.clear()
+    }
+
+    internal fun computerLiveCurrent(context: DataLaneContext): Boolean = synchronized(lock) {
+        val active = windowSessionLocked() ?: return false
+        context.windowGeneration == _computerLiveConnection.value && active.rdSession === context.rdSession &&
+            _host.id == context.host.id &&
+            _host.accountId == context.host.accountId && client.account == context.client.account &&
+            COMPUTER_LIVE_FEATURE in active.features && DATA_LANE_FEATURE in active.features
+    }
+
     /** Returns whether the active Control Lane connection currently runs over any Kettu cloud relay. */
     fun isOnOfficialRelay(): Boolean = synchronized(lock) { onKettuRelay(session?.reach) }
 
@@ -4558,6 +4686,8 @@ class RemoteChannel private constructor(
             val active = session ?: return "failed"
             if (stopped || ended || active.rdSession !== expectedSession || pairing != null || provisionalPairing ||
                 RD_RELAY_FEATURE !in active.features || DATA_LANE_FEATURE !in active.features ||
+                (binding.purpose == COMPUTER_LIVE_FEATURE &&
+                    (COMPUTER_LIVE_FEATURE !in active.features || windowSessionLocked() !== active)) ||
                 binding.viewerId in active.preparations
             ) return "failed"
             if (client.account?.let(::isAccountId) != true) return "signed-out"
@@ -4574,7 +4704,10 @@ class RemoteChannel private constructor(
         try {
             val reply = withTimeoutOrNull(30_000L) { request.reply.await() } ?: return "failed"
             if (reply.reason != null) return reply.reason
-            accepted = synchronized(lock) { session?.preparations?.get(binding.viewerId) === request }
+            accepted = synchronized(lock) {
+                session?.preparations?.get(binding.viewerId) === request &&
+                    (binding.purpose != COMPUTER_LIVE_FEATURE || windowSessionLocked()?.rdSession === expectedSession)
+            }
             return if (accepted) null else "failed"
         } finally {
             if (!accepted) synchronized(lock) {
@@ -4629,6 +4762,7 @@ class RemoteChannel private constructor(
                 hasLocalPeers = peers != null,
                 isConnected = !stopped && !ended && session != null,
                 rdSession = session?.rdSession,
+                windowGeneration = _computerLiveConnection.value,
             )
         }
     }
@@ -4760,6 +4894,7 @@ class RemoteChannel private constructor(
     private fun closeConnectionLocked(closingTransport: Boolean) {
         val previous = session
         session = null
+        releaseWindowsLocked()
         if (closingTransport) previous?.transport?.close()
         // Do not carry a pending or live viewer through resume or standby promotion.
         previous?.preparations?.values?.forEach { request ->

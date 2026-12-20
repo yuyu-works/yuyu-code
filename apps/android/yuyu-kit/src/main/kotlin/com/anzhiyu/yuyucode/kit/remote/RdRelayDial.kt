@@ -28,8 +28,13 @@ class RdRelayRequest(
     val viewerId: String,
     val consent: suspend (String) -> Boolean,
     val languageTag: String = Locale.getDefault().toLanguageTag(),
+    val purpose: String? = null,
     val lost: (HostRpcException) -> Unit,
-)
+) {
+    init {
+        require(purpose == null || purpose == COMPUTER_LIVE_FEATURE)
+    }
+}
 
 internal val rdSocketClient by lazy {
     OkHttpRelaySocket.defaultOkHttpClient.newBuilder()
@@ -136,7 +141,7 @@ internal class RdRelayDial(
     }
 }
 
-/** A dedicated transport carries exactly one paired viewer's two logical streams. */
+/** Each paired viewer reserves either the two desktop streams or one bidirectional window stream. */
 internal class RdRelayTransport(
     socket: RelaySocket,
     val binding: RdRelayBinding,
@@ -145,9 +150,11 @@ internal class RdRelayTransport(
 ) : Transport by RelayTransport(socket) {
     private var controlReserved = false
     private var videoReserved = false
+    private val window = if (binding.purpose == COMPUTER_LIVE_FEATURE) ComputerLiveStreamScope(binding.viewerId) else null
 
     @Synchronized
     fun reserveStream(target: LaneTarget, meta: JsonObject?) {
+        if (window != null) return window.reserve(target, meta)
         if (target is LaneTarget.Plugin && target.pluginId == RemoteDesktopBinaryConstants.PLUGIN_ID &&
             meta.str("viewerId") == binding.viewerId
         ) {
@@ -189,13 +196,25 @@ internal suspend fun dialRdRelay(
     val relay = ctx.host.relay ?: return null
     val access = ctx.relay ?: return null
     val catalog = access.regions ?: return null
-    val account = ctx.client.account?.takeIf(::isAccountId) ?: return null
+    fun unavailable(reason: String): ClientDataLane? {
+        if (request.purpose == COMPUTER_LIVE_FEATURE) {
+            throw HostRpcException(
+                "restricted", "Window relay unavailable", reason = reason,
+                dataLaneAttempts = attempts, p2pReason = p2pReason, retryAfterMs = retryAfterMs,
+            )
+        }
+        return null
+    }
+    val account = ctx.client.account?.takeIf(::isAccountId) ?: return unavailable("signed-out")
     if (ctx.host.wasRemoved || !Relay.isHostId(relay.id) ||
         !request.viewerId.matches(Regex("[A-Za-z0-9_-]{1,128}"))
     ) return null
-    fun allowed() = access.allowed() && access.isSignedIn() &&
+    fun current() = request.purpose != COMPUTER_LIVE_FEATURE || via.computerLiveCurrent(ctx)
+    fun allowed() = current() && access.allowed() && access.isSignedIn() &&
         catalog.rdAccountCurrent(account) && catalog.allowsRdRelay(ctx.host.id, relay)
-    if (!allowed()) return null
+    if (!current()) return unavailable("host_offline")
+    if (!access.isSignedIn()) return unavailable("signed-out")
+    if (!allowed()) return unavailable("policy")
     if (ctx.host.accountId != null && ctx.host.accountId != account) {
         throw ClientDataLane.officialRelayRestrictedError(
             p2pReason, retryAfterMs, attempts.copy(relay = RelayResult.FORBIDDEN),
@@ -207,7 +226,7 @@ internal suspend fun dialRdRelay(
         throw cancelled
     } catch (_: Exception) {
         null
-    } ?: return null
+    } ?: return unavailable("no_rd_node")
     if (!allowed() || !offered.validForDial() || !catalog.isRdGrantCurrent(offered)) return null
     val name = RelayRegions.localizedName(offered.name, offered.names, request.languageTag)
     fun failure(reason: RelayResult) = ClientDataLane.officialRelayRestrictedError(
@@ -218,7 +237,7 @@ internal suspend fun dialRdRelay(
     if (via.dataLaneContext().rdSession !== session) return null
     if (!ctx.supportsDataLane || RD_RELAY_FEATURE !in ctx.hostFeatures) throw failure(RelayResult.UNSUPPORTED)
 
-    val binding = RdRelayBinding(offered.id, offered.generation, request.viewerId)
+    val binding = RdRelayBinding(offered.id, offered.generation, request.viewerId, request.purpose)
     val grant = AtomicReference(offered)
     val active = AtomicReference<ClientDataLane?>()
     val lifetime = SupervisorJob()
@@ -238,7 +257,13 @@ internal suspend fun dialRdRelay(
             val pending = coroutineContext.job
             fun revoked() {
                 active.get()?.let {
-                    if (!it.isClosed) lost(RelayResult.NODE_FAILED)
+                    val reason = when {
+                        request.purpose != COMPUTER_LIVE_FEATURE -> RelayResult.NODE_FAILED
+                        !access.isSignedIn() -> RelayResult.HOST_SIGNED_OUT
+                        !access.allowed() || !catalog.allowsRdRelay(ctx.host.id, relay) -> RelayResult.HOST_DISABLED
+                        else -> RelayResult.NODE_FAILED
+                    }
+                    if (!it.isClosed) lost(reason)
                     it.close()
                 }
                 pending.cancel()
@@ -251,6 +276,7 @@ internal suspend fun dialRdRelay(
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
             if (!request.consent(name)) throw failure(RelayResult.DECLINED)
             coroutineContext.ensureActive()
+            if (!current()) return@coroutineScope unavailable("host_offline")
             if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
             onStage?.invoke(ClientDataLane.DialStage.DIALING_RELAY)
             when (via.prepareRdRelay(binding, session, ::revoked)) {
@@ -309,7 +335,7 @@ internal suspend fun dialRdRelay(
         currentCoroutineContext().ensureActive()
         throw failure(RelayResult.NODE_FAILED)
     } catch (error: HostRpcException) {
-        if (error.isOfficialRelayRestricted) throw error
+        if (error.isOfficialRelayRestricted || error.reason == "update_host") throw error
         throw failure(if (error.code == "forbidden") RelayResult.FORBIDDEN else RelayResult.NODE_FAILED)
     } catch (error: Exception) {
         throw failure(rdRelayFailure(error))

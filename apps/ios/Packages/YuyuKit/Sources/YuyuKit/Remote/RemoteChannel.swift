@@ -346,6 +346,14 @@ public actor RemoteChannel: HostChannel {
   private var session: Session?
   /// Counts connections, so an upload stops once its connection ends.
   private var connection = 0
+  private struct WindowSubscription {
+    let connection: Int
+    let events: AsyncStream<ComputerLiveStatus>.Continuation
+    var viewerId: String?
+  }
+
+  private var windows: [String: WindowSubscription] = [:]
+  private var cancelledWindows: [String] = []
   private var rdViewers: [String: RDPreparation] = [:]
   /// Rising on the session in the order the requests go, so the host's last one read says which
   /// went before it; the stream ids rise on it too.
@@ -613,6 +621,7 @@ public actor RemoteChannel: HostChannel {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
     guard foreground else {
+      releaseWindows()
       closeP2pConnections()
       return sendPace()
     }
@@ -1263,7 +1272,7 @@ public actor RemoteChannel: HostChannel {
         var channel = NoiseChannel(ciphers: ciphers)
         let hello = helloMessage(
           client, pairing: pairing?.device, resume: resume, regions: regions, deviceListWatch: true, p2p: hasP2p,
-          pairingRollback: pairing != nil)
+          pairingRollback: pairing != nil, computerLive: true)
         for frame in try channel.seal(.json(hello)) {
           try transport.send(frame)
         }
@@ -2314,7 +2323,7 @@ public actor RemoteChannel: HostChannel {
     var channel = NoiseChannel(ciphers: opened.ciphers)
     let hello = helloMessage(
       helloClient(), resume: ResumeRequest(token: resumeToken ?? token, received: received),
-      regions: relay?.regions != nil, standby: .join, deviceListWatch: true, p2p: peers != nil)
+      regions: relay?.regions != nil, standby: .join, deviceListWatch: true, p2p: peers != nil, computerLive: true)
     do {
       for frame in try channel.seal(.json(hello)) { try transport.send(frame) }
     } catch {
@@ -2389,7 +2398,7 @@ public actor RemoteChannel: HostChannel {
     var channel = NoiseChannel(ciphers: ciphers)
     do {
       let hello = helloMessage(
-        client, resume: resume, regions: regions, standby: standby, deviceListWatch: true, p2p: p2p)
+        client, resume: resume, regions: regions, standby: standby, deviceListWatch: true, p2p: p2p, computerLive: true)
       for frame in try channel.seal(.json(hello)) { try transport.send(frame) }
     } catch {
       return nil
@@ -2474,6 +2483,10 @@ public actor RemoteChannel: HostChannel {
       let type = value["type"]?.stringValue
       if type != "closing" && type != "ping" && type != "pong" { counted() }
       switch type {
+      case "computer.live.status":
+        if case .object(let message) = value, let status = ComputerLiveStatus(message) {
+          windowStatus(status)
+        }
       case "rd.prepared":
         if let id = value["viewerId"]?.stringValue, let pending = rdViewers[id],
           pending.connection == connection, pending.binding.matches(value)
@@ -3289,6 +3302,7 @@ public actor RemoteChannel: HostChannel {
     for (id, call) in calls where call.method == "account.attach" {
       finish(id, .failure(Self.dropped))
     }
+    releaseWindows(notify: false)
     releaseRDViewers(notify: false)
     if closingTransport { session?.transport.close() }
     session = nil
@@ -3479,6 +3493,85 @@ public actor RemoteChannel: HostChannel {
   }
 
   // MARK: Data Lane & WebRTC P2P
+
+  // The subscription is local to one welcome. In particular these messages must not
+  // enter the RPC queue that survives a transport handoff.
+  public func subscribeComputerLive(requestId: String, sessionId: String) throws -> AsyncStream<ComputerLiveStatus> {
+    guard foreground, !stopped, !ended, !holdsRequests, let session,
+      windows[requestId] == nil, !cancelledWindows.contains(requestId), !Task.isCancelled
+    else { throw TransportError.closed }
+    guard session.features.contains(computerLiveFeature), session.features.contains(dataLaneFeature) else {
+      throw HostRequestError(
+        code: "unavailable", message: "Update the host to view a computer window.", reason: "update_host")
+    }
+    let events = AsyncStream<ComputerLiveStatus>.makeStream(bufferingPolicy: .bufferingNewest(8))
+    events.continuation.onTermination = { [weak self] _ in
+      Task { await self?.unsubscribeComputerLive(requestId) }
+    }
+    windows[requestId] = WindowSubscription(connection: connection, events: events.continuation)
+    guard
+      sendJSON(["type": "computer.live.subscribe", "requestId": .string(requestId), "sessionId": .string(sessionId)])
+    else {
+      unsubscribeComputerLive(requestId)
+      throw TransportError.closed
+    }
+    return events.stream
+  }
+
+  private func windowStatus(_ status: ComputerLiveStatus) {
+    let id = status.requestId
+    // A page can disappear before the first status supplies the lease to release.
+    if let index = cancelledWindows.firstIndex(of: id) {
+      cancelledWindows.remove(at: index)
+      if !holdsRequests, let viewer = status.viewerId {
+        sendJSON(["type": "computer.live.unsubscribe", "viewerId": .string(viewer)])
+      }
+      return
+    }
+    guard let window = windows[id], window.connection == connection,
+      window.viewerId == nil || window.viewerId == status.viewerId
+    else { return }
+    windows[id]?.viewerId = status.viewerId
+    window.events.yield(status)
+    if status.state == .ended || status.state == .unavailable {
+      windows.removeValue(forKey: id)?.events.finish()
+    }
+  }
+
+  public func renewComputerLive(_ requestId: String) -> Bool {
+    guard foreground, !holdsRequests, let window = windows[requestId],
+      window.connection == connection, let id = window.viewerId
+    else { return false }
+    return sendJSON(["type": "computer.live.renew", "viewerId": .string(id)])
+  }
+
+  public func unsubscribeComputerLive(_ requestId: String) {
+    guard let window = windows.removeValue(forKey: requestId) else { return }
+    window.events.finish()
+    guard !holdsRequests, window.connection == connection else { return }
+    if let id = window.viewerId {
+      sendJSON(["type": "computer.live.unsubscribe", "viewerId": .string(id)])
+    } else {
+      if cancelledWindows.count == 16 { cancelledWindows.removeFirst() }
+      cancelledWindows.append(requestId)
+    }
+  }
+
+  private func releaseWindows(notify: Bool = true) {
+    if notify {
+      for id in windows.keys { unsubscribeComputerLive(id) }
+    } else {
+      for window in windows.values { window.events.finish() }
+      windows.removeAll()
+      cancelledWindows.removeAll()
+    }
+  }
+
+  func computerLiveCurrent(_ context: DataLaneContext) -> Bool {
+    foreground && !stopped && !ended && !holdsRequests && connection == context.controlConnection
+      && host.id == context.host.id && session?.features.contains(computerLiveFeature) == true
+      && session?.features.contains(dataLaneFeature) == true && account() == context.client.account
+  }
 
   func rdCurrent(_ context: DataLaneContext) -> Bool {
     !stopped && !ended && !holdsRequests && session != nil && connection == context.controlConnection

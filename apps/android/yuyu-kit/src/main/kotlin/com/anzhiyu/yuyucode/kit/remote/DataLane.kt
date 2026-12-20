@@ -63,7 +63,8 @@ enum class CoreLaneService(val rawValue: String) {
     INBOX("inbox"),
     PORTS("ports"),
     SYNC("sync"),
-    FILE_TRANSFER("file-transfer");
+    FILE_TRANSFER("file-transfer"),
+    COMPUTER_LIVE("computer-live");
 
     companion object {
         fun fromRawValue(value: String?): CoreLaneService? =

@@ -168,7 +168,7 @@ fun RemoteDesktopScreen(
     val latestViewport = rememberUpdatedState(viewport)
     val latestIsLocalDragging = rememberUpdatedState(isLocalDragging)
 
-    var relayPrompt by remember(host.id) { mutableStateOf<RelayPrompt?>(null) }
+    val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(host.id) {
         RemoteDesktopSessionController(
             host = host,
@@ -183,22 +183,7 @@ fun RemoteDesktopScreen(
                 }
             },
             onToast = { message -> app.showToast(message) },
-            confirmRdRelay = { name ->
-                val prefs = context.applicationContext.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
-                if (prefs.getBoolean("sponsored-video-notice-v1", false)) {
-                    true
-                } else {
-                    val request = RelayPrompt(name)
-                    relayPrompt = request
-                    try {
-                        val accepted = request.answer.await()
-                        if (accepted) prefs.edit().putBoolean("sponsored-video-notice-v1", true).apply()
-                        accepted
-                    } finally {
-                        if (relayPrompt === request) relayPrompt = null
-                    }
-                }
-            },
+            confirmRdRelay = confirmNode,
         )
     }
     val session by controller.uiState.collectAsState()
@@ -240,10 +225,6 @@ fun RemoteDesktopScreen(
     }
 
     BackHandler { closeSessionAndExit() }
-
-    relayPrompt?.let { prompt ->
-        RelayConsentDialog(prompt.name) { prompt.answer.complete(it) }
-    }
 
     fun handleSendKey(code: String, extraModifiers: List<RemoteDesktopModifier>) {
         val combined = LinkedHashSet<RemoteDesktopModifier>().apply {
@@ -870,6 +851,34 @@ fun RemoteDesktopScreen(
     }
 }
 
+@Composable
+internal fun rememberRelayConsent(key: Any): suspend (String) -> Boolean {
+    val context = LocalContext.current.applicationContext
+    var relayPrompt by remember(key) { mutableStateOf<RelayPrompt?>(null) }
+    relayPrompt?.let { prompt ->
+        RelayConsentDialog(prompt.name) { prompt.answer.complete(it) }
+    }
+    return remember(key, context) {
+        val confirm: suspend (String) -> Boolean = { name ->
+            val prefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("sponsored-video-notice-v1", false)) {
+                true
+            } else {
+                val request = RelayPrompt(name)
+                relayPrompt = request
+                try {
+                    val accepted = request.answer.await()
+                    if (accepted) prefs.edit().putBoolean("sponsored-video-notice-v1", true).apply()
+                    accepted
+                } finally {
+                    if (relayPrompt === request) relayPrompt = null
+                }
+            }
+        }
+        confirm
+    }
+}
+
 private class RelayPrompt(val name: String) {
     val answer = CompletableDeferred<Boolean>()
 }
@@ -1394,6 +1403,7 @@ internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.R
 internal fun routeDiagnosisText(
     phase: RemoteDesktopSessionUiState.Phase.Restricted,
     localBlock: LocalRelayBlock? = null,
+    includeRelay: Boolean = true,
 ): String {
     val attempts = phase.attempts
     val reason = phase.p2pReason
@@ -1420,6 +1430,7 @@ internal fun routeDiagnosisText(
         DataLaneAttempts.P2p.HANDSHAKE_FAILED -> YuyuStrings.t("P2P opened, but the secure handshake failed.")
         DataLaneAttempts.P2p.NEGOTIATION_FAILED -> p2pDiagnosisText(reason ?: P2pFailureReason.ICE_FAILED)
     }
+    if (!includeRelay) return "$direct\n$peer"
     val node = attempts.nodeName ?: YuyuNodes.sponsoredNode()
     val relay = when (attempts.relay) {
         DataLaneAttempts.Relay.NO_ROUTE -> when (localBlock) {
