@@ -245,7 +245,7 @@ private:
 
     void Post(Event event)
     {
-        std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
         if (stopped_ || failed_) return;
         if (event.id != id) {
             auto it = channels_.find(event.id);
@@ -260,14 +260,24 @@ private:
         if (queued_ >= 512 || bytes_ + event.data.size() > 8 * 1024 * 1024)
             event = {"failed", id, "closed"};
         if (event.type == "failed") failed_ = true;
-        const auto size = event.data.size();
+        auto size = event.data.size();
         // Dispatch owns the allocation as soon as enqueue succeeds, including during shutdown.
         auto* pending = new Event(std::move(event));
         auto status = napi_call_threadsafe_function(events_, pending, napi_tsfn_nonblocking);
+        if (status == napi_queue_full || status == napi_generic_failure) {
+            // A failed enqueue leaves ownership here. Attempt a terminal event
+            // instead of continuing past a lost frame or a lost drain signal.
+            failed_ = true;
+            *pending = {"failed", id, "closed"};
+            size = 0;
+            status = napi_call_threadsafe_function(events_, pending, napi_tsfn_nonblocking);
+        }
         if (status != napi_ok) {
             delete pending;
             failed_ = true;
             if (status == napi_closing) events_ = nullptr;
+            lock.unlock();
+            Stop();
             return;
         }
         ++queued_;
@@ -286,7 +296,10 @@ private:
             if (peer.stopped_) return;
         }
         napi_value value, receiver;
-        if (napi_create_object(env, &value) != napi_ok || napi_get_undefined(env, &receiver) != napi_ok) return;
+        if (napi_create_object(env, &value) != napi_ok || napi_get_undefined(env, &receiver) != napi_ok) {
+            peer.Stop();
+            return;
+        }
         napi_set_named_property(env, value, "id", Number(env, event->id));
         napi_set_named_property(env, value, "type", String(env, event->type));
         napi_set_named_property(env, value, "text", String(env, event->text));

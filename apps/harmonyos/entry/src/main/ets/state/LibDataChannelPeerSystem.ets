@@ -1,5 +1,5 @@
 import {
-  MAX_NOISE_MESSAGE, P2P_DATA_LABEL, P2P_LABEL, P2pPunchError, onlyDataSection, selectStunServers,
+  MAX_NOISE_MESSAGE, P2P_DATA_LABEL, P2P_LABEL, P2P_OPEN_TIMEOUT_MS, P2pPunchError, onlyDataSection, selectStunServers,
 } from '@yuyu/kit';
 import type {
   ChannelCallbacks, PeerCallbacks, PeerConnection, PeerDataChannel, PeerSystem, P2pChannelLabel,
@@ -17,7 +17,7 @@ function iceServers(servers: ReadonlyArray<string>): string[] {
 interface PendingWrite {
   data: Uint8Array;
   resolve: () => void;
-  reject: (error: Error) => void;
+  reject: (error: P2pPunchError) => void;
 }
 
 class LibDataChannel implements PeerDataChannel {
@@ -31,6 +31,7 @@ class LibDataChannel implements PeerDataChannel {
   private closed: boolean = false;
   private readonly early: Uint8Array[] = [];
   private readonly writes: PendingWrite[] = [];
+  private drainTimeout: number = -1;
 
   constructor(native: NativePeer, id: number, label: string, release: () => void) {
     this.native = native;
@@ -100,7 +101,16 @@ class LibDataChannel implements PeerDataChannel {
     try {
       while (this.isOpen && this.writes.length > 0) {
         const amount = this.native.bufferedAmount(this.id);
-        if (amount > LOW_WATER_BYTES) return;
+        if (amount > LOW_WATER_BYTES) {
+          if (this.drainTimeout < 0) {
+            this.drainTimeout = setTimeout((): void => this.finish(true), P2P_OPEN_TIMEOUT_MS);
+          }
+          return;
+        }
+        if (this.drainTimeout >= 0) {
+          clearTimeout(this.drainTimeout);
+          this.drainTimeout = -1;
+        }
         if (amount < 0 || !this.native.send(this.id, this.writes[0].data)) {
           this.finish(true);
           return;
@@ -117,6 +127,7 @@ class LibDataChannel implements PeerDataChannel {
     this.closed = true;
     const callbacks = this.callbacks;
     this.callbacks = null;
+    if (this.drainTimeout >= 0) clearTimeout(this.drainTimeout);
     this.early.length = 0;
     for (const write of this.writes) write.reject(new P2pPunchError('closed'));
     this.writes.length = 0;
@@ -183,7 +194,7 @@ class LibPeerConnection implements PeerConnection {
   addIceCandidate(candidate: string, mid: string): void {
     if (this.closed) throw new P2pPunchError('closed');
     if (/[\r\n\0]/.test(candidate + mid) || /\btyp\s+relay\b/i.test(candidate) ||
-      !this.native.candidate(candidate, mid)) throw new P2pPunchError('ice_failed');
+      !this.native.candidate(candidate, mid || '0')) throw new P2pPunchError('ice_failed');
   }
 
   private receive(event: PeerEvent): void {

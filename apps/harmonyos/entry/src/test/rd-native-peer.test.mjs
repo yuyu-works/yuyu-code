@@ -158,6 +158,30 @@ test('backpressure preserves subarrays and order; close rejects all outstanding 
   assert.equal(f.sent.length, 2);
 });
 
+test('an empty candidate mid addresses the single data section', t => {
+  const f = harness(t);
+  const pc = f.peer();
+  pc.addIceCandidate(candidate, '');
+  assert.deepEqual(f.ice, [[candidate, '0']]);
+});
+
+test('a lost low-water notification cannot hold writes forever', async t => {
+  const f = harness(t);
+  const pc = f.peer();
+  const channel = pc.createDataChannel(kit.P2P_DATA_LABEL, true);
+  f.open(0);
+  f.amounts.set(0, high);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const blocked = channel.send(frame(3));
+  const rejected = assert.rejects(blocked, { name: 'P2pPunchError' });
+  t.mock.timers.tick(15_000);
+  assert.equal(channel.isClosed, true);
+  await rejected;
+  f.amounts.set(0, 0);
+  f.emit('low', 0);
+  assert.deepEqual(f.sent, []);
+});
+
 test('native failure cancels an opening peer with its diagnosis and ignores late events', async t => {
   const f = harness(t);
   const offer = new kit.PeerOffer({ system: f.system, send: () => {} });
