@@ -55,6 +55,7 @@ export function clientProvider(provider: ModelProvider): ModelProvider {
     ...provider,
     headers: clientHeaders(provider.headers),
     endpoints: clientEndpoints(provider.endpoints),
+    credentialOrigins: provider.credentialOrigins?.map(clientUrl),
     balanceSpec: clientBalanceSpec(provider.balanceSpec),
     status: status.protocols ? { ...status, protocols: clientProtocols(status.protocols) } : status,
   }

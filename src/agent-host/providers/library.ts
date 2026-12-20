@@ -59,6 +59,7 @@ import { clientProvider, clientTestResult, resolveProviderUrl } from './client-v
 import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import type { ProviderLibraryService } from './index'
 import {
+  allowedOrigins,
   holdCredentials,
   mayGoTo,
   mayReadBalance,
@@ -821,6 +822,8 @@ export class ProviderLibrary implements ProviderLibraryService {
   private toHostView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
     const secret = this.usableKey(stored)
+    const keyOrigins = secret === null ? undefined : stored.held?.keyOrigins
+    const preset = stored.presetId ? this.findPreset(stored.presetId) : null
     const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
     const headersHeld = Object.keys(stored.held?.headers?.values ?? {}).some(
       (name) => !activeHeaders.has(name.toLowerCase()),
@@ -846,6 +849,11 @@ export class ProviderLibrary implements ProviderLibraryService {
           : {}),
         ...(headersHeld ? { headersHeld: true } : {}),
       },
+      credentialOrigins: allowedOrigins(
+        keyOrigins ?? keyOriginsOf(stored.endpoints),
+        preset,
+        stored.vendorOrigins,
+      ),
       currency: stored.currency,
       balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,

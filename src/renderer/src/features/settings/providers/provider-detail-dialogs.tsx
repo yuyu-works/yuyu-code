@@ -1,7 +1,7 @@
 // 模型服务商详情页操作弹窗：同步模型、更换密钥、模型元数据、编辑连接（含本机反代鉴权与请求头）、删除确认。
 
 import { useId, useMemo, useState, type FormEvent } from 'react'
-import { Add01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   MODEL_REASONING_LEVELS,
@@ -19,6 +19,7 @@ import {
   type ProviderSyncModelsResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { heldByEdit } from '@shared/yuyu/key-origins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -731,6 +732,17 @@ export function EditEndpointsDialog({
   const canSubmit =
     name.trim().length > 0 && rows.some((row) => row.url.trim().length > 0) && balanceValid
 
+  const held = heldByEdit(provider, {
+    endpoints: currentEndpoints,
+    authKind,
+    headers: headersToRecord(headers),
+  })
+  const heldTitle = held.key
+    ? held.headers
+      ? t('providers.dialogs.holdsKeyAndHeaders')
+      : t('providers.dialogs.holdsKey')
+    : held.headers && t('providers.dialogs.holdsHeaders')
+
   const syncBaseFromRows = (nextRows: { protocol: ProviderProtocol; url: string }[]) => {
     const nextEndpoints = rowsToEndpoints(nextRows)
     const shared = sharedEndpointsBaseAddress(nextEndpoints)
@@ -886,6 +898,16 @@ export function EditEndpointsDialog({
                 )}
               </div>
             </SettingsField>
+
+            {heldTitle && (
+              <div className="k-alert" data-tone="amber" role="status">
+                <Icon icon={Alert02Icon} size={18} />
+                <span className="k-alert__body">
+                  <b>{heldTitle}</b>
+                  <small>{t('providers.dialogs.holdsDetail')}</small>
+                </span>
+              </div>
+            )}
 
             {/* 远程与本机反代均支持选择鉴权方式与自定义请求头。 */}
             <div className="kmp-row2">

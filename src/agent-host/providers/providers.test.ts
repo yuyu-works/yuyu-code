@@ -14,6 +14,7 @@ import {
   type ProviderEndpoints,
   type ProviderPresetManifest,
 } from '@shared/providers'
+import { heldByEdit } from '@shared/yuyu/key-origins'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -477,6 +478,40 @@ describe('provider test credentials', () => {
     await library.update(providerId, { endpoints: { chat: home + '/v2' } })
     expect(library.getSecretKey(providerId)).toBe('stored-key')
     expect(library.getForHost(providerId)?.headers['X-Api-Key']).toBe('stored-header')
+  })
+
+  it.each([
+    { edit: { endpoints: { chat: home + '/v2' } }, key: false, headers: false },
+    { edit: { endpoints: { chat: 'http://relay.example' } }, key: true, headers: true },
+    { edit: { endpoints: { chat: home + ':8443' } }, key: true, headers: true },
+    {
+      edit: { endpoints: { chat: home, responses: 'https://api.relay.example' } },
+      key: true,
+      headers: true,
+    },
+    {
+      edit: { endpoints: { chat: foreign }, headers: { 'X-Api-Key': 'typed-again' } },
+      key: true,
+      headers: false,
+    },
+    {
+      edit: { endpoints: { chat: 'http://localhost:8000' }, authKind: 'none' as const },
+      key: false,
+      headers: true,
+    },
+    { presetId: 'deepseek', edit: { endpoints: { chat: foreign } }, key: false, headers: false },
+    {
+      presetId: 'deepseek',
+      edit: { endpoints: { chat: 'https://api.relay.example' } },
+      key: true,
+      headers: true,
+    },
+  ])('foresees what saving an edit holds %j', async ({ presetId, edit, ...holds }) => {
+    const { library, providerId } = await setup(presetId)
+    const provider = library.get(providerId)!
+    expect(heldByEdit(provider, { ...provider, ...edit })).toEqual(holds)
+    const saved = await library.update(providerId, edit)
+    expect({ key: needsHeldKey(saved), headers: saved.key.headersHeld === true }).toEqual(holds)
   })
 
   it('holds a key when the provider moves during its save', async () => {
