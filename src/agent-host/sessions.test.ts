@@ -30479,21 +30479,112 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
   })
 
+  const queueSessions = ['user', 'bot_main', 'routine', 'task', 'remote'] as const
+
+  async function startQueueSession(
+    sessions: SessionManager,
+    kind: (typeof queueSessions)[number],
+    repo: string,
+    now: number,
+  ): Promise<string> {
+    const start = {
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: 'Retry this turn',
+      options: {},
+    } as const
+    if (kind === 'routine') {
+      const run = await sessions.createRun({
+        ...start,
+        routine: { routineId: 'daily', runId: 'run', trigger: 'schedule', scheduledFor: now },
+        scope: { level: 'read', web: false },
+        mode: null,
+      })
+      return run.id
+    }
+    if (kind === 'task') {
+      const step = await sessions.createStep({
+        ...start,
+        task: { taskId: 'task', stepId: 'step', roundId: 'round' },
+        title: 'Step',
+        prepare: false,
+        worktree: null,
+      })
+      return step.id
+    }
+    const prompt = [{ type: 'text' as const, text: start.prompt }]
+    if (kind === 'bot_main') {
+      const main = await sessions.createBotMainSession({
+        bot: {
+          id: 'bot-retry',
+          name: 'Helper',
+          handle: 'helper',
+          description: '',
+          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+          agentId: 'antigravity',
+          model: null,
+          effort: null,
+          grants: [],
+          limits: DEFAULT_BOT_LIMITS,
+          paused: false,
+          mainSessionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        workspaceDir: repo,
+        workspaceScoped: true,
+        title: 'Personal chat',
+      })
+      await sessions.queue(main.sessionId, prompt)
+      return main.sessionId
+    }
+    const session = await sessions.create({
+      agentId: start.agentId,
+      projectPath: repo,
+      prompt,
+      ...(kind === 'remote'
+        ? { remoteStartedBy: { hostId: 'peer', hostName: 'Desktop', sessionId: 'parent' } }
+        : {}),
+    })
+    return session.id
+  }
+
   it.each([
-    ['user', 'Quota pool exhausted.', 'limit', false, 'success'],
-    ['user', 'API Error: 403 MODEL_NOT_ALLOWED', 'failed', false, 'success'],
-    ['user', 'Quota reached. Resets in 2h.', 'limit', true, 'success'],
-    ['user', 'Quota reached.', 'limit', false, 'retry'],
-    ['user', 'Quota exhausted.', 'limit', false, 'reset'],
-    ['bot_main', 'Quota reached.', 'limit', false, 'retry'],
-    ['bot_main', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['composer', 'user', 'Quota pool exhausted.', 'limit', false, 'success'],
+    ['composer', 'user', 'API Error: 403 MODEL_NOT_ALLOWED', 'failed', false, 'success'],
+    ['composer', 'user', 'Quota reached. Resets in 2h.', 'limit', true, 'success'],
+    ['composer', 'user', 'Quota reached.', 'limit', false, 'retry'],
+    ['composer', 'user', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['composer', 'bot_main', 'Quota reached.', 'limit', false, 'retry'],
+    ['composer', 'bot_main', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['direct message', 'bot_main', 'Quota reached.', 'limit', false, 'retry'],
+    ['direct message', 'bot_main', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['inbox answer', 'user', 'Quota reached.', 'limit', false, 'retry'],
+    ['inbox answer', 'user', 'Quota exhausted.', 'limit', false, 'reset'],
+    ...queueSessions.flatMap((kind) => [
+      ['mixed', kind, 'Quota reached.', 'limit', false, 'retry'] as const,
+      ['mixed', kind, 'Quota exhausted.', 'limit', false, 'reset'] as const,
+    ]),
   ] as const)(
-    'keeps queued prompts paused for %s after %s (%s, partial=%s, next=%s)',
-    async (origin, message, reason, partial, next) => {
+    'keeps queued prompts paused for %s in %s after %s (%s, partial=%s, next=%s)',
+    async (source, kind, message, reason, partial, next) => {
       const repo = path.join(dir, 'repo-switch-paused')
       await mkdir(repo, { recursive: true })
       const now = 1_800_000_000_000
       const h = createMultiAccountHarness(now)
+      if (kind === 'task') {
+        // Workflow steps require a mode within the step's permission ceiling on both accounts.
+        const mode: ConfigOption = {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'default',
+          choices: [{ value: 'default', name: 'Default' }],
+        }
+        h.agentOptionsMap.antigravity.push(mode)
+        h.agentOptionsMap['antigravity~2'].push(mode)
+      }
       const gate = Promise.withResolvers<void>()
       h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
         if (agentId === 'antigravity') {
@@ -30510,44 +30601,55 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       const { sessions } = h.makeManager()
       try {
         await sessions.load()
-        const prompt = [{ type: 'text' as const, text: 'Retry this turn' }]
-        let id: string
-        if (origin === 'bot_main') {
-          const main = await sessions.createBotMainSession({
-            bot: {
-              id: 'bot-retry',
-              name: 'Helper',
-              handle: 'helper',
-              description: '',
-              avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
-              agentId: 'antigravity',
-              model: null,
-              effort: null,
-              grants: [],
-              limits: DEFAULT_BOT_LIMITS,
-              paused: false,
-              mainSessionId: null,
-              createdAt: now,
-              updatedAt: now,
-            },
-            workspaceDir: repo,
-            workspaceScoped: true,
-            title: 'Personal chat',
-          })
-          id = main.sessionId
-          await sessions.queue(id, prompt)
-        } else {
-          id = (await sessions.create({ agentId: 'antigravity', projectPath: repo, prompt })).id
-        }
+        const id = await startQueueSession(sessions, kind, repo, now)
         await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
-        const queued = await sessions.queue(id, [{ type: 'text', text: 'Wait for my approval' }])
-        expect(queued.itemId).toBeTruthy()
+        const text = 'Wait for my approval'
+        const reminder = 'Background reminder'
+        const channel = { channelKey: 'plugin:test:chat', title: 'Chat', messageId: 'dm-1' }
+        const phone = { id: 'phone', name: 'Phone' }
+        if (source === 'inbox answer') {
+          const delivered = await sessions.deliverInboxAnswer(id, text, {
+            kind: 'inbox_answer',
+            inboxId: 'question',
+            inboxKind: 'hand_off',
+            note: text,
+          })
+          expect(delivered).toBe(true)
+        } else {
+          if (source === 'mixed') {
+            expect(await sessions.sendFromKettu(id, reminder)).toBe('queued')
+          }
+          const queued = await sessions.queue(
+            id,
+            [{ type: 'text', text }],
+            undefined,
+            source === 'mixed' ? phone : undefined,
+            undefined,
+            source === 'direct message' ? { channel } : undefined,
+          )
+          expect(queued.itemId).toBeTruthy()
+          expect((await sessions.snapshot(id)).session.queue.at(-1)?.id).toBe(queued.itemId)
+        }
         gate.resolve()
         await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
         const before = (await sessions.snapshot(id)).session
-        expect(before.origin).toBe(origin)
+        expect(before.origin).toBe(kind === 'remote' ? 'user' : kind)
         expect(before.queuePaused).toBe(true)
-        expect(before.queue[0]?.id).toBe(queued.itemId)
+        const messages = source === 'mixed' ? [reminder, text] : [text]
+        expect(before.queue.map((item) => item.content)).toEqual(
+          messages.map((text) => [{ type: 'text', text }]),
+        )
+        if (source === 'mixed') {
+          expect(before.queue[0]?.kettu).toBe(true)
+          expect(before.queue[1]?.device).toEqual(phone)
+        }
+        if (source === 'direct message') expect(before.queue[0]?.channel).toEqual(channel)
+        if (source === 'inbox answer') {
+          expect(before.queue[0]).toMatchObject({
+            kettu: true,
+            from: { event: { kind: 'inbox_answer' } },
+          })
+        }
 
         if (next === 'reset') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         await sessions.retry(id, undefined, {
@@ -30567,17 +30669,20 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         }
         await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
         const expected = next === 'success' ? 2 : 3
+        for (const message of messages) expect(JSON.stringify(h.promptCalls)).not.toContain(message)
         expect(h.promptCalls).toHaveLength(expected)
         expect(h.promptCalls.slice(1).every((call) => call.agentId === 'antigravity~2')).toBe(true)
-        expect(JSON.stringify(h.promptCalls)).not.toContain('Wait for my approval')
         const after = (await sessions.snapshot(id)).session
         expect(after.queuePaused).toBe(true)
         expect(after.queue).toEqual(before.queue)
 
         await sessions.resumeQueue(id)
-        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(expected + 1))
-        expect(h.promptCalls[expected]!.agentId).toBe('antigravity~2')
-        expect(JSON.stringify(h.promptCalls[expected]!.blocks)).toContain('Wait for my approval')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(expected + messages.length))
+        for (const [index, message] of messages.entries()) {
+          const call = h.promptCalls[expected + index]!
+          expect(call.agentId).toBe('antigravity~2')
+          expect(JSON.stringify(call.blocks)).toContain(message)
+        }
         expect((await sessions.snapshot(id)).session.queue).toEqual([])
       } finally {
         gate.resolve()

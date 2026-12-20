@@ -23617,11 +23617,12 @@ export class SessionManager {
     return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
   }
 
-  // A retry resumes the entire queue or none of it. Even a background session can have
-  // a user's paused message behind a channel message, a report or a system reminder.
   private resumeBackgroundQueue(live: Live): void {
     const { queue, queuePaused } = live.thread.session
     if (!queuePaused || queue.length === 0) return
+    // A direct Bot message or an inbox answer can carry channel or system metadata.
+    if (live.record.origin === 'user' || this.isPersonalBotMain(live.record)) return
+    // Resuming a background queue would also send any user message behind a reminder.
     if (queue.some((item) => !item.kettu && !item.from && !item.approval && !item.channel)) return
     this.update(live, { queuePaused: false })
   }
