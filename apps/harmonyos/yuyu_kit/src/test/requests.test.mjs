@@ -35,6 +35,7 @@ import {
   parsePermissionRisk,
   permissionRiskOf,
   permissionSubject,
+  permissionWasAllowed,
   planBuildOptions,
   planDiffStats,
   planFeedbackOption,
@@ -144,6 +145,37 @@ test('OpenRequests classifies risky commands, plan modes, inline vs dock, and wo
   );
   assert.equal(isValidPublisherHandle('@kettu-dev'), true);
   assert.equal(isValidPublisherHandle('Bad_Handle'), false);
+});
+
+test('settled permissions keep the host decision after the options are cleared', () => {
+  const client = new LiveSessions('host-1', 'WorkMac');
+  const results = [
+    { optionId: 'reject-once', kind: 'reject_once' },
+    { optionId: 'other', kind: 'reject_always' },
+    { optionId: 'allow-once', kind: 'allow_once' },
+    { optionId: 'remember', kind: 'allow_always' },
+    'cancelled',
+    'withdrawn',
+  ];
+  const { thread } = openEntries(client, results.map((permissionResult, i) => ({
+    id: 'tool-' + i, kind: 'tool', title: 'Run tests', toolKind: 'execute',
+    status: 'failed', permission: null, permissionResult,
+  })));
+  const requests = thread.entries.map(entry => entry.permission);
+  assert.deepEqual(requests[0].options, []);
+  assert.deepEqual(requests.map(permissionWasAllowed), [false, false, true, true, false, false]);
+});
+
+test('only a matching option can establish approval when the result kind is missing', () => {
+  const request = {
+    resolvedOptionId: 'run',
+    options: [{ optionId: 'run', kind: 'allow_once' }, { optionId: 'stop', kind: 'reject_once' }],
+  };
+  assert.equal(permissionWasAllowed(request), true);
+  assert.equal(permissionWasAllowed({ ...request, resultKind: 'answered' }), true);
+  assert.equal(permissionWasAllowed({ ...request, resolvedOptionId: 'stop' }), false);
+  assert.equal(permissionWasAllowed({ ...request, resolvedOptionId: 'unknown' }), false);
+  assert.equal(permissionWasAllowed({ ...request, resultKind: 'reject_once' }), false);
 });
 
 test('LiveSessions decodes all 17 in-session approval and interactive request entry types', () => {
