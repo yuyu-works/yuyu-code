@@ -22,10 +22,14 @@ export function openclawInitializeDetail(error: unknown, stderr: string): HostKe
     return 'agent.openclawGatewayAuth'
   }
   if (
-    /gateway[^\n]*(?:refused|unreachable|not running|failed to connect|econnrefused|timed out)/i.test(
+    /gateway[^\n]*(?:refused|unreachable|not running|not configured|no [^\n]*configured|failed to connect|econnrefused|timed out)/i.test(
       text,
     ) ||
-    /\b(?:econnrefused|connection refused|failed to connect|timed out)\b/i.test(text)
+    /no [^\n]*gateway[^\n]*configured/i.test(text) ||
+    /\b(?:econnrefused|enotfound|etimedout|connection refused|failed to connect|timed out|socket hang up)\b/i.test(
+      text,
+    ) ||
+    /websocket[^\n]*(?:closed before|failed|unreachable|refused|timed out)/i.test(text)
   ) {
     return 'agent.openclawGatewayUnavailable'
   }

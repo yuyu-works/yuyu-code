@@ -13,6 +13,12 @@ describe('OpenClaw harness definition', () => {
     expect(openclawInitializeDetail(new Error('WebSocket connection refused'), '')).toBe(
       'agent.openclawGatewayUnavailable',
     )
+    expect(openclawInitializeDetail(new Error('No Gateway URL configured'), '')).toBe(
+      'agent.openclawGatewayUnavailable',
+    )
+    expect(
+      openclawInitializeDetail(new Error('WebSocket closed before connection established'), ''),
+    ).toBe('agent.openclawGatewayUnavailable')
     expect(openclawInitializeDetail(new Error('Gateway unauthorized: invalid token'), '')).toBe(
       'agent.openclawGatewayAuth',
     )
