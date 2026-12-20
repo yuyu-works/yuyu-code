@@ -719,16 +719,22 @@ public actor RelayRegionService {
     let exchange = exchange
     let owner = rdAccount?.pairingAccount
     let task = Task { () -> RelayToken? in
+      let fresh: RelayToken?
       do {
-        return try await exchange()
+        fresh = try await exchange()
       } catch {
         Logger.remote.warning("Could not get a relay token: \(error.localizedDescription)")
-        return nil
+        fresh = nil
       }
+      guard !Task.isCancelled else { return nil }
+      // Concurrent catalog readers must see the token before any waiter resumes.
+      return self.applyRelayToken(fresh, owner: owner)
     }
     exchanging = task
-    let fresh = await task.value
-    guard !task.isCancelled else { return nil }
+    return await task.value
+  }
+
+  private func applyRelayToken(_ fresh: RelayToken?, owner: PairingAccount?) -> RelayToken? {
     exchanging = nil
     guard owner?.isCurrent != false else { return nil }
     if fresh != nil { Logger.remote.info("Got a relay token") }
