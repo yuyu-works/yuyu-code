@@ -29,6 +29,7 @@ async function fixture(t, welcome = () => ({}), options = {}) {
       let frameHandler;
       let closeHandler;
       let channel;
+      round.deliver = bytes => frameHandler(bytes);
       round.send = value => channel.send({ kind: 'json', value });
       round.drop = () => closeHandler(1006);
       return {
@@ -40,7 +41,7 @@ async function fixture(t, welcome = () => ({}), options = {}) {
             await handshake.readMessage(frame);
             const response = await handshake.writeMessage();
             channel = new EncryptedChannel(await handshake.split(), {
-              write(bytes) { frameHandler(bytes); },
+              write(bytes) { round.deliver(bytes); },
               message(message) {
                 round.wireMessages.push(message);
                 if (message.kind === 'json') {
@@ -245,6 +246,41 @@ test('a resume started before expiry can finish after expiry without losing pend
   await f.rounds[1].send({ type: 'response', id: 1, result: null });
   await pending;
   assert.equal(f.rounds[1].requests.length, 0);
+});
+
+test('a slow multi-frame event keeps the same connection alive while a request waits', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const round = f.rounds[0];
+  const queued = [];
+  const deliver = round.deliver;
+  round.deliver = frame => queued.push(frame);
+  const request = f.link.send(JSON.stringify({ type: 'request', id: 7, method: 'sessions.list' }));
+  request.catch(() => {});
+  await until(() => round.requests.length === 1);
+  const event = { type: 'event', event: { type: 'session.summary', text: 'x'.repeat(190 * 1024) } };
+  await round.send(event);
+  assert.equal(queued.length, 3);
+
+  // At 20 KiB/s a full frame takes 3.2s. The host's pongs queue behind the event.
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(2000);
+    await until(() => round.closed || round.messages.filter(m => m.type === 'ping').length === i + 1);
+    assert.equal(round.closed, false);
+    t.mock.timers.tick(1200);
+    assert.equal(f.received.length, 0);
+    deliver(queued.shift());
+    await delay(1);
+  }
+  await until(() => f.received.length === 1);
+  assert.deepEqual(f.received[0], event);
+  round.deliver = deliver;
+  for (const frame of queued) deliver(frame);
+  await round.send({ type: 'response', id: round.requests[0].id, result: [] });
+  await request;
+  assert.equal(f.received[1].id, 7);
+  assert.equal(f.rounds.length, 1);
+  assert.equal(f.states.includes('reconnecting'), false);
 });
 
 test('a heartbeat queued behind an upload starts its timeout only after being written', async t => {

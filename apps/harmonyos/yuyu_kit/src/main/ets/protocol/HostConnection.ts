@@ -389,6 +389,7 @@ export class HostConnection {
   private waitingSince: number = 0;
   private lastRead: number = 0;
   private pingAt: number = 0;
+  private framePingAt: number = 0;
   private pingSending: boolean = false;
   private pingEarlyCompared: boolean = false;
   private protocol: number = 1;
@@ -1588,6 +1589,11 @@ export class HostConnection {
         if (this.held) await new Promise<void>((resolve): void => { this.resumeRead = resolve; });
         if (this.ended !== null) break;
         this.lastRead = Date.now();
+        // A fragment proves liveness even if the pong is queued behind a long event.
+        // Keep the send time only for a pong decoded from this frame.
+        this.framePingAt = this.pingAt;
+        this.pingAt = 0;
+        this.pingEarlyCompared = false;
         this.scheduleHeartbeat();
         await channel.receive(frame);
       }
@@ -1599,8 +1605,6 @@ export class HostConnection {
   private receive(message: ChannelMessage, endpoint: PairedHost): void | Promise<void> {
     if (this.held) { this.heldMessage = message; return; }
     if (message.kind === 'bytes') {
-      this.clearPendingPing(false);
-      this.scheduleHeartbeat();
       if (!this.online || this.aside || this.promoting) return;
       this.downloads.append(message.stream, message.data);
       this.countReceived();
@@ -1614,18 +1618,13 @@ export class HostConnection {
       return;
     }
     if (value.type === 'ping') {
-      this.clearPendingPing(false);
-      this.scheduleHeartbeat();
       void this.control({ type: 'pong' });
       return;
     }
     if (value.type === 'pong') {
-      this.clearPendingPing(true);
-      this.scheduleHeartbeat();
+      if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
       return;
     }
-    this.clearPendingPing(false);
-    this.scheduleHeartbeat();
     if (this.aside) {
       if (value.type === 'standby') {
         this.standing = true;
@@ -1755,21 +1754,6 @@ export class HostConnection {
     this.resolveWelcome?.(this.welcome);
     this.resolveWelcome = null;
     this.rejectWelcome = null;
-  }
-
-  private clearPendingPing(reportRoundTrip: boolean): void {
-    const sentAt = this.pingAt;
-    if (sentAt !== 0) {
-      this.pingAt = 0;
-      this.pingEarlyCompared = false;
-      clearTimeout(this.earlyCompareTimer);
-      this.earlyCompareTimer = undefined;
-      clearTimeout(this.heartbeat);
-      this.heartbeat = undefined;
-      if (reportRoundTrip) {
-        this.callbacks.onRoundTrip?.(Date.now() - sentAt);
-      }
-    }
   }
 
   private nextPingAt(awaitsAnswer: boolean): number {
