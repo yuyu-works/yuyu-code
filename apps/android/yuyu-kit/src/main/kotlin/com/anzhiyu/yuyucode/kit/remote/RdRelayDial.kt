@@ -120,8 +120,13 @@ internal class RdRelayDial(
             if (!valid(previous)) return
             val next = withTimeoutOrNull(minOf(15_000L, previous.expiresAtMs - now())) {
                 renew(previous, false)
-            } ?: return
+            }
             currentCoroutineContext().ensureActive()
+            if (next == null) {
+                // A withdrawal still cancels the lane through the independent catalog watcher.
+                if (valid(previous)) delay((previous.expiresAtMs - now()).coerceAtLeast(0L))
+                return
+            }
             if (previous.expiresAtMs <= now() || !previous.sameRoute(next) || !valid(next) ||
                 next.expiresAtMs <= previous.expiresAtMs || next.token == previous.token
             ) return

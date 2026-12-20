@@ -203,6 +203,24 @@ class RdRelayDialTest {
     }
 
     @Test
+    fun `unavailable renewal waits only for the current deadline`() = runTest {
+        for (revoked in listOf(false, true)) {
+            val start = testScheduler.currentTime
+            val now = { epoch + testScheduler.currentTime - start }
+            val socket = Socket()
+            val original = grant()
+            var valid = true
+            val dial = dial(
+                socket, current = { valid }, now = now,
+                renew = { _, _ -> valid = !revoked; null },
+            )
+            dial.maintain(socket, AtomicReference(original))
+            assertEquals(original.expiresAtMs - (if (revoked) 60_000L else 0L), now())
+            assertTrue(socket.messages.isEmpty())
+        }
+    }
+
+    @Test
     fun `renewal preserves the login and node and never extends an expired grant`() = runTest {
         val next = refresh()
         val socket = Socket()

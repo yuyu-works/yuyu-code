@@ -371,9 +371,58 @@ class RdRelayCatalogTest {
     }
 
     @Test
+    fun transientCatalogFailureKeepsOnlyExistingViewersUntilExpiry() = runBlocking {
+        for (status in listOf(0, 429, 500, 503)) {
+            var clock = now
+            val cloud = RdTestCatalog(fixture.account, { clock })
+            val service = cloud.service
+            try {
+                service.setActive(true)
+                val grant = checkNotNull(service.rdGrant())
+                if (status == 0) cloud.beforeReply = { throw java.io.IOException("offline") }
+                else cloud.status = status
+                assertNull(service.rdGrant())
+                assertTrue(service.isRdGrantCurrent(grant))
+                assertNull(service.rdGrant(grant))
+                assertNull(service.renewRdGrant(grant))
+                assertNull(service.renewRdGrant(grant, rejected = true))
+                clock = grant.expiresAtMs - 1
+                assertTrue(service.isRdGrantCurrent(grant))
+                clock++
+                assertFalse(service.isRdGrantCurrent(grant))
+            } finally {
+                service.close()
+            }
+        }
+    }
+
+    @Test
+    fun signedRecoveryCanResumeOrWithdrawAfterAnOutage() = runBlocking {
+        val cloud = RdTestCatalog(fixture.account, { now })
+        val service = cloud.service
+        try {
+            service.setActive(true)
+            val grant = checkNotNull(service.rdGrant())
+            cloud.status = 503
+            assertNull(service.rdGrant())
+            cloud.status = 304
+            assertTrue(grant.sameRoute(checkNotNull(service.rdGrant())))
+            cloud.status = 429
+            assertNull(service.rdGrant())
+            assertTrue(service.isRdGrantCurrent(grant))
+            cloud.status = 200
+            cloud.marked = false
+            assertNull(service.rdGrant())
+            assertFalse(service.isRdGrantCurrent(grant))
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
     fun withdrawalReplayAndConflictDisableOnlyTheDedicatedRoute() = runBlocking {
         for (change in listOf<RdTestCatalog.() -> Unit>(
-            { marked = false }, { includeSponsors = false }, { wrongContext = true }, { serial-- }, { status = 503 },
+            { marked = false }, { includeSponsors = false }, { wrongContext = true }, { serial-- }, { status = 403 },
             { official = JsonArray(listOf(JsonObject(entry() - "operator" - "rd" + jsonObj("url" to dedicated)))) },
         )) {
             val cloud = RdTestCatalog(fixture.account, { now })

@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -514,7 +515,7 @@ class RelayRegionService(
     private var activeGeneration: Long = 0L
     private var foreground: Boolean = false
     private var tickerJob: Job? = null
-    private var readingJob: Job? = null
+    private var readingJob: Deferred<Boolean>? = null
     private var featuresJob: Job? = null
     private var relayTokenJob: CompletableDeferred<RelayToken?>? = null
     private var relayTokenJobGen: Long = -1L
@@ -2656,14 +2657,17 @@ class RelayRegionService(
         val job = mutex.withLock {
             readingJob?.takeIf { it.isActive } ?: run {
                 lastReadMs = nowMs()
-                scope.launch { fetchList() }.also { readingJob = it }
+                scope.async { fetchList() }.also { readingJob = it }
             }
         }
         job.join()
-        return !job.isCancelled
+        return !job.isCancelled && job.await()
     }
 
-    private suspend fun fetchList() {
+    private enum class CatalogRead { ACCEPTED, UNAVAILABLE, INVALID }
+
+    /** Mirrors can supply ordinary routes. Only a successful main read authorizes a new viewer. */
+    private suspend fun fetchList(): Boolean {
         val mainHeaders = LinkedHashMap<String, String>()
         mainHeaders["Accept"] = "application/json"
         val (mirrors, login) = mutex.withLock {
@@ -2679,10 +2683,11 @@ class RelayRegionService(
             regionMirrorsLocked() to login
         }
         try {
-            if (tryFetchListFrom(origin = main, pin = null, headers = mainHeaders, saveEtag = true, login = login)) {
-                return
+            when (tryFetchListFrom(origin = main, pin = null, headers = mainHeaders, saveEtag = true, login = login)) {
+                CatalogRead.ACCEPTED -> return true
+                CatalogRead.UNAVAILABLE -> Unit
+                CatalogRead.INVALID -> mutex.withLock { if (rdLogin === login) clearRdViewLocked() }
             }
-            mutex.withLock { if (rdLogin === login) clearRdViewLocked() }
             // Fall back to cached active regional mirrors (with verified SPKI pins) when main fails.
             val mirrorHeaders = mapOf("Accept" to "application/json")
             for (mirror in mirrors) {
@@ -2691,11 +2696,10 @@ class RelayRegionService(
                         pin = mirror.pin,
                         headers = mirrorHeaders,
                         saveEtag = false,
-                    )
-                ) {
-                    return
-                }
+                    ) == CatalogRead.ACCEPTED
+                ) break
             }
+            return false
         } finally {
             mutex.withLock { readingJob = null }
         }
@@ -2707,7 +2711,7 @@ class RelayRegionService(
         headers: Map<String, String>,
         saveEtag: Boolean,
         login: RdLogin? = null,
-    ): Boolean {
+    ): CatalogRead {
         val resp = try {
             fetcher.fetch(
                 AccountHttpRequest(
@@ -2721,8 +2725,9 @@ class RelayRegionService(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            return false
+            return CatalogRead.UNAVAILABLE
         }
+        if (resp.statusCode == 429 || resp.statusCode in 500..599) return CatalogRead.UNAVAILABLE
         val etag = resp.headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
         if (saveEtag && resp.statusCode == 304) {
             mutex.withLock {
@@ -2732,21 +2737,21 @@ class RelayRegionService(
                     (sent == null || sent != login.etag || (etag != null && etag != sent))
                 ) clearRdViewLocked()
             }
-            return true
+            return CatalogRead.ACCEPTED
         }
-        if (resp.statusCode != 200) return false
+        if (resp.statusCode != 200) return CatalogRead.INVALID
         val json = try {
             strictJson.parseToJsonElement(resp.body.toString(Charsets.UTF_8))
         } catch (_: Throwable) {
-            return false
+            return CatalogRead.INVALID
         }
         // Taken first and apart, so that neither list costs the other when it is bad.
-        if (saveEtag && mutex.withLock { rdLogin !== login }) return true
+        if (saveEtag && mutex.withLock { rdLogin !== login }) return CatalogRead.ACCEPTED
         val offered = (json as? JsonObject)?.get("sponsors")
-        val sponsors = takeSponsors(offered)
+        val sponsors = takeSponsors(offered, fromMirror = !saveEtag)
         val sponsorsGood = !YuyuBrand.SPONSOR_NODES || offered == null || sponsors != null
-        val signed = SignedRegionList.fromJson(json) ?: return false
-        val verified = RelayRegions.verify(signed, main, keys) ?: return false
+        val signed = SignedRegionList.fromJson(json) ?: return CatalogRead.INVALID
+        val verified = RelayRegions.verify(signed, main, keys) ?: return CatalogRead.INVALID
 
         val (accepted, changed, ownRegions) = mutex.withLock {
             syncRdLocked()
@@ -2778,21 +2783,22 @@ class RelayRegionService(
             saveLocked()
             Triple(true, !same || knownChanged || refsRefreshed, verified.regions)
         }
-        if (!accepted) return false
+        if (!accepted) return CatalogRead.INVALID
         if (changed) {
             emitChanged()
             scope.launch { measure(ownRegions, all = true) }
         }
-        return true
+        return CatalogRead.ACCEPTED
     }
 
     /** Only return the verified sponsors from this exact response, never a cached substitute. */
-    private suspend fun takeSponsors(json: JsonElement?): RegionList? {
+    private suspend fun takeSponsors(json: JsonElement?, fromMirror: Boolean): RegionList? {
         if (!YuyuBrand.SPONSOR_NODES || json == null) return null
         val signed = SignedRegionList.fromJson(json) ?: return null
         val verified = RelayRegions.verify(signed, main, keys, sponsors = true) ?: return null
         val changed = mutex.withLock {
             if (verified.serial < saved.sponsorSerial) return null
+            if (fromMirror && verified.serial > saved.sponsorSerial) narrowRdViewLocked(verified)
             val same = sponsorList != null && saved.sponsors == signed
             saved.sponsorSerial = verified.serial
             saved.sponsors = signed
