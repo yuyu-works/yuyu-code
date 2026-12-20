@@ -606,6 +606,8 @@ export function shellEnvironment(
     if (value === undefined || key.toUpperCase().startsWith('ELECTRON_')) continue
     env[key] = value
   }
+  // yuyu: Volta's forwarding state is private to the tool that started the app.
+  deleteEnvKey(env, '_VOLTA_TOOL_RECURSION', platform)
   env.TERM = 'xterm-256color'
   env.COLORTERM = 'truecolor'
   env.TERM_PROGRAM = CLIENT_NAME
