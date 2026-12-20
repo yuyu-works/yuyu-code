@@ -55,6 +55,7 @@ import { JUNIE } from './agents/junie'
 import { KIRO } from './agents/kiro'
 import { MISTRAL_VIBE } from './agents/mistral-vibe'
 import { NOVA } from './agents/nova'
+import { OPENCLAW } from './agents/openclaw'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
@@ -371,6 +372,7 @@ export {
   JUNIE,
   MISTRAL_VIBE,
   NOVA,
+  OPENCLAW,
   OMP,
   OPENCODE,
   PI,
@@ -401,6 +403,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     DIRAC,
     GLM,
     NOVA,
+    OPENCLAW,
     QODER,
     QODER_CN,
     SIGIT,

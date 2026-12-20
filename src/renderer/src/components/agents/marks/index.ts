@@ -115,5 +115,6 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   zcode,
   kiro,
   trae,
+  openclaw: fakeAgent,
   'fake-agent': fakeAgent,
 }
