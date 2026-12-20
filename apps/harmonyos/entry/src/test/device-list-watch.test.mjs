@@ -81,7 +81,6 @@ test('AppStore coordinates ref-counted device list watch across devices.restarte
   store.refreshPendingDiscovery = async () => {};
   store.refreshHostSettings = async () => {};
   store.refreshStarState = async () => {};
-  store.attachDaemonAccountIfNeeded = async () => {};
   store.reconcileHostUpdateOnConnect = async () => {};
   store.scheduleNotificationSync = () => {};
   store.clients.set('h1', {

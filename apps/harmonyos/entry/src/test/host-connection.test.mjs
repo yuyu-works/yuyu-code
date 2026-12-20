@@ -302,6 +302,7 @@ function storeFixture() {
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
   const deps = { ...kit, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+    daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
     i18n: { System: { getSystemLanguage: () => 'en' } },
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
@@ -324,6 +325,231 @@ function storeFixture() {
   f.store = new Store();
   return f;
 }
+
+function daemonFixture() {
+  const f = storeFixture();
+  const hostKey = new Uint8Array(32).fill(3);
+  const id = kit.encodeBase64Url(hostKey);
+  f.host = { id, hostKey: id, name: 'Desk', platform: 'linux', version: '1', addresses: [] };
+  f.raw = kit.pairingLink({ version: 3, hostKey, secret: new Uint8Array(32).fill(4),
+    addresses: [{ host: '127.0.0.1', port: 4831 }] });
+  f.account.sessionGeneration = 4;
+  f.account.state.reading.account.email = 'owner@example.test';
+  f.info = { name: 'Desk', os: 'linux', arch: 'arm64', version: '1' };
+  f.calls = [];
+  f.store.showHost = () => {};
+  f.store.reconnect = async target => { f.calls.push(['reconnect', target]); };
+  f.store.refreshDevices = async () => {};
+  f.store.scheduleNotificationSync = () => {};
+  f.store.flushNewDraft = () => {};
+  f.daemonRun = async (owner, target, issue) => {
+    f.calls.push(['reserve', owner, target]);
+    await issue('fixture-request');
+  };
+  f.account.grantDaemon = async (info, mode, request, current, canDeliver) => {
+    f.calls.push(['prepare', info, mode, request]);
+    if (!current() || !(await canDeliver())) throw new kit.AccountError('cancelled');
+    f.calls.push(['deliver']);
+    await f.delivery?.();
+    return { familyId: 'fixture', account: f.account.state.reading.account };
+  };
+  f.account.revokeDaemon = async () => { f.calls.push(['revoke']); };
+  f.link = f.store.newLink(id);
+  f.link.pair = async () => f.host;
+  f.link.pairingDaemon = f.info;
+  f.link.pairingSignedOut = async () => {
+    f.calls.push(['status']);
+    return f.status ? f.status() : true;
+  };
+  f.link.attachPairedDaemon = async grant => {
+    f.calls.push(['attach', grant.familyId]);
+    return f.attach ? f.attach() : true;
+  };
+  f.store.newLink = () => f.link;
+  f.start = async () => {
+    f.done = f.store.submitPairingLink(f.raw);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  f.accept = () => f.store.answerDaemonAdd(f.store.pairing.decisionId, true);
+  f.events = () => f.calls.map(c => c[0]);
+  return f;
+}
+
+test('phone sign-in and reconnect never attempt to sign in a paired computer', async () => {
+  const f = daemonFixture();
+  const id = f.host.id;
+  f.store.connections.set(id, f.link);
+  f.store.clients.set(id, { wire: { identify() {} } });
+  f.store.savedHosts.set(id, f.host);
+  f.store.hosts = [f.host];
+  f.store.hostOnline = () => true;
+  f.link.accountAttachSupported = true;
+  for (const method of ['refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
+    'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshBots', 'refreshSshServers',
+    'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings', 'refreshStarState', 'reconcileHostUpdateOnConnect']) {
+    f.store[method] = async () => {};
+  }
+  f.store.requestHost = async () => { throw new Error('status unavailable'); };
+  f.account.delegateDaemon = async () => { f.calls.push(['legacy']); return null; };
+  f.store.accountChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  f.store.connected(f.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  f.store.connected(f.host, true, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.calls, []);
+});
+
+test('pairing is independent of Add, including missing status and self-hosted computers', async () => {
+  for (const condition of ['decline', 'own', 'missing', 'offline', 'changed', 'unavailable', 'signed-in']) {
+    const f = daemonFixture();
+    if (condition === 'own') f.store.savedHosts.set(f.host.id, { ...f.host, relayPreference: 'own' });
+    if (condition === 'missing') f.link.pairingDaemon = null;
+    if (condition === 'offline') f.account.state = { status: 'signedOut' };
+    if (condition === 'changed') f.host.hostKey = 'another-key';
+    if (condition === 'unavailable') f.status = () => { throw new Error('status unavailable'); };
+    if (condition === 'signed-in') f.status = () => false;
+    await f.start();
+    if (condition === 'decline') {
+      assert.equal(f.store.pairing.step, 'daemonAdd');
+      f.store.answerDaemonAdd(f.store.pairing.decisionId, false);
+    }
+    await f.done;
+    assert.deepEqual(f.events().filter(n => !['status', 'reconnect'].includes(n)), [], condition);
+    if (condition !== 'changed') assert.ok(f.store.savedHosts.has(f.host.id), condition);
+  }
+});
+
+test('only a live, explicit Add for this account and computer can issue once', async () => {
+  for (const known of [false, true]) {
+    const f = daemonFixture();
+    if (known) f.store.savedHosts.set(f.host.id, f.host);
+    await f.start();
+    assert.equal(f.store.pairing.step, 'daemonAdd');
+    assert.equal(f.store.pairing.computerName, 'Desk');
+    assert.equal(f.store.pairing.accountLabel, 'owner@example.test');
+    const ticket = f.store.pairing.decisionId;
+    f.store.answerDaemonAdd(ticket + 1, true);
+    assert.deepEqual(f.events(), ['status']);
+    f.accept();
+    f.store.answerDaemonAdd(ticket, true);
+    await f.done;
+    assert.deepEqual(f.calls.filter(([kind]) => kind !== 'status'), [
+      ['reserve', 'account-one', f.host.id], ['prepare', f.info, known ? 'existing' : 'new', 'fixture-request'],
+      ['deliver'], ['attach', 'fixture'], ['reconnect', f.host.id],
+    ]);
+    assert.ok(f.events().filter(n => n === 'status').length >= 3);
+  }
+});
+
+test('Add stops after backgrounding, dismissal, stale target, account, status or connection', async () => {
+  for (const change of ['background', 'dismiss', 'host', 'own', 'account', 'session', 'link', 'reconnect', 'timeout', 'status']) {
+    const f = daemonFixture();
+    await f.start();
+    assert.equal(f.store.pairing.step, 'daemonAdd');
+    if (change === 'background') f.store.setForeground(false);
+    if (change === 'dismiss') f.store.closePairingSheet();
+    if (change === 'host') f.host.hostKey = 'another-host';
+    if (change === 'own') f.host.relayPreference = 'own';
+    if (change === 'account') f.account.state.reading.account.id = 'another-account';
+    if (change === 'session') f.account.sessionGeneration++;
+    if (change === 'link') f.link.pairingDaemon = { ...f.info };
+    if (change === 'reconnect') f.store.connections.set(f.host.id, {});
+    if (change === 'status') f.status = () => false;
+    const now = Date.now;
+    try {
+      if (change === 'timeout') Date.now = () => now() + 90_000;
+      f.accept();
+      await f.done;
+    } finally { Date.now = now; }
+    assert.equal(f.events().includes('prepare'), false, change);
+  }
+});
+
+test('backgrounding during the initial status check cancels the pending offer', async () => {
+  const f = daemonFixture();
+  const status = gate();
+  f.status = () => status.promise;
+  await f.start();
+  f.store.setForeground(false);
+  f.store.setForeground(true);
+  status.resolve(true);
+  await new Promise(resolve => setImmediate(resolve));
+  const active = f.store.pairing.active;
+  f.store.closePairingSheet();
+  await f.done;
+  assert.equal(active, false);
+  assert.deepEqual(f.events(), ['status', 'reconnect']);
+});
+
+test('a late grant or a lost attach reply cannot revoke, replay or report success', async () => {
+  for (const change of ['session', 'connection', 'account', 'target', 'status', 'lost', 'refused']) {
+    const f = daemonFixture();
+    f.delivery = () => {
+      if (change === 'session') f.account.sessionGeneration++;
+      if (change === 'account') f.account.state.reading.account.id = 'changed';
+      if (change === 'connection') f.link.pairingDaemon = null;
+      if (change === 'target') f.host.hostKey = 'changed';
+      if (change === 'status') f.status = () => false;
+    };
+    f.attach = () => { if (change === 'lost') throw new Error('reply lost'); return false; };
+    await f.start();
+    f.accept();
+    await f.done;
+    assert.equal(f.events().filter(x => x === 'attach').length, ['lost', 'refused'].includes(change) ? 1 : 0);
+    assert.equal(f.events().includes('revoke'), false);
+    assert.equal(f.events().filter(x => x === 'deliver').length, 1);
+    assert.equal(f.store.pairing.failure, 'unconfirmed');
+  }
+});
+
+test('the paired computer stays usable after a device conflict or bad request', async () => {
+  for (const reason of ['device_conflict', 'invalid_request', 'device_limit']) {
+    const f = daemonFixture();
+    f.account.grantDaemon = async () => { throw new kit.AccountError(reason); };
+    await f.start();
+    f.accept();
+    await f.done;
+    assert.equal(f.store.pairing.step, 'paired');
+    assert.equal(f.store.pairing.failure, reason);
+    assert.ok(f.events().includes('reconnect'));
+  }
+});
+
+test('a slow status check does not consume the approval window shown on screen', async () => {
+  const now = Date.now;
+  let elapsed = 0;
+  try {
+    Date.now = () => now() + elapsed;
+    const f = daemonFixture();
+    f.status = () => { elapsed += 10_000; return true; };
+    await f.start();
+    elapsed += 51_000;
+    f.accept();
+    await f.done;
+    assert.equal(f.events().includes('attach'), true);
+  } finally { Date.now = now; }
+});
+
+test('replacing a revoked request needs a distinct second Add for the same computer', async () => {
+  for (const replace of [false, true]) {
+    const f = daemonFixture();
+    f.daemonRun = async (_owner, _key, issue, confirm) => {
+      if (await confirm('request_revoked')) await issue('replacement');
+      else throw new kit.AccountError('device_conflict');
+    };
+    await f.start();
+    const first = f.store.pairing.decisionId;
+    f.accept();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.pairing.failure, 'request_revoked');
+    assert.notEqual(first, f.store.pairing.decisionId);
+    f.store.answerDaemonAdd(first, true);
+    f.store.answerDaemonAdd(f.store.pairing.decisionId, replace);
+    await f.done;
+    assert.equal(f.events().includes('attach'), replace);
+  }
+});
 
 const computer = { state: { kind: 'connect', host: { relayId: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
   publicKey: kit.encodeBase64Url(new Uint8Array(32)), name: 'Desktop', platform: 'linux', relays: [kit.RELAY_URL] } } };

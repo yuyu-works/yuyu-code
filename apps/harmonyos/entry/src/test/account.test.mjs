@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
+import { DaemonRequests } from '../main/ets/state/DaemonRequests.ts';
 import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI, ACCOUNT_ORIGIN } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
 import { AccountSession, accountCallback } from '../../../yuyu_kit/src/main/ets/protocol/AccountClient.ts';
 
@@ -96,6 +97,8 @@ function platformSetup(options = {}) {
     AccountService, AccountSession, AccountError, ACCOUNT_ORIGIN,
     yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
     SecureAccountVault: function () { return f.vault; },
+    DaemonRequests,
+    DaemonRequestStore: class { initialize() {} },
     getAppVersionName: f.version.getAppVersionName,
     deviceInfo: { marketName: 'Test phone', osFullName: '6.1', abiList: 'arm64' },
     i18n: { System: { getSystemLanguage: () => f.systemLanguage } },

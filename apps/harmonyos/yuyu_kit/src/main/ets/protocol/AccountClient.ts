@@ -39,11 +39,11 @@ export interface DaemonClientInfo {
   name: string;
   os: string;
   arch: string;
-  version: string;
-  deviceId?: string;
+  version: string | null;
+  user?: string;
 }
 
-export type DaemonDelegationMode = 'new' | 'reissue';
+export type DaemonDelegationMode = 'new' | 'existing';
 
 export interface DelegatedDaemon {
   familyId: string;
@@ -52,21 +52,44 @@ export interface DelegatedDaemon {
   subscription: string;
 }
 
-interface DelegatedDaemonInfo extends ClientInfo {
-  device_id?: string;
+/** A reservation stays on the issuing phone and never goes to the computer. */
+export interface DaemonReservation {
+  familyId: string;
+  ticket: string;
+  account: AccountProfile;
+  subscription: string;
 }
 
-interface DelegatedDaemonPayload {
-  client_info: DelegatedDaemonInfo;
+interface DaemonDelivery {
+  refreshToken: string;
+}
+
+interface DaemonMetadata extends DaemonClientInfo {
+  kind: string;
+  device_id: string;
+}
+
+interface DaemonPreparation {
+  client_info: DaemonMetadata;
   mode: DaemonDelegationMode;
 }
 
-interface DelegatedDaemonResponse {
+interface DaemonHandoff {
+  familyId: string;
+  ticket: string;
+  action: 'deliver' | 'discard';
+}
+
+interface DaemonResponse {
   familyId?: string;
+  ticket?: string;
   refresh_token?: string;
   account?: AccountProfile;
   subscription?: AccountSubscription;
 }
+
+const DAEMON_PREPARE = '/api/v1/me/clients/daemon/prepare';
+const DAEMON_HANDOFF = '/api/v1/me/clients/daemon/handoff';
 
 export interface AccountPlan {
   id: string;
@@ -158,17 +181,23 @@ interface TokenResponse {
 interface ServiceFailure {
   error?: string;
   reason?: string;
+  devices?: number;
+  maxDevices?: number;
 }
 
 export class AccountError extends Error {
   code: string;
   reason: string;
+  status: number;
+  devices?: number;
+  maxDevices?: number;
 
-  constructor(code: string, reason: string = '') {
+  constructor(code: string, reason: string = '', status: number = 0) {
     // Only stable local codes may reach the UI or diagnostics.
     super('Account request failed');
     this.code = code;
     this.reason = reason;
+    this.status = status;
   }
 }
 
@@ -282,6 +311,32 @@ export function parseClientList(value: unknown): ListedClient[] {
   return clients;
 }
 
+function daemonFailure(response: AccountResponse, preparing: boolean): AccountError {
+  let body: ServiceFailure | null = null;
+  try {
+    body = JSON.parse(response.body) as ServiceFailure;
+  } catch {
+    // Even a truncated 409 is a conflict. It cannot prove revocation.
+  }
+  const status = response.status;
+  if (status === 409) {
+    if (preparing && body?.error === 'device_limit') {
+      const limit = new AccountError('device_limit', '', status);
+      if (typeof body.devices === 'number' && count(body.devices) &&
+        typeof body.maxDevices === 'number' && count(body.maxDevices)) {
+        limit.devices = body.devices;
+        limit.maxDevices = body.maxDevices;
+      }
+      return limit;
+    }
+    const revoked = preparing && body?.error === 'device_conflict' && body.reason === 'request_revoked';
+    return new AccountError('device_conflict', revoked ? 'request_revoked' : '', status);
+  }
+  if (status === 401 && body?.error === 'invalid_token') return new AccountError('invalid_token', '', status);
+  if (status === 400 && body?.error === 'invalid_request') return new AccountError('invalid_request', '', status);
+  return new AccountError('service', '', status);
+}
+
 export class AccountService {
   private transport: AccountTransport;
   private now: () => number;
@@ -332,58 +387,73 @@ export class AccountService {
     await this.form('/api/oauth/revoke', fields);
   }
 
-  /** Revokes a delegated daemon refresh token that failed to attach, freeing the device slot. */
-  async revokeDaemon(refreshToken: string): Promise<void> {
-    const fields: Record<string, string> = {
-      token: refreshToken, token_type_hint: 'refresh_token', client_id: ACCOUNT_DAEMON_CLIENT_ID,
+  async prepareDaemon(accessToken: string, info: DaemonClientInfo, mode: DaemonDelegationMode,
+    requestId: string): Promise<DaemonReservation> {
+    if (typeof requestId !== 'string' || !/^d1_[A-Za-z0-9_-]{43}$/.test(requestId) ||
+      (mode !== 'new' && mode !== 'existing')) {
+      throw new AccountError('invalid_request');
+    }
+    const metadata: DaemonMetadata = {
+      kind: 'daemon', device_id: requestId,
+      name: info.name.trim().slice(0, 100) || 'unknown',
+      os: info.os.trim().slice(0, 40) || 'unknown',
+      arch: info.arch.trim().slice(0, 40) || 'unknown',
+      version: info.version ? info.version.slice(0, 40) : null,
     };
-    await this.form('/api/oauth/revoke', fields);
-  }
-
-  /** Issues an independent daemon credential on behalf of the currently signed-in account. */
-  async delegateDaemon(
-    accessToken: string,
-    clientInfo: DaemonClientInfo,
-    mode: DaemonDelegationMode = 'new',
-  ): Promise<DelegatedDaemon> {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    };
-    const payload: DelegatedDaemonPayload = {
-      client_info: {
-        kind: 'daemon',
-        name: clientInfo.name,
-        os: clientInfo.os,
-        arch: clientInfo.arch,
-        version: clientInfo.version,
-        device_id: clientInfo.deviceId,
-      },
-      mode,
-    };
-    const result = JSON.parse(
-      await this.send('/api/v1/me/clients/daemon', 'POST', headers, JSON.stringify(payload)),
-    ) as DelegatedDaemonResponse;
-    if (result === null || typeof result !== 'object' ||
-      !nonempty(result.familyId ?? '') || !nonempty(result.refresh_token ?? '') ||
-      result.account === undefined || result.account === null ||
-      !nonempty(result.account.id) || !nonempty(result.account.email) ||
-      result.subscription === undefined || result.subscription === null ||
-      !nonempty(result.subscription.status)) {
+    if (info.user?.trim()) metadata.user = info.user.trim().slice(0, 40);
+    const payload: DaemonPreparation = { client_info: metadata, mode };
+    const body = await this.daemonPost(DAEMON_PREPARE, accessToken, payload);
+    const account = body.account;
+    const status = body.subscription?.status;
+    if (Object.keys(body).length !== 4 ||
+      typeof body.familyId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(body.familyId) ||
+      typeof body.ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(body.ticket) ||
+      !account || !nonempty(account.id) || !nonempty(account.email) || account.email.length > 320 ||
+      (account.name != null && (typeof account.name !== 'string' || account.name.length > 100)) ||
+      (account.avatarUrl != null && (typeof account.avatarUrl !== 'string' || account.avatarUrl.length > 2048)) ||
+      typeof status !== 'string' || !nonempty(status) || status.length > 64) {
       throw new AccountError('service');
     }
-    const profile: AccountProfile = {
-      id: result.account.id,
-      email: result.account.email,
-      name: result.account.name ?? null,
-      avatarUrl: resolveAccountAvatarUrl(result.account.avatarUrl),
-    };
     return {
-      familyId: result.familyId ?? '',
-      refreshToken: result.refresh_token ?? '',
-      account: profile,
-      subscription: result.subscription.status,
+      familyId: body.familyId, ticket: body.ticket,
+      account: { id: account.id, email: account.email, name: account.name || null, avatarUrl: account.avatarUrl || null },
+      subscription: status,
     };
+  }
+
+  async deliverDaemon(accessToken: string, reservation: DaemonReservation): Promise<DaemonDelivery> {
+    const payload: DaemonHandoff = { familyId: reservation.familyId, ticket: reservation.ticket, action: 'deliver' };
+    const body = await this.daemonPost(DAEMON_HANDOFF, accessToken, payload);
+    if (Object.keys(body).length !== 1 || typeof body.refresh_token !== 'string' ||
+      !/^ycr_[A-Za-z0-9_-]{43}$/.test(body.refresh_token)) {
+      throw new AccountError('service');
+    }
+    return { refreshToken: body.refresh_token };
+  }
+
+  /** A 204 does not establish whether the ticket still existed. */
+  async discardDaemon(accessToken: string, reservation: DaemonReservation): Promise<void> {
+    const payload: DaemonHandoff = { familyId: reservation.familyId, ticket: reservation.ticket, action: 'discard' };
+    await this.daemonPost(DAEMON_HANDOFF, accessToken, payload, 204);
+  }
+
+  private async daemonPost(path: string, accessToken: string, payload: DaemonPreparation | DaemonHandoff,
+    expectedStatus: number = 200): Promise<DaemonResponse> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
+    };
+    const raw = await this.send(path, 'POST', headers, JSON.stringify(payload), expectedStatus);
+    if (expectedStatus === 204 && raw === '') return {};
+    let body: DaemonResponse;
+    try {
+      body = JSON.parse(raw) as DaemonResponse;
+    } catch {
+      throw new AccountError('service');
+    }
+    if (expectedStatus === 204 || !body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new AccountError('service');
+    }
+    return body;
   }
 
   async me(accessToken: string, language: string): Promise<AccountReading> {
@@ -477,13 +547,17 @@ export class AccountService {
     return this.send(path, 'POST', headers, accountForm(fields));
   }
 
-  private async send(path: string, method: string, headers: Record<string, string>, body: string): Promise<string> {
+  private async send(path: string, method: string, headers: Record<string, string>, body: string,
+    daemonStatus?: number): Promise<string> {
     headers['Accept'] = 'application/json';
     let response: AccountResponse;
     try {
       response = await this.transport.request(path, method, headers, body);
     } catch {
       throw new AccountError('network');
+    }
+    if (daemonStatus !== undefined && response.status !== daemonStatus) {
+      throw daemonFailure(response, path === DAEMON_PREPARE);
     }
     if (response.status >= 200 && response.status < 300) {
       return response.body;
@@ -831,18 +905,79 @@ export class AccountSession {
     return done !== null;
   }
 
-  /** Issues a delegated credential for an unsigned host daemon under this signed-in account. */
-  async delegateDaemon(clientInfo: DaemonClientInfo, mode: DaemonDelegationMode = 'new'): Promise<DelegatedDaemon | null> {
-    return this.authorized(async (token: string): Promise<DelegatedDaemon> =>
-      this.service.delegateDaemon(token, clientInfo, mode));
+  async grantDaemon(info: DaemonClientInfo, mode: DaemonDelegationMode, requestId: string,
+    current: () => boolean, canDeliver: () => Promise<boolean>): Promise<DelegatedDaemon> {
+    const owner = this.saved.reading?.account.id;
+    const generation = this.generation;
+    const active = (): boolean =>
+      this.generation === generation && this.saved.reading?.account.id === owner && current();
+    if (!owner || !active()) throw new AccountError('cancelled');
+    let issuer = '';
+    const reservation = await this.daemonRequest(active, (access: string): Promise<DaemonReservation> => {
+      issuer = access;
+      return this.service.prepareDaemon(access, info, mode, requestId);
+    });
+    if (!active() || reservation.account.id !== owner) throw new AccountError('cancelled');
+
+    let delivering = false;
+    try {
+      const delivery = await this.daemonRequest(active, async (access: string): Promise<DaemonDelivery> => {
+        let ready = false;
+        try {
+          ready = await canDeliver();
+        } catch {
+          // A failed host check cannot authorize a replacement request.
+        }
+        if (!ready || !active()) throw new AccountError('cancelled');
+        delivering = true;
+        return this.service.deliverDaemon(access, reservation);
+      });
+      if (!active()) throw new AccountError('unconfirmed');
+      return {
+        familyId: reservation.familyId, account: reservation.account,
+        subscription: reservation.subscription, refreshToken: delivery.refreshToken,
+      };
+    } catch (error) {
+      if (delivering) {
+        // A lost reply may mean the ticket has already been consumed.
+        if (error instanceof AccountError && error.code === 'device_conflict') throw error;
+        throw new AccountError('unconfirmed');
+      }
+      if (error instanceof AccountError) throw error;
+      throw new AccountError('service');
+    } finally {
+      if (!delivering && active()) {
+        try {
+          await this.service.discardDaemon(issuer, reservation);
+        } catch {
+          // Cleanup is best effort with the original bearer and ticket only.
+        }
+      }
+    }
   }
 
-  /** Revokes a delegated daemon refresh token if attaching it to the host failed. */
-  async revokeDaemon(refreshToken: string): Promise<void> {
-    try {
-      await this.service.revokeDaemon(refreshToken);
-    } catch {
-      // Best-effort cleanup; the client can still be revoked from the account's devices list.
+  // A handoff refusal concerns the ticket. It must never sign the phone out.
+  private async daemonRequest<T>(active: () => boolean, send: (access: string) => Promise<T>): Promise<T> {
+    let refused = '';
+    while (true) {
+      if (!active()) throw new AccountError('cancelled');
+      let access: string;
+      try {
+        access = await this.accessToken(refused);
+      } catch (error) {
+        if (!active()) throw new AccountError('cancelled');
+        if (error instanceof AccountError && (error.code === 'network' || error.code === 'storage')) throw error;
+        throw new AccountError('service');
+      }
+      if (!active()) throw new AccountError('cancelled');
+      try {
+        return await send(access);
+      } catch (error) {
+        if (!active()) throw new AccountError('cancelled');
+        if (!(error instanceof AccountError)) throw new AccountError('service');
+        if (refused || error.status !== 401 || error.code !== 'invalid_token') throw error;
+        refused = access;
+      }
     }
   }
 
