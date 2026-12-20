@@ -505,8 +505,8 @@ export interface SyncStorageBackend {
     ifMatch?: string
     keyId?: string
   }): Promise<SyncDeleteResult>
-  /** Empties the vault; `vaultGeneration` is the generation the caller means to empty. */
-  reset(params?: { vaultGeneration: number }): Promise<{
+  /** Only backends that atomically check the generation and empty the vault can offer reset. */
+  reset?(params: { vaultGeneration: number }): Promise<{
     vaultGeneration: number
     usedBytes: number
   }>

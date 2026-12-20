@@ -32,6 +32,7 @@ export type SyncBackendErrorCode =
   | 'sync_disabled'
   | 'etag_mismatch'
   | 'vault_generation_mismatch'
+  | 'reset_unsupported'
   | 'key_mismatch'
   | 'quota_exceeded'
   | 'blob_missing'
@@ -601,13 +602,13 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     }
   }
 
-  async reset(params?: { vaultGeneration: number }): Promise<{
+  async reset(params: { vaultGeneration: number }): Promise<{
     vaultGeneration: number
     usedBytes: number
   }> {
     const res = await this.request('/reset', {
       method: 'POST',
-      ...(params ? { headers: { 'X-Sync-Vault-Generation': String(params.vaultGeneration) } } : {}),
+      headers: { 'X-Sync-Vault-Generation': String(params.vaultGeneration) },
     })
     const body = readJson(res)
     if (res.status === 409) {

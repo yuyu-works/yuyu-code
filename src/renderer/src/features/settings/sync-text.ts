@@ -17,6 +17,7 @@ const ERROR_KEYS = [
   'vault_generation_mismatch',
   'reset_cleanup_pending',
   'reset_unconfirmed',
+  'reset_unsupported',
   'reset_not_applied',
   'reset_record_failed',
   'reset_leave_failed',
