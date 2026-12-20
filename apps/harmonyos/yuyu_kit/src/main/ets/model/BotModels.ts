@@ -2,6 +2,7 @@
 // (YuyuKit/BotTypes.swift and YuyuKit/BotDispatchHelpers.swift).
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
+import type { BotLimits } from './BotLimits';
 import type { SessionSummary } from './DomainModels';
 import {
   isBotChatDefaultCandidate,
@@ -374,21 +375,8 @@ export interface BotTargetRef {
   projectName?: string;
 }
 
-export interface BotLimits {
-  maxConcurrent: number | null;
-  maxDaily: number | null;
-  timeLimitMinutes: number | null;
-  maxUnattendedRounds: number | null;
-}
-
-export function standardBotLimits(): BotLimits {
-  return {
-    maxConcurrent: null,
-    maxDaily: null,
-    timeLimitMinutes: null,
-    maxUnattendedRounds: null,
-  };
-}
+export type { BotLimits } from './BotLimits';
+export { standardBotLimits } from './BotLimits';
 
 export const BOT_IDLE_THRESHOLD_MS: number = 30 * 24 * 60 * 60 * 1000;
 export const BOT_DEFAULT_CHAT_LEVEL: BotGrantLevel = 'commands';
