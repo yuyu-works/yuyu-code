@@ -25,10 +25,11 @@ func (l *rate) set(perSecond int64) {
 }
 
 func (l *rate) reserve(n int, now time.Time) time.Duration {
-	return l.reserveWithin(n, now, 0)
+	return l.reserveWithin(n, now, -1)
 }
 
 // A reservation beyond the queue deadline must not delay other streams.
+// A zero budget permits an immediate write. Only a negative limit is unbounded.
 func (l *rate) reserveWithin(n int, now time.Time, limit time.Duration) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -49,7 +50,7 @@ func reserveRate(free *time.Time, perSecond int64, n int, now time.Time, limit t
 	}
 	next := free.Add(transferTime(n, perSecond))
 	delay := next.Sub(now)
-	if limit <= 0 || delay <= limit {
+	if limit < 0 || delay <= limit {
 		*free = next
 	}
 	return delay

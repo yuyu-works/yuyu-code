@@ -50,7 +50,7 @@ func (r *Relay) waitRD(s *socket, f frame, timeout time.Duration) bool {
 	}
 	now = time.Now()
 	timeout = deadline.Sub(now)
-	if timeout <= 0 {
+	if timeout < 0 {
 		r.stalledRD(s)
 		return false
 	}
