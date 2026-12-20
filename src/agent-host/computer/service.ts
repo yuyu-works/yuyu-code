@@ -183,7 +183,7 @@ export interface LiveWindowTarget {
   epoch: string
 }
 
-type LiveChange = 'refresh' | 'invalidate' | 'end'
+type LiveChange = 'refresh' | 'invalidate' | 'end' | 'forbidden'
 type OtherSurface = 'screen_only' | 'remote_target'
 
 interface Hold {
@@ -194,6 +194,8 @@ interface Hold {
   action: 'read' | 'act' | null
   window: ComputerWindowRef | null
   live?: { target: LiveWindowTarget; ready: boolean }
+  /** Bridge only the settings round trip after an explicit Always allow answer. */
+  pendingAlways?: Map<string, number>
   /** Who has the app, as last told; the session's surface in `controls` decides it. */
   control: ComputerControl
   act: ComputerAct | null
@@ -410,12 +412,19 @@ export class ComputerUse {
     const { target } = hold.live
     if (hold.remote || hold.window?.pid !== target.pid || hold.window.id !== target.windowId)
       return 'no_window'
-    if (this.stopped.has(sessionId) || !this.allowed(sessionId, target.appId)) return 'forbidden'
+    // The original tool call can finish while main persists Always allow.
+    // Viewing and input require the grant to have come back in settings.
+    if (this.stopped.has(sessionId)) return 'forbidden'
+    if (!this.allowed(sessionId, target.appId)) {
+      return this.persisting(hold, target.appId) ? 'no_window' : 'forbidden'
+    }
     return target
   }
 
   private notifyLive(sessionId: string, change: LiveChange): void {
-    if (change === 'invalidate' && this.hold?.sessionId === sessionId) this.hold.live = undefined
+    if ((change === 'invalidate' || change === 'forbidden') && this.hold?.sessionId === sessionId) {
+      this.hold.live = undefined
+    }
     if (change === 'end') this.otherSurfaces.delete(sessionId)
     for (const listener of this.liveListeners) listener(sessionId, change)
   }
@@ -636,6 +645,13 @@ export class ComputerUse {
   settingsChanged(): void {
     this.syncWatch()
     const current = this.deps.settings()
+    // A settings update supersedes provisional approval. A permanent grant must
+    // never leave a second, session-scoped grant behind when removed.
+    const confirming = this.hold?.live && this.persisting(this.hold, this.hold.live.target.appId)
+    if (this.hold) this.hold.pendingAlways = undefined
+    for (const app of current.allowedApps) {
+      for (const grants of this.granted.values()) grants.delete(app.id)
+    }
     if (!current.enabled) {
       for (const setup of [...this.setups.values()]) this.settleSetup(setup, 'declined')
       for (const requestId of [...this.waiting.keys()]) this.settle(requestId, 'timeout')
@@ -645,8 +661,12 @@ export class ComputerUse {
     }
     // A setup waiting on a missing OS permission goes on at once rather than at its next check.
     if (this.setups.size > 0) void this.check().catch(() => {})
-    if (this.hold?.live && !this.allowed(this.hold.sessionId, this.hold.live.target.appId)) {
-      this.notifyLive(this.hold.sessionId, 'invalidate')
+    if (this.hold?.live) {
+      if (!this.allowed(this.hold.sessionId, this.hold.live.target.appId)) {
+        this.notifyLive(this.hold.sessionId, 'forbidden')
+      } else if (confirming && this.hold.live.ready) {
+        this.notifyLive(this.hold.sessionId, 'refresh')
+      }
     }
     if (!current.allowRemoteAgentAutomation && this.hold?.remote) {
       this.release(this.hold.sessionId)
@@ -821,7 +841,9 @@ export class ComputerUse {
       if (this.stopped.has(sessionId) || hold !== this.hold) throw stoppedError()
       if (!this.deps.settings().enabled) throw disabledError()
       if (this.deps.turnRefusal(sessionId)) throw stoppedError()
-      if (!this.allowed(sessionId, app.id)) throw notAllowed(app, 'deny')
+      if (!this.allowed(sessionId, app.id) && !this.persisting(hold, app.id)) {
+        throw notAllowed(app, 'deny')
+      }
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
         throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
       }
@@ -1405,6 +1427,10 @@ export class ComputerUse {
     this.emit(hold)
   }
 
+  private persisting(hold: Hold, appId: string): boolean {
+    return (hold.pendingAlways?.get(appId) ?? 0) > Date.now()
+  }
+
   private allowed(sessionId: string, appId: string): boolean {
     return (
       this.deps.settings().allowedApps.some((allowed) => allowed.id === appId) ||
@@ -1452,11 +1478,16 @@ export class ComputerUse {
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    if (answer === 'session' || answer === 'always') {
+    if (answer === 'session') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.granted.set(sessionId, apps)
-      if (answer === 'always') this.deps.allowAlways(app)
+    } else if (answer === 'always') {
+      if (this.hold?.sessionId === sessionId) {
+        this.hold.pendingAlways ??= new Map()
+        this.hold.pendingAlways.set(app.id, Date.now() + 5000)
+      }
+      this.deps.allowAlways(app)
     } else if (answer === 'deny') {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
       apps.add(app.id)

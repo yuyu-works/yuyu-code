@@ -25,6 +25,8 @@ import {
   type DriverConnection,
   type DriverTransportLike,
 } from './driver'
+import type { FromComputerLive } from '@shared/remote/computer-live-port'
+import { ComputerLive } from './live'
 import { ComputerToolsRouter } from './remote-router'
 import {
   APP_ACT_CRASH_LIMIT,
@@ -334,6 +336,94 @@ describe('live window binding', () => {
       window_id,
       include_screenshot: false,
     })
+
+  it.each(['settings', 'always'])(
+    'ends the viewer when %s permission is removed, even if the next window is allowed',
+    async (grant) => {
+      vi.useFakeTimers()
+      const h = harness()
+      if (grant === 'always') {
+        const result = await answered(h, 'a', 'computer_get_window_state', READ, 'always')
+        expect(result.isError).toBeFalsy()
+      }
+      h.settings.allowedApps = [...TEXTEDIT, { id: 'com.apple.notes', name: 'Notes' }]
+      h.service.settingsChanged()
+      if (grant === 'settings') await read(h)
+      const bounds = { x: 0, y: 0, width: 400, height: 200 }
+      h.driver.override = (tool) =>
+        tool === 'list_windows'
+          ? Promise.resolve({
+              content: [],
+              structuredContent: { windows: [{ window_id: 1, bounds }] },
+            })
+          : null
+      const capture = vi.fn(async () => ({
+        width: 400,
+        height: 200,
+        scale: 1,
+        jpeg: Uint8Array.of(255, 216, 255, 217),
+      }))
+      const live = new ComputerLive(h.service, capture)
+      const messages: FromComputerLive[] = []
+      const close = vi.fn()
+      let send!: (data: unknown) => void
+      live.connect(
+        'a',
+        {
+          send: (message) => messages.push(message),
+          onMessage: (receive) => {
+            send = receive
+          },
+          onClose: vi.fn(),
+          close,
+        },
+        () => true,
+      )
+      send({ type: 'start' })
+      await vi.advanceTimersByTimeAsync(0)
+      const packet = messages.at(-1)
+      if (packet?.type !== 'packet') throw new Error('Missing first frame')
+      const length = new DataView(packet.data.buffer).getUint32(0)
+      const { seq, epoch } = JSON.parse(new TextDecoder().decode(packet.data.slice(4, length + 4)))
+      send({ type: 'ack', seq, epoch })
+      h.settings.allowedApps = [{ id: 'com.apple.notes', name: 'Notes' }]
+      h.service.settingsChanged()
+      expect.soft(messages.at(-1)).toMatchObject({
+        type: 'status',
+        state: { state: 'unavailable', reason: 'forbidden', retryable: false },
+      })
+      expect.soft(close).toHaveBeenCalledOnce()
+      send({ type: 'refresh' })
+      await vi.advanceTimersByTimeAsync(500)
+      expect.soft(capture).toHaveBeenCalledOnce()
+      await h.service.call('a', 'computer_get_window_state', { ...READ, pid: 12 })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(h.service.liveTarget('a')).toMatchObject({ pid: 12 })
+      expect(capture).toHaveBeenCalledOnce()
+      expect(messages.filter((message) => message.type === 'packet')).toHaveLength(1)
+    },
+  )
+
+  it('waits for settings before exposing an Always-approved window', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    await answered(h, 'a', 'computer_get_window_state', READ, 'always')
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    const changed = vi.fn()
+    h.service.onLiveChange(changed)
+    h.settings.allowedApps = TEXTEDIT
+    h.service.settingsChanged()
+    expect(changed).toHaveBeenCalledWith('a', 'refresh')
+    expect(h.service.liveTarget('a')).toMatchObject({ pid: 10 })
+  })
+
+  it('preserves a session-only approval across unrelated settings changes', async () => {
+    const h = harness()
+    await answered(h, 'a', 'computer_get_window_state', READ, 'session')
+    h.settings.pauseOnUse = false
+    h.service.settingsChanged()
+    expect(h.service.liveTarget('a')).toMatchObject({ pid: 10 })
+  })
 
   it('refreshes every completed read and act, even when the hold stays the same', async () => {
     vi.useFakeTimers()

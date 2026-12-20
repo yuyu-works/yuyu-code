@@ -45,6 +45,7 @@ export function denyWindow(port: PortChannel<FromComputerLive>, reason: Computer
 
 export class ComputerLive {
   private readonly sessions = new Map<string, WindowSession>()
+  private readonly recentCaptures = new Map<string, number>()
 
   constructor(
     private readonly source: Source,
@@ -52,7 +53,8 @@ export class ComputerLive {
   ) {
     source.onLiveChange((id, change) => {
       const session = this.sessions.get(id)
-      if (change === 'end') session?.end('idle')
+      if (change === 'forbidden') session?.end('forbidden')
+      else if (change === 'end') session?.end('idle')
       else session?.refresh(change === 'invalidate')
     })
   }
@@ -61,7 +63,13 @@ export class ComputerLive {
     if (!current()) return denyWindow(port, 'forbidden')
     let session = this.sessions.get(id)
     if (!session) {
-      session = new WindowSession(id, this.source, this.capture, () => this.sessions.delete(id))
+      session = new WindowSession(
+        id,
+        this.source,
+        this.capture,
+        this.recentCaptures.get(id) ?? -Infinity,
+        (last) => this.release(id, last),
+      )
       this.sessions.set(id, session)
     }
     session.add(port, current)
@@ -69,6 +77,17 @@ export class ComputerLive {
 
   revoke(reason: ComputerLiveReason): void {
     for (const session of this.sessions.values()) session.end(reason)
+  }
+
+  private release(id: string, last: number): void {
+    this.sessions.delete(id)
+    // A reconnect must wait out the same period without retaining the old window or viewers.
+    const remaining = last + PERIOD - Date.now()
+    if (remaining <= 0 || this.recentCaptures.get(id) === last) return
+    this.recentCaptures.set(id, last)
+    setTimeout(() => {
+      if (this.recentCaptures.get(id) === last) this.recentCaptures.delete(id)
+    }, remaining).unref()
   }
 }
 
@@ -79,7 +98,6 @@ class WindowSession {
   private epoch = randomUUID()
   private bounds?: Bounds
   private scale?: number
-  private last = -Infinity
   private timer?: ReturnType<typeof setTimeout>
   private monitor?: ReturnType<typeof setInterval>
   private active?: AbortController
@@ -90,7 +108,8 @@ class WindowSession {
     private readonly id: string,
     private readonly source: Source,
     private readonly capture: CaptureWindow,
-    private readonly empty: () => void,
+    private last: number,
+    private readonly empty: (last: number) => void,
   ) {}
 
   add(port: PortChannel<FromComputerLive>, current: () => boolean): void {
@@ -317,7 +336,7 @@ class WindowSession {
       this.active?.abort()
       clearTimeout(this.timer)
       clearInterval(this.monitor)
-      this.empty()
+      this.empty(this.last)
     }
     if (reason) this.status(viewer, reason === 'idle' ? 'ended' : 'unavailable', reason)
     viewer.port.close()

@@ -242,6 +242,8 @@ export class ComputerLiveViewers {
 
     const stream = request.accept()
     viewer.stream = stream
+    // Once a non-dedicated stream wins, this viewer cannot use its reserved relay.
+    if (dedicatedId === undefined) this.cancel(viewer.owner.control, viewer.id)
     const ended = (): void => this.close(viewer, 'idle')
     signal?.addEventListener('abort', ended, { once: true })
     viewer.release = () => {

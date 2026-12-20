@@ -225,7 +225,7 @@ describe('Computer live on a paired connection', () => {
     expect(env.openComputerLive).toHaveBeenCalledOnce()
   })
 
-  it('releases a dedicated window lane without opening the desktop plugin', async () => {
+  async function prepareWindow() {
     const env = await setup()
     const { control, viewerId } = await env.watch()
     const rd = {
@@ -239,8 +239,35 @@ describe('Computer live on a paired connection', () => {
       () => expect(control.messages).toContainEqual({ type: 'rd.prepared', ...rd }),
       { interval: 5 },
     )
+    const [offer] = env.server.rdRelay.candidates(rd)
+    return { env, control, viewerId, rd, signal: offer!.abort.signal }
+  }
+
+  it.each(['prepared', 'claimed'])(
+    'releases a %s window relay as soon as a direct stream wins',
+    async (phase) => {
+      const { env, viewerId, rd, signal } = await prepareWindow()
+      const relay = phase === 'claimed' ? await env.connect({ role: 'data', rd }, rd) : null
+      const cloud = await env.connect({ role: 'data' }, 'official-relay')
+      await openStream(cloud, viewerId, false)
+      expect(signal.aborted).toBe(false)
+
+      const direct = await env.connect({ role: 'data' }, 'direct')
+      await openStream(direct, viewerId, true)
+      expect(signal.aborted).toBe(true)
+      expect(env.server.rdRelay.candidates(rd)).toHaveLength(0)
+      if (relay) await relay.closing
+      expect(env.server.computerLive.owns(viewerId)).toBe(true)
+      expect(env.closed).not.toHaveBeenCalled()
+      expect(env.opens).toEqual([])
+    },
+  )
+
+  it('releases a dedicated window lane without opening the desktop plugin', async () => {
+    const { env, control, viewerId, rd, signal } = await prepareWindow()
     const lane = await env.connect({ role: 'data', rd }, rd)
     await openStream(lane, viewerId, true)
+    expect(signal.aborted).toBe(false)
     await control.send({ type: 'computer.live.unsubscribe', viewerId })
     await lane.closing
     await vi.waitFor(() => expect(env.closed).toHaveBeenCalledOnce(), { interval: 5 })

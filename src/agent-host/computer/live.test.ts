@@ -15,7 +15,7 @@ function setup() {
     since: Date.now(),
     epoch: randomUUID(),
   }
-  let change!: (sessionId: string, change: 'refresh' | 'invalidate' | 'end') => void
+  let change!: (sessionId: string, change: 'refresh' | 'invalidate' | 'end' | 'forbidden') => void
   const capture = vi.fn(async () => shot)
   const source = {
     liveTarget: vi.fn(() => target),
@@ -84,6 +84,32 @@ it('merges bursts and waits 500 ms both between captures and between writes', as
   command({ type: 'ack', epoch: two.epoch, seq: two.seq })
   await vi.advanceTimersByTimeAsync(20000)
   expect(capture).toHaveBeenCalledTimes(2)
+})
+
+it('keeps the 500 ms capture interval per session after the last viewer disconnects', async () => {
+  const { live, capture, command, port } = setup()
+  command({ type: 'start' })
+  await vi.advanceTimersByTimeAsync(120)
+  expect(capture).toHaveBeenCalledTimes(1)
+  port.onClose.mock.calls[0]![0]()
+
+  const start = (id: string) => {
+    const next = { send: vi.fn(), onMessage: vi.fn(), onClose: vi.fn(), close: vi.fn() }
+    live.connect(id, next, () => true)
+    next.onMessage.mock.calls[0]![0]({ type: 'start' })
+    return next
+  }
+  const replacement = start('session')
+  const other = start('other')
+  await vi.advanceTimersByTimeAsync(379)
+  expect(capture).toHaveBeenCalledTimes(2)
+  expect(other.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'packet' }))
+  await vi.advanceTimersByTimeAsync(1)
+  expect(capture).toHaveBeenCalledTimes(3)
+  expect(replacement.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'packet' }))
+  live.revoke('idle')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('discards an in-flight capture after the window identity changes', async () => {

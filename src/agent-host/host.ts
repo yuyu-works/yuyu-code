@@ -5523,6 +5523,10 @@ export class AgentHost {
     const previous = this.settings
     const previousHostName = this.localHostName()
     this.settings = next
+    // Revoke access before any unrelated asynchronous settings work.
+    if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
+      this.computer?.settingsChanged()
+    }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
     }
@@ -5563,12 +5567,9 @@ export class AgentHost {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
     }
     this.usage.setFromComputer(next.usage.fromComputer)
-    if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
-      this.computer?.settingsChanged()
-      if (previous.computerUse.enabled !== next.computerUse.enabled) {
-        void this.artifactService.notifyBuiltinConfigChanged()
-        void this.ownSkillsChanged()
-      }
+    if (previous.computerUse.enabled !== next.computerUse.enabled) {
+      void this.artifactService.notifyBuiltinConfigChanged()
+      void this.ownSkillsChanged()
     }
     const prevFolders = configFolders(this.catalog, previous)
     const nextFolders = configFolders(this.catalog, next)
