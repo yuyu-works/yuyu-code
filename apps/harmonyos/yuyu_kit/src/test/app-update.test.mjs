@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { previewFiles } from '../../../tools/preview.mjs';
 import test from 'node:test';
 
 import {
@@ -142,7 +142,7 @@ test('parseHarmonyGitHubReleaseJson extracts tag, notes, html_url, and preferred
     prerelease: false,
     html_url: 'https://github.com/yuyu-works/yuyu-code/releases/tag/v0.1.18',
     published_at: '2026-12-15T01:02:03Z',
-    body: 'Unsigned developer build. Signed AppGallery releases are published separately.\n\n## What\'s Changed\n- **Update** Real HarmonyOS update checks\n- Fix device name persistence',
+    body: 'Unsigned developer build. Sign locally for developer mode.\n\n## What\'s Changed\n- **Update** Real HarmonyOS update checks\n- Fix device name persistence',
     assets: [
       {
         name: 'sha256sums.txt',
@@ -227,7 +227,7 @@ test('extractReleaseSummary extracts localized highlights and strips markdown no
   ]);
 
   const caveatNotes = [
-    'Unsigned developer build. Signed AppGallery releases are published separately.',
+    'Unsigned developer build. Sign locally for developer mode.',
     '',
     '## What\'s Changed',
     '* First real highlight',
@@ -431,21 +431,19 @@ test('cooldown gating and update snapshot state transitions behave safely', () =
   assert.equal(upToDate.release, null);
 });
 
-test('release workflow produces latest.json compatible with parseHarmonyManifestJson', () => {
-  const workflow = readFileSync(new URL('../../../.github/workflows/release.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /build\/release\/latest\.json/);
-  assert.match(workflow, /gh release upload[\s\S]*build\/release\/latest\.json/);
-  assert.match(workflow, /gh release create[\s\S]*build\/release\/latest\.json/);
-
-  const simulated = parseHarmonyManifestJson(JSON.stringify({
-    version: '0.1.18',
-    tag: 'v0.1.18',
-    publishedAt: 1765700000000,
-    url: 'https://github.com/yuyu-works/yuyu-code/releases/download/v0.1.18/Yuyu-Code-unsigned.hap',
+test('the unsigned HarmonyOS preview matches the update manifest and checksum contract', () => {
+  const bytes = Buffer.from('abc');
+  const result = previewFiles('0.1.18', bytes, 'Preview notes', 1765700000000);
+  const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+  assert.equal(result.name, 'Yuyu-Code-0.1.18-harmonyos-unsigned.hap');
+  assert.equal(result.sums, digest + '  ' + result.name + '\n');
+  const release = parseHarmonyManifestJson(JSON.stringify(result.manifest));
+  assert.deepEqual(release, {
+    version: '0.1.18', tag: 'v0.1.18', publishedAtMs: 1765700000000,
+    downloadUrl: 'https://github.com/yuyu-works/yuyu-code/releases/download/v0.1.18/' + result.name,
     releaseUrl: 'https://github.com/yuyu-works/yuyu-code/releases/tag/v0.1.18',
-    size: 20123456,
-    sha256: SAMPLE_SHA256,
-  }));
-  assert.ok(simulated !== null);
-  assert.equal(simulated.version, '0.1.18');
+    sizeBytes: 3, sha256: digest, notes: 'Preview notes', source: 'manifest',
+  });
+  assert.throws(() => previewFiles('../bad', bytes, 'notes'));
+  assert.throws(() => previewFiles('0.1.18', Buffer.alloc(0), 'notes'));
 });

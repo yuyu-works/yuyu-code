@@ -61,6 +61,34 @@ Pair a computer to access its sessions. Open a session to read its thread, send 
 In a debug build, launch EntryAbility with the boolean parameter `kettu_demo` set to true to
 use sample hosts and sessions. Release builds ignore this parameter.
 
+## Preview packages
+
+Run from the repository root on a computer with Node.js 24. The build step also requires
+the HarmonyOS command line tools. Supply a release version and a file of public release notes.
+
+```sh
+node apps/harmonyos/tools/preview.mjs build "$version" "$notes_file"
+```
+
+The script extracts the committed app at HEAD into a fresh directory, writes the release
+version there, runs `ohpm install --all` and `hvigorw assembleHap` in release mode and stages
+the unsigned HAP and `SHA256SUMS` in `out/harmonyos/<version>/`. The adjacent
+`harmonyos/latest.json` is for the download service. The script does not publish anything.
+For each new build, increment the version. Minor and patch must each be below 100.
+
+For a downloaded package, verify the original before following the [local signing instructions](../README.md#install-on-a-device).
+The checksum applies only to the unsigned file. Sign locally and keep the signed copy separate.
+
+```sh
+node apps/harmonyos/tools/preview.mjs verify "$unsigned_hap" SHA256SUMS
+# After signing locally, choose a target from the list.
+hdc list targets
+node apps/harmonyos/tools/preview.mjs install "$target" entry-signed.hap
+```
+
+The install step uses `hdc -t` with the target you specify. The script does not sign, read
+your signing material, log into an account or uninstall an existing application.
+
 ## Verification and distribution
 
 The [HarmonyOS checks](../../../.github/workflows/harmonyos.yml) run the offline tests, check

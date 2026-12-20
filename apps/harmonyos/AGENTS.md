@@ -17,4 +17,4 @@ Yuyu Code for HarmonyOS is the native ArkTS + ArkUI companion for [Yuyu Code](..
 - **License & third-party code**: Licensed under [AGPL-3.0](./LICENSE) with the AppGallery and HarmonyOS platform SDK exception in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION). Check third-party licenses before reusing code; do not pull in GPL/AGPL code from external projects without compatible exception terms.
 - **Comments & commits**: Code comments, commit messages (Conventional Commits 1.0.0), and pull requests are in English, except localized user-facing copy and `README.zh-CN.md`.
 - **Docs**: Keep `README.md` and `README.zh-CN.md` in sync.
-- **Signing & releases**: Never commit signing certificates, `.p12`, `.p7b`, `.cer`, or passwords. Releases and AppGallery submissions are maintainer gates.
+- **Signing & releases**: Never commit signing certificates, `.p12`, `.p7b`, `.cer`, or passwords. Only build unsigned HAP files for distribution. Each user signs for their own device.

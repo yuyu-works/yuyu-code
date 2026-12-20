@@ -71,6 +71,21 @@ const HARMONY_OWN_TEXT = new Map([
 
 // Keyed overrides for terms where Yuyu Code uses its own wording in both languages or in Chinese.
 const OWN_BY_KEY = new Map([
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:aboutUpdateAvailableHint',
+    'Installed %s. Sign the HAP locally and install in developer mode.',
+  ],
+  [
+    'entry/src/main/ets/theme/Strings.ets:zh:aboutUpdateAvailableHint',
+    '当前版本 %s。请在本地签名后用开发者模式安装。',
+  ],
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:appIconUnsupported',
+    'The community preview uses a fixed app icon.',
+  ],
+  ['entry/src/main/ets/theme/Strings.ets:zh:appIconUnsupported', '社区预览版不支持更换应用图标。'],
+  ['entry/src/main/ets/theme/Strings.ets:en:aboutUpdateDownloadHap', 'Download unsigned HAP'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:aboutUpdateDownloadHap', '下载未签名 HAP'],
   ['entry/src/main/ets/theme/RelayComboStrings.ets:en:communityTitle', 'Community relay'],
   ['entry/src/main/ets/theme/RelayComboStrings.ets:en:routeBadgeCommunity', 'Community relay'],
   ['entry/src/main/ets/theme/RelayComboStrings.ets:en:pickerCommunitySection', 'Community nodes'],

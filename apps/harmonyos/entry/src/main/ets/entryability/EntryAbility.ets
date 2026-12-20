@@ -379,7 +379,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   /**
-   * Routes incoming pairing links (`https://kettu.sh/pair#...`), custom-scheme deep links
+   * Routes incoming pairing data, custom-scheme deep links
    * (`com.anzhiyu.yuyucode.harmonyos://...`), and interactive notification action buttons / inline replies.
    */
   private captureIncomingWant(want: Want): void {

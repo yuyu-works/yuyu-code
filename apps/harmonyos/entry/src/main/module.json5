@@ -71,11 +71,6 @@
               },
               {
                 "scheme": "yuyu"
-              },
-              {
-                "scheme": "https",
-                "host": "code.anzhiyu.com",
-                "path": "/pair"
               }
             ]
           }
