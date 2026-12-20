@@ -43,10 +43,13 @@ public final class AccountStore: Sendable {
   func remove() throws {
     if let voiceStore {
       defaults().removeObject(forKey: VoiceInputStorage.engine)
-      do {
-        try voiceStore.delete(account: VoiceInputStorage.credentials)
-      } catch {
-        Logger.account.error("Could not remove voice credentials on sign-out")
+      for attempt in 1...2 {
+        do {
+          try voiceStore.delete(account: VoiceInputStorage.credentials)
+          break
+        } catch {
+          if attempt == 2 { Logger.account.error("Could not remove voice credentials on sign-out") }
+        }
       }
     }
     try store.delete(account: Self.item)
@@ -129,7 +132,7 @@ public final class PairingAccount: Sendable {
   public var isCurrent: Bool { state.withLock { $0.current } }
 
   /// A sign-out starts before the network revoke completes. Stop account-bound activity then.
-  func observeEnd(_ id: UUID, _ handler: @escaping @Sendable () -> Void) -> Bool {
+  public func observeEnd(_ id: UUID, _ handler: @escaping @Sendable () -> Void) -> Bool {
     state.withLock {
       guard $0.current else { return false }
       $0.ended[id] = handler
@@ -137,7 +140,7 @@ public final class PairingAccount: Sendable {
     }
   }
 
-  func removeObserver(_ id: UUID) {
+  public func removeObserver(_ id: UUID) {
     state.withLock { $0.ended[id] = nil }
   }
 
@@ -723,6 +726,7 @@ public actor YuyuAccount {
 
   private func forget(_ reason: SignedOutReason?) {
     guard stored != nil else { return }
+    pairingAccount.invalidate()
     generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil

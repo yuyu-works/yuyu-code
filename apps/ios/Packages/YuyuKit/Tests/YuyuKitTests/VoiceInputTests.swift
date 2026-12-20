@@ -10,6 +10,7 @@ private final class InMemorySecretStore: SecretStore, Sendable {
   private let storage = Mutex<[String: Data]>([:])
 
   var count: Int { storage.withLock { $0.count } }
+  let failNextDelete = Mutex(false)
 
   func read(account: String) throws -> Data? {
     storage.withLock { $0[account] }
@@ -28,6 +29,11 @@ private final class InMemorySecretStore: SecretStore, Sendable {
   }
 
   func delete(account: String) throws {
+    let shouldFail = failNextDelete.withLock { fail in
+      defer { fail = false }
+      return fail
+    }
+    if shouldFail { throw KeychainError(status: -1) }
     _ = storage.withLock { $0.removeValue(forKey: account) }
   }
 }
@@ -543,6 +549,74 @@ private final class FakeVolcengineWebSocketServer: Sendable {
   }
 
   // MARK: - End-to-end streaming client against fake loopback WebSocket server
+
+  @Test func retriesVoiceDeletionOnSignOut() throws {
+    let voice = InMemorySecretStore()
+    let suite = UUID().uuidString
+    defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+    let store = AccountStore(store: MemorySecrets(), voiceStore: voice, defaults: { UserDefaults(suiteName: suite)! })
+    try voice.write(Data([1]), account: VoiceInputStorage.credentials)
+    voice.failNextDelete.withLock { $0 = true }
+    try store.remove()
+    #expect(voice.count == 0)
+  }
+
+  @Test(arguments: [false, true])
+  func signOutStopsVoiceStream(revoked: Bool) async throws {
+    let setup = AccountSetup()
+    let account = await setup.signedIn(now: { .distantFuture })
+    try #require(await account.status.account != nil)
+    let server = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "partial", finalText: "unexpected draft", logId: "test-exit")
+    )
+    defer { server.stop() }
+    let client = VolcengineAsrClient(
+      credentials: VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only"), endpointURL: server.url)
+    let final = Mutex<String?>(nil)
+    try await client.start(account: account.pairingAccount) { event in
+      if case .transcript(let text, true) = event { final.withLock { $0 = text } }
+    }
+    let pcm = VolcengineTestAudio.generateSamplePcm(durationMs: 240)
+    try await client.appendPcm(pcm)
+    for _ in 0..<200 where server.captured.frames.count < 2 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(server.captured.frames.count == 2)
+    if revoked {
+      setup.service.state.withLock { $0.revoked[1] = "signed_out_from_account_page" }
+      _ = await account.check()
+    } else {
+      await account.signOut()
+    }
+    try #require(await account.status.account == nil)
+    try await client.appendPcm(pcm)
+    await #expect(throws: CancellationError.self) { try await client.finish() }
+    let sequences = server.captured.frames.map { $0.readBigEndianInt32(at: 4) }
+    #expect(sequences == [1, 2])
+    #expect(final.withLock { $0 } == nil)
+  }
+
+  @Test func signOutStopsCredentialTest() async throws {
+    let account = await AccountSetup().signedIn()
+    let server = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "partial", finalText: "unexpected draft", logId: "test-probe")
+    )
+    defer { server.stop() }
+    let owner = account.pairingAccount
+    let probe = Task {
+      try await VolcengineAsrClient.testCredentials(
+        VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only"),
+        account: owner, endpointURL: server.url,
+        pcmAudio: VolcengineTestAudio.generateSamplePcm(durationMs: 2400))
+    }
+    for _ in 0..<200 where server.captured.frames.count < 2 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(server.captured.frames.count >= 2)
+    await account.signOut()
+    await #expect(throws: CancellationError.self) { try await probe.value }
+    #expect(!server.captured.frames.contains { $0.readBigEndianInt32(at: 4) < 0 })
+  }
 
   @Test func coveringComposerCancelsVoiceStream() async throws {
     for cover in [

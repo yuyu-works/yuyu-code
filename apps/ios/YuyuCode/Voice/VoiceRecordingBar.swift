@@ -379,6 +379,7 @@ extension EnvironmentValues {
 private struct VoiceInputModifier: ViewModifier {
   @Bindable var controller: VoiceInputController
   @Environment(\.voiceInputCoverage) var coverage
+  @Environment(AppModel.self) private var app
   let keyboard: KeyboardInsetObserver?
 
   func body(content: Content) -> some View {
@@ -411,6 +412,7 @@ private struct VoiceInputModifier: ViewModifier {
       next.cancelIfCovered(controller.cancel)
     }
     .onAppear {
+      controller.account = app.account
       let anchor = keyboard
       controller.isCoveredByModal = { [weak anchor] in anchor?.isCoveredByModal == true }
     }

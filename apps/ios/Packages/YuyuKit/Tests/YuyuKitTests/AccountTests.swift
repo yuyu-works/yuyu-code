@@ -206,7 +206,7 @@ final class FakeAccountService: Sendable {
 
 private let client = AccountClientInfo(name: "iPhone", os: "iOS 26.1", arch: "arm64", version: "0.3.0")
 
-private struct AccountSetup {
+struct AccountSetup {
   let service = FakeAccountService()
   let secrets = MemorySecrets()
 
