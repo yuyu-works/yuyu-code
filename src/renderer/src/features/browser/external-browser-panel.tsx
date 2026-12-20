@@ -20,6 +20,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   browserExtensionDownloadUrl,
+  browserProfileLabel,
   type ExternalBrowserSessionState,
   type ExternalChromeTabChoice,
   type ExternalExtensionInstance,
@@ -40,6 +41,7 @@ import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
@@ -62,6 +64,7 @@ export function BrowserEngineSwitcher({
   onSelectProfile?(instanceId: string): void
 }) {
   const { t } = useTranslation('browser')
+  const hostName = useHostsStore((s) => s.status?.self.name)
   const [extensionInstances, setExtensionInstances] = useState<ExternalExtensionInstance[]>([])
 
   useEffect(() => {
@@ -78,7 +81,7 @@ export function BrowserEngineSwitcher({
   const shortName = browserName ? shortBrowserName(browserName) : null
   const extLabel =
     shortName && profileName
-      ? `${shortName} · ${profileName}`
+      ? browserProfileLabel(shortName, profileName, hostName)
       : (shortName ?? t('external.engineExtension'))
   const label =
     engine === 'extension'
@@ -87,9 +90,13 @@ export function BrowserEngineSwitcher({
         ? (shortName ?? t('external.engineChrome'))
         : t('external.engineBuiltin')
 
+  // The icon identifies the browser. Keep the computer visible even in a narrow pane.
+  const buttonLabel =
+    engine === 'extension' && hostName && profileName ? `${hostName} · ${profileName}` : label
+
   const labelCounts = new Map<string, number>()
   for (const inst of extensionInstances) {
-    const base = `${shortBrowserName(inst.browserName)} · ${inst.profileName}`
+    const base = browserProfileLabel(shortBrowserName(inst.browserName), inst.profileName, hostName)
     labelCounts.set(base, (labelCounts.get(base) ?? 0) + 1)
   }
 
@@ -104,6 +111,7 @@ export function BrowserEngineSwitcher({
           <button
             type="button"
             aria-label={t('external.switchLabel')}
+            title={label}
             className="k-ext-switcher app-region-no-drag"
           />
         }
@@ -113,7 +121,7 @@ export function BrowserEngineSwitcher({
         ) : (
           <BrowserMark browser={browserMarkId(browserName)} size={15} />
         )}
-        <span className="k-ext-switcher__label">{label}</span>
+        <span className="k-ext-switcher__label">{buttonLabel}</span>
         {engine !== 'builtin' && <span className="k-ext-dot" data-live={connected || undefined} />}
         <PaneIcon icon={ArrowDown01Icon} size={12} className="k-ext-switcher__caret" />
       </DropdownMenuTrigger>
@@ -158,7 +166,11 @@ export function BrowserEngineSwitcher({
             <DropdownMenuGroup>
               <DropdownMenuLabel>{t('external.engineExtension')}</DropdownMenuLabel>
               {extensionInstances.map((inst) => {
-                const baseLabel = `${shortBrowserName(inst.browserName)} · ${inst.profileName}`
+                const baseLabel = browserProfileLabel(
+                  shortBrowserName(inst.browserName),
+                  inst.profileName,
+                  hostName,
+                )
                 const duplicate = (labelCounts.get(baseLabel) ?? 0) > 1
                 const isActive =
                   engine === 'extension' &&
@@ -166,7 +178,7 @@ export function BrowserEngineSwitcher({
                 return (
                   <DropdownMenuItem
                     key={inst.instanceId}
-                    title={`${inst.browserName} · ${inst.profileName}`}
+                    title={browserProfileLabel(inst.browserName, inst.profileName, hostName)}
                     onClick={() => {
                       if (isActive) return
                       if (onSelectProfile) onSelectProfile(inst.instanceId)
@@ -218,6 +230,7 @@ export function ExternalBrowserPanel({
   onSelectProfile?(instanceId: string): void
 }) {
   const { t, i18n } = useTranslation('browser')
+  const hostName = useHostsStore((s) => s.status?.self.name)
   const [connecting, setConnecting] = useState(false)
   const [chromeTabs, setChromeTabs] = useState<ExternalChromeTabChoice[] | null>(null)
   const [loadingTabs, setLoadingTabs] = useState(false)
@@ -588,7 +601,11 @@ export function ExternalBrowserPanel({
             title={
               state.browserName
                 ? state.profileName
-                  ? `${shortBrowserName(state.browserName)} · ${state.profileName}`
+                  ? browserProfileLabel(
+                      shortBrowserName(state.browserName),
+                      state.profileName,
+                      hostName,
+                    )
                   : shortBrowserName(state.browserName)
                 : t('external.engineChrome')
             }

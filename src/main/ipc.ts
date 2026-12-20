@@ -2338,11 +2338,7 @@ export function registerIpcHandlers({
   handle('browser:external-share-tab', 2, async (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    const state = await externalBrowser.shareTab(page, externalTargetId(targetId), {
-      makeActive: true,
-    })
-    onLocalBrowserBound?.(page)
-    return state
+    return externalBrowser.shareTab(page, externalTargetId(targetId), { makeActive: true })
   })
   handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)

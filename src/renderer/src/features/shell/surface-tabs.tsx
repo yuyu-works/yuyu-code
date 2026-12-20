@@ -34,6 +34,7 @@ import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import {
+  browserProfileLabel,
   effectiveBrowserPanelEngine,
   EXTERNAL_BROWSER_TAB_ID,
   resolveBrowserSurfaceStripMode,
@@ -123,7 +124,7 @@ import {
   notePanel,
   useFilesStore,
 } from '@renderer/stores/files'
-import { useTerminalAllowed } from '@renderer/stores/hosts'
+import { useHostsStore, useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSideChatNews } from '@renderer/stores/side-chat'
@@ -522,6 +523,7 @@ function useSurfaceItems(
   const browser = useBrowserStore((s) =>
     kinds.browser && browserSessionId ? s.bySession[browserSessionId] : undefined,
   )
+  const hostName = useHostsStore((s) => s.status?.self.name)
   const externalBrowser = useBrowserStore((s) =>
     kinds.browser && browserSessionId ? s.externalBySession[browserSessionId] : undefined,
   )
@@ -619,7 +621,9 @@ function useSurfaceItems(
         name: extName,
         ...NOT_A_DOC,
         title: [
-          externalBrowser.profileName ? `${extName} · ${externalBrowser.profileName}` : extName,
+          externalBrowser.profileName
+            ? browserProfileLabel(extName, externalBrowser.profileName, hostName)
+            : extName,
           extControl ? note(extControl, agent(sessionAgent)) : null,
         ]
           .filter(Boolean)
@@ -736,6 +740,7 @@ function useSurfaceItems(
     controls,
     browser,
     externalBrowser,
+    hostName,
     externalTabOpen,
     readOnly,
     kinds.devices,

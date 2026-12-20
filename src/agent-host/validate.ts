@@ -6828,6 +6828,7 @@ export function createValidators(platform: Platform): Validators {
       if (!isControlOutcome(o.outcome)) throw invalidParams('outcome must be done or skipped')
       return { sessionId: sessionId(o), outcome: o.outcome }
     },
+    'browser.bind': (params) => ({ sessionId: sessionId(fields(params)) }),
     'browser.tabs': (params) => ({ sessionId: sessionId(fields(params)) }),
     'browser.reportTabs': (params) => {
       const o = fields(params)

@@ -591,10 +591,11 @@ const LIMIT_FAILED_WITHIN_MS = 15_000
 const QUESTION_HARNESSES: ReadonlySet<HarnessId> = new Set(['claude-code'])
 
 /** Refuses a port that is not a desktop app's: only one runs browser calls for the host. */
-function browserApp(ctx: RequestContext): void {
+function browserApp(ctx: RequestContext): PortDevice {
   if (!ctx.device?.browser) {
     throw new HostError('forbidden', 'Only a paired desktop app answers browser calls')
   }
+  return ctx.device
 }
 
 /** A window, and a device that said so, read stored images by hash; other devices get bytes. */
@@ -8749,6 +8750,7 @@ export class AgentHost {
     caller = request.sessionId,
   ): Promise<BrowserCallAnswer> {
     const page = request.sessionId
+    const previousRoute = this.browserRoutes.get(page)
     const target = this.resolveBrowserTarget(page)
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
@@ -8794,7 +8796,12 @@ export class AgentHost {
         else this.browserAsksInFlight.set(page, leftAsks)
       }
     }
-    if (routeForCall && shouldBindBrowserRoute(answer)) {
+    // A user may have shared a tab from another computer while this call was in flight.
+    if (
+      routeForCall &&
+      this.browserRoutes.get(page) === previousRoute &&
+      shouldBindBrowserRoute(answer)
+    ) {
       this.browserRoutes.bind(page, routeForCall)
     }
     if ('result' in answer) {
@@ -11744,6 +11751,19 @@ export class AgentHost {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
         this.browserAskAnswered(sessionId, outcome)
+      },
+      'browser.bind': ({ sessionId }, ctx) => {
+        const device = browserApp(ctx)
+        const session = sessions.sessionInfo(sessionId)
+        if (!session) throw new HostError('not_found', t('session.notFound'))
+        if (session.origin === 'bot_work' || session.archived) {
+          throw new HostError('forbidden', 'This session cannot bind a desktop browser')
+        }
+        this.browserRoutes.bind(sessionId, {
+          kind: 'device',
+          deviceId: device.id,
+          portId: ctx.portId,
+        })
       },
       'browser.tabs': ({ sessionId }) => {
         const page = sessions.browserSession(sessionId)
