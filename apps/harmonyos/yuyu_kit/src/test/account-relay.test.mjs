@@ -503,6 +503,40 @@ function serviceFixture() {
   return fixture;
 }
 
+test('delegateDaemon sends daemon metadata and maps the optional installation ID', async () => {
+  const f = serviceFixture();
+  f.respond = async () => ({
+    status: 200,
+    body: JSON.stringify({
+      familyId: 'family-1', refresh_token: 'test-only',
+      account: { id: 'account-1', email: 'user@example.invalid' },
+      subscription: { status: 'active' },
+    }),
+  });
+  const client = { name: 'Workshop', os: 'linux', arch: 'arm64', version: '1.2.3' };
+  await f.service.delegateDaemon('access-token', { ...client, deviceId: 'test-device-12345678' });
+  await f.service.delegateDaemon('access-token', client, 'reissue');
+
+  assert.equal(f.requests.length, 2);
+  for (const request of f.requests) {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.path, '/api/v1/me/clients/daemon');
+    assert.equal(request.headers['Content-Type'], 'application/json');
+    assert.equal(request.headers.Authorization, 'Bearer access-token');
+  }
+  assert.deepEqual(JSON.parse(f.requests[0].body), {
+    mode: 'new',
+    client_info: {
+      kind: 'daemon', name: 'Workshop', os: 'linux', arch: 'arm64', version: '1.2.3',
+      device_id: 'test-device-12345678',
+    },
+  });
+  assert.deepEqual(JSON.parse(f.requests[1].body), {
+    mode: 'reissue',
+    client_info: { kind: 'daemon', name: 'Workshop', os: 'linux', arch: 'arm64', version: '1.2.3' },
+  });
+});
+
 test('clients parse keeps unknown kinds, drops invalid rows, signOutClient deletes by id', async () => {
   const f = serviceFixture();
   f.respond = async () => ({

@@ -52,8 +52,12 @@ export interface DelegatedDaemon {
   subscription: string;
 }
 
+interface DelegatedDaemonInfo extends ClientInfo {
+  device_id?: string;
+}
+
 interface DelegatedDaemonPayload {
-  client_info: DaemonClientInfo;
+  client_info: DelegatedDaemonInfo;
   mode: DaemonDelegationMode;
 }
 
@@ -346,7 +350,17 @@ export class AccountService {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     };
-    const payload: DelegatedDaemonPayload = { client_info: clientInfo, mode };
+    const payload: DelegatedDaemonPayload = {
+      client_info: {
+        kind: 'daemon',
+        name: clientInfo.name,
+        os: clientInfo.os,
+        arch: clientInfo.arch,
+        version: clientInfo.version,
+        device_id: clientInfo.deviceId,
+      },
+      mode,
+    };
     const result = JSON.parse(
       await this.send('/api/v1/me/clients/daemon', 'POST', headers, JSON.stringify(payload)),
     ) as DelegatedDaemonResponse;
