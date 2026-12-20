@@ -32,6 +32,8 @@ public actor VolcengineAsrClient {
   private let connectTimeoutSeconds: TimeInterval
   private let finalResponseTimeoutSeconds: TimeInterval
 
+  private let accountObserver = UUID()
+  private var owner: PairingAccount?
   private var session: URLSession?
   private var webSocketTask: URLSessionWebSocketTask?
   private var delegate: HandshakeCaptureDelegate?
@@ -68,10 +70,22 @@ public actor VolcengineAsrClient {
   }
 
   /// Opens the WebSocket, sends the initial Full Client Request (`seq = 1`), and starts reading server frames.
-  public func start(onEvent: @escaping @Sendable (VolcengineAsrEvent) -> Void) async throws {
+  public func start(
+    account: PairingAccount? = nil, onEvent: @escaping @Sendable (VolcengineAsrEvent) -> Void
+  ) async throws {
     guard !closed && session == nil else { throw CancellationError() }
     guard credentials.isConfigured else {
       throw VolcengineAsrError(kind: .credentials, message: "Volcengine credentials are incomplete")
+    }
+    if let account {
+      guard
+        account.observeEnd(
+          accountObserver,
+          { [weak self] in
+            Task { await self?.cancel() }
+          })
+      else { throw CancellationError() }
+      owner = account
     }
     self.onEvent = onEvent
 
@@ -101,7 +115,7 @@ public actor VolcengineAsrClient {
       throw mapped
     }
 
-    guard !closed else { throw CancellationError() }
+    guard !closed, owner?.isCurrent != false else { throw CancellationError() }
     onEvent(.connected(logId: capture.logId))
 
     do {
@@ -127,7 +141,7 @@ public actor VolcengineAsrClient {
 
   /// Appends raw 16 kHz mono 16-bit PCM audio and flushes complete 200 ms packets immediately.
   public func appendPcm(_ pcm: Data) async throws {
-    guard !finishedSending, !closed, !pcm.isEmpty else { return }
+    guard !finishedSending, !closed, owner?.isCurrent != false, !pcm.isEmpty else { return }
     if let terminalError { throw terminalError }
     pcmBuffer.append(pcm)
     while pcmBuffer.count >= chunkByteSize {
@@ -144,7 +158,7 @@ public actor VolcengineAsrClient {
       await teardown(error: nil)
       throw terminalError
     }
-    guard !closed else { throw CancellationError() }
+    guard !closed, owner?.isCurrent != false else { throw CancellationError() }
 
     if !finishedSending {
       finishedSending = true
@@ -159,7 +173,7 @@ public actor VolcengineAsrClient {
       }
     }
 
-    guard !closed else { throw CancellationError() }
+    guard !closed, owner?.isCurrent != false else { throw CancellationError() }
     if receivedFinalPackage {
       let result = latestText
       await teardown(error: nil)
@@ -176,6 +190,7 @@ public actor VolcengineAsrClient {
     }
 
     await teardown(error: nil)
+    guard owner?.isCurrent != false else { throw CancellationError() }
     return finalText
   }
 
@@ -186,14 +201,16 @@ public actor VolcengineAsrClient {
 
   /// Verifies credentials and quota by streaming a short built-in synthetic PCM clip end-to-end.
   public static func testCredentials(
-    _ credentials: VolcengineCredentials, polish: VolcenginePolishOptions = .default
+    _ credentials: VolcengineCredentials, polish: VolcenginePolishOptions = .default, account: PairingAccount? = nil
   ) async throws -> VolcengineTestResult {
-    try await testCredentials(credentials, polish: polish, endpointURL: VolcengineAsrProtocol.defaultEndpointURL)
+    try await testCredentials(
+      credentials, polish: polish, account: account, endpointURL: VolcengineAsrProtocol.defaultEndpointURL)
   }
 
   static func testCredentials(
     _ credentials: VolcengineCredentials,
     polish: VolcenginePolishOptions = .default,
+    account: PairingAccount? = nil,
     endpointURL: URL,
     pcmAudio: Data = VolcengineTestAudio.generateSamplePcm()
   ) async throws -> VolcengineTestResult {
@@ -205,7 +222,7 @@ public actor VolcengineAsrClient {
       finalResponseTimeoutSeconds: 8
     )
     let logIdBox = Mutex<String?>(nil)
-    try await client.start { event in
+    try await client.start(account: account) { event in
       if case .connected(let id) = event {
         logIdBox.withLock { $0 = id }
       }
@@ -213,6 +230,7 @@ public actor VolcengineAsrClient {
     do {
       let chunks = VolcengineAsrProtocol.splitPcmIntoChunks(pcmAudio)
       for chunk in chunks {
+        guard account?.isCurrent != false else { throw CancellationError() }
         try await client.appendPcm(chunk)
         try await Task.sleep(for: .milliseconds(VolcengineAsrProtocol.chunkDurationMs))
       }
@@ -227,6 +245,7 @@ public actor VolcengineAsrClient {
   // MARK: - Private helpers
 
   private func sendAudioFrame(_ chunk: Data, isLast: Bool) async throws {
+    guard owner?.isCurrent != false else { throw CancellationError() }
     if let terminalError { throw terminalError }
     guard let ws = webSocketTask else {
       throw VolcengineAsrError(kind: .network, message: "WebSocket is not connected")
@@ -279,6 +298,7 @@ public actor VolcengineAsrClient {
             recordFailure(err)
             return
           }
+          guard owner?.isCurrent != false else { return }
           if !response.text.isEmpty || response.isLastPackage {
             // A final correction may remove all of the provisional words.
             latestText = response.text
@@ -353,6 +373,7 @@ public actor VolcengineAsrClient {
 
   private func teardown(error: VolcengineAsrError?) async {
     closed = true
+    owner?.removeObserver(accountObserver)
     if let error, terminalError == nil {
       terminalError = error
       resolveFinalWaiters(with: .failure(error))

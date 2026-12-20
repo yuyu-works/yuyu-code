@@ -80,6 +80,9 @@ final class VoiceInputController {
 
   @ObservationIgnored var onAutoFinish: ((String) -> Void)?
   @ObservationIgnored var isCoveredByModal: (() -> Bool)?
+  @ObservationIgnored weak var account: AccountModel?
+  @ObservationIgnored private var owner: PairingAccount?
+  private let accountObserver = UUID()
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var pendingLanguage: AppLanguage = .system
   @ObservationIgnored private var preparation: Task<Void, Never>?
@@ -107,6 +110,17 @@ final class VoiceInputController {
     }
     generation += 1
     let id = generation
+    guard let owner = account?.pairingAccount,
+      owner.observeEnd(
+        accountObserver,
+        { [weak self] in
+          Task { @MainActor [weak self] in
+            guard let self, self.generation == id else { return }
+            self.cancel()
+          }
+        })
+    else { return cancel() }
+    self.owner = owner
     pendingLanguage = appLanguage
     pendingAppleServerConsent = nil
     statusNote = nil
@@ -149,11 +163,12 @@ final class VoiceInputController {
     do {
       let result = try await finishRecognition()
       guard generation == id else { return "" }
-      if isCoveredByModal?() == true {
+      if owner?.isCurrent != true || isCoveredByModal?() == true {
         cancel()
         return ""
       }
       generation += 1
+      stopObservingAccount()
       timer?.cancel()
       timer = nil
       self.finishRecognition = nil
@@ -167,8 +182,15 @@ final class VoiceInputController {
     }
   }
 
+  // Keep watching through finalization, even after the microphone stops.
+  private func stopObservingAccount() {
+    owner?.removeObserver(accountObserver)
+    owner = nil
+  }
+
   func cancel() {
     generation += 1
+    stopObservingAccount()
     stopCapture()
     cancelRecognition?()
     cancelRecognition = nil
@@ -196,6 +218,7 @@ final class VoiceInputController {
   }
 
   private func failRecognition(_ error: Error) {
+    guard owner?.isCurrent == true else { return cancel() }
     if backend == .volcengine {
       let failure = error as? VolcengineAsrError ?? VolcengineAsrError(kind: .network, message: "Voice stream failed")
       fail(.volcengine(failure))
@@ -257,7 +280,9 @@ final class VoiceInputController {
       do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
       guard generation == id else { return }
     }
-    guard UIApplication.shared.applicationState == .active, isCoveredByModal?() != true else { return cancel() }
+    guard owner?.isCurrent == true, UIApplication.shared.applicationState == .active,
+      isCoveredByModal?() != true
+    else { return cancel() }
     observeResignActive(id: id)
     switch engine {
     case .volcengine:
@@ -451,9 +476,9 @@ final class VoiceInputController {
     let client = VolcengineAsrClient(credentials: credentials, polish: VoiceInputPreferences.polishOptions())
     cancelRecognition = { Task { await client.cancel() } }
     do {
-      try await client.start { [weak self] event in
+      try await client.start(account: owner) { [weak self] event in
         Task { @MainActor [weak self] in
-          guard let self, self.generation == id else { return }
+          guard let self, self.generation == id, self.owner?.isCurrent == true else { return }
           switch event {
           case .connected: break
           case .transcript(let text, _): self.transcript = text
@@ -466,7 +491,7 @@ final class VoiceInputController {
       return
     }
 
-    guard generation == id, let engine = prepareEngine() else { return }
+    guard generation == id, owner?.isCurrent == true, let engine = prepareEngine() else { return }
     guard
       let format = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: Double(VolcengineAsrProtocol.sampleRate),
@@ -543,7 +568,9 @@ final class VoiceInputController {
     speechRequest: SFSpeechAudioBufferRecognitionRequest? = nil,
     consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void = { _ in }
   ) {
-    guard UIApplication.shared.applicationState == .active, isCoveredByModal?() != true else { return cancel() }
+    guard owner?.isCurrent == true, UIApplication.shared.applicationState == .active,
+      isCoveredByModal?() != true
+    else { return cancel() }
     let node = engine.inputNode
     let format = node.outputFormat(forBus: 0)
     guard format.sampleRate > 0, format.channelCount > 0,

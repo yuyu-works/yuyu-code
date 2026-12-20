@@ -214,6 +214,15 @@ export function permissionAllows(kind?: string): boolean {
   return kind === 'allow_once' || kind === 'allow_always';
 }
 
+export function permissionWasAllowed(request: PermissionRequest): boolean {
+  // The host clears the pending options when it sends the decision.
+  if (request.resultKind !== undefined && request.resultKind !== 'answered') {
+    return permissionAllows(request.resultKind);
+  }
+  const option = request.options.find((o: PermissionOption): boolean => o.optionId === request.resolvedOptionId);
+  return permissionAllows(option?.kind);
+}
+
 export function isBypassModeOption(option: PermissionOption): boolean {
   const idLower = option.optionId.toLowerCase();
   const labelLower = option.label.toLowerCase();

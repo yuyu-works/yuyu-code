@@ -294,15 +294,16 @@ class AccountService(
     }
 
     /** 换取仅用于连接 Kettu 中继的短期令牌（`POST /api/v1/relay/token`）。 */
-    suspend fun relayToken(accessToken: String): RelayToken {
+    suspend fun relayToken(accessToken: String, rd: Boolean = false): RelayToken {
+        val path = "/api/v1/relay/token"
         val body = send(
             AccountHttpRequest(
-                url = "$normalizedBase/api/v1/relay/token",
+                url = normalizedBase + path + if (rd) "?rd=1" else "",
                 method = "POST",
                 headers = mapOf("Authorization" to "Bearer $accessToken"),
                 body = ByteArray(0),
             ),
-            path = "/api/v1/relay/token",
+            path = path,
         )
         val token = body.str("token")
         val expiresAt = (body as? JsonObject)?.get("expiresAt")?.primOrNull()?.takeIf { !it.isString }?.longOrNull

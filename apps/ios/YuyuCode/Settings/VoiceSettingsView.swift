@@ -501,6 +501,7 @@ private struct VoiceSettingsForm: View {
   private func runTest() {
     let creds = pendingCredentialsToTest
     guard creds.isConfigured && !app.isSample && !storeUnavailable else { return }
+    let owner = app.account.pairingAccount
     isTesting = true
     testOutcome = nil
     Task {
@@ -511,7 +512,7 @@ private struct VoiceSettingsForm: View {
         enableTwoPass: enableTwoPass
       )
       do {
-        _ = try await VolcengineAsrClient.testCredentials(creds, polish: polish)
+        _ = try await VolcengineAsrClient.testCredentials(creds, polish: polish, account: owner)
         await MainActor.run {
           isTesting = false
           testOutcome = .success

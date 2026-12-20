@@ -22,10 +22,11 @@ type RDPolicy struct {
 	Expires        time.Time
 }
 
-// RDStats contains only aggregate data for the heartbeat. Counters survive
+// RDStats reports usage and the leading node-local alias. Counters survive
 // lease changes within this process.
 type RDStats struct {
 	Generation        int64
+	TopAccount        string
 	BytesOut          uint64
 	Streams           int
 	RejectedBandwidth uint64
@@ -36,9 +37,20 @@ type rdState struct {
 	policy RDPolicy
 	timer  *time.Timer
 	stats  RDStats
-	used   map[string]int
+	used   map[string]*rdAccount
+	recent map[string]*rdAccount
 	rate   rate
-	window rdWindow
+}
+
+type rdAccount struct {
+	streams int
+	window  rdWindow
+	free    time.Time
+	idle    *time.Timer
+}
+
+func (rd *rdState) share() int64 {
+	return max(1, rd.policy.BytesPerSecond/int64(max(1, len(rd.used))))
 }
 
 func (rd *rdState) active(generation int64) bool {
@@ -51,6 +63,15 @@ func (r *Relay) RDStats() RDStats {
 	stats := r.rd.stats
 	if r.rd.active(r.rd.policy.Generation) {
 		stats.Generation = r.rd.policy.Generation
+		now, share := time.Now(), r.rd.share()
+		var top int64
+		for alias, account := range r.rd.used {
+			account.window.update(now, 0, share)
+			n := account.window.total
+			if n > top || (n > 0 && n == top && alias < stats.TopAccount) {
+				top, stats.TopAccount = n, alias
+			}
+		}
 	}
 	return stats
 }
@@ -88,7 +109,10 @@ func (r *Relay) setRDPolicy(p RDPolicy) {
 				r.end(s, CloseGoingAway, CloseGoingAway)
 			}
 		}
-		rd.window = rdWindow{}
+		for _, usage := range rd.recent {
+			usage.idle.Stop()
+		}
+		clear(rd.recent)
 	}
 	rd.policy = p
 	rd.rate.set(p.BytesPerSecond)
@@ -176,18 +200,30 @@ func (r *Relay) reserveRD(s, host *socket, own Grant) int {
 	}
 	rd := &r.rd
 	account := s.rdIdentity.account
-	if rd.used[account] >= rd.policy.MaxStreams {
+	usage := rd.used[account]
+	if usage != nil && usage.streams >= rd.policy.MaxStreams {
 		rd.stats.RejectedStreams++
 		return CloseRDStreams
 	}
-	if rd.window.update(time.Now(), 0, rd.policy.BytesPerSecond) {
+	// A busy account may not take a second slot at the expense of a newcomer.
+	if usage != nil && usage.window.update(time.Now(), 0, rd.share()) {
 		rd.stats.RejectedBandwidth++
 		return CloseRDBandwidth
 	}
 	if rd.used == nil {
-		rd.used = make(map[string]int)
+		rd.used = make(map[string]*rdAccount)
 	}
-	rd.used[account]++
+	if usage == nil {
+		usage = rd.recent[account]
+		if usage != nil {
+			usage.idle.Stop()
+			delete(rd.recent, account)
+		} else {
+			usage = &rdAccount{}
+		}
+		rd.used[account] = usage
+	}
+	usage.streams++
 	rd.stats.Streams++
 	return 0
 }
@@ -201,9 +237,35 @@ func (r *Relay) releaseRD(s *socket) {
 	}
 	account := s.rdIdentity.account
 	r.rd.stats.Streams--
-	if r.rd.used[account]--; r.rd.used[account] == 0 {
-		delete(r.rd.used, account)
+	if usage := r.rd.used[account]; usage != nil {
+		usage.streams--
+		if usage.streams == 0 {
+			delete(r.rd.used, account)
+			r.rememberRDUsage(account, usage)
+		}
 	}
+}
+
+// Preserve recent pressure across a reconnect without reserving an idle share.
+// Bound the cache independently of the number of logins seen over time.
+func (r *Relay) rememberRDUsage(account string, usage *rdAccount) {
+	const maxRecentAccounts = 256
+	if usage.window.total == 0 || len(r.rd.recent) >= maxRecentAccounts {
+		return
+	}
+	if r.rd.recent == nil {
+		r.rd.recent = make(map[string]*rdAccount)
+	}
+	// A fresh entry also distinguishes an earlier timer finishing during a reconnect.
+	entry := &rdAccount{window: usage.window, free: usage.free}
+	r.rd.recent[account] = entry
+	entry.idle = time.AfterFunc(2*rdInterval, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.rd.recent[account] == entry {
+			delete(r.rd.recent, account)
+		}
+	})
 }
 
 func (r *Relay) checkRDPair(device *socket) bool {
