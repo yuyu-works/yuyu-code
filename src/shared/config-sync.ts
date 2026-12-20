@@ -394,7 +394,8 @@ export interface SyncRemoteStatus {
   enabled: boolean
   proRequired?: boolean
   vaultGeneration: number
-  cursor: number
+  /** Older self-hosted relays report the revision only in the item list. */
+  cursor: number | null
   usedBytes: number
   quotaBytes: number | null
   itemCount?: number

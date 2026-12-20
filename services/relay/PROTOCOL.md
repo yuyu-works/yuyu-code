@@ -249,7 +249,8 @@ clients store and pull end-to-end encrypted workspace sync blobs without any Ket
   single default namespace) in access-key mode, or an account token (isolated per account) in
   account token mode.
 - **Endpoints** (wire-compatible with `/api/v1/sync/*`):
-  - `GET /v1/sync/status`
+  - `GET /v1/sync/status` returns `vaultGeneration` and the current revision as `cursor`,
+    the same value as `nextCursor` in the item list for that snapshot.
   - `GET /v1/sync/items?domain=&since=&includeDeleted=`
   - `GET /v1/sync/items/<domain>/<itemId>`
   - `PUT /v1/sync/items/<domain>/<itemId>` (`X-Sync-Schema-Version`, `X-Sync-Vault-Generation`, optional `If-Match` / `If-None-Match` / `X-Sync-Device-Id`, 2 MiB max blob)
