@@ -44,6 +44,7 @@ actor TestHost {
   func ignoreRollback() { ignoresRollback = true }
   private(set) var hellos: [JSONValue] = []
   private(set) var requests: [JSONValue] = []
+  private(set) var desktopPreparations: [JSONValue] = []
   private(set) var connections = 0
   /// First messages the host dropped: neither a paired device's nor the open code's.
   private(set) var refusals = 0
@@ -454,6 +455,15 @@ actor TestHost {
       return
     case "pace":
       paces.append(value["ms"]?.intValue ?? -1)
+      return
+    case "rd.prepare":
+      desktopPreparations.append(value)
+      var prepared = value.objectValue!
+      prepared["type"] = "rd.prepared"
+      prepared["reason"] = "account-limit"
+      try send(.object(prepared), on: transport)
+      return
+    case "rd.cancel":
       return
     case "relay.prefer":
       prefers.append(value)

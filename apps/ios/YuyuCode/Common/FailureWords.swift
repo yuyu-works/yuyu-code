@@ -50,8 +50,7 @@ enum FailureWords {
         ?? String(localized: "The computer didn't answer in time. Try again in a moment.")
     case "restricted" where error.isOfficialRelayRestricted:
       String(
-        localized:
-          "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay."
+        localized: "Remote Desktop needs a direct connection, P2P or a supported relay.", table: "Yuyu"
       )
     case "unknown_method":
       computer.map { String(localized: "\($0) can't do this yet. Update Kettu on it, then try again.") }

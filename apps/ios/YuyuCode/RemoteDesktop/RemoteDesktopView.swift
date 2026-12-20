@@ -40,8 +40,7 @@ struct RemoteDesktopView: View {
       )
       .ignoresSafeArea()
 
-      if !isRestrictedPhase && (!stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected)
-      {
+      if !showsRouteCard && (!stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected) {
         stateOverlay
       }
 
@@ -53,7 +52,7 @@ struct RemoteDesktopView: View {
             .transition(.move(edge: .top).combined(with: .opacity))
         }
         bannersStack
-        if isRestrictedPhase {
+        if showsRouteCard {
           ScrollView {
             stateOverlay
               .frame(maxWidth: .infinity)
@@ -93,6 +92,9 @@ struct RemoteDesktopView: View {
     }
     .onChange(of: scenePhase) { _, next in
       stream.setSceneActive(next == .active)
+    }
+    .onChange(of: host.app?.account.account?.profile.id) { _, _ in
+      if stream.pendingNodeName != nil { disconnectAndClose() }
     }
   }
 
@@ -135,6 +137,12 @@ struct RemoteDesktopView: View {
                 .padding(.vertical, 1)
                 .background(Color.white.opacity(0.15), in: Capsule())
             }
+          }
+          if let name = stream.rdNodeName {
+            Text("Video via \(name)", tableName: "Yuyu")
+              .font(Typography.scaled(11, .medium, relativeTo: .caption))
+              .foregroundStyle(.white.opacity(0.9))
+              .lineLimit(1)
           }
           if let metricsLine {
             Text(verbatim: metricsLine)
@@ -237,6 +245,16 @@ struct RemoteDesktopView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Close")
+      }
+
+      if let node = stream.rdNodeName {
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Video via \(node)", tableName: "Yuyu")
+          Text("Session via \(controlRoute)", tableName: "Yuyu")
+        }
+        .foregroundStyle(.white.opacity(0.9))
+        .font(Typography.scaled(12, .medium, relativeTo: .caption))
+        .fixedSize(horizontal: false, vertical: true)
       }
 
       LazyVGrid(
@@ -426,7 +444,9 @@ struct RemoteDesktopView: View {
   @ViewBuilder private var stateOverlay: some View {
     let cardShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     VStack(spacing: 12) {
-      if !stream.connectionState.isConnected {
+      if let name = stream.pendingNodeName {
+        nodeConsent(name: name)
+      } else if !stream.connectionState.isConnected && !showsRouteCard {
         ProgressView().tint(.white)
         Text(verbatim: host.statusLabel)
           .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
@@ -493,36 +513,71 @@ struct RemoteDesktopView: View {
     }
     .padding(.horizontal, 22)
     .padding(.vertical, 18)
-    .frame(maxWidth: isRestrictedPhase ? 350 : 300)
+    .frame(maxWidth: showsRouteCard ? 350 : 300)
     .yuyuGlass(in: cardShape, interactive: true, fallback: .darkOverlay)
   }
 
-  private var isRestrictedPhase: Bool {
+  private var showsRouteCard: Bool {
     if case .restricted = stream.phase { return true }
-    return false
+    return stream.pendingNodeName != nil
+  }
+
+  private func nodeConsent(name: String) -> some View {
+    VStack(spacing: 12) {
+      Image(icon: .shieldCheck)
+        .font(Typography.icon(26, .semibold))
+        .foregroundStyle(Palette.switchOn)
+      Text("Use \(name) for Remote Desktop?", tableName: "Yuyu")
+        .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
+        .foregroundStyle(.white)
+        .multilineTextAlignment(.center)
+      VStack(alignment: .leading, spacing: 8) {
+        Text(
+          "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+          tableName: "Yuyu")
+        Text(
+          "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.", tableName: "Yuyu")
+      }
+      .font(Typography.scaled(13, .regular, relativeTo: .footnote))
+      .foregroundStyle(.white.opacity(0.85))
+      .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 12) {
+        Button("Cancel", role: .cancel, action: disconnectAndClose)
+          .buttonStyle(.bordered)
+        Button {
+          stream.resolveNodeApproval(true)
+        } label: {
+          Text("Use node", tableName: "Yuyu")
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Palette.switchOn)
+      }
+      .buttonBorderShape(.capsule)
+    }
   }
 
   private func restrictionContent(_ info: RemoteDesktopStream.RestrictionInfo) -> some View {
-    VStack(spacing: 10) {
+    let headline: String? =
+      switch info.failure?.relay {
+      case .bandwidth, .streams: info.failure.map { relayDiagnosis($0.relay) }
+      default: nil
+      }
+    return VStack(spacing: 10) {
       Image(icon: .shield)
         .font(Typography.icon(26, .semibold))
         .foregroundStyle(Palette.limitWarn)
 
-      Text("Direct, P2P, or Supported Relay Required")
+      Text(verbatim: headline ?? String(localized: "Direct, P2P, or Supported Relay Required"))
         .font(Typography.scaled(15.5, .semibold, relativeTo: .subheadline))
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
-
-      Text("The Community Sponsored Pool and main relay do not carry Remote Desktop video traffic.")
-        .font(Typography.scaled(13, .regular, relativeTo: .footnote))
-        .foregroundStyle(.white.opacity(0.82))
-        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
 
       VStack(alignment: .leading, spacing: 6) {
         if let failure = info.failure {
           Text(verbatim: directDiagnosis(failure.direct))
           Text(verbatim: peerDiagnosis(failure.peer, reason: info.p2pReason))
-          Text(verbatim: relayDiagnosis(failure.relay))
+          if headline == nil { Text(verbatim: relayDiagnosis(failure.relay)) }
         } else {
           if !info.stages.isEmpty {
             let tried = info.stages.map(stageName).joined(separator: " → ")
@@ -624,6 +679,18 @@ struct RemoteDesktopView: View {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
+  private var controlRoute: String {
+    switch host.activeRouteInfo.kind {
+    case .direct: return String(localized: "Direct")
+    case .ownRelay(_, let name, _): return name
+    case .officialRelay(let origin, _, _), .communityRelay(let origin, _, _):
+      guard let account = host.app?.account else { return String(localized: "Relay") }
+      return account.regionStatus.regionLabel(origin, main: account.services.relay) ?? String(localized: "Relay")
+    case .mainRelay: return String(localized: "Main relay")
+    case .disconnected: return host.statusLabel
+    }
+  }
+
   private func shortRouteBadge(_ route: RemoteDesktopRouteKind?) -> String? {
     switch route {
     case .lanDirect: String(localized: "LAN")
@@ -634,6 +701,7 @@ struct RemoteDesktopView: View {
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
+    case .rdRelay: String(localized: "Sponsored", table: "Yuyu")
     case nil: nil
     }
   }
@@ -648,6 +716,7 @@ struct RemoteDesktopView: View {
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
+    case .rdRelay: String(localized: "Sponsored node", table: "Yuyu")
     case nil: "—"
     }
   }
@@ -721,6 +790,8 @@ struct RemoteDesktopView: View {
       String(localized: "P2P opened, but the secure handshake failed.", table: "Yuyu")
     case .unsupported:
       String(localized: "P2P skipped. One device does not support it.", table: "Yuyu")
+    case .hostICEFailed(let local):
+      String(localized: "The computer reported an ICE failure.", table: "Yuyu") + " " + p2pDiagnosisText(for: local)
     case .negotiation:
       p2pDiagnosisText(for: reason)
     }
@@ -728,8 +799,28 @@ struct RemoteDesktopView: View {
 
   private func relayDiagnosis(_ relay: DataLaneFailure.Relay) -> String {
     switch relay {
+    case .bandwidth(let name):
+      String(localized: "\(name) has no video bandwidth left. Try again later.", table: "Yuyu")
+    case .streams(let limit):
+      String(
+        localized: "This account is already using all \(limit) Remote Desktop streams. Close one and try again.",
+        table: "Yuyu")
+    case .nodeFailed(let name):
+      String(localized: "Could not connect to \(name) for video. Try again.", table: "Yuyu")
+    case .updateHost:
+      String(localized: "Update Yuyu Code on the computer to use a sponsored node for video.", table: "Yuyu")
+    case .hostSignedOut:
+      String(localized: "Sign in to the same Yuyu Code account on the computer. Free accounts work too.", table: "Yuyu")
+    case .accountMismatch:
+      String(localized: "Check that both devices are signed in to the same Yuyu Code account.", table: "Yuyu")
+    case .disabledByHost:
+      String(localized: "The computer does not allow sponsored nodes. Check its relay settings.", table: "Yuyu")
     case .unavailable:
-      String(localized: "Relay skipped. No supported relay was available.", table: "Yuyu")
+      if host.app?.account.officialNodesOnly == true {
+        String(localized: "Sponsored nodes skipped. “Official nodes only” is on.", table: "Yuyu")
+      } else {
+        String(localized: "Relay skipped. No supported relay was available.", table: "Yuyu")
+      }
     case .failed:
       String(localized: "Could not connect through a supported relay.", table: "Yuyu")
     }
