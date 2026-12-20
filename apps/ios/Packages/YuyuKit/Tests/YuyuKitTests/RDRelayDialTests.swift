@@ -198,6 +198,36 @@ private final class DesktopSocket: RelaySocket {
     #expect(closed.withLock { $0 } == [4430])
   }
 
+  @Test func failedRefreshKeepsOnlyAStillValidSocketUntilItsDeadline() async throws {
+    let vector = try DeviceGrantFixture.load()
+    let socket = DesktopSocket()
+    let clock = TestClock()
+    clock.set(vector.date.addingTimeInterval(3570))
+    let refresh = Mutex(false)
+    let checked = Mutex(false)
+    let updates = AsyncStream<Void>.makeStream()
+    let transport = try await RDRelayDial.open(
+      hostId: rdHost, grant: vector.grant(),
+      renew: { _ in
+        refresh.withLock { $0 = true }
+        return nil
+      },
+      valid: { grant in
+        if refresh.withLock({ $0 }) { checked.withLock { $0 = true } }
+        return grant.expiresAt > clock.now
+      }, changes: updates.stream, now: { clock.now },
+      get: { _, _, _ in rdInfo }, socket: { _, _ in socket }, onClose: { _ in })
+    defer { transport.close() }
+    try await waitFor { checked.withLock { $0 } || socket.closed.withLock { $0 } }
+    #expect(!socket.closed.withLock { $0 })
+    #expect(socket.sent.withLock { $0.count } == 1)
+    try transport.send(Data([0]))
+    clock.set(vector.grant().expiresAt)
+    #expect(throws: TransportError.closed) { try transport.send(Data()) }
+    updates.continuation.yield()
+    try await waitFor { socket.closed.withLock { $0 } }
+  }
+
   @Test func stopsOnLostPolicyOrRejectedRenewal() async throws {
     let vector = try DeviceGrantFixture.load()
     let other = try vector.renewed(family: String(repeating: "0", count: 32))
@@ -211,6 +241,7 @@ private final class DesktopSocket: RelaySocket {
       let transport = try await RDRelayDial.open(
         hostId: rdHost, grant: vector.grant(),
         renew: { _ in
+          if change == "missing" { policy.withLock { $0 = false } }
           if change == "expired" {
             clock.set(vector.grant().expiresAt)
             return next

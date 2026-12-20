@@ -25,6 +25,7 @@ private struct RDExample: Decodable {
 private final class RDCloud: Sendable {
   struct State {
     var sponsors: JSONValue? = RDExample.shared.sponsors.json
+    var official: SignedRegionList?
     var status = 200
     var token = RDExample.shared.token
     var secondToken = RDExample.shared.secondToken
@@ -38,7 +39,18 @@ private final class RDCloud: Sendable {
   let example = RDExample.shared
   let main = "https://relay.example.test"
 
-  func connected(file: URL? = nil, extraKeys: [String: String] = [:]) async -> (RelayRegionService, YuyuAccount) {
+  let signer = Curve25519.Signing.PrivateKey()
+
+  func signOfficial(_ entries: [JSONValue], serial: Int = 1) throws -> SignedRegionList {
+    let body: JSONValue = ["v": 1, "serial": .int(serial), "issuedAt": .int(example.now), "regions": .array(entries)]
+    let payload = try JSONEncoder().encode(body).base64URL
+    let signature = try signer.signature(for: Data((RelayRegions.context + payload).utf8)).base64URL
+    return SignedRegionList(key: "main", payload: payload, signature: signature)
+  }
+
+  func connected(
+    file: URL? = nil, extraKeys: [String: String] = [:], ordinaryRefresh: Bool = false
+  ) async -> (RelayRegionService, YuyuAccount) {
     let service = AccountService(
       base: login.base,
       fetch: { [self] request in
@@ -51,11 +63,17 @@ private final class RDCloud: Sendable {
           return (s.token, s.secondToken, s.now)
         }
         let end = JSONValue.int(Int(value.2.timeIntervalSince1970 * 1000) + 3_600_000)
+        func nodeToken(_ token: String) -> JSONValue {
+          let parts = token.split(separator: ".")
+          let payload = parts.count == 3 ? Data(base64URL: String(parts[1])) : nil
+          let claims = payload.flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+          return ["token": .string(token), "expiresAt": claims?["e"] ?? end]
+        }
         let body: JSONValue = [
           "token": "kr1.main", "expiresAt": end,
           "nodeTokens": .object([
-            example.regionId: ["token": .string(value.0), "expiresAt": end],
-            example.secondId: ["token": .string(value.1), "expiresAt": end],
+            example.regionId: nodeToken(value.0),
+            example.secondId: nodeToken(value.1),
           ]),
         ]
         return (
@@ -67,25 +85,32 @@ private final class RDCloud: Sendable {
       service: service, store: AccountStore(store: MemorySecrets()),
       client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
     _ = await account.signIn { [login] in login.approve($0) }
+    var keys = example.keys.merging(extraKeys) { current, _ in current }
+    keys["main"] = signer.publicKey.rawRepresentation.base64URL
     let regions = RelayRegionService(
-      main: main, keys: example.keys.merging(extraKeys) { current, _ in current }, file: file,
+      main: main, keys: keys, file: file,
       accessToken: { _ in nil },
-      exchange: { throw AccountNotSignedIn() },
+      exchange: { [self] in RelayToken(token: "kr1.main", expiresAt: example.date.addingTimeInterval(3600)) },
       fetch: { [self] request in
         let url = request.url!
         if url.path == Relay.infoPath {
           return (
-            Data(#"{"relay":"yuyu","protocol":1,"features":[]}"#.utf8),
+            ordinaryRefresh
+              ? Data(#"{"relay":"yuyu","protocol":1,"features":["relay-tokens","regions"]}"#.utf8)
+              : Data(#"{"relay":"yuyu","protocol":1,"features":[]}"#.utf8),
             HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
           )
         }
         #expect(url.absoluteString == main + Relay.regionsPath)
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer kr1.main")
-        let (status, catalog) = state.withLock { s in
+        let (status, catalog, signed) = state.withLock { s in
           s.catalogs += 1
-          return (s.status, s.sponsors)
+          return (s.status, s.sponsors, s.official)
         }
-        let body: JSONValue = catalog.map { ["sponsors": $0] } ?? [:]
+        if status == 0 { throw URLError(.notConnectedToInternet) }
+        let official = try signed ?? signOfficial([])
+        var body = official.json.objectValue!
+        body["sponsors"] = catalog
         return (
           try JSONEncoder().encode(body),
           HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
@@ -97,6 +122,93 @@ private final class RDCloud: Sendable {
 }
 
 @Suite struct RDRegionTests {
+  @Test(arguments: [0, 429, 500, 503])
+  func catalogOutageRefusesNewViewersWithoutRevokingTheCurrentGrant(_ status: Int) async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    let current = try #require(await regions.rdGrant())
+    cloud.state.withLock { $0.status = status }
+    #expect(await regions.rdGrant() == nil)
+    #expect(await regions.rdValid(current))
+    #expect(await regions.rdGrant(renewing: current) == nil)
+    #expect(await regions.rdValid(current))
+    cloud.state.withLock { $0.now = current.expiresAt }
+    #expect(await !regions.rdValid(current))
+  }
+
+  @Test(arguments: ["id", "ordinary", "dedicated", "official-signature", "sponsor-signature"])
+  func checksBothSignedListsBeforeGrantingDesktopRoutes(_ mode: String) async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    let current = try #require(await regions.rdGrant())
+    let ordinary = "https://192.0.2.4:34443"
+    let origin = mode == "ordinary" ? ordinary : mode == "dedicated" ? current.node.origin : "https://192.0.2.9:34443"
+    let entry: JSONValue = [
+      "id": .string(mode == "id" ? current.node.id : "official"), "url": .string(origin),
+      "name": "Official", "pin": .string(current.node.pin), "state": "active", "group": "official",
+    ]
+    var official = try cloud.signOfficial([entry])
+    if mode == "official-signature" { official.payload += "A" }
+    var sponsor = cloud.example.multiSponsors
+    if mode == "sponsor-signature" { sponsor.payload += "A" }
+    cloud.state.withLock {
+      $0.official = official; $0.sponsors = sponsor.json
+    }
+    let next = await regions.rdGrant()
+    #expect(await !regions.rdValid(current))
+    if mode.hasSuffix("signature") {
+      #expect(next == nil)
+      #expect(await regions.snapshot.rdNodes.isEmpty)
+    } else {
+      #expect(next?.node.id == cloud.example.secondId)
+      let visible = await regions.snapshot.rdNodes
+      #expect(visible.map(\.id) == [cloud.example.secondId])
+    }
+  }
+
+  @Test func ordinaryRefreshWithdrawsAnOfficialCollisionAndOlderListsCannotRestoreIt() async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected(ordinaryRefresh: true)
+    let current = try #require(await regions.rdGrant())
+    let entry: JSONValue = [
+      "id": "official", "url": .string(current.node.origin), "name": "Official",
+      "pin": .string(current.node.pin), "state": "active", "group": "official",
+    ]
+    let official = try cloud.signOfficial([entry], serial: 2)
+    cloud.state.withLock { $0.official = official }
+    await regions.setForeground(true)
+    try await waitFor { await regions.snapshot.serial == 2 }
+    await regions.setForeground(false)
+    #expect(await !regions.rdValid(current))
+    cloud.state.withLock { $0.official = nil }
+    #expect(await regions.rdGrant() == nil)
+  }
+
+  @Test func checksTheSignedNodeLifetimeBeforeUsingTheLocalExpiry() async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    let current = try #require(await regions.rdGrant())
+    let t = cloud.example.now
+    func accepts(_ issued: Int?, _ expiry: Int) throws -> Bool {
+      var claims: JSONObject = [
+        "k": "k1", "n": .string(current.node.id), "rd": .int(Int(current.node.generation)),
+        "a": .string(current.account), "f": .string(current.family), "e": .int(expiry),
+      ]
+      claims["i"] = issued.map(JSONValue.int)
+      let payload = try JSONEncoder().encode(JSONValue.object(claims)).base64URL
+      let token = "kr2.\(payload).\(Data(repeating: 1, count: 64).base64URL)"
+      let credential = RelayToken.NodeToken(token: token, expiresAt: current.expiresAt)
+      return RDGrant(node: current.node, credential: credential, now: cloud.example.date) != nil
+    }
+    #expect(try accepts(t, t + 3_600_000))
+    #expect(try !accepts(t - 1, t + 3_600_000))
+    #expect(try !accepts(t, t + 3_600_001))
+    #expect(try !accepts(nil, t + 1))
+    #expect(try !accepts(t + 10, t + 10))
+    #expect(try !accepts(t + 300_001, t + 3_600_000))
+    #expect(try !accepts(Int.min, Int.max))
+  }
+
   @Test func verifiesOnlyTheOriginalSponsorContext() throws {
     let cloud = RDCloud()
     let example = cloud.example
