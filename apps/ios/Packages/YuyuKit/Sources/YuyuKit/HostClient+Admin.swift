@@ -320,7 +320,8 @@ extension HostClient {
   public func submitReport(_ ref: String) async throws -> SubmittedReport {
     let answer = try await channel.request("host.submitReport", ["ref": .string(ref)])
     guard answer["ok"] == .bool(true), let id = answer["id"]?.stringValue else {
-      throw ReportNotSubmitted(reason: answer["reason"]?.stringValue ?? "failed", message: answer["message"]?.stringValue)
+      throw ReportNotSubmitted(
+        reason: answer["reason"]?.stringValue ?? "failed", message: answer["message"]?.stringValue)
     }
     return SubmittedReport(
       id: id, version: answer["version"]?.stringValue ?? "", system: answer["system"]?.stringValue ?? "")

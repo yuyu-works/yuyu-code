@@ -318,7 +318,8 @@ enum ReportWords {
       return message
     }
     return String(
-      localized: "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.",
+      localized:
+        "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.",
       table: "Yuyu")
   }
 
