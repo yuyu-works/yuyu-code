@@ -2,8 +2,20 @@ package relay
 
 import "time"
 
-// waitRD meters both directions at the writer, outside the room lock. Each
-// writer holds one reservation at a time and its queue applies backpressure.
+// Both directions charge the device's account. Registration traffic without
+// an active viewer still goes through the listener-wide limiter.
+func (rd *rdState) usage(s *socket) *rdAccount {
+	if s.kind == kindAccept {
+		s = s.pair
+	}
+	if s == nil {
+		return nil
+	}
+	return rd.used[s.rdIdentity.account]
+}
+
+// Pace each account before it can reserve listener bandwidth. Never wait
+// under the room lock or let a large queue pre-book another account's turn.
 func (r *Relay) waitRD(s *socket, f frame, timeout time.Duration) bool {
 	now := time.Now()
 	if !f.queued.IsZero() {
@@ -13,7 +25,31 @@ func (r *Relay) waitRD(s *socket, f frame, timeout time.Duration) bool {
 		r.stalledRD(s)
 		return false
 	}
-	delay := r.rd.rate.reserveWithin(len(f.data), now, timeout)
+	deadline := now.Add(timeout)
+	r.mu.Lock()
+	if s.ended {
+		r.mu.Unlock()
+		return false
+	}
+	var delay time.Duration
+	if usage := r.rd.usage(s); usage != nil {
+		delay = reserveRate(&usage.free, r.rd.share(), len(f.data), now, timeout)
+	}
+	r.mu.Unlock()
+	if delay > timeout {
+		r.stalledRD(s)
+		return false
+	}
+	if !waitForRate(delay, s.dead) {
+		return false
+	}
+	now = time.Now()
+	timeout = deadline.Sub(now)
+	if timeout <= 0 {
+		r.stalledRD(s)
+		return false
+	}
+	delay = r.rd.rate.reserveWithin(len(f.data), now, timeout)
 	if delay > timeout {
 		r.stalledRD(s)
 		return false
@@ -53,12 +89,12 @@ func (r *Relay) stalledRD(s *socket) {
 	}
 }
 
-func (r *Relay) writtenRD(n int) {
+func (r *Relay) writtenRD(s *socket, n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rd.stats.BytesOut += uint64(n)
-	if r.rd.policy.Generation != 0 {
-		r.rd.window.update(time.Now(), n, r.rd.policy.BytesPerSecond)
+	if usage := r.rd.usage(s); !s.ended && usage != nil {
+		usage.window.update(time.Now(), n, r.rd.share())
 	}
 }
 

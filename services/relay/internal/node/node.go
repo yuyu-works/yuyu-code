@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"sync"
@@ -635,9 +636,15 @@ func (n *Node) distrust(why string) {
 	}
 }
 
+var rdAccountAlias = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // report sends one heartbeat and takes its answer.
 func (n *Node) report(ctx context.Context) error {
 	rd := n.relay.RDStats()
+	// Only the node-scoped alias belongs in a signed heartbeat.
+	if !rdAccountAlias.MatchString(rd.TopAccount) {
+		rd.TopAccount = ""
+	}
 	st := n.relay.Stats()
 	out, in := n.meter.count(st.BytesOut, st.BytesIn)
 	nonce := relay.NewToken()
@@ -645,6 +652,7 @@ func (n *Node) report(ctx context.Context) error {
 		RevocationNonce: nonce,
 		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
 		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
+		RDTopAccount:        rd.TopAccount,
 		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
 		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
 		Computers: st.Hosts, Devices: st.Pairs, Uptime: int64(time.Since(n.started).Seconds()),

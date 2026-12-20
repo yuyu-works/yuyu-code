@@ -217,16 +217,16 @@ func TestRDBandwidthRecovery(t *testing.T) {
 		r, a := testRDRelay(t)
 		host := testRDHost(t, r, "host", a.grants["host"])
 		watching := testRDConnect(host, "one")
-		r.writtenRD(4749)
+		r.writtenRD(watching, 4749)
 		if testRDConnect(host, "one").ended {
 			t.Fatal("below the high watermark")
 		}
-		r.writtenRD(1)
+		r.writtenRD(watching, 1)
 		if d := testRDConnect(host, "one"); d.code != CloseRDBandwidth || watching.ended {
 			t.Fatal("a full listener must only refuse new streams")
 		}
 		time.Sleep(5 * time.Second)
-		r.writtenRD(4500)
+		r.writtenRD(watching, 4500)
 		time.Sleep(5 * time.Second)
 		if d := testRDConnect(host, "one"); d.code != CloseRDBandwidth {
 			t.Fatal("exactly 90 percent should not reopen the listener")
@@ -267,14 +267,92 @@ func TestRDSharedBudgetAndStalledPair(t *testing.T) {
 				t.Fatal("unexpected queue timeout")
 			}
 		}
-		if elapsed := time.Since(start); elapsed != 500*time.Millisecond {
-			t.Fatalf("both directions and accounts must share the same budget, took %v", elapsed)
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("both directions must share one account budget, took %v", elapsed)
 		}
 		if r.waitRD(accept, f, time.Millisecond) || d.code != CloseRDBandwidth || accept.code != CloseRDBandwidth {
 			t.Fatal("stalled writer did not close the pair")
 		}
-		if !r.waitRD(other, f, 250*time.Millisecond) || r.RDStats().Streams != 1 || r.RDStats().RejectedBandwidth != 1 {
+		if !r.waitRD(other, f, 500*time.Millisecond) || r.RDStats().Streams != 1 || r.RDStats().RejectedBandwidth != 1 {
 			t.Fatal("a rejected reservation delayed the next pair")
+		}
+	})
+}
+
+func TestRDNewAccountCanJoinAtCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, a := testRDRelay(t)
+		host := testRDHost(t, r, "host", a.grants["host"])
+		watching := testRDConnect(host, "one")
+		r.writtenRD(watching, 4750)
+		if d := testRDConnect(host, "two"); d.code != CloseRDBandwidth {
+			t.Fatal("full account added a stream")
+		}
+		guest := testRDHost(t, r, "guest", a.grants["other"])
+		if d := testRDConnect(guest, "other"); d.ended || watching.ended {
+			t.Fatal("one full account excluded another account")
+		}
+	})
+}
+
+func TestRDAccountSharesAcrossRooms(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, a := testRDRelay(t)
+		left := testRDConnect(testRDHost(t, r, "left", a.grants["host"]), "one")
+		right := testRDConnect(testRDHost(t, r, "right", a.grants["host"]), "two")
+		other := testRDConnect(testRDHost(t, r, "guest", a.grants["other"]), "other")
+		f := frame{typ: websocket.MessageBinary, data: make([]byte, 125)}
+		start := time.Now()
+		if !r.waitRD(left, f, time.Second) || !r.waitRD(other, f, time.Second) || !r.waitRD(right, f, time.Second) {
+			t.Fatal("unexpected write timeout")
+		}
+		if got := time.Since(start); got != 250*time.Millisecond {
+			t.Fatalf("two rooms should share one half of the node, took %v", got)
+		}
+		r.mu.Lock()
+		r.end(other, CloseNormal, CloseNormal)
+		r.mu.Unlock()
+		start = time.Now()
+		if !r.waitRD(left, frame{data: make([]byte, 500)}, time.Second) || time.Since(start) > 500*time.Millisecond {
+			t.Fatal("remaining account did not regain full rate")
+		}
+	})
+}
+
+func TestRDTopAccountUsesRecentSuccessfulWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, a := testRDRelay(t)
+		first := testRDConnect(testRDHost(t, r, "first", a.grants["host"]), "one")
+		second := testRDConnect(testRDHost(t, r, "second", a.grants["other"]), "other")
+		r.writtenRD(first, 100)
+		r.writtenRD(second, 110)
+		if r.RDStats().TopAccount != "b" {
+			t.Fatal("omitted the busiest account")
+		}
+		r.writtenRD(&socket{kind: kindAccept, pair: first}, 10)
+		if r.RDStats().TopAccount != "a" {
+			t.Fatal("both directions must count, with stable ties")
+		}
+		time.Sleep(rdInterval)
+		if st := r.RDStats(); st.TopAccount != "" || st.BytesOut != 220 {
+			t.Fatal("idle window retained an alias or lost the aggregate")
+		}
+	})
+}
+
+func TestRDAdmissionUsesOnlyTheRequestingShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, a := testRDRelay(t)
+		host := testRDHost(t, r, "host", a.grants["host"])
+		guest := testRDHost(t, r, "guest", a.grants["other"])
+		first := testRDConnect(host, "one")
+		second := testRDConnect(guest, "other")
+		r.writtenRD(first, 2375)
+		if d := testRDConnect(host, "two"); d.code != CloseRDBandwidth {
+			t.Fatal("a full share admitted a new pair")
+		}
+		if d := testRDConnect(guest, "other"); d.ended || first.ended || second.ended {
+			t.Fatal("a busy share blocked a different account")
 		}
 	})
 }

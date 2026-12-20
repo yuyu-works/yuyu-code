@@ -437,13 +437,16 @@ accounts use the same rules. The request parameter alone grants nothing.
   The relay cannot inspect the ciphertext. Close the registration after the last
   viewer or preparation timeout. Keep ordinary traffic separate.
 - Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
-  **4430** (`rd_bandwidth`) for aggregate bandwidth pressure. Keep 4429 distinct. Do not automatically retry a
-  capacity refusal. Share one egress budget across both directions and all pairs
-  under the existing whole-node budget, allowing 5% overhead. At 95% utilization
-  over five seconds stop admitting pairs until below 90% for five seconds.
-  Backpressure is bounded. A stalled pair may close with 4430.
+  **4430** (`rd_bandwidth`) for bandwidth pressure. Keep 4429 distinct. Do not
+  automatically retry a capacity refusal. Divide the desktop budget equally among
+  accounts with pending or joined pairs. All rooms and both directions for one
+  account share its allocation. Pace each account before the aggregate limiter
+  under the whole-node budget, allowing 5% overhead. At 95% of its share over
+  five seconds, stop admitting additional pairs for that account until usage
+  stays below 90% for five seconds. A new account can still join. Reclaim a
+  share when its last pair ends. A stalled pair may close with 4430.
 
-The signed heartbeat adds these top-level integers:
+The signed heartbeat adds these top-level fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -452,6 +455,7 @@ The signed heartbeat adds these top-level integers:
 | `rdGeneration` | Applied generation, zero at boot or while disabled |
 | `rdBytesOut` | Successfully written application bytes on this listener since boot, already included in `bytesOut` |
 | `rdStreams` | Current pending and joined pairs |
+| `rdTopAccount` | Optional string. Node-scoped `a` alias of the active account with the most bytes written over the last five seconds. Break ties in ascending ASCII order. Omit when idle or when the alias is not 32 lowercase hexadecimal characters. Never send a plaintext account ID. |
 | `rdRejectedBandwidth`, `rdRejectedStreams` | Cumulative refusals by reason since boot |
 
 The response can include `rdPolicy` with `v: 1`, `enabled: true`, `generation`,
