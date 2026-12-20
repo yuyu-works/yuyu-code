@@ -41,6 +41,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,7 +84,10 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
+import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
+import com.anzhiyu.yuyucode.android.theme.LocalYuyuColors
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
@@ -872,30 +876,32 @@ private class RelayPrompt(val name: String) {
 
 @Composable
 private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
-    val colors = Palette.colors
-    AlertDialog(
-        onDismissRequest = { onAnswer(false) },
-        title = { Text(YuyuStrings.tf("Relay video via %@?", name), style = YuyuType.navTitle) },
-        text = {
-            Text(
-                text = YuyuStrings.t(
-                    "If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.",
-                ),
-                style = YuyuType.body,
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onAnswer(true) }) {
-                Text(YuyuStrings.t("Continue"), color = colors.control)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { onAnswer(false) }) {
-                Text(YuyuStrings.t("Not now"), color = colors.ink2)
-            }
-        },
-    )
+    YuyuProtectedSurface {
+        val colors = Palette.colors
+        AlertDialog(
+            onDismissRequest = { onAnswer(false) },
+            title = { Text(YuyuStrings.tf("Relay video via %@?", name), style = YuyuType.navTitle) },
+            text = {
+                Text(
+                    text = YuyuStrings.t(
+                        "If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.",
+                    ),
+                    style = YuyuType.body,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onAnswer(true) }) {
+                    Text(YuyuStrings.t("Continue"), color = colors.control)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onAnswer(false) }) {
+                    Text(YuyuStrings.t("Not now"), color = colors.ink2)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -999,19 +1005,22 @@ private fun OfficialRelayRestrictedCard(
             GuidanceBullet(YuyuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
         }
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            YuyuButton(
-                text = YuyuStrings.t("Close"),
-                style = YuyuButtonStyle.Subtle,
-                compact = true,
-                onClick = onClose,
-            )
-            YuyuButton(
-                text = YuyuStrings.t("Retry"),
-                icon = YuyuIcon.Refresh,
-                compact = true,
-                onClick = onRetry,
-            )
+        // The card has a dark background even when the app is in light mode.
+        CompositionLocalProvider(LocalYuyuColors provides DarkYuyuColors) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                YuyuButton(
+                    text = YuyuStrings.t("Close"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    onClick = onClose,
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Retry"),
+                    icon = YuyuIcon.Refresh,
+                    compact = true,
+                    onClick = onRetry,
+                )
+            }
         }
     }
 }
