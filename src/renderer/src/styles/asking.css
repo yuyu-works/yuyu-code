@@ -1,0 +1,41 @@
+/* yuyu: a pressed button whose answer is long in coming, marked by lib/asks.ts. A spinner takes the
+   place of the button's icon, or of its words where it has none, so that nothing moves. */
+
+@layer base {
+  button[data-asking] {
+    position: relative;
+  }
+}
+svg[data-asking],
+button[data-asking]::after {
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: var(--animate-spin);
+}
+button[data-asking] {
+  -webkit-text-fill-color: transparent;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 14px;
+    height: 14px;
+    margin: auto;
+  }
+}
+[data-asking] > * {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  svg[data-asking],
+  button[data-asking]::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='always'] svg[data-asking],
+:root[data-reduce-motion='always'] button[data-asking]::after {
+  animation: none;
+}

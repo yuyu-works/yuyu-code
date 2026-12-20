@@ -9,6 +9,7 @@ import type {
   TerminalParams,
   TerminalResult,
 } from '@shared/terminal-host'
+import { followAsk } from './asks'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
 import { readJson, writeJson } from './storage'
@@ -500,6 +501,16 @@ export function host<M extends HostMethod>(
 
 /** A request to the host named, null being this computer. */
 export function hostAt<M extends HostMethod>(
+  hostId: string | null,
+  method: M,
+  params: HostParams<M>,
+): Promise<HostResult<M>> {
+  const request = requestAt(hostId, method, params)
+  followAsk(hostId, method, request, () => requestAt(hostId, 'projects.noProject', undefined))
+  return request
+}
+
+function requestAt<M extends HostMethod>(
   hostId: string | null,
   method: M,
   params: HostParams<M>,

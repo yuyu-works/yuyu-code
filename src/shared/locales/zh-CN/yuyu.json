@@ -378,7 +378,7 @@
     "to": "正在交给 {{agent}}…"
   },
   "connection": {
-    "slow": "线路较慢，正在等 {{computer}} 回应。",
+    "slow": "线路较慢，正在等 {{computer}} 回应…",
     "reconnecting": "连接断了，正在重连 {{computer}}…",
     "unanswered": "{{computer}} 没有回应。如果其实已经送到，这里会自动清空。"
   }

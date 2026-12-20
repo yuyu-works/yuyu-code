@@ -380,7 +380,7 @@
     "to": "Handing over to {{agent}}…"
   },
   "connection": {
-    "slow": "Slow connection. Waiting for {{computer}} to answer.",
+    "slow": "Slow connection. Waiting for {{computer}}…",
     "reconnecting": "Connection lost. Reconnecting to {{computer}}…",
     "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself."
   }
