@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
+import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
 import com.anzhiyu.yuyucode.kit.model.holding
 import com.anzhiyu.yuyucode.kit.model.tightest
 
@@ -115,5 +116,7 @@ internal fun resolveComposerTightestLimitWindow(
         window = limit.window, label = limit.label, usedPercent = 100.0, resetsAt = limit.resetsAt,
         state = PlanLimit.State.REACHED, observedAt = lastTurn.endedAt,
     )
-    return listOf(stopped).holding(activeModel).tightest(nowMs) ?: live
+    return listOf(stopped).holding(activeModel).firstOrNull()?.let {
+        CardWindow(it, percent = 100, level = PlanLimitLevel.BAD, reached = true)
+    } ?: live
 }
