@@ -268,9 +268,11 @@ describe('provider URL credentials', () => {
     expect(library.getSecretKey(id)).toBe(apiKey)
 
     await library.update(id, { endpoints: { chat: 'https://other.example' } })
-    const renamed = await library.update(id, { name: 'Moved opaque-key opaque-token blue' })
+    const renamed = await library.update(id, {
+      name: 'Moved opaque-key opaque-token blue fake-key',
+    })
     expect(renamed.key.held).toBe(true)
-    expect(renamed.name).toBe('Moved •••• •••• ••••')
+    expect(renamed.name).toBe('Moved •••• •••• •••• ••••')
     await library.setKey(id, 'new-key')
     expect(library.get(id)?.name).toBe(renamed.name)
   })
@@ -416,8 +418,9 @@ describe('provider test credentials', () => {
 
   async function setup(presetId?: string) {
     const requests: { url: string; auth: string | null; custom: string | null }[] = []
+    const userDataPath = await makeTempDir()
     const library = new ProviderLibrary({
-      userDataPath: await makeTempDir(),
+      userDataPath,
       bundledManifest: {
         ...SAMPLE_MANIFEST,
         presets: [
@@ -444,8 +447,102 @@ describe('provider test credentials', () => {
       apiKey: 'stored-key',
       headers: { 'X-Api-Key': 'stored-header' },
     })
-    return { library, providerId: id, requests }
+    return { library, providerId: id, requests, userDataPath }
   }
+
+  it('restores query credentials only on return to the same origin and protocol', async () => {
+    const { library, providerId, requests, userDataPath } = await setup()
+    const update = (chat: string) => library.update(providerId, { endpoints: { chat } })
+    const query = 'api_key=fixture%2Fquery&token=fixture-token'
+    await update(home + '/v1?region=west&' + query)
+    await update(home + '/v2')
+    expect(library.getForHost(providerId)?.endpoints.chat).toBe(home + '/v2?' + query)
+    for (const chat of [foreign, 'http://relay.example', home + ':8443']) {
+      await update(chat)
+      await library.test({ providerId })
+      expect(library.getForHost(providerId)?.endpoints).toEqual({ chat })
+      expect(requests.pop()).toEqual({ url: chat + '/v1/models', auth: null, custom: null })
+    }
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    expect(await readFile(file, 'utf8')).not.toMatch(/fixture%2Fquery|fixture-token/)
+    expect(JSON.stringify(await library.listForSync())).not.toContain('fixture-token')
+
+    const endpoints = { chat: home + '/v3?region=east', responses: home }
+    expect((await library.update(providerId, { endpoints })).endpoints).toEqual(endpoints)
+    expect(library.getForHost(providerId)?.endpoints).toEqual({
+      ...endpoints,
+      chat: endpoints.chat + '&' + query,
+    })
+    expect(library.getSecretKey(providerId)).toBe('stored-key')
+    expect(library.getForHost(providerId)?.headers).toEqual({ 'X-Api-Key': 'stored-header' })
+    requests.length = 0
+    await library.test({ providerId })
+    expect(requests).toContainEqual({
+      url: endpoints.chat + '&' + query + '/v1/models',
+      auth: 'Bearer stored-key',
+      custom: 'stored-header',
+    })
+    expect(requests).toContainEqual({
+      url: home + '/v1/models',
+      auth: 'Bearer stored-key',
+      custom: 'stored-header',
+    })
+  })
+
+  it.each(['replacement', ''])('honors an explicit returning key of "%s"', async (value) => {
+    const { library, providerId } = await setup()
+    const update = (chat: string) => library.update(providerId, { endpoints: { chat } })
+    await update(home + '?key=fixture-old')
+    const other = foreign + '/v1?key=fixture-other'
+    await update(other)
+    await update(home + '/v1?key=' + value)
+    expect(library.getForHost(providerId)?.endpoints.chat).toBe(home + '/v1?key=' + value)
+    await update(foreign + '/v1')
+    expect.soft(library.getForHost(providerId)?.endpoints.chat).toBe(other)
+    await update(home + '/v2')
+    const url = new URL(library.getForHost(providerId)!.endpoints.chat!)
+    expect(url.searchParams.getAll('key')).toEqual(value ? [value] : [])
+
+    await update(home + '/v1?custom=sk-ant-fixture1234567890')
+    await update(foreign + '/v1')
+    await update(home + '/v1?custom=' + value)
+    const customUrl = new URL(library.getForHost(providerId)!.endpoints.chat!)
+    expect(customUrl.searchParams.getAll('custom')).toEqual([value])
+  })
+
+  it('forgets held query credentials when the provider is removed', async () => {
+    const { library, providerId } = await setup()
+    await library.update(providerId, { endpoints: { chat: home + '?key=fixture-old' } })
+    await library.update(providerId, { endpoints: { chat: foreign } })
+    await library.remove(providerId)
+    await library.create({ id: providerId, name: 'New relay', endpoints: { chat: foreign } })
+    await library.update(providerId, { endpoints: { chat: home } })
+    expect(library.getForHost(providerId)?.endpoints.chat).toBe(home)
+  })
+
+  it('restores local query credentials after synced address changes', async () => {
+    const { library, providerId, userDataPath } = await setup()
+    const provider = await library.update(providerId, {
+      endpoints: { chat: home + '/v1?key=fixture-local' },
+    })
+    await library.test({ providerId })
+    const sync = (chat: string) =>
+      library.syncUpsertStructure({
+        ...provider,
+        kind: 'model_provider',
+        providerKind: provider.kind,
+        endpoints: { chat },
+        models: [...provider.models],
+        needsCredentials: true,
+      })
+    await sync(foreign + '?key=fixture-remote')
+    expect(library.getForHost(providerId)?.endpoints).toEqual({ chat: foreign + '/' })
+    expect.soft(JSON.stringify(await library.listForSync())).not.toContain('fixture-local')
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    expect.soft(await readFile(file, 'utf8')).not.toMatch(/fixture-local|fixture-remote/)
+    await sync(home + '/v2')
+    expect(library.getForHost(providerId)?.endpoints.chat).toBe(home + '/v2?key=fixture-local')
+  })
 
   it.each([undefined, masked])(
     'holds credentials after an origin change with headers %j',
