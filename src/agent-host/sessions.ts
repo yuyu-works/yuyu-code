@@ -33767,16 +33767,6 @@ export class SessionManager {
     const status = this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
     const cachedLimit = reachedLimit(status, model, now)
-    // Bot work sessions receive their limit reading through turnLimited after the failed turn.
-    // Keep the initial failure retryable until that host-side update arrives.
-    if (live.record.origin === 'bot_work' && !cachedLimit) {
-      return {
-        reason: 'failed',
-        endedAt: now,
-        error,
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      }
-    }
     const limit =
       cachedLimit ?? (status ? inferredAgentQuotaLimit(status.limits, model, message, now) : null)
     if (!limit || !status) {

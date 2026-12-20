@@ -3494,6 +3494,7 @@ internal fun planLimitBarName(limit: PlanLimit): String {
 }
 
 private fun planLimitLengthName(limit: PlanLimit): String = when (limit.window) {
+    "quota" -> YuyuStrings.t("Usage")
     "five_hour", "rolling" -> YuyuStrings.t("5h")
     "seven_day", "weekly" -> YuyuStrings.t("7d")
     "monthly" -> YuyuStrings.t("30d")

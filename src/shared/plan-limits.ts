@@ -483,6 +483,7 @@ const OTHER_KINDS: Readonly<Record<string, WindowKind>> = {
   budget: 'budget',
   tool_calls: 'tool_calls',
   usage: 'usage',
+  quota: 'usage',
   unlimited: 'unlimited',
   glm: 'usage',
 }

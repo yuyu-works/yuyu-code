@@ -726,7 +726,12 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     })
     await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
     h.failPrompt(new Error('Usage limit reached'))
-    await vi.waitFor(() => expect(h.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'))
+    await vi.waitFor(() =>
+      expect(h.sessions.summary(sessionId).lastTurn).toMatchObject({
+        reason: 'limit',
+        limit: { resetsAt: null },
+      }),
+    )
     const resetsAt = Date.now() + 100000
     h.sessions.turnLimited(sessionId, fakeAgent('claude-code', 'A'), {
       window: 'seven_day',

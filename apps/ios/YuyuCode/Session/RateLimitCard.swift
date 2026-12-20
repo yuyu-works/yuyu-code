@@ -73,6 +73,7 @@ struct RateLimitCard: View {
     case "five_hour", "5h": String(localized: "5-hour")
     case "seven_day", "7d", "weekly": String(localized: "Weekly")
     case "monthly": String(localized: "Monthly")
+    case "quota": String(localized: "Usage")
     default: resolved.label
     }
   }
@@ -82,6 +83,7 @@ struct RateLimitCard: View {
     case "five_hour", "5h": String(localized: "5-hour limit")
     case "seven_day", "7d", "weekly": String(localized: "Weekly limit")
     case "monthly": String(localized: "Monthly limit")
+    case "quota": String(localized: "Usage limit")
     default: String(localized: "\(resolved.label) limit")
     }
   }

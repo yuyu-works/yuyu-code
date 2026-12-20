@@ -77,7 +77,12 @@ export function FailedTurnActions({
         origin="turn"
         error={error}
       >
-        <BotWorkRetryActions sessionId={sessionId} retrying={retrying} onChoose={retry} />
+        <BotWorkRetryActions
+          sessionId={sessionId}
+          noticeId={entryId}
+          retrying={retrying}
+          onChoose={retry}
+        />
         <ProviderSettingsButton sessionId={sessionId} />
       </FailedActions>
       {failed && (
