@@ -58,7 +58,7 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     await Promise.resolve()
     expect(saved).toEqual([{ text: 'hello' }])
     saveGate.resolve()
-    await vi.runAllTimersAsync()
+    await second.flushIfScheduled()
     expect(coordinator.hasPendingOrInFlight('s1:e1')).toBe(false)
 
     // Matching host echo is absorbed cleanly without clobbering or re-triggering.
