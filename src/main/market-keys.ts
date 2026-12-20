@@ -1066,7 +1066,6 @@ export class MarketKeys {
       await removeEmptiedFile(dirname(file), 'market-keys.json')
       return
     }
-    this.storedPlainText = !encrypted
     const plain = contentsObject(contents)
     const stored: KeysFile = {
       version: VERSION,
@@ -1076,6 +1075,7 @@ export class MarketKeys {
         : plain,
     }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
+    this.storedPlainText = !encrypted
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {

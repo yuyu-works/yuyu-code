@@ -3,6 +3,22 @@ import { sealToken } from './account/store'
 import { desktopCipher, openSecretJson } from './secret-storage'
 
 describe('desktop credential storage', () => {
+  it('rejects new v10 writes only on Linux and still reads existing v10 data', async () => {
+    const bytes = Buffer.from('v10-fixture')
+    const storage = {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => 'gnome_libsecret' as const,
+      encryptStringAsync: async () => bytes,
+      decryptStringAsync: async () => ({ result: 'legacy', shouldReEncrypt: true }),
+    }
+    const linux = desktopCipher(storage, 'linux')
+    await expect(linux.encrypt('new')).rejects.toThrow('keyring')
+    await expect(linux.decrypt(bytes)).resolves.toMatchObject({ result: 'legacy' })
+    for (const platform of ['darwin', 'win32'] as const) {
+      await expect(desktopCipher(storage, platform).encrypt('new')).resolves.toEqual(bytes)
+    }
+  })
+
   it('keeps the file when the backend changes during a read', async () => {
     let downgraded = false
     const cipher = desktopCipher(
