@@ -1,12 +1,13 @@
 // Upstream's text that Yuyu Code says otherwise, beyond Kettu's name, which brandText swaps: the
 // fox, Kettu's picture, where the fish is now, and the orange named after it, the app icon picker
 // Yuyu Code leaves out, the community, a QQ group where Kettu had a WeChat one, where the browser
-// extension's updates come from, the relay version webhooks need, which every yuyu-relay has, and
-// the Kettu version a plugin asks for, which is not Yuyu Code's own. By language, catalog namespace
-// and key path.
+// extension's updates come from, the relay version webhooks need, which every yuyu-relay has, the
+// guide to running a relay, which is on the website, and the Kettu version a plugin asks for, which
+// is not Yuyu Code's own. By language, catalog namespace and key path.
 // A test checks that upstream still has every key, so a key a sync renames or drops shows rather
 // than leaving its text behind.
 
+import { siteUrl } from './brand'
 import {
   ACCOUNT_POINTS,
   BETA_VERIFICATION,
@@ -260,6 +261,7 @@ export const YUYU_STRINGS: Strings = {
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
       'about.wechat.name': 'QQ group',
       'about.wechat.keywords': 'qq group chat community qr code contact',
+      'remote.relay.own.docsUrl': siteUrl('/docs/relay/', 'en'),
     },
   },
   'zh-CN': {
@@ -460,6 +462,7 @@ export const YUYU_STRINGS: Strings = {
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
       'about.wechat.name': 'QQ 群',
       'about.wechat.keywords': 'QQ QQ群 群聊 社区 交流 二维码 qq group community',
+      'remote.relay.own.docsUrl': siteUrl('/docs/relay/', 'zh-CN'),
     },
   },
 }

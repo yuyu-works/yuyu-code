@@ -10,6 +10,7 @@
 </p>
 
 <p>
+  <a href="https://code.anzhiyu.com/docs/relay/">上手指南</a> &nbsp;·&nbsp;
   <a href="./docs/deploy.zh-CN.md">部署指南</a> &nbsp;·&nbsp;
   <a href="./PROTOCOL.md">通信协议</a> &nbsp;·&nbsp;
   <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
@@ -17,9 +18,6 @@
 </p>
 
 </div>
-
-> [!NOTE]
-> 鱼鱼 Code 还没有发布版本，中继也就还没有下载。请照下面的步骤从源码构建。
 
 ## 基于 Kettu 的中继
 
@@ -31,7 +29,15 @@
 
 ## 快速开始
 
-把域名解析到你的服务器，放开 80 和 443 端口。然后在本仓库检出的 `services/relay` 目录里构建镜像并运行：
+在有 systemd 的 Linux 服务器上，把域名解析过来，放开 80 和 443 端口，然后运行：
+
+```sh
+curl -fsSL https://code.anzhiyu.com/relay/install | sudo sh -s -- --domain relay.example.com
+```
+
+它会下载最新的发布、用 `SHA256SUMS` 校验、装好 `yuyu-relay` 服务，再打印中继的链接。把链接粘贴到每台电脑上鱼鱼 Code 的 **设置 › 远程访问 › 中继 › 使用自建中继**，以及手机上的 **通过自建中继发现**。鱼鱼 Code 官网的[上手指南](https://code.anzhiyu.com/docs/relay/)一步步讲了这些。
+
+用 Docker 的话，在本仓库检出的 `services/relay` 目录里构建镜像并运行：
 
 ```sh
 docker build -t yuyu-relay .
@@ -43,7 +49,7 @@ docker run -d --name yuyu-relay --restart unless-stopped \
 docker exec yuyu-relay yuyu-relay link
 ```
 
-把打印出的链接粘贴到鱼鱼 Code 的 **设置 › 远程访问 › 中继 › 自己的中继**。不用 Docker 时，用 `go build -o yuyu-relay ./cmd/yuyu-relay` 构建程序，再把它装成系统服务。这些步骤，以及放在你自己的反向代理后面、只用 IP 地址部署和全部设置，见[部署指南](./docs/deploy.zh-CN.md)。
+安装脚本的选项、从源码构建程序、放在你自己的反向代理后面、只用 IP 地址部署和全部设置，见[部署指南](./docs/deploy.zh-CN.md)。
 
 ## 安全
 

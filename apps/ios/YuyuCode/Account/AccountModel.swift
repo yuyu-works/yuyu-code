@@ -68,6 +68,8 @@ final class AccountModel {
   var websiteURL: URL { core.page("/") }
   /// The website's documentation.
   var docsURL: URL { core.page("/docs/") }
+  /// The website's guide to running a relay of your own.
+  var relayGuideURL: URL { core.page("/docs/relay/") }
   /// The website's list of releases.
   var changelogURL: URL { core.page("/changelog/") }
 

@@ -1036,6 +1036,17 @@
           }
         }
       }
+    },
+    "How to set up your own relay": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如何自建中继"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

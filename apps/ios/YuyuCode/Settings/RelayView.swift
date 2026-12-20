@@ -815,6 +815,9 @@ private struct SelfHostedRelayDiscoverySection: View {
               .fixedSize()
           }
         }
+        OutLink(
+          title: Text("How to set up your own relay", tableName: "Yuyu"), icon: .book,
+          url: app.account.relayGuideURL)
       }
     } header: {
       if saved.isEmpty {
