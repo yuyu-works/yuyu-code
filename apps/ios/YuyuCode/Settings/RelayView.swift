@@ -691,8 +691,8 @@ private struct OfficialRelayRegionSheet: View {
     let rttMs = regions.roundTripMs(origin)
     let fallback = RelayRegionStatus.reachFallback(for: origin, in: app.hosts)
     let label = regions.name(origin, main: main, fallbackRegion: fallback.region, fallbackNames: fallback.names)
-    let videoNode = regions.snapshot.regions.contains {
-      $0.id == app.account.desktopNode?.id && $0.isSponsor && $0.origin == origin
+    let videoNode = regions.snapshot.regions.contains { region in
+      region.isSponsor && region.origin == origin && app.account.desktopNodes.contains { $0.id == region.id }
     }
     return Button {
       guard let regionId, !locked else { return }

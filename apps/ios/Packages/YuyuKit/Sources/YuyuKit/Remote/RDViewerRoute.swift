@@ -133,8 +133,7 @@ extension ClientDataLane {
     }
 
     @Sendable func valid(_ candidate: RDGrant) async -> Bool {
-      guard candidate.node == node, candidate.binding == grant.binding,
-        candidate.account == grant.account, candidate.family == grant.family,
+      guard candidate.sameRoute(as: grant),
         access.allowed(), await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay),
         await regions.rdValid(candidate)
       else { return false }
@@ -171,14 +170,14 @@ extension ClientDataLane {
         guard await valid(current) else { throw original }
         do {
           opened = try await RDRelayDial.open(
-            hostId: hostRelay.id, grant: current, renew: { await regions.rdGrant() },
+            hostId: hostRelay.id, grant: current, renew: { await regions.rdGrant(renewing: $0) },
             valid: valid, changes: regions.changes(),
             onClose: { code in
               onClose(failure.restricted(RDViewerBinding.failure(code: code, node: node), p2p: p2p))
             })
           break
         } catch let close as RelaySocketClosed where attempt == 0 && (close.code == 4401 || close.code == 4403) {
-          guard let refreshed = await regions.rdGrant(refresh: true), await valid(refreshed) else {
+          guard let refreshed = await regions.rdGrant(renewing: current, refresh: true), await valid(refreshed) else {
             throw original
           }
           current = refreshed

@@ -108,7 +108,7 @@ private final class DesktopSocket: RelaySocket {
       let socket = PendingDesktopSocket(duringOpen: opening)
       let attempt = Task {
         try await RDRelayDial.open(
-          hostId: rdHost, grant: vector.grant(), renew: { nil }, valid: { _ in true }, now: { vector.date },
+          hostId: rdHost, grant: vector.grant(), renew: { _ in nil }, valid: { _ in true }, now: { vector.date },
           get: { _, _, _ in rdInfo }, socket: { _, _ in socket }, onClose: { _ in })
       }
       try await waitFor { socket.waiting }
@@ -126,7 +126,7 @@ private final class DesktopSocket: RelaySocket {
       let checked = Mutex(false)
       do {
         let transport = try await RDRelayDial.open(
-          hostId: rdHost, grant: vector.grant(), renew: { nil }, valid: { _ in true }, now: { vector.date },
+          hostId: rdHost, grant: vector.grant(), renew: { _ in nil }, valid: { _ in true }, now: { vector.date },
           get: { origin, path, pin in
             #expect(origin == vector.node.origin && path == "/v1" && pin == vector.node.pin)
             checked.withLock { $0 = true }
@@ -160,7 +160,7 @@ private final class DesktopSocket: RelaySocket {
       (vector.grant("kr1.synthetic"), rdInfo),
     ] {
       let transport = try? await RDRelayDial.open(
-        hostId: rdHost, grant: grant, renew: { nil }, valid: { _ in true }, now: { vector.date },
+        hostId: rdHost, grant: grant, renew: { _ in nil }, valid: { _ in true }, now: { vector.date },
         get: { _, _, _ in info },
         socket: { _, _ in
           Issue.record("An unauthorized socket was opened")
@@ -178,7 +178,11 @@ private final class DesktopSocket: RelaySocket {
     let socket = DesktopSocket()
     let closed = Mutex<[Int?]>([])
     let transport = try await RDRelayDial.open(
-      hostId: rdHost, grant: vector.grant(), renew: { next }, valid: { _ in true },
+      hostId: rdHost, grant: vector.grant(),
+      renew: { old in
+        #expect(old.token == vector.token)
+        return next
+      }, valid: { _ in true },
       now: { vector.date.addingTimeInterval(3570) }, get: { _, _, _ in rdInfo }, socket: { _, _ in socket },
       onClose: { code in closed.withLock { $0.append(code) } })
     defer { transport.close() }
@@ -206,7 +210,7 @@ private final class DesktopSocket: RelaySocket {
       let next = try vector.renewed()
       let transport = try await RDRelayDial.open(
         hostId: rdHost, grant: vector.grant(),
-        renew: {
+        renew: { _ in
           if change == "expired" {
             clock.set(vector.grant().expiresAt)
             return next

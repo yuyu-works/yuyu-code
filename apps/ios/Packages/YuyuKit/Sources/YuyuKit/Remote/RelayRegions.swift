@@ -111,8 +111,8 @@ public struct RegionList: Hashable, Sendable {
   public var regions: [ListedRegion]
   /// Signed official UDP STUN servers (`host:port` or `[ipv6]:port`; ZERO TURN).
   public var stun: [String]
-  /// Parsed from the original signed entries. Only this device's live main-relay view can authorize it.
-  var rdNode: RDNode?
+  /// Parsed from the original signed entries. Only this device's live main-relay view can authorize them.
+  var rdCandidates: [RDCandidate] = []
 
   public init(serial: Int, regions: [ListedRegion], stun: [String] = []) {
     self.serial = serial
@@ -525,7 +525,7 @@ public enum RelayRegions {
     }
     var list = RegionList(serial: serial, regions: kept, stun: keptStun)
     if sponsors {
-      list.rdNode = RDNode.parse(entries: entries, kept: kept, main: main)
+      list.rdCandidates = RDCandidate.parse(entries: entries, kept: kept, main: main)
     }
     return list
   }

@@ -5,10 +5,12 @@ import YuyuKit
 // the switch that leaves shared ones out, and where a Pro plan given for a shared node shows.
 
 extension AccountModel {
-  var desktopNode: RDNode? {
-    guard showsSponsorNodes, isSignedIn, relayOn, !officialNodesOnly else { return nil }
-    return regionStatus.snapshot.rdNode
+  var desktopNodes: [RDNode] {
+    guard showsSponsorNodes, isSignedIn, relayOn, !officialNodesOnly else { return [] }
+    return regionStatus.snapshot.rdNodes
   }
+
+  var desktopNode: RDNode? { desktopNodes.first }
 
   func desktopNode(for host: HostModel) -> RDNode? {
     guard host.state.isConnected, host.features.contains(rdRelayFeature),

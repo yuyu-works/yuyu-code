@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -11,6 +12,9 @@ private struct RDExample: Decodable {
   let token: String
   let ordinary: String
   let sponsors: SignedRegionList
+  let multiSponsors: SignedRegionList
+  let secondToken: String
+  var secondId: String { "s-5e6f7a8b" }
   let now: Int
   var date: Date { Date(timeIntervalSince1970: Double(now) / 1000) }
   var keys: [String: String] { [sponsors.key: regionKey] }
@@ -23,6 +27,7 @@ private final class RDCloud: Sendable {
     var sponsors: JSONValue? = RDExample.shared.sponsors.json
     var status = 200
     var token = RDExample.shared.token
+    var secondToken = RDExample.shared.secondToken
     var exchanges = 0
     var catalogs = 0
     var now = RDExample.shared.date
@@ -33,7 +38,7 @@ private final class RDCloud: Sendable {
   let example = RDExample.shared
   let main = "https://relay.example.test"
 
-  func connected(file: URL? = nil) async -> (RelayRegionService, YuyuAccount) {
+  func connected(file: URL? = nil, extraKeys: [String: String] = [:]) async -> (RelayRegionService, YuyuAccount) {
     let service = AccountService(
       base: login.base,
       fetch: { [self] request in
@@ -43,12 +48,15 @@ private final class RDCloud: Sendable {
         #expect(url.query == "rd=1")
         let value = state.withLock { s in
           s.exchanges += 1
-          return s.token
+          return (s.token, s.secondToken, s.now)
         }
-        let end = JSONValue.int(example.now + 3_600_000)
+        let end = JSONValue.int(Int(value.2.timeIntervalSince1970 * 1000) + 3_600_000)
         let body: JSONValue = [
           "token": "kr1.main", "expiresAt": end,
-          "nodeTokens": .object([example.regionId: ["token": .string(value), "expiresAt": end]]),
+          "nodeTokens": .object([
+            example.regionId: ["token": .string(value.0), "expiresAt": end],
+            example.secondId: ["token": .string(value.1), "expiresAt": end],
+          ]),
         ]
         return (
           try JSONEncoder().encode(body),
@@ -60,7 +68,8 @@ private final class RDCloud: Sendable {
       client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
     _ = await account.signIn { [login] in login.approve($0) }
     let regions = RelayRegionService(
-      main: main, keys: example.keys, file: file, accessToken: { _ in nil },
+      main: main, keys: example.keys.merging(extraKeys) { current, _ in current }, file: file,
+      accessToken: { _ in nil },
       exchange: { throw AccountNotSignedIn() },
       fetch: { [self] request in
         let url = request.url!
@@ -92,7 +101,7 @@ private final class RDCloud: Sendable {
     let cloud = RDCloud()
     let example = cloud.example
     let list = try #require(RelayRegions.verify(example.sponsors, main: cloud.main, keys: example.keys, sponsors: true))
-    let node = try #require(list.rdNode)
+    let node = try #require(list.rdCandidates.first?.node)
     #expect(node.id == example.regionId)
     #expect(node.origin == "https://192.0.2.4:35443")
     #expect(node.maxStreams == 3)
@@ -116,27 +125,178 @@ private final class RDCloud: Sendable {
       body["regions"] = .array([.object(first.merging(changes) { _, new in new })] + extra)
       return RelayRegions.list(.object(body), main: cloud.main, sponsors: true)
     }
-    #expect(list(["group": "official"])?.rdNode == nil)
+    #expect(list(["group": "official"])?.rdCandidates.isEmpty == true)
     #expect(list(["group": "official"])?.regions.first?.group == .community)
-    #expect(list(["operator": "host"])?.rdNode == nil)
-    #expect(list(["state": "draining"])?.rdNode == nil)
-    #expect(list(["id": "main"])?.rdNode == nil)
-    #expect(list(["pin": "bad"])?.rdNode == nil)
-    #expect(list(["url": "https://example.test:34443"])?.rdNode == nil)
-    #expect(list([:], extra: [["id": .string(cloud.example.regionId)]])?.rdNode == nil)
-    #expect(list([:], extra: [["rd": .null]])?.rdNode == nil)
+    #expect(list(["operator": "host"])?.rdCandidates.isEmpty == true)
+    #expect(list(["state": "draining"])?.rdCandidates.isEmpty == true)
+    #expect(list(["id": "main"])?.rdCandidates.isEmpty == true)
+    #expect(list(["pin": "bad"])?.rdCandidates.isEmpty == true)
+    #expect(list(["url": "https://example.test:34443"])?.rdCandidates.isEmpty == true)
+    #expect(list([:], extra: [["id": .string(cloud.example.regionId)]])?.rdCandidates.isEmpty == true)
+    #expect(list([:], extra: [["rd": .null]])?.rdCandidates.first?.node.id == cloud.example.regionId)
     let invalid: [JSONObject] = [
+      ["load": 101], ["load": -1], ["load": 1.5], ["load": "0"], ["load": .null], ["webOrigin": .null],
       ["v": 2], ["generation": 0], ["generation": 9_007_199_254_740_992], ["generation": 1.5],
       ["port": 443], ["port": 34443], ["port": 65536], ["maxStreams": 0], ["maxStreams": 2_147_483_648],
     ]
     for change in invalid {
       let parsed = list(["rd": .object(marker.merging(change) { _, new in new })])
-      #expect(parsed?.rdNode == nil)
+      #expect(parsed?.rdCandidates.isEmpty == true)
       #expect(parsed?.regions.count == 1)
     }
     var large = marker
     large["generation"] = 4_294_967_297
-    #expect(list(["rd": .object(large)])?.rdNode?.generation == 4_294_967_297)
+    #expect(list(["rd": .object(large)])?.rdCandidates.first?.node.generation == 4_294_967_297)
+  }
+
+  @Test func isolatesMarkerErrorsButRejectsBothEndsOfACollision() throws {
+    let cloud = RDCloud()
+    let data = try #require(Data(base64URL: cloud.example.multiSponsors.payload))
+    let json = try JSONDecoder().decode(JSONValue.self, from: data)
+    var body = try #require(json.objectValue)
+    guard case .array(let entries) = body["regions"], entries.count == 2,
+      let second = entries[1].objectValue, let marker = second["rd"]?.objectValue
+    else { Issue.record("Missing example"); return }
+    func list(_ changes: JSONObject) throws -> RegionList {
+      body["regions"] = .array([entries[0], .object(second.merging(changes) { _, new in new })])
+      return try #require(RelayRegions.list(.object(body), main: cloud.main, sponsors: true))
+    }
+    let invalid = try list(["rd": .object(marker.merging(["load": 101]) { _, new in new })])
+    #expect(invalid.regions.count == 2)
+    #expect(invalid.rdCandidates.map { $0.node.id } == [cloud.example.regionId])
+    let ordinary = try list(["url": "https://192.0.2.4:35443"])
+    #expect(ordinary.regions.count == 2)
+    #expect(ordinary.rdCandidates.isEmpty)
+    let dedicated = try list([
+      "url": "https://192.0.2.4:36443",
+      "rd": .object(marker.merging(["port": 35443]) { _, new in new }),
+    ])
+    #expect(dedicated.regions.count == 2)
+    #expect(dedicated.rdCandidates.isEmpty)
+  }
+
+  @Test func ranksMeasuredPathsBeforeUnknownThenUsesScoreAndId() throws {
+    let cloud = RDCloud()
+    let example = cloud.example
+    let list = try #require(
+      RelayRegions.verify(example.multiSponsors, main: cloud.main, keys: example.keys, sponsors: true))
+    #expect(list.regions.count == 2)
+    let candidates = list.rdCandidates
+    try #require(candidates.count == 2)
+    let first = candidates[0]
+    let second = candidates[1]
+    #expect(first.load == 65)
+    #expect(second.load == 8)
+    func best(_ a: Int?, _ b: Int?) -> RDNode? {
+      RDCandidate.ranked([second, first]) { $0 == first.origin ? a : b }.first?.node
+    }
+    #expect(best(nil, nil) == second.node)
+    #expect(best(500, nil) == first.node)
+    #expect(best(10, 123) == second.node)
+    #expect(best(10, 124) == first.node)
+    let penalized = RDCandidate(node: second.node, origin: second.origin, penaltyMs: 115, load: second.load)
+    #expect(RDCandidate.ranked([penalized, first]) { _ in nil }.first?.node == first.node)
+  }
+
+  @Test func renewalAndRefusalRetryStayWithThePreparedNode() async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    let prepared = try #require(await regions.rdGrant())
+    cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json }
+    let preferred = try #require(await regions.rdGrant())
+    #expect(preferred.node != prepared.node)
+    #expect(await regions.snapshot.rdNodes == [preferred.node, prepared.node])
+    func rotate(_ offset: Int) throws {
+      let issued = cloud.example.now + offset
+      let claims: JSONValue = [
+        "k": "k1", "n": .string(prepared.node.id), "a": .string(prepared.account), "f": .string(prepared.family),
+        "i": .int(issued), "e": .int(issued + 3_600_000), "rd": .int(Int(prepared.node.generation)),
+      ]
+      let payload = try JSONEncoder().encode(claims).base64URL
+      cloud.state.withLock {
+        $0.token = "kr2.\(payload).\(Data(repeating: 1, count: 64).base64URL)"
+        $0.now = cloud.example.date.addingTimeInterval(Double(offset) / 1000)
+      }
+    }
+    try rotate(1_000)
+    let retried = try #require(await regions.rdGrant(renewing: prepared, refresh: true))
+    #expect(retried.node == prepared.node)
+    #expect(retried.binding == prepared.binding)
+    #expect(await regions.rdGrant(renewing: retried, refresh: true) == nil)
+    try rotate(3_540_000)
+    let renewed = try #require(await regions.rdGrant(renewing: retried))
+    #expect(renewed.node == prepared.node)
+    #expect(renewed.binding == prepared.binding)
+    #expect(renewed.expiresAt > retried.expiresAt)
+    try rotate(7_080_000)
+    let again = try #require(await regions.rdGrant(renewing: renewed))
+    #expect(again.binding == prepared.binding)
+    #expect(again.expiresAt > renewed.expiresAt)
+  }
+
+  @Test func forwardedListsCanOnlyNarrowTheLiveSet() async throws {
+    let cloud = RDCloud()
+    let key = Curve25519.Signing.PrivateKey()
+    let (regions, _) = await cloud.connected(extraKeys: ["test": key.publicKey.rawRepresentation.base64URL])
+    let first = try #require(await regions.rdGrant())
+    cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json }
+    let second = try #require(await regions.rdGrant())
+    func forward(_ catalog: SignedRegionList, serial: Int) async throws {
+      let data = try #require(Data(base64URL: catalog.payload))
+      let json = try JSONDecoder().decode(JSONValue.self, from: data)
+      var body = try #require(json.objectValue)
+      body["serial"] = .int(serial)
+      let payload = try JSONEncoder().encode(body).base64URL
+      let signature = try key.signature(for: Data((RelayRegions.sponsorContext + payload).utf8)).base64URL
+      let list = SignedRegionList(key: "test", payload: payload, signature: signature)
+      await regions.hostSponsors("h", message: ["type": "relay.sponsors", "list": list.json, "regions": []])
+    }
+    try await forward(cloud.example.sponsors, serial: 1_797_500_001)
+    #expect(await regions.rdValid(first))
+    #expect(await !regions.rdValid(second))
+    try await forward(cloud.example.multiSponsors, serial: 1_797_500_002)
+    // The older main response still contains both markers.
+    #expect(await regions.rdGrant() == nil)
+    #expect(await regions.snapshot.rdNodes == [first.node])
+    #expect(await regions.rdValid(first))
+    #expect(await !regions.rdValid(second))
+  }
+
+  @Test func picksTheLowerLoadOfTwoSignedNodesWithMatchingTokens() async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json }
+    let grant = try #require(await regions.rdGrant())
+    #expect(grant.node.id == cloud.example.secondId)
+    #expect(grant.node.generation == 12)
+    #expect(grant.token == cloud.example.secondToken)
+    #expect(await regions.snapshot.rdNode == grant.node)
+    cloud.state.withLock { $0.secondToken = cloud.example.token }
+    let fallback = try #require(await regions.rdGrant())
+    #expect(fallback.node.id == cloud.example.regionId)
+    #expect(fallback.token == cloud.example.token)
+    #expect(await !regions.rdValid(grant))
+    #expect(await regions.snapshot.rdNodes == [fallback.node])
+  }
+
+  @Test func withdrawingOneMarkerOnlyInvalidatesItsViewers() async throws {
+    let cloud = RDCloud()
+    let (regions, _) = await cloud.connected()
+    let first = try #require(await regions.rdGrant())
+    cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json }
+    let second = try #require(await regions.rdGrant())
+    #expect(await regions.rdValid(first))
+    cloud.state.withLock { $0.sponsors = cloud.example.sponsors.json }
+    let remaining = try #require(await regions.rdGrant())
+    #expect(remaining.binding == first.binding)
+    #expect(await regions.rdGrant(renewing: second) == nil)
+    #expect(await regions.rdValid(first))
+    #expect(await !regions.rdValid(second))
+    cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json }
+    let restored = try #require(await regions.rdGrant())
+    #expect(restored.node == second.node)
+    #expect(restored.binding != second.binding)
+    #expect(await !regions.rdValid(second))
   }
 
   @Test func rechecksAtMainAndDropsWithdrawnOrDiskOnlyViews() async throws {
@@ -231,12 +391,13 @@ extension TestHost {
 }
 
 extension RDRegionTests {
-  @Test(arguments: ["old-host", "old-catalog", "decline", "capacity", "policy", "direct"])
+  @Test(arguments: ["old-host", "old-catalog", "decline", "capacity", "two-nodes", "policy", "direct"])
   func preparesOnlyAfterFallbackAndConsent(_ mode: String) async throws {
     let cloud = RDCloud()
     let (regions, account) = await cloud.connected()
     let id = try #require(account.pairingAccount.id)
     if mode == "old-catalog" { cloud.state.withLock { $0.sponsors = nil } }
+    if mode == "two-nodes" { cloud.state.withLock { $0.sponsors = cloud.example.multiSponsors.json } }
     if mode == "policy" { await regions.setOfficialOnly(true) }
     let host = TestHost()
     await host.advertiseDesktopNode(cloud.main)
@@ -271,7 +432,8 @@ extension RDRegionTests {
       #expect(cloud.state.withLock { $0.exchanges } == 0)
     } else {
       let prompts = Mutex(0)
-      let viewer = RemoteDesktopBinarySession.open(via: control) { _ in
+      let viewer = RemoteDesktopBinarySession.open(via: control) { node in
+        if mode == "two-nodes" { #expect(node.id == cloud.example.secondId) }
         prompts.withLock { $0 += 1 }
         return mode != "decline"
       }
@@ -282,11 +444,16 @@ extension RDRegionTests {
       }
       #expect(failure != nil)
       if mode == "capacity" { #expect(failure?.relay == .streams(3)) }
+      if mode == "two-nodes" { #expect(failure?.relay == .streams(5)) }
       if mode == "old-host" { #expect(failure?.relay == .updateHost) }
-      #expect(prompts.withLock { $0 } == (["decline", "capacity"].contains(mode) ? 1 : 0))
+      #expect(prompts.withLock { $0 } == (["decline", "capacity", "two-nodes"].contains(mode) ? 1 : 0))
     }
     let preparations = await host.desktopPreparations
-    #expect(preparations.count == (mode == "capacity" ? 1 : 0))
+    #expect(preparations.count == (["capacity", "two-nodes"].contains(mode) ? 1 : 0))
+    if mode == "two-nodes" {
+      #expect(preparations.first?["regionId"]?.stringValue == cloud.example.secondId)
+      #expect(preparations.first?["generation"]?.intValue == 12)
+    }
     await control.stop()
   }
 }

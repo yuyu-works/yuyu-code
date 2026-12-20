@@ -6,7 +6,7 @@ enum RDRelayDial {
   static let feature = "rd-relay-v1"
 
   static func open(
-    hostId: String, grant: RDGrant, renew: @escaping @Sendable () async -> RDGrant?,
+    hostId: String, grant: RDGrant, renew: @escaping @Sendable (RDGrant) async -> RDGrant?,
     valid: @escaping @Sendable (RDGrant) async -> Bool, changes: AsyncStream<Void>? = nil,
     now: @escaping @Sendable () -> Date = { Date() },
     get: @Sendable (String, String, String) async throws -> RelayPin.PinnedHTTPResponse = {
@@ -82,7 +82,7 @@ private final class RDRelayTransport: Transport {
   deinit { close() }
 
   func join(
-    grant: RDGrant, renew: @escaping @Sendable () async -> RDGrant?,
+    grant: RDGrant, renew: @escaping @Sendable (RDGrant) async -> RDGrant?,
     valid: @escaping @Sendable (RDGrant) async -> Bool, changes: AsyncStream<Void>?
   ) async throws {
     if let changes {
@@ -147,8 +147,8 @@ private final class RDRelayTransport: Transport {
             guard (try? await Task.sleep(for: .seconds(delay))) != nil else { return }
           }
           guard !Task.isCancelled, old.expiresAt > now(), await valid(old),
-            let next = await renew(), next.node == old.node, next.binding == old.binding, next.account == old.account,
-            next.family == old.family, next.expiresAt > old.expiresAt, next.usable(at: now()),
+            let next = await renew(old), next.sameRoute(as: old), next.expiresAt > old.expiresAt,
+            next.usable(at: now()),
             await valid(next), !Task.isCancelled,
             let message = try? JSONEncoder().encode(["type": "token", "token": next.token]),
             self?.replace(next, message: message) == true
