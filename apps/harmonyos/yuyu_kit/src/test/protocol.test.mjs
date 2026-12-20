@@ -1,0 +1,965 @@
+// End-to-end protocol verification for @yuyu/kit against Kettu's 4 shared test vector suites.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  bytesEqual,
+  connectSocketPath,
+  currentCryptoPrimitives,
+  decodeBase64Url,
+  decodeHex,
+  decodePairing,
+  decodeSealedEnvelope,
+  DUAL_RELAY_PAIRING_VERSION,
+  encodeBase64Url,
+  encodeHex,
+  encodePairing,
+  EncryptedChannel,
+  HostConnection,
+  groupInboxSessions,
+  groupPairCode,
+  isShortPairingCode,
+  linkPairingCode,
+  NoiseHandshake,
+  normalizeShortPairingCode,
+  openPush,
+  pairCode,
+  pairingLink,
+  parseDeviceToRelay,
+  parseHostToRelay,
+  parsePairingLink,
+  parseHostWelcome,
+  parsePushRequest,
+  parseRelayHosts,
+  parseRelayInfo,
+  parseRelayToHost,
+  pushRequestText,
+  pushTag,
+  redeemShortPairingCode,
+  relayHostId,
+  relayList,
+  relaySocketUrl,
+  trustedRelay,
+  relayRefusal,
+  sealPushBytes,
+  signInText,
+  signRelayChallenge,
+  codeLanguageFromFence,
+  codeLanguageFromPath,
+  tokenizeCodeLine,
+  utf8Decode,
+  utf8Encode,
+  verifyRelaySignature,
+} from '../main/ets/index.ts';
+
+test('Harmony relay delivers the first binary frame and close after joining', async () => {
+  const listeners = new Map();
+  const ws = {
+    on(event, handler) { listeners.set(event, handler); },
+    async connect() { return true; },
+  };
+  const source = readFileSync(new URL('../main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  const createDialer = new Function('webSocket', 'relaySocketUrl', 'connectSocketPath',
+    stripTypeScriptTypes(source) + '\nreturn new HarmonyTransportDialer();');
+  const dialer = createDialer({ createWebSocket: () => ws }, relaySocketUrl, connectSocketPath);
+  const joining = dialer.dialRelay('https://relay.example', 'test-host', null);
+  listeners.get('message')(null, '{"type":"joined"}');
+  listeners.get('message')(null, Uint8Array.of(42).buffer);
+  const transport = await joining;
+  const frames = [];
+  const closures = [];
+  transport.onFrame(frame => frames.push(...frame));
+  transport.onClose(code => closures.push(code));
+  listeners.get('message')(null, Uint8Array.of(43).buffer);
+  listeners.get('close')(null, { code: 1001 });
+  assert.deepEqual(frames, [42, 43]);
+  assert.deepEqual(closures, [1001]);
+});
+
+async function liveHostFixture({ pairing = true, route = 'direct', rejectHello = false, relayUrl = 'https://yuyu-code-relay.anzhiyu.com' } = {}) {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const deviceKey = await crypto.generateX25519KeyPair();
+  const secret = crypto.randomBytes(32);
+  const handshake = await NoiseHandshake.create({
+    role: 'responder', pattern: pairing ? 'IKpsk1' : 'IK', staticKey: hostKey,
+    ...(pairing ? { psk: secret } : {}),
+  });
+  const messages = [];
+  const received = [];
+  const disconnected = [];
+  const tokens = [];
+  let frameHandler;
+  let hostChannel;
+  let verification;
+  let tokenCalls = 0;
+  let closed = false;
+  let verifiedResolve;
+  const verified = new Promise(resolve => { verifiedResolve = resolve; });
+  let messageResolve;
+  const messageReceived = new Promise(resolve => { messageResolve = resolve; });
+  let acknowledgedResolve;
+  const acknowledged = new Promise(resolve => { acknowledgedResolve = resolve; });
+  const transport = {
+    onFrame(handler) { frameHandler = handler; },
+    onClose() {},
+    close() { closed = true; },
+    async send(frame) {
+      if (!handshake.finished) {
+        await handshake.readMessage(frame);
+        const reply = await handshake.writeMessage();
+        hostChannel = new EncryptedChannel(await handshake.split(), {
+          write(bytes) { frameHandler(bytes); },
+          message(message) {
+            messages.push(message.value);
+            if (message.value.type === 'ack') acknowledgedResolve();
+          },
+          end(error) { throw error; },
+        });
+        frameHandler(reply);
+      } else {
+        await hostChannel.receive(frame);
+        if (messages.at(-1)?.type === 'hello') {
+          const welcome = rejectHello ? { type: 'closing', reason: 'rejected' } : {
+            type: 'welcome', protocol: 4,
+            host: { name: 'Test desktop', platform: 'linux', version: '1.0.0' },
+            device: { id: 'device-1', name: 'Phone' }, role: 'owner', terminal: false,
+            features: [], addresses: [],
+          };
+          await hostChannel.send({ kind: 'json', value: welcome });
+        }
+      }
+    },
+  };
+  const dialer = {
+    async dialDirect() {
+      if (route !== 'direct') throw new Error('LAN unavailable');
+      return transport;
+    },
+    async dialRelay(url, id, token, onDrain, expectedPin) { tokens.push({ url, id, token, expectedPin }); return transport; },
+  };
+  const connection = new HostConnection(dialer, {
+    appVersion: '1.0.0', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    async getRelayToken() { tokenCalls++; return 'account-token'; },
+  }, {
+    onReceive(json) { received.push(JSON.parse(json)); messageResolve(); },
+    onDisconnect(error) { disconnected.push(error); },
+    onVerificationCode(code) { verification = code; verifiedResolve(); },
+  });
+  const payload = {
+    version: 2, hostKey: hostKey.publicKey, secret,
+    addresses: [{ host: '127.0.0.1', port: 12345 }],
+    relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [relayUrl] },
+  };
+  return {
+    connection, payload, deviceKey, messages, received, disconnected, tokens, handshake,
+    verified, messageReceived, acknowledged,
+    verification: () => verification, tokenCalls: () => tokenCalls, closed: () => closed,
+    send: (value) => hostChannel.send({ kind: 'json', value }),
+  };
+}
+
+test('live pairing uses the handshake hash and waits for both local comparison and host welcome', { timeout: 5000 }, async (t) => {
+  const fixture = await liveHostFixture();
+  t.after(() => fixture.connection.disconnect());
+  let paired = false;
+  const result = fixture.connection.pair(fixture.payload, fixture.deviceKey).then(host => {
+    paired = true;
+    return host;
+  });
+  await fixture.verified;
+  assert.equal(paired, false);
+  assert.equal(fixture.verification(), await linkPairingCode(fixture.handshake.handshakeHash));
+  assert.equal(fixture.messages[0].type, 'hello');
+  assert.equal(fixture.messages[0].client.kind, 'harmonyos');
+  // The hello carries exactly the features the client implements, pairing or reconnecting.
+  assert.deepEqual(fixture.messages[0].features, [
+    'image-refs',
+    'tool-digests',
+    'tool-output-append',
+    'response-stream',
+    'device-list-watch',
+  ]);
+  assert.equal(fixture.tokenCalls(), 0);
+  fixture.connection.confirmPairing(true);
+  const host = await result;
+  assert.equal(host.route, 'direct');
+  assert.equal(host.name, 'Test desktop');
+  assert.equal('secret' in host, false);
+  await fixture.connection.send('{"type":"request","id":1,"method":"sessions.list"}');
+  assert.equal(fixture.messages.at(-1).method, 'sessions.list');
+  await fixture.send({ type: 'response', id: 1, result: [] });
+  await fixture.messageReceived;
+  await fixture.acknowledged;
+  assert.deepEqual(fixture.received, [{ type: 'response', id: 1, result: [] }]);
+  assert.deepEqual(fixture.messages.at(-1), { type: 'ack', received: 1 });
+  assert.equal(fixture.messages.some(message => message.type === 'pair-confirm'), false);
+  fixture.connection.disconnect();
+  await assert.rejects(fixture.connection.send('{}'), /Disconnected/);
+  assert.equal(fixture.disconnected.length, 1);
+});
+
+test('live pairing rejects host refusal and a mismatched verification code', { timeout: 5000 }, async (t) => {
+  const refused = await liveHostFixture({ rejectHello: true });
+  await assert.rejects(refused.connection.pair(refused.payload, refused.deviceKey), /rejected/);
+  assert.equal(refused.closed(), true);
+  const mismatch = await liveHostFixture();
+  t.after(() => mismatch.connection.disconnect());
+  const result = mismatch.connection.pair(mismatch.payload, mismatch.deviceKey);
+  const rejection = assert.rejects(result, /verification rejected/);
+  await mismatch.verified;
+  mismatch.connection.confirmPairing(false);
+  await rejection;
+  assert.equal(mismatch.closed(), true);
+});
+
+test('IK reconnect reports relay route and obtains account tokens only for trusted Yuyu Code origins', async () => {
+  for (const url of ['https://yuyu-code-relay.anzhiyu.com', 'https://yuyu-code-relay-eu.anzhiyu.com', 'https://custom.example',
+    'https://relay.kettu.sh', 'https://code.anzhiyu.com', 'https://other.anzhiyu.com',
+    'https://yuyu-code-relay.anzhiyu.com.attacker.example', 'http://yuyu-code-relay.anzhiyu.com']) {
+    const fixture = await liveHostFixture({ pairing: false, route: 'relay', relayUrl: url });
+    const key = encodeBase64Url(fixture.payload.hostKey);
+    const host = await fixture.connection.connect({
+      id: key, hostKey: key, name: 'Saved', platform: 'linux', version: '1', route: 'direct',
+      addresses: fixture.payload.addresses, relay: fixture.payload.relay,
+    }, fixture.deviceKey);
+    assert.equal(host.route, 'relay');
+    const trusted = url === 'https://yuyu-code-relay.anzhiyu.com' || url === 'https://yuyu-code-relay-eu.anzhiyu.com';
+    assert.equal(fixture.tokenCalls(), trusted ? 1 : 0);
+    assert.equal(fixture.tokens[0].token, trusted ? 'account-token' : null);
+    assert.equal(fixture.verification(), undefined);
+    fixture.connection.disconnect();
+  }
+});
+
+test('EncryptedChannel reports asynchronous transport write failure to the sender', async () => {
+  const failure = new Error('socket write failed');
+  const ends = [];
+  const channel = new EncryptedChannel({ send: { async encrypt(data) { return data; } } }, {
+    async write() { throw failure; }, message() {}, end(error) { ends.push(error); },
+  });
+  await assert.rejects(channel.send({ kind: 'json', value: { type: 'hello' } }), /socket write failed/);
+  assert.deepEqual(ends, [failure]);
+});
+
+test('v3 pairing passes its explicit relay pin without requesting an account token', async t => {
+  const fixture = await liveHostFixture({ route: 'relay' });
+  t.after(() => fixture.connection.disconnect());
+  fixture.payload.addresses = [];
+  fixture.payload.version = 3;
+  fixture.payload.relay.urls = ['https://192.0.2.10:7443'];
+  fixture.payload.relay.pin = encodeBase64Url(new Uint8Array(32));
+  const payload = parsePairingLink(pairingLink(fixture.payload));
+  const pairing = fixture.connection.pair(payload, fixture.deviceKey);
+  await fixture.verified;
+  fixture.connection.confirmPairing(true);
+  const host = await pairing;
+  assert.equal(host.route, 'relay');
+  assert.equal(fixture.tokens[0].expectedPin, payload.relay.pin);
+  assert.equal(fixture.tokens[0].token, null);
+  assert.equal(fixture.tokenCalls(), 0);
+});
+
+test('malformed welcomes cannot create a paired host', () => {
+  for (const welcome of [null, {}, { type: 'welcome', protocol: 99 },
+    { type: 'welcome', protocol: 4, host: { name: '', platform: 'linux', version: '1' } }]) {
+    assert.throws(() => parseHostWelcome(welcome, {}), /Invalid host welcome/);
+  }
+});
+
+test('cancelling during dial closes the late socket and cannot complete pairing', async () => {
+  let resolveDial;
+  let closed = false;
+  const dialed = new Promise(resolve => { resolveDial = resolve; });
+  const crypto = currentCryptoPrimitives();
+  const connection = new HostConnection({ dialDirect: () => dialed }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+  }, { onReceive() {}, onVerificationCode() { assert.fail('Unexpected verification'); }, onDisconnect() {} });
+  const result = connection.pair({
+    version: 1, hostKey: new Uint8Array(32), secret: new Uint8Array(32),
+    addresses: [{ host: '127.0.0.1', port: 1234 }],
+  }, await crypto.generateX25519KeyPair());
+  const rejected = assert.rejects(result, /Disconnected/);
+  connection.disconnect();
+  resolveDial({ close() { closed = true; } });
+  await rejected;
+  assert.equal(closed, true);
+});
+
+const testDir = dirname(fileURLToPath(import.meta.url));
+const readVector = (name) => JSON.parse(readFileSync(resolve(testDir, 'vectors', name), 'utf8'));
+
+test('Noise_IK and Noise_IKpsk1 match shared noise-vectors.json byte-for-byte', async () => {
+  const { vectors } = readVector('noise-vectors.json');
+  const crypto = currentCryptoPrimitives();
+
+  for (const vec of vectors) {
+    const pattern = vec.protocol_name.includes('IKpsk1') ? 'IKpsk1' : 'IK';
+    const initStatic = await crypto.importX25519KeyPair(decodeHex(vec.init_static));
+    const initEphemeral = await crypto.importX25519KeyPair(decodeHex(vec.init_ephemeral));
+    const respStatic = await crypto.importX25519KeyPair(decodeHex(vec.resp_static));
+    const respEphemeral = await crypto.importX25519KeyPair(decodeHex(vec.resp_ephemeral));
+
+    assert.equal(encodeHex(respStatic.publicKey), vec.init_remote_static);
+
+    const initiator = await NoiseHandshake.create({
+      pattern,
+      role: 'initiator',
+      staticKey: initStatic,
+      ephemeral: initEphemeral,
+      remoteStaticKey: decodeHex(vec.init_remote_static),
+      prologue: decodeHex(vec.init_prologue),
+      psk: vec.init_psks ? decodeHex(vec.init_psks[0]) : undefined,
+    });
+    const responder = await NoiseHandshake.create({
+      pattern,
+      role: 'responder',
+      staticKey: respStatic,
+      ephemeral: respEphemeral,
+      prologue: decodeHex(vec.resp_prologue),
+      psk: vec.resp_psks ? decodeHex(vec.resp_psks[0]) : undefined,
+      accept: (pub) => bytesEqual(pub, initStatic.publicKey),
+    });
+
+    // Handshake message 1: initiator -> responder
+    const m1 = await initiator.writeMessage(decodeHex(vec.messages[0].payload));
+    assert.equal(encodeHex(m1), vec.messages[0].ciphertext);
+    const p1 = await responder.readMessage(m1);
+    assert.equal(encodeHex(p1), vec.messages[0].payload);
+
+    // Handshake message 2: responder -> initiator
+    const m2 = await responder.writeMessage(decodeHex(vec.messages[1].payload));
+    assert.equal(encodeHex(m2), vec.messages[1].ciphertext);
+    const p2 = await initiator.readMessage(m2);
+    assert.equal(encodeHex(p2), vec.messages[1].payload);
+
+    assert.equal(encodeHex(initiator.handshakeHash), vec.handshake_hash);
+    assert.equal(encodeHex(responder.handshakeHash), vec.handshake_hash);
+
+    const initTransport = await initiator.split();
+    const respTransport = await responder.split();
+
+    // Transport messages alternate initiator -> responder and responder -> initiator
+    for (let i = 2; i < vec.messages.length; i++) {
+      const sender = i % 2 === 0 ? initTransport.send : respTransport.send;
+      const receiver = i % 2 === 0 ? respTransport.receive : initTransport.receive;
+      const ct = await sender.encrypt(decodeHex(vec.messages[i].payload));
+      assert.equal(encodeHex(ct), vec.messages[i].ciphertext);
+      const pt = await receiver.decrypt(ct);
+      assert.equal(encodeHex(pt), vec.messages[i].payload);
+    }
+  }
+});
+
+test('Discovery single and group 6-digit codes match shared pair-code-vectors.json', async () => {
+  const vectors = readVector('pair-code-vectors.json');
+
+  for (const item of vectors.single) {
+    const code = await pairCode(
+      decodeBase64Url(item.hash),
+      decodeBase64Url(item.hostNonce),
+      decodeBase64Url(item.deviceNonce)
+    );
+    assert.equal(code, item.code);
+  }
+
+  for (const item of vectors.group) {
+    const parts = item.hosts.map((h) => ({
+      relayId: h.relayId,
+      hash: decodeBase64Url(h.hash),
+      hostNonce: decodeBase64Url(h.hostNonce),
+      deviceNonce: decodeBase64Url(h.deviceNonce),
+    }));
+    const code = await groupPairCode(parts);
+    assert.equal(code, item.code);
+  }
+});
+
+test('Relay host IDs, sign-in signatures, close codes, and parsers match relay-vectors.json', async () => {
+  const vectors = readVector('relay-vectors.json');
+  const crypto = currentCryptoPrimitives();
+
+  const seed = decodeBase64Url(vectors.key.seed);
+  const keyPair = await crypto.importEd25519KeyPair(seed);
+  assert.equal(encodeBase64Url(keyPair.publicKey), vectors.key.publicKey);
+  assert.equal(await relayHostId(keyPair.publicKey), vectors.key.id);
+
+  assert.equal(
+    utf8Decode(signInText(vectors.signIn.origin, vectors.key.id, vectors.signIn.nonce)),
+    vectors.signIn.text
+  );
+  const sig = await signRelayChallenge(
+    seed,
+    vectors.signIn.origin,
+    vectors.key.id,
+    vectors.signIn.nonce
+  );
+  assert.equal(sig, vectors.signIn.signature);
+  assert.equal(
+    await verifyRelaySignature(
+      keyPair.publicKey,
+      decodeBase64Url(sig),
+      utf8Encode(vectors.signIn.text)
+    ),
+    true
+  );
+
+  for (const [code, expected] of Object.entries(vectors.closes)) {
+    assert.equal(relayRefusal(Number(code)), expected);
+  }
+
+  for (const msg of vectors.hostMessages.valid) {
+    assert.notEqual(parseHostToRelay(msg), null, `Expected valid host message: ${msg}`);
+  }
+  for (const msg of vectors.hostMessages.invalid) {
+    assert.equal(parseHostToRelay(msg), null, `Expected invalid host message: ${msg}`);
+  }
+
+  for (const msg of vectors.relayMessages.valid) {
+    assert.notEqual(parseRelayToHost(msg), null, `Expected valid relay message: ${msg}`);
+  }
+  for (const msg of vectors.relayMessages.invalid) {
+    assert.equal(parseRelayToHost(msg), null, `Expected invalid relay message: ${msg}`);
+  }
+
+  for (const msg of vectors.deviceMessages.valid) {
+    assert.notEqual(parseDeviceToRelay(msg), null, `Expected valid device message: ${msg}`);
+  }
+  for (const msg of vectors.deviceMessages.invalid) {
+    assert.equal(parseDeviceToRelay(msg), null, `Expected invalid device message: ${msg}`);
+  }
+
+  const info = parseRelayInfo(vectors.info.answer);
+  assert.equal(parseRelayInfo({ ...vectors.info.answer, relay: 'yuyu' })?.relay, 'yuyu');
+  assert.equal(parseRelayInfo({ ...vectors.info.answer, relay: 'other' }), null);
+  assert.notEqual(info, null);
+  assert.deepEqual(relayList('https://relay.kettu.sh', info.regions), vectors.info.list);
+
+  assert.notEqual(parseRelayHosts(vectors.hosts.valid), null);
+  for (const bad of vectors.hosts.invalid) {
+    assert.equal(parseRelayHosts(bad), null);
+  }
+});
+
+test('End-to-end encrypted push envelopes, tags, and requests match push-vectors.json', async () => {
+  const vectors = readVector('push-vectors.json');
+  const crypto = currentCryptoPrimitives();
+
+  const hostSeed = decodeBase64Url(vectors.keys.hostSeed);
+  const hostPub = decodeBase64Url(vectors.keys.hostPublicKey);
+  const devicePair = await crypto.importX25519KeyPair(decodeBase64Url(vectors.keys.devicePrivateKey));
+  const ephPair = await crypto.importX25519KeyPair(decodeBase64Url(vectors.keys.ephemeralPrivateKey));
+
+  assert.equal(encodeBase64Url(devicePair.publicKey), vectors.keys.devicePublicKey);
+  assert.equal(encodeBase64Url(ephPair.publicKey), vectors.keys.ephemeralPublicKey);
+
+  for (const [subject, expectedTag] of Object.entries(vectors.tags)) {
+    assert.equal(await pushTag(devicePair.publicKey, vectors.keys.hostId, subject), expectedTag);
+  }
+
+  for (const item of vectors.sealed) {
+    const sealed = await sealPushBytes(
+      utf8Encode(item.body),
+      devicePair.publicKey,
+      hostSeed,
+      ephPair
+    );
+    assert.equal(encodeBase64Url(sealed), item.envelope);
+
+    const opened = await openPush(decodeSealedEnvelope(item.envelope), devicePair);
+    assert.notEqual(opened, null);
+    assert.equal(utf8Decode(opened.body), item.body);
+    assert.equal(encodeBase64Url(opened.signature), item.signature);
+    assert.equal(encodeBase64Url(opened.signed), item.signed);
+    assert.equal(await verifyRelaySignature(hostPub, opened.signature, opened.signed), true);
+  }
+
+  assert.equal(
+    utf8Decode(pushRequestText(vectors.request.origin, vectors.request.id, vectors.request.body)),
+    vectors.request.text
+  );
+  const reqSig = await crypto.ed25519Sign(hostSeed, utf8Encode(vectors.request.text));
+  assert.equal(encodeBase64Url(reqSig), vectors.request.signature);
+
+  for (const valid of vectors.requests.valid) {
+    assert.notEqual(parsePushRequest(valid), null);
+  }
+  for (const invalid of vectors.requests.invalid) {
+    assert.equal(parsePushRequest(invalid), null);
+  }
+});
+
+test('Pairing v1/v2/v3 roundtrip, link parsing, and 6-digit link verification code', async () => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = crypto.randomBytes(32);
+  const secret = crypto.randomBytes(32);
+  const pin = encodeBase64Url(crypto.randomBytes(32));
+
+  const payload = {
+    version: 3,
+    hostKey,
+    secret,
+    addresses: [{ host: '192.168.1.24', port: 4831 }],
+    relay: {
+      id: 'eh7ddx5bksrgcytl7bkai36se4',
+      urls: ['https://relay.kettu.sh'],
+      pin,
+    },
+  };
+
+  const encoded = encodePairing(payload);
+  const decoded = decodePairing(encoded);
+  assert.notEqual(decoded, null);
+  assert.equal(decoded.version, 3);
+  assert.equal(bytesEqual(decoded.hostKey, hostKey), true);
+  assert.equal(bytesEqual(decoded.secret, secret), true);
+  assert.equal(decoded.relay?.pin, pin);
+  assert.deepEqual(decoded.addresses, payload.addresses);
+
+  const link = pairingLink(payload);
+  const parsed = parsePairingLink(link);
+  assert.notEqual(parsed, null);
+  assert.equal(parsed.relay?.id, payload.relay.id);
+
+  const hash = new Uint8Array(32).fill(7);
+  const code = await linkPairingCode(hash);
+  assert.match(code, /^\d{6}$/);
+  assert.equal(await linkPairingCode(hash), code);
+});
+
+test('Short pairing code normalization and redemption', async () => {
+  assert.equal(normalizeShortPairingCode('K7M9-P4X2'), 'K7M9-P4X2');
+  assert.equal(normalizeShortPairingCode('k7m9p4x2'), 'K7M9-P4X2');
+  assert.equal(normalizeShortPairingCode('  k7m9  p4x2 '), 'K7M9-P4X2');
+  assert.equal(normalizeShortPairingCode('K7M9—P4X2'), 'K7M9-P4X2');
+  assert.equal(isShortPairingCode('K7M9-P4X2'), true);
+
+  assert.equal(normalizeShortPairingCode('07M9-P4X2'), null);
+  assert.equal(normalizeShortPairingCode('O7M9-P4X2'), null);
+  assert.equal(normalizeShortPairingCode('17M9-P4X2'), null);
+  assert.equal(normalizeShortPairingCode('I7M9-P4X2'), null);
+  assert.equal(normalizeShortPairingCode('L7M9-P4X2'), null);
+  assert.equal(normalizeShortPairingCode('K7M9-P4X'), null);
+  assert.equal(isShortPairingCode('https://kettu.sh/pair#abc'), false);
+
+  const expectedLink = pairingLink({
+    version: 1,
+    hostKey: new Uint8Array(32).fill(5),
+    secret: new Uint8Array(32).fill(6),
+    addresses: [{ host: '192.168.1.9', port: 4567 }],
+  });
+
+  const ok = await redeemShortPairingCode('k7m9 p4x2', {
+    async request(path, method, _headers, body) {
+      assert.equal(path, '/api/v1/pairing-codes/redeem');
+      assert.equal(method, 'POST');
+      assert.deepEqual(JSON.parse(body), { code: 'K7M9-P4X2' });
+      return { status: 200, body: JSON.stringify({ link: expectedLink, expiresAt: 999000 }) };
+    },
+  });
+  assert.deepEqual(ok, { ok: true, link: expectedLink, expiresAt: 999000, reason: '' });
+
+  const notFound = await redeemShortPairingCode('K7M9-P4X2', {
+    async request() {
+      return { status: 404, body: '{}' };
+    },
+  });
+  assert.deepEqual(notFound, { ok: false, link: '', expiresAt: 0, reason: 'not_found' });
+
+  const limited = await redeemShortPairingCode('K7M9-P4X2', {
+    async request() {
+      return { status: 429, body: '{}' };
+    },
+  });
+  assert.deepEqual(limited, { ok: false, link: '', expiresAt: 0, reason: 'rate_limited' });
+
+  const invalid = await redeemShortPairingCode('BAD', {
+    async request() {
+      throw new Error('Must not call network for invalid short code');
+    },
+  });
+  assert.deepEqual(invalid, { ok: false, link: '', expiresAt: 0, reason: 'invalid' });
+});
+
+test('Pairing v4 dual-relay exact byte layout, roundtrip, and validation rules', () => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = crypto.randomBytes(32);
+  const secret = crypto.randomBytes(32);
+  const pinBytes = crypto.randomBytes(32);
+  const pin = encodeBase64Url(pinBytes);
+  const relayId = 'eh7ddx5bksrgcytl7bkai36se4';
+
+  // v4 with official URLs + pinned own URL + LAN address.
+  const payload = {
+    version: DUAL_RELAY_PAIRING_VERSION,
+    hostKey,
+    secret,
+    addresses: [{ host: '192.168.1.24', port: 4831 }],
+    relay: {
+      id: relayId,
+      urls: ['https://relay.kettu.sh', 'https://hk.relay.kettu.sh'],
+      own: { url: 'https://203.0.113.9:7443', pin },
+    },
+  };
+  const encoded = encodePairing(payload);
+  const raw = decodeBase64Url(encoded);
+  assert.notEqual(raw, null);
+  assert.equal(raw[0], 4);
+  assert.equal(bytesEqual(raw.subarray(1, 33), hostKey), true);
+  assert.equal(bytesEqual(raw.subarray(33, 65), secret), true);
+  assert.equal(raw[81], 2); // urlCount = 2
+
+  const decoded = decodePairing(encoded);
+  assert.notEqual(decoded, null);
+  assert.equal(decoded.version, 4);
+  assert.equal(bytesEqual(decoded.hostKey, hostKey), true);
+  assert.equal(bytesEqual(decoded.secret, secret), true);
+  assert.equal(decoded.relay?.id, relayId);
+  assert.deepEqual(decoded.relay?.urls, ['https://relay.kettu.sh', 'https://hk.relay.kettu.sh']);
+  assert.deepEqual(decoded.relay?.own, { url: 'https://203.0.113.9:7443', pin });
+  assert.equal(decoded.relay?.pin, undefined);
+  assert.deepEqual(decoded.addresses, payload.addresses);
+  assert.deepEqual(parsePairingLink(pairingLink(payload))?.relay, decoded.relay);
+
+  // v4 with urlCount = 0 and unpinned http own URL (hasOwnPin = 0).
+  const unpinnedOwn = {
+    version: 4,
+    hostKey,
+    secret,
+    addresses: [],
+    relay: { id: relayId, urls: [], own: { url: 'http://own.local:8080' } },
+  };
+  const decUnpinned = decodePairing(encodePairing(unpinnedOwn));
+  assert.notEqual(decUnpinned, null);
+  assert.equal(decUnpinned.version, 4);
+  assert.deepEqual(decUnpinned.relay?.urls, []);
+  assert.deepEqual(decUnpinned.relay?.own, { url: 'http://own.local:8080' });
+
+  // Reject invalid v4 encodings: bad hasOwnPin flag, pin on http ownUrl, truncated pin, empty ownUrlLen.
+  const badFlag = raw.slice();
+  const urlSectionEnd = 82 + (1 + 'https://relay.kettu.sh'.length) + (1 + 'https://hk.relay.kettu.sh'.length);
+  const hasPinOffset = urlSectionEnd + 1 + 'https://203.0.113.9:7443'.length;
+  badFlag[hasPinOffset] = 2;
+  assert.equal(decodePairing(encodeBase64Url(badFlag)), null);
+
+  const truncatedPin = raw.slice(0, hasPinOffset + 1 + 16);
+  assert.equal(decodePairing(encodeBase64Url(truncatedPin)), null);
+
+  const httpOwnWithPin = decodeBase64Url(encodePairing({
+    version: 4, hostKey, secret, addresses: [],
+    relay: { id: relayId, urls: [], own: { url: 'http://own.local:8080' } },
+  }));
+  const httpWithPinBytes = new Uint8Array(httpOwnWithPin.length + 32);
+  httpWithPinBytes.set(httpOwnWithPin, 0);
+  httpWithPinBytes[httpOwnWithPin.length - 1] = 1; // flip hasOwnPin to 1 for http://
+  httpWithPinBytes.set(pinBytes, httpOwnWithPin.length);
+  assert.equal(decodePairing(encodeBase64Url(httpWithPinBytes)), null);
+
+  assert.throws(() => encodePairing({
+    version: 4, hostKey, secret, addresses: [],
+    relay: { id: relayId, urls: [], own: { url: 'http://own.local:8080', pin } },
+  }), RangeError);
+  assert.throws(() => encodePairing({
+    version: 4, hostKey, secret, addresses: [],
+    relay: { id: relayId, urls: ['https://relay.kettu.sh'], pin, own: { url: 'https://own.example' } },
+  }), RangeError);
+});
+
+test('v4 pairing dials own relay without token while signed out, and races fast official regions when signed in', async (t) => {
+  const crypto = currentCryptoPrimitives();
+  const ownPin = encodeBase64Url(crypto.randomBytes(32));
+  const cnPin = encodeBase64Url(crypto.randomBytes(32));
+  const ownUrl = 'https://own.example:7443';
+  const cnOrigin = 'https://203.0.113.42:34945';
+
+  // 1) Signed out / local mode: only relay.own is dialed, with token: null and expectedPin: ownPin.
+  const signedOut = await liveHostFixture({ route: 'relay' });
+  t.after(() => signedOut.connection.disconnect());
+  const signedOutDials = [];
+  let signedOutTokenCalls = 0;
+  const hostKey1 = await crypto.generateX25519KeyPair();
+  const secret1 = crypto.randomBytes(32);
+  const hs1 = await NoiseHandshake.create({ role: 'responder', pattern: 'IKpsk1', staticKey: hostKey1, psk: secret1 });
+  let fh1;
+  let ch1;
+  const connOut = new HostConnection({
+    async dialDirect() { throw new Error('no lan'); },
+    async dialRelay(url, id, token, _onDrain, expectedPin) {
+      signedOutDials.push({ url, id, token, expectedPin });
+      return {
+        onFrame(h) { fh1 = h; },
+        onClose() {},
+        close() {},
+        async send(frame) {
+          if (!hs1.finished) {
+            await hs1.readMessage(frame);
+            const reply = await hs1.writeMessage();
+            ch1 = new EncryptedChannel(await hs1.split(), {
+              write(b) { fh1(b); },
+              message(m) {
+                if (m.kind === 'json' && m.value.type === 'hello') {
+                  void ch1.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: [], addresses: [],
+                      host: { name: 'OwnDesktop', platform: 'linux', version: '1.0.0' },
+                      device: { id: 'dev-1', name: 'Phone' }, role: 'owner', terminal: false,
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            fh1(reply);
+          } else {
+            await ch1.receive(frame);
+          }
+        },
+      };
+    },
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    isOfficialRelayAllowed: () => false,
+    prepareRelayToken: async () => { signedOutTokenCalls++; return 'should-not-be-called'; },
+    resolveRelayTargets: (relay, opts) => opts.includeOfficial
+      ? [{ origin: 'https://yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true }, { origin: ownUrl, pin: ownPin, sendsToken: false }]
+      : [{ origin: ownUrl, pin: ownPin, sendsToken: false }],
+  }, {
+    onReceive() {},
+    onDisconnect() {},
+    onVerificationCode() { connOut.confirmPairing(true); },
+  });
+  t.after(() => connOut.disconnect());
+  const v4Payload = parsePairingLink(pairingLink({
+    version: 4,
+    hostKey: hostKey1.publicKey,
+    secret: secret1,
+    addresses: [],
+    relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: ['https://yuyu-code-relay.anzhiyu.com'], own: { url: ownUrl, pin: ownPin } },
+  }));
+  const pairedOut = await connOut.pair(v4Payload, signedOut.deviceKey);
+  assert.equal(pairedOut.route, 'relay');
+  assert.equal(pairedOut.lastRelay, ownUrl);
+  assert.equal(signedOutTokenCalls, 0);
+  assert.deepEqual(signedOutDials, [{
+    url: ownUrl, id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', token: null, expectedPin: ownPin,
+  }]);
+
+  // 2) Signed in with cached verified regions: races fastest official regions (including pinned IP) + relay.urls + own.
+  const signedInDials = [];
+  const hostKey2 = await crypto.generateX25519KeyPair();
+  const secret2 = crypto.randomBytes(32);
+  const hs2 = await NoiseHandshake.create({ role: 'responder', pattern: 'IKpsk1', staticKey: hostKey2, psk: secret2 });
+  let fh2;
+  let ch2;
+  const connIn = new HostConnection({
+    async dialDirect() { throw new Error('no lan'); },
+    async dialRelay(url, id, token, _onDrain, expectedPin, opts) {
+      signedInDials.push({ url, token, expectedPin, officialPin: opts?.officialPin });
+      if (url !== cnOrigin) {
+        throw new Error('slow');
+      }
+      return {
+        onFrame(h) { fh2 = h; },
+        onClose() {},
+        close() {},
+        async send(frame) {
+          if (!hs2.finished) {
+            await hs2.readMessage(frame);
+            const reply = await hs2.writeMessage();
+            ch2 = new EncryptedChannel(await hs2.split(), {
+              write(b) { fh2(b); },
+              message(m) {
+                if (m.kind === 'json' && m.value.type === 'hello') {
+                  void ch2.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: [], addresses: [],
+                      host: { name: 'DualDesktop', platform: 'linux', version: '1.0.0' },
+                      device: { id: 'dev-2', name: 'Phone' }, role: 'owner', terminal: false,
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            fh2(reply);
+          } else {
+            await ch2.receive(frame);
+          }
+        },
+      };
+    },
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    isOfficialRelayAllowed: () => true,
+    getRelayPin: origin => origin === cnOrigin ? cnPin : null,
+    prepareRelayToken: async () => 'scoped-relay-token',
+    resolveRelayTargets: () => [
+      { origin: cnOrigin, pin: cnPin, sendsToken: true },
+      { origin: 'https://yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true },
+      { origin: ownUrl, pin: ownPin, sendsToken: false },
+    ],
+  }, {
+    onReceive() {},
+    onDisconnect() {},
+    onVerificationCode() { connIn.confirmPairing(true); },
+  });
+  t.after(() => connIn.disconnect());
+  const v4SignedIn = parsePairingLink(pairingLink({
+    version: 4,
+    hostKey: hostKey2.publicKey,
+    secret: secret2,
+    addresses: [],
+    relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: ['https://yuyu-code-relay.anzhiyu.com'], own: { url: ownUrl, pin: ownPin } },
+  }));
+  const pairedIn = await connIn.pair(v4SignedIn, signedOut.deviceKey);
+  assert.equal(pairedIn.route, 'relay');
+  assert.equal(pairedIn.lastRelay, cnOrigin);
+  assert.deepEqual(signedInDials, [{
+    url: cnOrigin, token: 'scoped-relay-token', expectedPin: undefined, officialPin: cnPin,
+  }]);
+});
+
+test('EncryptedChannel roundtrips JSON, fragmented binary streams, and automatic rekey', async () => {
+  const crypto = currentCryptoPrimitives();
+  const clientKey = await crypto.generateX25519KeyPair();
+  const hostKey = await crypto.generateX25519KeyPair();
+
+  const initiator = await NoiseHandshake.create({
+    pattern: 'IK',
+    role: 'initiator',
+    staticKey: clientKey,
+    remoteStaticKey: hostKey.publicKey,
+  });
+  const responder = await NoiseHandshake.create({
+    pattern: 'IK',
+    role: 'responder',
+    staticKey: hostKey,
+    accept: (pub) => bytesEqual(pub, clientKey.publicKey),
+  });
+
+  const m1 = await initiator.writeMessage();
+  await responder.readMessage(m1);
+  const m2 = await responder.writeMessage();
+  await initiator.readMessage(m2);
+
+  const initCiphers = await initiator.split();
+  const respCiphers = await responder.split();
+
+  const received = [];
+  let clientEndError = null;
+  let hostEndError = null;
+
+  const hostChannel = new EncryptedChannel(respCiphers, {
+    write: (frame) => {
+      void clientChannel.receive(frame);
+    },
+    message: (msg) => received.push(msg),
+    end: (err) => {
+      hostEndError = err;
+    },
+  });
+
+  const clientChannel = new EncryptedChannel(
+    initCiphers,
+    {
+      write: (frame) => {
+        void hostChannel.receive(frame);
+      },
+      message: () => {},
+      end: (err) => {
+        clientEndError = err;
+      },
+    },
+    { rekeyBytes: 512 }
+  );
+
+  await clientChannel.send({ kind: 'json', value: { type: 'hello', client: 'harmonyos' } });
+  const bigChunk = new Uint8Array(90_000);
+  for (let i = 0; i < bigChunk.length; i++) {
+    bigChunk[i] = i & 0xff;
+  }
+  await clientChannel.send({ kind: 'bytes', stream: 42, data: bigChunk });
+  await clientChannel.send({ kind: 'json', value: { type: 'ping' } }, { priority: 'high' });
+
+  // Wait for queued receive promises to settle
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(clientEndError, null);
+  assert.equal(hostEndError, null);
+  assert.equal(received.length, 3);
+  assert.deepEqual(received[0], { kind: 'json', value: { type: 'hello', client: 'harmonyos' } });
+  assert.equal(received[1].kind, 'bytes');
+  assert.equal(received[1].stream, 42);
+  assert.equal(bytesEqual(received[1].data, bigChunk), true);
+  assert.deepEqual(received[2], { kind: 'json', value: { type: 'ping' } });
+});
+
+test('Inbox prioritization and syntax highlighter', () => {
+  const session = (id, hostId, phase, title) => ({
+    id, hostId, hostName: hostId, title, projectName: 'kettu', projectPath: '/srv/kettu',
+    agentId: 'codex', agentName: 'Codex', model: 'GPT', effort: 'low', permissionMode: 'default',
+    phase, pendingRequestCount: phase === 'needs_you' ? 1 : 0, contextPercent: 10, updatedAt: 1, unread: false,
+  });
+  const sessions = [
+    session('n1', 'host-a', 'needs_you', 'Approve a plan'),
+    session('n2', 'host-a', 'needs_you', 'Answer a question'),
+    session('r1', 'host-linux', 'running', 'Profile scroll performance'),
+    session('r2', 'host-a', 'running', 'Build relay'),
+    session('i1', 'host-linux', 'idle', 'Refresh docs'),
+    session('i2', 'host-a', 'idle', 'Translate strings'),
+  ];
+  const grouped = groupInboxSessions(sessions, null, '');
+  assert.equal(grouped.needsYou.length, 2);
+  assert.equal(grouped.running.length, 2);
+  assert.equal(grouped.recent.length, 2);
+
+  const filtered = groupInboxSessions(sessions, 'host-linux', 'scroll');
+  assert.equal(filtered.running.length, 1);
+  assert.equal(filtered.needsYou.length, 0);
+
+  const tokens = tokenizeCodeLine('export async function connect(port: number) { return 4831; } // ok');
+  assert.equal(tokens.some((t) => t.kind === 'keyword' && t.text === 'async'), true);
+  assert.equal(tokens.some((t) => t.kind === 'number' && t.text === '4831'), true);
+  assert.equal(tokens.some((t) => t.kind === 'comment'), true);
+
+  // ArkTS (.ets, .d.ets) and arkts code-fence detection & decorator tokenization
+  assert.equal(codeLanguageFromPath('entry/src/main/ets/pages/Index.ets'), 'typescript');
+  assert.equal(codeLanguageFromPath('entry/src/main/ets/types/api.d.ets'), 'typescript');
+  assert.equal(codeLanguageFromPath('entry\\src\\main\\ets\\pages\\INDEX.ETS'), 'typescript');
+  assert.equal(codeLanguageFromPath('.ets'), null);
+  assert.equal(codeLanguageFromPath('ets'), null);
+  assert.equal(codeLanguageFromPath('Index.ets.bak'), null);
+  assert.equal(codeLanguageFromPath('Index.arkts'), null);
+  assert.equal(codeLanguageFromPath('.bashrc'), 'bash');
+
+  assert.equal(codeLanguageFromFence('ets'), 'typescript');
+  assert.equal(codeLanguageFromFence('ETS'), 'typescript');
+  assert.equal(codeLanguageFromFence('.ets'), 'typescript');
+  assert.equal(codeLanguageFromFence('arkts'), 'typescript');
+  assert.equal(codeLanguageFromFence('ArkTS'), 'typescript');
+  assert.equal(codeLanguageFromFence('  arkts  '), 'typescript');
+  assert.equal(codeLanguageFromFence('.arkts'), null);
+
+  const arkTokens = tokenizeCodeLine('@Component struct Index implements Page { @State private count: number = 1; }');
+  assert.equal(arkTokens.some((t) => t.kind === 'type' && t.text === '@Component'), true);
+  assert.equal(arkTokens.some((t) => t.kind === 'type' && t.text === '@State'), true);
+  assert.equal(arkTokens.some((t) => t.kind === 'keyword' && t.text === 'struct'), true);
+  assert.equal(arkTokens.some((t) => t.kind === 'keyword' && t.text === 'implements'), true);
+  assert.equal(arkTokens.some((t) => t.kind === 'keyword' && t.text === 'private'), true);
+});
+
+test('account relay trust requires an unambiguous authority', () => {
+  const main = 'https://relay.kettu.sh';
+  assert.equal(trustedRelay('https://region.kettu.sh', main), true);
+  for (const host of ['other.example', 'relay%2fregion.kettu.sh', 'relay\\region.kettu.sh', 'name@region.kettu.sh']) {
+    assert.equal(trustedRelay('https://' + host, main), false);
+  }
+});

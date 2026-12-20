@@ -1,0 +1,950 @@
+// Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
+
+import type { HostSignal } from '../protocol/HostLink';
+import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
+import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
+import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
+import type {
+  BotChannelReplyEntry,
+  BotDeliveryEntry,
+  BotEventEntry,
+  BotNoticeEntry,
+  BotReceiptEntry,
+  BotSshAccessEntry,
+  BotTargetAccessEntry,
+  BotWorkRequestEntry,
+} from './BotModelsV2';
+import type {
+  AnsweredField,
+  AskedElicitation,
+  ControlAskEntry,
+  ControlNoteEntry,
+  DecisionEntry,
+  DeviceAccessEntry,
+  FileAccessEntry,
+  FromDevice,
+  FromYuyuEvent,
+  GenUiEntry,
+  HostRequestEntry,
+  MarketPublishEntry,
+  McpChangeEntry,
+  MemoryWriteEntry,
+  PendingElicitation,
+  PendingPlan,
+  PluginDenialEntry,
+  ProblemReportEntry,
+  ProjectHooksEntry,
+  ProjectMcpEntry,
+  RemoteDelegationEntry,
+  SettingsChangeEntry,
+  SurfaceAccessEntry,
+  SwarmReceiptEntry,
+} from './ThreadRequestModels';
+import type { PullRequestRef, SessionTaskRef, TaskDeliveryEntry } from './WorkflowModels';
+import type { RoutineChangeEntry, RoutineRef } from './RoutineModels';
+import type { SshAccessEntry, SshAlertEntry, SshExecEntry } from './SshSessionModels';
+import type { ProjectIcon } from './ProjectIcon';
+import type { PendingSessionProvider, SessionProviderView } from './HostAdminModels';
+
+export type HostConnectionKind = 'direct' | 'relay' | 'offline';
+export type HostPlatform = 'darwin' | 'linux' | 'win32';
+
+export interface HostSummary {
+  id: string;
+  name: string;
+  platform: HostPlatform;
+  version: string;
+  connection: HostConnectionKind;
+  signal?: HostSignal;
+  connectionReason?: string;
+  restoredAt?: number;
+  latencyMs: number | null;
+  relayRegion?: string;
+  /** The relay origin the current connection goes through, for the connection settings screen. */
+  relayOrigin?: string;
+  /** Whether the current relay connection goes through an owner-hosted relay (single source of truth). */
+  relayIsOwn?: boolean;
+  /** Per-host relay route preference (`auto` | `own` | `official`), defaulting to `auto`. */
+  relayPreference?: HostRelayRoutePreference;
+  addresses: string[];
+  activeSessions: number;
+  needsYouCount: number;
+  cpuPercent?: number;
+  memoryPercent?: number;
+  terminalAllowed?: boolean;
+  pushSupported?: boolean;
+  loadSupported?: boolean;
+  cloudEnabled?: boolean;
+  pairedAt: number;
+}
+
+export interface AgentCapabilities {
+  reports?: boolean;
+  listSessions?: boolean;
+  rewind?: boolean;
+  rewindFiles?: boolean;
+  steering?: boolean;
+  forkSession?: boolean;
+  forkAtMessage?: boolean;
+  mcpHttp?: boolean;
+}
+
+export interface PlanProgressStep {
+  index: number;
+  text: string;
+}
+
+export interface PlanProgress {
+  done: number;
+  total: number;
+  current?: PlanProgressStep;
+  lastCompleted?: PlanProgressStep;
+}
+
+export interface LastTurnLimit {
+  window: string;
+  label: string;
+  account: string;
+  resetsAt?: number;
+}
+
+export interface LastTurnInfo {
+  reason: string;
+  endedAt: number;
+  workedMs?: number;
+  changedFiles?: number;
+  summary?: string;
+  exitCode?: number;
+  error?: string;
+  limit?: LastTurnLimit;
+}
+
+export type SessionSort = 'activity' | 'created' | 'name' | 'custom' | 'pin';
+
+export type SessionSortGroupKind = 'project' | 'no_project' | 'pinned';
+
+export interface SessionSortGroup {
+  kind: SessionSortGroupKind;
+  projectPath?: string;
+}
+
+export interface ProjectRepository {
+  path: string;
+  name: string;
+  source: string;
+  git: boolean;
+  missing?: boolean;
+}
+
+export interface Project {
+  path: string;
+  name: string;
+  customName?: boolean;
+  icon?: ProjectIcon;
+  folders?: string[];
+  missing: boolean;
+  lastOpenedAt: number;
+  pinnedAt?: number;
+  archivedAt?: number;
+  order?: number;
+  movable: boolean;
+  sessionSort?: SessionSort;
+  sessionOrder?: string[];
+  repositories?: ProjectRepository[];
+  isRepository: boolean;
+}
+
+export interface NoProject {
+  pinnedAt?: number;
+  sessionSort?: SessionSort;
+  sessionOrder?: string[];
+  pinnedSessionSort?: SessionSort;
+  pinnedSessionOrder?: string[];
+  pinnedProjectOrder?: string[];
+}
+
+export const DEFAULT_WORKTREE_BRANCH_TEMPLATE: string = `${YUYU_BRANCH_PREFIX}/{slug}`;
+
+export interface ProjectWorktreeSettings {
+  branchTemplate: string;
+  copy: string[];
+  setup: string | null;
+  waitForSetup: boolean;
+}
+
+export interface ImportableSession {
+  acpSessionId: string;
+  title?: string;
+  updatedAt?: string;
+  updatedTime?: number;
+  imported: boolean;
+  cache?: SessionPromptCache;
+  held?: boolean;
+}
+
+export interface ImportableSessions {
+  sessions: ImportableSession[];
+  nextCursor?: string;
+}
+
+export interface RunningWork {
+  sessionId: string;
+  agentId: string;
+  title?: string;
+  turn: boolean;
+  waiting: number;
+  commands: string[];
+  tasks: string[];
+  subagents: string[];
+  scheduled: number;
+  unnamed: boolean;
+}
+
+export interface GitHubStarState {
+  gh?: boolean;
+  ghInstalled?: boolean;
+  ghAccount?: string;
+  starred?: boolean;
+  dismissed?: boolean;
+  opened?: boolean;
+  checkedAt?: number;
+}
+
+export type SessionPhase = 'needs_you' | 'running' | 'idle' | 'error';
+export type SessionStatus = 'starting' | 'auth_required' | 'ready' | 'running' | 'awaiting_permission' | 'failed' | 'closed';
+export type PermissionMode = 'default' | 'accept_edits' | 'plan' | 'auto';
+export type EffortLevel = 'low' | 'medium' | 'high' | 'max';
+
+export interface DiffStat {
+  added: number;
+  removed: number;
+  files: number;
+}
+
+export interface SessionPullRequest {
+  url: string;
+  owner: string;
+  repo: string;
+  number: number;
+  state?: string;
+  failing: boolean;
+}
+
+export interface WorktreeFailure {
+  stage: string;
+  exitCode?: number;
+  message: string;
+}
+
+export interface SessionWorktree {
+  path: string;
+  branch: string;
+  base: string;
+  baseOid: string;
+  state: string;
+  failure?: WorktreeFailure;
+}
+
+export interface SessionViewer {
+  kind: string;
+  id?: string;
+  name?: string;
+}
+
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'other';
+
+export interface BackgroundTask {
+  id: string;
+  kind: string;
+  title: string;
+  command?: string;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  endedAt?: number;
+  summary?: string;
+}
+
+export interface SideChatStep {
+  kind: string;
+  title: string;
+}
+
+export interface SideChatSawCopy {
+  turns: number;
+  total: number;
+  first: boolean;
+  bytes: number;
+}
+
+export interface SideChatSaw {
+  source: string;
+  compacted: number;
+  copy?: SideChatSawCopy;
+  fellBackFrom?: string;
+}
+
+export type SideChatEntryStatus = 'answering' | 'answered' | 'failed' | 'stopped' | 'other';
+
+export interface SideChatEntry {
+  id: string;
+  question: string;
+  quote?: string;
+  agentId: string;
+  route: string;
+  status: SideChatEntryStatus;
+  answer: string;
+  steps: SideChatStep[];
+  saw?: SideChatSaw;
+  error?: string;
+  askedAt: number;
+  answeredAt?: number;
+}
+
+export interface SideChatView {
+  route: string;
+  answerAgent?: string;
+  entries: SideChatEntry[];
+}
+
+export interface SideChatAgent {
+  agentId: string;
+  name: string;
+}
+
+export type WorktreeRemoveChoice = 'branch' | 'worktree' | 'atStake';
+
+export interface WorktreeInspection {
+  exists: boolean;
+  branchExists: boolean;
+  head?: string;
+  uncommitted: number;
+  unpushed: number;
+  merged: boolean;
+  others: string[];
+}
+
+export interface GitPanelChanges {
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+  insertions: number;
+  deletions: number;
+}
+
+export interface GitPanelStatus {
+  projectPath: string;
+  hasRepo: boolean;
+  branch?: string;
+  headOid?: string;
+  changeCount: number;
+  changes: GitPanelChanges;
+}
+
+export type SessionOrigin = 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | 'unknown';
+
+export interface SessionSummary {
+  id: string;
+  hostId: string;
+  hostName: string;
+  title: string;
+  rawTitle?: string;
+  projectName: string;
+  projectPath: string;
+  scratch?: boolean;
+  branch?: string;
+  agentId: string;
+  agentName: string;
+  model: string;
+  effort: EffortLevel;
+  permissionMode: PermissionMode;
+  phase: SessionPhase;
+  status?: SessionStatus;
+  attention?: string;
+  needsYouReason?: string;
+  pendingRequestCount: number;
+  contextPercent: number;
+  cache?: SessionPromptCache;
+  diffStat?: DiffStat;
+  createdAt?: number;
+  updatedAt: number;
+  // When the current turn started running; feeds the Overview timeline bars and elapsed time.
+  startedAt?: number;
+  unread: boolean;
+  pinned?: boolean;
+  pinnedAt?: number;
+  parentId?: string;
+  acpSessionId?: string;
+  prs?: SessionPullRequest[];
+  worktree?: SessionWorktree;
+  origin?: SessionOrigin;
+  description?: string;
+  subagentCanCancel?: boolean;
+  task?: SessionTaskRef;
+  routine?: RoutineRef;
+  pr?: PullRequestRef;
+  lastTurnReason?: string;
+  lastTurn?: LastTurnInfo;
+  plan?: PlanProgress;
+  bot?: BotSessionRef;
+  archivedAt?: number;
+  mcpChanged?: string[];
+  provider?: SessionProviderView | null;
+  pendingProvider?: PendingSessionProvider | null;
+}
+
+export type DiffLineKind = 'context' | 'add' | 'remove' | 'hunk';
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+}
+
+export interface DiffFile {
+  path: string;
+  added: number;
+  removed: number;
+  lines: DiffLine[];
+}
+
+/** Kettu-synthesized option id for session-scoped "Always allow in this session". */
+export const KETTU_ALLOW_SESSION_OPTION_ID: string = '__kettu_allow_session__';
+
+/** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
+export const KETTU_ALLOW_BOT_MCP_OPTION_ID: string = '__kettu_allow_bot_mcp__';
+
+export interface PermissionOption {
+  optionId: string;
+  label: string;
+  kind?: string;
+  tone: 'primary' | 'secondary' | 'danger';
+  description?: string;
+  preferred?: boolean;
+  takesNote?: boolean;
+}
+
+export type PermissionRisk = 'safe' | 'risky' | 'destructive';
+
+export interface PermissionRequest {
+  requestId: string;
+  sessionId: string;
+  actionKind: 'execute' | 'edit' | 'review';
+  toolKind?: ToolKind;
+  title: string;
+  command?: string;
+  filePath?: string;
+  rawInput?: string;
+  description?: string;
+  questionText?: string;
+  summary: string;
+  risk?: PermissionRisk;
+  risky?: boolean;
+  reason?: string;
+  diff?: DiffFile;
+  diffs?: DiffFile[];
+  toolOutput?: string;
+  toolStatus?: ToolStatus;
+  plan?: PendingPlan;
+  planVersion?: number;
+  elicitation?: PendingElicitation;
+  askedElicitation?: AskedElicitation;
+  options: PermissionOption[];
+  resolvedOptionId?: string;
+  resultKind?: string;
+  resultLabel?: string;
+  answeredNote?: string;
+  answeredDevice?: FromDevice;
+  answeredFields?: AnsweredField[];
+}
+
+export interface QuestionChoice {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface QuestionPrompt {
+  header?: string;
+  prompt: string;
+  multiSelect: boolean;
+  choices: QuestionChoice[];
+  allowsText?: boolean;
+  secret?: boolean;
+}
+
+export interface QuestionAnswer {
+  question: number;
+  choices: number[];
+  text?: string;
+}
+
+export interface QuestionResult {
+  question: string;
+  answer?: string;
+  answered: boolean;
+  secret?: boolean;
+}
+
+export interface AgentQuestion extends QuestionPrompt {
+  requestId: string;
+  sessionId: string;
+  title?: string;
+  selectedIds: string[];
+  customAnswer?: string;
+  submitted: boolean;
+  prompts?: QuestionPrompt[];
+  answeredQuestions?: QuestionResult[];
+  answeredDevice?: FromDevice;
+  resultKind?: string;
+}
+
+export type ToolStatus = 'running' | 'pending' | 'done' | 'error' | 'cancelled';
+export type ToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other';
+
+export interface ImageBlobRef {
+  hash: string;
+  mimeType: string;
+}
+
+export interface ToolInputDigest {
+  size: number;
+  lines: number;
+}
+
+export interface ToolContentDigest {
+  of: 'markdown' | 'diff' | 'other';
+  size: number;
+  lines?: number;
+  path?: string;
+  added?: number;
+  removed?: number;
+}
+
+export interface ToolStep {
+  id: string;
+  name: string;
+  summary: string;
+  status: ToolStatus;
+  category?: ToolKind;
+  target?: string;
+  rawInput?: string;
+  rawInputDigest?: ToolInputDigest;
+  contentDigests?: ToolContentDigest[];
+  digested?: boolean;
+  durationMs?: number;
+  output?: string;
+  diff?: DiffFile;
+  diffs?: DiffFile[];
+  images?: string[];
+  imageBlobs?: ImageBlobRef[];
+  carriedRefs?: CarriedContentRef[];
+  locations?: string[];
+  digestedDiffPaths?: string[];
+}
+
+export interface TakeoverEntry {
+  id: string;
+  agentId: string;
+  turns: number;
+  omitted?: number;
+  carried?: string;
+  summarize?: boolean;
+}
+
+export interface FileChangeEdit {
+  oldText?: string;
+  newText: string;
+}
+
+export interface FileChange {
+  path: string;
+  edits: FileChangeEdit[];
+  added: number;
+  removed: number;
+  digested: string[];
+}
+
+export interface SessionRewound {
+  turns: number;
+  entryId?: string;
+}
+
+export interface OutlineEntry {
+  id: string;
+  pos?: number;
+  text: string;
+  at?: number;
+  title?: string;
+}
+
+export interface ContentRefItem {
+  kind: 'terminal' | 'device' | 'page' | 'plugin';
+  id: string;
+  name: string;
+  token: string;
+  pluginId?: string;
+  source?: string;
+  word?: string;
+}
+
+export type CarriedContentRefKind =
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'link'
+  | 'terminal'
+  | 'device'
+  | 'page'
+  | 'plugin'
+  | 'unsupported';
+
+export interface CarriedContentRef {
+  kind: CarriedContentRefKind;
+  key: string;
+  mimeType?: string;
+  data?: string;
+  blob?: string;
+  size?: number;
+  name?: string;
+  uri?: string;
+  id?: string;
+  label?: string;
+  pluginId?: string;
+  source?: string;
+  word?: string;
+}
+
+export type ArtifactEntryAction = 'create' | 'update' | 'restore' | 'delete';
+
+export interface ArtifactThreadEntry {
+  artifactId: string;
+  title: string;
+  action: ArtifactEntryAction;
+  version?: number;
+  writes: number;
+}
+
+export interface GitEntryCommit {
+  oid: string;
+  subject: string;
+}
+
+export interface GitThreadEntry {
+  event: string;
+  commits?: GitEntryCommit[];
+  more?: number;
+  upstream?: string;
+  count?: number;
+  branch?: string;
+  url?: string;
+}
+
+export interface FromSessionEnd {
+  agent: string;
+  stopReason?: string;
+}
+
+export type ThreadEntryKind = 'user' | 'assistant' | 'thought' | 'tool' | 'permission' | 'question' | 'elicitation' | 'plan' |
+  'notice' | 'compaction' | 'turn_end' | 'subagent' | 'memory' | 'device_access' | 'project_mcp' | 'project_hooks' |
+  'mcp_change' | 'host_request' | 'control_ask' | 'control_note' | 'settings_change' | 'surface_access' |
+  'problem_report' | 'market_publish' | 'plugin_denial' | 'genui' | 'takeover' | 'diff' | 'changes' |
+  'artifact' | 'git' | 'session_message' | 'ref' | 'remote_delegation' | 'file_access' | 'decision' | 'swarm_receipt' |
+  'bot_dispatch' | 'bot_handoff' | 'bot_change' | 'bot_receipt' | 'bot_delivery' | 'bot_notice' | 'bot_event' |
+  'bot_target_access' | 'bot_ssh_access' | 'bot_channel_reply' | 'bot_work_request' | 'routine_change' | 'task_delivery' |
+  'ssh_access' | 'ssh_exec' | 'ssh_alert' | 'unsupported';
+
+export interface PlanStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done';
+}
+
+export interface AttachmentRecord {
+  id: string;
+  type: string;
+  name: string;
+  uri?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  sent?: string | null;
+  thumb?: string | null;
+  blob?: string | null;
+}
+
+export interface SubagentEntryInfo {
+  sessionId: string;
+  /** True for `session_started` (started via session tools); false for harness sub-agents. */
+  startedSession: boolean;
+  title?: string;
+}
+
+export interface ThreadEntry {
+  id: string;
+  renderId?: string;
+  kind: ThreadEntryKind;
+  createdAt: number;
+  text?: string;
+  streaming?: boolean;
+  steered?: boolean;
+  fromSessionId?: string;
+  fromSessionTitle?: string;
+  fromSessionReport?: boolean;
+  fromSessionEnded?: FromSessionEnd;
+  approval?: boolean;
+  kettu?: boolean;
+  kettuEvent?: FromYuyuEvent;
+  durationMs?: number;
+  turnUsed?: number;
+  severity?: 'info' | 'warning' | 'error';
+  images?: string[];
+  imageBlobs?: ImageBlobRef[];
+  attachments?: AttachmentRecord[];
+  refs?: ContentRefItem[];
+  carriedRefs?: CarriedContentRef[];
+  artifactEntry?: ArtifactThreadEntry;
+  gitEntry?: GitThreadEntry;
+  stopReason?: string;
+  questionResults?: QuestionResult[];
+  tool?: ToolStep;
+  permission?: PermissionRequest;
+  question?: AgentQuestion;
+  planSteps?: PlanStep[];
+  planApproved?: boolean;
+  subagent?: SubagentEntryInfo;
+  deviceAccess?: DeviceAccessEntry;
+  projectMcp?: ProjectMcpEntry;
+  projectHooks?: ProjectHooksEntry;
+  mcpChange?: McpChangeEntry;
+  hostRequest?: HostRequestEntry;
+  memoryWrite?: MemoryWriteEntry;
+  controlAsk?: ControlAskEntry;
+  controlNote?: ControlNoteEntry;
+  settingsChange?: SettingsChangeEntry;
+  surfaceAccess?: SurfaceAccessEntry;
+  problemReport?: ProblemReportEntry;
+  marketPublish?: MarketPublishEntry;
+  pluginDenial?: PluginDenialEntry;
+  genUi?: GenUiEntry;
+  decision?: DecisionEntry;
+  swarmReceipt?: SwarmReceiptEntry;
+  remoteDelegation?: RemoteDelegationEntry;
+  fileAccess?: FileAccessEntry;
+  workflowSuggestionId?: string;
+  botDispatch?: BotDispatchEntry;
+  botHandoff?: BotHandoffEntry;
+  botChange?: BotChangeEntry;
+  botReceipt?: BotReceiptEntry;
+  botDelivery?: BotDeliveryEntry;
+  botNotice?: BotNoticeEntry;
+  botEvent?: BotEventEntry;
+  botTargetAccess?: BotTargetAccessEntry;
+  botSshAccess?: BotSshAccessEntry;
+  botChannelReply?: BotChannelReplyEntry;
+  botWorkRequest?: BotWorkRequestEntry;
+  routineChange?: RoutineChangeEntry;
+  taskDelivery?: TaskDeliveryEntry;
+  sshAccess?: SshAccessEntry;
+  sshExec?: SshExecEntry;
+  sshAlert?: SshAlertEntry;
+  takeover?: TakeoverEntry;
+  diffFiles?: DiffFile[];
+  fileChanges?: FileChange[];
+}
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments?: AttachmentRecord[];
+  refs?: ContentRefItem[];
+  textOnly?: boolean;
+  sendable?: boolean;
+  fromSessionId?: string;
+  fromSessionTitle?: string;
+  fromEnded?: boolean;
+  kettu?: boolean;
+  approval?: boolean;
+  deviceName?: string;
+  commentsCount?: number;
+  commentsText?: string;
+}
+
+export interface ConfigChoice {
+  value: string;
+  name: string;
+  description?: string;
+  group?: string;
+  modelId?: string;
+}
+
+export interface SessionConfig {
+  id: string;
+  category: string;
+  name: string;
+  description?: string;
+  // 'select' or 'boolean'; absent from hosts before the field, where the value's type decides.
+  type?: string;
+  value: string | boolean;
+  choices: ConfigChoice[];
+  idleOnly?: boolean;
+  // A boolean's inherited value when value is 'default'; null until resolved.
+  defaultValue?: boolean | null;
+}
+
+export interface SessionCommand {
+  name: string;
+  description: string;
+}
+
+export interface SessionTokenTotals {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
+export interface SessionCost {
+  amount: number;
+  currency: string;
+}
+
+export interface SessionPromptCache {
+  lastRequestAt: number;
+  ttl?: number;
+}
+
+export interface SessionUsage {
+  used: number;
+  size: number;
+  pending?: boolean;
+  cost?: SessionCost;
+  tokens?: SessionTokenTotals;
+  cache?: SessionPromptCache;
+}
+
+export interface OutputSpeedSample {
+  tokens: number;
+  ms: number;
+  approx: boolean;
+  firstTokenMs?: number;
+}
+
+export interface OutputSpeedReading {
+  rate: number;
+  approx: boolean;
+}
+
+export interface OutputSpeedTotals {
+  tokens: number;
+  ms: number;
+  requests: number;
+  approx: number;
+  since?: number;
+}
+
+export interface OutputSpeed {
+  last: OutputSpeedSample;
+  recent: OutputSpeedReading[];
+  turn: OutputSpeedTotals;
+  session: OutputSpeedTotals;
+}
+
+export interface LastRequest {
+  at: number;
+  input?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  output?: number;
+  ms?: number;
+}
+
+export type PromptCacheDropReason = 'model_changed' | 'compacted' | 'expired' | 'other';
+
+export interface PromptCacheDrop {
+  at: number;
+  baselineShare: number;
+  currentShare: number;
+  baselineCacheRead: number;
+  currentCacheRead: number;
+  currentTotalInput: number;
+  missedTokens: number;
+  reason?: PromptCacheDropReason;
+  extraCostUsd?: number;
+}
+
+export interface SessionThread {
+  sessionId: string;
+  title?: string;
+  agentId?: string;
+  projectPath?: string;
+  entries: ThreadEntry[];
+  queuedMessages: QueuedMessage[];
+  suggestion?: string;
+  status?: SessionStatus;
+  waitingBackground?: boolean;
+  noRewind?: boolean;
+  rewound?: SessionRewound;
+  heldOutside?: boolean;
+  origin?: SessionOrigin;
+  parentId?: string;
+  subagentCanCancel?: boolean;
+  subagentDescription?: string;
+  startedAt?: number;
+  tokensUsed?: number;
+  contextPercent?: number;
+  usage?: SessionUsage;
+  speed?: OutputSpeed;
+  lastRequest?: LastRequest;
+  cacheDrop?: PromptCacheDrop;
+  mcpChanged?: string[];
+  sideChat?: SideChatView;
+  background?: BackgroundTask[];
+  queuePaused?: boolean;
+  config?: SessionConfig[];
+  commands?: SessionCommand[];
+  plan?: PlanStep[];
+  older?: number;
+  error?: string;
+  provider?: SessionProviderView | null;
+  pendingProvider?: PendingSessionProvider | null;
+}
+
+export interface UsagePlanLimit {
+  id: string;
+  agentName: string;
+  windowLabel: string;
+  usedPercent: number;
+  resetsIn: string;
+}
+
+export interface BotSummary {
+  id: string;
+  name: string;
+  hostName: string;
+  avatar: string;
+  role: string;
+  status: 'active' | 'idle' | 'needs_you';
+  channels: string[];
+  lastSummary: string;
+  updatedAt: number;
+}
+
+export interface ArtifactSummary {
+  id: string;
+  title: string;
+  hostName: string;
+  hostId: string;
+  kind: 'page' | 'document' | 'slides' | 'sheet' | 'canvas';
+  version: number;
+  project: string;
+  scratch?: boolean;
+  sessionId: string;
+  pages?: number;
+  size?: number;
+  writing: boolean;
+  editing?: string[];
+  deletedAt?: number;
+  canvas?: boolean;
+  typeName?: string;
+  updatedAt: number;
+}

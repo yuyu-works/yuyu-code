@@ -35,7 +35,6 @@ enum HostPage: Hashable {
   case remote
   case device(String)
   case activity(String)
-  case addDevice
   case updates
   case report
   case reportRecording(RecordedSpan)
@@ -66,7 +65,6 @@ struct HostManagePage: View {
     case .remote: RemoteAccessPage(host: host)
     case .device(let id): DevicePage(host: host, deviceId: id)
     case .activity(let id): DeviceActivityPage(host: host, deviceId: id)
-    case .addDevice: AddDevicePage(host: host)
     case .updates: UpdatesPage(host: host)
     case .report: ReportPage(host: host)
     case .reportRecording(let span): ReportPage(host: host, recordedSpan: span)

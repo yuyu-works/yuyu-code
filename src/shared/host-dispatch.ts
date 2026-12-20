@@ -21,6 +21,8 @@ export interface RemoteStarterRef {
   hostId: string
   hostName?: string
   sessionId: string
+  /** The sending host verified the initiating user session and turn. Absent on older hosts. */
+  ownerInitiated?: true
 }
 
 /** A project in the cross-host target list. */

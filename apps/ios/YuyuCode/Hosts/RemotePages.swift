@@ -1,12 +1,7 @@
-import CoreImage.CIFilterBuiltins
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-/// Remote access on a host: when this device belongs to the computer's owner, every setting
-/// (remote switch, host name, paired devices, pairing codes, permissions, relays, direct
-/// connections, port tunnels, file inbox, and reset keys) is editable directly with mandatory
-/// confirmation alerts before any action that would cut off this device's active connection.
-/// Non-owner paired devices view the same page read-only.
+/// Show host-only settings as status, even on the owner's phone.
 struct RemoteAccessPage: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
@@ -23,6 +18,10 @@ struct RemoteAccessPage: View {
   private var admin: HostAdminModel { host.admin }
   private var isOwner: Bool { host.info.sharedBy == nil }
   private var model: String { UIDevice.current.model }
+
+  private func canEdit(_ key: String) -> Bool {
+    isOwner && HostClient.canUpdateRemoteSetting(key)
+  }
 
   /// Whether this device's current connection is direct over LAN / VPN.
   private var isUsingDirect: Bool {
@@ -98,7 +97,7 @@ struct RemoteAccessPage: View {
 
     // MARK: Status & Name
     Section {
-      if isOwner && !alwaysOn {
+      if canEdit("enabled") && !alwaysOn {
         Toggle(
           isOn: Binding(
             get: { settings.remote.enabled },
@@ -133,7 +132,7 @@ struct RemoteAccessPage: View {
         }
       }
 
-      if isOwner {
+      if canEdit("name") {
         Button {
           renaming = true
         } label: {
@@ -153,7 +152,9 @@ struct RemoteAccessPage: View {
         } else if alwaysOn {
           Text("\(host.displayName) runs as a daemon, which keeps remote access on while it runs.")
         } else {
-          Text("Changes apply on \(host.displayName) right away and appear on all your devices.")
+          Text(
+            "Change remote access, permissions, direct connections and relays on the host computer.",
+            tableName: "Yuyu")
         }
       }
     }
@@ -181,14 +182,6 @@ struct RemoteAccessPage: View {
       if status.devices.isEmpty {
         Text("No devices yet.").foregroundStyle(Palette.ink3)
       }
-      if isOwner {
-        NavigationLink(value: AppRoute.manage(host.id, .addDevice)) {
-          Label("Add a device…", image: .plus)
-            .foregroundStyle(Palette.primaryInk)
-            .fontWeight(.medium)
-        }
-        .labelStyle(TintedLabelStyle())
-      }
     } header: {
       CountedHeader(title: Text("Devices"), count: status.devices.count)
     } footer: {
@@ -206,7 +199,7 @@ struct RemoteAccessPage: View {
         host: host,
         settings: settings,
         status: status,
-        isOwner: isOwner,
+        canManageRelays: canEdit("relayMode"),
         measuringRelays: measuringRelays,
         activeOfficialOrigin: activeOfficialOrigin,
         onChange: { action in change(action) },
@@ -227,21 +220,6 @@ struct RemoteAccessPage: View {
     // MARK: Port Tunnels & File Inbox
     if admin.supportsRemoteDataControl {
       remoteDataSections(settings)
-    }
-
-    // MARK: Reset Remote Access
-    if isOwner && admin.details?.remoteReset != false {
-      Section {
-        DestructiveRow(title: Text("Reset remote access…")) {
-          askResetRemoteAccess(status)
-        }
-      } footer: {
-        FormFootnoteMark {
-          Text(
-            "Disconnects every paired device, including this \(model), and gives \(host.displayName) a new identity key."
-          )
-        }
-      }
     }
   }
 
@@ -279,7 +257,7 @@ struct RemoteAccessPage: View {
     let anyRelayOn = officialOn || ownOn
 
     Section {
-      if isOwner {
+      if canEdit("terminal") {
         Toggle(
           isOn: Binding(
             get: { settings.remote.terminal },
@@ -330,7 +308,7 @@ struct RemoteAccessPage: View {
             Text("They can ask to connect. Approve each one on \(host.displayName) or on a paired phone.")
           }
 
-        if isOwner {
+        if canEdit("discoverable") {
           Toggle(
             isOn: Binding(
               get: { discoverable && anyRelayOn },
@@ -355,7 +333,7 @@ struct RemoteAccessPage: View {
       }
 
       if let preventSleep = settings.remote.preventSleep {
-        if isOwner {
+        if canEdit("preventSleep") {
           Picker(
             selection: Binding(
               get: { preventSleep },
@@ -404,7 +382,7 @@ struct RemoteAccessPage: View {
       }
 
     Section {
-      if isOwner && free {
+      if canEdit("direct") && free {
         Toggle(
           isOn: Binding(
             get: { settings.remote.direct.enabled },
@@ -440,7 +418,7 @@ struct RemoteAccessPage: View {
         }
       }
 
-      if isOwner {
+      if canEdit("direct") {
         Toggle(
           isOn: Binding(
             get: { settings.remote.direct.webEnabled },
@@ -467,7 +445,7 @@ struct RemoteAccessPage: View {
         }
       }
 
-      if isOwner {
+      if canEdit("direct") {
         Button {
           portDraft = settings.remote.direct.port.map(String.init) ?? ""
           editingPort = true
@@ -491,7 +469,7 @@ struct RemoteAccessPage: View {
       }
 
       NavigationLink {
-        AddressesPage(host: host, own: settings.remote.direct.addresses, editable: isOwner)
+        AddressesPage(host: host, own: settings.remote.direct.addresses, editable: canEdit("direct"))
       } label: {
         LabeledContent {
           Text(
@@ -615,26 +593,6 @@ struct RemoteAccessPage: View {
     }
   }
 
-  private func askResetRemoteAccess(_ status: RemoteAccessStatus) {
-    let count = status.devices.count
-    let reconnectHint: String =
-      if status.service {
-        String(localized: "Run kettu pair on \(host.displayName) or connect over SSH to pair again.")
-      } else {
-        String(localized: "Open Settings › Remote access on \(host.displayName) to pair devices again.")
-      }
-    confirm = Confirmation(
-      title: String(localized: "Reset remote access?"),
-      message: String(
-        localized:
-          "All ^[\(count) paired device](inflect: true) — including this \(model) — will be cut off immediately and \(host.displayName) will generate a new identity key. \(reconnectHint)"
-      ),
-      action: String(localized: "Reset")
-    ) {
-      change { try await host.client.resetRemoteAccess() }
-    }
-  }
-
   private func statusBadge(on: Bool) -> some View {
     Text(on ? "On" : "Off").foregroundStyle(on ? Palette.ink2 : Palette.ink3)
   }
@@ -655,7 +613,7 @@ struct RemoteAccessPage: View {
     }
 
     Section {
-      if isOwner {
+      if canEdit("allowUserForwards") && canEdit("allowLanForwards") {
         HostSettingSwitch(
           host: host,
           title: String(localized: "Allow loopback port forwarding"),
@@ -738,7 +696,7 @@ struct RemoteAccessPage: View {
           LabeledContent("Free space", value: FilePreview.bytes(free))
         }
       }
-      if isOwner {
+      if canEdit("inbox") {
         HostSettingSwitch(
           host: host,
           title: String(localized: "Confirm incoming files"),
@@ -861,7 +819,7 @@ struct RemoteAccessPage: View {
   /// The Kettu relay on an older host from before the owner's own relay.
   @ViewBuilder private func kettuRelayOnly(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     Section {
-      if isOwner {
+      if canEdit("relay") {
         Toggle(
           isOn: Binding(
             get: { settings.remote.relay },
@@ -902,7 +860,7 @@ struct RemoteAccessPage: View {
     }
   }
 
-  /// Editable dual-relay controls for the official Kettu relay and the owner's own relay.
+  /// Hosts with separate switches for the official relay and the owner's own relay.
   @ViewBuilder private func dualRelaySections(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let officialOn = settings.remote.kettuRelayEnabled
     let ownOn = settings.remote.isOwnRelayEnabled
@@ -911,7 +869,7 @@ struct RemoteAccessPage: View {
       target: .official, officialEnabled: officialOn, ownEnabled: ownOn, status: status, excluding: app.deviceId)
 
     Section {
-      if isOwner {
+      if canEdit("relay") && canEdit("ownRelayEnabled") {
         Toggle(
           isOn: Binding(
             get: { officialOn },
@@ -1024,7 +982,7 @@ struct RemoteAccessPage: View {
       }
     }
 
-    if let disableWarning {
+    if canEdit("relay"), let disableWarning {
       let count = disableWarning.offlineDevices.count
       let names = disableWarning.offlineDevices.prefix(3).map(\.name).formatted(.list(type: .and))
       Section {
@@ -1058,10 +1016,10 @@ struct RemoteAccessPage: View {
         OwnRelayRow(
           report: own,
           link: own.connection ?? status.relay.flatMap(Self.ownLink),
-          change: isOwner
+          change: canEdit("ownRelay")
             ? { ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .address) }
             : nil)
-        if isOwner {
+        if canEdit("ownRelay") {
           Button {
             ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .key)
           } label: {
@@ -1092,7 +1050,7 @@ struct RemoteAccessPage: View {
   @ViewBuilder private func relayChoices(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let chosen = settings.remote.choice
     Section {
-      if isOwner {
+      if canEdit("relay") {
         ForEach(HostSettings.RelayChoice.allCases, id: \.self) { option in
           RadioRow(
             title: relayChoiceLabel(option),
@@ -1138,7 +1096,7 @@ struct RemoteAccessPage: View {
           OwnRelayRow(
             report: own,
             link: status.relay.flatMap(Self.ownLink),
-            change: isOwner
+            change: canEdit("ownRelay")
               ? { ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .address) }
               : nil)
           LabeledContent {
@@ -1586,16 +1544,6 @@ struct DevicePage: View {
             Text("This \(model) is cut off at once and has to pair again.")
           }
         }
-      } else if isOwner {
-        Section {
-          DestructiveRow(title: Text("Remove \(device.name)…")) {
-            askRemoveOther(device)
-          }
-        } footer: {
-          FormFootnoteMark {
-            Text("\(device.name) is disconnected immediately and must pair again to access \(host.displayName).")
-          }
-        }
       }
     }
   }
@@ -1638,17 +1586,6 @@ struct DevicePage: View {
       message: String(
         localized:
           "This \(model) will disconnect from \(host.displayName) right away and its saved sessions will be cleared. To use \(host.displayName) again, pair it from Settings › Remote access or with kettu pair."
-      ),
-      action: String(localized: "Remove")
-    ) { removeDevice(device) }
-  }
-
-  private func askRemoveOther(_ device: PairedDevice) {
-    confirm = Confirmation(
-      title: String(localized: "Remove \(device.name)?"),
-      message: String(
-        localized:
-          "\(device.name) will be cut off from \(host.displayName) right away and will need a new pairing code to reconnect."
       ),
       action: String(localized: "Remove")
     ) { removeDevice(device) }
@@ -1753,392 +1690,6 @@ struct DeviceActivityPage: View {
     }
     .formPage(Text("Activity"))
     .task { activity = try? await host.client.deviceActivity(deviceId) }
-  }
-}
-
-// MARK: Adding a device (QR + 8-character short code + confirmation)
-
-/// Opens a live pairing code on the computer (especially useful for headless daemons), showing a
-/// scannable QR code, an optional 8-character short pairing code, a shareable link, and the final
-/// 6-digit approval step. Falls back cleanly to host-only guidance if the host restricts pairing
-/// to its own screen.
-struct AddDevicePage: View {
-  let host: HostModel
-  @Environment(AppModel.self) private var app
-  @Environment(\.dismiss) private var dismiss
-  @State private var opening = false
-  @State private var hostOnly = false
-  @State private var failure: String?
-  @State private var shortCode: String?
-  @State private var copiedLink = false
-  @State private var copiedCode = false
-  @State private var deviceName = ""
-  @State private var answering = false
-
-  private var admin: HostAdminModel { host.admin }
-
-  var body: some View {
-    Form {
-      if hostOnly {
-        hostOnlySection
-      } else if let pairing = admin.pairing {
-        switch pairing {
-        case .waiting(let link, let expiresAt):
-          waitingSection(link: link, expiresAt: expiresAt)
-        case .confirm(let request, let code):
-          confirmSection(request: request, code: code)
-        case .added(let device):
-          addedSection(device: device)
-        case .void(let reason):
-          voidSection(reason: reason)
-        }
-      } else if opening {
-        Section {
-          HStack(spacing: 10) {
-            DotMatrix(phase: .think, size: 15, tint: Palette.ink3)
-            Text("Opening a pairing code on \(host.displayName)…")
-              .font(Typography.scaled(14.5, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink3)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.vertical, 8)
-        } header: {
-          ComputerHeader(info: host.info, name: host.displayName)
-        }
-      } else {
-        Section {
-          Button("Open a new code") { Task { await openCode() } }
-            .buttonStyle(.primary(fill: true))
-            .formBareRow()
-        } header: {
-          ComputerHeader(info: host.info, name: host.displayName)
-        }
-      }
-    }
-    .formPage(Text("Add a device"))
-    .failureAlert($failure)
-    .task { await openCode() }
-    .onChange(of: admin.pairing) { _, next in
-      if case .waiting(let link, let expiresAt) = next {
-        Task { await mintShortCodeIfAllowed(link: link, expiresAt: expiresAt) }
-      } else if case .confirm(let request, _) = next {
-        if deviceName.isEmpty { deviceName = request.name }
-      }
-    }
-    .onDisappear {
-      let codeToRevoke = shortCode
-      shortCode = nil
-      admin.closePairing()
-      if let codeToRevoke {
-        let base = app.account.services.account
-        Task.detached { await ShortCodeMinter.revoke(code: codeToRevoke, base: base) }
-      }
-    }
-  }
-
-  private var hostOnlySection: some View {
-    Section {
-      VStack(spacing: 10) {
-        Image(icon: .computer).font(Typography.icon(32)).foregroundStyle(Palette.ink2)
-        Text("Add devices on \(host.displayName)")
-          .font(.subheadline.weight(.semibold))
-          .multilineTextAlignment(.center)
-        Text(
-          "Open Settings › Remote access on \(host.displayName), or run kettu pair on it, to generate a pairing code."
-        )
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(.vertical, 16)
-      .frame(maxWidth: .infinity)
-    } header: {
-      ComputerHeader(info: host.info, name: host.displayName)
-    }
-  }
-
-  private func copyPairing(_ value: String, expiresAt: Double) -> Bool {
-    let expiry = Date(timeIntervalSince1970: expiresAt / 1000)
-    guard expiresAt.isFinite, expiry > .now else { return false }
-    UIPasteboard.general.setItems(
-      [["public.utf8-plain-text": value]], options: [.localOnly: true, .expirationDate: expiry])
-    return true
-  }
-
-  private func waitingSection(link: String, expiresAt: Double) -> some View {
-    Group {
-      Section {
-        VStack(spacing: 14) {
-          QRCodeImage(text: link)
-            .frame(width: 200, height: 200)
-            .padding(14)
-            .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-
-          if let shortCode {
-            VStack(spacing: 4) {
-              Text("8-character code")
-                .font(Typography.facts)
-                .foregroundStyle(Palette.ink3)
-              Button {
-                copiedCode = copyPairing(shortCode, expiresAt: expiresAt)
-              } label: {
-                HStack(spacing: 8) {
-                  Text(verbatim: shortCode)
-                    .font(Typography.mono(22, relativeTo: .title2, weight: .semibold))
-                    .tracking(2)
-                    .foregroundStyle(Palette.ink)
-                  Image(icon: copiedCode ? .check : .copy)
-                    .font(Typography.icon(15))
-                    .foregroundStyle(copiedCode ? Palette.ok : Palette.ink3)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-              }
-              .buttonStyle(.plain)
-            }
-          }
-
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = max(0, Int((expiresAt / 1000) - context.date.timeIntervalSince1970))
-            let mins = remaining / 60
-            let secs = remaining % 60
-            HStack(spacing: 6) {
-              DotMatrix(phase: .think, size: 12, tint: Palette.ink3)
-              Text(String(format: String(localized: "Waiting for a device to scan · %d:%02d left"), mins, secs))
-                .monospacedDigit()
-            }
-            .font(Typography.facts)
-            .foregroundStyle(Palette.ink3)
-          }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-      } header: {
-        ComputerHeader(info: host.info, name: host.displayName)
-      } footer: {
-        FormFootnoteMark {
-          Text("Scan this code from Kettu on the new device, or enter the 8-character code.")
-        }
-      }
-
-      Section {
-        Button {
-          copiedLink = copyPairing(link, expiresAt: expiresAt)
-        } label: {
-          Label(copiedLink ? "Pairing link copied" : "Copy pairing link", image: copiedLink ? .check : .copy)
-        }
-        ShareLink(item: link) {
-          Label("Share pairing link", image: .share)
-        }
-      }
-    }
-  }
-
-  private func confirmSection(request: PairingRequest, code: String?) -> some View {
-    Section {
-      VStack(alignment: .leading, spacing: 12) {
-        HStack(spacing: 12) {
-          MarkTile(size: .regular) {
-            Image(icon: request.kind == "ios" || request.kind == "android" ? .phone : .computer)
-              .font(Typography.icon(20))
-          }
-          VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: request.name)
-              .font(Typography.scaled(16, .semibold, relativeTo: .headline))
-              .foregroundStyle(Palette.ink)
-            Text(verbatim: [request.model, request.platform].filter { !$0.isEmpty }.joined(separator: " · "))
-              .font(Typography.facts)
-              .foregroundStyle(Palette.ink3)
-          }
-        }
-
-        if let code {
-          VStack(spacing: 4) {
-            Text("Check that both screens show this code")
-              .font(Typography.facts)
-              .foregroundStyle(Palette.ink3)
-            Text(verbatim: Self.spaced(code))
-              .font(Typography.mono(28, relativeTo: .title, weight: .semibold))
-              .tracking(3)
-              .foregroundStyle(Palette.ink)
-          }
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 10)
-          .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-
-        TextField("Device name", text: $deviceName)
-          .textFieldStyle(.roundedBorder)
-
-        HStack(spacing: 10) {
-          Button("Decline") {
-            Task { await answer(add: false) }
-          }
-          .buttonStyle(.secondary(fill: true))
-          .disabled(answering)
-
-          Button("Allow") {
-            Task { await answer(add: true) }
-          }
-          .buttonStyle(.primary(fill: true))
-          .disabled(answering || deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-      }
-      .padding(.vertical, 6)
-    } header: {
-      Text("Confirm new device")
-    } footer: {
-      FormFootnoteMark {
-        Text("Adding this device lets it access \(host.displayName) until you remove it.")
-      }
-    }
-  }
-
-  private func addedSection(device: PairedDevice) -> some View {
-    Section {
-      VStack(spacing: 10) {
-        Image(icon: .checkCircle).font(Typography.icon(34)).foregroundStyle(Palette.ok)
-        Text("\(device.name) added")
-          .font(Typography.scaled(17, .semibold, relativeTo: .headline))
-          .foregroundStyle(Palette.ink)
-        Text("It can now connect to \(host.displayName).")
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
-        Button("Done") { dismiss() }
-          .buttonStyle(.primary())
-          .padding(.top, 6)
-      }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 16)
-    }
-  }
-
-  private func voidSection(reason: String) -> some View {
-    Section {
-      VStack(spacing: 10) {
-        Image(icon: .alertCircle).font(Typography.icon(30)).foregroundStyle(Palette.ink3)
-        Text(voidMessage(reason))
-          .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink)
-          .multilineTextAlignment(.center)
-        Button("Open a new code") { Task { await openCode() } }
-          .buttonStyle(.primary())
-      }
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 14)
-    }
-  }
-
-  private func voidMessage(_ reason: String) -> String {
-    switch reason {
-    case "expired": String(localized: "This pairing code expired.")
-    case "rejected": String(localized: "Pairing request declined.")
-    case "attempts": String(localized: "Too many failed attempts; the code was closed.")
-    default: String(localized: "This pairing code is no longer active.")
-    }
-  }
-
-  private func openCode() async {
-    opening = true
-    hostOnly = false
-    shortCode = nil
-    copiedLink = false
-    copiedCode = false
-    defer { opening = false }
-    do {
-      let ok = try await admin.openPairing()
-      if !ok {
-        failure = String(localized: "Turn on Remote access on \(host.displayName) first.")
-      }
-    } catch let error as HostRequestError where error.code == "forbidden" {
-      hostOnly = true
-    } catch {
-      failure = error.localizedDescription
-    }
-  }
-
-  private func answer(add: Bool) async {
-    answering = true
-    defer { answering = false }
-    do {
-      let trimmed = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-      try await admin.answerPairing(add: add, name: trimmed.isEmpty ? "Device" : trimmed)
-    } catch {
-      failure = error.localizedDescription
-    }
-  }
-
-  private func mintShortCodeIfAllowed(link: String, expiresAt: Double) async {
-    guard admin.settings?.cloudEnabled != false else { return }
-    let base = app.account.services.account
-    let minted = await ShortCodeMinter.mint(link: link, expiresAt: expiresAt, base: base)
-    if let minted { shortCode = minted }
-  }
-
-  private static func spaced(_ code: String) -> String {
-    guard code.count == 6 else { return code }
-    let mid = code.index(code.startIndex, offsetBy: 3)
-    return "\(code[..<mid]) \(code[mid...])"
-  }
-}
-
-private enum ShortCodeMinter {
-  static func mint(link: String, expiresAt: Double, base: URL) async -> String? {
-    guard let url = URL(string: "/api/v1/pairing-codes", relativeTo: base) else { return nil }
-    var req = URLRequest(url: url, timeoutInterval: 8)
-    req.httpMethod = "POST"
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    let payload: [String: Any] = ["link": link, "expiresAt": Int(expiresAt)]
-    guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
-    req.httpBody = body
-    guard let (data, response) = try? await URLSession.shared.data(for: req),
-      let http = response as? HTTPURLResponse,
-      (200...299).contains(http.statusCode),
-      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let raw = json["code"] as? String
-    else { return nil }
-    return ShortPairingCode.normalize(raw)
-  }
-
-  static func revoke(code: String, base: URL) async {
-    guard let url = URL(string: "/api/v1/pairing-codes/revoke", relativeTo: base) else { return }
-    var req = URLRequest(url: url, timeoutInterval: 5)
-    req.httpMethod = "POST"
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.httpBody = try? JSONEncoder().encode(["code": code])
-    _ = try? await URLSession.shared.data(for: req)
-  }
-}
-
-/// A QR code drawn sharp at any size, always dark on white so scanners read it in dark mode too.
-struct QRCodeImage: View {
-  let text: String
-
-  /// Reuse a single CIContext and cached UIImage per text to avoid re-creating the rendering pipeline.
-  private static let context = CIContext()
-  private static var cache: [String: UIImage] = [:]
-
-  var body: some View {
-    if let image = Self.image(text) {
-      Image(uiImage: image).interpolation(.none).resizable().scaledToFit().accessibilityLabel("Pairing code")
-    }
-  }
-
-  private static func image(_ text: String) -> UIImage? {
-    if let cached = cache[text] { return cached }
-    let filter = CIFilter.qrCodeGenerator()
-    filter.message = Data(text.utf8)
-    filter.correctionLevel = "M"
-    guard let output = filter.outputImage,
-      let cgImage = context.createCGImage(output, from: output.extent)
-    else { return nil }
-    let image = UIImage(cgImage: cgImage)
-    if cache.count > 16 { cache.removeAll(keepingCapacity: true) }
-    cache[text] = image
-    return image
   }
 }
 

@@ -4110,6 +4110,8 @@ export interface HostContract {
   'browser.handedBack': { params: { sessionId: string; durationMs: number }; result: void }
   // The desktop app's user answered a step on its page while no ask call waited for it.
   'browser.askSettled': { params: { sessionId: string; outcome: ControlOutcome }; result: void }
+  // The user explicitly chose this paired desktop's browser for the session.
+  'browser.bind': { params: { sessionId: string }; result: void }
   // The session's browser tabs reported by a desktop app, for any client to list and reference.
   'browser.tabs': { params: { sessionId: string }; result: { tabs: SessionBrowserTab[] } }
   // A paired desktop app reports its current browser tabs for one session; empty clears them.
@@ -5106,6 +5108,7 @@ export const HOST_METHODS = [
   'browser.originSettled',
   'browser.handedBack',
   'browser.askSettled',
+  'browser.bind',
   'browser.tabs',
   'browser.reportTabs',
   'control.answerAsk',

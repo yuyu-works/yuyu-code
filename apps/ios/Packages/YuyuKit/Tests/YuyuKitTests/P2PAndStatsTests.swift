@@ -557,12 +557,21 @@ import Testing
     #expect(lane.routeKind == .p2p)
     #expect(relayDialCount.withLock { $0 } == 1)
 
+    // The first lane stays open while Remote Desktop negotiates a second channel on the same peer.
+    let desktop = try await ClientDataLane.dial(via: channel, policy: .noCommunity)
+    defer { desktop.close() }
+    #expect(desktop.routeKind == .p2p)
+    #expect(!lane.isClosed)
+    #expect(socket.offerCount.withLock { $0 } == 1)
+    #expect(relayDialCount.withLock { $0 } == 1)
+
     await channel.stop()
     socket.close()
   }
 }
 
 private final class OfficialRelayWithP2pHostSocket: RelaySocket {
+  let offerCount = Mutex(0)
   private let hostKey: NoiseKeyPair
   private let hostSystem: LibDataChannelPeerSystem
   private let onHelloFeatures: @Sendable (Set<String>) -> Void
@@ -641,6 +650,7 @@ private final class OfficialRelayWithP2pHostSocket: RelaySocket {
         }
         for out in outgoing { inboxCont.yield(.data(out)) }
         if let inboundP2p {
+          if case .offer = inboundP2p { offerCount.withLock { $0 += 1 } }
           state.withLock { $0.answers }?.signal(inboundP2p)
         }
       } catch {

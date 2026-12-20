@@ -61,8 +61,9 @@ A lone thin lid reads as a missing eye, so the one-eyed figures squint instead: 
 `smile` is a cheek circle that cuts the open eye from below, and `pupilY` moves the pupil up when
 the cheek would hide it.
 
-Run `node tools/yuyu/bot-monsters.mjs` to regenerate the Swift and Kotlin data and the entries in
-the iOS Yuyu string table. Use `node tools/yuyu/bot-monsters.mjs --check` to verify the results.
+Run `node tools/yuyu/bot-monsters.mjs` to regenerate the Swift, Kotlin and HarmonyOS data and the
+entries in the iOS Yuyu string table. Use `node tools/yuyu/bot-monsters.mjs --check` to verify the
+results.
 
 ## Syncing with Kettu
 
@@ -74,13 +75,15 @@ for each source. Keep the file and the changes it describes in the same commit.
 | `main`      | `KettuAI/Kettu`             | repository root          | `upstream`           |
 | `ios`       | `KettuAI/ios`               | `apps/ios`               | `upstream-ios`       |
 | `android`   | `KettuAI/android`           | `apps/android`           | `upstream-android`   |
+| `harmonyos` | `KettuAI/harmonyos`         | `apps/harmonyos`         | `upstream-harmonyos` |
 | `relay`     | `KettuAI/relay`             | `services/relay`         | `upstream-relay`     |
 | `extension` | `KettuAI/browser-extension` | `apps/browser-extension` | `upstream-extension` |
 
 Start with a clean, full checkout on an up-to-date `main` with `origin/main` configured.
 The script uses the named remotes if configured, falling back to the repositories above over HTTPS.
 Each fetch prunes withdrawn tags from that source's dedicated tag namespace. Reserve `kettu/v*`,
-`kettu-ios/v*`, `kettu-android/v*`, `kettu-relay/v*` and `kettu-extension/v*` for the script.
+`kettu-ios/v*`, `kettu-android/v*`, `kettu-harmonyos/v*`, `kettu-relay/v*` and
+`kettu-extension/v*` for the script.
 Only stable `vX.Y.Z` tags, optionally followed by a numeric `+build`, participate.
 
 ```sh
@@ -118,10 +121,10 @@ node tools/yuyu/sync-upstream.mjs merge
   instructions and feedback channels in this fork. Review upstream edits to the images and
   documents marked `merge=ours` in `.gitattributes`. Carry over relevant changes, rebuild
   artwork as needed and keep the bug form fields `version`, `os` and `logs` compatible.
-- The sync restores upstream mobile catalogs and regenerates them with `ios-strings.mjs` and
-  `android-strings.mjs`. Update the generators for new patterns, and put iOS Chinese of our own in
-  `ios-strings.json`: text edited only in a catalog is lost. Run both with `--check` and check
-  Android serialization compatibility.
+- The sync restores upstream mobile catalogs and regenerates them with `ios-strings.mjs`,
+  `android-strings.mjs` and `harmonyos-strings.mjs`. Update the generators for new patterns, and
+  put iOS Chinese of our own in `ios-strings.json`: text edited only in a catalog is lost. Run all
+  three with `--check` and check Android serialization compatibility.
 - Review service addresses and provider presets before accepting them. Keep upstream-only
   partner integrations out. Use CLI credentials only for authorized operations with the
   original provider, such as checking limits or a user-requested reset. Never share credentials,
@@ -150,10 +153,18 @@ version is written in as the builds are made, the Android app's by the Sign rele
    ```
 
    Its Update check installs the published release before this version on macOS, Windows and
-   Linux, gives it sessions, projects and settings, puts the new build over it and compares them;
-   the run's summary has a table for each platform, and a failure fails the run. Once both versions
-   are published, the Update check workflow also has the old app update itself, as people's do:
+   Linux, gives it settings, projects, a fake-agent session with several messages and a memory
+   entry, puts the new build over it and compares them. It also checks the logs for migration
+   errors. The run's summary has a table for each platform, and a failure fails the run before the
+   build record can be made. Once both versions are published, the old app also updates itself
+   from a local copy of the signed feed, as people's do. To run it by hand without publishing
+   anything, choose the workflow's `workflow_dispatch` and provide versions, or run
    `gh workflow run update-check-run.yml -f from=0.1.0 -f to=0.1.1`.
+
+   The macOS job uses the ad-hoc package from the build and a throwaway keychain only to avoid a
+   credential prompt. It never loads a signing or notarization secret. A release run with unsigned
+   packages tests the overlay install; the signed-feed update path runs when both versions are
+   already public.
 
 2. Sign it, on GitHub or by hand. The notes are in English, with the Chinese ones in a block of
    their own after them. Without it the app shows English to everyone, so both ways refuse them. What
@@ -600,6 +611,21 @@ Syncing with Kettu); `--check` exits 1 while one still says Kettu. Around it:
 - About doesn't say what the app is based on. The notice of what we modified and since when is in
   `LICENSE-EXCEPTION`, which the desktop packages ship and the phones' Acknowledgements link to.
 
+### The HarmonyOS app
+
+`apps/harmonyos/yuyu_kit/src/main/ets/yuyu/YuyuBrand.ts` is the HarmonyOS app's `brand.ts`: the
+bundle name `com.anzhiyu.yuyucode.harmonyos`, the `@yuyu/kit` HAR package, the `yuyu` scheme, the
+site, relay, push gateway and downloads, the repository, and the OAuth clients `yuyu-harmonyos` and
+`yuyu-daemon`. Upstream's constants take their values from it; `AppScope/app.json5`,
+`entry/src/main/module.json5` and `oh-package.json5` carry the same IDs written out. The region
+list's keys are `yr1` and `yr2`, matching the desktop, iOS and Android apps (`our-keys.test.ts`).
+
+`node tools/yuyu/harmonyos-strings.mjs` writes Yuyu Code into the bilingual string tables under
+`entry/src/main/ets/theme/*Strings.ets` and the four `element/string.json` resource files using
+the rules of `ios-strings.mjs`, and `sync-upstream.mjs` re-runs it on every sync. `check-leaks.mjs`
+scans `apps/harmonyos/AppScope/resources`, `apps/harmonyos/entry/src/main` and
+`apps/harmonyos/yuyu_kit/src/main`.
+
 ## Icons and pictures
 
 `tools/yuyu/brand/build.mjs` makes Yuyu Code's icons and pictures from the fish in
@@ -615,7 +641,7 @@ store icon and the onboarding's pictures.
 
 ```sh
 pnpm exec electron tools/yuyu/brand/build.mjs                # all of them
-pnpm exec electron tools/yuyu/brand/build.mjs --only=tray    # or icons, onboarding, dmg, ios, widgets, android
+pnpm exec electron tools/yuyu/brand/build.mjs --only=tray    # or icons, onboarding, dmg, ios, widgets, android, harmonyos
 ```
 
 `.gitattributes` marks these files `merge=ours`, so a sync keeps ours, and `sync-upstream.mjs

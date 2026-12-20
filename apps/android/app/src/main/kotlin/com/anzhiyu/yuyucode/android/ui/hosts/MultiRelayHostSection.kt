@@ -87,7 +87,7 @@ internal fun MultiRelayHostSection(
     remote: HostSettings.Remote,
     status: RemoteAccessStatus?,
     hasOfficialEntitlement: Boolean,
-    isOwner: Boolean,
+    canManageRelays: Boolean,
     busy: Boolean,
     thisDeviceId: String?,
     regionSnapshot: RelayRegionService.Snapshot,
@@ -208,7 +208,7 @@ internal fun MultiRelayHostSection(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             YuyuSectionHeader(title = YuyuStrings.t("Routing policy"))
             YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
-                if (isOwner) {
+                if (canManageRelays) {
                     YuyuSegmentedControl(
                         options = listOf(
                             RelayRoutingMode.PRIORITY to YuyuStrings.t("Priority order"),
@@ -284,7 +284,7 @@ internal fun MultiRelayHostSection(
                         index = index,
                         total = entries.size,
                         mode = mode,
-                        isOwner = isOwner,
+                        canManageRelays = canManageRelays,
                         busy = effectiveBusy,
                         regionSnapshot = regionSnapshot,
                         relayMain = relayMain,
@@ -292,14 +292,14 @@ internal fun MultiRelayHostSection(
                         onMoveDown = { moveSlot(entry.slot, +1) },
                         onToggle = { next -> applyToggle(entry, next) },
                         onEditOwn = {
-                            if (isOwner && entry.ownConfig != null) {
+                            if (canManageRelays && entry.ownConfig != null) {
                                 editingOwn = entry.ownConfig
                             }
                         },
                     )
                 }
 
-                if (isOwner) {
+                if (canManageRelays) {
                     HostCardDivider(startIndent = 0.dp)
                     val atSaveLimit = ownConfigs.size >= Relay.MAX_SAVED_OWN_RELAYS
                     Row(
@@ -468,7 +468,7 @@ private fun MultiRelayChainRow(
     index: Int,
     total: Int,
     mode: RelayRoutingMode,
-    isOwner: Boolean,
+    canManageRelays: Boolean,
     busy: Boolean,
     regionSnapshot: RelayRegionService.Snapshot,
     relayMain: String,
@@ -522,7 +522,7 @@ private fun MultiRelayChainRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (isOwner && entry.kind == RelayUiModel.ChainSlotKind.OWN) {
+                if (canManageRelays && entry.kind == RelayUiModel.ChainSlotKind.OWN) {
                     Modifier.clickable(enabled = !busy, onClick = onEditOwn)
                 } else {
                     Modifier
@@ -534,7 +534,7 @@ private fun MultiRelayChainRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Reorder controls in Priority mode for owners.
-        if (isOwner && total > 1) {
+        if (canManageRelays && total > 1) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -629,7 +629,7 @@ private fun MultiRelayChainRow(
             }
         }
 
-        if (isOwner) {
+        if (canManageRelays) {
             if (entry.locked) {
                 YuyuTag(
                     text = YuyuStrings.t("Pro only"),

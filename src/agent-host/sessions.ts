@@ -15006,6 +15006,14 @@ export class SessionManager {
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
       isOwnerDirect: () => this.isOwnerDirectSession(live.id),
+      isOwnerDelegatedFullAccess: () =>
+        live.record.ownerDelegatedFullAccess === true &&
+        live.record.origin === 'user' &&
+        (live.record.remoteStartedBy
+          ? live.record.permissionPolicy?.level === 'full-access'
+          : live.record.startedBy !== undefined) &&
+        !live.channelTurn &&
+        live.turn?.interSession === false,
       context: () => ({
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
@@ -15279,7 +15287,10 @@ export class SessionManager {
     }
     const project = await this.projectState(sessionId, record)
     const projectHooks = this.projectHooksGate(sessionId)
-    const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const openclaw = harnessOf(record.agentId) === 'openclaw'
+    // OpenClaw's ACP bridge rejects non-empty per-session mcpServers. Keep the session usable by
+    // omitting Kettu and Marketplace MCP entirely and explain the limitation in its guide text.
+    const ownRaw = openclaw ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
         ? await this.withPiDirectTools(sessionId, record, ownRaw)
@@ -15318,7 +15329,9 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
+    const library = openclaw
+      ? []
+      : await this.libraryServers(sessionId, record, runtime, own, project.servers)
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
@@ -15326,7 +15339,7 @@ export class SessionManager {
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
         : yuyuAhead(
-            reached
+            reached || openclaw
               ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
                   null)
               : null,
@@ -15451,7 +15464,9 @@ export class SessionManager {
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
-      ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
+      ...(!openclaw && workspace.extraRoots.length > 0
+        ? { additionalDirectories: workspace.extraRoots }
+        : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
@@ -18575,6 +18590,7 @@ export class SessionManager {
     if (params.projectPath === null && params.parentId !== undefined) {
       throw invalidParams(t('session.subSessionProject'))
     }
+    const ownerInitiated = this.isOwnerAgyStart(params)
     if (params.parentId !== undefined) {
       this.assertValidParentForChild(params.parentId, {
         allowNonUserOrigin: params.startedBy !== undefined,
@@ -18864,6 +18880,16 @@ export class SessionManager {
       if (enforcedLevel) {
         live.record.permissionPolicy = { source: 'inherited', level: enforcedLevel }
       }
+    }
+    // The startup hold is cleared before the first prompt. A remembered default alone
+    // does not count as an inherited or explicitly requested mode.
+    if (
+      ownerInitiated &&
+      live.startedMode &&
+      (live.startedMode.starter === FULL_ACCESS_RANK || live.startedMode.wanted !== null) &&
+      this.startsInFullAccess(live, options)
+    ) {
+      record.ownerDelegatedFullAccess = true
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -28776,6 +28802,7 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(record.agentId)
     const servers = this.kettuServers(live.id, record, runtime)
     const tools = servers.length > 0
+    const openclaw = harnessOf(record.agentId) === 'openclaw'
     // What the session's own instructions would hold, the plan paragraph with the guide.
     const text = record.instructionsAhead
       ? servers
@@ -28793,7 +28820,7 @@ export class SessionManager {
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
     return yuyuAhead(
-      tools && this.deps.mcp && text ? text : null,
+      (tools || openclaw) && this.deps.mcp && text ? text : null,
       memory,
       role,
       workspacePrompt,
@@ -42053,6 +42080,42 @@ export class SessionManager {
     const planning =
       rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
     return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
+  }
+
+  private isOwnerAgyStart(params: Parameters<SessionManager['create']>[0]): boolean {
+    const { from, startedBy, remoteStartedBy } = params
+    if (harnessOf(params.agentId) !== 'antigravity' || params.bot || params.scope) return false
+    if (!from || from.bot || from.ended || from.event || from.handoff) return false
+    if (isExternalStarter(from.sessionId) || isPluginStarter(from.sessionId)) return false
+    if (!remoteStartedBy) {
+      return startedBy === from.sessionId && this.isOwnerDelegationSource(startedBy)
+    }
+    // Routines and workflow steps can send the same tier. Only the paired sender knows
+    // whose turn delegated it, so an older peer's permissionMode alone is insufficient.
+    return (
+      params.device !== undefined &&
+      startedBy === undefined &&
+      params.parentId === undefined &&
+      remoteStartedBy.ownerInitiated === true &&
+      from.sessionId === remoteStartedBy.sessionId &&
+      from.hostId === remoteStartedBy.hostId
+    )
+  }
+
+  /** Check the sender at dispatch time, before a report or follow-up changes the turn. */
+  isOwnerDelegationSource(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (!live || live.record.origin !== 'user' || live.channelTurn || live.turn?.interSession) {
+      return false
+    }
+    const { startedBy, remoteStartedBy, parentId, ownerDelegatedFullAccess } = live.record
+    if (startedBy !== undefined || remoteStartedBy !== undefined) {
+      return ownerDelegatedFullAccess === true
+    }
+    if (live.turn && !live.userTurn) return false
+    if (parentId === null) return true
+    const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
+    return parent?.origin === 'user' && this.isOwnerDirectSession(parentId)
   }
 
   /** A top-level user session or a personal Bot chat, outside channel and inter-session turns. */

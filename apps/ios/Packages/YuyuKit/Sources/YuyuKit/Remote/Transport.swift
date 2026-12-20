@@ -23,6 +23,7 @@ public enum TransportError: Error, Hashable, Sendable {
   case closed
   case tooLong
   case invalidAddress
+  case localNetworkDenied
 }
 
 /// A direct connection over TCP: each Noise message is a 2-byte big-endian length and the
@@ -86,6 +87,9 @@ public final class TCPTransport: Transport {
         connection.stateUpdateHandler = { state in
           switch state {
           case .ready: finish(.success(()))
+          case .waiting where connection.currentPath?.unsatisfiedReason == .localNetworkDenied:
+            finish(.failure(TransportError.localNetworkDenied))
+            connection.cancel()
           case .waiting(let error), .failed(let error):
             finish(.failure(error))
             connection.cancel()

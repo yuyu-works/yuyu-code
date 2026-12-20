@@ -1,0 +1,353 @@
+// App-wide waiting request aggregation and pending-ask state helpers,
+// ported 1:1 from Kettu for iOS RequestStore.swift, NeedItem.swift, and PendingAsks.swift.
+
+import {
+  buildHomeGroups,
+  rawSessionIdOf,
+  routineRowStatus,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+import type {
+  BotRequest,
+  BotView,
+  HostSummary,
+  OpenRequest,
+  Routine,
+  RoutineRun,
+  SessionSummary,
+  TaskSummary,
+} from '../../../../../yuyu_kit/src/main/ets/index';
+import { collectWaitingBotWork } from './BotHelpers';
+import type { WaitingBotWorkItem } from './BotHelpers';
+
+export type NeedItemKind = 'session' | 'task' | 'bot_work' | 'routine_run';
+
+export interface NeedItem {
+  id: string;
+  kind: NeedItemKind;
+  hostId: string;
+  hostName: string;
+  hostPlatform: string;
+  hostOnline: boolean;
+  askedAt: number;
+  title: string;
+  /** Full host-prefixed session id when backed by a session. */
+  sessionId?: string;
+  session?: SessionSummary;
+  parentTitle?: string;
+  task?: TaskSummary;
+  routine?: Routine;
+  routineRun?: RoutineRun;
+  botId?: string;
+  botHomeHostId?: string;
+  botName?: string;
+  botWork?: WaitingBotWorkItem;
+  folder: string;
+  projectName: string;
+  agentIds: string[];
+  /** Present once `sessions.requests` has resolved the individual waiting request. */
+  request?: OpenRequest;
+}
+
+export interface PendingSessionAskState {
+  requests: OpenRequest[];
+  askedAt?: number;
+  askedAtByEntry?: Record<string, number>;
+  answeredHere: boolean;
+  answeredRequestIds?: string[];
+  loading: boolean;
+  failure?: string;
+  readKey: string;
+}
+
+export interface BuildNeedItemsInput {
+  hosts: HostSummary[];
+  hostOnline: (hostId: string) => boolean;
+  sessions: SessionSummary[];
+  subSessions: SessionSummary[];
+  tasks: TaskSummary[];
+  taskSessions: SessionSummary[];
+  bots: BotView[];
+  botRequests: BotRequest[];
+  botSessions: SessionSummary[];
+  routines?: Routine[];
+  pendingAsks: Record<string, PendingSessionAskState>;
+  hostIds?: string[];
+}
+
+export function pendingAskReadKey(session: SessionSummary): string {
+  return `${session.updatedAt}:${session.pendingRequestCount}:${session.phase}:${session.needsYouReason ?? ''}`;
+}
+
+export function isSessionPending(session: SessionSummary): boolean {
+  if (session.archivedAt !== undefined) return false;
+  if (session.status === 'auth_required' || session.needsYouReason === 'auth_required') return false;
+  return session.attention === 'permission' || session.pendingRequestCount > 0 || session.phase === 'needs_you';
+}
+
+/** Collects every pending NeedItem across all (or filtered) paired hosts, newest ask first. */
+export function buildGlobalNeedItems(input: BuildNeedItemsInput): NeedItem[] {
+  const allowedHosts: Set<string> | null = input.hostIds !== undefined ? new Set<string>(input.hostIds) : null;
+  const hostMap = new Map<string, HostSummary>();
+  for (let i = 0; i < input.hosts.length; i++) {
+    hostMap.set(input.hosts[i].id, input.hosts[i]);
+  }
+  const allowHost = (hostId: string): boolean => allowedHosts === null || allowedHosts.has(hostId);
+
+  const items: NeedItem[] = [];
+  const seenSessionIds = new Set<string>();
+  const seenTaskIds = new Set<string>();
+
+  const pushExpandedSessionItem = (
+    base: NeedItem,
+    askState: PendingSessionAskState | undefined,
+    fallbackUpdatedAt: number,
+  ): void => {
+    if (askState !== undefined && askState.requests.length > 0) {
+      const answeredIds = askState.answeredRequestIds ?? [];
+      let pushed = 0;
+      for (let idx = 0; idx < askState.requests.length; idx++) {
+        const req = askState.requests[idx];
+        if (answeredIds.includes(req.id)) continue;
+        const entryAskedAt = askState.askedAtByEntry !== undefined ? askState.askedAtByEntry[req.entryId] : undefined;
+        const reqAskedAt = entryAskedAt !== undefined
+          ? entryAskedAt
+          : (req.entry !== undefined && req.entry.createdAt > 0
+            ? req.entry.createdAt
+            : (askState.askedAt ?? fallbackUpdatedAt));
+        items.push({
+          id: `${base.id}::${req.id}`,
+          kind: base.kind,
+          hostId: base.hostId,
+          hostName: base.hostName,
+          hostPlatform: base.hostPlatform,
+          hostOnline: base.hostOnline,
+          askedAt: reqAskedAt,
+          title: base.title,
+          sessionId: base.sessionId,
+          session: base.session,
+          parentTitle: base.parentTitle,
+          task: base.task,
+          routine: base.routine,
+          routineRun: base.routineRun,
+          botId: base.botId,
+          botHomeHostId: base.botHomeHostId,
+          botName: base.botName,
+          botWork: base.botWork,
+          folder: base.folder,
+          projectName: base.projectName,
+          agentIds: base.agentIds,
+          request: req,
+        });
+        pushed++;
+      }
+      if (pushed === 0) return;
+      return;
+    }
+    if (askState !== undefined && askState.answeredHere) return;
+    items.push(base);
+  };
+
+  const pushSessionItem = (
+    session: SessionSummary,
+    parentTitle?: string,
+    botId?: string,
+    botHomeHostId?: string,
+    botName?: string,
+    botWork?: WaitingBotWorkItem,
+  ): void => {
+    if (!allowHost(session.hostId)) return;
+    if (seenSessionIds.has(session.id)) return;
+    const askState = input.pendingAsks[session.id];
+    seenSessionIds.add(session.id);
+    const host = hostMap.get(session.hostId);
+    const title = session.title.trim().length > 0 ? session.title.trim()
+      : (botWork !== undefined && botWork.title.length > 0 ? botWork.title : session.agentName);
+    const askedAt = askState?.askedAt ?? session.updatedAt;
+    pushExpandedSessionItem({
+      id: session.id,
+      kind: botId !== undefined ? 'bot_work' : 'session',
+      hostId: session.hostId,
+      hostName: host?.name ?? session.hostName,
+      hostPlatform: host?.platform ?? 'linux',
+      hostOnline: input.hostOnline(session.hostId),
+      askedAt,
+      title,
+      sessionId: session.id,
+      session,
+      parentTitle,
+      botId,
+      botHomeHostId,
+      botName,
+      botWork,
+      folder: session.projectPath,
+      projectName: session.projectName,
+      agentIds: session.agentId.length > 0 ? [session.agentId] : [],
+    }, askState, session.updatedAt);
+  };
+
+  // 1. Regular sessions, sub-sessions, subagents, and workflow tasks from HomeTree.
+  const combinedSessions = input.sessions.concat(input.subSessions);
+  const groups = buildHomeGroups(combinedSessions, input.tasks, input.taskSessions, null);
+  for (let i = 0; i < groups.needsYou.length; i++) {
+    const node = groups.needsYou[i];
+    if (!allowHost(node.hostId)) continue;
+    const host = hostMap.get(node.hostId);
+
+    if (node.kind === 'session' && node.session !== undefined) {
+      const parentTitle = node.session.title.trim().length > 0 ? node.session.title.trim() : node.session.agentName;
+      if (isSessionPending(node.session)) {
+        pushSessionItem(node.session);
+      }
+      for (let j = 0; j < node.subagents.length; j++) {
+        if (isSessionPending(node.subagents[j])) {
+          pushSessionItem(node.subagents[j], parentTitle);
+        }
+      }
+      for (let j = 0; j < node.children.length; j++) {
+        const ch = node.children[j];
+        if (ch.session !== undefined && isSessionPending(ch.session)) {
+          pushSessionItem(ch.session, parentTitle);
+        }
+        for (let k = 0; k < ch.subagents.length; k++) {
+          if (isSessionPending(ch.subagents[k])) {
+            pushSessionItem(ch.subagents[k], parentTitle);
+          }
+        }
+      }
+    } else if (node.kind === 'task' && node.task !== undefined) {
+      const task = node.task;
+      const taskTitle = task.title.trim().length > 0 ? task.title.trim() : task.workflowName;
+      if (node.ownWaits) {
+        const key = `${node.hostId}/task/${task.id}`;
+        if (!seenTaskIds.has(key)) {
+          seenTaskIds.add(key);
+          const agents: string[] = [];
+          for (let j = 0; j < task.steps.length; j++) {
+            const aid = task.steps[j].agentId;
+            if (aid !== undefined && aid.length > 0 && !agents.includes(aid)) agents.push(aid);
+          }
+          items.push({
+            id: key,
+            kind: 'task',
+            hostId: node.hostId,
+            hostName: host?.name ?? node.hostName,
+            hostPlatform: host?.platform ?? 'linux',
+            hostOnline: input.hostOnline(node.hostId),
+            askedAt: task.updatedAt,
+            title: taskTitle,
+            task,
+            folder: task.projectPath ?? '',
+            projectName: task.projectName ?? '',
+            agentIds: agents,
+          });
+        }
+      }
+      for (let j = 0; j < node.children.length; j++) {
+        const ch = node.children[j];
+        if (ch.session !== undefined && isSessionPending(ch.session)) {
+          pushSessionItem(ch.session, taskTitle);
+        }
+        for (let k = 0; k < ch.subagents.length; k++) {
+          if (isSessionPending(ch.subagents[k])) {
+            pushSessionItem(ch.subagents[k], taskTitle);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Waiting bot work items (and any waiting bot_main sessions).
+  const waitingBotItems = collectWaitingBotWork(input.bots, input.botRequests, input.botSessions, input.hosts);
+  for (let i = 0; i < waitingBotItems.length; i++) {
+    const bw = waitingBotItems[i];
+    if (!allowHost(bw.targetHostId)) continue;
+    if (bw.summary !== undefined) {
+      pushSessionItem(bw.summary, undefined, bw.botId, bw.homeHostId, bw.botName, bw);
+    } else if (bw.fullSessionId !== undefined) {
+      if (seenSessionIds.has(bw.fullSessionId)) continue;
+      const askState = input.pendingAsks[bw.fullSessionId];
+      seenSessionIds.add(bw.fullSessionId);
+      const host = hostMap.get(bw.targetHostId);
+      pushExpandedSessionItem({
+        id: bw.fullSessionId,
+        kind: 'bot_work',
+        hostId: bw.targetHostId,
+        hostName: host?.name ?? bw.hostName,
+        hostPlatform: host?.platform ?? 'linux',
+        hostOnline: input.hostOnline(bw.targetHostId),
+        askedAt: askState?.askedAt ?? bw.updatedAt,
+        title: bw.title.length > 0 ? bw.title : bw.botName,
+        sessionId: bw.fullSessionId,
+        botId: bw.botId,
+        botHomeHostId: bw.homeHostId,
+        botName: bw.botName,
+        botWork: bw,
+        folder: '',
+        projectName: bw.projectName,
+        agentIds: [],
+      }, askState, bw.updatedAt);
+    }
+  }
+
+  for (let i = 0; i < input.botSessions.length; i++) {
+    const bs = input.botSessions[i];
+    if (!allowHost(bs.hostId) || !isSessionPending(bs)) continue;
+    if (seenSessionIds.has(bs.id)) continue;
+    const matchedBot = bs.bot !== undefined
+      ? input.bots.find((b: BotView): boolean => b.id === bs.bot?.botId)
+      : undefined;
+    pushSessionItem(
+      bs,
+      undefined,
+      bs.bot?.botId ?? matchedBot?.id,
+      matchedBot?.hostId ?? bs.hostId,
+      bs.bot?.botName ?? matchedBot?.name,
+    );
+  }
+
+  // 3. Waiting routine runs (matching iOS RoutineNeeds.swift).
+  const routines = input.routines ?? [];
+  for (let i = 0; i < routines.length; i++) {
+    const routine = routines[i];
+    if (!allowHost(routine.hostId)) continue;
+    const status = routineRowStatus(routine);
+    if (status.kind !== 'waiting') continue;
+    const run = routine.activeRun;
+    if (run === undefined || run.sessionId === undefined || run.sessionId.length === 0) continue;
+    const fullSid = run.sessionId.startsWith(`${routine.hostId}/`) ? run.sessionId : `${routine.hostId}/${run.sessionId}`;
+    if (seenSessionIds.has(fullSid)) continue;
+    const askState = input.pendingAsks[fullSid];
+    seenSessionIds.add(fullSid);
+    const host = hostMap.get(routine.hostId);
+    const folder = routine.projectPath ?? '';
+    const projectName = folder.length > 0 ? (folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '') : '';
+    const fallbackTs = status.since ?? run.startedAt ?? routine.updatedAt;
+    const askedAt = askState?.askedAt ?? fallbackTs;
+    pushExpandedSessionItem({
+      id: fullSid,
+      kind: 'routine_run',
+      hostId: routine.hostId,
+      hostName: host?.name ?? routine.hostId,
+      hostPlatform: host?.platform ?? 'linux',
+      hostOnline: input.hostOnline(routine.hostId),
+      askedAt,
+      title: routine.name.length > 0 ? routine.name : routine.id,
+      sessionId: fullSid,
+      routine,
+      routineRun: run,
+      folder,
+      projectName,
+      agentIds: routine.agentId.length > 0 ? [routine.agentId] : [],
+    }, askState, fallbackTs);
+  }
+
+  return items.sort((a: NeedItem, b: NeedItem): number => {
+    if (a.askedAt !== b.askedAt) return b.askedAt - a.askedAt;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+/** Formats the raw session ID out of a full host-prefixed ID. */
+export function needRawSessionId(fullSessionId: string): string {
+  return rawSessionIdOf(fullSessionId);
+}

@@ -1,4 +1,4 @@
-// Merge the five upstream releases using the public commits in upstream-bases.json.
+// Merge the six upstream releases using the public commits in upstream-bases.json.
 // status exits 4 when a release is available. merge exits 3 for conflicts to resolve
 // and commit before resuming on the same sync/ branch. Other errors exit 1.
 
@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brandStrings, STRINGS } from './android-strings.mjs'
+import { brandHarmonyStrings, STRINGS as HARMONYOS_STRINGS } from './harmonyos-strings.mjs'
 import { renamedTree } from './rename-upstream.mjs'
 import { brandCatalogs, CATALOGS } from './ios-strings.mjs'
 
@@ -26,6 +27,14 @@ const UPSTREAMS = [
     tags: 'kettu-android/',
     repo: 'KettuAI/android',
     prefix: 'apps/android',
+  },
+  {
+    name: 'harmonyos',
+    label: 'Kettu HarmonyOS',
+    remote: 'upstream-harmonyos',
+    tags: 'kettu-harmonyos/',
+    repo: 'KettuAI/harmonyos',
+    prefix: 'apps/harmonyos',
   },
   {
     name: 'relay',
@@ -192,12 +201,13 @@ function status() {
 const TEXT = {
   ios: { files: CATALOGS, brand: brandCatalogs },
   android: { files: STRINGS, brand: brandStrings },
+  harmonyos: { files: HARMONYOS_STRINGS, brand: brandHarmonyStrings },
 }
 
 /**
- * After a merge of the iOS or Android app, its files of upstream's text become upstream's again
- * with Yuyu Code written into them by ios-strings.mjs or android-strings.mjs, which also settles
- * any conflict in them.
+ * After a merge of the iOS, Android or HarmonyOS app, its files of upstream's text become
+ * upstream's again with Yuyu Code written into them by ios-strings.mjs, android-strings.mjs or
+ * harmonyos-strings.mjs, which also settles any conflict in them.
  */
 function rebrandStrings(upstream, tip) {
   const text = TEXT[upstream.name]

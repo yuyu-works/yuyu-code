@@ -68,6 +68,76 @@ async function sendMessageAndWaitReady(
 }
 
 describe('cross-device browser route stickiness (#6681)', () => {
+  it('follows explicit tab shares on either desktop despite late browser replies (#353)', async () => {
+    const host = await startTestHost({ hasMainBrowser: true })
+    hosts.push(host)
+    const win = host.connect()
+    const mac = host.connect(MAC_DEVICE)
+    const { id } = await mac.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+      prompt: [{ type: 'text', text: 'Check the shared tab' }],
+    })
+    await mac.open(id)
+    await mac.untilStatus(id, 'ready')
+    await win.open(id)
+    const list = (callId: number) =>
+      host.host.browserCall({
+        callId,
+        sessionId: id,
+        tool: 'browser_tabs',
+        args: { action: 'list' },
+        projectPath: host.project,
+      })
+    const answer = { result: { text: 'No tabs', value: { tabs: [] } } }
+    const first = list(601)
+    await waitForDeviceCall(mac, 601)
+    await mac.request('browser.answer', { callId: 601, answer })
+    await first
+
+    // The host shares a tab while the paired desktop is still listing its own tabs.
+    const remote = list(602)
+    await waitForDeviceCall(mac, 602)
+    host.host.browserBound([id])
+    await mac.request('browser.answer', { callId: 602, answer })
+    await remote
+    const local = list(603)
+    expect(mainBrowserCalls(host.sent).map((call) => call.callId)).toEqual([603])
+
+    // A new share on the paired desktop takes precedence over the host's late reply.
+    await mac.request('browser.bind', { sessionId: id })
+    answerMainCall(host, 603, answer)
+    await local
+    const next = list(604)
+    await waitForDeviceCall(mac, 604)
+    await mac.request('browser.answer', { callId: 604, answer })
+    await next
+  })
+
+  it('only lets a paired desktop bind its own browser to an existing session (#353)', async () => {
+    const host = await startTestHost({ hasMainBrowser: true })
+    hosts.push(host)
+    const win = host.connect()
+    const phone = host.connect(PHONE_DEVICE)
+    const mac = host.connect(MAC_DEVICE)
+    const { id } = await win.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    for (const port of [win, phone]) {
+      await expect(port.request('browser.bind', { sessionId: id })).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+    await expect(mac.request('browser.bind', { sessionId: 'missing' })).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await win.request('sessions.archive', { sessionId: id })
+    await expect(mac.request('browser.bind', { sessionId: id })).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+  })
+
   it('keeps host main browser route after a paired desktop sends a plain message', async () => {
     const host = await startTestHost({ hasMainBrowser: true })
     hosts.push(host)

@@ -1235,7 +1235,9 @@ export class AcpConnection implements AgentConnection {
             access?.full === true ||
             access?.pending === FULL_ACCESS ||
             access?.switching === FULL_ACCESS
-          const fullAccess = requestedFullAccess && isOwnerDirectTarget(target)
+          const fullAccess =
+            requestedFullAccess &&
+            (isOwnerDirectTarget(target) || target.isOwnerDelegatedFullAccess?.() === true)
           const autoMode = !requestedFullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode

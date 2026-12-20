@@ -1,0 +1,1565 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  currentCryptoPrimitives, DEFAULT_HOST_KEEPALIVE_TIMINGS, DIRECT_WAITING_ANSWER_MS, DIRECT_WAITING_QUIET_MS,
+  effectiveRtt, encodeBase64Url, EncryptedChannel, FAILURE_BASE_PENALTY_MS, FAILURE_WINDOW_MS, failurePenalty,
+  HostClosedError, HostConnection, HostLink, IDLE_KEEPALIVE_ANSWER_MS, IDLE_KEEPALIVE_QUIET_MS,
+  JITTER_THRESHOLD_MS, JITTER_WEIGHT, jitterPenalty, MAX_FAILURE_DOUBLINGS, MAX_JITTER_PENALTY_MS,
+  MIN_MOVE_GAIN, MOVE_RATIO, NO_RELAY_MARGIN, NoiseHandshake, PathTimes, rankPaths, RECENT_DROP_COOLDOWN_MS,
+  RELAY_URL, RELAY_WAITING_ANSWER_MS, RELAY_WAITING_EARLY_COMPARE_MS, RELAY_WAITING_QUIET_MS,
+  REPEATED_FAILURE_COOLDOWN_MS, shouldMove, SWEET_SPOT_RTT_MS, SWEET_SPOT_SLOPE,
+} from '../main/ets/index.ts';
+
+async function until(predicate) {
+  for (let i = 0; i < 2000; i++) {
+    if (predicate()) return;
+    await delay(1);
+  }
+  assert.fail('Path state did not settle');
+}
+
+function gate() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+// An in-memory Noise host with server.ts's one active connection, one standby and counted outbox.
+async function fixture(t, config = {}) {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const f = {
+    rounds: [], connected: [], received: [], states: [], read: [], outbox: [], lastRequest: 0,
+    current: null, standby: null, preferred: null, available: [RELAY_URL], direct: false,
+    protocol: 4, features: ['standby', 'bytes'], handshakeDelay: {}, dials: [], denied: [], ...config,
+  };
+  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL, 'https://hk.yuyu-code-relay.anzhiyu.com'] };
+  const address = { host: '192.168.1.2', port: 1234 };
+  async function dial(path, onDrain) {
+    const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+    const round = { path, messages: [], requests: [], closed: false };
+    f.rounds.push(round);
+    round.drain = () => onDrain?.(path);
+    let frameHandler;
+    let closeHandler;
+    let channel;
+    round.send = value => channel.send({ kind: 'json', value });
+    round.close = () => {
+      round.closed = true;
+      if (f.current === round) f.current = null;
+      if (f.standby === round) f.standby = null;
+    };
+    round.drop = () => { round.close(); closeHandler(1006); };
+    async function welcome(resume) {
+      await round.send({ type: 'welcome', protocol: f.protocol, features: f.features,
+        host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+        addresses: [address], relay,
+        ...(f.protocol >= 2 ? { resume: 'session' } : {}),
+        ...(resume ? { resumed: { request: f.lastRequest } } : {}),
+      });
+      for (const value of f.outbox.slice(resume?.received ?? f.outbox.length)) await round.send(value);
+    }
+    async function handle(message) {
+      round.messages.push(message);
+      if (f.onMessage) await f.onMessage(round, message);
+      if (round.closed) throw new Error('Transport closed');
+      if (message.type === 'hello') {
+        round.hello = message;
+        if (f.beforeHello) await f.beforeHello(round, message);
+        if (round.closed) throw new Error('Transport closed');
+        if (message.standby === 'join') {
+          assert.equal(message.resume?.token, 'session');
+          f.standby?.drop();
+          f.standby = round;
+          await round.send({ type: 'standby' });
+          return;
+        }
+        const previous = f.current;
+        f.current = round;
+        if (previous && previous !== round) {
+          if (message.standby === 'keep') {
+            f.standby?.drop();
+            f.standby = previous;
+            await previous.send({ type: 'standby' });
+          } else previous.drop();
+        }
+        if (f.beforeWelcome) await f.beforeWelcome(round, message);
+        await welcome(message.resume);
+      } else if (message.type === 'standby.promote') {
+        if (f.current !== round) f.current?.drop();
+        f.current = round;
+        if (f.standby === round) f.standby = null;
+        await welcome({ received: message.received });
+      } else if (message.type === 'ping') {
+        if (f.onPing) await f.onPing(round);
+        else await round.send({ type: 'pong' });
+      } else if (message.type === 'request') {
+        round.requests.push(message);
+        if (f.current === round && !f.skipRequest?.(round, message)) {
+          f.lastRequest = message.id;
+          f.read.push(message);
+        }
+      }
+    }
+    return {
+      onFrame(handler) { frameHandler = handler; },
+      onClose(handler) { closeHandler = handler; },
+      close: round.close,
+      async send(frame) {
+        if (round.closed) throw new Error('Transport closed');
+        if (!handshake.finished) {
+          await handshake.readMessage(frame);
+          const reply = await handshake.writeMessage();
+          channel = new EncryptedChannel(await handshake.split(), {
+            write(bytes) { frameHandler(bytes); },
+            message(message) { if (message.kind === 'json') round.incoming.push(message.value); },
+            end(error) { throw error; },
+          });
+          round.incoming = [];
+          if (f.handshakeDelay[path]) await delay(f.handshakeDelay[path]);
+          frameHandler(reply);
+          return;
+        }
+        await channel.receive(frame);
+        while (round.incoming.length) await handle(round.incoming.shift());
+      },
+    };
+  }
+  f.publish = async value => {
+    f.outbox.push(value);
+    if (f.current) await f.current.send(value);
+  };
+  const dialer = {
+    dialDirect: (host, port) => {
+      f.dials.push({ host, port });
+      return f.direct ? dial('direct') : Promise.reject(new Error('No LAN route'));
+    },
+    dialRelay: async (origin, _id, _token, onDrain) => {
+      f.dials.push({ origin });
+      if (f.beforeRelayDial) await f.beforeRelayDial(origin);
+      return f.available.includes(origin) && !f.denied.includes(origin) ? dial(origin, onDrain) : Promise.reject(new Error('No relay route'));
+    },
+  };
+  const link = new HostLink(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    resolveRelayEndpoints: () => f.available,
+    hasRelayPreference: () => f.preferred !== null,
+    matchesRelayPreference: origin => origin === f.preferred,
+    onRelayDrain: origin => {
+      f.available = f.available.filter(item => item !== origin).concat(f.available.includes(origin) ? [origin] : []);
+      link.relayDrained(origin);
+    },
+    ...(config.linkOptions ?? {}),
+  }, {
+    onState: state => f.states.push(state),
+    onConnected: (host, resumed) => f.connected.push({ host, resumed }),
+    onReceive: raw => f.received.push(JSON.parse(raw)),
+  });
+  f.link = link;
+  f.request = (id, method = 'sessions.prompt') => link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
+  t.after(() => link.close());
+  const id = encodeBase64Url(hostKey.publicKey);
+  link.start({ id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+    addresses: f.direct ? [address] : [], relay }, key);
+  await until(() => f.connected.length === 1);
+  return f;
+}
+
+test('manual relay changes hold new requests and replay each late event once', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const pending = f.request(41);
+  await until(() => f.read.length === 1);
+  const greeting = gate();
+  f.beforeHello = async round => { if (round !== old) await greeting.promise; };
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await f.publish({ type: 'response', id: 1, result: 'done' });
+  const queued = f.request(42);
+  await delay(15);
+  assert.equal(f.received.length, 0);
+  assert.equal(f.read.length, 1);
+  greeting.resolve();
+  await until(() => f.connected.length === 2 && f.read.length === 2);
+  await pending;
+  assert.equal(f.current.path, f.preferred);
+  assert.equal(old.closed, true);
+  assert.deepEqual(f.current.hello.resume, { token: 'session', received: 0 });
+  assert.deepEqual(f.current.requests.map(request => request.id), [2]);
+  assert.equal(f.received.filter(message => message.type === 'event').length, 1);
+  await f.publish({ type: 'response', id: 2, result: null });
+  await queued;
+  assert.deepEqual(f.received.filter(message => message.type === 'response').map(message => message.id), [41, 42]);
+});
+
+test('network recovery moves to faster LAN, keeps the relay and promotes it without redial', async t => {
+  // networkChanged() sends a 0ms local pong alongside the 200ms handshake -> median 100ms (score 35 >= 25 gain over LAN).
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
+  const relay = f.current;
+  f.direct = true;
+  const pending = f.request(8);
+  await until(() => f.read.length === 1);
+  f.link.networkChanged(false);
+  await until(() => f.connected.length === 2 && f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
+  assert.equal(f.current.hello.standby, 'keep');
+  assert.equal(relay.closed, false);
+  assert.equal(f.read.length, 1);
+  const direct = f.current;
+  direct.drop();
+  await until(() => f.connected.length === 3);
+  assert.equal(f.current, relay);
+  assert.equal(f.rounds.length, 2);
+  assert.equal(relay.messages.some(message => message.type === 'standby.promote'), true);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+  assert.equal(f.read.length, 1);
+});
+
+test('an initially direct session joins a relay standby and resumes on it after loss', async t => {
+  const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
+  await until(() => f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
+  const standby = f.standby;
+  assert.equal(standby.hello.standby, 'join');
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => f.received.length === 1);
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current, standby);
+  assert.equal(standby.messages.find(message => message.type === 'standby.promote').received, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+  assert.equal(f.received.length, 2);
+});
+
+test('a host without resume keeps its healthy session when the relay preference changes', async t => {
+  const f = await fixture(t, { protocol: 1, features: [] });
+  const old = f.current;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  f.link.networkChanged(false);
+  await delay(40);
+  assert.equal(f.current, old);
+  assert.equal(f.rounds.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('composite stability scoring applies 150ms sweet spot, jitter, fixed-step failures, cooldowns, and hysteresis', () => {
+  assert.equal(SWEET_SPOT_RTT_MS, 150);
+  assert.equal(SWEET_SPOT_SLOPE, 0.35);
+  assert.equal(effectiveRtt(0), 0);
+  assert.ok(Math.abs(effectiveRtt(35) - 12.25) < 1e-6);
+  assert.ok(Math.abs(effectiveRtt(100) - 35) < 1e-6);
+  assert.ok(Math.abs(effectiveRtt(150) - 52.5) < 1e-6);
+  assert.ok(Math.abs(effectiveRtt(151) - 53.5) < 1e-6);
+  assert.ok(Math.abs(effectiveRtt(250) - 152.5) < 1e-6);
+
+  assert.equal(JITTER_THRESHOLD_MS, 80);
+  assert.equal(JITTER_WEIGHT, 0.5);
+  assert.equal(MAX_JITTER_PENALTY_MS, 300);
+  assert.equal(jitterPenalty([]), 0);
+  assert.equal(jitterPenalty([40]), 0);
+  assert.equal(jitterPenalty([20, 30, 30, 40, 110]), 0);
+  assert.ok(Math.abs(jitterPenalty([20, 30, 30, 40, 190]) - 40) < 1e-6);
+  assert.equal(jitterPenalty([20, 20, 20, 20, 900]), 300);
+
+  assert.equal(FAILURE_BASE_PENALTY_MS, 120);
+  assert.equal(MAX_FAILURE_DOUBLINGS, 3);
+  assert.equal(failurePenalty(0), 0);
+  assert.equal(failurePenalty(1), 120);
+  assert.equal(failurePenalty(2), 240);
+  assert.equal(failurePenalty(3), 480);
+  assert.equal(failurePenalty(4), 480);
+
+  // Cooldown lifecycle: 90s single drop, 15m repeated failure (>= 2 within 10m), retained past 10m window.
+  let clock = 1000000;
+  const times = new PathTimes(() => clock);
+  assert.equal(times.recentFailureCount('relay sh'), 0);
+  assert.equal(times.isCoolingDown('relay sh'), false);
+  assert.equal(times.isRepeatedFailureCoolingDown('relay sh'), false);
+
+  times.failed('relay sh');
+  assert.equal(times.recentFailureCount('relay sh'), 1);
+  assert.equal(times.isCoolingDown('relay sh'), true);
+  assert.equal(times.isRepeatedFailureCoolingDown('relay sh'), false);
+  clock += RECENT_DROP_COOLDOWN_MS - 1;
+  assert.equal(times.isCoolingDown('relay sh'), true);
+  clock += 1;
+  assert.equal(times.isCoolingDown('relay sh'), false);
+  assert.equal(times.recentFailureCount('relay sh'), 1);
+
+  // Second failure 8m later starts full 15m cooldown.
+  clock = 1000000 + 8 * 60000;
+  times.failed('relay sh');
+  assert.equal(times.recentFailureCount('relay sh'), 2);
+  assert.equal(times.isCoolingDown('relay sh'), true);
+  assert.equal(times.isRepeatedFailureCoolingDown('relay sh'), true);
+
+  // 12m after second failure: 10m window expired (count === 0), 15m cooldown stays active.
+  clock += 12 * 60000;
+  assert.equal(times.recentFailureCount('relay sh'), 0);
+  assert.equal(times.isRepeatedFailureCoolingDown('relay sh'), true);
+  assert.equal(times.isCoolingDown('relay sh'), true);
+
+  // Exactly 15m after second failure: cooldown expires.
+  clock = 1000000 + 8 * 60000 + REPEATED_FAILURE_COOLDOWN_MS;
+  assert.equal(times.isRepeatedFailureCoolingDown('relay sh'), false);
+  assert.equal(times.isCoolingDown('relay sh'), false);
+
+  // Failures > 10m apart only trigger the 90s cooldown, not 15m repeated cooldown.
+  times.failed('relay bj');
+  clock += FAILURE_WINDOW_MS + 1000;
+  times.failed('relay bj');
+  assert.equal(times.recentFailureCount('relay bj'), 1);
+  assert.equal(times.isRepeatedFailureCoolingDown('relay bj'), false);
+  assert.equal(times.isCoolingDown('relay bj'), true);
+  clock += RECENT_DROP_COOLDOWN_MS;
+  assert.equal(times.isCoolingDown('relay bj'), false);
+
+  // Composite score: penaltyMs, jitter, failures, direct margin, and MIN_MOVE_GAIN hysteresis.
+  assert.equal(NO_RELAY_MARGIN, 1.2);
+  assert.equal(MOVE_RATIO, 0.7);
+  assert.equal(MIN_MOVE_GAIN, 25);
+  for (const ms of [35, 35, 35, 35, 35]) times.sample('relay hot', ms);
+  for (const ms of [140, 140, 140, 140, 140]) times.sample('relay overseas', ms);
+  for (const ms of [30, 30, 30, 30, 210]) times.sample('relay jittery', ms);
+  times.sample('direct lan', 100);
+
+  const hot = { key: 'relay hot', relay: true };
+  const hotLoaded = { key: 'relay hot', relay: true, penaltyMs: 150 };
+  const overseas = { key: 'relay overseas', relay: true };
+  const jittery = { key: 'relay jittery', relay: true };
+  const lan = { key: 'direct lan', relay: false, penaltyMs: 400 };
+
+  assert.ok(Math.abs(times.score(hot) - 12.25) < 1e-6);
+  assert.ok(Math.abs(times.score(hotLoaded) - 162.25) < 1e-6);
+  assert.ok(Math.abs(times.score(overseas) - 49) < 1e-6);
+  assert.ok(Math.abs(times.score(jittery) - 60.5) < 1e-6);
+  assert.ok(Math.abs(times.score(lan) - (effectiveRtt(100) / NO_RELAY_MARGIN)) < 1e-6);
+
+  // Single failure on 35ms hot relay (+120 => 132.25) pushes it behind healthy 140ms overseas (49.0).
+  times.failed('relay hot');
+  assert.deepEqual(rankPaths([hot, overseas], times).map(p => p.key), ['relay overseas', 'relay hot']);
+  assert.equal(shouldMove(hot, overseas, times, false), true);
+
+  // After failure window expires, penaltyMs=150 still moves off hot onto healthy overseas.
+  clock += FAILURE_WINDOW_MS + 1;
+  assert.equal(shouldMove(hotLoaded, overseas, times, false), true);
+
+  // Hysteresis requires BOTH toScore <= fromScore * 0.7 AND (fromScore - toScore) >= 25.
+  times.sample('relay a', 100); // 35.0
+  times.sample('relay b', 40); // 14.0 -> ratio 0.4 <= 0.7, gain 21 < 25 -> do NOT move
+  times.sample('relay c', 10); // 3.5 -> ratio 0.1 <= 0.7, gain 31.5 >= 25 -> move
+  const a = { key: 'relay a', relay: true };
+  const b = { key: 'relay b', relay: true };
+  const c = { key: 'relay c', relay: true };
+  const unknown = { key: 'relay unknown', relay: true };
+  assert.equal(shouldMove(a, a, times, true), false);
+  assert.equal(shouldMove(a, b, times, false), false);
+  assert.equal(shouldMove(a, b, times, true), true);
+  assert.equal(shouldMove(a, c, times, false), true);
+  assert.equal(shouldMove(a, unknown, times, false), false);
+  assert.equal(shouldMove(unknown, b, times, false), true);
+});
+
+test('failed welcome on a relay-to-direct move reclaims the old connection and replays its frozen cursor', async t => {
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
+  const old = f.current;
+  const greeting = gate();
+  f.direct = true;
+  f.beforeHello = async round => { if (round.path === 'direct') await greeting.promise; };
+  f.beforeWelcome = async round => { if (round.path === 'direct') throw new Error('Lost welcome'); };
+  const pending = f.request(7);
+  await until(() => f.read.length === 1);
+  f.link.networkChanged(false);
+  await until(() => f.rounds.some(round => round.path === 'direct' && round.hello));
+  await f.publish({ type: 'response', id: 1, result: 'finished' });
+  const queued = f.request(8);
+  greeting.resolve();
+  await until(() => f.connected.length === 2 && f.read.length === 2);
+  assert.equal(f.current, old);
+  assert.equal(old.closed, false);
+  assert.equal(old.messages.filter(message => message.type === 'standby.promote').length, 1);
+  assert.equal(f.received.length, 1);
+  assert.equal(f.read.filter(message => message.id === 1).length, 1);
+  await pending;
+  await f.publish({ type: 'response', id: 2, result: null });
+  await queued;
+});
+
+test('a target closed just after welcome is never published as connected', async t => {
+  const original = HostConnection.prototype.connectPrepared;
+  t.after(() => { HostConnection.prototype.connectPrepared = original; });
+  HostConnection.prototype.connectPrepared = async function (options) {
+    const host = await original.call(this, options);
+    if (this.pathKey === 'relay https://hk.yuyu-code-relay.anzhiyu.com') this.disconnect(new Error('Lost after welcome'));
+    return host;
+  };
+  const f = await fixture(t);
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.connected.some(item => item.host.lastRelay === f.preferred), false);
+  assert.equal(f.current.closed, false);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('a reclaimed connection closed just after welcome goes through reconnect before publication', async t => {
+  const original = HostConnection.prototype.promote;
+  t.after(() => { HostConnection.prototype.promote = original; });
+  HostConnection.prototype.promote = async function (...args) {
+    const host = await original.apply(this, args);
+    this.disconnect(new Error('Reclaim path lost'));
+    return host;
+  };
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 200 } });
+  const old = f.current;
+  f.direct = true;
+  f.beforeWelcome = async round => {
+    if (round.path === 'direct') { f.direct = false; throw new Error('Lost welcome'); }
+  };
+  f.link.networkChanged(false);
+  await until(() => f.connected.length === 2);
+  assert.equal(old.closed, true);
+  assert.notEqual(f.current, old);
+  assert.equal(f.states.includes('reconnecting'), true);
+  assert.equal(f.current.closed, false);
+});
+
+test('address and relay messages validate and persist metadata used by the next connection', async t => {
+  const f = await fixture(t);
+  const nextAddress = { host: '192.168.2.9', port: 4321 };
+  const newRelay = { id: 'bbbbbbbbbbbbbbbbbbbbbbbbbb', urls: ['https://hk.yuyu-code-relay.anzhiyu.com'] };
+  f.link.setForeground(false);
+  await f.publish({ type: 'addresses', addresses: [nextAddress, { host: 'bad/path', port: 80 }, { host: 'bad', port: 0 }] });
+  await f.publish({ type: 'relay', relay: newRelay });
+  await until(() => f.connected.length === 3);
+  assert.deepEqual(f.connected.at(-1).host.addresses, [nextAddress]);
+  assert.deepEqual(f.connected.at(-1).host.relay, newRelay);
+  assert.equal(f.connected.at(-1).host.lastRelay, RELAY_URL);
+  assert.equal(f.connected.at(-1).host.lastRelayOwn, false);
+  assert.equal(f.connected.slice(1).every(item => item.resumed), true);
+  await f.publish({ type: 'relay', relay: { id: 'invalid', urls: ['https://evil.example'] } });
+  await delay(10);
+  assert.equal(f.connected.length, 3);
+  assert.deepEqual(f.link.host.relay, newRelay);
+  f.available = [newRelay.urls[0]];
+  f.direct = true;
+  const before = f.dials.length;
+  f.current.drop();
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 4);
+  assert.equal(f.dials.slice(before).some(item => item.host === nextAddress.host && item.port === nextAddress.port), true);
+  assert.equal(f.dials.slice(before).some(item => item.host === '192.168.1.2'), false);
+});
+
+test('empty address updates retain a live forwarded address and relay null clears its routes', async t => {
+  const f = await fixture(t, { direct: true, available: [] });
+  f.link.setForeground(false);
+  await f.publish({ type: 'addresses', addresses: [] });
+  await f.publish({ type: 'relay', relay: null });
+  await until(() => f.connected.length === 3);
+  assert.deepEqual(f.link.host.addresses, [{ host: '192.168.1.2', port: 1234 }]);
+  assert.equal(f.link.host.relay, undefined);
+  assert.equal(f.link.host.lastRelay, undefined);
+});
+
+test('standby joining tries the next permitted relay after the first dial or hello fails', async t => {
+  for (const helloFails of [false, true]) {
+    const origins = [RELAY_URL, 'https://hk.yuyu-code-relay.anzhiyu.com'];
+    const f = await fixture(t, { direct: true, available: origins,
+      denied: helloFails ? [] : [RELAY_URL], handshakeDelay: { [RELAY_URL]: 100, [origins[1]]: 100 },
+      beforeHello: async (round, hello) => {
+        if (helloFails && round.path === RELAY_URL && hello.standby === 'join') throw new Error('Join refused');
+      },
+    });
+    await until(() => f.link.standby?.isStandby);
+    assert.equal(f.current.path, 'direct');
+    assert.equal(f.standby.path, origins[1]);
+    assert.equal(f.dials.some(item => item.origin === origins[0]), true);
+    f.link.close();
+  }
+});
+
+test('unread writes get fresh wire ids after a path move while read writes remain pending once', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  f.skipRequest = (round, message) => round === old && message.id === 2;
+  const one = f.request(51);
+  const two = f.request(52, 'sessions.queue');
+  await until(() => old.requests.length === 2);
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2 && f.current.requests.length === 1);
+  assert.deepEqual(f.current.requests.map(message => message.id), [3]);
+  assert.deepEqual(f.read.map(message => message.id), [1, 3]);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await f.publish({ type: 'response', id: 3, result: null });
+  await Promise.all([one, two]);
+  assert.deepEqual(f.received.map(message => message.id), [51, 52]);
+});
+
+test('a stalled candidate hello times out and reclaims the healthy path with queued requests', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const old = f.current;
+  const greeting = gate();
+  f.beforeHello = async round => { if (round !== old) await greeting.promise; };
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  t.mock.timers.tick(0);
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  const pending = f.request(1);
+  t.mock.timers.tick(10001);
+  await until(() => f.connected.length === 2 && f.read.length === 1);
+  assert.equal(f.current, old);
+  assert.equal(old.closed, false);
+  assert.equal(f.rounds[1].closed, true);
+  greeting.resolve();
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('closing during a move rejects queued work and ignores a late welcome', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const greeting = gate();
+  f.beforeHello = async round => { if (round !== old) await greeting.promise; };
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  const rejected = assert.rejects(f.request(1), /offline|host_restarted/);
+  f.link.close();
+  greeting.resolve();
+  await rejected;
+  await delay(30);
+  assert.equal(f.connected.length, 1);
+  assert.equal(f.rounds.every(round => round.closed), true);
+});
+
+test('a relay preference change waits for the active upload before sending the resume hello', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const upload = gate();
+  f.onMessage = async (round, message) => {
+    if (round === old && message.type === 'stream.open') await upload.promise;
+  };
+  const pending = f.link.send(JSON.stringify({ type: 'request', id: 1, method: 'attachments.add',
+    params: { source: { bytes: null } } }), new Uint8Array([1, 2, 3]));
+  await until(() => old.messages.some(message => message.type === 'stream.open'));
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await delay(20);
+  assert.equal(f.rounds.length, 1);
+  upload.resolve();
+  await until(() => f.connected.length === 2);
+  assert.equal(old.messages.some(message => message.type === 'stream.end'), true);
+  assert.equal(old.requests.length, 1);
+  assert.equal(f.current.requests.length, 0);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('background network changes wait for foreground and hosts without standby never join one', async t => {
+  const f = await fixture(t, { features: [] });
+  f.link.setForeground(false);
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  f.link.networkChanged(false);
+  f.link.relayChanged();
+  await delay(20);
+  assert.equal(f.rounds.length, 1);
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, f.preferred);
+  assert.equal(f.current.hello.standby, undefined);
+  assert.equal(f.rounds.some(round => round.hello?.standby === 'join'), false);
+});
+
+test('legacy credentials are confined to the fixed main relay, including refusal refreshes and explicit pins', async () => {
+  const pin = encodeBase64Url(new Uint8Array(32));
+  const regional = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  for (const route of [
+    { urls: [RELAY_URL], expected: 'main' },
+    { urls: [regional], expected: 'regional' },
+    { urls: [RELAY_URL], resolved: ['https://192.0.2.12:7443'], expected: 'regional' },
+    { urls: [RELAY_URL], pin, expected: null },
+    { urls: [], own: { url: RELAY_URL, pin }, expected: null },
+    { urls: [], own: { url: 'https://owner.example', pin }, expected: null },
+  ]) {
+    const asked = [];
+    const sent = [];
+    const connection = new HostConnection({
+      async dialRelay(_url, _id, token) {
+        sent.push(token);
+        throw new HostClosedError('forbidden');
+      },
+    }, {
+      appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+      getMainRelayToken: async refused => { asked.push('main'); return refused ? 'main-fresh' : 'main-first'; },
+      getRelayToken: async refused => { asked.push('regional'); return refused ? 'regional-fresh' : 'regional-first'; },
+      getRelayPin: origin => origin === 'https://192.0.2.12:7443' ? pin : null,
+      resolveRelayEndpoints: route.resolved === undefined ? undefined : () => route.resolved,
+    }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+    const host = { addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', ...route } };
+    for (const candidate of connection.routes(host, false)) await assert.rejects(candidate.dial());
+    assert.deepEqual(asked, route.expected === null ? [] : [route.expected, route.expected]);
+    assert.deepEqual(sent, route.expected === null ? [null] : [`${route.expected}-first`, `${route.expected}-fresh`]);
+  }
+});
+
+test('region updates compare a live relay after the iOS delay and coalesce notifications', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.preferred = f.available[1];
+  const before = f.dials.length;
+  f.link.relayRegionsChanged();
+  f.link.relayRegionsChanged();
+  t.mock.timers.tick(2999);
+  await delay(5);
+  assert.equal(f.dials.length, before);
+  t.mock.timers.tick(1);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, f.preferred);
+  assert.equal(f.dials.filter(item => item.origin === f.preferred).length, 1);
+});
+
+test('drain on the current preferred relay moves even to a slower relay while backgrounded', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.preferred = RELAY_URL;
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  f.handshakeDelay[f.available[1]] = 100;
+  f.link.setForeground(false);
+  old.drain();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, 'https://hk.yuyu-code-relay.anzhiyu.com');
+  assert.equal(old.closed, true);
+  assert.equal(f.read.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('standby drain replaces only that origin and preserves direct traffic and later standbys', async t => {
+  const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
+  await until(() => f.link.standby?.isStandby);
+  const direct = f.current;
+  const old = f.standby;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com');
+  old.drain();
+  await until(() => f.link.standby?.isStandby && f.standby !== old);
+  assert.equal(f.standby.path, 'https://hk.yuyu-code-relay.anzhiyu.com');
+  assert.equal(old.closed, true);
+  assert.equal(f.current, direct);
+  assert.equal(direct.closed, false);
+  old.drain();
+  f.link.relayDrained('https://unrelated.yuyu-code-relay.anzhiyu.com');
+  f.link.relayRegionsChanged();
+  await delay(15);
+  assert.equal(f.standby.closed, false);
+  assert.equal(f.connected.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('a draining relay reconnects with its cursor when no other path opens', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => f.received.length === 1);
+  old.drain();
+  await until(() => f.connected.length === 2);
+  assert.equal(old.closed, true);
+  assert.deepEqual(f.current.hello.resume, { token: 'session', received: 1 });
+  assert.equal(f.read.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('relay comparison keeps the first joined relay and skips later dials after success', async t => {
+  const f = await fixture(t);
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const sh = 'https://sh.yuyu-code-relay.anzhiyu.com';
+  f.available.push(hk, sh);
+  f.preferred = hk;
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, hk);
+  assert.equal(f.dials.some(item => item.origin === sh), false);
+});
+
+test('a failed relay dial immediately starts the next comparison candidate', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const sh = 'https://sh.yuyu-code-relay.anzhiyu.com';
+  f.available.push(hk, sh);
+  f.denied.push(hk);
+  f.current.drain();
+  t.mock.timers.tick(0);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, sh);
+  assert.deepEqual(f.dials.filter(item => item.origin).map(item => item.origin), [RELAY_URL, hk, sh]);
+  assert.equal(Date.now(), 100000);
+});
+
+test('a pending relay starts its fallback after two seconds and a late loser is closed before Noise', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const sh = 'https://sh.yuyu-code-relay.anzhiyu.com';
+  const held = gate();
+  f.available.push(hk, sh);
+  f.beforeRelayDial = async origin => { if (origin === hk) await held.promise; };
+  f.current.drain();
+  t.mock.timers.tick(0);
+  await until(() => f.dials.some(item => item.origin === hk));
+  t.mock.timers.tick(1999);
+  await delay(5);
+  assert.equal(f.dials.some(item => item.origin === sh), false);
+  t.mock.timers.tick(1);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, sh);
+  held.resolve();
+  await until(() => f.rounds.some(round => round.path === hk && round.closed));
+  assert.equal(f.rounds.find(round => round.path === hk).hello, undefined);
+});
+
+test('relay comparison has one four-second deadline and cancellation closes late transports', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const old = f.current;
+  const held = gate();
+  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com', 'https://sh.yuyu-code-relay.anzhiyu.com');
+  f.beforeRelayDial = async origin => { if (origin !== RELAY_URL) await held.promise; };
+  f.link.networkChanged(false);
+  t.mock.timers.tick(0);
+  await until(() => f.dials.filter(item => item.origin).length === 2);
+  t.mock.timers.tick(2000);
+  await until(() => f.dials.filter(item => item.origin).length === 3);
+  t.mock.timers.tick(2000);
+  await until(() => !f.link.comparing);
+  assert.equal(f.current, old);
+  assert.equal(old.closed, false);
+  held.resolve();
+  await until(() => f.rounds.length === 3 && f.rounds.slice(1).every(round => round.closed));
+  assert.equal(f.rounds.slice(1).every(round => round.hello === undefined), true);
+});
+
+test('cold start prepares relay token BEFORE resolving targets so regional and pinned nodes are dialed first', async t => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const pinnedOrigin = 'https://203.0.113.88:34945';
+  const pin = encodeBase64Url(new Uint8Array(32));
+  let hasToken = false;
+  const order = [];
+  const attempts = [];
+  const dialed = [];
+  const hostRelay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] };
+
+  const link = new HostLink({
+    async dialDirect() { throw new Error('No LAN'); },
+    async dialRelay(origin, _hostId, token, _onDrain, expectedPin) {
+      dialed.push({ origin, token, expectedPin });
+      if (token === 'scoped-token-1') {
+        throw new HostClosedError('forbidden');
+      }
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      let frameHandler;
+      let channel;
+      return {
+        onFrame(handler) { frameHandler = handler; },
+        onClose() {},
+        close() {},
+        async send(frame) {
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const reply = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler(bytes); },
+              message(msg) {
+                if (msg.kind === 'json' && msg.value.type === 'hello') {
+                  void channel.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: ['standby'], resume: 'tok',
+                      host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+                      addresses: [], relay: hostRelay,
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            frameHandler(reply);
+          } else {
+            await channel.receive(frame);
+          }
+        },
+      };
+    },
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    isOfficialRelayAllowed: () => true,
+    getRelayPin: origin => origin === pinnedOrigin ? pin : null,
+    prepareRelayToken: async refused => {
+      order.push(`token:${refused ?? ''}`);
+      hasToken = true;
+      return refused === 'scoped-token-1' ? 'scoped-token-2' : 'scoped-token-1';
+    },
+    resolveRelayTargets: (_relay, opts) => {
+      order.push(`resolve:${hasToken}:${opts.lastRelay ?? ''}`);
+      return hasToken
+        ? [{ origin: pinnedOrigin, pin, sendsToken: true }, { origin: RELAY_URL, pin: null, sendsToken: true }]
+        : [{ origin: RELAY_URL, pin: null, sendsToken: true }];
+    },
+    onRelayAttempted: (origin, outcome) => attempts.push([origin, outcome]),
+  }, {
+    onState() {},
+    onReceive() {},
+    onConnected(host) { connected = host; },
+  });
+  let connected = null;
+  t.after(() => link.close());
+  link.start({ id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+    addresses: [], relay: hostRelay, lastRelay: pinnedOrigin }, key);
+  await until(() => connected !== null);
+  // Token MUST be fetched before resolveRelayTargets runs so pinned node is tried first on attempt 1!
+  assert.equal(order[0], 'token:');
+  assert.equal(order[1], `resolve:true:${pinnedOrigin}`);
+  assert.equal(connected.lastRelay, pinnedOrigin);
+  // First 4403 refreshed the token once and re-dialed with scoped-token-2, never passing expectedPin for official pin.
+  assert.equal(dialed[0].origin, pinnedOrigin);
+  assert.equal(dialed[0].token, 'scoped-token-1');
+  assert.equal(dialed[0].expectedPin, undefined);
+  assert.equal(dialed.some(d => d.origin === pinnedOrigin && d.token === 'scoped-token-2'), true);
+  assert.equal(attempts.some(([origin, outcome]) => origin === pinnedOrigin && outcome === 'joined'), true);
+});
+
+test('connecting over relay automatically schedules comparison after 3 seconds and migrates to faster LAN', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 120 } });
+  assert.equal(f.current.path, RELAY_URL);
+  f.direct = true;
+  // No manual networkChanged or relayRegionsChanged call: HostLink.connected() schedules compareSoon(3000).
+  t.mock.timers.tick(2999);
+  await delay(5);
+  assert.equal(f.current.path, RELAY_URL);
+  t.mock.timers.tick(1);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, 'direct');
+});
+
+test('link pairing with hanging LAN address starts relay after 250ms head start and cancels LAN socket', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const deviceKey = await crypto.generateX25519KeyPair();
+  const secret = crypto.randomBytes(32);
+  const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IKpsk1', staticKey: hostKey, psk: secret });
+  let lanAborted = false;
+  let relayDialed = false;
+  let frameHandler;
+  let hostChannel;
+  const connection = new HostConnection({
+    dialDirect(_host, _port, opts) {
+      return new Promise(() => {
+        opts?.signal?.onCancel(() => { lanAborted = true; });
+      });
+    },
+    async dialRelay() {
+      relayDialed = true;
+      return {
+        onFrame(h) { frameHandler = h; },
+        onClose() {},
+        close() {},
+        async send(frame) {
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const reply = await handshake.writeMessage();
+            hostChannel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler(bytes); },
+              message(msg) {
+                if (msg.kind === 'json' && msg.value.type === 'hello') {
+                  void hostChannel.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: [],
+                      host: { name: 'Desktop', platform: 'linux', version: '1' },
+                      device: { id: 'phone' }, addresses: [],
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            frameHandler(reply);
+          } else {
+            await hostChannel.receive(frame);
+          }
+        },
+      };
+    },
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    getRelayToken: async () => 'pair-token',
+  }, {
+    onReceive() {},
+    onDisconnect() {},
+    onVerificationCode() { connection.confirmPairing(true); },
+  });
+  t.after(() => connection.disconnect());
+  const pairing = connection.pair({
+    version: 2, hostKey: hostKey.publicKey, secret,
+    addresses: [{ host: '192.168.1.99', port: 47821 }],
+    relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] },
+  }, deviceKey);
+  t.mock.timers.tick(249);
+  await delay(5);
+  assert.equal(relayDialed, false);
+  t.mock.timers.tick(1);
+  const host = await pairing;
+  assert.equal(relayDialed, true);
+  assert.equal(host.route, 'relay');
+  assert.equal(lanAborted, true);
+});
+
+test('manual relay switch to a slower node is not cancelled by faster non-preferred fallbacks at 2s', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'], now: 100000 });
+  const sh = 'https://sh.yuyu-code-relay.anzhiyu.com';
+  const bj = 'https://bj.yuyu-code-relay.anzhiyu.com';
+  const f = await fixture(t);
+  assert.equal(f.current.path, RELAY_URL);
+  f.available.push(sh, bj);
+  const shHeld = gate();
+  f.beforeRelayDial = async origin => {
+    if (origin === sh) await shHeld.promise;
+  };
+  f.preferred = sh;
+  f.link.relayChanged();
+  t.mock.timers.tick(0);
+  await until(() => f.dials.some(item => item.origin === sh));
+  // Advance past the 2-second stagger; Beijing must NOT be dialed to cancel the user's explicit choice.
+  t.mock.timers.tick(2500);
+  await delay(5);
+  assert.equal(f.dials.some(item => item.origin === bj), false);
+  shHeld.resolve();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, sh);
+});
+
+test('unrelated global relay preference does not freeze host optimization or churn healthy standby', async t => {
+  // 1) Host A on slow relay must still migrate to faster hk when global preference names Computer B's own relay.
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 120 } });
+  assert.equal(f.current.path, RELAY_URL);
+  f.available.push(hk);
+  f.preferred = 'https://computer-b-own.example';
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, hk);
+
+  // 2) Host on direct LAN with healthy standby must NOT rotate/close standby for unrelated or matching preferences.
+  const f2 = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
+  await until(() => f2.link.standby?.isStandby);
+  const initialStandby = f2.standby;
+  const dialsBefore = f2.dials.length;
+  f2.preferred = 'https://computer-b-own.example';
+  f2.link.relayChanged();
+  await delay(30);
+  assert.equal(f2.standby, initialStandby);
+  assert.equal(initialStandby.closed, false);
+  assert.equal(f2.dials.length, dialsBefore);
+
+  // Same origin as current standby also does not rotate standby.
+  f2.preferred = RELAY_URL;
+  f2.link.relayChanged();
+  await delay(30);
+  assert.equal(f2.standby, initialStandby);
+  assert.equal(initialStandby.closed, false);
+
+  // Only when the per-host preference is non-null AND differs from standby origin does standby rotate.
+  f2.available.push(hk);
+  f2.preferred = hk;
+  f2.link.relayChanged();
+  await until(() => f2.link.standby?.isStandby && f2.standby !== initialStandby);
+  assert.equal(initialStandby.closed, true);
+  assert.equal(f2.standby.path, hk);
+});
+
+test('per-host relayPreference (own / official / auto) steers dual-relay routing cleanly', async t => {
+  const ownUrl = 'https://own.example';
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const f = await fixture(t, { handshakeDelay: { [ownUrl]: 80, [RELAY_URL]: 5 } });
+  // Attach own relay to host via relay.own channel message.
+  await f.publish({ type: 'relay.own', own: { url: ownUrl } });
+  await until(() => f.connected.length === 2);
+  f.available.push(ownUrl, hk);
+
+  // Switching per-host preference to 'own' moves to slower own relay even while official is faster.
+  f.link.setRelayPreference('own');
+  await until(() => f.connected.length === 3);
+  assert.equal(f.current.path, ownUrl);
+
+  // Switching per-host preference to 'official' moves off own relay to official even if own is fast.
+  f.handshakeDelay[ownUrl] = 0;
+  f.handshakeDelay[RELAY_URL] = 40;
+  f.link.setRelayPreference('official');
+  await until(() => f.connected.length === 4);
+  assert.notEqual(f.current.path, ownUrl);
+});
+
+test('HostConnection exposes isOwnRelay and lastRelayOwn as single source of truth for official bare-IP vs own relays', async t => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const cnOrigin = 'https://47.77.214.74:34945';
+  const cnPin = encodeBase64Url(new Uint8Array(32).fill(7));
+  const ownOrigin = 'https://198.51.100.20:7443';
+  const ownPin = encodeBase64Url(new Uint8Array(32).fill(8));
+  const hostRelay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL], own: { url: ownOrigin, pin: ownPin } };
+
+  const makeDialer = () => ({
+    async dialDirect() { throw new Error('No LAN'); },
+    async dialRelay() {
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      let frameHandler;
+      let channel;
+      return {
+        onFrame(handler) { frameHandler = handler; },
+        onClose() {},
+        close() {},
+        async send(frame) {
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const reply = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler(bytes); },
+              message(msg) {
+                if (msg.kind === 'json' && msg.value.type === 'hello') {
+                  void channel.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: ['standby'], resume: 'tok',
+                      host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+                      addresses: [], relay: hostRelay,
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            frameHandler(reply);
+          } else {
+            await channel.receive(frame);
+          }
+        },
+      };
+    },
+  });
+
+  // 1) Official bare-IP relay -> sendsToken === true -> isOwnRelay === false, lastRelayOwn === false.
+  const officialConn = new HostConnection(makeDialer(), {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    isOfficialRelayAllowed: () => true,
+    getRelayPin: origin => origin === cnOrigin ? cnPin : null,
+    prepareRelayToken: async () => 'scoped-token',
+    resolveRelayTargets: () => [{ origin: cnOrigin, pin: cnPin, sendsToken: true }],
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  t.after(() => officialConn.disconnect());
+  const officialPaired = await officialConn.connect({
+    id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+    addresses: [], relay: hostRelay,
+  }, key);
+  assert.equal(officialConn.origin, cnOrigin);
+  assert.equal(officialConn.isOwnRelay, false);
+  assert.equal(officialPaired.lastRelay, cnOrigin);
+  assert.equal(officialPaired.lastRelayOwn, false);
+
+  // 2) Owner-hosted relay -> sendsToken === false -> isOwnRelay === true, lastRelayOwn === true.
+  const ownConn = new HostConnection(makeDialer(), {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    isOfficialRelayAllowed: () => true,
+    prepareRelayToken: async () => 'scoped-token',
+    resolveRelayTargets: () => [{ origin: ownOrigin, pin: ownPin, sendsToken: false }],
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  t.after(() => ownConn.disconnect());
+  const ownPaired = await ownConn.connect({
+    id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+    addresses: [], relay: hostRelay,
+  }, key);
+  assert.equal(ownConn.origin, ownOrigin);
+  assert.equal(ownConn.isOwnRelay, true);
+  assert.equal(ownPaired.lastRelay, ownOrigin);
+  assert.equal(ownPaired.lastRelayOwn, true);
+});
+
+test('HostLink.relayChanged immediately disconnects official bare-IP relays on sign-out or switch-off while keeping direct and own relays', async t => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const cnOrigin = 'https://47.77.214.74:34945';
+  const cnPin = encodeBase64Url(new Uint8Array(32).fill(9));
+  const ownOrigin = 'https://own.example:7443';
+  const ownPin = encodeBase64Url(new Uint8Array(32).fill(10));
+
+  async function openLink({ mode, relay, direct = false }) {
+    let officialAllowed = true;
+    const rounds = [];
+    const connected = [];
+    const states = [];
+    const dial = async path => {
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      const round = { path, closed: false };
+      rounds.push(round);
+      let frameHandler;
+      let closeHandler;
+      let channel;
+      round.close = () => { round.closed = true; };
+      return {
+        onFrame(handler) { frameHandler = handler; },
+        onClose(handler) { closeHandler = handler; },
+        close() { round.closed = true; closeHandler?.(1000); },
+        async send(frame) {
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const reply = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler(bytes); },
+              message(msg) {
+                if (msg.kind === 'json' && msg.value.type === 'hello') {
+                  if (msg.value.standby === 'join') {
+                    void channel.send({ kind: 'json', value: { type: 'standby' } });
+                    return;
+                  }
+                  void channel.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: ['standby'], resume: 'tok',
+                      host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+                      addresses: direct ? [{ host: '192.168.1.2', port: 1234 }] : [], relay,
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            frameHandler(reply);
+          } else {
+            await channel.receive(frame);
+          }
+        },
+      };
+    };
+    const link = new HostLink({
+      dialDirect: () => direct ? dial('direct') : Promise.reject(new Error('no direct')),
+      dialRelay: origin => dial(origin),
+    }, {
+      appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+      isOfficialRelayAllowed: () => officialAllowed,
+      getRelayPin: origin => origin === cnOrigin ? cnPin : null,
+      prepareRelayToken: async () => officialAllowed ? 'scoped-token' : null,
+      resolveRelayTargets: (_relay, opts) => {
+        // In the LAN case only offer the relay once the direct connection is active.
+        if (mode === 'lan' && connected.length === 0) return [];
+        if (mode === 'official-ip') {
+          return opts.includeOfficial ? [{ origin: cnOrigin, pin: cnPin, sendsToken: true }] : [];
+        }
+        if (mode === 'own') {
+          return [{ origin: ownOrigin, pin: ownPin, sendsToken: false }];
+        }
+        return opts.includeOfficial ? [{ origin: cnOrigin, pin: cnPin, sendsToken: true }] : [];
+      },
+    }, {
+      onState(state) { states.push(state); },
+      onConnected(host) { connected.push(host); },
+      onReceive() {},
+    });
+    t.after(() => link.close());
+    link.start({
+      id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: direct ? 'direct' : 'relay',
+      addresses: direct ? [{ host: '192.168.1.2', port: 1234 }] : [], relay,
+    }, key);
+    await until(() => connected.length >= 1);
+    return {
+      link, rounds, connected, states,
+      disableOfficial() { officialAllowed = false; link.relayChanged(); },
+    };
+  }
+
+  // 1) Official bare-IP relay disconnects immediately even while backgrounded with resumeCursor.
+  const official = await openLink({ mode: 'official-ip', relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] } });
+  assert.equal(official.link.isOwnRelay, false);
+  assert.equal(official.connected[0].lastRelay, cnOrigin);
+  assert.equal(official.connected[0].lastRelayOwn, false);
+  official.link.setForeground(false);
+  official.disableOfficial();
+  assert.equal(official.rounds[0].closed, true);
+
+  // 2) Owner-hosted relay stays connected untouched when official relay is disabled.
+  const own = await openLink({ mode: 'own', relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL], own: { url: ownOrigin, pin: ownPin } } });
+  assert.equal(own.link.isOwnRelay, true);
+  assert.equal(own.connected[0].lastRelayOwn, true);
+  own.disableOfficial();
+  await delay(20);
+  assert.equal(own.rounds[0].closed, false);
+
+  // 3) Direct LAN stays connected while its official standby socket is severed immediately.
+  const lan = await openLink({ mode: 'lan', direct: true, relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] } });
+  // A dial attempt is not a joined standby. Wait for the welcome and standby replies.
+  await until(() => lan.link.standby?.isStandby);
+  assert.equal(lan.connected[0].route, 'direct');
+  const directRound = lan.rounds.find(r => r.path === 'direct');
+  const standbyRound = lan.rounds.find(r => r.path === cnOrigin);
+  assert.equal(directRound.closed, false);
+  assert.equal(standbyRound.closed, false);
+  lan.disableOfficial();
+  assert.equal(directRound.closed, false);
+  assert.equal(standbyRound.closed, true);
+});
+
+test('default keepalive timings preserve direct 2s+3s, idle 10s+5s, and two-tier relay 3s/5s/9s', () => {
+  assert.equal(IDLE_KEEPALIVE_QUIET_MS, 10000);
+  assert.equal(IDLE_KEEPALIVE_ANSWER_MS, 5000);
+  assert.equal(DIRECT_WAITING_QUIET_MS, 2000);
+  assert.equal(DIRECT_WAITING_ANSWER_MS, 3000);
+  assert.equal(RELAY_WAITING_QUIET_MS, 3000);
+  assert.equal(RELAY_WAITING_EARLY_COMPARE_MS, 2000);
+  assert.equal(RELAY_WAITING_ANSWER_MS, 6000);
+  assert.deepEqual(DEFAULT_HOST_KEEPALIVE_TIMINGS, {
+    quietMs: 10000,
+    answerMs: 5000,
+    waitingQuietMs: 2000,
+    waitingAnswerMs: 3000,
+    relayWaitingQuietMs: 3000,
+    relayWaitingEarlyCompareMs: 2000,
+    relayWaitingAnswerMs: 6000,
+  });
+});
+
+test('dropping an active low-RTT relay puts it in 90s cooldown, reports onRelayFailed, and reconnects to healthy alternate first', async t => {
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const failedOrigins = [];
+  const f = await fixture(t, {
+    available: [hk, RELAY_URL],
+    handshakeDelay: { [hk]: 10, [RELAY_URL]: 80 },
+    linkOptions: {
+      onRelayFailed: origin => failedOrigins.push(origin),
+    },
+  });
+  assert.equal(f.current.path, hk);
+  const dialsBefore = f.dials.length;
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(failedOrigins.includes(hk), true);
+  assert.equal(f.dials.slice(dialsBefore).find(item => item.origin)?.origin, RELAY_URL);
+  assert.equal(f.current.path, RELAY_URL);
+});
+
+test('injecting penaltyMs in comparePaths smoothly moves off penalized low-RTT relay onto healthy higher-RTT cross-region relay', async t => {
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  let hkPenalty = 0;
+  const f = await fixture(t, {
+    available: [hk, RELAY_URL],
+    handshakeDelay: { [hk]: 15, [RELAY_URL]: 120 },
+    linkOptions: {
+      getRelayPenalty: origin => (origin === hk ? hkPenalty : 0),
+    },
+  });
+  assert.equal(f.current.path, hk);
+  const statesBefore = f.states.slice();
+  hkPenalty = 200;
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, RELAY_URL);
+  assert.equal(f.states.slice(statesBefore.length).includes('reconnecting'), false);
+});
+
+test('two-tier relay keepalive runs non-destructive early compare at 3s+2s and rescues stalled request without drop', async t => {
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const failedOrigins = [];
+  let pingsOnHk = 0;
+  const f = await fixture(t, {
+    available: [hk, RELAY_URL],
+    handshakeDelay: { [hk]: 10, [RELAY_URL]: 60 },
+    onPing: async round => {
+      if (round.path === hk) {
+        pingsOnHk++;
+        return; // Simulate blackholed relay socket
+      }
+      await round.send({ type: 'pong' });
+    },
+    linkOptions: {
+      onRelayFailed: origin => failedOrigins.push(origin),
+      keepaliveTimings: {
+        quietMs: 60000,
+        answerMs: 60000,
+        relayWaitingQuietMs: 60,
+        relayWaitingEarlyCompareMs: 50,
+        relayWaitingAnswerMs: 1500,
+      },
+    },
+  });
+  assert.equal(f.current.path, hk);
+  const hkRound = f.current;
+  // Silence hk by dropping incoming request processing (host never reads or answers request 1 on hk).
+  f.skipRequest = round => round === hkRound;
+  const pending = f.request(101);
+  await until(() => pingsOnHk >= 1);
+  // Early compare fires at ~110ms (well before 1560ms hard drop), smoothly switches to RELAY_URL and replays request.
+  await until(() => f.connected.length === 2 && f.current.path === RELAY_URL && f.read.length === 1);
+  assert.equal(f.states.includes('reconnecting'), false);
+  assert.equal(failedOrigins.includes(hk), true);
+  await f.publish({ type: 'response', id: f.read[0].id, result: 'rescued' });
+  await pending;
+  assert.equal(f.received.at(-1).id, 101);
+  assert.equal(f.received.at(-1).result, 'rescued');
+});
+
+test('traffic arriving between relay early compare and answer deadline cancels hard disconnect on the same socket', async t => {
+  let pings = 0;
+  const f = await fixture(t, {
+    available: [RELAY_URL],
+    onPing: async round => {
+      pings++;
+      setTimeout(() => {
+        if (!round.closed) void round.send({ type: 'pong' });
+      }, 150);
+    },
+    linkOptions: {
+      keepaliveTimings: {
+        quietMs: 60000,
+        answerMs: 60000,
+        relayWaitingQuietMs: 60,
+        relayWaitingEarlyCompareMs: 50,
+        relayWaitingAnswerMs: 400,
+      },
+    },
+  });
+  const initialRound = f.current;
+  const pending = f.request(202);
+  await until(() => pings >= 1);
+  // Wait past early compare (50ms) and pong arrival (150ms), and past original 400ms deadline.
+  await delay(500);
+  assert.equal(initialRound.closed, false);
+  assert.equal(f.rounds.length, 1);
+  assert.equal(f.states.includes('reconnecting'), false);
+  await f.publish({ type: 'response', id: 1, result: 'ok' });
+  await pending;
+});
+
+test('stalled relay request hard disconnects after relayWaitingQuiet + relayWaitingAnswer and reports failure', async t => {
+  const failedOrigins = [];
+  let silenceCurrent = false;
+  const f = await fixture(t, {
+    available: [RELAY_URL],
+    onPing: async round => {
+      if (silenceCurrent) return;
+      await round.send({ type: 'pong' });
+    },
+    linkOptions: {
+      onRelayFailed: origin => failedOrigins.push(origin),
+      keepaliveTimings: {
+        quietMs: 60000,
+        answerMs: 60000,
+        waitingQuietMs: 20,
+        waitingAnswerMs: 20,
+        relayWaitingQuietMs: 60,
+        relayWaitingEarlyCompareMs: 50,
+        relayWaitingAnswerMs: 220,
+      },
+    },
+  });
+  const first = f.current;
+  silenceCurrent = true;
+  const started = Date.now();
+  const pending = f.request(303).catch(() => {});
+  await until(() => first.closed);
+  const elapsed = Date.now() - started;
+  // Must use relay timings (~280ms total), NOT direct 40ms or early-compare 110ms.
+  assert.ok(elapsed >= 230, `Expected relay hard disconnect >= 230ms, got ${elapsed}ms`);
+  assert.equal(failedOrigins.includes(RELAY_URL), true);
+  silenceCurrent = false;
+  await until(() => f.connected.length === 2);
+  f.link.close();
+  await pending;
+});
+
+test('direct path waiting keepalive stays at direct 2s+3s without triggering early compare', async t => {
+  let silenceDirect = false;
+  let pings = 0;
+  const f = await fixture(t, {
+    direct: true,
+    available: [],
+    onPing: async round => {
+      pings++;
+      if (silenceDirect) return;
+      await round.send({ type: 'pong' });
+    },
+    linkOptions: {
+      keepaliveTimings: {
+        quietMs: 60000,
+        answerMs: 60000,
+        waitingQuietMs: 40,
+        waitingAnswerMs: 60,
+        relayWaitingQuietMs: 400,
+        relayWaitingEarlyCompareMs: 200,
+        relayWaitingAnswerMs: 800,
+      },
+    },
+  });
+  assert.equal(f.current.path, 'direct');
+  const first = f.current;
+  silenceDirect = true;
+  const started = Date.now();
+  const pending = f.request(404).catch(() => {});
+  await until(() => first.closed);
+  const elapsed = Date.now() - started;
+  assert.equal(pings >= 1, true);
+  assert.ok(elapsed >= 80 && elapsed < 350, `Expected direct hard disconnect ~100ms, got ${elapsed}ms`);
+  f.link.close();
+  await pending;
+});
+
+test('welcome timeout and unreachable relay dials report failure to PathTimes and callbacks without double-counting', async t => {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const id = encodeBase64Url(hostKey.publicKey);
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const ownOrigin = 'https://own.example:7443';
+  const hostRelay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL, hk], own: { url: ownOrigin } };
+  const attempted = [];
+  const failed = [];
+  let connectedOrigin = null;
+
+  const link = new HostLink({
+    async dialDirect() { throw new Error('no LAN'); },
+    async dialRelay(origin) {
+      if (origin === hk || origin === ownOrigin) {
+        throw new Error('Relay unreachable');
+      }
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      let frameHandler;
+      let channel;
+      return {
+        onFrame(handler) { frameHandler = handler; },
+        onClose() {},
+        close() {},
+        async send(frame) {
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const reply = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler(bytes); },
+              message(msg) {
+                if (msg.kind === 'json' && msg.value.type === 'hello') {
+                  void channel.send({
+                    kind: 'json',
+                    value: {
+                      type: 'welcome', protocol: 4, features: ['standby'], resume: 'tok',
+                      host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+                      addresses: [], relay: hostRelay,
+                    },
+                  });
+                }
+              },
+              end() {},
+            });
+            frameHandler(reply);
+          } else {
+            await channel.receive(frame);
+          }
+        },
+      };
+    },
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    isOfficialRelayAllowed: () => true,
+    prepareRelayToken: async () => 'scoped-token',
+    resolveRelayTargets: () => [
+      { origin: hk, pin: null, sendsToken: true, penaltyMs: 0 },
+      { origin: ownOrigin, pin: null, sendsToken: false, penaltyMs: 0 },
+      { origin: RELAY_URL, pin: null, sendsToken: true, penaltyMs: 0 },
+    ],
+    onRelayAttempted: (origin, outcome) => attempted.push([origin, outcome]),
+    onRelayFailed: origin => failed.push(origin),
+  }, {
+    onState() {},
+    onReceive() {},
+    onConnected(host) { connectedOrigin = host.lastRelay; },
+  });
+  t.after(() => link.close());
+  link.start({ id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+    addresses: [], relay: hostRelay }, key);
+  await until(() => connectedOrigin === RELAY_URL);
+
+  // Official hk unreachable goes through onRelayAttempted (NOT double-counted in onRelayFailed);
+  // own unreachable goes through onRelayFailed (NOT onRelayAttempted); both are recorded in PathTimes.
+  assert.deepEqual(attempted, [[hk, 'unreachable'], [RELAY_URL, 'joined']]);
+  assert.deepEqual(failed, [ownOrigin]);
+  assert.equal(link.times.isCoolingDown(`relay ${hk}`), true);
+  assert.equal(link.times.isCoolingDown(`relay ${ownOrigin}`), true);
+  assert.equal(link.times.isCoolingDown(`relay ${RELAY_URL}`), false);
+});
+
+test('welcome timeout during reconnect records failure cooldown and steers next retry to healthy alternate', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
+  const failedOrigins = [];
+  const heldWelcome = gate();
+  let stallHkWelcome = false;
+  const f = await fixture(t, {
+    available: [hk, RELAY_URL],
+    beforeHello: async round => {
+      if (stallHkWelcome && round.path === hk) await heldWelcome.promise;
+    },
+    linkOptions: {
+      onRelayFailed: origin => failedOrigins.push(origin),
+    },
+  });
+  assert.equal(f.current.path, hk);
+  const first = f.current;
+  stallHkWelcome = true;
+  f.available = [hk];
+  first.drop();
+  t.mock.timers.tick(0);
+  await until(() => f.rounds.some(r => r !== first && r.path === hk && r.hello));
+  // Advance past 10s welcome timeout; second failure within 10m enters 15m repeated-failure cooldown.
+  t.mock.timers.tick(10001);
+  await until(() => failedOrigins.filter(origin => origin === hk).length >= 2);
+  assert.equal(f.link.times.isRepeatedFailureCoolingDown(`relay ${hk}`), true);
+  heldWelcome.resolve();
+  f.link.close();
+});

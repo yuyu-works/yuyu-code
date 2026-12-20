@@ -2089,10 +2089,12 @@ export interface YuyuApi {
     offer(url: string): Promise<SignInOffer | null>
     onChanged(listener: (sites: BroughtSite[]) => void): () => void
   }
-  /** What the user chose to attach, granted to the agent host by main; never a path. */
+  /** Files and folders the user supplies to the composer. */
   attachments: {
     /** Shows the system's file or folder dialog, opening in `defaultPath`. */
     pick(kind: 'files' | 'folder', defaultPath: string | null): Promise<GrantedAttachment[]>
+    /** The path behind a dropped File, or an empty string on web or for an in-memory file. */
+    pathOf(file: File): string
     /** Dropped or pasted files, in their order; null for one with no file on disk behind it. */
     fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]>
     /**

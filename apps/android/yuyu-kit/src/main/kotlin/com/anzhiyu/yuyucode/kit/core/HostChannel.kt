@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 
 /** Internal placeholder key marking a binary upload slot inside RPC params. */
@@ -44,6 +45,7 @@ class HostRpcException(
     val p2pReason: P2pFailureReason? = null,
     /** Optional cooldown wait in milliseconds before the next automatic P2P attempt. */
     val retryAfterMs: Int? = null,
+    val dataLaneAttempts: DataLaneAttempts? = null,
 ) : Exception(message) {
     val officialRelayRestricted: Boolean =
         officialRelayRestricted ||

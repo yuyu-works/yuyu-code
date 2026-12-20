@@ -4,6 +4,7 @@ import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { browserTarget, SessionBrowserRoutes } from '../../agent-host/device-browser'
 import { IDLE_CONTROL } from '@shared/control'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import {
@@ -367,6 +368,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
   })
 
   async function setup(options?: {
+    hostName?: () => string
+    onTabShared?: (sessionId: string) => void
     transport?: 'unix' | 'tcp'
     browserSettings?: Partial<SettingsFile['browser']>
     checkOrigin?: (sessionId: string, url: string) => Promise<'allow' | 'deny' | 'timeout'>
@@ -420,6 +423,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
+      hostName: options?.hostName,
+      onTabShared: options?.onTabShared,
       onExternalNotice,
       log: vi.fn(),
       registerHost: async () => ({
@@ -608,6 +613,97 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.send({ type: 'debuggerDetached', tabId: 55, reason: 'replaced_with_devtools' })
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('you')
+    })
+  })
+
+  it('routes browser calls to the computer that shared a tab from the popup (#353)', async () => {
+    const routes = new SessionBrowserRoutes()
+    const sessionId = 's-chat'
+    const device = { id: 'laptop', name: 'MacBook', browser: true } as const
+    const portId = 'remote'
+    const ports = { deviceOf: () => device, browserPort: () => portId }
+    const main = await setup({
+      hostName: () => 'Mac mini',
+      onTabShared: (id) => routes.bind(id, { kind: 'main' }),
+    })
+    const remote = await setup({
+      hostName: () => 'MacBook',
+      onTabShared: (id) => routes.bind(id, { kind: 'device', deviceId: device.id, portId }),
+    })
+    const connect = async (desktop: typeof main, profile: string) => {
+      const ext = new MockExtensionClient()
+      for (const tabId of [55, 56]) {
+        ext.tabs.set(tabId, {
+          tabId,
+          windowId: 1,
+          title: profile + ' page ' + tabId,
+          url: 'https://example.com/' + profile + '/' + tabId,
+          active: tabId === 55,
+          groupId: -1,
+          inKettuGroup: false,
+        })
+      }
+      await ext.connectTcp(desktop.server.port!, desktop.server.authToken!)
+      cleanups.push(() => ext.close())
+      ext.hello(profile, 'Default')
+      await vi.waitFor(() =>
+        expect(desktop.external.sessionState(sessionId).privateTabCount).toBe(2),
+      )
+      desktop.external.setActiveSession({
+        sessionId,
+        title: 'Chat',
+        agentName: null,
+        readOnly: false,
+      })
+      return ext
+    }
+    const localChrome = await connect(main, 'home')
+    const remoteChrome = await connect(remote, 'away')
+    let callId = 0
+    const call = (tool: string, args: Record<string, unknown> = {}) => {
+      const target = browserTarget({ portId, device }, ports, true, routes.get(sessionId))
+      if (target.kind === 'gone') throw new Error('The paired desktop disconnected')
+      return (target.kind === 'main' ? main : remote).tools.call(++callId, sessionId, tool, args)
+    }
+    expect(await call('browser_targets')).toMatchObject({
+      result: {
+        value: { currentTarget: { id: 'away', name: 'Google Chrome · Default · MacBook' } },
+      },
+    })
+    routes.bind(sessionId, { kind: 'device', deviceId: device.id, portId })
+    localChrome.send({ type: 'userAction', action: 'shareTab', tabId: 55 })
+    await vi.waitFor(() =>
+      expect(main.onExternalNotice).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'shared', sessionId }),
+      ),
+    )
+    expect(main.external.sessionState(sessionId).tabs).toMatchObject([
+      { shared: true, id: 'ext:home:55' },
+    ])
+    expect.soft(await call('browser_targets')).toMatchObject({
+      result: {
+        value: { currentTarget: { id: 'home', name: 'Google Chrome · Default · Mac mini' } },
+      },
+    })
+    expect
+      .soft(await call('browser_tabs', { action: 'list' }))
+      .toMatchObject({ result: { value: { tabs: [{ title: 'home page 55', usable: true }] } } })
+    expect.soft(await call('browser_tabs', { action: 'select', index: 0 })).toHaveProperty('result')
+    expect
+      .soft(await call('browser_snapshot'))
+      .toMatchObject({ result: { text: expect.stringContaining('home page 55') } })
+
+    for (const target of ['Google Chrome · Default · Mac mini', 'Google Chrome · Default']) {
+      expect(await call('browser_select_target', { target })).toHaveProperty('result')
+    }
+    remoteChrome.send({ type: 'userAction', action: 'shareTab', tabId: 55 })
+    await vi.waitFor(() =>
+      expect(remote.onExternalNotice).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'shared', sessionId }),
+      ),
+    )
+    expect(await call('browser_tabs', { action: 'list' })).toMatchObject({
+      result: { value: { tabs: [{ title: 'away page 55', usable: true }] } },
     })
   })
 

@@ -10,6 +10,7 @@ on:
     branches: [dev]
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -96,6 +97,9 @@ jobs:
         run: pnpm typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=8192
+      - name: Type-check the HarmonyOS kit
+        if: steps.changes.outputs.code == 'true'
+        run: pnpm exec tsc -p apps/harmonyos/yuyu_kit
       # compat.test.ts installs every plugin of the Marketplace. The commit is pinned, so that a change
       # there cannot fail a pull request here; raise it when the Marketplace gets a new plugin.
       - name: Check out the Marketplace's plugins
@@ -110,3 +114,48 @@ jobs:
         run: pnpm test
         env:
           YUYU_MARKET_DIR: ${{ github.workspace }}/out/market
+      - name: Summarize first-attempt failures
+        if: always() && github.run_attempt > 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FIRST_ATTEMPT_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/1
+        run: |
+          failed_steps="$(
+            gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --json jobs --jq '
+              .jobs[] as $job
+              | $job.steps[]
+              | select(.conclusion == "failure")
+              | "- `\($job.name)` / `\(.name)`"
+            ' || true
+          )"
+          failed_tests="$(
+            gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --log-failed 2>/dev/null \
+              | perl -pe 's/\e\[[0-9;]*m//g; s/\^\[\[[0-9;]*m//g' \
+              | sed -n -E 's/^.*FAIL .* (src\/[^[:space:]]+.*)$/\1/p' \
+              | sed 's/`/\\`/g' \
+              | sort -u || true
+          )"
+
+          if [ -z "$failed_steps" ] && [ -z "$failed_tests" ]; then
+            exit 0
+          fi
+
+          {
+            echo '## First-attempt failures'
+            echo
+            printf '[View attempt 1](%s)\n\n' "$FIRST_ATTEMPT_URL"
+            if [ -n "$failed_steps" ]; then
+              echo 'Failed steps'
+              printf '%s\n' "$failed_steps"
+            fi
+            if [ -n "$failed_tests" ]; then
+              echo
+              echo 'Failed tests'
+              while IFS= read -r test; do
+                printf -- '- `%s`\n' "$test"
+              done <<< "$failed_tests"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Full-screen native VideoToolbox Remote Desktop viewer for a paired desktop host.
 struct RemoteDesktopView: View {
@@ -40,7 +40,8 @@ struct RemoteDesktopView: View {
       )
       .ignoresSafeArea()
 
-      if !stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected {
+      if !isRestrictedPhase && (!stream.hasRenderedFrame || stream.phase.isEnded || !stream.connectionState.isConnected)
+      {
         stateOverlay
       }
 
@@ -52,7 +53,18 @@ struct RemoteDesktopView: View {
             .transition(.move(edge: .top).combined(with: .opacity))
         }
         bannersStack
-        Spacer(minLength: 0)
+        if isRestrictedPhase {
+          ScrollView {
+            stateOverlay
+              .frame(maxWidth: .infinity)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 8)
+          }
+          .defaultScrollAnchor(.center, for: .alignment)
+          .scrollBounceBehavior(.basedOnSize)
+        } else {
+          Spacer(minLength: 0)
+        }
         RemoteDesktopToolbar(
           stream: stream,
           touchMode: $touchMode,
@@ -506,16 +518,27 @@ struct RemoteDesktopView: View {
         .foregroundStyle(.white.opacity(0.82))
         .multilineTextAlignment(.center)
 
-      if let diagnosis = p2pDiagnosisText(for: info.p2pReason) {
-        Text(verbatim: diagnosis)
-          .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-          .foregroundStyle(Palette.limitWarn)
-          .multilineTextAlignment(.leading)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 8)
-          .background(Palette.limitWarn.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      VStack(alignment: .leading, spacing: 6) {
+        if let failure = info.failure {
+          Text(verbatim: directDiagnosis(failure.direct))
+          Text(verbatim: peerDiagnosis(failure.peer, reason: info.p2pReason))
+          Text(verbatim: relayDiagnosis(failure.relay))
+        } else {
+          if !info.stages.isEmpty {
+            let tried = info.stages.map(stageName).joined(separator: " → ")
+            Text("Tried \(tried)", tableName: "Yuyu")
+          }
+          Text(verbatim: p2pDiagnosisText(for: info.p2pReason))
+        }
       }
+      .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+      .foregroundStyle(Palette.limitWarn)
+      .multilineTextAlignment(.leading)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+      .background(Palette.limitWarn.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
       VStack(alignment: .leading, spacing: 5) {
         Text("How to connect:")
@@ -665,7 +688,54 @@ struct RemoteDesktopView: View {
     return "—"
   }
 
-  private func p2pDiagnosisText(for reason: P2pFailureReason?) -> String? {
+  private func stageName(_ stage: ClientDataLane.DialStage) -> String {
+    switch stage {
+    case .dialingDirect: String(localized: "Direct")
+    case .punchingP2p: "P2P"
+    case .dialingRelay: String(localized: "Relay")
+    }
+  }
+
+  private func directDiagnosis(_ direct: DataLaneFailure.Direct) -> String {
+    switch direct {
+    case .noAddresses:
+      String(localized: "Direct skipped. The host provided no addresses.", table: "Yuyu")
+    case .cellular:
+      String(localized: "Direct skipped. Only LAN addresses were available on cellular.", table: "Yuyu")
+    case .localNetworkDenied:
+      String(localized: "Direct blocked. Allow Local Network access for Yuyu Code in Settings.", table: "Yuyu")
+    case .unreachable:
+      String(localized: "Direct failed. No host address was reachable.", table: "Yuyu")
+    case .timedOut:
+      String(localized: "The direct connection timed out.", table: "Yuyu")
+    case .handshake:
+      String(localized: "Direct connected, but the secure handshake failed.", table: "Yuyu")
+    }
+  }
+
+  private func peerDiagnosis(_ peer: DataLaneFailure.Peer, reason: P2pFailureReason?) -> String {
+    switch peer {
+    case .offline:
+      String(localized: "P2P skipped. The control connection was offline.", table: "Yuyu")
+    case .handshake:
+      String(localized: "P2P opened, but the secure handshake failed.", table: "Yuyu")
+    case .unsupported:
+      String(localized: "P2P skipped. One device does not support it.", table: "Yuyu")
+    case .negotiation:
+      p2pDiagnosisText(for: reason)
+    }
+  }
+
+  private func relayDiagnosis(_ relay: DataLaneFailure.Relay) -> String {
+    switch relay {
+    case .unavailable:
+      String(localized: "Relay skipped. No supported relay was available.", table: "Yuyu")
+    case .failed:
+      String(localized: "Could not connect through a supported relay.", table: "Yuyu")
+    }
+  }
+
+  private func p2pDiagnosisText(for reason: P2pFailureReason?) -> String {
     switch reason {
     case .symmetricNat:
       return String(
@@ -673,10 +743,7 @@ struct RemoteDesktopView: View {
           "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching."
       )
     case .udpBlocked:
-      return String(
-        localized:
-          "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received)."
-      )
+      return String(localized: "P2P received no STUN responses. This network may block UDP.", table: "Yuyu")
     case .timeout:
       return String(localized: "Direct P2P connection timed out before both sides could reach each other.")
     case .iceFailed:
@@ -688,8 +755,11 @@ struct RemoteDesktopView: View {
         localized:
           "Direct P2P is unavailable on this host or client. Update Kettu on both sides or use another direct path."
       )
-    case .closed, nil:
-      return nil
+    case .closed:
+      return String(localized: "P2P closed before the connection was ready.", table: "Yuyu")
+    case nil:
+      return String(
+        localized: "The host blocked this video route without giving a reason.", table: "Yuyu")
     }
   }
 

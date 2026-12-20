@@ -19,6 +19,7 @@ const OS_NAMES: Readonly<Record<string, string>> = {
   ios: 'iOS',
   ipados: 'iPadOS',
   android: 'Android',
+  harmonyos: 'HarmonyOS',
   darwin: 'macOS',
   macos: 'macOS',
   win32: 'Windows',

@@ -1765,6 +1765,48 @@ public actor RemoteChannel: HostChannel {
       routePreference: host.relayRoutePreference)
   }
 
+  /// Race to the first authenticated address, using the same path selection as the control lane.
+  static func openDirectDataPath(
+    _ context: DataLaneContext, key: NoiseKeyPair, timeout: Duration
+  ) async throws -> (any Transport, DirectAddress, NoiseTransportCiphers) {
+    let progress = OSAllocatedUnfairLock(initialState: DataLaneFailure.Direct.unreachable)
+    return try await withThrowingTaskGroup(of: Opened.self) { group in
+      group.addTask {
+        try await Task.sleep(for: timeout)
+        throw DataLaneFailure.Direct.timedOut
+      }
+      group.addTask {
+        try await handshake(context.addresses, relay: nil, hostKey: context.host.publicKey, key: key, psk: nil) {
+          address in
+          do {
+            let transport = try await context.connect(address)
+            progress.withLock { $0 = .handshake }
+            return transport
+          } catch TransportError.localNetworkDenied {
+            progress.withLock { if $0 != .handshake { $0 = .localNetworkDenied } }
+            throw TransportError.localNetworkDenied
+          }
+        }
+      }
+      defer { group.cancelAll() }
+      do {
+        guard let winner = try await group.next(), case .direct(let address) = winner.reach else {
+          throw DataLaneFailure.Direct.unreachable
+        }
+        return (winner.transport, address, winner.ciphers)
+      } catch {
+        group.cancelAll()
+        while let late = await group.nextResult() {
+          if case .success(let opened) = late { opened.transport.close() }
+        }
+        try Task.checkCancellation()
+        let result = progress.withLock { $0 }
+        if result == .unreachable, error is DataLaneFailure.Direct { throw DataLaneFailure.Direct.timedOut }
+        throw result
+      }
+    }
+  }
+
   /// Connects to every address and through the relay at once, and returns the first connection
   /// whose handshake finishes; the others are closed. With `psk` it is the pairing handshake: when
   /// none finishes and a route took the connection and dropped it, it throws `Refused`. Another

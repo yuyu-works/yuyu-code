@@ -2,10 +2,11 @@
 // upstream builds with tools/brand: the macOS icon (an Icon Composer document), the Windows and
 // Linux icons, the selectable app icons (each the fish for now), the tray's images, the renderer's
 // icon and mark, the web app's and the browser extension's icons, the onboarding's pictures, the
-// macOS disk image's backgrounds, the iOS app's icons and welcome pictures, and the Android app's
-// icons and welcome pictures. fish.svg and fish-mono.svg are the logo on its 64-unit grid,
-// mascot.png the 3D mascot. Run with `pnpm exec electron tools/yuyu/brand/build.mjs`, adding
-// `--only=android` (or icons, tray, onboarding, dmg, ios) for one part.
+// macOS disk image's backgrounds, the iOS app's icons and welcome pictures, the Android app's
+// icons and welcome pictures, and the HarmonyOS app's icons and welcome picture. fish.svg and
+// fish-mono.svg are the logo on its 64-unit grid, mascot.png the 3D mascot. Run with
+// `pnpm exec electron tools/yuyu/brand/build.mjs`, adding `--only=harmonyos` (or icons, tray,
+// onboarding, dmg, ios, android) for one part.
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -737,6 +738,21 @@ async function android() {
   }
 }
 
+async function harmonyos() {
+  const appMedia = join(root, 'apps/harmonyos/AppScope/resources/base/media')
+  const entryMedia = join(root, 'apps/harmonyos/entry/src/main/resources/base/media')
+  const icon = opaque(await render(squareIcon(1024), 1024, 1024))
+  writeFileSync(join(appMedia, 'app_icon.png'), icon)
+  writeFileSync(join(entryMedia, 'layered_image.png'), icon)
+  writeFileSync(join(entryMedia, 'startIcon.png'), icon)
+  writeFileSync(
+    join(entryMedia, 'start_window_icon.png'),
+    await render(svg(1024, 1024, fish(0, 0, 1024)), 1024, 1024),
+  )
+  const mascot = await cleanMascot()
+  writeFileSync(join(entryMedia, 'onboarding_fox.png'), await standingMascot(mascot, 1024, 1024))
+}
+
 async function dmgBackgrounds() {
   // The Chinese line is set in PingFang SC, which only macOS has; elsewhere the files stay as is.
   if (process.platform !== 'darwin') {
@@ -772,6 +788,7 @@ async function main() {
   if (!only || only === 'ios') await ios()
   if (only === 'widgets') await widgetIcons()
   if (!only || only === 'android') await android()
+  if (!only || only === 'harmonyos') await harmonyos()
 }
 
 app.commandLine.appendSwitch('force-device-scale-factor', '1')

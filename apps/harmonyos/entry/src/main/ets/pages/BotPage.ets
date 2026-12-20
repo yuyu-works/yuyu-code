@@ -1,0 +1,1221 @@
+// Bots A·V Redesign Hub — 1:1 port of Kettu for iOS BotPage.swift (PR #222, D5):
+// - Desktop-style BotAVProfileHeader (64vp avatar, Name @handle, live status line, ROLE.md sentence).
+// - Offline & Paused banners (active-jobs note & turned-away calls).
+// - Segmented Tasks | Memory | Files bar + inline BotAVSegmentPreview (top items + "All ›").
+// - Conversations list (Chats N · One shared memory + New, Main chat, Your chats, Channels with
+//   DM/Group & outside-group ceiling pill, Archived chats › opening BotArchivedChatsView).
+// - Bottom Liquid Glass bar (New chat with <Bot> + model pill, or Paused/Offline state bar).
+
+import {
+  allBotChats,
+  botChannelTitle,
+  botChatCeiling,
+  botMemoryScope,
+  botTotalWaitingCount,
+  defaultBotChat,
+  emptyBotSpaceList,
+  isBotChatOutsideGroup,
+  isBotDefaultChat,
+  isMemoryLayerDegraded,
+  isMemoryLayerExternal,
+  resolveMemoryLayerStatus,
+} from '@yuyu/kit';
+import type {
+  BotChannelView,
+  BotChat,
+  BotMemoryProposal,
+  BotRequest,
+  BotSpaceList,
+  BotView,
+  MemoryEntry,
+  MemoryOverview,
+  SessionSummary,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage, YuyuStrings } from '../theme/Strings';
+import { botStrings } from '../theme/BotStrings';
+import {
+  botChatDisplayTitle,
+  botV2Strings,
+  grantLevelShort,
+  shortRowTimeText,
+} from '../theme/BotV2Strings';
+import type { BotPanelTab, BotSettingsTab } from '../theme/BotV2Strings';
+import { scaledFont } from '../theme/Typography';
+import {
+  BotArchivedChatsView,
+  BotAVProfileHeader,
+  BotAVSegmentedBar,
+  BotAVSegmentPreview,
+} from '../components/BotAVComponents';
+import { BotMiniTag, BotSourceBadge, botModelDisplayName } from '../components/BotBadges';
+import { BotQuickDispatchSheet } from '../components/BotQuickDispatchSheet';
+import { BotTaskDetailSheet } from '../components/BotTasksView';
+import { BotPausedCallsSheet } from '../components/BotV2Parts';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { TurnDots } from '../components/TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+let botHubScreenSeq: number = 0;
+
+@Component
+export struct BotPage {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop @Watch('onBotTargetChanged') botId: string;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop showBackButton: boolean = true;
+  @Prop isDark: boolean = false;
+  @Prop topInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+
+  onBack: () => void = () => {};
+  onOpenChat: (hostId: string, botId: string, chatId: string, draftQuote?: string) => void = () => {};
+  onOpenPanel: (hostId: string, botId: string, tab: BotPanelTab) => void = () => {};
+  onOpenSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
+  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenPlugin: (hostId: string, pluginId: string) => void = () => {};
+  onBrowseMemoryPlugins: (hostId: string) => void = () => {};
+
+  @State selectedSegment: BotPanelTab = 'tasks';
+  @State searchQuery: string = '';
+  @State memoryOverview: MemoryOverview | null = null;
+  @State memoryEntries: MemoryEntry[] = [];
+  @State space: BotSpaceList = emptyBotSpaceList('');
+  @State spaceLoaded: boolean = false;
+  @State creatingChat: boolean = false;
+  @State pausedCallsOpen: boolean = false;
+  @State quickDispatchOpen: boolean = false;
+  @State archivedSheetOpen: boolean = false;
+  @State inspectingRequest: BotRequest | null = null;
+  @State renamingChat: BotChat | null = null;
+  @State renameDraft: string = '';
+  @State busyAction: boolean = false;
+  private screenId: string = '';
+  private scroller: ListScroller = new ListScroller();
+
+  aboutToAppear(): void {
+    botHubScreenSeq += 1;
+    this.screenId = `bot-hub-${botHubScreenSeq}`;
+    this.registerAndRefresh();
+  }
+
+  aboutToDisappear(): void {
+    if (this.screenId.length > 0) {
+      this.store.botDisappear(this.hostId, this.screenId);
+    }
+  }
+
+  onBotTargetChanged(): void {
+    this.searchQuery = '';
+    this.archivedSheetOpen = false;
+    this.inspectingRequest = null;
+    this.renamingChat = null;
+    this.registerAndRefresh();
+  }
+
+  private registerAndRefresh(): void {
+    this.store.botAppear(this.hostId, this.screenId, this.botId);
+    void this.store.refreshAgentOptions(this.hostId);
+    void this.loadPreviewData();
+  }
+
+  private async loadPreviewData(): Promise<void> {
+    if (!this.hostOnline()) return;
+    try {
+      this.memoryOverview = await this.store.memoryOverview(this.hostId);
+    } catch { /* ignore on older hosts */ }
+    const botStatus = resolveMemoryLayerStatus(this.memoryOverview, 'bot');
+    if (isMemoryLayerDegraded(botStatus)) {
+      this.memoryEntries = [];
+    } else if (isMemoryLayerExternal(botStatus)) {
+      try {
+        const page = await this.store.queryMemory(this.hostId, botMemoryScope(this.botId), undefined, 0, 5);
+        this.memoryEntries = page.items;
+      } catch { /* ignore */ }
+    } else {
+      try {
+        const mem = await this.store.listMemory(this.hostId, botMemoryScope(this.botId));
+        this.memoryEntries = mem.slice().sort((a: MemoryEntry, b: MemoryEntry): number => b.updatedAt - a.updatedAt);
+      } catch { /* ignore */ }
+    }
+    try {
+      await this.store.botMemoryProposals(this.hostId, this.botId);
+    } catch { /* ignore */ }
+    try {
+      this.space = await this.store.botSpaceList(this.hostId, this.botId);
+      this.spaceLoaded = true;
+    } catch { /* ignore */ }
+  }
+
+  private lang(): AppLanguage {
+    return this.strings.language;
+  }
+
+  private liveBot(): BotView | undefined {
+    return this.store.botById(this.hostId, this.botId);
+  }
+
+  private hostName(): string {
+    return this.store.hostById(this.hostId)?.name ?? this.hostId;
+  }
+
+  private hostOnline(): boolean {
+    return this.store.isHostConnected(this.hostId);
+  }
+
+  private glassBorder(): string {
+    return this.isDark ? '#30FFFFFF' : this.palette.line;
+  }
+
+  private glassShadow(): ShadowOptions {
+    return { radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 };
+  }
+
+  private proposals(): BotMemoryProposal[] {
+    return this.store.botMemoryProposalsFor(this.hostId, this.botId);
+  }
+
+  private waitingTaskCount(): number {
+    const bot = this.liveBot();
+    if (bot === undefined) return 0;
+    return Math.max(botTotalWaitingCount(bot), this.store.waitingBotWorkCount(bot.id));
+  }
+
+  private hasSettingsAttention(): boolean {
+    if (this.proposals().length > 0) return true;
+    return (this.liveBot()?.grantAsks?.length ?? 0) > 0;
+  }
+
+  private sessionForChat(chat: BotChat): SessionSummary | undefined {
+    if (chat.sessionId === undefined || chat.sessionId.length === 0) return undefined;
+    return this.store.findSession(`${this.hostId}/${chat.sessionId}`);
+  }
+
+  private channelTitleFor(channelKey: string): string {
+    const ch = this.store.botChannels.find((c: BotChannelView): boolean =>
+      c.hostId === this.hostId && c.channelKey === channelKey);
+    return ch !== undefined ? botChannelTitle(ch, this.lang()) : channelKey;
+  }
+
+  private chatMatchesQuery(bot: BotView, chat: BotChat): boolean {
+    const q = this.searchQuery.trim().toLowerCase();
+    if (q.length === 0) return true;
+    const session = this.sessionForChat(chat);
+    const title = botChatDisplayTitle(chat, session?.title, this.lang()).toLowerCase();
+    if (title.includes(q)) return true;
+    if (chat.channel !== undefined) {
+      if (this.channelTitleFor(chat.channel.channelKey).toLowerCase().includes(q)) return true;
+      if ((chat.channel.chatTitle ?? '').toLowerCase().includes(q)) return true;
+    }
+    if ((session?.description ?? '').toLowerCase().includes(q)) return true;
+    return false;
+  }
+
+  private activeChats(bot: BotView): BotChat[] {
+    return allBotChats(bot).filter((c: BotChat): boolean => !c.archived);
+  }
+
+  private defaultChatItem(bot: BotView): BotChat | undefined {
+    const def = defaultBotChat(bot);
+    if (def === undefined) return undefined;
+    return this.chatMatchesQuery(bot, def) ? def : undefined;
+  }
+
+  private yourChats(bot: BotView): BotChat[] {
+    const defId = defaultBotChat(bot)?.id ?? '';
+    return this.activeChats(bot)
+      .filter((c: BotChat): boolean => c.id !== defId && c.kind !== 'channel' && this.chatMatchesQuery(bot, c))
+      .sort((a: BotChat, b: BotChat): number => this.chatTimestamp(b) - this.chatTimestamp(a));
+  }
+
+  private channelChats(bot: BotView): BotChat[] {
+    return this.activeChats(bot)
+      .filter((c: BotChat): boolean => c.kind === 'channel' && this.chatMatchesQuery(bot, c))
+      .sort((a: BotChat, b: BotChat): number => this.chatTimestamp(b) - this.chatTimestamp(a));
+  }
+
+  private archivedChatsCount(bot: BotView): number {
+    return allBotChats(bot).filter((c: BotChat): boolean => c.archived).length;
+  }
+
+  private chatTimestamp(chat: BotChat): number {
+    const sess = this.sessionForChat(chat);
+    if (sess !== undefined && sess.updatedAt > 0) return sess.updatedAt;
+    return chat.updatedAt > 0 ? chat.updatedAt : chat.createdAt;
+  }
+
+  private chatSubtitle(bot: BotView, chat: BotChat): string {
+    const s = botV2Strings(this.lang());
+    const sess = this.sessionForChat(chat);
+    if (sess !== undefined) {
+      if (sess.phase === 'needs_you' || sess.pendingRequestCount > 0) {
+        return s.waitingForYourApproval;
+      }
+      if (sess.phase === 'running') {
+        return s.workingEllipsis;
+      }
+      const preview: string = (sess.description ?? '').trim();
+      if (preview.length > 0) return preview;
+    }
+    if (isBotDefaultChat(bot, chat)) {
+      return bot.handle.length > 0
+        ? s.defaultChatHandleSubtitle.replace('{handle}', bot.handle)
+        : s.defaultChatSubtitle;
+    }
+    if (chat.kind === 'channel' && chat.channel !== undefined) {
+      const tag = chat.channel.direct === true ? 'DM' : (this.lang() === 'zh-CN' ? '群聊' : 'Group');
+      return `${this.channelTitleFor(chat.channel.channelKey)} · ${tag}`;
+    }
+    if (chat.sessionId === undefined || chat.sessionId.length === 0) {
+      return s.noMessagesYet;
+    }
+    return s.readyLabel;
+  }
+
+  private chatNeedsAttention(chat: BotChat): boolean {
+    const sess = this.sessionForChat(chat);
+    if (sess === undefined) return false;
+    return sess.phase === 'needs_you' || sess.pendingRequestCount > 0;
+  }
+
+  private chatIsRunning(chat: BotChat): boolean {
+    const sess = this.sessionForChat(chat);
+    return sess !== undefined && sess.phase === 'running';
+  }
+
+  private chatIsUnread(chat: BotChat): boolean {
+    const sess = this.sessionForChat(chat);
+    return sess !== undefined && sess.unread;
+  }
+
+  private async startNewChat(): Promise<void> {
+    if (!this.hostOnline() || this.creatingChat) return;
+    this.creatingChat = true;
+    try {
+      const res = await this.store.newBotChat(this.hostId, this.botId);
+      this.onOpenChat(this.hostId, this.botId, res.chatId);
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.creatingChat = false;
+    }
+  }
+
+  private async archiveChat(bot: BotView, chat: BotChat): Promise<void> {
+    if (!this.hostOnline() || this.busyAction) return;
+    const wasDefault = isBotDefaultChat(bot, chat);
+    const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
+    this.busyAction = true;
+    try {
+      const updated = await this.store.archiveBotChat(this.hostId, this.botId, chat.id);
+      const s = botV2Strings(this.lang());
+      const nextDefault = defaultBotChat(updated);
+      const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
+        ? s.archivedDefaultToast
+            .replace('{title}', title)
+            .replace('{next}', botChatDisplayTitle(nextDefault, this.sessionForChat(nextDefault)?.title, this.lang()))
+        : s.archivedToast.replace('{title}', title);
+      this.store.showToast(msg, s.undo, (): void => {
+        void this.store.restoreBotChat(this.hostId, this.botId, chat.id).catch(() => {});
+      }, 'archive');
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async restoreChat(chat: BotChat): Promise<void> {
+    if (!this.hostOnline() || this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.restoreBotChat(this.hostId, this.botId, chat.id);
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async setAsDefault(bot: BotView, chat: BotChat): Promise<void> {
+    if (!this.hostOnline() || this.busyAction) return;
+    this.busyAction = true;
+    const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
+    try {
+      await this.store.setBotDefaultChat(this.hostId, this.botId, chat.id);
+      this.store.showToast(botV2Strings(this.lang()).nowDefaultChatToast.replace('{title}', title), '', undefined, 'star-filled');
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private confirmDeleteChat(bot: BotView, chat: BotChat): void {
+    const s = botV2Strings(this.lang());
+    const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
+    this.getUIContext().showAlertDialog({
+      title: s.deleteChatTitle.replace('{title}', title),
+      message: s.deleteChatBody.replace('{name}', bot.name),
+      primaryButton: { value: s.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: s.deletePermanently,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => { void this.performDeleteChat(bot, chat); },
+      },
+    });
+  }
+
+  private async performDeleteChat(bot: BotView, chat: BotChat): Promise<void> {
+    if (!this.hostOnline() || this.busyAction) return;
+    const wasDefault = isBotDefaultChat(bot, chat);
+    const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
+    this.busyAction = true;
+    try {
+      const updated = await this.store.deleteBotChat(this.hostId, this.botId, chat.id);
+      const s = botV2Strings(this.lang());
+      const nextDefault = defaultBotChat(updated);
+      const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
+        ? s.deletedDefaultToast
+            .replace('{title}', title)
+            .replace('{next}', botChatDisplayTitle(nextDefault, this.sessionForChat(nextDefault)?.title, this.lang()))
+        : s.deletedToast.replace('{title}', title);
+      this.store.showToast(msg, '', undefined, 'trash');
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async submitRename(): Promise<void> {
+    const chat = this.renamingChat;
+    const trimmed = this.renameDraft.trim();
+    if (chat === null || trimmed.length === 0 || !this.hostOnline() || this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.renameBotChat(this.hostId, this.botId, chat.id, trimmed);
+      this.renamingChat = null;
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  @Builder
+  private MoreMenu() {
+    Menu() {
+      MenuItem({ content: botV2Strings(this.lang()).newChat })
+        .enabled(this.hostOnline() && this.liveBot()?.paused !== true)
+        .onClick((): void => { void this.startNewChat(); });
+      MenuItem({ content: `${botStrings(this.lang()).quickDispatch}…` })
+        .enabled(this.hostOnline() && this.liveBot()?.paused !== true)
+        .onClick((): void => { this.quickDispatchOpen = true; });
+      MenuItemGroup() {
+        MenuItem({
+          content: this.liveBot()?.paused === true
+            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.liveBot()!.name)
+            : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', this.liveBot()?.name ?? ''),
+        })
+          .enabled(this.hostOnline())
+          .onClick((): void => {
+            const b = this.liveBot();
+            if (b !== undefined) void this.store.setBotPaused(this.hostId, b.id, !b.paused).catch(() => {});
+          });
+      }
+    }
+  }
+
+  @Builder
+  private ChatContextMenu(bot: BotView, chat: BotChat) {
+    Menu() {
+      if (!chat.archived) {
+        MenuItem({ content: botV2Strings(this.lang()).rename })
+          .enabled(this.hostOnline())
+          .onClick((): void => {
+            this.renameDraft = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
+            this.renamingChat = chat;
+          });
+        if (!isBotDefaultChat(bot, chat) && (chat.kind === 'user' || chat.kind === 'main')) {
+          MenuItem({ content: botV2Strings(this.lang()).setAsDefaultChat })
+            .enabled(this.hostOnline())
+            .onClick((): void => { void this.setAsDefault(bot, chat); });
+        }
+        MenuItem({
+          content: (chat.sessionId === undefined || chat.sessionId.length === 0)
+            ? botV2Strings(this.lang()).closeEmptyChat
+            : botV2Strings(this.lang()).archiveChat,
+        })
+          .enabled(this.hostOnline())
+          .onClick((): void => { void this.archiveChat(bot, chat); });
+      } else {
+        MenuItem({ content: botV2Strings(this.lang()).restoreChat })
+          .enabled(this.hostOnline())
+          .onClick((): void => { void this.restoreChat(chat); });
+      }
+      MenuItem({ content: botV2Strings(this.lang()).deleteChatMenu })
+        .enabled(this.hostOnline())
+        .onClick((): void => this.confirmDeleteChat(bot, chat));
+    }
+  }
+
+  @Builder
+  private ChatSwipeActions(bot: BotView, chat: BotChat) {
+    Row({ space: 6 }) {
+      Button(
+        (chat.sessionId === undefined || chat.sessionId.length === 0)
+          ? botV2Strings(this.lang()).close
+          : botV2Strings(this.lang()).archiveChat,
+        { type: ButtonType.Normal },
+      )
+        .fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(this.palette.ink3)
+        .borderRadius(12)
+        .height('100%')
+        .padding({ left: 12, right: 12 })
+        .onClick((): void => { void this.archiveChat(bot, chat); });
+    }
+    .padding({ left: 8 })
+    .height('100%');
+  }
+
+  @Builder
+  private SectionTitle(label: string) {
+    Text(label)
+      .fontSize(scaledFont(12, this.store.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.ink3)
+      .padding({ left: 4, top: 8, bottom: 2 })
+      .width('100%');
+  }
+
+  @Builder
+  private ChatRow(bot: BotView, chat: BotChat) {
+    Row({ space: 10 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.chatIsRunning(chat)) {
+          TurnDots({
+            phase: 'chase',
+            color: this.palette.online,
+            dotGridSize: 14,
+            reduceMotion: this.store.reduceMotion,
+          });
+        } else if (this.chatNeedsAttention(chat)) {
+          Column().width(9).height(9).borderRadius(4.5).backgroundColor(this.palette.attDot);
+        } else if (chat.kind === 'channel') {
+          YuyuIcon({
+            icon: chat.channel?.direct === true ? 'user' : 'users',
+            iconSize: 15,
+            tint: this.palette.ink2,
+          });
+        } else if (isBotDefaultChat(bot, chat)) {
+          YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox });
+        } else {
+          YuyuIcon({ icon: 'chat', iconSize: 15, tint: this.palette.ink3 });
+        }
+      }
+      .width(28)
+      .height(28)
+      .borderRadius(9)
+      .backgroundColor(this.chatNeedsAttention(chat) ? this.palette.attTint : this.palette.subtle);
+
+      Column({ space: 3 }) {
+        Row({ space: 6 }) {
+          if (chat.kind === 'channel' && chat.channel !== undefined) {
+            BotSourceBadge({
+              kind: 'channel',
+              label: this.channelTitleFor(chat.channel.channelKey),
+              compact: true,
+              palette: this.palette,
+              lang: this.lang(),
+              isDark: this.isDark,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }
+          Text(botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang()))
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontWeight(this.chatIsUnread(chat) ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          if (this.chatTimestamp(chat) > 0) {
+            Text(shortRowTimeText(this.chatTimestamp(chat), this.lang()))
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3);
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+
+        Row({ space: 6 }) {
+          if (chat.kind === 'channel' && chat.channel !== undefined) {
+            BotMiniTag({
+              text: chat.channel.direct === true ? 'DM' : (this.lang() === 'zh-CN' ? '群聊' : 'Group'),
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+            if (isBotChatOutsideGroup(chat)) {
+              BotMiniTag({
+                text: grantLevelShort(botChatCeiling(bot, chat), this.lang()),
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+              });
+            }
+          }
+          Text(this.chatSubtitle(bot, chat))
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontColor(this.chatNeedsAttention(chat) ? this.palette.att : this.palette.ink3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          if (this.chatIsUnread(chat)) {
+            Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.control);
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+    .backgroundColor(this.palette.card)
+    .borderRadius(14)
+    .border({
+      width: this.chatNeedsAttention(chat) ? 1 : 0.5,
+      color: this.chatNeedsAttention(chat) ? this.palette.attRing : this.palette.line,
+    })
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => this.onOpenChat(this.hostId, bot.id, chat.id))
+    .bindContextMenu((): void => { this.ChatContextMenu(bot, chat); }, ResponseType.LongPress);
+  }
+
+  @Builder
+  private BottomGlassBar(bot: BotView) {
+    Column() {
+      if (!this.hostOnline()) {
+        Row({ space: 9 }) {
+          YuyuIcon({ icon: 'wifi-off', iconSize: 15, tint: this.palette.warning });
+          Text(botV2Strings(this.lang()).offlineBottomBarText.replace('{host}', this.hostName()))
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .maxLines(2)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(22)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+          inactiveColor: this.palette.tray,
+        })
+        .border({ width: 0.5, color: this.glassBorder() })
+        .shadow({ radius: 16, color: this.isDark ? '#44000000' : '#1A000000', offsetY: 5 });
+      } else if (bot.paused) {
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'pause', iconSize: 15, tint: this.palette.warning });
+          Text(botV2Strings(this.lang()).pausedBottomBarText.replace('{name}', bot.name))
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .maxLines(2)
+            .layoutWeight(1);
+          Text(botStrings(this.lang()).resume)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk)
+            .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+            .backgroundColor(this.palette.primaryBg)
+            .borderRadius(999)
+            .onClick((): void => {
+              void this.store.setBotPaused(this.hostId, bot.id, false).catch(() => {});
+            });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(22)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+          inactiveColor: this.palette.tray,
+        })
+        .border({ width: 0.5, color: this.glassBorder() })
+        .shadow({ radius: 16, color: this.isDark ? '#44000000' : '#1A000000', offsetY: 5 });
+      } else {
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.creatingChat) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.primaryInk,
+                dotGridSize: 13,
+                reduceMotion: this.store.reduceMotion,
+              });
+            } else {
+              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.primaryInk });
+            }
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.palette.primaryBg);
+
+          Text(botV2Strings(this.lang()).newChatWith.replace('{name}', bot.name))
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+
+          Text(botModelDisplayName(bot, this.store, this.hostId))
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 112 })
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(999)
+            .backgroundColor(this.palette.subtle);
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(22)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+          inactiveColor: this.palette.tray,
+        })
+        .border({ width: 0.5, color: this.glassBorder() })
+        .shadow({ radius: 16, color: this.isDark ? '#44000000' : '#1A000000', offsetY: 5 })
+        .opacity(!this.creatingChat ? 1 : 0.6)
+        .onClick((): void => { void this.startNewChat(); });
+      }
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, bottom: 16 + this.bottomInset });
+  }
+
+  @Builder
+  private RenameModal() {
+    if (this.renamingChat !== null) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#55000000')
+          .onClick((): void => { this.renamingChat = null; });
+
+        Column({ space: 12 }) {
+          Text(botV2Strings(this.lang()).renameChat)
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .width('100%');
+
+          TextInput({
+            text: this.renameDraft,
+            placeholder: botV2Strings(this.lang()).chatTitlePlaceholder,
+          })
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(12)
+            .height(42)
+            .width('100%')
+            .onChange((val: string): void => { this.renameDraft = val; });
+
+          Row({ space: 10 }) {
+            Button(botV2Strings(this.lang()).cancel, { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(12)
+              .onClick((): void => { this.renamingChat = null; });
+
+            Button(botV2Strings(this.lang()).save, { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk)
+              .backgroundColor(this.palette.primaryBg)
+              .borderRadius(12)
+              .enabled(this.renameDraft.trim().length > 0 && !this.busyAction)
+              .onClick((): void => { void this.submitRename(); });
+          }
+          .width('100%');
+        }
+        .width('86%')
+        .padding(18)
+        .backgroundColor(this.palette.card)
+        .borderRadius(20)
+        .border({ width: 0.5, color: this.palette.line })
+        .shadow({ radius: 24, color: '#44000000', offsetY: 6 });
+      }
+      .width('100%')
+      .height('100%');
+    }
+  }
+
+  @Builder
+  private QuickDispatchSheetBuilder() {
+    if (this.liveBot() !== undefined) {
+      BotQuickDispatchSheet({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot()!,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onClose: (): void => { this.quickDispatchOpen = false; },
+        onDispatched: (req: BotRequest): void => {
+          const place = req.projectName.length > 0 ? req.projectName : req.targetHostName;
+          const msg = req.status === 'queued'
+            ? (this.lang() === 'zh-CN' ? `已排队：${place}` : `Queued for ${place}`)
+            : (this.lang() === 'zh-CN' ? `已派发到 ${place}` : `Dispatched to ${place}`);
+          this.store.showToast(msg, '', undefined, 'bolt');
+        },
+      });
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 0 }) {
+        // Top Bar
+        Row({ space: 8 }) {
+          if (this.showBackButton) {
+            Stack({ alignContent: Alignment.Center }) {
+              Column()
+                .width(38)
+                .height(38)
+                .borderRadius(19)
+                .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+                  policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                  colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                  inactiveColor: this.palette.card,
+                });
+              YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+            }
+            .width(38)
+            .height(38)
+            .borderRadius(19)
+            .border({ width: 0.5, color: this.glassBorder() })
+            .shadow(this.glassShadow())
+            .onClick((): void => this.onBack());
+          }
+
+          Blank();
+
+          if (this.liveBot() !== undefined) {
+            // Trailing Settings gear + simplified ... menu
+            Stack({ alignContent: Alignment.TopEnd }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Column()
+                  .width(36)
+                  .height(36)
+                  .borderRadius(18)
+                  .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+                    policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                    colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                    inactiveColor: this.palette.card,
+                  });
+                YuyuIcon({ icon: 'settings', iconSize: 17, tint: this.palette.ink });
+              }
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .border({ width: 0.5, color: this.glassBorder() })
+              .shadow(this.glassShadow());
+
+              if (this.hasSettingsAttention()) {
+                Column()
+                  .width(8)
+                  .height(8)
+                  .borderRadius(4)
+                  .backgroundColor(this.palette.attDot)
+                  .border({ width: 1.5, color: this.palette.desk })
+                  .margin({ top: 1, right: 1 });
+              }
+            }
+            .width(36)
+            .height(36)
+            .onClick((): void => this.onOpenSettings(this.hostId, this.botId, 'brain'));
+
+            Stack({ alignContent: Alignment.Center }) {
+              Column()
+                .width(36)
+                .height(36)
+                .borderRadius(18)
+                .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+                  policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                  colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                  inactiveColor: this.palette.card,
+                });
+              YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink });
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .border({ width: 0.5, color: this.glassBorder() })
+            .shadow(this.glassShadow())
+            .bindMenu(this.MoreMenu);
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: Math.max(10, this.topInset + 6), bottom: 6 })
+        .alignItems(VerticalAlign.Center);
+
+        if (this.liveBot() === undefined) {
+          Column({ space: 8 }) {
+            YuyuIcon({ icon: 'bot', iconSize: 36, tint: this.palette.ink3 });
+            Text(botStrings(this.lang()).botNotFound)
+              .fontSize(scaledFont(17, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            Text(botStrings(this.lang()).botNotFoundBody)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .textAlign(TextAlign.Center);
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding(24);
+        } else {
+          List({ space: 10, scroller: this.scroller }) {
+            // Desktop-style Bot Profile Header
+            ListItem() {
+              BotAVProfileHeader({
+                store: this.store,
+                hostId: this.hostId,
+                bot: this.liveBot()!,
+                compact: false,
+                palette: this.palette,
+                lang: this.lang(),
+                isDark: this.isDark,
+              });
+            }
+
+            // Offline banner
+            if (!this.hostOnline()) {
+              ListItem() {
+                Row({ space: 9 }) {
+                  YuyuIcon({ icon: 'wifi-off', iconSize: 16, tint: this.palette.warning });
+                  Column({ space: 2 }) {
+                    Text(botV2Strings(this.lang()).hostOfflineTitle.replace('{host}', this.hostName()))
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.warning);
+                    Text(botV2Strings(this.lang()).hostOfflineBody)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink2);
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.palette.warningTint)
+                .borderRadius(14);
+              }
+            }
+
+            // Paused banner (with active jobs note & turned away calls)
+            if (this.liveBot()!.paused) {
+              ListItem() {
+                Row({ space: 9 }) {
+                  YuyuIcon({ icon: 'pause', iconSize: 16, tint: this.palette.warning });
+                  Column({ space: 3 }) {
+                    Text(botV2Strings(this.lang()).pausedBannerDefault)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink2);
+                    if (this.liveBot()!.activeCount > 0) {
+                      Text(botV2Strings(this.lang()).pausedActiveJobsNote
+                        .replace('{n}', String(this.liveBot()!.activeCount)))
+                        .fontSize(scaledFont(12, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink3);
+                    }
+                    if ((this.liveBot()!.pausedCalls ?? []).length > 0) {
+                      Text(`${botV2Strings(this.lang()).pausedCallsTurnedAway.replace('{n}', String((this.liveBot()!.pausedCalls ?? []).length))} ›`)
+                        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.warning)
+                        .onClick((): void => { this.pausedCallsOpen = true; });
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+
+                  Text(botStrings(this.lang()).resume)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .backgroundColor(this.palette.primaryBg)
+                    .borderRadius(999)
+                    .opacity(this.hostOnline() ? 1 : 0.45)
+                    .onClick((): void => {
+                      if (this.hostOnline()) void this.store.setBotPaused(this.hostId, this.botId, false).catch(() => {});
+                    });
+                }
+                .width('100%')
+                .padding(12)
+                .backgroundColor(this.palette.warningTint)
+                .borderRadius(14)
+                .alignItems(VerticalAlign.Center);
+              }
+            }
+
+            // Tasks | Memory | Files Segmented Bar + Inline Preview
+            ListItem() {
+              Column({ space: 8 }) {
+                BotAVSegmentedBar({
+                  selected: this.selectedSegment,
+                  tasksWaitingCount: this.waitingTaskCount(),
+                  memoryProposalCount: this.proposals().length,
+                  palette: this.palette,
+                  lang: this.lang(),
+                  textSizeIndex: this.store.textSizeIndex,
+                  onSelect: (tab: BotPanelTab): void => { this.selectedSegment = tab; },
+                });
+
+                BotAVSegmentPreview({
+                  store: this.store,
+                  hostId: this.hostId,
+                  bot: this.liveBot()!,
+                  selected: this.selectedSegment,
+                  memoryOverview: this.memoryOverview,
+                  memoryEntries: this.memoryEntries,
+                  space: this.space,
+                  spaceLoaded: this.spaceLoaded,
+                  palette: this.palette,
+                  lang: this.lang(),
+                  isDark: this.isDark,
+                  onOpenAll: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
+                  onOpenSession: (fid: string): void => this.onOpenSession(fid),
+                  onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
+                  onInspectRequest: (req: BotRequest): void => { this.inspectingRequest = req; },
+                  onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
+                  onOpenMemoryEntry: (): void => this.onOpenPanel(this.hostId, this.botId, 'memory'),
+                  onAddMemory: (): void => this.onOpenPanel(this.hostId, this.botId, 'memory'),
+                  onOpenFile: (): void => this.onOpenPanel(this.hostId, this.botId, 'space'),
+                  onReloadMemory: (): void => { void this.loadPreviewData(); },
+                  onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
+                  onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
+                });
+              }
+              .width('100%');
+            }
+
+            // Chats Section Header: "Chats N · One shared memory" + "New"
+            ListItem() {
+              Row({ space: 8 }) {
+                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.activeChats(this.liveBot()!).length} · ${botV2Strings(this.lang()).oneSharedMemory}`)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
+
+                if (this.hostOnline() && !this.liveBot()!.paused) {
+                  Row({ space: 3 }) {
+                    YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.palette.control });
+                    Text(botV2Strings(this.lang()).newChat)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.control);
+                  }
+                  .onClick((): void => { void this.startNewChat(); });
+                }
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4, top: 6 });
+            }
+
+            // Search bar (when multiple chats or query active)
+            if (allBotChats(this.liveBot()!).length > 2 || this.searchQuery.length > 0) {
+              ListItem() {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 });
+                  TextInput({
+                    text: this.searchQuery,
+                    placeholder: botV2Strings(this.lang()).searchChatsPrompt
+                      .replace('{n}', String(this.activeChats(this.liveBot()!).length)),
+                  })
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .placeholderColor(this.palette.faint)
+                    .backgroundColor(Color.Transparent)
+                    .layoutWeight(1)
+                    .height(34)
+                    .padding(0)
+                    .onChange((val: string): void => { this.searchQuery = val; });
+                  if (this.searchQuery.length > 0) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+                    }
+                    .width(24)
+                    .height(24)
+                    .onClick((): void => { this.searchQuery = ''; });
+                  }
+                }
+                .width('100%')
+                .padding({ left: 12, right: 10, top: 4, bottom: 4 })
+                .backgroundColor(this.palette.card)
+                .borderRadius(12)
+                .border({ width: 0.5, color: this.palette.line });
+              }
+            }
+
+            // Default chat
+            if (this.defaultChatItem(this.liveBot()!) !== undefined) {
+              ListItem() {
+                this.ChatRow(this.liveBot()!, this.defaultChatItem(this.liveBot()!)!);
+              }
+              .swipeAction({
+                end: {
+                  builder: (): void => {
+                    this.ChatSwipeActions(this.liveBot()!, this.defaultChatItem(this.liveBot()!)!);
+                  },
+                },
+              });
+            }
+
+            // Your parallel chats
+            ForEach(this.yourChats(this.liveBot()!), (chat: BotChat) => {
+              ListItem() {
+                this.ChatRow(this.liveBot()!, chat);
+              }
+              .swipeAction({
+                end: { builder: (): void => { this.ChatSwipeActions(this.liveBot()!, chat); } },
+              });
+            }, (chat: BotChat): string => `yc-${chat.id}-${chat.updatedAt}-${chat.title}`);
+
+            // Channels section
+            if (this.channelChats(this.liveBot()!).length > 0) {
+              ListItem() {
+                this.SectionTitle(botV2Strings(this.lang()).channelsSection);
+              }
+              ForEach(this.channelChats(this.liveBot()!), (chat: BotChat) => {
+                ListItem() {
+                  this.ChatRow(this.liveBot()!, chat);
+                }
+                .swipeAction({
+                  end: { builder: (): void => { this.ChatSwipeActions(this.liveBot()!, chat); } },
+                });
+              }, (chat: BotChat): string => `cc-${chat.id}-${chat.updatedAt}-${chat.title}`);
+            }
+
+            // Archived chats › opening BotArchivedChatsView
+            if (this.archivedChatsCount(this.liveBot()!) > 0) {
+              ListItem() {
+                Row({ space: 8 }) {
+                  YuyuIcon({ icon: 'archive', iconSize: 14, tint: this.palette.ink3 });
+                  Text(botV2Strings(this.lang()).archivedChats)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink2)
+                    .layoutWeight(1);
+                  Text(String(this.archivedChatsCount(this.liveBot()!)))
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+                }
+                .width('100%')
+                .padding({ left: 13, right: 13, top: 11, bottom: 11 })
+                .margin({ top: 4 })
+                .backgroundColor(this.palette.card)
+                .borderRadius(14)
+                .border({ width: 0.5, color: this.palette.line })
+                .onClick((): void => { this.archivedSheetOpen = true; });
+              }
+            }
+
+            // Bottom spacing for floating Liquid Glass bar
+            ListItem() {
+              Column().height(88 + this.bottomInset);
+            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: 14, right: 14 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring);
+        }
+      }
+      .width('100%')
+      .height('100%');
+
+      if (this.liveBot() !== undefined) {
+        this.BottomGlassBar(this.liveBot()!);
+      }
+
+      if (this.pausedCallsOpen && this.liveBot() !== undefined) {
+        BotPausedCallsSheet({
+          bot: this.liveBot()!,
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          onDismiss: (): void => { this.pausedCallsOpen = false; },
+        });
+      }
+
+      if (this.archivedSheetOpen && this.liveBot() !== undefined) {
+        BotArchivedChatsView({
+          store: this.store,
+          hostId: this.hostId,
+          bot: this.liveBot()!,
+          palette: this.palette,
+          lang: this.lang(),
+          isDark: this.isDark,
+          onDismiss: (): void => { this.archivedSheetOpen = false; },
+          onOpenChat: (chatId: string): void => this.onOpenChat(this.hostId, this.botId, chatId),
+          onRestoreChat: (chat: BotChat): Promise<void> => this.restoreChat(chat),
+          onDeleteChat: (chat: BotChat): void => this.confirmDeleteChat(this.liveBot()!, chat),
+        });
+      }
+
+      if (this.inspectingRequest !== null) {
+        BotTaskDetailSheet({
+          store: this.store,
+          hostId: this.hostId,
+          request: this.inspectingRequest,
+          online: this.hostOnline(),
+          palette: this.palette,
+          lang: this.lang(),
+          isDark: this.isDark,
+          onDismiss: (): void => { this.inspectingRequest = null; },
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+        });
+      }
+
+      this.RenameModal();
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk)
+    .bindSheet($$this.quickDispatchOpen, this.QuickDispatchSheetBuilder, {
+      detents: [SheetSize.LARGE],
+      dragBar: true,
+      backgroundColor: this.palette.app,
+    });
+  }
+}

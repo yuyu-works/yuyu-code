@@ -1248,6 +1248,10 @@ export interface DetectedDesktopBrowser {
   supportsAutoConnect: boolean
 }
 
+export function browserProfileLabel(browser: string, profile: string, host?: string): string {
+  return [browser, profile, host].filter(Boolean).join(' · ')
+}
+
 export interface ExternalExtensionInstance {
   instanceId: string
   profileName: string

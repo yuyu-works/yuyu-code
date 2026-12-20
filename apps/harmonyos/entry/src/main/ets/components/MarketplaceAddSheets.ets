@@ -1,0 +1,1314 @@
+// Sheets launched from Installed space:
+// 1. MarketplaceImportAllSheet: unified external MCP + external Skills importer
+// 2. MarketplaceAddGitHubSheet: add a Skill, Plugin (with inspect consent), or Workflow from a GitHub URL
+// 3. MarketplaceAddFolderSheet: pick a folder on the host via HostFolderBrowser to add Skill / Plugin / .mcpb bundle
+// 4. MarketplaceBuiltInSheet: view Kettu's built-in MCP server & toggle kettu-* built-in skills
+
+import {
+  formatMcpCommandLine,
+  isValidMcpServerName,
+} from '@yuyu/kit';
+import {
+  formatMemoryLayerList,
+  pickMemoryBackendText,
+} from '@yuyu/kit';
+import type {
+  BundleInputField,
+  InspectedPluginNamedItem,
+  InspectedPluginPlan,
+  McpDiscoveryRowFull,
+  McpDiscoverySourceFull,
+  McpImportChoice,
+  ParsedBuiltinSkillInfo,
+  ParsedBundlePlan,
+  ParsedExternalSkill,
+} from '@yuyu/kit';
+import { HostFolderBrowser } from './HostFolderBrowser';
+import { YuyuIcon } from './YuyuIcon';
+import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
+import { TurnDots } from './TurnDots';
+import type { AppStore } from '../state/AppStore';
+import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
+import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
+import type { YuyuStrings } from '../theme/Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+
+type AddGitHubKind = 'skill' | 'plugin' | 'workflow';
+type AddFolderKind = 'skill' | 'plugin' | 'bundle';
+
+interface McpImportDraftRow {
+  id: string;
+  selected: boolean;
+  name: string;
+  sourceId: string;
+  another: boolean;
+}
+
+interface SkillImportDraftRow {
+  id: string;
+  name: string;
+  path: string;
+  agentId: string;
+  description: string;
+  selected: boolean;
+}
+
+function setMapString(src: Record<string, string>, key: string, value: string): Record<string, string> {
+  const next: Record<string, string> = {};
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) {
+    next[keys[i]] = src[keys[i]];
+  }
+  next[key] = value;
+  return next;
+}
+
+// ============================================================================
+// 1. Unified Import Sheet (external MCP servers + external Skills)
+// ============================================================================
+
+@Component
+export struct MarketplaceImportAllSheet {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop hostName: string = '';
+  @Prop mcpRows: McpDiscoveryRowFull[] = [];
+  @Prop externalSkills: ParsedExternalSkill[] = [];
+  @Prop palette: ThemePalette = DARK_PALETTE;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  onImported: () => void = () => {};
+  onClose: () => void = () => {};
+
+  @State private mcpDrafts: McpImportDraftRow[] = [];
+  @State private skillDrafts: SkillImportDraftRow[] = [];
+  @State private submitting: boolean = false;
+  @State private errorText: string = '';
+
+  aboutToAppear(): void {
+    const nextMcp: McpImportDraftRow[] = [];
+    for (let i = 0; i < this.mcpRows.length; i++) {
+      const r = this.mcpRows[i];
+      const src = r.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? r.sources[0];
+      nextMcp.push({
+        id: r.id,
+        selected: r.existing.length === 0,
+        name: r.name,
+        sourceId: src?.id ?? '',
+        another: r.nameConflict,
+      });
+    }
+    this.mcpDrafts = nextMcp;
+
+    const nextSkills: SkillImportDraftRow[] = [];
+    for (let i = 0; i < this.externalSkills.length; i++) {
+      const sk = this.externalSkills[i];
+      nextSkills.push({
+        id: sk.id,
+        name: sk.name,
+        path: sk.path,
+        agentId: sk.agentId,
+        description: sk.description,
+        selected: true,
+      });
+    }
+    this.skillDrafts = nextSkills;
+  }
+
+  private ms(): MarketplaceStrings {
+    return marketplaceStrings(this.strings.language);
+  }
+
+  private totalSelected(): number {
+    let n = 0;
+    for (let i = 0; i < this.mcpDrafts.length; i++) {
+      if (this.mcpDrafts[i].selected) n++;
+    }
+    for (let i = 0; i < this.skillDrafts.length; i++) {
+      if (this.skillDrafts[i].selected) n++;
+    }
+    return n;
+  }
+
+  private canSubmit(): boolean {
+    if (this.submitting || this.totalSelected() === 0) return false;
+    for (let i = 0; i < this.mcpDrafts.length; i++) {
+      if (this.mcpDrafts[i].selected && !isValidMcpServerName(this.mcpDrafts[i].name.trim())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private toggleMcp(index: number): void {
+    if (index < 0 || index >= this.mcpDrafts.length) return;
+    const cur = this.mcpDrafts[index];
+    const next = this.mcpDrafts.slice();
+    next[index] = {
+      id: cur.id,
+      selected: !cur.selected,
+      name: cur.name,
+      sourceId: cur.sourceId,
+      another: cur.another,
+    };
+    this.mcpDrafts = next;
+  }
+
+  private toggleSkill(index: number): void {
+    if (index < 0 || index >= this.skillDrafts.length) return;
+    const cur = this.skillDrafts[index];
+    const next = this.skillDrafts.slice();
+    next[index] = {
+      id: cur.id,
+      name: cur.name,
+      path: cur.path,
+      agentId: cur.agentId,
+      description: cur.description,
+      selected: !cur.selected,
+    };
+    this.skillDrafts = next;
+  }
+
+  private async submitImportAll(): Promise<void> {
+    if (!this.canSubmit()) return;
+    this.submitting = true;
+    this.errorText = '';
+    try {
+      const mcpChoices: McpImportChoice[] = [];
+      for (let i = 0; i < this.mcpDrafts.length; i++) {
+        const d = this.mcpDrafts[i];
+        if (!d.selected) continue;
+        mcpChoices.push({
+          id: d.id,
+          sourceId: d.sourceId.length > 0 ? d.sourceId : undefined,
+          name: d.name.trim(),
+          agents: 'all',
+          another: d.another ? true : undefined,
+        });
+      }
+      let importedCount = 0;
+      if (mcpChoices.length > 0) {
+        await this.store.importMcp(this.hostId, mcpChoices);
+        importedCount += mcpChoices.length;
+      }
+      for (let i = 0; i < this.skillDrafts.length; i++) {
+        const sk = this.skillDrafts[i];
+        if (!sk.selected) continue;
+        await this.store.importExternalSkill(this.hostId, sk.path, 'all', 'replace');
+        importedCount++;
+      }
+      this.onImported();
+      this.store.showToast(this.ms().importAllDoneToast.replace('{n}', String(importedCount)));
+      this.onClose();
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text(this.ms().importAllTitle)
+            .fontSize(scaledFont(20, this.textSizeIndex))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.ink);
+          Text(this.ms().importAllSubtitle.replace('{host}', this.hostName))
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink3);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(this.palette.subtle)
+        .onClick((): void => this.onClose());
+      }
+      .width('100%')
+      .padding({ left: 20, right: 16, top: 16, bottom: 12 })
+      .alignItems(VerticalAlign.Top);
+
+      if (this.errorText.length > 0) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.danger });
+          Text(this.errorText)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.danger)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(14)
+        .backgroundColor(this.palette.dangerTint)
+        .margin({ left: 16, right: 16, bottom: 8 });
+      }
+
+      if (this.mcpDrafts.length === 0 && this.skillDrafts.length === 0) {
+        Column({ space: 10 }) {
+          YuyuIcon({ icon: 'check-circle', iconSize: 28, tint: this.palette.success });
+          Text(this.ms().importAllEmpty.replace('{host}', this.hostName))
+            .fontSize(scaledFont(14.5, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .textAlign(TextAlign.Center);
+        }
+        .width('100%')
+        .padding({ left: 24, right: 24, top: 56 })
+        .alignItems(HorizontalAlign.Center)
+        .layoutWeight(1);
+      } else {
+        Scroll() {
+          Column({ space: 16 }) {
+            if (this.mcpDrafts.length > 0) {
+              Column({ space: 6 }) {
+                Text(`${this.ms().importAllMcpGroup} (${this.mcpDrafts.length})`)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4 });
+
+                Column({ space: 0 }) {
+                  ForEach(this.mcpRows, (row: McpDiscoveryRowFull, idx: number) => {
+                    if (idx > 0) {
+                      Column()
+                        .width('100%')
+                        .height(0.5)
+                        .backgroundColor(this.palette.lineSubtle)
+                        .margin({ left: 52 });
+                    }
+                    Row({ space: 12 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        if (this.mcpDrafts[idx]?.selected === true) {
+                          YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                        }
+                      }
+                      .width(20)
+                      .height(20)
+                      .borderRadius(6)
+                      .backgroundColor(this.mcpDrafts[idx]?.selected === true ? this.palette.switchOn : Color.Transparent)
+                      .border({
+                        width: this.mcpDrafts[idx]?.selected === true ? 0 : 1.5,
+                        color: this.palette.lineStrong,
+                      });
+
+                      Column({ space: 2 }) {
+                        Text(row.name)
+                          .fontSize(scaledFont(14.5, this.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.ink);
+                        Text(row.spec.type === 'stdio'
+                          ? formatMcpCommandLine(row.spec.command ?? '', row.spec.args)
+                          : (row.spec.url ?? ''))
+                          .fontSize(scaledFont(11.5, this.textSizeIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(this.palette.ink3)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis });
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                    .onClick((): void => this.toggleMcp(idx));
+                  }, (row: McpDiscoveryRowFull): string => row.id);
+                }
+                .width('100%')
+                .borderRadius(20)
+                .backgroundColor(this.palette.card)
+                .clip(true);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+            }
+
+            if (this.skillDrafts.length > 0) {
+              Column({ space: 6 }) {
+                Text(`${this.ms().importAllSkillsGroup} (${this.skillDrafts.length})`)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4 });
+
+                Column({ space: 0 }) {
+                  ForEach(this.skillDrafts, (sk: SkillImportDraftRow, idx: number) => {
+                    if (idx > 0) {
+                      Column()
+                        .width('100%')
+                        .height(0.5)
+                        .backgroundColor(this.palette.lineSubtle)
+                        .margin({ left: 52 });
+                    }
+                    Row({ space: 12 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        if (sk.selected) {
+                          YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                        }
+                      }
+                      .width(20)
+                      .height(20)
+                      .borderRadius(6)
+                      .backgroundColor(sk.selected ? this.palette.switchOn : Color.Transparent)
+                      .border({
+                        width: sk.selected ? 0 : 1.5,
+                        color: this.palette.lineStrong,
+                      });
+
+                      Column({ space: 2 }) {
+                        Text(sk.name)
+                          .fontSize(scaledFont(14.5, this.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.ink);
+                        Text(sk.agentId.length > 0 ? `${sk.agentId} · ${sk.path}` : sk.path)
+                          .fontSize(scaledFont(11.5, this.textSizeIndex))
+                          .fontColor(this.palette.ink3)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis });
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                    .onClick((): void => this.toggleSkill(idx));
+                  }, (sk: SkillImportDraftRow): string => sk.id);
+                }
+                .width('100%')
+                .borderRadius(20)
+                .backgroundColor(this.palette.card)
+                .clip(true);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 4, bottom: 16 });
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off);
+      }
+
+      Column({ space: 10 }) {
+        if (this.mcpDrafts.length > 0 || this.skillDrafts.length > 0) {
+          Button(this.submitting
+            ? this.ms().actionInstalling
+            : this.ms().importAllSubmit.replace('{n}', String(this.totalSelected())))
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.canSubmit() ? this.palette.control : this.palette.disabled)
+            .enabled(this.canSubmit())
+            .onClick((): void => {
+              void this.submitImportAll();
+            });
+        }
+        Button(this.ms().actionCancel)
+          .type(ButtonType.Capsule)
+          .width('100%')
+          .height(40)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onClose());
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 24 });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}
+
+// ============================================================================
+// 2. Add from GitHub Sheet (Skill / Plugin with consent / Workflow)
+// ============================================================================
+
+@Component
+export struct MarketplaceAddGitHubSheet {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop hostName: string = '';
+  @Prop palette: ThemePalette = DARK_PALETTE;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  onAdded: () => void = () => {};
+  onClose: () => void = () => {};
+
+  @State private kind: AddGitHubKind = 'skill';
+  @State private url: string = '';
+  @State private busy: boolean = false;
+  @State private errorText: string = '';
+  @State private pluginPlan: InspectedPluginPlan | null = null;
+
+  aboutToDisappear(): void {
+    if (this.pluginPlan !== null) {
+      const tok = this.pluginPlan.token;
+      this.pluginPlan = null;
+      void this.store.discardInspectedPlugin(this.hostId, tok).catch((): void => {});
+    }
+  }
+
+  private ms(): MarketplaceStrings {
+    return marketplaceStrings(this.strings.language);
+  }
+
+  private async handleContinue(): Promise<void> {
+    const trimmed = this.url.trim();
+    if (trimmed.length === 0 || this.busy) return;
+    this.busy = true;
+    this.errorText = '';
+    try {
+      if (this.kind === 'skill') {
+        await this.store.installMarketSkill(this.hostId, 'github', trimmed, 'all');
+        this.onAdded();
+        this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
+        this.onClose();
+      } else if (this.kind === 'workflow') {
+        await this.store.addWorkflowUrl(this.hostId, trimmed);
+        this.onAdded();
+        this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
+        this.onClose();
+      } else {
+        const plan = await this.store.inspectPluginSource(this.hostId, 'github', trimmed);
+        if (plan === null) {
+          throw new Error(this.strings.language === 'zh-CN' ? '未能读取插件仓库内容。' : 'Could not inspect this plugin repository.');
+        }
+        this.pluginPlan = plan;
+      }
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async confirmPluginInstall(): Promise<void> {
+    if (this.pluginPlan === null || this.pluginPlan.blocked !== null || this.busy) return;
+    this.busy = true;
+    this.errorText = '';
+    try {
+      const tok = this.pluginPlan.token;
+      await this.store.installInspectedPlugin(this.hostId, tok);
+      this.pluginPlan = null;
+      this.onAdded();
+      this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
+      this.onClose();
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      Row({ space: 10 }) {
+        Text(this.ms().addGitHubTitle)
+          .fontSize(scaledFont(20, this.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(this.palette.subtle)
+        .onClick((): void => this.onClose());
+      }
+      .width('100%')
+      .padding({ left: 20, right: 16, top: 16, bottom: 12 });
+
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.errorText.length > 0) {
+            Row({ space: 8 }) {
+              YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.danger });
+              Text(this.errorText)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontColor(this.palette.danger)
+                .layoutWeight(1);
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(14)
+            .backgroundColor(this.palette.dangerTint);
+          }
+
+          if (this.pluginPlan !== null) {
+            Column({ space: 10 }) {
+              Text(this.pluginPlan.title || this.pluginPlan.name)
+                .fontSize(scaledFont(17, this.textSizeIndex))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.palette.ink);
+              if (this.pluginPlan.description.length > 0) {
+                Text(this.pluginPlan.description)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+              if (this.pluginPlan.memoryBackend !== undefined && this.pluginPlan.memoryBackend !== null) {
+                Column({ space: 2 }) {
+                  Text(this.ms().pluginMemoryBackendRow.replace(
+                    '{title}',
+                    pickMemoryBackendText(
+                      this.pluginPlan.memoryBackend.title,
+                      this.pluginPlan.memoryBackend.id,
+                      this.strings.language,
+                    ),
+                  ))
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  Text(this.ms().pluginMemoryBackendNote.replace(
+                    '{layers}',
+                    formatMemoryLayerList(
+                      this.pluginPlan.memoryBackend.layers,
+                      this.ms().memoryLayerGlobal,
+                      this.ms().memoryLayerProject,
+                      this.ms().memoryLayerBot,
+                      this.strings.language,
+                    ),
+                  ))
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+              }
+              if (this.pluginPlan.blocked !== null) {
+                Text(`${this.ms().installSheetPluginBlocked}: ${this.pluginPlan.blocked}`)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+              if (this.pluginPlan.permissions.length > 0) {
+                Text(`${this.ms().installSheetPluginPermissions}: ${this.pluginPlan.permissions.join(', ')}`)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink3);
+              } else if (!this.pluginPlan.hasScript) {
+                Text(this.ms().installSheetPluginNoScript)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding(16)
+            .borderRadius(20)
+            .backgroundColor(this.palette.card);
+          } else {
+            Column({ space: 6 }) {
+              Text(this.ms().addGitHubKindLabel)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3)
+                .padding({ left: 4 });
+
+              Column({ space: 0 }) {
+                this.KindRadioRow('skill', this.ms().catSkills);
+                Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
+                this.KindRadioRow('plugin', this.ms().catPlugins);
+                Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
+                this.KindRadioRow('workflow', this.ms().catWorkflows);
+              }
+              .width('100%')
+              .borderRadius(20)
+              .backgroundColor(this.palette.card)
+              .clip(true);
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+
+            Column({ space: 6 }) {
+              Text('GitHub URL')
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3)
+                .padding({ left: 4 });
+              TextInput({ text: this.url, placeholder: this.ms().addGitHubUrlPlaceholder })
+                .height(44)
+                .borderRadius(16)
+                .backgroundColor(this.palette.card)
+                .fontSize(scaledFont(14, this.textSizeIndex))
+                .fontColor(this.palette.ink)
+                .placeholderColor(this.palette.faint)
+                .padding({ left: 14, right: 14 })
+                .onChange((val: string): void => {
+                  this.url = val;
+                });
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 4, bottom: 16 });
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+
+      Column({ space: 10 }) {
+        if (this.pluginPlan !== null) {
+          Button(this.busy ? this.ms().actionInstalling : this.ms().installSheetPluginInstallCta)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(!this.busy && this.pluginPlan.blocked === null ? this.palette.control : this.palette.disabled)
+            .enabled(!this.busy && this.pluginPlan.blocked === null)
+            .onClick((): void => {
+              void this.confirmPluginInstall();
+            });
+        } else {
+          Button(this.busy ? this.ms().actionInstalling : this.ms().addGitHubSubmit)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(!this.busy && this.url.trim().length > 0 ? this.palette.control : this.palette.disabled)
+            .enabled(!this.busy && this.url.trim().length > 0)
+            .onClick((): void => {
+              void this.handleContinue();
+            });
+        }
+        Button(this.ms().actionCancel)
+          .type(ButtonType.Capsule)
+          .width('100%')
+          .height(40)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onClose());
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 24 });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+
+  @Builder
+  private KindRadioRow(value: AddGitHubKind, label: string) {
+    Row({ space: 10 }) {
+      Text(label)
+        .fontSize(scaledFont(15, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+      MarketRadioDot({ selected: this.kind === value, palette: this.palette });
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+    .onClick((): void => {
+      this.kind = value;
+    });
+  }
+}
+
+// ============================================================================
+// 3. Add from a Folder on <computer> Sheet (Skill / Plugin / .mcpb bundle)
+// ============================================================================
+
+@Component
+export struct MarketplaceAddFolderSheet {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop hostName: string = '';
+  @Prop windows: boolean = false;
+  @Prop palette: ThemePalette = DARK_PALETTE;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  onAdded: () => void = () => {};
+  onClose: () => void = () => {};
+
+  @State private kind: AddFolderKind = 'skill';
+  @State private folderPath: string = '';
+  @State private browsing: boolean = false;
+  @State private busy: boolean = false;
+  @State private errorText: string = '';
+  @State private pluginPlan: InspectedPluginPlan | null = null;
+  @State private bundlePlan: ParsedBundlePlan | null = null;
+  @State private bundleValues: Record<string, string> = {};
+
+  aboutToDisappear(): void {
+    this.cleanupPlans();
+  }
+
+  private cleanupPlans(): void {
+    if (this.pluginPlan !== null) {
+      const tok = this.pluginPlan.token;
+      this.pluginPlan = null;
+      void this.store.discardInspectedPlugin(this.hostId, tok).catch((): void => {});
+    }
+    if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
+      const tok = this.bundlePlan.token;
+      this.bundlePlan = null;
+      void this.store.cancelBundle(this.hostId, tok).catch((): void => {});
+    }
+  }
+
+  private ms(): MarketplaceStrings {
+    return marketplaceStrings(this.strings.language);
+  }
+
+  private async handleContinue(): Promise<void> {
+    const trimmed = this.folderPath.trim();
+    if (trimmed.length === 0 || this.busy) return;
+    this.busy = true;
+    this.errorText = '';
+    try {
+      if (this.kind === 'skill') {
+        await this.store.installMarketSkill(this.hostId, 'local', trimmed, 'all');
+        this.onAdded();
+        this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
+        this.onClose();
+      } else if (this.kind === 'plugin') {
+        const plan = await this.store.inspectPluginSource(this.hostId, 'local', trimmed);
+        if (plan === null) {
+          throw new Error(this.strings.language === 'zh-CN' ? '未能识别此插件文件夹。' : 'Could not inspect this plugin folder.');
+        }
+        this.pluginPlan = plan;
+      } else {
+        const plan = await this.store.prepareLocalBundle(this.hostId, trimmed);
+        if (plan === null) {
+          throw new Error(this.strings.language === 'zh-CN' ? '未能读取 .mcpb 扩展包。' : 'Could not prepare this MCP bundle.');
+        }
+        let vals: Record<string, string> = {};
+        for (let i = 0; i < plan.inputs.length; i++) {
+          const inp = plan.inputs[i];
+          if (inp.defaultValue.length > 0) vals = setMapString(vals, inp.key, inp.defaultValue);
+        }
+        this.bundleValues = vals;
+        this.bundlePlan = plan;
+      }
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async confirmInstall(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.errorText = '';
+    try {
+      if (this.pluginPlan !== null) {
+        const tok = this.pluginPlan.token;
+        await this.store.installInspectedPlugin(this.hostId, tok);
+        this.pluginPlan = null;
+      } else if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
+        const tok = this.bundlePlan.token;
+        await this.store.commitBundle(this.hostId, tok, this.bundleValues);
+        this.bundlePlan = null;
+      }
+      this.onAdded();
+      this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
+      this.onClose();
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  build() {
+    if (this.browsing) {
+      HostFolderBrowser({
+        store: this.store,
+        hostId: this.hostId,
+        hostName: this.hostName,
+        windows: this.windows,
+        palette: this.palette,
+        strings: this.strings,
+        textStep: this.textSizeIndex,
+        pickPathOnly: true,
+        actionLabel: this.ms().addFolderChooseButton,
+        onClose: (): void => {
+          this.browsing = false;
+        },
+        onPickPath: (picked: string): void => {
+          this.folderPath = picked;
+          this.browsing = false;
+        },
+      });
+    } else {
+      Column({ space: 0 }) {
+        Row({ space: 10 }) {
+          Text(this.ms().addFolderTitle.replace('{host}', this.hostName))
+            .fontSize(scaledFont(19, this.textSizeIndex))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          Button({ type: ButtonType.Circle }) {
+            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => this.onClose());
+        }
+        .width('100%')
+        .padding({ left: 20, right: 16, top: 16, bottom: 12 });
+
+        Scroll() {
+          Column({ space: 14 }) {
+            if (this.errorText.length > 0) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.danger });
+                Text(this.errorText)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.danger)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .padding(12)
+              .borderRadius(14)
+              .backgroundColor(this.palette.dangerTint);
+            }
+
+            if (this.pluginPlan !== null) {
+              Column({ space: 8 }) {
+                Text(this.pluginPlan.title || this.pluginPlan.name)
+                  .fontSize(scaledFont(17, this.textSizeIndex))
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.palette.ink);
+                if (this.pluginPlan.commands.length > 0) {
+                  Text(`Commands: ${this.pluginPlan.commands.map((c: InspectedPluginNamedItem): string => `/${c.name}`).join(', ')}`)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+                if (this.pluginPlan.roles.length > 0) {
+                  Text(`Roles: ${this.pluginPlan.roles.map((r: InspectedPluginNamedItem): string => r.title).join(', ')}`)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+                if (this.pluginPlan.memoryBackend !== undefined && this.pluginPlan.memoryBackend !== null) {
+                  Column({ space: 2 }) {
+                    Text(this.ms().pluginMemoryBackendRow.replace(
+                      '{title}',
+                      pickMemoryBackendText(
+                        this.pluginPlan.memoryBackend.title,
+                        this.pluginPlan.memoryBackend.id,
+                        this.strings.language,
+                      ),
+                    ))
+                      .fontSize(scaledFont(13, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink);
+                    Text(this.ms().pluginMemoryBackendNote.replace(
+                      '{layers}',
+                      formatMemoryLayerList(
+                        this.pluginPlan.memoryBackend.layers,
+                        this.ms().memoryLayerGlobal,
+                        this.ms().memoryLayerProject,
+                        this.ms().memoryLayerBot,
+                        this.strings.language,
+                      ),
+                    ))
+                      .fontSize(scaledFont(12, this.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }
+                if (this.pluginPlan.permissions.length > 0) {
+                  Text(`${this.ms().installSheetPluginPermissions}: ${this.pluginPlan.permissions.join(', ')}`)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink3);
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(16)
+              .borderRadius(20)
+              .backgroundColor(this.palette.card);
+            } else if (this.bundlePlan !== null) {
+              Column({ space: 10 }) {
+                Text(this.bundlePlan.name)
+                  .fontSize(scaledFont(17, this.textSizeIndex))
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.palette.ink);
+                if (this.bundlePlan.runs.length > 0) {
+                  Text(this.bundlePlan.runs)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink3);
+                }
+                ForEach(this.bundlePlan.inputs, (inp: BundleInputField) => {
+                  Column({ space: 4 }) {
+                    Text(inp.title)
+                      .fontSize(scaledFont(13.5, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink);
+                    TextInput({
+                      text: this.bundleValues[inp.key] ?? '',
+                      placeholder: inp.defaultValue.length > 0 ? inp.defaultValue : inp.key,
+                    })
+                      .type(inp.secret ? InputType.Password : InputType.Normal)
+                      .height(40)
+                      .borderRadius(12)
+                      .backgroundColor(this.palette.subtle)
+                      .fontSize(scaledFont(14, this.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .padding({ left: 12, right: 12 })
+                      .onChange((v: string): void => {
+                        this.bundleValues = setMapString(this.bundleValues, inp.key, v);
+                      });
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start);
+                }, (inp: BundleInputField): string => inp.key);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(16)
+              .borderRadius(20)
+              .backgroundColor(this.palette.card);
+            } else {
+              Column({ space: 6 }) {
+                Text(this.ms().addGitHubKindLabel)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4 });
+                Column({ space: 0 }) {
+                  this.FolderKindRow('skill', this.ms().catSkills);
+                  Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
+                  this.FolderKindRow('plugin', this.ms().catPlugins);
+                  Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
+                  this.FolderKindRow('bundle', 'MCP bundle (.mcpb)');
+                }
+                .width('100%')
+                .borderRadius(20)
+                .backgroundColor(this.palette.card)
+                .clip(true);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  TextInput({ text: this.folderPath, placeholder: this.ms().addFolderPathPlaceholder })
+                    .height(44)
+                    .borderRadius(16)
+                    .backgroundColor(this.palette.card)
+                    .fontSize(scaledFont(13.5, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink)
+                    .placeholderColor(this.palette.faint)
+                    .padding({ left: 14, right: 14 })
+                    .layoutWeight(1)
+                    .onChange((val: string): void => {
+                      this.folderPath = val;
+                    });
+                  Button(this.ms().addFolderPickCta)
+                    .type(ButtonType.Capsule)
+                    .height(40)
+                    .padding({ left: 14, right: 14 })
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.control)
+                    .backgroundColor(this.palette.controlTint)
+                    .onClick((): void => {
+                      this.browsing = true;
+                    });
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
+              }
+              .width('100%');
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 4, bottom: 16 });
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off);
+
+        Column({ space: 10 }) {
+          if (this.pluginPlan !== null || this.bundlePlan !== null) {
+            Button(this.busy ? this.ms().actionInstalling : this.ms().addFolderInstallCta.replace('{host}', this.hostName))
+              .type(ButtonType.Capsule)
+              .width('100%')
+              .height(40)
+              .fontSize(scaledFont(15, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor(!this.busy ? this.palette.control : this.palette.disabled)
+              .enabled(!this.busy)
+              .onClick((): void => {
+                void this.confirmInstall();
+              });
+          } else {
+            Button(this.busy ? this.ms().actionInstalling : this.ms().addGitHubSubmit)
+              .type(ButtonType.Capsule)
+              .width('100%')
+              .height(40)
+              .fontSize(scaledFont(15, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor(!this.busy && this.folderPath.trim().length > 0 ? this.palette.control : this.palette.disabled)
+              .enabled(!this.busy && this.folderPath.trim().length > 0)
+              .onClick((): void => {
+                void this.handleContinue();
+              });
+          }
+          Button(this.ms().actionCancel)
+            .type(ButtonType.Capsule)
+            .width('100%')
+            .height(40)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => this.onClose());
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 24 });
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.desk);
+    }
+  }
+
+  @Builder
+  private FolderKindRow(value: AddFolderKind, label: string) {
+    Row({ space: 10 }) {
+      Text(label)
+        .fontSize(scaledFont(15, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+      MarketRadioDot({ selected: this.kind === value, palette: this.palette });
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+    .onClick((): void => {
+      this.kind = value;
+    });
+  }
+}
+
+// ============================================================================
+// 4. Built into Kettu Sheet (Built-in MCP server + kettu-* Built-in Skills)
+// ============================================================================
+
+@Component
+export struct MarketplaceBuiltInSheet {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop hostName: string = '';
+  @Prop builtInMcpToolCount: number = 0;
+  @Prop palette: ThemePalette = DARK_PALETTE;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  onChanged: () => void = () => {};
+  onClose: () => void = () => {};
+
+  @State private loading: boolean = true;
+  @State private builtinSkills: ParsedBuiltinSkillInfo[] = [];
+  @State private savingName: string = '';
+
+  aboutToAppear(): void {
+    void this.loadBuiltins();
+  }
+
+  private ms(): MarketplaceStrings {
+    return marketplaceStrings(this.strings.language);
+  }
+
+  private async loadBuiltins(): Promise<void> {
+    this.loading = true;
+    try {
+      this.builtinSkills = await this.store.fetchBuiltinSkills(this.hostId);
+    } catch {
+      this.builtinSkills = [];
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private async toggleBuiltinSkill(skill: ParsedBuiltinSkillInfo, isOn: boolean): Promise<void> {
+    if (skill.disabledByGroup || this.savingName.length > 0) return;
+    this.savingName = skill.name;
+    try {
+      const nextDisabled: string[] = [];
+      for (let i = 0; i < this.builtinSkills.length; i++) {
+        const s = this.builtinSkills[i];
+        const nextOn = s.name === skill.name ? isOn : s.enabled;
+        if (!nextOn && !s.disabledByGroup) {
+          nextDisabled.push(s.name);
+        }
+      }
+      await this.store.setDisabledBuiltinSkills(this.hostId, nextDisabled);
+      await this.loadBuiltins();
+      this.onChanged();
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.savingName = '';
+    }
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      Row({ space: 10 }) {
+        Text(this.ms().builtInSheetTitle)
+          .fontSize(scaledFont(20, this.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+        }
+        .width(36)
+        .height(36)
+        .backgroundColor(this.palette.subtle)
+        .onClick((): void => this.onClose());
+      }
+      .width('100%')
+      .padding({ left: 20, right: 16, top: 16, bottom: 12 });
+
+      Scroll() {
+        Column({ space: 16 }) {
+          // Built-in MCP server summary
+          Column({ space: 6 }) {
+            Text(this.ms().builtInMcpSection)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink3)
+              .padding({ left: 4 });
+            Row({ space: 12 }) {
+              MarketItemTile({
+                kind: 'mcp',
+                builtIn: true,
+                title: 'Yuyu Code',
+                tileSize: 40,
+                palette: this.palette,
+              });
+              Column({ space: 2 }) {
+                Text('Yuyu Code MCP')
+                  .fontSize(scaledFont(15, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+                Text(this.builtInMcpToolCount > 0
+                  ? `${this.builtInMcpToolCount} ${this.ms().installedToolsSuffix} · ${this.ms().builtInMcpRowSub.replace('{host}', this.hostName)}`
+                  : this.ms().builtInMcpRowSub.replace('{host}', this.hostName))
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(20)
+            .backgroundColor(this.palette.card);
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start);
+
+          // Built-in kettu-* skills list
+          Column({ space: 6 }) {
+            Text(this.ms().builtInSkillsSection)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink3)
+              .padding({ left: 4 });
+
+            if (this.loading) {
+              Row() {
+                TurnDots({ color: this.palette.control });
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding(24);
+            } else if (this.builtinSkills.length === 0) {
+              Text(this.ms().builtInSkillsEmpty.replace('{host}', this.hostName))
+                .fontSize(scaledFont(13.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .padding(16)
+                .width('100%')
+                .borderRadius(20)
+                .backgroundColor(this.palette.card);
+            } else {
+              Column({ space: 0 }) {
+                ForEach(this.builtinSkills, (sk: ParsedBuiltinSkillInfo, idx: number) => {
+                  if (idx > 0) {
+                    Column()
+                      .width('100%')
+                      .height(0.5)
+                      .backgroundColor(this.palette.lineSubtle)
+                      .margin({ left: 16 });
+                  }
+                  Row({ space: 12 }) {
+                    Column({ space: 2 }) {
+                      Text(sk.name)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(sk.disabledByGroup ? this.palette.ink3 : this.palette.ink);
+                      Text(sk.disabledByGroup ? this.ms().builtInDisabledByGroup : sk.description)
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontColor(this.palette.ink3)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1);
+
+                    Toggle({ type: ToggleType.Switch, isOn: sk.enabled && !sk.disabledByGroup })
+                      .selectedColor(this.palette.switchOn)
+                      .enabled(!sk.disabledByGroup && this.savingName.length === 0)
+                      .onChange((isOn: boolean): void => {
+                        if (isOn !== sk.enabled) {
+                          void this.toggleBuiltinSkill(sk, isOn);
+                        }
+                      });
+                  }
+                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                  .alignItems(VerticalAlign.Center);
+                }, (sk: ParsedBuiltinSkillInfo): string => sk.name);
+              }
+              .width('100%')
+              .borderRadius(20)
+              .backgroundColor(this.palette.card)
+              .clip(true);
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start);
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 4, bottom: 28 });
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}

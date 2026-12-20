@@ -1457,6 +1457,13 @@ fun YouScreen(
                     )
                     SettingsRowDivider()
                     SettingsItemRow(
+                        title = if (YuyuStrings.isChinese()) "语音输入" else "Voice input",
+                        icon = YuyuIcon.Mic,
+                        showChevron = true,
+                        onClick = { onNavigate(AppRoute.YouPage(YouSubPage.VoiceInput)) },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
                         title = YuyuStrings.t("Notifications"),
                         icon = YuyuIcon.Bell,
                         value = if (notificationsAllowed) YuyuStrings.t("On") else YuyuStrings.t("Off"),
@@ -2054,6 +2061,9 @@ fun YouSubPageScreen(
         YouSubPage.Name -> DeviceNameSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Connection -> ConnectionSettingsSubScreen(app = app, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.Input -> InputSettingsSubScreen(app = app, onBack = onBack)
+        YouSubPage.VoiceInput -> YuyuProtectedSurface {
+            VoiceSettingsScreen(model = app, onBack = onBack)
+        }
         YouSubPage.Notifications -> NotificationsSettingsSubScreen(
             app = app,
             activity = activity,

@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -150,6 +151,10 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberBottomRowHorizontalPadding
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.session.formatRewoundTurnsLabel
+import com.anzhiyu.yuyucode.android.voice.VoiceMicButton
+import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
+import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.files
 import com.anzhiyu.yuyucode.kit.client.searchMentions
 import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
@@ -786,7 +791,7 @@ fun ComposerTray(
                 }
                 return
             }
-            val trimmed = draft.trim()
+            val trimmed = sessionModel.state.value.draft.trim()
             if (trimmed.isNotEmpty()) {
                 applyProgrammaticDraft("First summarize the earlier conversation concisely, then handle this request:\n\n$trimmed")
             }
@@ -804,13 +809,25 @@ fun ComposerTray(
     }
 
     fun dispatchDefaultSend() {
-        if (!hasPayload || isArchived || uploading) return
+        // Voice can populate an empty draft and send it in the same frame.
+        val current = sessionModel.state.value
+        if (!current.hasDraftPayload || isArchived || current.uploading > 0) return
         if (isRunning) {
             sessionModel.send(runningMode = runningSendMode)
         } else {
             maybeSummarizeAndSend(runningMode = null, steerNow = false)
         }
     }
+
+    val voice = compositionKey(sessionModel, isArchived) {
+        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel) { text, send ->
+            val next = insertVoiceTranscript(effectiveTextFieldValue, text, sessionModel.state.value.draft)
+                ?: return@rememberVoiceInput
+            applyProgrammaticDraftValue(next)
+            if (send) dispatchDefaultSend()
+        }
+    }
+
     // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线拉取一次以供模型/推理强度选择与限额池匹配
     LaunchedEffect(switchTargetId, isOnline, hostState.agentOptions) {
         val targetId = switchTargetId ?: run {
@@ -1277,6 +1294,11 @@ fun ComposerTray(
                 }
             }
 
+            if (voice.active) {
+                VoiceRecordingBar(voice, canSend = !uploading && !isArchived)
+                return@Column
+            }
+
             // 7.2 Multi-line auto-sizing input box with Plan B1 inline next-message suggestion (`→|`)
             val visibleSuggestion = remember(
                 sessionState.activeSuggestion,
@@ -1539,6 +1561,8 @@ fun ComposerTray(
                         modelChip(false)
                     }
                 }
+
+                VoiceMicButton(voice, enabled = !isArchived)
 
                 // Trailing action controls: primary fixed on rightmost edge; separate Stop slides in on the left
                 val actionState = resolveComposerActionControls(

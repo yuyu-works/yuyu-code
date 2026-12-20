@@ -7,7 +7,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { spawnArguments } from './agent-process'
-import { needsShell, type Env } from './find-command'
+import { deleteEnv, needsShell, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
@@ -196,7 +196,7 @@ export async function removeTree(dir: string): Promise<void> {
 export interface ProgramRun {
   code: number | null
   signal: string | null
-  /** Set when the process could not be started at all. */
+  /** Set when the process could not be started or a probe exceeded its output limit. */
   error?: string
   timedOut: boolean
   aborted: boolean
@@ -216,6 +216,8 @@ export interface ProgramOptions {
   env: Env
   platform: Platform
   timeoutMs: number
+  /** yuyu: Read-only probes have a byte limit per stream and stop immediately at either limit. */
+  probe?: { maxBuffer: number }
   signal?: AbortSignal
   /** Allows a local sign-in to verify that its child still owns the callback socket. */
   onSpawn?(child: ProgramChild): void
@@ -250,6 +252,7 @@ function stopTree(
   exited: Promise<unknown>,
   tools: ToolOptions,
   control: ProcessControl = processControl(platform),
+  force = false,
 ): void {
   if (platform === 'win32') {
     void control.taskkill([pid], tools).catch(() => {})
@@ -262,6 +265,8 @@ function stopTree(
       // Already gone.
     }
   }
+  // yuyu: A shim can ignore SIGTERM and close its pipes, cancelling the delayed kill.
+  if (force) return signal('SIGKILL')
   signal('SIGTERM')
   const timer = setTimeout(() => signal('SIGKILL'), 3_000)
   void exited.then(() => clearTimeout(timer))
@@ -288,9 +293,12 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     }
     let child: ChildProcessWithoutNullStreams
     try {
+      // yuyu: Volta's marker belongs to the launching tool. Passing it on can loop a shim.
+      const env = { ...options.env }
+      deleteEnv(env, '_VOLTA_TOOL_RECURSION', platform)
       child = spawn(file, args, {
         cwd: options.cwd,
-        env: options.env as NodeJS.ProcessEnv,
+        env,
         stdio: 'pipe',
         detached: platform !== 'win32',
         windowsHide: true,
@@ -316,12 +324,27 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
       output.push(text)
       options.onOutput?.(text)
     }
+    // yuyu: Preserve execFile's output bounds when probing a program found on PATH.
+    const bytes = { stdout: 0, stderr: 0 }
+    let overflow: string | undefined
+    const withinLimit = (stream: 'stdout' | 'stderr', text: string): boolean => {
+      if (!options.probe) return true
+      if (overflow) return false
+      bytes[stream] += Buffer.byteLength(text)
+      if (bytes[stream] <= options.probe.maxBuffer) return true
+      overflow = `${stream} maxBuffer length exceeded`
+      stop({})
+      return false
+    }
     child.stdout.setEncoding('utf8').on('data', (text: string) => {
+      if (!withinLimit('stdout', text)) return
       stdout += text
       options.onStdout?.(text)
       take(text)
     })
-    child.stderr.setEncoding('utf8').on('data', take)
+    child.stderr.setEncoding('utf8').on('data', (text: string) => {
+      if (withinLimit('stderr', text)) take(text)
+    })
     // yuyu: `close` waits for whoever holds the output: a helper the program left running, or the
     // program itself when it cannot be stopped, may do so for good.
     let letGo: ReturnType<typeof setTimeout> | undefined
@@ -338,8 +361,8 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     }
     const stop = (tools: ToolOptions): void => {
       if (options.keepStdinOpen && !child.stdin.writableEnded) child.stdin.end()
-      if (child.pid) stopTree(child.pid, platform, exited, tools, options.control)
-      if (options.lingerMs !== undefined) finishAfter(STOPPED_LINGER_MS)
+      if (child.pid) stopTree(child.pid, platform, exited, tools, options.control, !!options.probe)
+      if (options.probe || options.lingerMs !== undefined) finishAfter(STOPPED_LINGER_MS)
     }
     const timer = setTimeout(() => {
       timedOut = true
@@ -354,7 +377,14 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
       clearTimeout(timer)
       clearTimeout(letGo)
       options.signal?.removeEventListener('abort', onAbort)
-      resolve({ ...run, timedOut, aborted, output, stdout })
+      resolve({
+        ...run,
+        ...(overflow ? { error: overflow } : {}),
+        timedOut,
+        aborted,
+        output,
+        stdout,
+      })
     }
     child.once('error', (error) => {
       if (!child.pid) finish({ code: null, signal: null, error: error.message })

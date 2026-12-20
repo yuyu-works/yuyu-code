@@ -1,0 +1,992 @@
+// Full-screen Artifact Viewer matching Kettu for iOS ArtifactViewer.swift:
+// - Unified viewer for Page (ArkWeb + page-runtime.js bridge via WebMessagePort),
+//   Document (ArtifactDocumentViewer), Slides (ArtifactSlidesViewer), and Canvas (ArtifactCanvasViewer)
+// - Live artifacts.watch / artifacts.unwatch + artifacts.version / activity / comments / runtime / consent events
+// - Comments & Replies sheet, Version History & Restore sheet, Export (DOCX/MD/PPTX/PDF), Share sheet
+// - Consent alert dialog for `files` / `sample` capabilities + `readBeyond` CDN lockdown
+// - Recently Deleted restore banner & Desktop view toggle.
+
+import { common } from '@kit.AbilityKit';
+import { webview } from '@kit.ArkWeb';
+import { util } from '@kit.ArkTS';
+import {
+  ARTIFACT_TITLE_MAX_CHARS,
+  artifactDaysLeftInTrash,
+  buildArtifactCsp,
+  buildArtifactFrameUrl,
+  isCanvasArtifactContent,
+  isSheetArtifactContent,
+  isTextArtifactMime,
+  normalizeArtifactMimeType,
+  prepareArtifactHtml,
+  resolveArtifactServedPath,
+  toExactArrayBuffer,
+  utf8Decode,
+} from '@yuyu/kit';
+import type {
+  ArtifactCommentThreadFull,
+  ArtifactConsentAsk,
+  ArtifactExportFormat,
+  ArtifactSummary,
+  PublishedArtifact,
+} from '@yuyu/kit';
+import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import {
+  parseArtifactConsentAsk,
+  parseArtifactConsentSettledEvent,
+  parseArtifactRuntimeEvent,
+  parseArtifactVersionEvent,
+} from '../state/ArtifactsProtocol';
+import type { ArtifactContent, ArtifactFile, HostWireEvent } from '../state/LiveSessions';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import {
+  artifactCopy,
+  artifactMovedToTrashMessage,
+} from '../theme/ArtifactStrings';
+import { scaledFont } from '../theme/Typography';
+import {
+  cachedPublishedArtifact,
+  copyPublishedArtifactLink,
+  exportArtifactToDevice,
+  openPublishedArtifactInBrowser,
+  resolvePublishedArtifact,
+} from '../components/ArtifactExportHelper';
+import {
+  ArtifactCanvasViewer,
+  ArtifactDocumentViewer,
+  ArtifactSheetViewer,
+  ArtifactSlidesViewer,
+} from '../components/ArtifactNativeViewers';
+import {
+  ArtifactCommentsSheet,
+  ArtifactShareSheet,
+  ArtifactVersionsSheet,
+} from '../components/ArtifactSheets';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
+import { TurnDots } from '../components/TurnDots';
+
+const NO_PEERS_SCRIPT: string =
+  "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
+  "'RTCSessionDescription','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver'])" +
+  "{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}" +
+  "window.addEventListener('message',function(e){if(e.data==='__kettu_port__'&&e.ports&&e.ports[0]){" +
+  "window.postMessage({v:1,kind:'transport'},'*',[e.ports[0]]);}});";
+
+interface RuntimeMessageHeader {
+  v?: number;
+  id?: string;
+  kind?: string;
+  cap?: string;
+}
+
+interface RuntimeErrorDetail {
+  code: string;
+  message: string;
+}
+
+interface RuntimeErrorPayload {
+  v: number;
+  id: string;
+  ok: boolean;
+  error: RuntimeErrorDetail;
+}
+
+@Component
+export struct ArtifactViewerPage {
+  @ObjectLink store: AppStore;
+  @Prop art: ArtifactSummary;
+  @Prop inTrash: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  @Prop initialSheet: string = '';
+  @State private loading: boolean = true;
+  @State private errorText: string = '';
+  @State private headVersion: number = 1;
+  @State private shownVersion: number = 1;
+  @State private content: ArtifactContent | null = null;
+  @State private preparedHtml: string = '';
+  @State private desktopView: boolean = false;
+  @State private showDocumentSource: boolean = false;
+  @State private localTitle: string = '';
+  @State private publishedEntry: PublishedArtifact | undefined = undefined;
+  @State private renaming: boolean = false;
+  @State private renameInput: string = '';
+  @State private allowCdns: boolean = true;
+  @State private blockedUrl: string = '';
+  @State private openCommentsCount: number = 0;
+  @State private commentsOpen: boolean = false;
+  @State private versionsOpen: boolean = false;
+  @State private shareOpen: boolean = false;
+  @State private consentQueue: ArtifactConsentAsk[] = [];
+  @State private consentBusy: boolean = false;
+  @State private exporting: boolean = false;
+  @State private reloadTick: number = 0;
+  private controller: webview.WebviewController = new webview.WebviewController();
+  private originPrefix: string = util.generateRandomUUID().replace(/-/g, '').slice(0, 8);
+  private rootUrl: string = 'https://' + util.generateRandomUUID() + '.artifact.invalid/';
+  private homeUrl: string = '';
+  private framePath: string = '';
+  private hostPort: webview.WebMessagePort | null = null;
+  private unsubEvents: HostEventUnsubscribe | null = null;
+  private runtimeSource: string = '';
+  private loadGen: number = 0;
+  onClose: () => void = () => {};
+  onOpenSession: (sessionId: string) => void = () => {};
+
+  aboutToAppear(): void {
+    this.headVersion = this.art.version;
+    this.shownVersion = this.art.version;
+    this.localTitle = this.art.title;
+    this.publishedEntry = cachedPublishedArtifact(this.store, this.art.hostId, this.art.id);
+    this.homeUrl = `${this.rootUrl}_kettu/v/${this.shownVersion}/index.html`;
+    this.loadRuntimeSource();
+    if (!this.inTrash) {
+      if (this.initialSheet === 'share') this.shareOpen = true;
+      else if (this.initialSheet === 'versions') this.versionsOpen = true;
+      else if (this.initialSheet === 'comments') this.commentsOpen = true;
+    }
+    void this.store.watchArtifact(this.art.hostId, this.art.id);
+    this.unsubEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
+      if (hId !== this.art.hostId) return;
+      this.handleHostEvent(ev);
+    });
+    void this.loadContent();
+    void this.refreshCommentCount();
+    void this.refreshPublished();
+  }
+
+  aboutToDisappear(): void {
+    this.loadGen++;
+    if (this.unsubEvents !== null) {
+      this.unsubEvents();
+      this.unsubEvents = null;
+    }
+    void this.store.unwatchArtifact(this.art.hostId, this.art.id);
+    if (this.framePath.length > 0) {
+      const p = this.framePath;
+      this.framePath = '';
+      void this.store.closeArtifactFrame(this.art.hostId, p);
+    }
+  }
+
+  private copy() {
+    return artifactCopy(this.language);
+  }
+
+  private zh(): boolean {
+    return this.language === 'zh-CN';
+  }
+
+  private loadRuntimeSource(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      if (ctx !== undefined) {
+        const bytes = ctx.resourceManager.getRawFileContentSync('page-runtime.js');
+        this.runtimeSource = utf8Decode(bytes);
+      }
+    } catch {
+      this.runtimeSource = '';
+    }
+  }
+
+  private handleHostEvent(ev: HostWireEvent): void {
+    if (ev.type === 'artifacts.version') {
+      const v = parseArtifactVersionEvent(ev.raw);
+      if (v !== null && v.id === this.art.id) {
+        const wasOnHead = this.shownVersion === this.headVersion;
+        if (v.version > this.headVersion) this.headVersion = v.version;
+        if (wasOnHead) {
+          this.shownVersion = this.headVersion;
+          void this.loadContent();
+        }
+        void this.refreshCommentCount();
+      }
+    } else if (ev.type === 'artifacts.comments') {
+      void this.refreshCommentCount();
+    } else if (ev.type === 'artifacts.runtime') {
+      const rt = parseArtifactRuntimeEvent(ev.raw);
+      if (rt !== null && this.hostPort !== null && rt.stream.startsWith(this.originPrefix + ':')) {
+        try { this.hostPort.postMessageEvent(JSON.stringify(rt.answer)); } catch { /* ignore */ }
+      }
+    } else if (ev.type === 'artifacts.consentAsked') {
+      const rawObj = ev.raw as Record<string, Object>;
+      const ask = parseArtifactConsentAsk(rawObj['ask'] ?? ev.raw);
+      if (ask !== null && ask.artifactId === this.art.id &&
+        !this.consentQueue.some((c: ArtifactConsentAsk): boolean => c.requestId === ask.requestId)) {
+        this.consentQueue = this.consentQueue.concat([ask]);
+      }
+    } else if (ev.type === 'artifacts.consentSettled') {
+      const settled = parseArtifactConsentSettledEvent(ev.raw);
+      if (settled !== null) {
+        this.consentQueue = this.consentQueue.filter((c: ArtifactConsentAsk): boolean => c.requestId !== settled.requestId);
+        if (settled.artifactId === this.art.id && settled.reload) {
+          void this.loadContent();
+        }
+      }
+    } else if (ev.type === 'sharing.changed') {
+      void this.refreshPublished();
+    } else if (ev.type === 'artifacts.changed') {
+      const updated = this.store.artifacts.find((a: ArtifactSummary): boolean => a.hostId === this.art.hostId && a.id === this.art.id);
+      if (updated !== undefined && updated.title.length > 0) {
+        this.localTitle = updated.title;
+      }
+    }
+  }
+
+  private async refreshPublished(): Promise<void> {
+    if (this.inTrash) return;
+    if (!this.store.isHostCloudEnabled(this.art.hostId)) {
+      this.publishedEntry = undefined;
+      return;
+    }
+    this.publishedEntry = await resolvePublishedArtifact(this.store, this.art.hostId, this.art.id);
+  }
+
+  private displayTitle(): string {
+    if (this.localTitle.length > 0) return this.localTitle;
+    return this.content?.title ?? this.art.title;
+  }
+
+  private accessLabel(access: string): string {
+    if (access === 'private') return this.copy().accessPrivate;
+    if (access === 'code') return this.copy().accessCode;
+    return this.copy().accessPublic;
+  }
+
+  private accessIcon(access: string): string {
+    if (access === 'private') return 'user';
+    if (access === 'code') return 'lock';
+    return 'globe';
+  }
+
+  private hasOwnerSession(): boolean {
+    if (this.art.sessionId.length === 0) return false;
+    return this.store.findSession(`${this.art.hostId}/${this.art.sessionId}`) !== undefined;
+  }
+
+  private async submitRename(): Promise<void> {
+    const trimmed = this.renameInput.trim();
+    if (trimmed.length === 0 || trimmed.length > ARTIFACT_TITLE_MAX_CHARS) {
+      this.store.showToast(this.copy().titleRangeError);
+      return;
+    }
+    this.renaming = false;
+    try {
+      await this.store.changeArtifact(this.art, 'rename', trimmed);
+      this.localTitle = trimmed;
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : this.copy().couldNotCompleteChange);
+    }
+  }
+
+  private async refreshCommentCount(): Promise<void> {
+    if (this.inTrash) return;
+    try {
+      const list = await this.store.readArtifactCommentsFull(this.art.hostId, this.art.id);
+      this.openCommentsCount = list.filter((t: ArtifactCommentThreadFull): boolean => t.resolvedAt === null).length;
+    } catch { /* ignore */ }
+  }
+
+  private isCanvasArtifact(): boolean {
+    return isCanvasArtifactContent(this.art.kind, this.content?.files ?? []);
+  }
+
+  private isSheetArtifact(): boolean {
+    return isSheetArtifactContent(this.art.kind, this.content?.files ?? []);
+  }
+
+  private async loadContent(): Promise<void> {
+    const gen = ++this.loadGen;
+    this.loading = true;
+    this.errorText = '';
+    try {
+      const targetArt: ArtifactSummary = {
+        id: this.art.id,
+        title: this.art.title,
+        hostId: this.art.hostId,
+        hostName: this.art.hostName,
+        kind: this.art.kind,
+        version: this.shownVersion,
+        project: this.art.project,
+        sessionId: this.art.sessionId,
+        writing: this.art.writing,
+        updatedAt: this.art.updatedAt,
+      };
+      const loaded = await this.store.readArtifact(targetArt);
+      if (gen !== this.loadGen) return;
+      this.content = loaded;
+      if (loaded.title !== undefined && loaded.title.length > 0) {
+        this.localTitle = loaded.title;
+      }
+      if (loaded.version !== undefined && loaded.version > this.headVersion) {
+        this.headVersion = loaded.version;
+      }
+      this.homeUrl = buildArtifactFrameUrl(this.rootUrl, this.shownVersion, 'index.html');
+      if (this.art.kind === 'page' && !isCanvasArtifactContent(this.art.kind, loaded.files) &&
+        !isSheetArtifactContent(this.art.kind, loaded.files)) {
+        const mark = util.generateRandomUUID().replace(/-/g, '').slice(0, 8);
+        this.preparedHtml = prepareArtifactHtml(
+          loaded.html,
+          this.runtimeSource,
+          'index.html',
+          mark,
+          this.allowCdns,
+          this.desktopView,
+        );
+        this.reloadTick++;
+      }
+    } catch (err) {
+      if (gen === this.loadGen) {
+        this.errorText = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      if (gen === this.loadGen) this.loading = false;
+    }
+  }
+
+  private attachRuntimePort(): void {
+    try {
+      const ports = this.controller.createWebMessagePorts();
+      this.hostPort = ports[0];
+      ports[0].onMessageEvent((msg: webview.WebMessage): void => {
+        if (typeof msg === 'string') {
+          void this.handlePageRuntimeMessage(msg);
+        }
+      });
+      this.controller.postMessage('__kettu_port__', [ports[1]], '*');
+    } catch {
+      // Non-fatal if ArkWeb message port unavailable.
+    }
+  }
+
+  private async ensureOpenFrame(): Promise<string> {
+    if (this.framePath.length > 0) return this.framePath;
+    const opened = await this.store.openArtifactFrame(this.art.hostId, this.art.id);
+    if (opened !== null) this.framePath = opened;
+    return this.framePath;
+  }
+
+  private async handlePageRuntimeMessage(rawJson: string): Promise<void> {
+    let header: RuntimeMessageHeader = {};
+    let parsedObj: Object | null = null;
+    try {
+      parsedObj = JSON.parse(rawJson) as Object;
+      header = parsedObj as RuntimeMessageHeader;
+    } catch {
+      return;
+    }
+    if (parsedObj === null) return;
+    const id = header.id ?? '';
+    const v = header.v ?? 1;
+    // Security downgrade (`readBeyond`): once a page touches `files` or `sample`, strip CDN allowlist.
+    if (header.cap === 'files' || header.cap === 'sample') {
+      this.allowCdns = false;
+    }
+    try {
+      const path = await this.ensureOpenFrame();
+      if (path.length === 0) throw new Error('Frame unavailable');
+      const stream = header.kind === 'stream' || header.kind === 'cancel'
+        ? `${this.originPrefix}:${id}`
+        : undefined;
+      const answer = await this.store.callArtifactFrameRuntime(this.art.hostId, path, parsedObj, stream);
+      if (this.hostPort !== null && answer !== null) {
+        this.hostPort.postMessageEvent(JSON.stringify(answer));
+      }
+    } catch (err) {
+      if (this.hostPort !== null) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const errPayload: RuntimeErrorPayload = {
+          v,
+          id,
+          ok: false,
+          error: { code: 'failed', message: msg },
+        };
+        this.hostPort.postMessageEvent(JSON.stringify(errPayload));
+      }
+    }
+  }
+
+  private fileForUrl(url: string): ArtifactFile | undefined {
+    if (this.content === null) return undefined;
+    const rel = resolveArtifactServedPath(url, this.rootUrl, this.shownVersion);
+    if (rel === null) return undefined;
+    return this.content.files.find((f: ArtifactFile): boolean => f.path === rel);
+  }
+
+  private interceptPageRequest(url: string): WebResourceResponse {
+    const response = new WebResourceResponse();
+    response.setResponseHeader([
+      { headerKey: 'Content-Security-Policy', headerValue: buildArtifactCsp(this.allowCdns) },
+      { headerKey: 'Referrer-Policy', headerValue: 'no-referrer' },
+      { headerKey: 'Cache-Control', headerValue: 'no-store' },
+      { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' },
+    ]);
+    if (!url.startsWith(this.rootUrl)) {
+      response.setResponseCode(this.allowCdns ? 404 : 403);
+      response.setReasonMessage(this.allowCdns ? 'Not found' : 'Forbidden');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData('');
+      return response;
+    }
+    if (url === `${this.rootUrl}favicon.ico`) {
+      response.setResponseCode(204);
+      response.setReasonMessage('No Content');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData('');
+      return response;
+    }
+    if (url === this.homeUrl) {
+      response.setResponseCode(200);
+      response.setReasonMessage('OK');
+      response.setResponseMimeType('text/html');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData(this.preparedHtml);
+      return response;
+    }
+    const file = this.fileForUrl(url);
+    if (file === undefined) {
+      response.setResponseCode(404);
+      response.setReasonMessage('Not found');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData('');
+      return response;
+    }
+    const mime = normalizeArtifactMimeType(file.type, file.path);
+    response.setResponseCode(200);
+    response.setReasonMessage('OK');
+    response.setResponseMimeType(mime);
+    if (isTextArtifactMime(mime)) {
+      response.setResponseEncoding('utf-8');
+    }
+    response.setResponseIsReady(false);
+    const targetArt: ArtifactSummary = {
+      id: this.art.id,
+      title: this.art.title,
+      hostId: this.art.hostId,
+      hostName: this.art.hostName,
+      kind: this.art.kind,
+      version: this.shownVersion,
+      project: this.art.project,
+      sessionId: this.art.sessionId,
+      writing: this.art.writing,
+      updatedAt: this.art.updatedAt,
+    };
+    void this.store.readArtifactFile(targetArt, file.path).then((data: Uint8Array): void => {
+      response.setResponseData(toExactArrayBuffer(data));
+    }).catch((): void => {
+      response.setResponseCode(404);
+      response.setReasonMessage('Unavailable');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData('');
+    }).finally((): void => response.setResponseIsReady(true));
+    return response;
+  }
+
+  private async handleExport(format: ArtifactExportFormat | 'pdf'): Promise<void> {
+    if (this.exporting) return;
+    this.exporting = true;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      const targetArt: ArtifactSummary = {
+        id: this.art.id,
+        title: this.displayTitle(),
+        hostId: this.art.hostId,
+        hostName: this.art.hostName,
+        kind: this.art.kind,
+        version: this.shownVersion,
+        project: this.art.project,
+        sessionId: this.art.sessionId,
+        writing: this.art.writing,
+        updatedAt: this.art.updatedAt,
+      };
+      await exportArtifactToDevice(this.store, ctx, targetArt, this.shownVersion, format, this.language);
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : this.copy().exportFailed);
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  private async answerConsent(ask: ArtifactConsentAsk, allow: boolean): Promise<void> {
+    if (this.consentBusy) return;
+    this.consentBusy = true;
+    try {
+      await this.store.answerArtifactConsent(this.art.hostId, ask.requestId, allow);
+      this.consentQueue = this.consentQueue.filter((c: ArtifactConsentAsk): boolean => c.requestId !== ask.requestId);
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.consentBusy = false;
+    }
+  }
+
+  private moreMenu(): MenuElement[] {
+    const items: MenuElement[] = [];
+    const copy = this.copy();
+    if (this.inTrash) {
+      items.push({
+        value: copy.restore,
+        action: (): void => {
+          void this.store.changeArtifact(this.art, 'undelete').then((): void => {
+            this.store.showToast(copy.artifactRestored);
+            this.onClose();
+          });
+        },
+      });
+      return items;
+    }
+    if (this.art.kind === 'page' && !this.isCanvasArtifact() && !this.isSheetArtifact()) {
+      items.push({
+        value: (this.desktopView ? '✓ ' : '') + copy.desktopView,
+        action: (): void => {
+          this.desktopView = !this.desktopView;
+          void this.loadContent();
+        },
+      });
+    }
+    if (this.art.kind === 'document') {
+      items.push({
+        value: (this.showDocumentSource ? '✓ ' : '') + copy.showSource,
+        action: (): void => {
+          this.showDocumentSource = !this.showDocumentSource;
+        },
+      });
+    }
+    if (this.publishedEntry !== undefined) {
+      const pub = this.publishedEntry;
+      items.push({
+        value: copy.openInBrowser,
+        action: (): void => { void openPublishedArtifactInBrowser(this.store, this.art, pub); },
+      });
+      items.push({
+        value: copy.copyLink,
+        action: (): void => { void copyPublishedArtifactLink(this.store, this.art, this.language, pub); },
+      });
+    }
+    if (this.store.isHostCloudEnabled(this.art.hostId)) {
+      items.push({ value: copy.shareEllipsis, action: (): void => { this.shareOpen = true; } });
+    }
+    items.push({ value: copy.versionHistory, action: (): void => { this.versionsOpen = true; } });
+    if (this.art.kind === 'document') {
+      items.push({ value: copy.exportWord, action: (): void => { void this.handleExport('docx'); } });
+      items.push({ value: copy.exportMarkdown, action: (): void => { void this.handleExport('md'); } });
+    } else if (this.art.kind === 'slides') {
+      items.push({ value: copy.exportPowerPoint, action: (): void => { void this.handleExport('pptx'); } });
+    } else if (this.isSheetArtifact()) {
+      items.push({ value: copy.exportExcel, action: (): void => { void this.handleExport('xlsx'); } });
+      items.push({ value: copy.exportCsv, action: (): void => { void this.handleExport('csv'); } });
+      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+    } else {
+      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
+    }
+    items.push({
+      value: copy.rename,
+      action: (): void => {
+        this.renameInput = this.displayTitle();
+        this.renaming = true;
+      },
+    });
+    if (this.hasOwnerSession()) {
+      items.push({
+        value: copy.openItsSession,
+        action: (): void => {
+          const fullSid = `${this.art.hostId}/${this.art.sessionId}`;
+          this.onClose();
+          this.onOpenSession(fullSid);
+        },
+      });
+    }
+    items.push({
+      value: copy.reload,
+      action: (): void => {
+        void this.loadContent();
+      },
+    });
+    items.push({
+      value: copy.moveToTrash,
+      action: (): void => {
+        const title = this.displayTitle();
+        void this.store.changeArtifact(this.art, 'delete').then((): void => {
+          this.store.showToast(
+            artifactMovedToTrashMessage(title, this.language),
+            copy.undo,
+            (): void => { void this.store.changeArtifact(this.art, 'undelete'); },
+          );
+          this.onClose();
+        });
+      },
+    });
+    return items;
+  }
+
+  @Builder
+  private CommentsSheetBuilder() {
+    ArtifactCommentsSheet({
+      store: this.store,
+      art: this.art,
+      headVersion: this.headVersion,
+      currentPath: 'index.html',
+      palette: this.palette,
+      language: this.language,
+      onClose: (): void => { this.commentsOpen = false; },
+      onCommentsUpdated: (count: number): void => { this.openCommentsCount = count; },
+    });
+  }
+
+  @Builder
+  private VersionsSheetBuilder() {
+    ArtifactVersionsSheet({
+      store: this.store,
+      art: this.art,
+      shownVersion: this.shownVersion,
+      headVersion: this.headVersion,
+      inTrash: this.inTrash,
+      palette: this.palette,
+      language: this.language,
+      onSelectVersion: (v: number): void => {
+        this.shownVersion = v;
+        void this.loadContent();
+      },
+      onRestored: (nextVer: number): void => {
+        this.headVersion = nextVer;
+        this.shownVersion = nextVer;
+        this.versionsOpen = false;
+        void this.loadContent();
+      },
+      onClose: (): void => { this.versionsOpen = false; },
+    });
+  }
+
+  @Builder
+  private ShareSheetBuilder() {
+    ArtifactShareSheet({
+      store: this.store,
+      art: this.art,
+      headVersion: this.headVersion,
+      palette: this.palette,
+      language: this.language,
+      onClose: (): void => {
+        this.shareOpen = false;
+        void this.refreshPublished();
+      },
+    });
+  }
+
+  @Builder
+  private RenameModal() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%').height('100%')
+        .backgroundColor(this.palette.scrim)
+        .onClick((): void => { this.renaming = false; });
+
+      Column({ space: 14 }) {
+        Text(this.copy().renameArtifact)
+          .fontSize(16.5).fontWeight(600).fontColor(this.palette.ink);
+        TextInput({ text: this.renameInput, placeholder: this.copy().renamePlaceholder })
+          .fontSize(15).fontColor(this.palette.ink).placeholderColor(this.palette.faint)
+          .backgroundColor(this.palette.subtle).borderRadius(10)
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .onChange((val: string): void => { this.renameInput = val; });
+        Row({ space: 10 }) {
+          Button({ type: ButtonType.Normal }) {
+            Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
+          }
+          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .onClick((): void => { this.renaming = false; });
+
+          Button({ type: ButtonType.Normal }) {
+            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+          }
+          .height(38).layoutWeight(1).borderRadius(10)
+          .backgroundColor(this.renameInput.trim().length > 0 ? this.palette.control : this.palette.disabled)
+          .enabled(this.renameInput.trim().length > 0)
+          .onClick((): void => { void this.submitRename(); });
+        }.width('100%');
+      }
+      .width('86%').padding(18).borderRadius(16)
+      .backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.line })
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%').height('100%');
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column({ space: 0 }) {
+        // Top navigation bar with Liquid Glass chrome buttons
+        Row({ space: 10 }) {
+          Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+            .width(36).height(36).borderRadius(18)
+            .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+              policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+              colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+              inactiveColor: this.palette.subtle,
+            })
+            .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+            .clip(true)
+            .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+
+          Column({ space: 2 }) {
+            Row({ space: 5 }) {
+              Text(this.displayTitle())
+                .fontSize(scaledFont(16, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink2 });
+              }.width(18).height(18).borderRadius(9).backgroundColor(this.palette.subtle);
+            }
+            Text(this.shownVersion < this.headVersion
+              ? `v${this.shownVersion} / v${this.headVersion} · ${this.art.hostName}`
+              : `v${this.shownVersion} · ${this.art.hostName}`)
+              .fontSize(11.5).fontColor(this.palette.ink3).maxLines(1);
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          .onClick((): void => { this.versionsOpen = true; });
+
+          if (!this.inTrash) {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              Row() { YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.ink }); }
+                .width(36).height(36).borderRadius(18)
+                .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+                  policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                  colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                  inactiveColor: this.palette.subtle,
+                })
+                .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+                .clip(true)
+                .justifyContent(FlexAlign.Center);
+              if (this.openCommentsCount > 0) {
+                Text(`${this.openCommentsCount}`)
+                  .fontSize(10).fontWeight(600).fontColor('#FFFFFF')
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(999).backgroundColor(this.palette.control);
+              }
+            }
+            .onClick((): void => { this.commentsOpen = true; });
+          }
+
+          Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink }); }
+            .width(36).height(36).borderRadius(18)
+            .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+              policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+              colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+              inactiveColor: this.palette.subtle,
+            })
+            .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+            .clip(true)
+            .justifyContent(FlexAlign.Center)
+            .bindMenu(this.moreMenu());
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+        .backgroundColor(this.palette.app)
+        .alignItems(VerticalAlign.Center);
+
+        Divider().color(this.palette.lineSubtle);
+
+        // Trash floating Liquid Glass capsule banner
+        if (this.inTrash) {
+          Row() {
+            Row({ space: 10 }) {
+              Text(`${this.copy().deletedNotice} · ${artifactDaysLeftInTrash(this.art.deletedAt)} ${this.zh() ? '天后清除' : 'days left'}`)
+                .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).maxLines(1);
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 4 }) {
+                  YuyuIcon({ icon: 'undo', iconSize: 13, tint: this.palette.ink });
+                  Text(this.copy().restore).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                }
+              }
+              .height(30).padding({ left: 10, right: 12 }).borderRadius(15)
+              .backgroundColor(this.palette.subtle)
+              .onClick((): void => {
+                void this.store.changeArtifact(this.art, 'undelete').then((): void => {
+                  this.store.showToast(this.copy().artifactRestored);
+                  this.onClose();
+                });
+              });
+            }
+            .padding({ left: 14, right: 6, top: 5, bottom: 5 })
+            .borderRadius(999)
+            .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+              policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+              colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+              inactiveColor: this.palette.card,
+            })
+            .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+            .clip(true);
+          }
+          .width('100%').justifyContent(FlexAlign.Center)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 });
+        }
+
+      // Blocked navigation banner
+      if (this.blockedUrl.length > 0) {
+        Row({ space: 8 }) {
+          Text(this.zh() ? `页面尝试打开 ${this.blockedUrl}` : `Page tried to open ${this.blockedUrl}`)
+            .fontSize(12.5).fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+          Button(this.copy().openInBrowser)
+            .height(28).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(8)
+            .onClick((): void => {
+              const target = this.blockedUrl;
+              this.blockedUrl = '';
+              askLinkConfirmation(target);
+            });
+          YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 }).onClick((): void => { this.blockedUrl = ''; });
+        }
+        .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 }).backgroundColor(this.palette.subtle);
+      }
+
+      // Active Consent Ask banner (page requesting `files` or `sample` capability)
+      if (this.consentQueue.length > 0) {
+        Column({ space: 8 }) {
+          Text(this.consentQueue[0].capability === 'sample'
+            ? (this.zh()
+              ? `允许“${this.consentQueue[0].title}”向 ${this.consentQueue[0].agent ?? '智能体'} 提问？`
+              : `Let “${this.consentQueue[0].title}” ask ${this.consentQueue[0].agent ?? 'your agent'}?`)
+            : (this.zh()
+              ? `允许“${this.consentQueue[0].title}”读取项目文件？`
+              : `Let “${this.consentQueue[0].title}” read project files?`))
+            .fontSize(14).fontWeight(600).fontColor(this.palette.ink).width('100%');
+          Row({ space: 8 }) {
+            Button(this.copy().dontAllow)
+              .height(32).layoutWeight(1).fontSize(13).fontColor(this.palette.ink).backgroundColor(this.palette.card).borderRadius(10)
+              .enabled(!this.consentBusy)
+              .onClick((): void => { void this.answerConsent(this.consentQueue[0], false); });
+            Button(this.copy().allow)
+              .height(32).layoutWeight(1).fontSize(13).fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
+              .enabled(!this.consentBusy)
+              .onClick((): void => { void this.answerConsent(this.consentQueue[0], true); });
+          }.width('100%');
+        }
+        .width('100%').padding(12).backgroundColor(this.palette.attTint)
+        .border({ width: { bottom: 0.5 }, color: this.palette.line });
+      }
+
+      // Main viewer body
+      Stack({ alignContent: Alignment.Bottom }) {
+        if (this.loading) {
+          Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22, reduceMotion: this.store.reduceMotion }); }
+            .width('100%').height('100%').justifyContent(FlexAlign.Center);
+        } else if (this.errorText.length > 0 || this.content === null) {
+          Column({ space: 10 }) {
+            Text(this.errorText || (this.zh() ? '无法打开此产物' : 'Could not open this artifact'))
+              .fontSize(14).fontColor(this.palette.danger);
+            Button(this.zh() ? '重试' : 'Retry').height(34).onClick((): void => { void this.loadContent(); });
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center).padding(24);
+        } else if (this.art.kind === 'document') {
+          ArtifactDocumentViewer({
+            store: this.store,
+            art: this.art,
+            version: this.shownVersion,
+            palette: this.palette,
+            language: this.language,
+            isDark: this.isDark,
+            showSource: this.showDocumentSource,
+          });
+        } else if (this.art.kind === 'slides') {
+          ArtifactSlidesViewer({
+            store: this.store,
+            art: this.art,
+            version: this.shownVersion,
+            palette: this.palette,
+            language: this.language,
+          });
+        } else if (this.isSheetArtifact()) {
+          ArtifactSheetViewer({
+            store: this.store,
+            art: this.art,
+            version: this.shownVersion,
+            palette: this.palette,
+            language: this.language,
+            isDark: this.isDark,
+          });
+        } else if (this.isCanvasArtifact()) {
+          ArtifactCanvasViewer({
+            store: this.store,
+            art: this.art,
+            version: this.shownVersion,
+            content: this.content,
+            palette: this.palette,
+            language: this.language,
+            isDark: this.isDark,
+          });
+        } else {
+          Web({ src: `${this.homeUrl}?r=${this.reloadTick}`, controller: this.controller, incognitoMode: true })
+            .width('100%').height('100%')
+            .javaScriptAccess(true)
+            .javaScriptOnDocumentStart([{ script: NO_PEERS_SCRIPT, scriptRules: ['*'] }])
+            .fileAccess(false)
+            .geolocationAccess(false)
+            .databaseAccess(false)
+            .domStorageAccess(false)
+            .multiWindowAccess(false)
+            .blockNetwork(!this.allowCdns)
+            .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+              const reqUrl = event.data.getRequestUrl();
+              if (reqUrl.split('?')[0] === this.homeUrl || this.fileForUrl(reqUrl) !== undefined) return false;
+              if (event.data.isMainFrame() && /^https?:\/\//i.test(reqUrl)) {
+                this.blockedUrl = reqUrl;
+                return true;
+              }
+              return event.data.isMainFrame();
+            })
+            .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse => this.interceptPageRequest(event.request.getRequestUrl().split('?')[0]))
+            .onPageEnd((event: OnPageEndEvent): void => {
+              if (event.url.split('?')[0] === this.homeUrl) this.attachRuntimePort();
+            });
+        }
+
+        // Bottom floating Liquid Glass Published / Share pill for page & document artifacts
+        if (!this.loading && this.errorText.length === 0 && !this.inTrash &&
+          this.store.isHostCloudEnabled(this.art.hostId) &&
+          !this.isCanvasArtifact() && !this.isSheetArtifact() && this.art.kind !== 'slides') {
+          Row({ space: 6 }) {
+            if (this.publishedEntry !== undefined) {
+              YuyuIcon({ icon: this.accessIcon(this.publishedEntry.access), iconSize: 14, tint: this.palette.ink });
+              Text(this.copy().published).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              Text(`· ${this.accessLabel(this.publishedEntry.access)}`).fontSize(13).fontColor(this.palette.ink3);
+            } else {
+              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink });
+              Text(this.copy().share).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            }
+          }
+          .height(34).padding({ left: 14, right: 14 }).borderRadius(17)
+          .margin({ bottom: 14 })
+          .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+            policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+            colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+            inactiveColor: this.palette.card,
+          })
+          .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+          .clip(true)
+          .onClick((): void => { this.shareOpen = true; });
+        }
+      }
+      .layoutWeight(1)
+      .width('100%');
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.app);
+
+      if (this.renaming) {
+        this.RenameModal();
+      }
+      Column().width(0).height(0).bindSheet($$this.commentsOpen, this.CommentsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.versionsOpen, this.VersionsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.shareOpen, this.ShareSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+    }
+    .width('100%')
+    .height('100%');
+  }
+}

@@ -137,7 +137,7 @@ What Yuyu Code has and upstream Kettu does not. An app before 0.2.2 passes over 
 }
 ```
 
-Secrets never accept a `default`, live exclusively in the host key store (max 8,192 bytes), and are never echoed to the UI or sync snapshots. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
+Secrets never accept a `default`, are stored in the host key store (max 8,192 bytes), are never shown in the UI again, and are never included in plain settings snapshots. If **Keys and tokens** is turned on in cloud sync (off by default), they sync between your own devices through the end-to-end encrypted credential vault, like provider keys, and the server cannot read them. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
 
 ## 4. Permissions and Update Security
 

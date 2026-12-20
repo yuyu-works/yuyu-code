@@ -1,0 +1,1215 @@
+// Bots v2 domain models: unified resource grants, Managed SSH servers, multi-chat & native
+// permission mode validation, 3-state code delivery, collaboration & notifications, 1:1 external
+// channels & group moderation, webhooks, Bot space & external memory proposals, and all 8 new
+// bot_* thread entry models.
+// Ported 1:1 from Kettu for iOS (BotTypesV2.swift, PluginTypes.swift).
+// Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no Node/DOM globals).
+
+import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from './DomainModels';
+import type { FromDevice } from './ThreadRequestModels';
+import { standardBotLimits } from './BotModels';
+import type {
+  BotAvatar,
+  BotChannelConnectionState,
+  BotHostProjectMode,
+  BotLimits,
+  BotPairingCode,
+  BotRequestSourceKind,
+  BotRequestStatus,
+  BotView,
+  BotWorkspaceEntry,
+} from './BotModels';
+
+// MARK: - Plugin Setting Declarations (PluginTypes.swift)
+
+export interface PluginSettingOption {
+  value: string;
+  title: string;
+  titles?: Record<string, string>;
+}
+
+export type PluginSettingType = 'boolean' | 'string' | 'select' | 'secret' | 'url' | string;
+
+export interface PluginSetting {
+  key: string;
+  type: PluginSettingType;
+  title: string;
+  titles?: Record<string, string>;
+  description?: string;
+  descriptions?: Record<string, string>;
+  defaultText?: string;
+  defaultBool?: boolean;
+  options?: PluginSettingOption[];
+  required?: boolean;
+}
+
+export function pickPluginLocalizedText(
+  texts: Record<string, string> | undefined,
+  own: string,
+  locale: string,
+): string {
+  if (texts === undefined) return own;
+  const exact = texts[locale];
+  if (exact !== undefined && exact.length > 0) return exact;
+  const dashIdx = locale.indexOf('-');
+  const short = dashIdx > 0 ? locale.substring(0, dashIdx) : locale;
+  const byShort = texts[short];
+  if (byShort !== undefined && byShort.length > 0) return byShort;
+  if (locale.toLowerCase().startsWith('zh')) {
+    const zhCn = texts['zh-CN'] ?? texts['zh-Hans'] ?? texts['zh'];
+    if (zhCn !== undefined && zhCn.length > 0) return zhCn;
+  }
+  const en = texts['en'];
+  if (en !== undefined && en.length > 0) return en;
+  return own;
+}
+
+export function pluginSettingIsSecret(setting: PluginSetting): boolean {
+  return setting.type === 'secret';
+}
+
+export function pluginSettingTitle(setting: PluginSetting, locale: string): string {
+  return pickPluginLocalizedText(setting.titles, setting.title, locale);
+}
+
+export function pluginSettingDescription(setting: PluginSetting, locale: string): string | null {
+  const picked = pickPluginLocalizedText(setting.descriptions, setting.description ?? '', locale);
+  return picked.length > 0 ? picked : null;
+}
+
+export function pluginSettingOptionTitle(option: PluginSettingOption, locale: string): string {
+  return pickPluginLocalizedText(option.titles, option.title, locale);
+}
+
+// MARK: - Bot v3 Settings Tabs & Legacy Compatibility
+
+export type BotSettingsTab = 'brain' | 'access' | 'triggers' | 'system';
+
+export const BOT_SETTINGS_TABS: BotSettingsTab[] = ['brain', 'access', 'triggers', 'system'];
+
+/** Maps both Bot v3 tab ids and legacy v2 tab ids (role/resources/collab/entries/advanced) cleanly. */
+export function normalizeBotSettingsTab(raw: string | undefined): BotSettingsTab {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'brain':
+    case 'role':
+      return 'brain';
+    case 'access':
+    case 'resources':
+      return 'access';
+    case 'triggers':
+    case 'collab':
+    case 'entries':
+      return 'triggers';
+    case 'system':
+    case 'advanced':
+      return 'system';
+    default:
+      return 'brain';
+  }
+}
+
+// MARK: - Unified Resource Grants & Managed SSH
+
+export type BotGrantLevel = 'read' | 'write' | 'commands' | 'full';
+
+export const BOT_GRANT_LEVELS: BotGrantLevel[] = ['read', 'write', 'commands', 'full'];
+
+export function isBotGrantLevel(value: string): value is BotGrantLevel {
+  return value === 'read' || value === 'write' || value === 'commands' || value === 'full';
+}
+
+export function botGrantLevelRank(level: BotGrantLevel): number {
+  switch (level) {
+    case 'read': return 0;
+    case 'write': return 1;
+    case 'commands': return 2;
+    case 'full': return 3;
+  }
+}
+
+export function botGrantLevelsUpTo(ceiling: BotGrantLevel): BotGrantLevel[] {
+  const maxRank = botGrantLevelRank(ceiling);
+  return BOT_GRANT_LEVELS.filter((lvl: BotGrantLevel): boolean => botGrantLevelRank(lvl) <= maxRank);
+}
+
+export function minBotGrantLevel(a: BotGrantLevel, b: BotGrantLevel): BotGrantLevel {
+  return botGrantLevelRank(a) <= botGrantLevelRank(b) ? a : b;
+}
+
+export function maxBotGrantLevel(a: BotGrantLevel, b: BotGrantLevel): BotGrantLevel {
+  return botGrantLevelRank(a) >= botGrantLevelRank(b) ? a : b;
+}
+
+export type BotSshGrantLevel = 'read' | 'exec';
+
+export const BOT_SSH_GRANT_LEVELS: BotSshGrantLevel[] = ['read', 'exec'];
+
+export function isBotSshGrantLevel(value: string): value is BotSshGrantLevel {
+  return value === 'read' || value === 'exec';
+}
+
+export function botSshGrantLevelRank(level: BotSshGrantLevel): number {
+  return level === 'exec' ? 1 : 0;
+}
+
+export type BotFolderAccess = 'read' | 'write';
+
+export interface BotAuthorizedFolder {
+  path: string;
+  name?: string;
+  access: BotFolderAccess;
+}
+
+export interface BotCheckFolderOk {
+  ok: true;
+  path: string;
+  name: string;
+}
+
+export interface BotCheckFolderDenied {
+  ok: false;
+  code: string;
+  reason: string;
+}
+
+export type BotCheckFolderResult = BotCheckFolderOk | BotCheckFolderDenied;
+
+export interface BotGrantProject {
+  kind: 'project';
+  hostId: string | null;
+  hostName?: string;
+  path: string;
+  name?: string;
+  level: BotGrantLevel;
+}
+
+export interface BotGrantFolder {
+  kind: 'folder';
+  hostId: string | null;
+  hostName?: string;
+  path: string;
+  name?: string;
+  level: BotGrantLevel;
+}
+
+export interface BotGrantComputer {
+  kind: 'computer';
+  hostId: string | null;
+  hostName?: string;
+  level: BotGrantLevel;
+}
+
+export interface BotGrantSsh {
+  kind: 'ssh';
+  serverId: string;
+  name?: string;
+  level: BotSshGrantLevel;
+}
+
+export interface BotGrantMcpTool {
+  kind: 'mcp_tool';
+  server: string;
+  tool: string;
+  grantedAt?: number;
+}
+
+export type BotPlaceGrant = BotGrantProject | BotGrantFolder | BotGrantComputer;
+
+export type BotGrant = BotGrantProject | BotGrantFolder | BotGrantComputer | BotGrantSsh | BotGrantMcpTool;
+
+export function isBotPlaceGrant(grant: BotGrant): grant is BotPlaceGrant {
+  return grant.kind === 'project' || grant.kind === 'folder' || grant.kind === 'computer';
+}
+
+export function isBotMcpToolGrant(grant: BotGrant): grant is BotGrantMcpTool {
+  return grant.kind === 'mcp_tool';
+}
+
+export function botGrantId(grant: BotGrant): string {
+  switch (grant.kind) {
+    case 'project': return `project:${grant.hostId ?? '__self__'}:${grant.path}`;
+    case 'folder': return `folder:${grant.hostId ?? '__self__'}:${grant.path}`;
+    case 'computer': return `computer:${grant.hostId ?? '__self__'}`;
+    case 'ssh': return `ssh:${grant.serverId}`;
+    case 'mcp_tool': return `mcp_tool:${grant.server}\0${grant.tool}`;
+  }
+}
+
+function pathLastComponent(rawPath: string): string {
+  const trimmed = rawPath.replace(/[\\/]+$/, '');
+  if (trimmed.length === 0) return rawPath;
+  const parts = trimmed.split(/[\\/]/);
+  const last = parts[parts.length - 1] ?? '';
+  return last.length > 0 ? last : rawPath;
+}
+
+export function botGrantDisplayName(grant: BotGrant): string {
+  if (grant.kind === 'project' || grant.kind === 'folder') {
+    if (grant.name !== undefined && grant.name.length > 0) return grant.name;
+    return pathLastComponent(grant.path);
+  }
+  if (grant.kind === 'computer') {
+    if (grant.hostName !== undefined && grant.hostName.length > 0) return grant.hostName;
+    return grant.hostId ?? '';
+  }
+  if (grant.kind === 'mcp_tool') {
+    return grant.server.length > 0 ? `${grant.server} / ${grant.tool}` : grant.tool;
+  }
+  if (grant.name !== undefined && grant.name.length > 0) return grant.name;
+  return grant.serverId;
+}
+
+export function botGrantIsFullAccess(grant: BotGrant): boolean {
+  if (grant.kind === 'ssh' || grant.kind === 'mcp_tool') return false;
+  return grant.level === 'full';
+}
+
+export function botGrantWithLevel(grant: BotGrant, level: BotGrantLevel): BotGrant {
+  if (grant.kind === 'project') {
+    const next: BotGrantProject = {
+      kind: 'project', hostId: grant.hostId, hostName: grant.hostName, path: grant.path, name: grant.name, level,
+    };
+    return next;
+  }
+  if (grant.kind === 'folder') {
+    const next: BotGrantFolder = {
+      kind: 'folder', hostId: grant.hostId, hostName: grant.hostName, path: grant.path, name: grant.name, level,
+    };
+    return next;
+  }
+  if (grant.kind === 'computer') {
+    const next: BotGrantComputer = {
+      kind: 'computer', hostId: grant.hostId, hostName: grant.hostName, level,
+    };
+    return next;
+  }
+  return grant;
+}
+
+export function botGrantWithSshLevel(grant: BotGrant, level: BotSshGrantLevel): BotGrant {
+  if (grant.kind === 'ssh') {
+    const next: BotGrantSsh = { kind: 'ssh', serverId: grant.serverId, name: grant.name, level };
+    return next;
+  }
+  return grant;
+}
+
+/** Merges grant lists, preserving order and replacing matching resources with the newest grant. */
+export function mergeBotGrants(current: BotGrant[], added: BotGrant[]): BotGrant[] {
+  const result: BotGrant[] = [];
+  const indexById: Map<string, number> = new Map();
+  const combined: BotGrant[] = current.concat(added);
+  for (let i = 0; i < combined.length; i++) {
+    const grant = combined[i];
+    const id = botGrantId(grant);
+    const existingIdx = indexById.get(id);
+    if (existingIdx !== undefined) {
+      result[existingIdx] = grant;
+    } else {
+      indexById.set(id, result.length);
+      result.push(grant);
+    }
+  }
+  return result;
+}
+
+/** Extracts persistent Bot-scoped MCP tool grants in stored order. */
+export function mcpToolGrantsOf(grants: BotGrant[]): BotGrantMcpTool[] {
+  const out: BotGrantMcpTool[] = [];
+  for (let i = 0; i < grants.length; i++) {
+    const g = grants[i];
+    if (g.kind === 'mcp_tool') out.push(g);
+  }
+  return out;
+}
+
+/** Ensures all existing MCP tool grants are preserved when updating place/SSH grants. */
+export function preservingMcpToolGrants(nextGrants: BotGrant[], existing: BotGrant[]): BotGrant[] {
+  const result: BotGrant[] = [];
+  const seen: Set<string> = new Set();
+  for (let i = 0; i < nextGrants.length; i++) {
+    const g = nextGrants[i];
+    const id = botGrantId(g);
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(g);
+    }
+  }
+  for (let i = 0; i < existing.length; i++) {
+    const g = existing[i];
+    if (g.kind !== 'mcp_tool') continue;
+    const id = botGrantId(g);
+    if (!seen.has(id)) {
+      seen.add(id);
+      result.push(g);
+    }
+  }
+  return result;
+}
+
+/** Removes the matching Bot-scoped MCP tool grant while keeping every other grant intact. */
+export function removeBotMcpToolGrant(grants: BotGrant[], server: string, tool: string): BotGrant[] {
+  const wantServer = server.trim();
+  const wantTool = tool.trim();
+  const out: BotGrant[] = [];
+  for (let i = 0; i < grants.length; i++) {
+    const g = grants[i];
+    if (g.kind === 'mcp_tool' && g.server === wantServer && g.tool === wantTool) continue;
+    out.push(g);
+  }
+  return out;
+}
+
+/** Returns a stable UI render key covering id and current level for any BotGrant variant. */
+export function botGrantKey(grant: BotGrant): string {
+  if (grant.kind === 'mcp_tool') {
+    return `${botGrantId(grant)}-${grant.grantedAt ?? 0}`;
+  }
+  return `${botGrantId(grant)}-${grant.level}`;
+}
+
+export type ManagedSshServerTier = 'standard' | 'production';
+
+export interface ManagedSshServer {
+  id: string;
+  alias: string;
+  host: string;
+  port: number;
+  username: string;
+  groups: string[];
+  tier: ManagedSshServerTier;
+  note: string;
+  deletedAt?: number;
+}
+
+export function managedSshServerEndpoint(server: ManagedSshServer): string {
+  return server.port === 22
+    ? `${server.username}@${server.host}`
+    : `${server.username}@${server.host}:${server.port}`;
+}
+
+export interface SshVaultSnapshot {
+  enabled: boolean;
+  servers: ManagedSshServer[];
+}
+
+export function emptySshVaultSnapshot(): SshVaultSnapshot {
+  return { enabled: false, servers: [] };
+}
+
+export function activeSshServers(snapshot: SshVaultSnapshot): ManagedSshServer[] {
+  return snapshot.servers.filter((s: ManagedSshServer): boolean => s.deletedAt === undefined);
+}
+
+// MARK: - Bot Multi-Chat & Native Permission Modes
+
+export type BotChatKind = 'main' | 'user' | 'channel';
+
+export interface BotChatChannel {
+  channelKey: string;
+  connectionId?: string;
+  chatId: string;
+  topicId?: string;
+  chatTitle?: string;
+  direct?: boolean;
+}
+
+export interface BotChat {
+  id: string;
+  kind: BotChatKind;
+  sessionId?: string;
+  title: string;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  level?: BotGrantLevel;
+  channel?: BotChatChannel;
+}
+
+export function isBotChatDefaultCandidate(chat: BotChat): boolean {
+  return !chat.archived && (chat.kind === 'main' || chat.kind === 'user');
+}
+
+export function isBotChatOutsideGroup(chat: BotChat): boolean {
+  return chat.kind === 'channel' && chat.channel?.direct !== true;
+}
+
+export interface BotChatStart {
+  agentId?: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+}
+
+export interface BotNewChatResult {
+  chatId: string;
+  bot: BotView;
+}
+
+function rankedPermissionModeLevel(harnessId: string, mode: string): number | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'codex':
+      switch (mode) {
+        case 'read-only':
+          return 1;
+        case 'workspace-write':
+          return 2;
+        case 'agent':
+          return 3;
+        case 'agent-full-access':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'deepseek':
+      switch (mode) {
+        case 'plan':
+        case 'read-only':
+          return 1;
+        case 'workspace-write':
+          return 2;
+        case 'danger-full-access':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'antigravity':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'accept-edits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'full-access':
+          return 4;
+        default:
+          return undefined;
+      }
+    default:
+      return undefined;
+  }
+}
+
+function hasRankedPermissionHarness(harnessId: string): boolean {
+  return harnessId === 'claude-code' || harnessId === 'codex' ||
+    harnessId === 'deepseek' || harnessId === 'antigravity';
+}
+
+export function botPermissionHarness(agentId: string): string {
+  const tilde = agentId.indexOf('~');
+  const base = tilde >= 0 ? agentId.substring(0, tilde) : agentId;
+  return base.toLowerCase();
+}
+
+export function isBotFullAccessMode(mode: string): boolean {
+  const lower = mode.toLowerCase();
+  if (
+    lower === 'bypasspermissions' ||
+    lower === 'agent-full-access' ||
+    lower === 'danger-full-access' ||
+    lower === 'full-access'
+  ) {
+    return true;
+  }
+  return (
+    lower.includes('bypass') ||
+    lower.includes('full') ||
+    lower.includes('yolo') ||
+    lower.includes('danger')
+  );
+}
+
+export function isBotPermissionModeAllowed(
+  agentId: string,
+  mode: string,
+  ceiling: BotGrantLevel,
+): boolean {
+  if (ceiling === 'full') return true;
+  if (isBotFullAccessMode(mode)) return false;
+  const harnessId = botPermissionHarness(agentId);
+  if (hasRankedPermissionHarness(harnessId)) {
+    const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
+    const rank = rankedPermissionModeLevel(harnessId, mode);
+    if (rank !== undefined) return rank <= maxRank;
+    return ceiling !== 'read';
+  }
+  if (ceiling === 'read') {
+    const lower = mode.toLowerCase();
+    return lower === 'plan' || lower === 'read' || lower === 'read-only' ||
+      lower === 'ask' || lower === 'default';
+  }
+  return true;
+}
+
+export function defaultBotPermissionMode(
+  choices: ConfigChoice[],
+  level: BotGrantLevel,
+): string | undefined {
+  for (let i = 0; i < choices.length; i++) {
+    const val = choices[i].value;
+    if (level === 'full' && isBotFullAccessMode(val)) return val;
+    if (level === 'commands' && (val === 'auto' || val === 'agent')) return val;
+    if (level === 'write' && (val === 'accept-edits' || val === 'acceptEdits' || val === 'workspace-write')) return val;
+    if (level === 'read' && (val === 'default' || val === 'read-only' || val === 'ask')) return val;
+  }
+  return undefined;
+}
+
+export interface BotPermissionModeHelper {
+  harness: (agentId: string) => string;
+  isFullAccess: (mode: string) => boolean;
+  isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel) => boolean;
+  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel) => string | undefined;
+}
+
+export const BotPermissionMode: BotPermissionModeHelper = {
+  harness: botPermissionHarness,
+  isFullAccess: isBotFullAccessMode,
+  isAllowed: isBotPermissionModeAllowed,
+  defaultMode: defaultBotPermissionMode,
+};
+
+// MARK: - Collaboration, Notifications, Provenance, Handoffs, Paused Calls
+
+export interface BotNotify {
+  waiting: boolean;
+  done: boolean;
+  failed: boolean;
+}
+
+export function standardBotNotify(): BotNotify {
+  return { waiting: true, done: true, failed: true };
+}
+
+export interface BotCollab {
+  acceptHandoffs: boolean;
+  isPrivate: boolean;
+  exceptions: string[];
+}
+
+export function standardBotCollab(): BotCollab {
+  return { acceptHandoffs: true, isPrivate: false, exceptions: [] };
+}
+
+export type BotCreatedByKind = 'user' | 'bot' | 'session';
+
+export interface BotCreatedBy {
+  kind: BotCreatedByKind;
+  at: number;
+  botId?: string;
+  botName?: string;
+  sessionId?: string;
+  sessionTitle?: string;
+  request?: string;
+}
+
+export interface BotProposerInfo {
+  botId?: string;
+  botName?: string;
+  avatar?: BotAvatar;
+  widerGrantIndices?: number[];
+  createdBy?: BotCreatedBy;
+}
+
+export type BotHandoffViewStatus = 'running' | 'completed' | 'failed';
+
+export interface BotHandoffView {
+  id: string;
+  fromBotId?: string;
+  toBotId: string;
+  fromSessionId: string;
+  title: string;
+  chain: string[];
+  status: BotHandoffViewStatus;
+  createdAt: number;
+  endedAt?: number;
+  summary?: string;
+  error?: string;
+}
+
+export interface BotGrantSshAsk {
+  alias: string;
+  level: BotSshGrantLevel;
+}
+
+export interface BotGrantAsk {
+  id: string;
+  sessionId: string;
+  entryId: string;
+  projectName?: string;
+  hostName: string;
+  level: BotGrantLevel;
+  expiresAt: number;
+  registerProjectOnly?: boolean;
+  ssh?: BotGrantSshAsk;
+}
+
+export interface BotChannelReplyWait {
+  id: string;
+  chatId: string;
+  sessionId: string;
+  entryId: string;
+  channelKey: string;
+  chatTitle: string;
+  createdAt: number;
+}
+
+export type BotPausedCallSource = 'channel' | 'webhook';
+
+export interface BotPausedCall {
+  id: string;
+  at: number;
+  source: BotPausedCallSource;
+  channelKey?: string;
+  title: string;
+  chatTitle?: string;
+  text: string;
+}
+
+// MARK: - 3-State Code Delivery
+
+export type BotDeliveryStepKind = 'push' | 'pr' | 'ci' | 'merge' | 'cleanup';
+
+export const BOT_DELIVERY_STEP_KINDS: BotDeliveryStepKind[] = ['push', 'pr', 'ci', 'merge', 'cleanup'];
+
+export type BotDeliveryStepState = 'todo' | 'running' | 'done' | 'failed';
+
+export interface BotDeliveryStep {
+  kind: BotDeliveryStepKind;
+  state: BotDeliveryStepState;
+  pr?: number;
+  passed?: number;
+  total?: number;
+  into?: string;
+}
+
+export interface BotDeliveryCheck {
+  name: string;
+  ok: boolean;
+  count?: number;
+}
+
+export type BotDeliveryChoice = 'discard' | 'push_pr' | 'merge';
+
+export type BotDeliveryAction = 'discard' | 'push_pr' | 'merge' | 'hold' | 'continue';
+
+export interface BotDelivery {
+  summary: string;
+  checks: BotDeliveryCheck[];
+  checksMs?: number;
+  rule?: string;
+  steps: BotDeliveryStep[];
+  base?: string;
+  branch?: string;
+  prUrl?: string;
+  added?: number;
+  removed?: number;
+  files?: number;
+  held?: boolean;
+  choice?: BotDeliveryChoice;
+  cleanedAt?: number;
+  empty?: boolean;
+  stoppedAt?: number;
+  reportedAt: number;
+}
+
+export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
+  return delivery.stoppedAt !== undefined && delivery.cleanedAt === undefined &&
+    delivery.empty !== true && delivery.choice === undefined;
+}
+
+export function botDeliveryAwaitsChoice(delivery: BotDelivery): boolean {
+  return delivery.rule === undefined && delivery.choice === undefined &&
+    delivery.empty !== true && delivery.cleanedAt === undefined && delivery.stoppedAt === undefined;
+}
+
+export function botDeliveryCanHold(delivery: BotDelivery): boolean {
+  if (delivery.rule === undefined || delivery.held === true || delivery.stoppedAt !== undefined ||
+    delivery.cleanedAt !== undefined || delivery.empty === true) {
+    return false;
+  }
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const st = delivery.steps[i].state;
+    if (st === 'todo' || st === 'running') return true;
+  }
+  return false;
+}
+
+export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): boolean {
+  if (delivery === undefined) return false;
+  return botDeliveryAwaitsChoice(delivery) || botDeliveryIsUnfinished(delivery);
+}
+
+export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryAction[] {
+  if (botDeliveryAwaitsChoice(delivery)) {
+    return ['push_pr', 'merge', 'discard'];
+  }
+  if (botDeliveryIsUnfinished(delivery)) {
+    return ['continue', 'push_pr', 'merge', 'discard'];
+  }
+  if (botDeliveryCanHold(delivery)) {
+    return ['hold'];
+  }
+  return [];
+}
+
+// MARK: - 1:1 External Channels & Group Moderation
+
+export type BotChannelMode = 'connections' | 'shared' | 'legacy';
+
+export type BotChannelOwnerIdentity = 'platform' | 'connection';
+
+export interface BotChannelProject {
+  hostId: string | null;
+  path: string;
+  name: string;
+}
+
+export interface BotChannelIdentity {
+  id: string;
+  label: string;
+}
+
+export interface BotChannelOwner {
+  id: string;
+  label: string;
+  pairedAt: number;
+}
+
+export type BotChannelGroupState = 'joined' | 'declined' | 'asking';
+
+export interface BotChannelGroupAsk {
+  senderLabel: string;
+  text: string;
+  at: number;
+}
+
+export interface BotChannelGroupView {
+  chatId: string;
+  title: string;
+  state: BotChannelGroupState;
+  at: number;
+  lastAt?: number;
+  ask?: BotChannelGroupAsk;
+}
+
+export interface BotChannelConnectionSpec {
+  noun?: Record<string, string>;
+  help?: Record<string, string>;
+  fields: PluginSetting[];
+  ownerIdentity: BotChannelOwnerIdentity;
+}
+
+export function botChannelConnectionNoun(spec: BotChannelConnectionSpec, locale: string): string | null {
+  if (spec.noun === undefined || Object.keys(spec.noun).length === 0) return null;
+  const picked = pickPluginLocalizedText(spec.noun, '', locale);
+  return picked.length > 0 ? picked : null;
+}
+
+export function botChannelConnectionHelp(spec: BotChannelConnectionSpec, locale: string): string | null {
+  if (spec.help === undefined || Object.keys(spec.help).length === 0) return null;
+  const picked = pickPluginLocalizedText(spec.help, '', locale);
+  return picked.length > 0 ? picked : null;
+}
+
+export interface BotChannelConnectionView {
+  id: string;
+  botId: string;
+  identity?: BotChannelIdentity;
+  fields: Record<string, string>;
+  set: string[];
+  active: boolean;
+  state: BotChannelConnectionState;
+  detail?: string;
+  conflict: boolean;
+  connectedAt?: number;
+  owners: BotChannelOwner[];
+  pairingCode?: BotPairingCode;
+  groups?: BotChannelGroupView[];
+}
+
+// MARK: - Webhooks
+
+export type BotWebhookAuthMode = 'signature' | 'token' | 'none';
+
+export const BOT_WEBHOOK_AUTH_MODES: BotWebhookAuthMode[] = ['signature', 'token', 'none'];
+
+export const BOT_WEBHOOK_AUTH_HEADER_MAX_CHARS: number = 64;
+
+export function isBotWebhookAuthMode(value: string): value is BotWebhookAuthMode {
+  return value === 'signature' || value === 'token' || value === 'none';
+}
+
+/** Lower-cased valid custom webhook static-token HTTP header name, or undefined when empty or invalid. */
+export function cleanBotWebhookAuthHeader(raw: string | undefined | null): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.length === 0 || trimmed.length > BOT_WEBHOOK_AUTH_HEADER_MAX_CHARS) return undefined;
+  return /^[a-z0-9-]+$/.test(trimmed) ? trimmed : undefined;
+}
+
+/** True when `raw` is blank (use built-in headers) or a valid custom webhook auth header name. */
+export function isValidBotWebhookAuthHeaderInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed.length === 0 || cleanBotWebhookAuthHeader(trimmed) !== undefined;
+}
+
+export interface BotWebhook {
+  id: string;
+  name: string;
+  instruction: string;
+  maxLevel: BotGrantLevel;
+  callbackUrl?: string;
+  enabled: boolean;
+  authMode: BotWebhookAuthMode;
+  authHeader?: string;
+  project?: BotChannelProject;
+  createdAt: number;
+  secretAt: number;
+}
+
+export interface BotWebhookInput {
+  name?: string;
+  instruction?: string;
+  maxLevel?: BotGrantLevel;
+  hasCallbackUrl?: boolean;
+  callbackUrl?: string | null;
+  enabled?: boolean;
+  authMode?: BotWebhookAuthMode;
+  hasAuthHeader?: boolean;
+  authHeader?: string | null;
+  hasProject?: boolean;
+  project?: BotChannelProject | null;
+}
+
+export type BotWebhookAnswerStatus = 'accepted' | 'invalid_signature' | 'rate_limited' | 'rejected';
+
+export type BotWebhookCause =
+  | 'no_secret'
+  | 'off'
+  | 'paused'
+  | 'private'
+  | 'grant_gone'
+  | 'start_failed'
+  | 'queue_full'
+  | 'other';
+
+export type BotWebhookDeliveryOutcome = 'opened' | 'joined' | 'repeat';
+export type BotWebhookCallbackState = 'sent' | 'failed';
+
+export interface BotWebhookDelivery {
+  id: string;
+  webhookId: string;
+  at: number;
+  status: BotWebhookAnswerStatus;
+  cause?: BotWebhookCause;
+  reason?: string;
+  outcome?: BotWebhookDeliveryOutcome;
+  requestId?: string;
+  callback?: BotWebhookCallbackState;
+}
+
+export interface BotWebhookSecretResult {
+  bot: BotView;
+  webhookId?: string;
+  url: string;
+  secret: string;
+}
+
+// MARK: - Bot Space, External Memory Proposals, Export, Copy & Examples
+
+export interface BotSpaceList {
+  botId: string;
+  displayPath: string;
+  totalBytes: number;
+  notes: BotWorkspaceEntry[];
+  inbox: BotWorkspaceEntry[];
+  temp: BotWorkspaceEntry[];
+}
+
+export function emptyBotSpaceList(botId: string): BotSpaceList {
+  return { botId, displayPath: '', totalBytes: 0, notes: [], inbox: [], temp: [] };
+}
+
+export function botSpaceTotalFileCount(space: BotSpaceList): number {
+  return space.notes.length + space.inbox.length + space.temp.length;
+}
+
+export interface BotMemoryProposal {
+  id: string;
+  sessionId: string;
+  entryId: string;
+  title: string;
+  description: string;
+  createdAt: number;
+}
+
+export interface BotExportResult {
+  fileName: string;
+  /** Base64url-encoded archive bytes delivered via HostDownloads. */
+  bytesBase64: string;
+}
+
+export interface BotCopiedSessionResult {
+  session: SessionSummary;
+  hostId: string | null;
+}
+
+export interface BotExampleSpec {
+  id: string;
+  defaultHandle: string;
+  avatar: BotAvatar;
+  defaultChatLevel: BotGrantLevel;
+  limits: BotLimits;
+}
+
+export const BOT_EXAMPLE_SPECS: BotExampleSpec[] = [
+  {
+    id: 'dev-manager',
+    defaultHandle: 'dev',
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    defaultChatLevel: 'commands',
+    limits: standardBotLimits(),
+  },
+  {
+    id: 'pr-reviewer',
+    defaultHandle: 'reviewer',
+    avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+    defaultChatLevel: 'read',
+    limits: standardBotLimits(),
+  },
+  {
+    id: 'ci-oncall',
+    defaultHandle: 'oncall',
+    avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
+    defaultChatLevel: 'commands',
+    limits: standardBotLimits(),
+  },
+];
+
+// MARK: - 8 New Bot v2 Thread Entries
+
+export interface BotHandoffDispatchRef {
+  requestId: string;
+  title: string;
+  status: BotRequestStatus;
+  sessionId?: string;
+  targetHostId?: string | null;
+  projectPath: string;
+  projectName: string;
+}
+
+export type BotTargetAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';
+
+export interface BotTargetAccessOutcome {
+  kind: 'allowed' | 'declined' | 'expired' | 'ended';
+  permanent?: boolean;
+  projectMode?: BotHostProjectMode;
+  projectPaths?: string[];
+  level?: BotGrantLevel;
+  promotedProject?: boolean;
+}
+
+export interface BotTargetAccessProjectItem {
+  path: string;
+  name: string;
+}
+
+export interface BotTargetAccessEntry {
+  id: string;
+  botId: string;
+  botName: string;
+  botHandle: string;
+  hostId?: string | null;
+  hostName: string;
+  platform: string;
+  online: boolean;
+  alreadyAuthorizedHost: boolean;
+  requestedProjectPath?: string;
+  requestedProjectName?: string;
+  requestedFolder?: boolean;
+  registerProjectOnly?: boolean;
+  availableProjects: BotTargetAccessProjectItem[];
+  existingProjects: string[];
+  reason: string;
+  level?: BotGrantLevel;
+  expiresAt: number;
+  outcome?: BotTargetAccessOutcome;
+  device?: FromDevice;
+  after?: string;
+}
+
+export function botTargetAccessRequestedLevel(entry: BotTargetAccessEntry): BotGrantLevel {
+  return entry.level ?? 'read';
+}
+
+export type BotSshAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';
+
+export interface BotSshAccessOutcome {
+  kind: 'allowed' | 'declined' | 'expired' | 'ended';
+  permanent?: boolean;
+  level?: BotSshGrantLevel;
+}
+
+export type BotSshAccessCurrent = 'none' | 'read';
+
+export interface BotSshAccessEntry {
+  id: string;
+  botId: string;
+  botName: string;
+  serverId: string;
+  alias: string;
+  endpoint: string;
+  production: boolean;
+  current: BotSshAccessCurrent;
+  level: BotSshGrantLevel;
+  reason: string;
+  expiresAt: number;
+  outcome?: BotSshAccessOutcome;
+  device?: FromDevice;
+  after?: string;
+}
+
+export interface BotWorkRequestLocation {
+  path: string;
+  line?: number;
+}
+
+export interface BotWorkPermissionResult {
+  kind: 'answered' | 'cancelled' | 'withdrawn';
+  optionId?: string;
+  permissionKind?: string;
+  name?: string;
+  note?: string;
+  device?: FromDevice;
+}
+
+export interface BotWorkRequestEntry {
+  id: string;
+  workSessionId: string;
+  workSessionTitle: string;
+  workAgentId: string;
+  workHostId?: string | null;
+  workHostName?: string;
+  toolTitle: string;
+  toolKind: ToolKind;
+  locations: BotWorkRequestLocation[];
+  rawInput?: string;
+  permission?: PermissionRequest;
+  permissionResult?: BotWorkPermissionResult;
+  reason?: string;
+  after?: string;
+}
+
+export function botWorkRequestWaits(entry: BotWorkRequestEntry): boolean {
+  return entry.permission !== undefined &&
+    entry.permissionResult === undefined &&
+    entry.permission.resolvedOptionId === undefined;
+}
+
+export interface BotChannelReplyAsk {
+  senderLabel?: string;
+  text: string;
+}
+
+export type BotChannelReplyState = 'waiting' | 'sent' | 'kept' | 'failed';
+export type BotChannelReplySentBy = 'auto' | 'owner';
+
+export interface BotChannelReplyEntry {
+  id: string;
+  botId: string;
+  replyId: string;
+  channelKey: string;
+  channelTitle: string;
+  chatTitle?: string;
+  sendAs?: string;
+  ask?: BotChannelReplyAsk;
+  body: string;
+  state: BotChannelReplyState;
+  report?: boolean;
+  by?: BotChannelReplySentBy;
+  tookMs?: number;
+  at?: number;
+  edited?: boolean;
+  error?: string;
+  after?: string;
+}
+
+export interface BotReceiptJob {
+  requestId: string;
+  title: string;
+  agentId: string;
+  targetHostId?: string | null;
+  targetHostName: string;
+  projectPath: string;
+  projectName: string;
+  workspace?: boolean;
+  branch?: string;
+  level?: BotGrantLevel;
+  sessionId?: string;
+  status: BotRequestStatus;
+  waitsFor?: string;
+}
+
+export interface BotReceiptEntry {
+  id: string;
+  botId: string;
+  jobs: BotReceiptJob[];
+  after?: string;
+}
+
+export interface BotNoticeEntry {
+  id: string;
+  botId: string;
+  requestId: string;
+  sourceKind: BotRequestSourceKind;
+  sourceLabel: string;
+  channelKey?: string;
+  senderLabel?: string;
+  asked: string;
+  externalUrl?: string;
+  job: BotReceiptJob;
+  after?: string;
+}
+
+export type BotEventKind = 'paused' | 'resumed';
+
+export interface BotEventEntry {
+  id: string;
+  botId: string;
+  botName: string;
+  event: BotEventKind;
+  at: number;
+  after?: string;
+}
+
+export interface BotDeliveryEntry {
+  id: string;
+  botId: string;
+  requestId: string;
+  title: string;
+  projectName: string;
+  projectPath: string;
+  targetHostId?: string | null;
+  branch?: string;
+  sessionId?: string;
+  delivery: BotDelivery;
+  after?: string;
+}

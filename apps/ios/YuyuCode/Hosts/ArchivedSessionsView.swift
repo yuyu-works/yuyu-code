@@ -421,13 +421,10 @@ struct ArchivedSessionsView: View {
     } else {
       row
         .swipeActions(edge: .trailing) {
-          // 不使用 destructive 角色，防止用户二次确认前全滑提前移走整行。
-          Button {
+          // No destructive role: a full swipe would take the row away before the delete is confirmed.
+          SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) {
             deletingOne = summary
-          } label: {
-            Label("Delete", image: .trash)
           }
-          .tint(Palette.dangerStrong)
           .disabled(!online)
         }
         .contextMenu {

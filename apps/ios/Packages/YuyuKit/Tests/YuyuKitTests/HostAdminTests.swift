@@ -50,6 +50,18 @@ private let settings: JSONValue = [
 ]
 
 @Suite struct HostAdminRequests {
+  @Test func rejectsHostOnlyRemoteChangesBeforeSending() async throws {
+    let channel = RecordingChannel(["settings.update": settings])
+    let client = HostClient(channel: channel)
+    for patch in [
+      HostSettingsPatch().directEnabled(true), HostSettingsPatch().hostName("Studio").officialRelay(true),
+      HostSettingsPatch().communityRelay(false), HostSettingsPatch().terminal(true),
+    ] {
+      await #expect(throws: HostRequestError.self) { try await client.updateHostSettings(patch) }
+    }
+    #expect(channel.requests.isEmpty)
+  }
+
   @Test func patchesOnlyTheHostsKeysInTheShapesTheHostMerges() async throws {
     let channel = RecordingChannel(["settings.update": settings])
     let client = HostClient(channel: channel)
@@ -58,9 +70,9 @@ private let settings: JSONValue = [
       .startMode("claude-code", "plan")
       .startMode("codex", nil)
       .disabledAgents(["opencode"])
-      .directPort(47_000)
-      .directAddresses([DirectAddress(host: "home.example.net", port: 7443)])
-      .terminal(true)
+      .hostName("Studio")
+      .allowUserForwards(true)
+      .inboxRequireConfirm(true)
       .proxy(.environment)
     let updated = try await client.updateHostSettings(patch)
     #expect(updated.startModes == ["claude-code": "acceptEdits"])
@@ -70,7 +82,7 @@ private let settings: JSONValue = [
         "startModes": ["claude-code": "plan", "codex": nil],
         "disabledAgents": ["opencode"],
         "remote": [
-          "direct": ["port": 47_000, "addresses": [["host": "home.example.net", "port": 7443]]], "terminal": true,
+          "name": "Studio", "allowUserForwards": true, "inbox": ["requireConfirm": true],
         ],
         "proxy": ["mode": "environment"],
       ]

@@ -253,10 +253,13 @@ export function bridgeRemoteDesktopDataLane(
   log: LogFn,
 ): () => void {
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
+    const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
     if (isBlockedRemoteDesktopLane(request)) {
+      log('info', `${stage} blocked by relay policy`)
       request.reject(officialRelayRestricted())
       return
     }
+    log('info', `${stage} opening`)
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
       via: request.acceptVia === 'p2p' ? 'p2p' : request.via,
@@ -265,6 +268,7 @@ export function bridgeRemoteDesktopDataLane(
     }).catch(() => null)
 
     if (!port) {
+      log('info', `${stage} unavailable`)
       request.reject(unavailable())
       return
     }
@@ -296,11 +300,13 @@ export function bridgeRemoteDesktopDataLane(
         if (msg.type === 'lane.ack') {
           if (settled) return
           if (!msg.ok) {
+            log('info', `${stage} rejected`)
             request.reject(msg.error)
             port.close()
             done()
             return
           }
+          log('info', `${stage} accepted`)
           stream = request.accept({
             initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
           })
@@ -353,8 +359,8 @@ export function bridgeRemoteDesktopDataLane(
           void stream.cancel(unavailable()).catch(() => {})
         }
       })
-    }).catch((error) => {
-      log('warn', `Remote desktop lane bridge failed on ${channel}: ${String(error)}`)
+    }).catch(() => {
+      log('warn', `${stage} bridge failed`)
     })
   }
 

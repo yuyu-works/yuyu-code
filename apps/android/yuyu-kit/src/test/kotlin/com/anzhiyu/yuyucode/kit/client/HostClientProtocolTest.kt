@@ -115,6 +115,42 @@ class HostClientProtocolTest {
     }
 
     @Test
+    fun `only an explicit disabled status overrides relay diagnostics`() = runTest {
+        val channel = FixtureChannel()
+        val client = RemoteDesktopClient(channel)
+        channel.respondJson("remoteDesktop.status", """{"enabled":false}""")
+        assertEquals(false, client.enabledOnHost())
+        channel.respondJson("remoteDesktop.status", """{"enabled":true}""")
+        assertEquals(true, client.enabledOnHost())
+        channel.respondJson("remoteDesktop.status", """{"enabled":"false"}""")
+        assertNull(client.enabledOnHost())
+        channel.respondJson("remoteDesktop.status", """{}""")
+        assertNull(client.enabledOnHost())
+    }
+
+    @Test
+    fun `rejects host-only remote settings without sending any part of the patch`() = runTest {
+        assertFalse(canUpdateRemoteSetting("relayMode"))
+        assertFalse(canUpdateRemoteSetting("relayOrder"))
+        assertFalse(canUpdateRemoteSetting("ownRelays"))
+        assertTrue(canUpdateRemoteSetting("relayRegions"))
+        assertTrue(canUpdateRemoteSetting("allowLanForwards"))
+        assertTrue(canUpdateRemoteSetting("inbox"))
+        val channel = FixtureChannel()
+        val client = HostClient(channel)
+        for (patch in listOf(
+            HostSettingsPatch().directEnabled(true),
+            HostSettingsPatch().officialRelay(false).hostName("Studio"),
+            HostSettingsPatch().communityRelay(false),
+            HostSettingsPatch().terminal(true),
+        )) {
+            val error = runCatching { client.updateHostSettings(patch) }.exceptionOrNull()
+            assertTrue(error is HostRpcException && error.code == "forbidden")
+        }
+        assertTrue(channel.recorded.isEmpty())
+    }
+
+    @Test
     fun `cloud sharing guards old hosts and RPCs while keeping Cloudflare`() = runTest {
         val status = """{"kettu":{"account":{"email":"demo@example.invalid"}},"published":[
             {"id":"cloud","target":"kettu","url":"https://example.invalid","version":1,"publishedAt":0},
@@ -420,7 +456,7 @@ class HostClientProtocolTest {
         val patch = HostSettingsPatch()
             .sessionTitles(false)
             .worktreeRoot(null)
-            .directPort(47123)
+            .hostName("Studio").allowUserForwards(true)
             .automaticUpdates("notify")
         val updated = client.updateHostSettings(patch)
         assertFalse(updated.general.sessionTitles)

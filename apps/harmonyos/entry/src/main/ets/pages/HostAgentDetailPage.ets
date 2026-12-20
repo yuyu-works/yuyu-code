@@ -1,0 +1,728 @@
+// Individual Agent & Provider management page (1:1 port of AgentPage.swift & ProviderPages.swift):
+// - Enable toggle, Display name, Badge color picker, Custom binary path, Default permission mode/model
+// - Account sign-out & refresh
+// - API key status & AgentKeySheet
+// - Providers list with API key / provider actions
+// - Claude extended thinking & Auto-compact settings when supported
+// - Install / Update / Reinstall / Uninstall / Task Log sheet / Remove custom agent
+
+import { pasteboard } from '@kit.BasicServicesKit';
+import { vibrator } from '@kit.SensorServiceKit';
+import { AGENT_DOT_COLORS, COMPACT_PRESETS, isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
+import type {
+  AgentDotColor,
+  AgentProviderInfo,
+  AutoCompactSettings,
+  ClaudeSettings,
+  RichAgentStatus,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import type { YuyuStrings } from '../theme/Strings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { AgentKeySheet, HarnessLogSheet } from '../components/AgentKeySheet';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { PageTitleBar } from '../components/PageTitleBar';
+import { showAppToast } from '../components/ToastOverlay';
+import { TurnDots } from '../components/TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+@Component
+export struct HostAgentDetailPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop agentId: string = '';
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  @Prop strings: YuyuStrings;
+  onBack: () => void = () => {};
+
+  @State nameDraft: string = '';
+  @State nameTouched: boolean = false;
+  @State renameBusy: boolean = false;
+  @State renameError: string = '';
+  @State loadingAgent: boolean = false;
+  @State binaryDraft: string = '';
+  @State defaultModeDraft: string = '';
+  @State defaultModelDraft: string = '';
+  @State showKeySheet: boolean = false;
+  @State keyTargetProviderId: string = '';
+  @State keyTargetTitle: string = '';
+  @State keyTargetEnv: string = '';
+  @State showLogSheet: boolean = false;
+  @State confirmRemove: boolean = false;
+  @State claudeSettings: ClaudeSettings | null = null;
+  @State autoCompact: AutoCompactSettings | null = null;
+  @State busy: boolean = false;
+  @State emailCopied: boolean = false;
+  private emailCopyTimer: number = -1;
+  private extrasLoaded: boolean = false;
+
+  aboutToAppear(): void {
+    this.syncFromAgent(true);
+    if (this.online()) {
+      if (this.agent() === undefined) {
+        this.loadingAgent = true;
+      }
+      void this.store.refreshHostAgents(this.hostId).finally((): void => {
+        this.loadingAgent = false;
+        this.syncFromAgent(false);
+      });
+    }
+  }
+
+  private online(): boolean {
+    const h = this.store.hostById(this.hostId);
+    return h !== undefined && this.store.hostSignal(h) === 'connected';
+  }
+
+  private syncFromAgent(forceName: boolean): void {
+    const a = this.agent();
+    if (a === undefined) return;
+    if (forceName || !this.nameTouched) {
+      this.nameDraft = a.name;
+    }
+    this.binaryDraft = a.binary ?? '';
+    this.defaultModeDraft = a.defaultMode ?? '';
+    this.defaultModelDraft = a.defaultModel ?? '';
+    if (!this.extrasLoaded && this.online()) {
+      this.extrasLoaded = true;
+      if (a.supportsClaudeSettings === true || a.id === 'claude' || a.id === 'claude-code') {
+        void this.store.fetchHostClaudeSettings(this.hostId).then((cs?: ClaudeSettings): void => {
+          if (cs !== undefined) this.claudeSettings = cs;
+        }).catch((): void => {});
+      }
+      if (a.supportsAutoCompact === true || a.id === 'claude' || a.id === 'claude-code') {
+        void this.store.fetchHostAutoCompact(this.hostId).then((ac?: AutoCompactSettings): void => {
+          if (ac !== undefined) this.autoCompact = ac;
+        }).catch((): void => {});
+      }
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.emailCopyTimer !== -1) {
+      clearTimeout(this.emailCopyTimer);
+      this.emailCopyTimer = -1;
+    }
+  }
+
+  private accountEmail(): string {
+    return (this.agent()?.account?.email ?? '').trim();
+  }
+
+  private copyAccountEmail(email: string): void {
+    const trimmed = email.trim();
+    if (trimmed.length === 0) return;
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, trimmed);
+      void board.setData(data).then((): void => {
+        this.emailCopied = true;
+        if (this.emailCopyTimer !== -1) {
+          clearTimeout(this.emailCopyTimer);
+        }
+        this.emailCopyTimer = setTimeout((): void => {
+          this.emailCopied = false;
+          this.emailCopyTimer = -1;
+        }, 1500);
+        try {
+          vibrator.startVibration(
+            { type: 'preset', effectId: 'haptic.effect.soft', count: 1 },
+            { id: 0, usage: 'touch' },
+          ).catch((): void => {});
+        } catch {
+        }
+        showAppToast(hostAdminStrings(this.strings.language).copied, '', undefined, 'copy');
+      }).catch((): void => {});
+    } catch {
+    }
+  }
+
+  private agent(): RichAgentStatus | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const list = this.store.hostRichAgentsByHost[this.hostId] ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.agentId) return list[i];
+    }
+    return undefined;
+  }
+
+  private canSaveName(): boolean {
+    const a = this.agent();
+    if (a === undefined || !this.online() || this.renameBusy || this.busy) return false;
+    const cleaned = normalizedAgentName(this.nameDraft);
+    return cleaned !== null && cleaned !== a.name;
+  }
+
+  private async submitRename(): Promise<void> {
+    const a = this.agent();
+    const cleaned = normalizedAgentName(this.nameDraft);
+    if (a === undefined || cleaned === null || cleaned === a.name || !this.online() || this.renameBusy) return;
+    this.renameBusy = true;
+    this.renameError = '';
+    try {
+      await this.store.renameHostAgent(this.hostId, this.agentId, cleaned);
+      this.nameDraft = cleaned;
+      this.nameTouched = false;
+      showAppToast(hostAdminStrings(this.strings.language).agentRenamed, '', undefined, 'check-circle');
+    } catch (err) {
+      const detail = err instanceof Error && err.message.trim().length > 0
+        ? err.message.trim()
+        : hostAdminStrings(this.strings.language).agentRenameFailed;
+      this.renameError = detail;
+      showAppToast(detail);
+    } finally {
+      this.renameBusy = false;
+    }
+  }
+
+  private async saveMeta(): Promise<void> {
+    if (this.busy || !this.online()) return;
+    this.busy = true;
+    try {
+      const a = this.agent();
+      if (a !== undefined) {
+        const cleanBin = this.binaryDraft.trim();
+        if (cleanBin !== (a.binary ?? '')) {
+          await this.store.setHostAgentBinary(this.hostId, this.agentId, cleanBin.length > 0 ? cleanBin : null);
+        }
+        const cleanMode = this.defaultModeDraft.trim();
+        if (cleanMode !== (a.defaultMode ?? '')) {
+          await this.store.setHostAgentDefaultMode(this.hostId, this.agentId, cleanMode.length > 0 ? cleanMode : null);
+        }
+        const cleanModel = this.defaultModelDraft.trim();
+        if (cleanModel !== (a.defaultModel ?? '')) {
+          await this.store.setHostAgentDefaultModel(this.hostId, this.agentId, cleanModel.length > 0 ? cleanModel : null);
+        }
+      }
+      showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
+    } catch (err) {
+      const detail = err instanceof Error && err.message.trim().length > 0
+        ? err.message.trim()
+        : (this.strings.language.startsWith('zh') ? '保存失败。' : "Couldn't save.");
+      showAppToast(detail);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  @Builder
+  private KeySheetModal() {
+    AgentKeySheet({
+      title: this.keyTargetTitle,
+      envName: this.keyTargetEnv,
+      palette: this.palette,
+      language: this.strings.language,
+      textSizeIndex: this.store.textSizeIndex,
+      onSave: async (key: string): Promise<void> => {
+        await this.store.setHostAgentApiKey(
+          this.hostId,
+          this.agentId,
+          key,
+          this.keyTargetProviderId.length > 0 ? this.keyTargetProviderId : undefined,
+        );
+        showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
+      },
+      onClose: (): void => { this.showKeySheet = false; },
+    });
+  }
+
+  @Builder
+  private LogSheetModal() {
+    if (this.agent()?.task !== undefined) {
+      HarnessLogSheet({
+        agentName: this.agent()?.name ?? this.agentId,
+        task: this.agent()!.task!,
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onCancelTask: (): void => {
+          void this.store.cancelHostAgentTask(this.hostId, this.agentId);
+        },
+        onRetry: (): void => {
+          const ag = this.agent();
+          if (ag !== undefined) {
+            if (!ag.available) void this.store.installHostAgentMethod(this.hostId, ag.id);
+            else void this.store.updateHostAgent(this.hostId, ag.id);
+          }
+        },
+        onClose: (): void => { this.showLogSheet = false; },
+      });
+    }
+  }
+
+  build() {
+    Column() {
+      PageTitleBar({
+        title: this.agent()?.name ?? hostAdminStrings(this.strings.language).agentDetailTitle,
+        backLabel: hostAdminStrings(this.strings.language).back,
+        palette: this.palette,
+        isDark: this.isDark,
+        textStep: this.store.textSizeIndex,
+        onBack: (): void => this.onBack(),
+      });
+
+      Scroll() {
+        Column({ space: 16 }) {
+          if (this.agent() === undefined) {
+            Column({ space: 8 }) {
+              Text(this.loadingAgent
+                ? hostAdminStrings(this.strings.language).loading
+                : hostAdminStrings(this.strings.language).agentNotFound)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .padding(16)
+            .borderRadius(14)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line })
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          } else {
+            // Expired sign-in warning banner
+            if (this.agent()!.account?.needsLogin === true) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.warning });
+                Text(providersThemesStrings(this.strings.language).agentExpiredBanner)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+              }
+              .padding(12)
+              .borderRadius(12)
+              .backgroundColor(this.palette.warningTint)
+              .width('100%');
+            }
+
+            // Enable + Color + Name + Binary + Defaults
+            Column({ space: 12 }) {
+              Row() {
+                Text(hostAdminStrings(this.strings.language).agentEnabledLabel)
+                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                Toggle({ type: ToggleType.Switch, isOn: this.agent()!.enabled })
+                  .selectedColor(this.palette.switchOn)
+                  .enabled(this.online() && !this.busy)
+                  .onChange((isOn: boolean): void => {
+                    if (isOn !== this.agent()!.enabled) {
+                      void this.store.setHostAgentEnabled(this.hostId, this.agentId, isOn);
+                    }
+                  });
+              }.width('100%');
+
+              Divider().color(this.palette.lineSubtle);
+
+              Column({ space: 6 }) {
+                Row() {
+                  Text(hostAdminStrings(this.strings.language).agentRenameAction)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).layoutWeight(1);
+                  if (this.agent()!.harnessName !== undefined && this.agent()!.harnessName !== this.agent()!.name) {
+                    Text(this.agent()!.harnessName!)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }
+                }.width('100%');
+                Row({ space: 8 }) {
+                  TextInput({ text: this.nameDraft })
+                    .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                    .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink)
+                    .enabled(this.online() && !this.renameBusy)
+                    .layoutWeight(1)
+                    .onChange((v: string): void => {
+                      this.nameDraft = v;
+                      this.nameTouched = true;
+                      this.renameError = '';
+                    });
+                  Button(this.renameBusy
+                    ? hostAdminStrings(this.strings.language).loading
+                    : hostAdminStrings(this.strings.language).save)
+                    .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
+                    .fontColor(this.canSaveName() ? '#FFFFFF' : this.palette.ink3)
+                    .backgroundColor(this.canSaveName() ? this.palette.control : this.palette.subtle)
+                    .enabled(this.canSaveName())
+                    .onClick((): void => { void this.submitRename(); });
+                }.width('100%');
+                if (isAgentNameTooLong(this.nameDraft)) {
+                  Text(hostAdminStrings(this.strings.language).agentNameTooLong)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+                } else if (this.renameError.length > 0) {
+                  Text(this.renameError)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+                }
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Column({ space: 6 }) {
+                Text(hostAdminStrings(this.strings.language).agentColorLabel)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                Row({ space: 8 }) {
+                  ForEach(AGENT_DOT_COLORS, (c: AgentDotColor) => {
+                    Stack() {
+                      Column().width(22).height(22).borderRadius(11).backgroundColor(c.hex);
+                      if (this.agent()?.color === c.hex) {
+                        YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                      }
+                    }
+                    .width(26).height(26).borderRadius(13)
+                    .onClick((): void => {
+                      void this.store.setHostAgentColor(this.hostId, this.agentId, c.hex);
+                    });
+                  }, (c: AgentDotColor): string => c.id);
+                }
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Column({ space: 4 }) {
+                Text(hostAdminStrings(this.strings.language).agentBinaryPath)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                TextInput({ text: this.binaryDraft, placeholder: '/usr/local/bin/...' })
+                  .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
+                  .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
+                  .onChange((v: string): void => { this.binaryDraft = v; });
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Column({ space: 6 }) {
+                Text(providersThemesStrings(this.strings.language).agentModePickerLabel)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(['default', 'plan', 'auto', 'full'], (modeOpt: string) => {
+                    Button(modeOpt === 'default'
+                      ? (this.strings.language === 'zh-CN' ? '默认' : 'Default')
+                      : modeOpt === 'plan'
+                        ? (this.strings.language === 'zh-CN' ? '计划' : 'Plan')
+                        : modeOpt === 'auto'
+                          ? (this.strings.language === 'zh-CN' ? '自动' : 'Auto')
+                          : (this.strings.language === 'zh-CN' ? '完全权限' : 'Full'))
+                      .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
+                      .margin({ right: 6, bottom: 6 })
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontColor((this.defaultModeDraft || 'default') === modeOpt ? '#FFFFFF' : this.palette.ink2)
+                      .backgroundColor((this.defaultModeDraft || 'default') === modeOpt
+                        ? (modeOpt === 'auto' ? this.palette.violet : this.palette.control)
+                        : this.palette.subtle)
+                      .onClick((): void => {
+                        this.defaultModeDraft = modeOpt === 'default' ? '' : modeOpt;
+                      });
+                  }, (modeOpt: string): string => modeOpt);
+                }.width('100%');
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Column({ space: 4 }) {
+                Text(hostAdminStrings(this.strings.language).agentDefaultModel)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                TextInput({ text: this.defaultModelDraft, placeholder: 'auto' })
+                  .height(38).borderRadius(10).backgroundColor(this.palette.subtle)
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink)
+                  .onChange((v: string): void => { this.defaultModelDraft = v; });
+              }.alignItems(HorizontalAlign.Start).width('100%');
+
+              Button(this.busy ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
+                .width('100%').height(40).borderRadius(12)
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                .enabled(this.online() && !this.busy)
+                .onClick((): void => { void this.saveMeta(); });
+            }
+            .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line }).width('100%');
+
+            // Account section
+            if (this.agent()!.account !== undefined || this.agent()!.supportsLogout) {
+              Column({ space: 10 }) {
+                Text(hostAdminStrings(this.strings.language).agentAccountSection)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.ink3).padding({ left: 4 });
+                Column({ space: 10 }) {
+                  Row() {
+                    Column({ space: 2 }) {
+                      Text(this.agent()!.account?.signedIn
+                        ? (this.agent()!.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
+                        : hostAdminStrings(this.strings.language).agentNotSignedIn)
+                        .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                      if (this.agent()!.account?.plan !== undefined) {
+                        Text(this.agent()!.account!.plan!).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                      }
+                    }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+
+                    Button(hostAdminStrings(this.strings.language).refresh)
+                      .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                      .onClick((): void => { void this.store.refreshHostAgentAccount(this.hostId, this.agentId); });
+                  }.width('100%');
+
+                  if (this.accountEmail().length > 0) {
+                    Divider().color(this.palette.lineSubtle);
+                    Row({ space: 10 }) {
+                      Text(hostAdminStrings(this.strings.language).agentEmail)
+                        .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink);
+                      Row({ space: 6 }) {
+                        Text(this.accountEmail())
+                          .fontSize(scaledFont(14, this.store.textSizeIndex))
+                          .fontColor(this.palette.ink2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .textAlign(TextAlign.End)
+                          .layoutWeight(1);
+                        YuyuIcon({
+                          icon: this.emailCopied ? 'check' : 'copy',
+                          iconSize: 14,
+                          tint: this.emailCopied ? this.palette.success : this.palette.ink3,
+                        });
+                      }
+                      .alignItems(VerticalAlign.Center)
+                      .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding({ top: 6, bottom: 6, left: 4, right: 4 })
+                    .borderRadius(8)
+                    .stateStyles({
+                      pressed: { .backgroundColor(this.palette.hover) },
+                      normal: { .backgroundColor(Color.Transparent) },
+                    })
+                    .onClick((): void => {
+                      this.copyAccountEmail(this.accountEmail());
+                    });
+                  }
+
+                  if (this.agent()!.account?.signedIn && this.agent()!.supportsLogout) {
+                    Button(hostAdminStrings(this.strings.language).agentSignOut)
+                      .width('100%').height(38).borderRadius(10)
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+                      .onClick((): void => { void this.store.logoutHostAgent(this.hostId, this.agentId); });
+                  }
+                }
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+              .alignItems(HorizontalAlign.Start).width('100%');
+            }
+
+            // API key section
+            if (this.agent()!.supportsApiKey || this.agent()!.apiKey !== undefined) {
+              Column({ space: 8 }) {
+                Text(hostAdminStrings(this.strings.language).agentApiKeySection)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.ink3).padding({ left: 4 });
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(this.agent()!.apiKey?.set
+                      ? (this.agent()!.apiKey?.hint ?? hostAdminStrings(this.strings.language).agentApiKeySet)
+                      : hostAdminStrings(this.strings.language).agentApiKeyUnset)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    if (this.agent()!.apiKey?.env !== undefined) {
+                      Text(this.agent()!.apiKey!.env!).fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+                    }
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+
+                  Button(hostAdminStrings(this.strings.language).agentSetApiKey)
+                    .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .onClick((): void => {
+                      this.keyTargetProviderId = '';
+                      this.keyTargetTitle = `${this.agent()!.name} · ${hostAdminStrings(this.strings.language).agentApiKeySection}`;
+                      this.keyTargetEnv = this.agent()!.apiKey?.env ?? '';
+                      this.showKeySheet = true;
+                    });
+
+                  if (this.agent()!.apiKey?.set) {
+                    Button(hostAdminStrings(this.strings.language).agentClearApiKey)
+                      .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+                      .onClick((): void => { void this.store.clearHostAgentApiKey(this.hostId, this.agentId); });
+                  }
+                }
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+              .alignItems(HorizontalAlign.Start).width('100%');
+            }
+
+            // Providers section
+            if (this.agent()!.providers.length > 0) {
+              Column({ space: 8 }) {
+                Text(hostAdminStrings(this.strings.language).agentProvidersSection)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor(this.palette.ink3).padding({ left: 4 });
+                Column() {
+                  ForEach(this.agent()!.providers, (prov: AgentProviderInfo, idx: number) => {
+                    Column() {
+                      if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                      Row({ space: 8 }) {
+                        Column({ space: 2 }) {
+                          Text(prov.name).fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                          Text(prov.connected ? hostAdminStrings(this.strings.language).connected : hostAdminStrings(this.strings.language).agentApiKeyUnset)
+                            .fontSize(scaledFont(12, this.store.textSizeIndex))
+                            .fontColor(prov.connected ? this.palette.success : this.palette.ink3);
+                        }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+
+                        Button(hostAdminStrings(this.strings.language).agentSetApiKey)
+                          .height(30).padding({ left: 10, right: 10 }).borderRadius(12)
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                          .onClick((): void => {
+                            this.keyTargetProviderId = prov.id;
+                            this.keyTargetTitle = prov.name;
+                            this.keyTargetEnv = prov.apiKey?.env ?? '';
+                            this.showKeySheet = true;
+                          });
+                      }
+                      .padding({ left: 14, right: 14, top: 11, bottom: 11 }).width('100%');
+                    }
+                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.connected}`);
+                }
+                .borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+              .alignItems(HorizontalAlign.Start).width('100%');
+            }
+
+            // Claude extended thinking & Auto-compact
+            if (this.claudeSettings !== null && this.claudeSettings.rawKnown) {
+              Column({ space: 10 }) {
+                Row() {
+                  Text(hostAdminStrings(this.strings.language).agentClaudeThinking)
+                    .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.claudeSettings.alwaysThinkingEnabled === true })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      void this.store.setHostClaudeSetting(this.hostId, 'alwaysThinkingEnabled', isOn).then((cs?: ClaudeSettings): void => {
+                        if (cs !== undefined) this.claudeSettings = cs;
+                      });
+                    });
+                }.width('100%');
+
+                if (this.autoCompact !== null) {
+                  Divider().color(this.palette.lineSubtle);
+                  Row() {
+                    Text(hostAdminStrings(this.strings.language).agentAutoCompact)
+                      .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                    Toggle({ type: ToggleType.Switch, isOn: this.autoCompact.enabled })
+                      .selectedColor(this.palette.switchOn)
+                      .onChange((isOn: boolean): void => {
+                        void this.store.setHostAutoCompact(this.hostId, isOn, this.agentId).then((ac?: AutoCompactSettings): void => {
+                          if (ac !== undefined) this.autoCompact = ac;
+                        });
+                      });
+                  }.width('100%');
+
+                  if (this.autoCompact.enabled) {
+                    Row({ space: 6 }) {
+                      ForEach(COMPACT_PRESETS, (pct: number) => {
+                        Button(`${pct}%`)
+                          .height(28).padding({ left: 9, right: 9 }).borderRadius(14)
+                          .fontSize(scaledFont(12, this.store.textSizeIndex))
+                          .fontColor(this.claudeSettings?.autoCompactPercent === pct ? '#FFFFFF' : this.palette.ink2)
+                          .backgroundColor(this.claudeSettings?.autoCompactPercent === pct ? this.palette.control : this.palette.subtle)
+                          .onClick((): void => {
+                            void this.store.setHostAutoCompact(this.hostId, true, this.agentId, pct);
+                          });
+                      }, (pct: number): string => `${pct}`);
+                    }.width('100%');
+                  }
+                }
+              }
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }
+
+            // Harness Install / Update / Task Log / Uninstall
+            Column({ space: 8 }) {
+              if (this.agent()!.task !== undefined) {
+                Row({ space: 8 }) {
+                  if (this.agent()!.task!.status === 'running') {
+                    TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+                  }
+                  Text(hostAdminStrings(this.strings.language).agentViewTaskLog)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control).layoutWeight(1);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.control });
+                }
+                .padding(12).borderRadius(12).backgroundColor(this.palette.controlTint).width('100%')
+                .onClick((): void => { this.showLogSheet = true; });
+              }
+
+              if (!this.agent()!.available && !this.agent()!.custom) {
+                Button(hostAdminStrings(this.strings.language).agentInstallAction)
+                  .width('100%').height(42).borderRadius(12)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
+                  .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                  .onClick((): void => { void this.store.installHostAgentMethod(this.hostId, this.agentId); });
+              } else if (this.agent()!.updateAvailable) {
+                Row({ space: 8 }) {
+                  Button(hostAdminStrings(this.strings.language).agentUpdateAction)
+                    .height(40).borderRadius(12).layoutWeight(1)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .onClick((): void => { void this.store.updateHostAgent(this.hostId, this.agentId); });
+                  if (this.agent()!.latestVersion !== undefined) {
+                    Button(hostAdminStrings(this.strings.language).agentSkipUpdate)
+                      .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+                      .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId, this.agent()!.latestVersion!); });
+                  }
+                }.width('100%');
+              }
+
+              if (this.agent()!.custom || this.agent()!.supportsUninstall) {
+                if (this.confirmRemove) {
+                  Row({ space: 10 }) {
+                    Button(hostAdminStrings(this.strings.language).cancel)
+                      .height(38).borderRadius(10).layoutWeight(1)
+                      .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+                      .onClick((): void => { this.confirmRemove = false; });
+                    Button(this.agent()!.custom ? hostAdminStrings(this.strings.language).remove : hostAdminStrings(this.strings.language).agentUninstallAction)
+                      .height(38).borderRadius(10).layoutWeight(1)
+                      .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
+                      .onClick((): void => {
+                        if (this.agent()!.custom) {
+                          void this.store.removeHostCustomAgent(this.hostId, this.agentId).then((): void => this.onBack());
+                        } else {
+                          void this.store.uninstallHostAgent(this.hostId, this.agentId);
+                          this.confirmRemove = false;
+                        }
+                      });
+                  }.width('100%');
+                } else {
+                  Button(this.agent()!.custom
+                    ? hostAdminStrings(this.strings.language).agentRemoveCustom
+                    : hostAdminStrings(this.strings.language).agentUninstallAction)
+                    .width('100%').height(40).borderRadius(12)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+                    .onClick((): void => { this.confirmRemove = true; });
+                }
+              }
+            }
+            .width('100%');
+          }
+        }
+        .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
+        .width('100%');
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+
+      Column().width(0).height(0).bindSheet($$this.showKeySheet, this.KeySheetModal, {
+        height: SheetSize.FIT_CONTENT,
+        dragBar: true,
+        backgroundColor: this.palette.desk,
+      });
+      Column().width(0).height(0).bindSheet($$this.showLogSheet, this.LogSheetModal, {
+        height: SheetSize.LARGE,
+        dragBar: true,
+        backgroundColor: this.palette.desk,
+      });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}

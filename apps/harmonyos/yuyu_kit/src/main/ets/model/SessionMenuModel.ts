@@ -1,0 +1,890 @@
+// Pure ArkTS-compatible helpers for the Session bar menus, ported 1:1 from Kettu for iOS
+// (SessionScreen.swift, SessionBar.swift, SessionMenuParts.swift, SessionPanel.swift, SubSessions.swift, FindBar.swift).
+
+import type {
+  ArtifactSummary,
+  SessionPullRequest,
+  SessionSummary,
+  SessionThread,
+  SessionWorktree,
+  ThreadEntry,
+  WorktreeInspection,
+  WorktreeRemoveChoice,
+} from './DomainModels';
+
+export type SessionMenuLanguage = 'en' | 'zh-CN';
+
+export type SessionPanelId =
+  | 'files'
+  | 'changes'
+  | 'artifacts'
+  | 'surfaces'
+  | 'board'
+  | 'subSessions'
+  | 'requests';
+
+export interface PanelChangesBadge {
+  kind: 'none' | 'diff' | 'text';
+  insertions: number;
+  deletions: number;
+  text: string;
+}
+
+export interface PanelSubSessionsBadge {
+  waiting: number;
+  running: number;
+  total: number;
+  text: string;
+}
+
+export interface PanelArtifactsCount {
+  projectCount: number;
+  sessionCount: number;
+  badge: string;
+}
+
+export interface GitHubPrRef {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+function isWindowsPath(folder: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(folder) || folder.startsWith('\\\\');
+}
+
+function quotePosix(arg: string): string {
+  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function quoteWindows(arg: string): string {
+  return /^[\w@%+=:,./\\-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '""')}"`;
+}
+
+/** Working folder for a session: its live worktree path when set, otherwise its project path. */
+export function sessionFolderOf(summary?: SessionSummary, thread?: SessionThread): string {
+  if (isWorktreeLive(summary?.worktree) && summary?.worktree !== undefined) {
+    return summary.worktree.path;
+  }
+  if (summary?.projectPath && summary.projectPath.length > 0) {
+    return summary.projectPath;
+  }
+  return thread?.projectPath ?? '';
+}
+
+/**
+ * The command that resumes the session in its harness's own CLI, run from its folder, quoted for
+ * the host's shell by the path's form; null for a harness without one, or an added agent (`~`).
+ * Mirrors iOS `ResumeCommand.of(_:)`.
+ */
+export function resumeCommandOf(summary: SessionSummary): string | null {
+  const acpId = summary.acpSessionId;
+  if (!acpId || acpId.length === 0 || summary.agentId.includes('~')) {
+    return null;
+  }
+  const folder = sessionFolderOf(summary);
+  if (folder.length === 0) {
+    return null;
+  }
+  const windows = isWindowsPath(folder);
+  const quotedFolder = windows ? quoteWindows(folder) : quotePosix(folder);
+  const quotedId = windows ? quoteWindows(acpId) : quotePosix(acpId);
+  const cd = `${windows ? 'pushd' : 'cd'} ${quotedFolder} && `;
+  if (summary.agentId === 'claude-code') {
+    return `${cd}claude --resume ${quotedId}`;
+  }
+  if (summary.agentId === 'codex') {
+    return `${cd}codex resume ${quotedId}`;
+  }
+  return null;
+}
+
+/** Parses `https://github.com/{owner}/{repo}/pull/{number}` links for legacy single-PR summaries. */
+export function parseGitHubPrUrl(url: string): GitHubPrRef | null {
+  const match = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(url.trim());
+  if (match === null) {
+    return null;
+  }
+  const number = Number(match[3]);
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    return null;
+  }
+  return { owner: match[1], repo: match[2], number };
+}
+
+/** Pull requests listed in the title menu: `summary.prs` when present, else `summary.pr`. */
+export function menuPullRequestsOf(summary?: SessionSummary): SessionPullRequest[] {
+  if (summary === undefined) {
+    return [];
+  }
+  if (summary.prs !== undefined && summary.prs.length > 0) {
+    return summary.prs;
+  }
+  if (summary.pr !== undefined) {
+    const found = parseGitHubPrUrl(summary.pr.url);
+    if (found !== null) {
+      return [{
+        url: summary.pr.url,
+        owner: found.owner,
+        repo: found.repo,
+        number: summary.pr.number,
+        state: summary.pr.state,
+        failing: false,
+      }];
+    }
+  }
+  return [];
+}
+
+/** True when a worktree was created by Kettu and is still live on disk (not removed/gone). */
+export function isWorktreeLive(worktree?: SessionWorktree): boolean {
+  if (worktree === undefined) {
+    return false;
+  }
+  return worktree.path.length > 0 && worktree.state !== 'removed' && worktree.state !== 'gone';
+}
+
+/** True when the title menu should offer "Remove worktree…". Mirrors iOS `SessionWorktree.canRemove`. */
+export function canRemoveWorktree(worktree?: SessionWorktree): boolean {
+  if (!isWorktreeLive(worktree) || worktree === undefined) {
+    return false;
+  }
+  return worktree.state === 'ready' || worktree.state === 'setup-failed' || worktree.state === 'missing';
+}
+
+/** Mirrors iOS `WorktreeInspection.choice`. */
+export function worktreeRemoveChoice(inspected: WorktreeInspection): WorktreeRemoveChoice {
+  const clean = inspected.uncommitted === 0 && (inspected.unpushed === 0 || inspected.merged);
+  if (!clean) {
+    return 'atStake';
+  }
+  return inspected.merged && inspected.branchExists ? 'branch' : 'worktree';
+}
+
+/** Raw session ID without `<hostId>/` prefix. */
+export function rawSessionIdOf(fullOrRawId: string, hostId?: string): string {
+  if (hostId && hostId.length > 0 && fullOrRawId.startsWith(hostId + '/')) {
+    return fullOrRawId.substring(hostId.length + 1);
+  }
+  const slash = fullOrRawId.indexOf('/');
+  return slash > 0 ? fullOrRawId.substring(slash + 1) : fullOrRawId;
+}
+
+/** True when a session is actively running or starting. */
+export function isSessionRunning(summary: SessionSummary): boolean {
+  if (summary.status !== undefined) {
+    return summary.status === 'running' || summary.status === 'awaiting_permission' || summary.status === 'starting';
+  }
+  return summary.phase === 'running' || summary.needsYouReason === 'awaiting_permission';
+}
+
+/** True when a session waits for a user approval/answer. */
+export function sessionNeedsAnswer(summary: SessionSummary): boolean {
+  return summary.attention === 'permission' || summary.pendingRequestCount > 0 || summary.phase === 'needs_you';
+}
+
+/** Direct unarchived sub-agents of `sessionId`, oldest first. Mirrors `HostModel.subagents(of:)`. */
+export function directSubagentsOf(sessions: ReadonlyArray<SessionSummary>, sessionId: string): SessionSummary[] {
+  const rawParent = rawSessionIdOf(sessionId);
+  const out: SessionSummary[] = [];
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i];
+    if (s.archivedAt !== undefined || s.origin !== 'subagent') {
+      continue;
+    }
+    if (s.parentId !== undefined && rawSessionIdOf(s.parentId, s.hostId) === rawParent) {
+      out.push(s);
+    }
+  }
+  out.sort((a: SessionSummary, b: SessionSummary): number => {
+    const ca = a.createdAt ?? a.updatedAt;
+    const cb = b.createdAt ?? b.updatedAt;
+    if (ca !== cb) return ca - cb;
+    return a.id.localeCompare(b.id);
+  });
+  return out;
+}
+
+/**
+ * Unarchived sessions hanging under `sessionId`: sub-sessions at any depth (including under sub-agents)
+ * and direct sub-agents, oldest first. Mirrors iOS `HostModel.subSessionList(of:)`.
+ */
+export function subSessionListOf(sessions: ReadonlyArray<SessionSummary>, sessionId: string): SessionSummary[] {
+  const rootRaw = rawSessionIdOf(sessionId);
+  const children = new Map<string, SessionSummary[]>();
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i];
+    if (s.archivedAt !== undefined || !s.parentId) {
+      continue;
+    }
+    const pKey = rawSessionIdOf(s.parentId, s.hostId);
+    const list = children.get(pKey);
+    if (list !== undefined) {
+      list.push(s);
+    } else {
+      children.set(pKey, [s]);
+    }
+  }
+  const seen = new Set<string>([rootRaw]);
+  const below = (rawId: string): SessionSummary[] => {
+    const kids = children.get(rawId) ?? [];
+    const acc: SessionSummary[] = [];
+    for (let i = 0; i < kids.length; i++) {
+      const child = kids[i];
+      const childRaw = rawSessionIdOf(child.id, child.hostId);
+      if (seen.has(childRaw)) {
+        continue;
+      }
+      seen.add(childRaw);
+      if (child.origin !== 'subagent') {
+        acc.push(child);
+      }
+      const nested = below(childRaw);
+      for (let j = 0; j < nested.length; j++) {
+        acc.push(nested[j]);
+      }
+    }
+    return acc;
+  };
+  const result = below(rootRaw);
+  const direct = children.get(rootRaw) ?? [];
+  for (let i = 0; i < direct.length; i++) {
+    if (direct[i].origin === 'subagent') {
+      result.push(direct[i]);
+    }
+  }
+  result.sort((a: SessionSummary, b: SessionSummary): number => {
+    const ca = a.createdAt ?? a.updatedAt;
+    const cb = b.createdAt ?? b.updatedAt;
+    if (ca !== cb) return ca - cb;
+    return a.id.localeCompare(b.id);
+  });
+  return result;
+}
+
+/** Trailing value for the Changes row in the `...` panel menu. Mirrors iOS `panelValue(.changes)`. */
+export function panelChangesDisplay(
+  changedFiles: number | null,
+  insertions: number,
+  deletions: number,
+  language: SessionMenuLanguage,
+): PanelChangesBadge {
+  if (changedFiles === null) {
+    return { kind: 'none', insertions: 0, deletions: 0, text: '' };
+  }
+  if (insertions + deletions > 0) {
+    return { kind: 'diff', insertions, deletions, text: `+${insertions} −${deletions}` };
+  }
+  if (changedFiles === 0) {
+    return { kind: 'text', insertions: 0, deletions: 0, text: language === 'zh-CN' ? '没有改动' : 'No changes' };
+  }
+  return { kind: 'text', insertions: 0, deletions: 0, text: String(changedFiles) };
+}
+
+/** Trailing value for the Sub-sessions row in the `...` panel menu. Mirrors iOS `SubSessionsPanelValue`. */
+export function panelSubSessionsDisplay(
+  subSessions: ReadonlyArray<SessionSummary>,
+  language: SessionMenuLanguage,
+): PanelSubSessionsBadge {
+  let waiting = 0;
+  let running = 0;
+  for (let i = 0; i < subSessions.length; i++) {
+    const s = subSessions[i];
+    if (sessionNeedsAnswer(s)) {
+      waiting++;
+    } else if (isSessionRunning(s)) {
+      running++;
+    }
+  }
+  const total = subSessions.length;
+  if (waiting > 0) {
+    return {
+      waiting,
+      running,
+      total,
+      text: language === 'zh-CN' ? `${waiting} 个等你处理` : `${waiting} needs you`,
+    };
+  }
+  if (running > 0) {
+    return {
+      waiting,
+      running,
+      total,
+      text: language === 'zh-CN' ? `${running} 个运行中` : `${running} running`,
+    };
+  }
+  if (total > 0) {
+    return {
+      waiting,
+      running,
+      total,
+      text: language === 'zh-CN' ? `${total} 个已完成` : `${total} done`,
+    };
+  }
+  return { waiting: 0, running: 0, total: 0, text: '' };
+}
+
+/** Artifact counts for the session's project & session itself. Mirrors iOS `PanelSummary.readArtifacts`. */
+export function panelArtifactsCount(
+  artifacts: ReadonlyArray<ArtifactSummary>,
+  hostId: string,
+  projectPath: string,
+  rawSessionId: string,
+): PanelArtifactsCount {
+  if (!hostId || !projectPath) {
+    return { projectCount: 0, sessionCount: 0, badge: '' };
+  }
+  let projectCount = 0;
+  let sessionCount = 0;
+  for (let i = 0; i < artifacts.length; i++) {
+    const art = artifacts[i];
+    if (art.hostId !== hostId || art.project !== projectPath) {
+      continue;
+    }
+    projectCount++;
+    if (art.sessionId === rawSessionId) {
+      sessionCount++;
+    }
+  }
+  const shown = sessionCount > 0 ? sessionCount : projectCount;
+  return { projectCount, sessionCount, badge: shown > 0 ? String(shown) : '' };
+}
+
+/** Count of running sub-agents plus running background tasks for the Board row badge. */
+export function panelBoardRunningCount(
+  sessions: ReadonlyArray<SessionSummary>,
+  sessionId: string,
+  thread?: SessionThread,
+): number {
+  const agents = directSubagentsOf(sessions, sessionId);
+  let count = 0;
+  for (let i = 0; i < agents.length; i++) {
+    if (!sessionNeedsAnswer(agents[i]) && isSessionRunning(agents[i])) {
+      count++;
+    }
+  }
+  const bg = thread?.background ?? [];
+  for (let i = 0; i < bg.length; i++) {
+    if (bg[i].status === 'running') {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** True when the last thread entry is an error notice. Mirrors iOS `SessionScreen.endsInError`. */
+export function threadEndsInError(entries: ReadonlyArray<ThreadEntry>): boolean {
+  if (entries.length === 0) {
+    return false;
+  }
+  const last = entries[entries.length - 1];
+  return last.kind === 'notice' && last.severity === 'error';
+}
+
+/** True when Retry should be shown in the title menu. Mirrors iOS `SessionScreen.canRetry`. */
+export function canRetrySession(thread: SessionThread, connected: boolean): boolean {
+  if (!connected) {
+    return false;
+  }
+  const status = thread.status;
+  if (status === 'running' || status === 'awaiting_permission') {
+    return false;
+  }
+  return status === 'failed' || (thread.error !== undefined && thread.error.length > 0) || threadEndsInError(thread.entries);
+}
+
+/** Local loaded-thread fallback search for Find in session. Mirrors iOS `SessionFinder.loaded`. */
+export function findInLoadedEntries(entries: ReadonlyArray<ThreadEntry>, query: string): string[] {
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed.length < 2) {
+    return [];
+  }
+  const words = trimmed.split(/\s+/).filter((w: string): boolean => w.length > 0);
+  if (words.length === 0) {
+    return [];
+  }
+  const matches: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.kind !== 'user' && entry.kind !== 'assistant') {
+      continue;
+    }
+    const lower = (entry.text ?? '').toLowerCase();
+    let allFound = true;
+    for (let j = 0; j < words.length; j++) {
+      if (!lower.includes(words[j])) {
+        allFound = false;
+        break;
+      }
+    }
+    if (allFound) {
+      matches.push(entry.id);
+    }
+  }
+  return matches;
+}
+
+/** GitHub pull request state icon key matching iOS `PullRequestLook.icon`. */
+export function pullRequestIcon(state?: string): string {
+  switch (state) {
+    case 'merged': return 'merge';
+    case 'closed': return 'pr-closed';
+    case 'draft': return 'pr-draft';
+    default: return 'pr';
+  }
+}
+
+/** GitHub pull request state color matching iOS `Palette.ghOpen/ghMerged/ghClosed/ghDraft`. */
+export function pullRequestColor(state: string | undefined, isDark: boolean): string {
+  switch (state) {
+    case 'merged': return isDark ? '#A371F7' : '#8250DF';
+    case 'closed': return isDark ? '#F85149' : '#CF222E';
+    case 'draft': return isDark ? '#8B949E' : '#6E7781';
+    default: return isDark ? '#3FB950' : '#1A7F37';
+  }
+}
+
+/** GitHub pull request state display label. */
+export function pullRequestStateLabel(state: string | undefined, language: SessionMenuLanguage): string {
+  if (language === 'zh-CN') {
+    switch (state) {
+      case 'merged': return '已合并';
+      case 'closed': return '已关闭';
+      case 'draft': return '草稿';
+      default: return '开放';
+    }
+  }
+  switch (state) {
+    case 'merged': return 'merged';
+    case 'closed': return 'closed';
+    case 'draft': return 'draft';
+    default: return 'open';
+  }
+}
+
+// MARK: Session Sheets Models (Outline, Branches, Export, Delegate, Fork)
+
+export type ForkWorktreeMode = 'new' | 'same';
+
+export interface DetailedOutlineEntry {
+  pos: number;
+  entryId: string;
+  text: string;
+  title?: string;
+  body?: string;
+  at?: number;
+}
+
+export interface SessionBranchNode {
+  id: string;
+  parentId?: string;
+  label?: string;
+  preview: string;
+  previewRole: string;
+  timestamp?: number;
+  turnCount: number;
+  depth: number;
+  isLeaf: boolean;
+  isCurrent: boolean;
+  onActivePath: boolean;
+}
+
+export interface SessionBranchesResult {
+  activeLeafId?: string;
+  branchCount: number;
+  hasBranches: boolean;
+  nodes: SessionBranchNode[];
+}
+
+export interface DelegateModeOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface DelegateInheritedMode {
+  id: string;
+  name: string;
+}
+
+export interface DelegateTargetAgent {
+  id: string;
+  name: string;
+  harnessId: string;
+  harnessName: string;
+  isCurrent: boolean;
+  status: string;
+  modes: DelegateModeOption[];
+  inheritedMode?: DelegateInheritedMode;
+}
+
+export interface DelegateAgentsResult {
+  canDelegate: boolean;
+  reason?: string;
+  agents: DelegateTargetAgent[];
+}
+
+export interface RemoteDelegationRecord {
+  sessionId: string;
+  delegationId: string;
+  phase: string;
+  targetHostId?: string;
+  targetHostName: string;
+  targetHostPlatform?: string;
+  targetSessionId: string;
+  targetProjectPath?: string;
+  targetProjectName?: string;
+  targetAgentId: string;
+  targetAgentName: string;
+  targetTitle: string;
+  promptPreview?: string;
+  at?: number;
+}
+
+/**
+ * Short permission chip label for the composer bar (g3-session hi-fi parity):
+ * "Ask", "Auto-edit", "Plan", "Auto", "Bypass" (and Chinese equivalents).
+ */
+export function shortPermissionModeLabel(value: string, name: string, language: SessionMenuLanguage): string {
+  const val = value.trim().toLowerCase();
+  const label = name.trim().toLowerCase();
+  const zh = language === 'zh-CN';
+  // Match canonical mode values first so "default" + "Ask before edits" resolves to Ask, not Auto-edit.
+  if (val === 'bypasspermissions' || val === 'full' || val === 'full-access' || val === 'full_access' ||
+    val === 'yolo' || val === 'danger' || val === 'dontask') {
+    return zh ? '完全权限' : 'Bypass';
+  }
+  if (val === 'plan' || val === 'read-only' || val === 'read_only' || val === 'readonly') {
+    return zh ? '计划' : 'Plan';
+  }
+  if (val === 'acceptedits' || val === 'accept-edits' || val === 'accept_edits' ||
+    val === 'auto-edit' || val === 'auto_edit' || val === 'autoedit') {
+    return zh ? '自动编辑' : 'Auto-edit';
+  }
+  if (val === 'auto' || val === 'automatic') {
+    return zh ? '自动' : 'Auto';
+  }
+  if (val === 'default' || val === 'ask' || val === 'confirm' || val === 'standard') {
+    return zh ? '询问' : 'Ask';
+  }
+  // Fallback heuristics on display label / composite text.
+  const text = `${val} ${label}`;
+  if (text.includes('bypass') || text.includes('full access') || text.includes('full-access') ||
+    text.includes('yolo') || text.includes('danger')) {
+    return zh ? '完全权限' : 'Bypass';
+  }
+  if (text.includes('plan') || text.includes('read-only') || text.includes('read_only') || text.includes('readonly')) {
+    return zh ? '计划' : 'Plan';
+  }
+  if (text.includes('ask') || text.includes('confirm') || text.includes('default')) {
+    return zh ? '询问' : 'Ask';
+  }
+  if (text.includes('accept edit') || text.includes('auto-edit') || text.includes('auto edit') ||
+    text.includes('acceptedits') || text.includes('edit')) {
+    return zh ? '自动编辑' : 'Auto-edit';
+  }
+  if (text.includes('auto')) {
+    return zh ? '自动' : 'Auto';
+  }
+  const trimmed = name.trim();
+  return trimmed.length > 0 ? trimmed : value;
+}
+
+// MARK: Tool Short Names & MCP Server Prefix Formatting (g4-thread hi-fi parity)
+
+export interface ToolShortDisplay {
+  name: string;
+  server?: string;
+  icon: string;
+}
+
+interface YuyuToolSpec {
+  en: string;
+  zh: string;
+  icon: string;
+}
+
+function lookupKettuTool(tool: string): YuyuToolSpec | undefined {
+  switch (tool) {
+    case 'read_kettu_guide': return { en: 'Read Yuyu Code guide', zh: '阅读鱼鱼 Code 指南', icon: 'doc' };
+    case 'list_skills': return { en: 'List skills', zh: '查看技能', icon: 'sliders' };
+    case 'read_skill': return { en: 'Read skill', zh: '读取技能', icon: 'doc' };
+    case 'create_artifact': return { en: 'Create artifact', zh: '创建产物', icon: 'artifacts' };
+    case 'read_artifact': return { en: 'Read artifact', zh: '读取产物', icon: 'artifacts' };
+    case 'update_artifact': return { en: 'Update artifact', zh: '更新产物', icon: 'artifacts' };
+    case 'list_artifacts': return { en: 'List artifacts', zh: '查看产物', icon: 'artifacts' };
+    case 'get_session': return { en: 'Read session', zh: '读取会话', icon: 'chat' };
+    case 'list_sessions': return { en: 'List sessions', zh: '查看会话', icon: 'chat' };
+    case 'start_session': return { en: 'Start session', zh: '启动会话', icon: 'chat' };
+    case 'send_session': return { en: 'Send to session', zh: '发送到会话', icon: 'chat' };
+    case 'browser_navigate': return { en: 'Open page', zh: '打开页面', icon: 'browser' };
+    case 'browser_screenshot': return { en: 'Browser screenshot', zh: '网页截图', icon: 'browser' };
+    case 'browser_snapshot': return { en: 'Inspect page', zh: '检查页面', icon: 'browser' };
+    case 'browser_click': return { en: 'Click page', zh: '点击页面', icon: 'browser' };
+    case 'browser_type': return { en: 'Type in page', zh: '在页面输入', icon: 'browser' };
+    case 'computer_screenshot': return { en: 'Screen capture', zh: '截取屏幕', icon: 'computer' };
+    case 'computer_click': return { en: 'Click desktop', zh: '点击桌面', icon: 'computer' };
+    case 'computer_type': return { en: 'Type on desktop', zh: '桌面输入', icon: 'computer' };
+    case 'device_list': return { en: 'List devices', zh: '查看设备', icon: 'mobile' };
+    case 'device_screenshot': return { en: 'Device screenshot', zh: '设备截图', icon: 'mobile' };
+    case 'terminal_run': return { en: 'Run in terminal', zh: '终端执行', icon: 'terminal' };
+    case 'terminal_read': return { en: 'Read terminal', zh: '读取终端', icon: 'terminal' };
+    case 'remember': return { en: 'Remember fact', zh: '写入记忆', icon: 'memory' };
+    case 'read_memory': return { en: 'Read memory', zh: '读取记忆', icon: 'memory' };
+    case 'list_memories': return { en: 'List memories', zh: '查看记忆', icon: 'memory' };
+    case 'update_memory': return { en: 'Update memory', zh: '更新记忆', icon: 'memory' };
+    case 'forget_memory': return { en: 'Forget memory', zh: '遗忘记忆', icon: 'memory' };
+    case 'find_settings': return { en: 'Find settings', zh: '查找设置', icon: 'settings' };
+    case 'change_settings': return { en: 'Change settings', zh: '修改设置', icon: 'settings' };
+    case 'list_workflows': return { en: 'List workflows', zh: '查看工作流', icon: 'flowchart' };
+    case 'suggest_workflow': return { en: 'Suggest workflow', zh: '建议工作流', icon: 'flowchart' };
+    case 'report_step': return { en: 'Report step', zh: '汇报步骤', icon: 'flowchart' };
+    case 'pick_step_agents': return { en: 'Pick step agents', zh: '分配步骤智能体', icon: 'users' };
+    case 'request_decision': return { en: 'Ask for decision', zh: '发起方案对比', icon: 'layers' };
+    case 'request_file_access': return { en: 'Request file access', zh: '申请文件权限', icon: 'shield' };
+    case 'swarm_title': return { en: 'Name Swarm', zh: '命名 Swarm', icon: 'users' };
+    case 'swarm_add': return { en: 'Add Swarm member', zh: '添加 Swarm 成员', icon: 'users' };
+    case 'swarm_status': return { en: 'Check Swarm status', zh: '查看 Swarm 状态', icon: 'users' };
+    case 'swarm_board': return { en: 'Read Swarm board', zh: '读取 Swarm 看板', icon: 'users' };
+    case 'swarm_post': return { en: 'Post to Swarm board', zh: '发布到 Swarm 看板', icon: 'users' };
+    case 'swarm_wait': return { en: 'Wait for Swarm updates', zh: '等待 Swarm 更新', icon: 'users' };
+    case 'swarm_kill': return { en: 'Remove Swarm member', zh: '移除 Swarm 成员', icon: 'users' };
+    case 'swarm': return { en: 'Manage Swarm', zh: '管理 Swarm', icon: 'users' };
+    case 'call_kettu_tool': return { en: 'Run Yuyu Code tool', zh: '调用鱼鱼 Code 工具', icon: 'tool' };
+    case 'ssh_exec': return { en: 'Run SSH command', zh: '执行 SSH 命令', icon: 'server' };
+    case 'ssh_request_access': return { en: 'Request SSH access', zh: '申请 SSH 权限', icon: 'server' };
+    default: return undefined;
+  }
+}
+
+function humanizeSnakeCase(raw: string): string {
+  const cleaned = raw.replace(/[_-]+/g, ' ').trim();
+  if (cleaned.length === 0) return raw;
+  return cleaned.charAt(0).toUpperCase() + cleaned.substring(1);
+}
+
+/**
+ * Formats raw tool names (Kettu built-ins, `mcp__<server>__<tool>`, `<server>: <tool>`) into clean
+ * human-readable short names matching iOS `ToolName.of` & `g4-thread` hi-fi.
+ */
+export function formatToolShortName(rawTitle: string, language: SessionMenuLanguage): ToolShortDisplay {
+  const trimmed = rawTitle.trim();
+  if (trimmed.length === 0) return { name: '', icon: 'tool' };
+
+  // Pattern 1: mcp__<server>__<tool>
+  if (trimmed.startsWith('mcp__')) {
+    const rest = trimmed.substring('mcp__'.length);
+    const sep = rest.indexOf('__');
+    if (sep > 0) {
+      const server = rest.substring(0, sep);
+      const tool = rest.substring(sep + 2);
+      if (server === 'kettu') {
+        const spec = lookupKettuTool(tool);
+        if (spec !== undefined) {
+          return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
+        }
+        return { name: humanizeSnakeCase(tool), icon: 'tool' };
+      }
+      return { name: humanizeSnakeCase(tool), server, icon: 'mcp' };
+    }
+  }
+
+  // Pattern 2: kettu: <tool> / kettu_<tool>
+  if (trimmed.startsWith('kettu:') || trimmed.startsWith('kettu：')) {
+    const tool = trimmed.substring(6).trim();
+    const spec = lookupKettuTool(tool);
+    if (spec !== undefined) {
+      return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
+    }
+    return { name: humanizeSnakeCase(tool), icon: 'tool' };
+  }
+  if (trimmed.startsWith('kettu_')) {
+    const tool = trimmed.substring(6);
+    const spec = lookupKettuTool(tool);
+    if (spec !== undefined) {
+      return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
+    }
+  }
+
+  // Pattern 3: direct Kettu tool name
+  const direct = lookupKettuTool(trimmed);
+  if (direct !== undefined) {
+    return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
+  }
+
+  // Pattern 4: `<server>: <tool>` (e.g., Codex MCP naming)
+  const colon = trimmed.indexOf(':');
+  if (colon > 0 && colon < trimmed.length - 1 && !trimmed.includes('://') && !trimmed.substring(0, colon).includes(' ')) {
+    const server = trimmed.substring(0, colon).trim();
+    const tool = trimmed.substring(colon + 1).trim();
+    if (server.toLowerCase() === 'kettu') {
+      const spec = lookupKettuTool(tool);
+      if (spec !== undefined) {
+        return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
+      }
+      return { name: humanizeSnakeCase(tool), icon: 'tool' };
+    }
+    const displayTool = !tool.includes(' ') && tool.includes('_') ? humanizeSnakeCase(tool) : tool;
+    return { name: displayTool, server, icon: 'mcp' };
+  }
+
+  return { name: trimmed, icon: 'tool' };
+}
+
+// MARK: Conversation Export & Delegation Context Builders
+
+export interface ConversationExportPayload {
+  filename: string;
+  content: string;
+  messageCount: number;
+  byteLength: number;
+}
+
+function sanitizeExportFilename(title: string): string {
+  const slug = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .substring(0, 48);
+  return slug.length > 0 ? slug : 'conversation';
+}
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+export function buildConversationExportMarkdown(
+  title: string,
+  agentName: string,
+  hostName: string,
+  projectName: string,
+  entries: ReadonlyArray<ThreadEntry>,
+  language: SessionMenuLanguage,
+): ConversationExportPayload {
+  const zh = language === 'zh-CN';
+  const lines: string[] = [];
+  lines.push(`# ${title.trim().length > 0 ? title.trim() : (zh ? '会话记录' : 'Conversation')}`);
+  const meta: string[] = [];
+  if (agentName.length > 0) meta.push(agentName);
+  if (projectName.length > 0) meta.push(projectName);
+  if (hostName.length > 0) meta.push(hostName);
+  if (meta.length > 0) lines.push(`_${meta.join(' · ')}_`);
+  lines.push('');
+
+  let messages = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.kind === 'user' && entry.approval !== true) {
+      const body = (entry.text ?? '').trim();
+      if (body.length === 0) continue;
+      messages++;
+      lines.push(`## ${zh ? '你' : 'You'}`);
+      lines.push('');
+      lines.push(body);
+      lines.push('');
+    } else if (entry.kind === 'assistant') {
+      const body = (entry.text ?? '').trim();
+      if (body.length === 0) continue;
+      messages++;
+      lines.push(`## ${agentName.length > 0 ? agentName : 'Assistant'}`);
+      lines.push('');
+      lines.push(body);
+      lines.push('');
+    }
+  }
+  const content = lines.join('\n').trim() + '\n';
+  return {
+    filename: `${sanitizeExportFilename(title)}.md`,
+    content,
+    messageCount: messages,
+    byteLength: utf8ByteLength(content),
+  };
+}
+
+interface ExportJsonMessage {
+  id: string;
+  role: string;
+  text: string;
+  createdAt: number;
+}
+
+interface ExportJsonDocument {
+  version: number;
+  sessionId: string;
+  title: string;
+  agent: string;
+  host: string;
+  project: string;
+  exportedAt: number;
+  messages: ExportJsonMessage[];
+}
+
+export function buildConversationExportJson(
+  sessionId: string,
+  title: string,
+  agentName: string,
+  hostName: string,
+  projectName: string,
+  entries: ReadonlyArray<ThreadEntry>,
+  exportedAt: number = Date.now(),
+): ConversationExportPayload {
+  const messages: ExportJsonMessage[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if ((entry.kind === 'user' && entry.approval !== true) || entry.kind === 'assistant') {
+      const body = (entry.text ?? '').trim();
+      if (body.length === 0) continue;
+      messages.push({
+        id: entry.id,
+        role: entry.kind,
+        text: body,
+        createdAt: entry.createdAt,
+      });
+    }
+  }
+  const doc: ExportJsonDocument = {
+    version: 1,
+    sessionId,
+    title,
+    agent: agentName,
+    host: hostName,
+    project: projectName,
+    exportedAt,
+    messages,
+  };
+  const content = JSON.stringify(doc, null, 2) + '\n';
+  return {
+    filename: `${sanitizeExportFilename(title)}.json`,
+    content,
+    messageCount: messages.length,
+    byteLength: utf8ByteLength(content),
+  };
+}
+
+/** Builds a concise carried-context block for cross-computer delegation when the host doesn't return one. */
+export function buildDelegateCarriedContext(entries: ReadonlyArray<ThreadEntry>, maxMessages: number = 8): string {
+  const kept: string[] = [];
+  for (let i = entries.length - 1; i >= 0 && kept.length < maxMessages; i--) {
+    const e = entries[i];
+    if ((e.kind === 'user' && e.approval !== true) || e.kind === 'assistant') {
+      const raw = (e.text ?? '').trim();
+      if (raw.length === 0) continue;
+      const clipped = raw.length > 600 ? raw.substring(0, 600) + '…' : raw;
+      kept.unshift(`${e.kind === 'user' ? 'User' : 'Assistant'}: ${clipped}`);
+    }
+  }
+  return kept.join('\n\n');
+}

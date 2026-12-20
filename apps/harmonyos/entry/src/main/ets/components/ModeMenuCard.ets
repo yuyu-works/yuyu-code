@@ -1,0 +1,150 @@
+// The permission mode menu, ported from Kettu for iOS ComposerMenus.swift: a heading, then each
+// mode's icon, name and what it allows, the current one checked. Full access comes last in red.
+
+import { isBotPermissionModeAllowed } from '@yuyu/kit';
+import type { BotGrantLevel, ConfigChoice, SessionConfig } from '@yuyu/kit';
+import type { ThemePalette } from '../theme/Palette';
+import { scaledFont } from '../theme/Typography';
+import { YuyuIcon } from './YuyuIcon';
+import { MenuRule } from './ComposerParts';
+
+/** A mode's icon, from its value or name: ask, accept edits, plan, auto or full access. */
+export function modeIconOf(value: string, name: string): string {
+  const text = `${value} ${name}`.toLowerCase();
+  if (isFullAccessMode(value, name)) return 'alert';
+  if (text.includes('plan') || text.includes('read')) return 'eye';
+  if (text.includes('accept')) return 'edit';
+  if (text.includes('auto')) return 'shield-check';
+  return 'shield';
+}
+
+/** A mode that never asks, which the menu draws in red. */
+export function isFullAccessMode(value: string, name: string): boolean {
+  const text = `${value} ${name}`.toLowerCase();
+  return ['bypass', 'full', 'yolo', 'danger'].some((word: string): boolean => text.includes(word));
+}
+
+@Component
+export struct ModeMenuCard {
+  @Prop option: SessionConfig;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number = 2;
+  @Prop cardMaxHeight: number = 320;
+  @Prop heading: string = '';
+  @Prop locked: boolean = false;
+  @Prop botAgentId: string = '';
+  @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop footerNote: string = '';
+  @Prop footerActionTitle: string = '';
+  onFooterAction: () => void = () => {};
+  onPick: (value: string) => void = () => {};
+
+  private isChoiceCapped(choice: ConfigChoice): boolean {
+    if (this.botChatCeiling === '' || this.botChatCeiling === 'full') return false;
+    return !isBotPermissionModeAllowed(this.botAgentId, choice.value, this.botChatCeiling);
+  }
+
+  private plain(): ConfigChoice[] {
+    return this.option.choices.filter((choice: ConfigChoice): boolean => !isFullAccessMode(choice.value, choice.name));
+  }
+
+  private full(): ConfigChoice[] {
+    return this.option.choices.filter((choice: ConfigChoice): boolean => isFullAccessMode(choice.value, choice.name));
+  }
+
+  build() {
+    Column() {
+      Text(this.heading)
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink3)
+        .padding({ left: 12, right: 12, top: 6, bottom: 4 })
+        .width('100%');
+      Scroll() {
+        Column() {
+          ForEach(this.plain(), (choice: ConfigChoice) => {
+            this.ModeRow(choice, false);
+          }, (choice: ConfigChoice): string => choice.value);
+          if (this.full().length > 0) {
+            if (this.plain().length > 0) {
+              MenuRule({ palette: this.palette });
+            }
+            ForEach(this.full(), (choice: ConfigChoice) => {
+              this.ModeRow(choice, true);
+            }, (choice: ConfigChoice): string => choice.value);
+          }
+          if (this.footerNote.length > 0) {
+            MenuRule({ palette: this.palette });
+            Column({ space: 4 }) {
+              Text(this.footerNote)
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%');
+              if (this.footerActionTitle.length > 0) {
+                Text(this.footerActionTitle)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control)
+                  .onClick((): void => this.onFooterAction());
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 12, right: 12, top: 6, bottom: 8 });
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+      }
+      .scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: this.cardMaxHeight })
+      .width('100%');
+    }
+    .width('100%')
+    .padding(6);
+  }
+
+  @Builder
+  private ModeRow(choice: ConfigChoice, full: boolean) {
+    Row({ space: 11 }) {
+      YuyuIcon({
+        icon: modeIconOf(choice.value, choice.name),
+        iconSize: 18,
+        tint: full ? this.palette.dangerStrong : this.palette.iconInk,
+      })
+        .width(20)
+        .alignSelf(ItemAlign.Start)
+        .margin({ top: 2 });
+      Column({ space: 2 }) {
+        Text(choice.name)
+          .fontSize(scaledFont(16, this.textSizeIndex))
+          .fontWeight(this.option.value === choice.value ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(full ? this.palette.dangerStrong : this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (choice.description !== undefined && choice.description.length > 0) {
+          Text(choice.description)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(full ? this.palette.dangerStrong : this.palette.ink3)
+            .opacity(full ? 0.85 : 1);
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      if (this.isChoiceCapped(choice)) {
+        YuyuIcon({ icon: 'lock', iconSize: 14, tint: this.palette.faint });
+      } else if (this.option.value === choice.value) {
+        YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 42 })
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .backgroundColor(this.option.value === choice.value ? this.palette.hover : Color.Transparent)
+    .opacity(this.locked || this.isChoiceCapped(choice) ? 0.45 : 1)
+    .onClick(() => {
+      if (!this.locked && !this.isChoiceCapped(choice)) this.onPick(choice.value);
+    });
+  }
+}

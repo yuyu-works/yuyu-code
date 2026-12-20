@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import android.app.Activity
@@ -29,8 +30,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
@@ -92,6 +95,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
+import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -759,7 +763,7 @@ fun RemoteDesktopScreen(
 
             is RemoteDesktopSessionUiState.Phase.Restricted -> {
                 OfficialRelayRestrictedCard(
-                    p2pReason = phase.p2pReason,
+                    phase = phase,
                     onClose = ::closeSessionAndExit,
                     onRetry = { controller.reconnect(bypassBackoff = true) },
                     modifier = Modifier.align(Alignment.Center),
@@ -792,6 +796,9 @@ fun RemoteDesktopScreen(
         // 4. Collapsible Floating Dark Glass Toolbar.
         if (session.phase is RemoteDesktopSessionUiState.Phase.Live && session.viewerId != null) {
             RemoteDesktopFloatingToolbar(
+                app = app,
+                viewerId = session.viewerId,
+                isSample = host.channel is FixtureChannel,
                 expanded = toolbarExpanded,
                 onExpandedChange = { toolbarExpanded = it },
                 isMacHost = isMacHost,
@@ -845,12 +852,11 @@ private fun ConnectingOverlayCard(
 
 @Composable
 private fun OfficialRelayRestrictedCard(
-    p2pReason: P2pFailureReason?,
+    phase: RemoteDesktopSessionUiState.Phase.Restricted,
     onClose: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val diagnosis = p2pDiagnosisText(p2pReason)
     Column(
         modifier = modifier
             .widthIn(max = 360.dp)
@@ -858,6 +864,7 @@ private fun OfficialRelayRestrictedCard(
             .clip(RoundedCornerShape(20.dp))
             .background(HudGlassBg)
             .border(0.75.dp, HudGlassBorder, RoundedCornerShape(20.dp))
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -880,18 +887,16 @@ private fun OfficialRelayRestrictedCard(
             color = HudInkMuted,
             textAlign = TextAlign.Center,
         )
-        if (diagnosis != null) {
-            Text(
-                text = diagnosis,
-                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                color = AmberBannerAccent,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AmberBannerAccent.copy(alpha = 0.14f))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-        }
+        Text(
+            text = routeDiagnosisText(phase),
+            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+            color = AmberBannerAccent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(AmberBannerAccent.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1260,12 +1265,45 @@ private fun formatResolution(session: RemoteDesktopSessionUiState): String {
     return "—"
 }
 
-private fun p2pDiagnosisText(reason: P2pFailureReason?): String? = when (reason) {
+private fun routeDiagnosisText(phase: RemoteDesktopSessionUiState.Phase.Restricted): String {
+    val attempts = phase.attempts
+    val reason = phase.p2pReason
+    if (attempts == null) {
+        // The data lane can open even when the host rejects rd/control or rd/video.
+        if (phase.openedRoute != null && reason == null) {
+            return YuyuStrings.tf(
+                "The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.",
+                routeDisplayName(phase.openedRoute),
+            )
+        }
+        return p2pDiagnosisText(reason)
+    }
+    val direct = when (attempts.direct) {
+        DataLaneAttempts.Direct.NO_ADDRESS -> YuyuStrings.t("Direct skipped. The host provided no addresses.")
+        DataLaneAttempts.Direct.FILTERED -> YuyuStrings.t("Direct skipped. Only LAN addresses were available on cellular.")
+        DataLaneAttempts.Direct.TIMED_OUT -> YuyuStrings.t("The direct connection timed out.")
+        DataLaneAttempts.Direct.UNREACHABLE -> YuyuStrings.t("Direct failed. No host address was reachable.")
+        DataLaneAttempts.Direct.HANDSHAKE_FAILED -> YuyuStrings.t("Direct connected, but the secure handshake failed.")
+    }
+    val peer = when (attempts.p2p) {
+        DataLaneAttempts.P2p.NO_CONTROL -> YuyuStrings.t("P2P skipped. The control connection was offline.")
+        DataLaneAttempts.P2p.UNSUPPORTED -> YuyuStrings.t("P2P skipped. One device does not support it.")
+        DataLaneAttempts.P2p.HANDSHAKE_FAILED -> YuyuStrings.t("P2P opened, but the secure handshake failed.")
+        DataLaneAttempts.P2p.NEGOTIATION_FAILED -> p2pDiagnosisText(reason)
+    }
+    val relay = when (attempts.relay) {
+        DataLaneAttempts.Relay.NO_ROUTE -> YuyuStrings.t("Relay skipped. No supported relay was available.")
+        DataLaneAttempts.Relay.FAILED -> YuyuStrings.t("Could not connect through a supported relay.")
+    }
+    return listOf(direct, peer, relay).joinToString("\n")
+}
+
+private fun p2pDiagnosisText(reason: P2pFailureReason?): String = when (reason) {
     P2pFailureReason.SYMMETRIC_NAT -> YuyuStrings.t(
         "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching.",
     )
     P2pFailureReason.UDP_BLOCKED -> YuyuStrings.t(
-        "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received).",
+        "P2P received no STUN responses. This network may block UDP.",
     )
     P2pFailureReason.TIMEOUT -> YuyuStrings.t(
         "Direct P2P connection timed out before both sides could reach each other.",
@@ -1279,7 +1317,8 @@ private fun p2pDiagnosisText(reason: P2pFailureReason?): String? = when (reason)
     P2pFailureReason.UNSUPPORTED -> YuyuStrings.t(
         "Direct P2P is unavailable on this host or client. Update Kettu on both sides or use another direct path.",
     )
-    P2pFailureReason.CLOSED, null -> null
+    P2pFailureReason.CLOSED -> YuyuStrings.t("P2P closed before the connection was ready.")
+    null -> YuyuStrings.t("The host blocked this route without reporting direct, P2P or relay attempts.")
 }
 
 internal fun localizedNoticeMessage(code: String, rawMessage: String): String = when (code) {

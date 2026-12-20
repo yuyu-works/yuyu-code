@@ -42,6 +42,7 @@ function makeSummary(
 }
 
 async function createDispatcher(options: {
+  isOwnerDelegationSource?: (id: string) => boolean
   otherTaskKeepsEvents?: boolean
   bridge: (
     call: HostBridgeCall,
@@ -74,6 +75,7 @@ async function createDispatcher(options: {
     agents: () => [],
     localWorkingSessions: () => 0,
     sessionTitle: () => 'Origin',
+    isOwnerDelegationSource: options.isOwnerDelegationSource,
     log: () => {},
     now: options.now ?? (() => 1000),
     recordDelegation: async () => ({ entryId: 'notice' }),
@@ -263,6 +265,33 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
 
     expect(env.watching).toBe(false)
     expect(env.eventsNeededTransitions).toEqual([true, false])
+  })
+
+  it('distinguishes owner and unattended agy starts with the same remote Full access tier', async () => {
+    const starts: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
+    const env = await createDispatcher({
+      isOwnerDelegationSource: (id) => id === 'owner',
+      bridge: async (call) => {
+        if (call.kind !== 'create_session') throw new Error('Expected a session start')
+        starts.push(call)
+        return { ok: true, data: makeSummary('running', 100) }
+      },
+    })
+    for (const originSessionId of ['owner', 'routine']) {
+      await env.dispatcher.startRemoteFromTool({
+        originSessionId,
+        targetHost: REMOTE_TARGET,
+        targetProjectPath: '/repo',
+        targetProjectName: 'repo',
+        agentId: 'antigravity',
+        agentName: 'Antigravity',
+        prompt: 'Build',
+        permissionMode: 'full-access',
+        report: false,
+      })
+    }
+    expect(starts[0]!.params.remoteStartedBy?.ownerInitiated).toBe(true)
+    expect(starts[1]!.params.remoteStartedBy?.ownerInitiated).toBeUndefined()
   })
 
   it('propagates permissionMode alongside remoteStartedBy on create_session bridge calls (#6374, #6375)', async () => {

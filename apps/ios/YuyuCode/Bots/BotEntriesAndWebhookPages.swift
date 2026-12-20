@@ -403,7 +403,7 @@ struct BotChannelEntryPage: View {
           Spacer()
         }
         .swipeActions(edge: .trailing) {
-          Button("Remove", role: .destructive) {
+          SwipeButton(title: Text("Remove"), icon: .trash, color: Palette.dangerStrong) {
             Task {
               do {
                 try await host.removeBotChannelGroup(botId: bot.id, channelKey: channelKey, chatId: grp.chatId)

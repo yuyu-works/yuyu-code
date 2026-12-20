@@ -476,7 +476,7 @@ export function NewSessionView({
         </section>
       </ColumnScroller>
       {!parent && !inWorkflowMode && <StarLineSlot bridge={draftBridge} draftKey={draftKey} />}
-      <DropOverlay shown={drop.over} starting={false} agentName="" />
+      <DropOverlay shown={drop.over} starting={false} agentName="" hostId={hostId} />
     </div>
   )
 }

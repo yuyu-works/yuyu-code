@@ -1,0 +1,8 @@
+{
+  "name": "@yuyu/kit-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --import ./src/test/ts-loader.mjs --test --test-timeout=10000 --test-concurrency=3 ./src/test/*.test.mjs ../entry/src/test/*.test.mjs"
+  }
+}

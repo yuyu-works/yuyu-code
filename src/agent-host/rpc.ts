@@ -102,6 +102,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.trustGeminiFolder',
   'control.answerAsk',
   'browser.answerOrigin',
+  'browser.bind',
   'browser.tabs',
   'browser.reportTabs',
   'devices.answerAccess',

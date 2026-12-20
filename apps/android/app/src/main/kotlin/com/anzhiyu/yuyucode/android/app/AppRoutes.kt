@@ -79,6 +79,7 @@ enum class YouSubPage {
     Name,
     Connection,
     Input,
+    VoiceInput,
     Notifications,
     Appearance,
     AppIcon,

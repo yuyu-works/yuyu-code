@@ -95,6 +95,8 @@ export interface SessionTarget {
   context(): MapperContext
   /** Re-evaluate the current segment, since a background report can resume a live turn. */
   isOwnerDirect?(): boolean
+  /** Only agy may honor an owner's delegated Full access for this segment. */
+  isOwnerDelegatedFullAccess?(): boolean
   apply(output: MapperOutput): void
   /** Resolves with the user's answer; rejects with `signal.reason` once the agent withdraws it. */
   requestPermission(request: PermissionRequest, signal: AbortSignal): Promise<PermissionAnswer>

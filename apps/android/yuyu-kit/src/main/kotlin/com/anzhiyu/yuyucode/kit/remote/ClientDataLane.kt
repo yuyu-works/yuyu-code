@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.kit.remote
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +18,18 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Local results for one failed dial. These are never inferred from host error text. */
+data class DataLaneAttempts(
+    val direct: Direct,
+    val p2p: P2p,
+    val relay: Relay,
+) {
+    enum class Direct { NO_ADDRESS, FILTERED, UNREACHABLE, TIMED_OUT, HANDSHAKE_FAILED }
+    enum class P2p { NO_CONTROL, UNSUPPORTED, NEGOTIATION_FAILED, HANDSHAKE_FAILED }
+    enum class Relay { NO_ROUTE, FAILED }
+}
 
 // Independent client Data Lane (`Noise_IK` + `hello.role = "data"` + `StreamMux`) with strict
 // relay policy enforcement (`NO_OFFICIAL` for Remote Desktop), automatic direct LAN/VPN &
@@ -308,6 +318,28 @@ class ClientDataLane(
             data object Failed : DirectDialOutcome()
         }
 
+        // A TCP proxy can win a connect race and then drop the handshake. Only authenticate in
+        // parallel. Send hello on the winning transport alone, so the host opens just one lane.
+        private class AuthenticatedDirect(
+            transport: Transport,
+            val ciphers: NoiseTransportCiphers,
+        ) : Transport by transport
+
+        private suspend fun authenticate(
+            transport: Transport,
+            hostKey: ByteArray,
+            deviceKey: NoiseKeyPair,
+        ): NoiseTransportCiphers {
+            val handshake = NoiseHandshake(
+                pattern = NoisePattern.IK,
+                role = NoiseHandshake.Role.Initiator(hostKey),
+                staticKey = deviceKey,
+            )
+            transport.send(handshake.writeMessage())
+            handshake.readMessage(transport.receive())
+            return handshake.split()
+        }
+
         /**
          * Runs a `Noise_IK` handshake + `hello { role: "data" }` + `welcome` over an already-connected [transport].
          */
@@ -327,15 +359,8 @@ class ClientDataLane(
                 runCatching { transport.close() }
             }
             try {
-                val handshake = NoiseHandshake(
-                    pattern = NoisePattern.IK,
-                    role = NoiseHandshake.Role.Initiator(hostKey),
-                    staticKey = deviceKey,
-                )
-                transport.send(handshake.writeMessage())
-                val reply = transport.receive()
-                handshake.readMessage(reply)
-                val ciphers = handshake.split()
+                val ciphers = (transport as? AuthenticatedDirect)?.ciphers
+                    ?: authenticate(transport, hostKey, deviceKey)
 
                 // Independent NoiseChannel wrappers sharing separate send/receive cipher states.
                 val sendChannel = NoiseChannel(ciphers)
@@ -433,6 +458,22 @@ class ClientDataLane(
                 policy = policy,
             )
 
+            val directConnected = AtomicBoolean(false)
+            var directTimedOut = false
+            var p2pStage = if (ctx.isConnected) DataLaneAttempts.P2p.UNSUPPORTED else DataLaneAttempts.P2p.NO_CONTROL
+            var relayStage = DataLaneAttempts.Relay.NO_ROUTE
+            fun attempts() = DataLaneAttempts(
+                direct = when {
+                    directConnected.get() -> DataLaneAttempts.Direct.HANDSHAKE_FAILED
+                    directTimedOut -> DataLaneAttempts.Direct.TIMED_OUT
+                    ctx.addresses.isNotEmpty() -> DataLaneAttempts.Direct.UNREACHABLE
+                    ctx.host.addresses.isNotEmpty() -> DataLaneAttempts.Direct.FILTERED
+                    else -> DataLaneAttempts.Direct.NO_ADDRESS
+                },
+                p2p = p2pStage,
+                relay = relayStage,
+            )
+
             // Stage 1: Direct LAN / VPN addresses first.
             if (ctx.addresses.isNotEmpty()) {
                 onStage?.invoke(DialStage.DIALING_DIRECT)
@@ -444,8 +485,19 @@ class ClientDataLane(
                 try {
                     val (transport, routeKind) = dialDirectTransport(
                         addresses = ctx.addresses,
-                        connect = ctx.connect,
+                        connect = { address ->
+                            val tr = ctx.connect(address)
+                            try {
+                                currentCoroutineContext().ensureActive()
+                                directConnected.set(true)
+                                AuthenticatedDirect(tr, authenticate(tr, hostKey, key))
+                            } catch (e: Throwable) {
+                                tr.close()
+                                throw e
+                            }
+                        },
                         timeoutMs = directTimeoutMs,
+                        onTimeout = { directTimedOut = true },
                     )
                     if (!routeKind.satisfies(policy)) {
                         transport.close()
@@ -474,6 +526,7 @@ class ClientDataLane(
             // Stage 2: WebRTC P2P NAT Traversal (`kettu-data`).
             var p2pError: HostRpcException? = null
             if (ctx.isConnected && ctx.supportsP2p) {
+                p2pStage = DataLaneAttempts.P2p.NEGOTIATION_FAILED
                 try {
                     return dialP2p(
                         via = via,
@@ -482,6 +535,7 @@ class ClientDataLane(
                         deviceKey = key,
                         bypassBackoff = bypassP2pBackoff,
                         onStage = onStage,
+                        onOpened = { p2pStage = DataLaneAttempts.P2p.HANDSHAKE_FAILED },
                         onEnded = onEnded,
                     )
                 } catch (e: CancellationException) {
@@ -522,6 +576,7 @@ class ClientDataLane(
                     selection.endpoints.filter { !it.sendsToken }
                 }
                 if (dialList.isNotEmpty()) {
+                    relayStage = DataLaneAttempts.Relay.FAILED
                     onStage?.invoke(DialStage.DIALING_RELAY)
 
                     suspend fun dialRelays(
@@ -606,7 +661,9 @@ class ClientDataLane(
                 }
             }
 
-            if (p2pError != null) throw p2pError
+            if (p2pError != null) {
+                throw officialRelayRestrictedError(p2pError.p2pReason, p2pError.retryAfterMs, attempts())
+            }
             val finalSelection = relaySelection ?: resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
             val hasBlockedCloudFallback = finalSelection.excludedBlockedRelay ||
                 ctx.isOnBlockedRdRelay ||
@@ -614,6 +671,7 @@ class ClientDataLane(
             if (hasBlockedCloudFallback) {
                 throw officialRelayRestrictedError(
                     p2pReason = if (ctx.isConnected) P2pFailureReason.UNSUPPORTED else P2pFailureReason.CLOSED,
+                    attempts = attempts(),
                 )
             }
             throw HostRpcException("host_offline", "The host is unreachable.")
@@ -735,6 +793,7 @@ class ClientDataLane(
         fun officialRelayRestrictedError(
             p2pReason: P2pFailureReason? = null,
             retryAfterMs: Int? = null,
+            attempts: DataLaneAttempts? = null,
         ): HostRpcException = HostRpcException(
             code = "restricted",
             message = if (!YuyuBrand.PRO_RELAY) YuyuServiceText.desktopRestriction(chinese = false)
@@ -743,6 +802,7 @@ class ClientDataLane(
             officialRelayRestricted = true,
             p2pReason = p2pReason,
             retryAfterMs = retryAfterMs,
+            dataLaneAttempts = attempts,
         )
 
         private suspend fun dialP2p(
@@ -752,6 +812,7 @@ class ClientDataLane(
             deviceKey: NoiseKeyPair,
             bypassBackoff: Boolean,
             onStage: ((DialStage) -> Unit)?,
+            onOpened: () -> Unit,
             onEnded: (() -> Unit)?,
         ): ClientDataLane {
             if (!ctx.isConnected) {
@@ -772,6 +833,7 @@ class ClientDataLane(
                 throw officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED)
             }
 
+            onOpened()
             return try {
                 handshake(
                     transport = transport,
@@ -793,18 +855,19 @@ class ClientDataLane(
                 throw officialRelayRestrictedError(p2pReason = P2pFailureReason.CLOSED)
             } catch (_: Throwable) {
                 transport.close()
-                throw officialRelayRestrictedError(p2pReason = P2pFailureReason.ICE_FAILED)
+                throw officialRelayRestrictedError(p2pReason = P2pFailureReason.CLOSED)
             }
         }
 
         /**
-         * Races direct LAN/VPN TCP addresses concurrently and returns the fastest open transport.
+         * Returns the first direct connection to complete the supplied connect and authentication steps.
          */
         internal suspend fun dialDirectTransport(
             addresses: List<DirectAddress>,
             connect: suspend (DirectAddress) -> Transport,
             timeoutMs: Long,
             raceDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            onTimeout: () -> Unit = {},
         ): Pair<Transport, DataLaneRouteKind> {
             val total = addresses.size
             if (total <= 0) {
@@ -854,9 +917,9 @@ class ClientDataLane(
                             return@withTimeoutOrNull
                         }
                     }
-                }
+                } ?: onTimeout()
                 val chosen = winner
-                    ?: throw TransportException(TransportException.Reason.CLOSED, "Direct Data Lane timed out")
+                    ?: throw TransportException(TransportException.Reason.CLOSED, "Direct Data Lane unavailable")
                 currentCoroutineContext().ensureActive()
                 handedOff = true
                 return chosen

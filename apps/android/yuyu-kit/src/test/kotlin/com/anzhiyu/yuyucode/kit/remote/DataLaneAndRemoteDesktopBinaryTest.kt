@@ -370,6 +370,62 @@ class DataLaneAndRemoteDesktopBinaryTest {
     // ==================== Fail-Closed Official Relay Hard Ban & Full P2P Integration ====================
 
     @Test
+    fun `P2P closing after the channel opens reports a failed handshake and skips blocked relays`() = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val peerBus = LoopbackPeerBus()
+        val pipe = InMemoryTransportPair()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val relayDials = AtomicInteger()
+        launchFakeControlHost(
+            scope, pipe.right, hostKey,
+            features = setOf(DATA_LANE_FEATURE, P2PConstants.FEATURE, P2PConstants.DATA_FEATURE),
+            peerSystem = peerBus.hostSystem,
+            onDataChannelAccepted = { transport ->
+                scope.launch {
+                    transport.receive()
+                    transport.close()
+                }
+            },
+        )
+        val channel = RemoteChannel(
+            host = KnownHost(
+                name = "Workstation",
+                publicKey = hostKey.publicKey,
+                addresses = emptyList(),
+                relay = HostRelay(id = "test", urls = listOf(Relay.MAIN)),
+            ),
+            client = ClientInfo(version = "0.0.31"),
+            deviceKey = { deviceKey },
+            relay = RemoteChannel.RelayAccess(
+                main = Relay.MAIN,
+                token = { "relay-token" },
+                open = { _, _ ->
+                    check(relayDials.incrementAndGet() == 1)
+                    FakeRelaySocket(pipe.left)
+                },
+            ),
+            peers = peerBus.clientSystem,
+        )
+        try {
+            channel.start()
+            val failure = withTimeout(5_000L) {
+                while (channel.connectionState.value != ConnectionState.Online) delay(10L)
+                runCatching { ClientDataLane.dial(channel, policy = DataLaneRelayPolicy.NO_OFFICIAL) }
+                    .exceptionOrNull() as HostRpcException
+            }
+            assertTrue(failure.isOfficialRelayRestricted)
+            assertEquals(P2pFailureReason.CLOSED, failure.p2pReason)
+            assertEquals(DataLaneAttempts.P2p.HANDSHAKE_FAILED, failure.dataLaneAttempts?.p2p)
+            assertEquals(DataLaneAttempts.Relay.NO_ROUTE, failure.dataLaneAttempts?.relay)
+            assertEquals(1, relayDials.get())
+        } finally {
+            channel.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `NO_OFFICIAL policy never dials official relay and fails closed with NAT diagnostics`() = runBlocking {
         val hostKey = NoiseKeyPair.generate()
         val deviceKey = NoiseKeyPair.generate()
@@ -426,6 +482,14 @@ class DataLaneAndRemoteDesktopBinaryTest {
         assertEquals(HostRpcException.OFFICIAL_RELAY_RESTRICTED_KEY, restricted.key)
         assertTrue(restricted.isOfficialRelayRestricted)
         assertEquals(P2pFailureReason.UNSUPPORTED, restricted.p2pReason)
+        assertEquals(
+            DataLaneAttempts(
+                DataLaneAttempts.Direct.NO_ADDRESS,
+                DataLaneAttempts.P2p.UNSUPPORTED,
+                DataLaneAttempts.Relay.NO_ROUTE,
+            ),
+            restricted.dataLaneAttempts,
+        )
         // Confirm ZERO Data Lane dials ever touched the official relay.
         assertEquals(1, officialRelayDialCount.get())
 

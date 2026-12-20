@@ -700,6 +700,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   private struct State {
     var closed = false
     var receivedServerClose = false
+    var dialStages: [ClientDataLane.DialStage] = []
     var routeKind: RemoteDesktopRouteKind?
     var lane: ClientDataLane?
     var ownsLane = false
@@ -720,6 +721,11 @@ public final class RemoteDesktopBinarySession: Sendable {
     self.viewerId = viewerId
     (self.events, self.eventContinuation) = AsyncStream.makeStream(of: RemoteDesktopBinaryInbound.self)
     (self.outboundStream, self.outboundContinuation) = AsyncStream.makeStream(of: RemoteDesktopViewerToHostControl.self)
+  }
+
+  /// Kept after close for hosts that reject a stream without returning a diagnosis.
+  public var dialStages: [ClientDataLane.DialStage] {
+    state.withLock { $0.dialStages }
   }
 
   public var routeKind: RemoteDesktopRouteKind? {
@@ -813,7 +819,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       return
     }
 
-    emit(.phase(ctx.isOnBlockedRdRelay ? .p2p : .connecting, routeKind: nil))
+    emit(.phase(.connecting, routeKind: nil))
 
     let lane: ClientDataLane
     do {
@@ -823,6 +829,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         bypassP2pBackoff: params.bypassP2pBackoff,
         onStage: { [weak self] stage in
           guard let self else { return }
+          self.state.withLock { $0.dialStages.append(stage) }
           switch stage {
           case .dialingDirect, .dialingRelay:
             self.emit(.phase(.connecting, routeKind: nil))
