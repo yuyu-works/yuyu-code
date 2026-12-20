@@ -12,7 +12,6 @@ import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import BuildProfile from 'BuildProfile';
 import {
-  parseExternalDeepLink,
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
 } from '@yuyu/kit';
@@ -384,7 +383,7 @@ export default class EntryAbility extends UIAbility {
    */
   private captureIncomingWant(want: Want): void {
     const extraParams = this.extractWantStringParams(want);
-    const parsed = parseExternalDeepLink(want.uri, extraParams);
+    const parsed = notificationController.buttons.receive(want.uri, extraParams);
     if (parsed === null) {
       return;
     }

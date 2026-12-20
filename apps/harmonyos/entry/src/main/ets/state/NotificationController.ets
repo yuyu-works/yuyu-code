@@ -9,6 +9,7 @@
 // - Deterministic WantAgent deep links parsed via ExternalNavigationPlan in EntryAbility
 
 import { common, Want, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -16,17 +17,17 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   buildNotificationDeepLinkUri,
   parseHostSoundScenario,
-  permissionRiskOf,
   resolveTurnEventSoundScenario,
   resolveWaitingItemSoundScenario,
   unifiedWaitingCount,
 } from '@yuyu/kit';
 import type {
-  NotificationActionKind,
   NotificationDeepLinkParams,
   NotificationSoundScenario,
   PairingQueueNotificationSummary,
 } from '@yuyu/kit';
+import { NotificationButtons, notificationPermissionOption } from './NotificationActions';
+import type { NotificationApprovalPolicy } from './NotificationActions';
 import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
@@ -55,13 +56,11 @@ const ABILITY_NAME: string = 'EntryAbility';
 const LOG_DOMAIN: number = 0x0000;
 const LOG_TAG: string = 'YuyuNotifs';
 
-export interface LocalNotificationPrefs {
+export interface LocalNotificationPrefs extends NotificationApprovalPolicy {
   requests: boolean;
   turnEnded: boolean;
   errors: boolean;
   liveUpdates: boolean;
-  showDetails: boolean;
-  requireAuthBeforeAllow: boolean;
 }
 
 export interface NotificationSnapshot {
@@ -124,6 +123,7 @@ export function stableNotificationId(key: string): number {
 }
 
 class NotificationController {
+  readonly buttons: NotificationButtons = new NotificationButtons();
   private context: common.UIAbilityContext | undefined;
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
@@ -358,7 +358,7 @@ class NotificationController {
     const openLink: NotificationDeepLinkParams = input.isRoutine === true
       ? { kind: 'routine', hostId: input.hostId, routineId: input.routineId, sessionId: input.sessionId, notificationId: notifId }
       : { kind: 'session', hostId: input.hostId, sessionId: input.sessionId, notificationId: notifId };
-    const tapAgent = await this.createWantAgent(openLink, notifId);
+    const tapAgent = await this.createWantAgent(openLink);
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (tapAgent !== undefined) {
       buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
@@ -369,7 +369,7 @@ class NotificationController {
       hostId: input.hostId,
       sessionId: input.sessionId,
       notificationId: notifId,
-    }, notifId + 1);
+    }, 1);
     if (muteAgent !== undefined) {
       buttons.push({ title: copy.notifActionMute, wantAgent: muteAgent });
     }
@@ -452,7 +452,7 @@ class NotificationController {
     const tapAgent = await this.createWantAgent({
       kind: 'pairing_requests',
       notificationId: PAIRING_NOTIFICATION_ID,
-    }, PAIRING_NOTIFICATION_ID);
+    });
     const request: notificationManager.NotificationRequest = {
       id: PAIRING_NOTIFICATION_ID,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
@@ -493,6 +493,7 @@ class NotificationController {
   }
 
   async cancelAll(): Promise<void> {
+    this.buttons.clear();
     this.publishedWaitingIds.clear();
     this.publishedSessionKeys.clear();
     this.summaryPublished = false;
@@ -517,8 +518,6 @@ class NotificationController {
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
     const isQuestion = openReq?.kind === 'questions' && question !== undefined;
-    const permRisk = isPermission && permission !== undefined ? permissionRiskOf(permission) : 'safe';
-    const isDestructive = permRisk === 'destructive';
     const isSecretQuestion = isQuestion && question !== undefined && question.secret === true;
 
     const showDetails = this.prefs.showDetails;
@@ -555,26 +554,27 @@ class NotificationController {
     }
 
     const tapParams = this.deepLinkForNeedItem(item, notifId);
-    const tapAgent = await this.createWantAgent(tapParams, notifId);
+    const tapAgent = await this.createWantAgent(tapParams);
     const actionButtons: notificationManager.NotificationActionButton[] = [];
 
     if (isPermission && permission !== undefined) {
       // System order per g13-system & harmonyos#64: Deny FIRST, then Allow once.
-      const denyAgent = await this.createWantAgent({
-        kind: 'notification_action',
-        action: 'deny',
-        hostId: item.hostId,
-        sessionId: item.sessionId,
-        requestId: permission.requestId,
-        notificationId: notifId,
-      }, notifId + 1);
-      if (denyAgent !== undefined) {
-        actionButtons.push({ title: copy.notifActionDeny, wantAgent: denyAgent });
+      if (notificationPermissionOption(permission, 'deny', this.prefs) !== undefined) {
+        const denyAgent = await this.createWantAgent({
+          kind: 'notification_action',
+          action: 'deny',
+          hostId: item.hostId,
+          sessionId: item.sessionId,
+          requestId: permission.requestId,
+          notificationId: notifId,
+        }, 1);
+        if (denyAgent !== undefined) {
+          actionButtons.push({ title: copy.notifActionDeny, wantAgent: denyAgent });
+        }
       }
 
       // Destructive commands, redacted notifications, or auth-before-allow omit Allow once.
-      const canAllowFromShade = showDetails && !isDestructive && !this.prefs.requireAuthBeforeAllow;
-      if (canAllowFromShade) {
+      if (notificationPermissionOption(permission, 'allow', this.prefs) !== undefined) {
         const allowAgent = await this.createWantAgent({
           kind: 'notification_action',
           action: 'allow',
@@ -582,7 +582,7 @@ class NotificationController {
           sessionId: item.sessionId,
           requestId: permission.requestId,
           notificationId: notifId,
-        }, notifId + 2);
+        }, 2);
         if (allowAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionAllowOnce, wantAgent: allowAgent });
         }
@@ -603,7 +603,7 @@ class NotificationController {
           sessionId: item.sessionId,
           requestId: question.requestId,
           notificationId: notifId,
-        }, notifId + 3);
+        }, 3);
         if (replyAgent !== undefined) {
           const userInput: notificationManager.NotificationUserInput = {
             inputKey: NOTIFICATION_INLINE_REPLY_KEY,
@@ -627,7 +627,7 @@ class NotificationController {
             requestId: question.requestId,
             optionIndex: c,
             notificationId: notifId,
-          }, notifId + 4 + c);
+          }, 4 + c);
           if (choiceAgent !== undefined) {
             actionButtons.push({ title: choiceLabel, wantAgent: choiceAgent });
           }
@@ -703,7 +703,7 @@ class NotificationController {
     const overviewAgent = await this.createWantAgent({
       kind: 'overview',
       notificationId: SUMMARY_NOTIFICATION_ID,
-    }, SUMMARY_NOTIFICATION_ID);
+    });
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
       buttons.push({ title: copy.notifActionViewAll, wantAgent: overviewAgent });
@@ -767,29 +767,20 @@ class NotificationController {
 
   private async createWantAgent(
     params: NotificationDeepLinkParams,
-    requestCode: number,
+    buttonIndex: number = 0,
   ): Promise<WantAgent | undefined> {
     try {
-      const uri = buildNotificationDeepLinkUri(params);
-      const wantParams: Record<string, Object> = {};
-      if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
-      if (params.sessionId !== undefined) wantParams['kettuSessionId'] = params.sessionId;
-      if (params.entryId !== undefined) wantParams['kettuEntryId'] = params.entryId;
-      if (params.taskId !== undefined) wantParams['kettuTaskId'] = params.taskId;
-      if (params.botId !== undefined) wantParams['kettuBotId'] = params.botId;
-      if (params.chatId !== undefined) wantParams['kettuChatId'] = params.chatId;
-      if (params.routineId !== undefined) wantParams['kettuRoutineId'] = params.routineId;
-      if (params.requestId !== undefined) wantParams['kettuRequestId'] = params.requestId;
-      if (params.action !== undefined) wantParams['kettuNotifAction'] = params.action;
-      if (params.notificationId !== undefined) wantParams['kettuNotifId'] = String(params.notificationId);
-      if (params.optionIndex !== undefined) wantParams['kettuOptionIndex'] = String(params.optionIndex);
-
       const targetWant: Want = {
         bundleName: this.context?.abilityInfo?.bundleName ?? BUNDLE_NAME,
         abilityName: ABILITY_NAME,
-        uri,
-        parameters: wantParams,
       };
+      if (params.kind === 'notification_action') {
+        targetWant.parameters = this.buttons.register(util.generateRandomUUID(), params);
+      } else {
+        targetWant.uri = buildNotificationDeepLinkUri(params);
+      }
+      // Parameter-only buttons need distinct WantAgents even for adjacent notification IDs.
+      const requestCode = (params.notificationId ?? 0) * 10 + buttonIndex;
       const info: wantAgent.WantAgentInfo = {
         wants: [targetWant],
         actionType: wantAgent.OperationType.START_ABILITY,
@@ -810,6 +801,7 @@ class NotificationController {
       return true;
     } catch (err) {
       const biz = err as BusinessError;
+      if (request.id !== undefined) this.buttons.cancel(request.id);
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'publish notification %{public}d failed code %{public}d',
         request.id ?? 0, biz.code ?? 0);
       return false;
@@ -817,6 +809,7 @@ class NotificationController {
   }
 
   private async cancelById(id: number): Promise<void> {
+    this.buttons.cancel(id);
     try {
       await notificationManager.cancel(id);
     } catch {

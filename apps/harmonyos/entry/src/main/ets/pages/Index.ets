@@ -28,7 +28,6 @@ import type {
   MarketplaceSpace,
   PairingQueueNotificationSummary,
   PendingPairingCard,
-  PermissionOption,
   QuestionAnswer,
   RecordedSpan,
   Routine,
@@ -69,6 +68,7 @@ import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
+import { resolveNotificationPermission } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
@@ -1670,23 +1670,6 @@ struct Index {
     }
   }
 
-  private pickNotificationPermissionOption(
-    options: PermissionOption[],
-    allow: boolean,
-  ): PermissionOption | undefined {
-    for (let i = 0; i < options.length; i++) {
-      const opt = options[i];
-      const kind = (opt.kind ?? '').toLowerCase();
-      if (allow && (kind === 'allow_once' || kind === 'allow' || opt.tone === 'primary')) {
-        return opt;
-      }
-      if (!allow && (kind === 'reject_once' || kind === 'deny' || kind === 'reject' || opt.tone === 'danger')) {
-        return opt;
-      }
-    }
-    return undefined;
-  }
-
   private async handleNotificationActionLink(link: ExternalDeepLink): Promise<void> {
     const action = link.action ?? 'open';
     const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
@@ -1695,18 +1678,12 @@ struct Index {
       return;
     }
     if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {
-      const items = this.store.globalNeedItems();
-      const targetItem = items.find((it: NeedItem): boolean =>
-        it.sessionId === fullSessionId &&
-        (link.requestId === undefined || it.request?.id === link.requestId || it.request?.entry?.permission?.requestId === link.requestId));
-      const perm = targetItem?.request?.entry?.permission;
-      if (perm !== undefined) {
-        const chosen = this.pickNotificationPermissionOption(perm.options, action === 'allow');
-        if (chosen !== undefined) {
-          await this.store.resolvePermission(fullSessionId, perm.requestId, chosen.optionId);
-          return;
-        }
-      }
+      const resolved = await resolveNotificationPermission(
+        link, this.store.globalNeedItems(), notificationController.snapshot().prefs,
+        (sessionId: string, requestId: string, optionId: string): Promise<void> =>
+          this.store.resolvePermission(sessionId, requestId, optionId),
+      );
+      if (resolved) return;
       this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
       return;
     }
@@ -1715,7 +1692,9 @@ struct Index {
       if (replyText.length > 0) {
         const items = this.store.globalNeedItems();
         const targetItem = items.find((it: NeedItem): boolean =>
-          it.sessionId === fullSessionId && it.request?.kind === 'questions');
+          it.hostId === link.hostId && it.sessionId === fullSessionId &&
+          it.request?.kind === 'questions' && !!link.requestId &&
+          it.request.entry?.question?.requestId === link.requestId);
         const q = targetItem?.request?.entry?.question;
         if (q !== undefined) {
           const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];

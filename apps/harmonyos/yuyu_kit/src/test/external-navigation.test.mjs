@@ -1,6 +1,6 @@
 // Core state-machine unit tests for ExternalNavigationPlan:
-// contextual back-stack synthesis (g13-system backstack), deep-link & notification-action
-// URI parsing/round-tripping (harmonyos#64), unified waiting counts, and fold/tablet tier planning.
+// contextual back-stack synthesis (g13-system backstack), navigation-only
+// URI parsing and legacy notification links (harmonyos#64), unified waiting counts, and fold/tablet tier planning.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -148,41 +148,22 @@ test('backfillExternalSession and planExternalTask preserve context cleanly', ()
   assert.equal(unifiedWaitingCount(-2, -1), 0);
 });
 
-test('buildNotificationDeepLinkUri and parseExternalDeepLink round-trip notification actions, inline replies, and deep links', () => {
-  const allowUri = buildNotificationDeepLinkUri({
-    kind: 'notification_action',
-    action: 'allow',
-    hostId: 'mac-pro',
-    sessionId: 'mac-pro/sess-9',
-    requestId: 'req-42',
-    notificationId: 1007,
+test('external notification links only navigate to the session', () => {
+  const base = 'com.anzhiyu.yuyucode.harmonyos://notification-action?hostId=mac-pro&sessionId=mac-pro%2Fsess-9';
+  for (const action of ['allow', 'deny', 'reply', 'mute']) {
+    const uri = `${base}&requestId=req-42&action=${action}&notifId=1007`;
+    assert.deepEqual(parseExternalDeepLink(uri), {
+      kind: 'session', rawUri: uri, hostId: 'mac-pro', sessionId: 'mac-pro/sess-9',
+    });
+  }
+  const uri = buildNotificationDeepLinkUri({
+    kind: 'notification_action', action: 'allow', hostId: 'mac-pro',
+    sessionId: 'mac-pro/sess-9', requestId: 'req-42', notificationId: 1007,
   });
-  const parsedAllow = parseExternalDeepLink(allowUri);
-  assert.deepEqual(parsedAllow, {
-    kind: 'notification_action',
-    action: 'allow',
-    rawUri: allowUri,
-    hostId: 'mac-pro',
-    sessionId: 'mac-pro/sess-9',
-    requestId: 'req-42',
-    notificationId: 1007,
-  });
+  assert.equal(uri, 'com.anzhiyu.yuyucode.harmonyos://session?hostId=mac-pro&sessionId=mac-pro%2Fsess-9');
+});
 
-  // Inline reply text delivered via Want parameters merges with URI metadata.
-  const replyUri = buildNotificationDeepLinkUri({
-    kind: 'notification_action',
-    action: 'reply',
-    hostId: 'mac-pro',
-    sessionId: 'mac-pro/sess-9',
-    requestId: 'req-99',
-    notificationId: 1009,
-  });
-  const parsedReply = parseExternalDeepLink(replyUri, { kettuReplyText: 'Use Monday morning' });
-  assert.equal(parsedReply?.kind, 'notification_action');
-  assert.equal(parsedReply?.action, 'reply');
-  assert.equal(parsedReply?.replyText, 'Use Monday morning');
-  assert.equal(parsedReply?.requestId, 'req-99');
-
+test('buildNotificationDeepLinkUri and parseExternalDeepLink round-trip navigation targets', () => {
   // Session, routine, usage, overview, and pairing links parse deterministically.
   const sessUri = buildNotificationDeepLinkUri({
     kind: 'session',
