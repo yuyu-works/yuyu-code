@@ -2025,7 +2025,7 @@ internal fun UserMessageBubble(
                 }
                 if (text.isNotEmpty()) {
                     val annotatedBubbleText = remember(text, highlightQuery, colors.searchMark, colors.control, onLinkClick) {
-                        buildUserBubbleText(
+                        buildLinkedText(
                             text = text,
                             query = highlightQuery,
                             markColor = colors.searchMark,
@@ -3158,7 +3158,7 @@ internal fun NoticeCard(
     val description = entry.description?.takeIf { it.isNotBlank() }
     val linkedDescription = remember(description, colors.control, onLinkClick) {
         description?.let {
-            buildUserBubbleText(
+            buildLinkedText(
                 text = it,
                 query = "",
                 markColor = Color.Transparent,
@@ -5545,7 +5545,7 @@ internal fun extractPluginLinkMatches(
     return out
 }
 
-private fun buildUserBubbleText(
+internal fun buildLinkedText(
     text: String,
     query: String,
     markColor: Color,

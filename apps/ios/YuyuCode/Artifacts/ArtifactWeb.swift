@@ -244,11 +244,11 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
 
   /// A version's entry page, or one page of a canvas: an older one's by its place on the entry,
   /// a canvas document's by its own file.
-  func url(version: Int, page: CanvasPage? = nil) -> URL {
+  func url(version: Int, page: CanvasPage? = nil, path: String = ArtifactPaths.entry) -> URL {
     var components = URLComponents()
     components.scheme = ArtifactWeb.scheme
     components.host = origin
-    components.percentEncodedPath = ArtifactPaths.urlPath(version: version, path: page?.file ?? ArtifactPaths.entry)
+    components.percentEncodedPath = ArtifactPaths.urlPath(version: version, path: page?.file ?? path)
     if let page, page.file == nil {
       components.queryItems = [URLQueryItem(name: "page", value: "\(page.group).\(page.index)")]
     }

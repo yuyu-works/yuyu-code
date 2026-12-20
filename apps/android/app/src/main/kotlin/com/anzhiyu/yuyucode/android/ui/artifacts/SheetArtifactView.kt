@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -34,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -110,7 +112,8 @@ internal fun SheetArtifactView(
     val activeSheet = workbook.sheets[selectedSheetIdx.coerceIn(0, workbook.sheets.lastIndex)]
 
     val initialSelectedCell = remember(activeSheet, initialRange) {
-        val parsed = initialRange?.range?.let { Workbook.parseRange(it) }
+        val parsed = initialRange?.takeIf { it.sheet.equals(activeSheet.name, ignoreCase = true) }
+            ?.let { Workbook.parseRange(it.range) }
         if (parsed != null) SheetAddress(parsed.startRow, parsed.startCol) else null
     }
     var selectedCell by remember(selectedSheetIdx, initialRange) { mutableStateOf(initialSelectedCell) }
@@ -127,7 +130,11 @@ internal fun SheetArtifactView(
         }
     }
     val (mergeOrigins, mergeCovered) = remember(activeSheet) { activeSheet.buildMergeIndex() }
-    val hScroll = rememberScrollState()
+    val start = initialSelectedCell?.takeIf { it.row in 0 until rowCount && it.col in 0 until colCount }
+    val rows = rememberLazyListState(initialFirstVisibleItemIndex = start?.row ?: 0)
+    val hScroll = rememberScrollState(with(LocalDensity.current) {
+        sumWidths(colWidths, 0, start?.col ?: 0).roundToPx()
+    })
     val gutterWidth = 44.dp
 
     Column(modifier = modifier.background(colors.app)) {
@@ -192,6 +199,7 @@ internal fun SheetArtifactView(
 
         // Scrollable spreadsheet rows
         LazyColumn(
+            state = rows,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),

@@ -291,8 +291,7 @@ struct InboxDetailPage: View {
     let destructive = tool.effectivePermissionRisk == .destructive
 
     if let prose, !prose.isEmpty {
-      Text(verbatim: prose)
-        .font(Typography.scaled(16, relativeTo: .body))
+      reportText(prose, host: item.host)
         .foregroundStyle(Palette.ink)
         .lineSpacing(4)
         .fixedSize(horizontal: false, vertical: true)
@@ -983,8 +982,7 @@ struct InboxDetailPage: View {
             )
 
             if let context = item.context, !context.isEmpty {
-              Text(verbatim: context)
-                .font(Typography.scaled(16, relativeTo: .body))
+              reportText(context, host: host)
                 .foregroundStyle(Palette.ink)
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
@@ -997,7 +995,7 @@ struct InboxDetailPage: View {
             }
 
             if let link = item.link {
-              messageLinkCard(link: link)
+              messageLinkCard(link: link, host: host)
                 .padding(.horizontal, 16)
                 .padding(.top, 16)
             }
@@ -1123,9 +1121,24 @@ struct InboxDetailPage: View {
     .padding(.top, 16)
   }
 
-  private func messageLinkCard(link: AgentInboxLink) -> some View {
+  @ViewBuilder private func reportText(_ text: String, host: HostModel?) -> some View {
+    let font = Typography.scaled(16, relativeTo: .body)
+    if text.contains(ArtifactLink.prefix) {
+      MarkdownText(markdown: text, font: font)
+        .environment(\.artifactLinkHost, host)
+    } else {
+      Text(verbatim: text).font(font)
+    }
+  }
+
+  private func messageLinkCard(link: AgentInboxLink, host: HostModel?) -> some View {
     Button {
-      if let url = URL(string: link.url) { openURL(url) }
+      guard let url = URL(string: link.url) else { return }
+      if let artifact = ArtifactLink(url) {
+        app.openArtifact(artifact, on: host)
+      } else {
+        openURL(url)
+      }
     } label: {
       HStack(spacing: 12) {
         Image(icon: .external)
@@ -1774,8 +1787,7 @@ struct InboxDetailPage: View {
             )
 
             if let context = record.context, !context.isEmpty {
-              Text(verbatim: context)
-                .font(Typography.scaled(16, relativeTo: .body))
+              reportText(context, host: host)
                 .foregroundStyle(Palette.ink)
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
