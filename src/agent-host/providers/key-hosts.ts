@@ -72,19 +72,27 @@ export function presetOriginsOf({ endpoints, routes }: PresetAddresses): string[
 }
 
 /**
- * Whether a key may go to the addresses. All of one vendor's, as its preset lists them, are one;
- * `known` are those of the preset on another computer, which may be a newer one.
+ * Every origin a key given for `origins` may go to. All of one vendor's, as its preset lists them,
+ * are one; `known` are those of the preset on another computer, which may be a newer one.
  */
+export function allowedOrigins(
+  origins: readonly string[],
+  preset: PresetAddresses | null,
+  known: readonly string[] = [],
+): readonly string[] {
+  if (!preset || origins.length === 0) return origins
+  const vendor = [...new Set([...presetOriginsOf(preset), ...known])]
+  return origins.every((origin) => vendor.includes(origin)) ? vendor : origins
+}
+
+/** Whether a key may go to the addresses. */
 export function mayGoTo(
   origins: readonly string[],
   endpoints: ProviderEndpoints,
   preset: PresetAddresses | null,
-  known: readonly string[] = [],
+  known?: readonly string[],
 ): boolean {
-  if (isGivenFor(origins, endpoints)) return true
-  if (!preset || origins.length === 0) return false
-  const vendor = [...presetOriginsOf(preset), ...known]
-  return origins.every((origin) => vendor.includes(origin)) && isGivenFor(vendor, endpoints)
+  return isGivenFor(allowedOrigins(origins, preset, known), endpoints)
 }
 
 /** A reader with no fixed URL only queries the provider's own endpoints. */

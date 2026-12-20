@@ -276,6 +276,8 @@ export interface ModelProvider {
   /** Client views replace credentials with LEFT_OUT. Send it back unchanged to keep a value. */
   headers: Record<string, string>
   key: ProviderKeySummary
+  /** yuyu: Where the key and headers in use may go. Older hosts leave it out. */
+  credentialOrigins?: readonly string[]
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
