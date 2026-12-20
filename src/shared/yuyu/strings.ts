@@ -72,7 +72,7 @@ export const YUYU_STRINGS: Strings = {
         },
     bots: {
       ...monsterLabels('en'),
-      'avatar.subtitle': 'Choose a monster or a plush blob, a monogram, or a custom square image',
+      'avatar.subtitle': 'A character, a monogram, or your own square image',
       'avatar.tabPresets': 'Characters',
       'manage.webhookSignInHint':
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
