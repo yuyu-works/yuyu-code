@@ -569,6 +569,12 @@ final class RemoteDesktopStream {
       enqueueInput(.key(code: code, action: .press, modifiers: mods))
       return
     }
+    sendLiteralText(text)
+  }
+
+  /// Dictation is always text, even with a sticky shortcut modifier.
+  func sendLiteralText(_ text: String) {
+    guard canControl, !text.isEmpty else { return }
     let pieces = MobileDeviceFlow.textPieces(text)
     if pieces.isEmpty {
       enqueueInput(.text(text))

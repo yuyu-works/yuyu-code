@@ -92,6 +92,7 @@
       case "relay": app.open(.you(.connection))
       case "lock": app.open(.you(.lock))
       case "input": app.open(.you(.input))
+      case "voice": app.open(.you(.voice))
       case "appearance": app.open(.you(.appearance))
       case "appicon": app.open(.you(.appIcon))
       case "storage": app.open(.you(.storage))

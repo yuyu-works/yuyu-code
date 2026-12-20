@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A settings page Search can find: this device's own pages, and the sections of each computer's
 /// settings the app shows. No host lists its settings to a device, so the app keeps this index of
@@ -47,6 +47,11 @@ struct SettingsEntry: Identifiable {
         id: "input", title: String(localized: "Input"),
         detail: String(localized: "Return key and sending while a turn runs"), icon: .keyboard,
         target: .route(.you(.input))),
+      .init(
+        id: "voice", title: String(localized: "Voice input", table: "Yuyu"),
+        detail: String(localized: "Speech recognition engine and Volcengine API credentials", table: "Yuyu"),
+        icon: .mic,
+        target: .route(.you(.voice))),
       .init(
         id: "appearance", title: String(localized: "Appearance"),
         detail: String(localized: "Theme, color mode and text size"), icon: .appearance,

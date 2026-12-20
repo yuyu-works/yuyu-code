@@ -558,6 +558,8 @@
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Yuyu Code saves images from conversations and files, pages you export as pictures, and device screenshots and recordings to your photos.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Yuyu Code uses Face ID to make sure it is you before it opens a terminal or allows an agent request.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Yuyu Code connects straight to your computers on this network or your VPN.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Yuyu Code uses the microphone for voice input when dictating messages or sending text to Remote Desktop.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Yuyu Code uses speech recognition to turn your voice into text in messages and Remote Desktop.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -596,6 +598,8 @@
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Yuyu Code saves images from conversations and files, pages you export as pictures, and device screenshots and recordings to your photos.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Yuyu Code uses Face ID to make sure it is you before it opens a terminal or allows an agent request.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Yuyu Code connects straight to your computers on this network or your VPN.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Yuyu Code uses the microphone for voice input when dictating messages or sending text to Remote Desktop.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Yuyu Code uses speech recognition to turn your voice into text in messages and Remote Desktop.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

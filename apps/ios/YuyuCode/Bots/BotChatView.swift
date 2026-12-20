@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// 指向指定 Home Host 上某个 Bot 的导航标识符（统一推入方案 C 的 `BotPage`）。
 struct BotRef: Hashable, Codable {
@@ -42,6 +42,7 @@ struct BotChatView: View {
   @State private var selectedWaitingId: String?
   @State private var messageInstead = false
   @State private var firstDraft = ""
+  @State private var firstVoice = VoiceInputController()
   @State private var firstAttachments: DraftAttachments?
   @State private var firstChoosingPhotos = false
   @State private var firstTakingPhoto = false
@@ -838,102 +839,160 @@ struct BotChatView: View {
           )
           .padding(.horizontal, 8)
         }
-        Group {
-          if connected {
-            PlainTextEditor(
-              placeholder: placeholderText,
-              text: $firstDraft,
-              lines: 2...6,
-              isFocused: $firstFocused,
-              style: .callout,
-              onPaste: { text in
-                (text as NSString).length > Self.pastedTextChars
-                  && (activeFirstAttachments?.attachPastedText(text) ?? false)
-              },
-              returnToSend: returnToSend,
-              canSubmit: canSend,
-              onSubmit: { sendFirstMessage(bot: bot, text: trimmed) }
-            )
-          } else {
-            Text("You can send when \(host.displayName) is back")
-              .font(.callout)
-              .foregroundStyle(Palette.faint)
-              .lineLimit(2, reservesSpace: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
-        }
-        .padding(.horizontal, 8)
-
-        HStack(spacing: 6) {
-          AttachMenu(
-            attachments: attachments,
-            commands: [],
-            addCommand: { _ in },
-            choosePhotos: { firstChoosingPhotos = true },
-            takePhoto: { firstTakingPhoto = true },
-            chooseFiles: { firstChoosingFiles = true },
-            quickDispatch: header.onQuickDispatch
+        if case .error(let issue) = firstVoice.phase {
+          VoiceErrorBanner(
+            issue: issue,
+            onFallbackToSystem: {
+              firstVoice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            },
+            onOpenVoiceSettings: {
+              firstVoice.dismissError()
+              app.open(.you(.voice))
+            },
+            onDismiss: { firstVoice.dismissError() }
           )
-          .layoutPriority(3)
-          .disabled(!connected)
-          .opacity(connected ? 1 : 0.38)
-
-          if let modeOption {
-            Button {
-              toggleFirstCard(.mode, for: bot)
-            } label: {
-              ViewThatFits(in: .horizontal) {
-                ModeChipLabel(mode: modeOption)
-                ModeChipLabel(mode: modeOption, compact: true)
+          .padding(.horizontal, 6)
+        }
+        if firstVoice.phase.isActive {
+          let hasAnyText =
+            !firstVoice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          VoiceRecordingBar(
+            controller: firstVoice,
+            canSendDirectly: connected && attachmentsReady && !sendingFirst && hasAnyText,
+            onCancel: { firstVoice.cancel() },
+            onDoneToDraft: {
+              Task { @MainActor in
+                let text = await firstVoice.finish()
+                guard !text.isEmpty else { return }
+                firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text
+                firstFocused = true
+              }
+            },
+            onDirectSend: {
+              Task { @MainActor in
+                let text = await firstVoice.finish()
+                guard !text.isEmpty else { return }
+                firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text
+                let nextTrimmed = firstDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if connected && !sendingFirst && (attachments?.isReady ?? true) && !nextTrimmed.isEmpty {
+                  sendFirstMessage(bot: bot, text: nextTrimmed)
+                }
               }
             }
-            .buttonStyle(ComposerChipStyle(filled: true, open: firstCard == .mode))
-            .layoutPriority(1)
-            .disabled(!connected)
-            .opacity(connected ? 1 : 0.38)
-            .accessibilityLabel(Text("Mode, \(modeOption.valueName)"))
-          }
-
-          Spacer(minLength: 0)
-
-          Button {
-            toggleFirstCard(.model, for: bot)
-          } label: {
-            ModelChipLabel(
-              agentId: agentId,
-              options: options,
-              fallback: host.agentName(agentId),
-              online: connected
-            )
-          }
-          .buttonStyle(ComposerChipStyle(open: firstCard == .model, inset: 10))
-          .layoutPriority(2)
-          .disabled(!connected)
-          .opacity(connected ? 1 : 0.38)
-          .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agentId)))
-
-          Button {
-            sendFirstMessage(bot: bot, text: trimmed)
-          } label: {
-            if sendingFirst {
-              DotMatrix(phase: .chase, size: 16, tint: Palette.primaryInk)
-                .frame(width: 34, height: 34)
+          )
+        } else {
+          Group {
+            if connected {
+              PlainTextEditor(
+                placeholder: placeholderText,
+                text: $firstDraft,
+                lines: 2...6,
+                isFocused: $firstFocused,
+                style: .callout,
+                onPaste: { text in
+                  (text as NSString).length > Self.pastedTextChars
+                    && (activeFirstAttachments?.attachPastedText(text) ?? false)
+                },
+                returnToSend: returnToSend,
+                canSubmit: canSend,
+                onSubmit: { sendFirstMessage(bot: bot, text: trimmed) }
+              )
             } else {
-              SendFace(face: canSend ? .send : .idle)
+              Text("You can send when \(host.displayName) is back")
+                .font(.callout)
+                .foregroundStyle(Palette.faint)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
           }
-          .buttonStyle(.plain)
-          .disabled(!canSend)
-          .opacity(connected ? 1 : 0.38)
-          .accessibilityLabel("Send")
+          .padding(.horizontal, 8)
+
+          HStack(spacing: 6) {
+            AttachMenu(
+              attachments: attachments,
+              commands: [],
+              addCommand: { _ in },
+              choosePhotos: { firstChoosingPhotos = true },
+              takePhoto: { firstTakingPhoto = true },
+              chooseFiles: { firstChoosingFiles = true },
+              quickDispatch: header.onQuickDispatch
+            )
+            .layoutPriority(3)
+            .disabled(!connected)
+            .opacity(connected ? 1 : 0.38)
+
+            if let modeOption {
+              Button {
+                toggleFirstCard(.mode, for: bot)
+              } label: {
+                ViewThatFits(in: .horizontal) {
+                  ModeChipLabel(mode: modeOption)
+                  ModeChipLabel(mode: modeOption, compact: true)
+                }
+              }
+              .buttonStyle(ComposerChipStyle(filled: true, open: firstCard == .mode))
+              .layoutPriority(1)
+              .disabled(!connected)
+              .opacity(connected ? 1 : 0.38)
+              .accessibilityLabel(Text("Mode, \(modeOption.valueName)"))
+            }
+
+            Spacer(minLength: 0)
+
+            Button {
+              toggleFirstCard(.model, for: bot)
+            } label: {
+              ModelChipLabel(
+                agentId: agentId,
+                options: options,
+                fallback: host.agentName(agentId),
+                online: connected
+              )
+            }
+            .buttonStyle(ComposerChipStyle(open: firstCard == .model, inset: 10))
+            .layoutPriority(2)
+            .disabled(!connected)
+            .opacity(connected ? 1 : 0.38)
+            .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agentId)))
+
+            VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
+              firstFocused = false
+              firstVoice.start(appLanguage: app.language, isSample: app.isSample)
+            }
+
+            Button {
+              sendFirstMessage(bot: bot, text: trimmed)
+            } label: {
+              if sendingFirst {
+                DotMatrix(phase: .chase, size: 16, tint: Palette.primaryInk)
+                  .frame(width: 34, height: 34)
+              } else {
+                SendFace(face: canSend ? .send : .idle)
+              }
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .opacity(connected ? 1 : 0.38)
+            .accessibilityLabel("Send")
+          }
+          .onGeometryChange(for: CGFloat?.self) {
+            let frame = $0.frame(in: .named(ComposerCard.space))
+            return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+          } action: { top in
+            guard let top, GeometrySafety.valueChangedMeaningfully(from: firstControlTop, to: top) else { return }
+            firstControlTop = top
+          }
         }
-        .onGeometryChange(for: CGFloat?.self) {
-          let frame = $0.frame(in: .named(ComposerCard.space))
-          return GeometrySafety.isValidRect(frame) ? frame.minY : nil
-        } action: { top in
-          guard let top, GeometrySafety.valueChangedMeaningfully(from: firstControlTop, to: top) else { return }
-          firstControlTop = top
+      }
+      .voiceAppleServerConsent(firstVoice)
+      .onAppear {
+        firstVoice.onAutoFinish = { text in
+          firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text
         }
+      }
+      .onDisappear {
+        firstVoice.onAutoFinish = nil
+        firstVoice.cancel()
       }
     } row: {
       HostIcon(host.info, size: 14, relativeTo: .footnote)
