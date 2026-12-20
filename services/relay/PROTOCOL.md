@@ -419,14 +419,15 @@ accounts use the same rules. The request parameter alone grants nothing.
   renews on its own connect socket. Send `{"type":"token","token":"<kr2>"}` before
   expiry, preserving each login, account, node and generation. No expiry grace.
   Close on expiry, failed renewal, either family's revocation or loss of policy.
-  Host authorization failures use 4401, device failures 4403.
+  Host authorization failures use 4401, device failures 4403. A device whose host
+  disappears or loses authorization sees 4404.
 - A pending or joined pair occupies one slot until it ends. A registration or accept
   socket takes no additional slot. Inside the encrypted data connection the peers
   enforce pairing, one prepared viewer and only its control and video streams.
   The relay cannot inspect the ciphertext. Close the registration after the last
   viewer or preparation timeout. Keep ordinary traffic separate.
-- Reject a new pair with WebSocket **4431** for the account limit or **4430** for
-  aggregate bandwidth pressure. Keep 4429 distinct. Do not automatically retry a
+- Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
+  **4430** (`rd_bandwidth`) for aggregate bandwidth pressure. Keep 4429 distinct. Do not automatically retry a
   capacity refusal. Share one egress budget across both directions and all pairs
   under the existing whole-node budget, allowing 5% overhead. At 95% utilization
   over five seconds stop admitting pairs until below 90% for five seconds.
@@ -454,6 +455,8 @@ Never extend this lease using the ordinary offline allowance. Compute Mbps as
 the same boot with nondecreasing counters. Report no account or device identifiers.
 
 [Signed examples](internal/node/testdata/rd.json) use synthetic identities and limits.
+Run `go test -race -count=1 -run ^TestRDWire$ ./internal/node` with `RD_TEST_VECTOR`
+set to an independently generated fixture in the same format to check interoperability.
 
 ## Signed region catalog (`GET /v1/regions`)
 
