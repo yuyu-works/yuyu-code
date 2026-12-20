@@ -1403,6 +1403,7 @@ internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.R
 internal fun routeDiagnosisText(
     phase: RemoteDesktopSessionUiState.Phase.Restricted,
     localBlock: LocalRelayBlock? = null,
+    includeRelay: Boolean = true,
 ): String {
     val attempts = phase.attempts
     val reason = phase.p2pReason
@@ -1429,6 +1430,7 @@ internal fun routeDiagnosisText(
         DataLaneAttempts.P2p.HANDSHAKE_FAILED -> YuyuStrings.t("P2P opened, but the secure handshake failed.")
         DataLaneAttempts.P2p.NEGOTIATION_FAILED -> p2pDiagnosisText(reason ?: P2pFailureReason.ICE_FAILED)
     }
+    if (!includeRelay) return "$direct\n$peer"
     val node = attempts.nodeName ?: YuyuNodes.sponsoredNode()
     val relay = when (attempts.relay) {
         DataLaneAttempts.Relay.NO_ROUTE -> when (localBlock) {

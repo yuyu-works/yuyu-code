@@ -230,10 +230,14 @@ internal class ComputerWindowStream(
         fun failed(error: Exception) {
             if (error is CancellationException && !jobs.isActive || current !== this || closing) return
             val failure = error as? HostRpcException
+            val reason = failure?.computerLiveReason ?: if (error is ComputerLiveException) "capture_failed" else "host_offline"
             val diagnosis = failure?.dataLaneAttempts?.let {
-                routeDiagnosisText(RemoteDesktopSessionUiState.Phase.Restricted(attempts = it, p2pReason = failure.p2pReason))
+                routeDiagnosisText(
+                    RemoteDesktopSessionUiState.Phase.Restricted(attempts = it, p2pReason = failure.p2pReason),
+                    includeRelay = reason != "relay_restricted",
+                )
             }
-            stop(failure?.computerLiveReason ?: if (error is ComputerLiveException) "capture_failed" else "host_offline", diagnosis)
+            stop(reason, diagnosis)
         }
 
         fun closed(error: HostRpcException?) {

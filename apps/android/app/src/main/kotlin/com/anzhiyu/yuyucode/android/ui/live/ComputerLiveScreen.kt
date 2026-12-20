@@ -380,6 +380,8 @@ internal fun ColumnScope.ActiveComputerWindow(
     val activeApp = computer.app?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("an app")
     val picture = window.picture
     val held = window.hasControl || computer.heldByYou
+    val canTakeOver = picture != null && window.canTakeOver
+    val pausedWithoutControl = held && !window.hasControl
     val control = if (held) SurfaceControlState.YOU else SurfaceControlState.AGENT
     val actionLabel = when (computer.action) {
         "read" -> YuyuStrings.t("Reading window")
@@ -540,11 +542,6 @@ internal fun ColumnScope.ActiveComputerWindow(
     }
     if (window.hasControl && picture != null) {
         WindowInput(picture, window.canType && !busy, onType)
-    } else if (held && picture != null && window.canTakeOver) {
-        YuyuButton(
-            text = YuyuStrings.t("Take over"), icon = YuyuIcon.Hand, enabled = !busy,
-            onClick = { onTakeOver(picture) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        )
     }
     SurfaceOperatorCard(
         control = control,
@@ -554,6 +551,10 @@ internal fun ColumnScope.ActiveComputerWindow(
             else -> YuyuStrings.tf("%@ is using %@", agentName, activeApp)
         },
         subtitle = when {
+            pausedWithoutControl -> YuyuStrings.tf(
+                "%@ is waiting. Hand back to let the agent continue, or take over again.",
+                agentName,
+            )
             held -> YuyuStrings.t("Tap Hand back when you're done")
             window.pending -> YuyuStrings.t("Waiting for control…")
             picture == null -> YuyuStrings.t("Takeover requires a current window image")
@@ -562,7 +563,8 @@ internal fun ColumnScope.ActiveComputerWindow(
         },
         stopLabel = YuyuStrings.t("Stop using"),
         busy = busy,
-        canTakeOver = picture != null && window.canTakeOver,
+        canTakeOver = canTakeOver,
+        showTakeOverWhilePaused = pausedWithoutControl,
         onStop = { onRelease(false) },
         onTakeOver = { picture?.let(onTakeOver) },
         onHandBack = { onRelease(true) },
@@ -588,13 +590,31 @@ private fun WindowNotice(window: WindowState, busy: Boolean, onRefresh: () -> Un
             Spacer(Modifier.height(8.dp))
             Text(window.message, style = YuyuType.body, color = colors.ink2)
         }
-        window.diagnosis?.let {
+        if (window.reason != "relay_restricted" && window.diagnosis != null) {
             Spacer(Modifier.height(8.dp))
-            Text(it, style = YuyuType.facts, color = colors.ink3)
+            Text(window.diagnosis, style = YuyuType.facts, color = colors.ink3)
         }
         window.reason?.let {
             Spacer(Modifier.height(6.dp))
             Text(it, style = YuyuType.tag, color = colors.ink3)
+        }
+        if (window.reason == "relay_restricted" && window.diagnosis != null) {
+            var expanded by remember(window.diagnosis) { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(YuyuStrings.t("Stream diagnostics"), style = YuyuType.buttonSmall, color = colors.control)
+                YuyuIconView(
+                    icon = if (expanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,
+                    size = 13.dp, tint = colors.control,
+                )
+            }
+            if (expanded) Text(window.diagnosis, style = YuyuType.facts, color = colors.ink3)
         }
         if (window.failed && window.retryable && !busy) {
             Spacer(Modifier.height(12.dp))

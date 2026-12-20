@@ -367,10 +367,14 @@ function brandTable(source) {
     ],
     // Single-window streaming, matching the Computer page on iOS.
     ['Takeover requires a current window image', '收到最新窗口画面后才能接管'],
+    [
+      '%@ is waiting. Hand back to let the agent continue, or take over again.',
+      '%@ 在等你：交还让它继续，或再次接管',
+    ],
     ['The computer did not respond in time. Try again.', '电脑未及时响应，请重试。'],
     ['The agent hasn’t selected a window yet.', '智能体还没选定窗口。'],
     ['The computer is no longer in use.', '当前没有使用电脑。'],
-    ['No new picture arrived. Refresh the window.', '未能及时收到画面，请刷新窗口。'],
+    ['No new picture arrived. Try again.', '未能及时收到画面，请重试。'],
     [
       'Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.',
       '当前只连上官方中继，不能传窗口画面。可试同一局域网或 VPN。',
