@@ -1354,6 +1354,7 @@ struct Index {
     };
     this.store.loadAppearance();
     this.syncStatusBar();
+    this.store.setDesktopLocked(this.security.locked);
     this.syncHostForeground();
     this.syncActiveMainTab();
     this.syncHostNetwork();
@@ -1401,6 +1402,7 @@ struct Index {
   }
 
   onSecurityChange(): void {
+    this.store.setDesktopLocked(this.security.locked);
     this.syncActiveMainTab();
     if (!this.security.locked) {
       this.consumePairingLink();

@@ -290,6 +290,7 @@ function storeFixture() {
     static async loadPairedHosts() { return []; }
     static async forgetHost() {}
     setForeground() {}
+    setDesktopLocked(locked) { this.desktopLocked = locked; }
     networkChanged() {}
     accountChanged() { this.accountChanges = (this.accountChanges ?? 0) + 1; }
     relayChanged() {}
@@ -678,6 +679,11 @@ test('desktop binding only delegates to the foreground online host', () => {
   f.store.savedHosts.set(h.host.id, h.host);
   f.store.hosts = [{ id: h.host.id, signal: 'connected' }];
   assert.equal(open(), binding);
+  f.store.setDesktopLocked(true);
+  assert.equal(h.link.desktopLocked, true);
+  assert.equal(open(), undefined);
+  f.store.setDesktopLocked(false);
+  assert.equal(h.link.desktopLocked, false);
   f.store.setForeground(false);
   assert.equal(open(), undefined);
   f.store.setForeground(true);

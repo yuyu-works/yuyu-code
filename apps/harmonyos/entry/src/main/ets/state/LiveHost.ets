@@ -55,6 +55,7 @@ export class LiveHost {
   private attachState: 'idle' | 'checking' | 'verified' | 'sent' = 'idle';
   private link: HostLink | null = null;
   private foreground: boolean = true;
+  private desktopLocked: boolean = false;
   private cellularOnly: boolean = false;
   private generation: number = 0;
   private busy: boolean = false;
@@ -206,6 +207,7 @@ export class LiveHost {
         },
       }, new HarmonyChannelCompression(), peers);
       this.link = link;
+      link.setDesktopLocked(this.desktopLocked);
       link.setForeground(this.foreground);
       link.networkChanged(this.cellularOnly);
       link.start(host, key);
@@ -316,6 +318,11 @@ export class LiveHost {
   async openPeerData(signal?: CancelSignal, bypassBackoff: boolean = false): Promise<FrameTransport> {
     if (this.link === null) throw new P2pPunchError('closed');
     return this.link.openPeerData(signal, bypassBackoff);
+  }
+
+  setDesktopLocked(locked: boolean): void {
+    this.desktopLocked = locked;
+    this.link?.setDesktopLocked(locked);
   }
 
   setForeground(foreground: boolean): void {

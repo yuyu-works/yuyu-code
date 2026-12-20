@@ -97,6 +97,7 @@ export class HostLink {
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private resumeExpiresAt: number = 0;
   private foreground: boolean = true;
+  private desktopLocked = false;
   private cellularOnly: boolean = false;
   private stopped: boolean = false;
   private welcomed: boolean = false;
@@ -184,7 +185,7 @@ export class HostLink {
   async openPeerData(signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
     const link = this.connection;
     if (!link || link.failure !== null || !this.welcomed || this.moving || this.stopped || !this.foreground ||
-      signal?.aborted) throw new P2pPunchError('closed');
+      this.desktopLocked || signal?.aborted) throw new P2pPunchError('closed');
     if (!this.peerSystem || !link.welcomeFeatures.includes(P2P_DATA_FEATURE)) throw new P2pPunchError('unsupported');
     if (!this.peer) {
       const offer: PeerOffer = new PeerOffer({
@@ -212,7 +213,8 @@ export class HostLink {
     const host = this.host;
     const key = this.key;
     if (this.desktop || !host || host.id !== hostId || !key || !connection || connection.failure !== null ||
-      !this.welcomed || this.stopped || this.moving || !this.foreground || this.belongsElsewhere()) return undefined;
+      !this.welcomed || this.stopped || this.moving || !this.foreground || this.desktopLocked ||
+      this.belongsElsewhere()) return undefined;
     const features = connection.welcomeFeatures;
     const snapshot: PairedHost = {
       id: host.id, hostKey: host.hostKey, name: host.name, platform: host.platform, version: host.version,
@@ -357,6 +359,11 @@ export class HostLink {
       this.requests.set(id, { message, upload: upload?.slice(), wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
+  }
+
+  setDesktopLocked(locked: boolean): void {
+    this.desktopLocked = locked;
+    if (locked) this.retireDesktop();
   }
 
   setForeground(foreground: boolean): void {

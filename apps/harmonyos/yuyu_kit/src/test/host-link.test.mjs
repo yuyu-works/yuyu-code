@@ -141,6 +141,42 @@ test('peer signaling stays on encrypted control, counts for resume and opens a s
   assert.ok(peer.isClosed && data.isClosed && lane.closed);
 });
 
+test('a foreground lock stops peer traffic and requires a new viewer after unlock', async t => {
+  const system = peerSystem();
+  const { link, rounds, host } = await fixture(t, peerWelcome, {}, system);
+  let ends = 0;
+  const bind = () => link.desktopConnection(host.id, () => {}, () => { ends++; });
+  const binding = bind();
+  const opening = binding.options.openPeer(undefined, true);
+  await until(() => rounds[0].messages.some(m => m.type === 'p2p.offer'));
+  const { id } = rounds[0].messages.find(m => m.type === 'p2p.offer');
+  const peer = system.peers[0];
+  await rounds[0].send({ type: 'p2p.answer', id, sdp });
+  await until(() => peer.answers.length > 0);
+  const data = peer.channels[0];
+  data.open();
+  const transport = await opening;
+  const late = data.events;
+  let received = 0;
+  transport.onFrame(() => { received++; });
+  late.onMessage(Uint8Array.of(1));
+  await transport.send(Uint8Array.of(2));
+  link.setDesktopLocked(true);
+  assert.ok(peer.isClosed && data.isClosed && binding.options.signal.aborted);
+  late.onMessage(Uint8Array.of(3));
+  await assert.rejects(transport.send(Uint8Array.of(4)));
+  await assert.rejects(link.openPeerData(), { reason: 'closed' });
+  assert.equal(received, 1);
+  assert.equal(data.writes.length, 1);
+  assert.equal(bind(), undefined);
+  assert.equal(ends, 1);
+  assert.equal(rounds[0].closed, false);
+  link.setDesktopLocked(false);
+  await assert.rejects(binding.options.openPeer(undefined, true), { reason: 'closed' });
+  assert.equal(system.peers.length, 1);
+  bind().dispose();
+});
+
 test('a peer belongs to its active control connection and foreground interval only', async t => {
   const system = peerSystem();
   const { link, rounds, connections, received } = await fixture(t, peerWelcome, {}, system);
