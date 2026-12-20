@@ -349,6 +349,7 @@ func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request) {
 		Regions:  []json.RawMessage{},
 		Features: features,
 		Version:  r.opts.Version,
+		Source:   sourceURL(r.opts.Version),
 	})
 	w.Header().Set("Content-Type", "application/json")
 	if req.Method == http.MethodHead {
