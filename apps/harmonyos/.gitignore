@@ -1,0 +1,38 @@
+# DevEco Studio & HarmonyOS build outputs
+.hvigor/
+.idea/
+.cxx/
+build/
+entry/build/
+yuyu_kit/build/
+oh_modules/
+entry/oh_modules/
+yuyu_kit/oh_modules/
+local.properties
+
+# Local emulator screenshots and UI layout dumps
+/.shots/
+
+# Generated locally by hvigor / ohpm on each build
+**/BuildProfile.ets
+oh-package-lock.json5
+**/oh-package-lock.json5
+
+# Node.js test harness for yuyu_kit
+node_modules/
+yuyu_kit/node_modules/
+yuyu_kit/dist/
+yuyu_kit/.test-build/
+
+# Signing material (never commit)
+*.p12
+*.p7b
+*.cer
+*.csr
+*.keystore
+*.jks
+signingConfigs.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

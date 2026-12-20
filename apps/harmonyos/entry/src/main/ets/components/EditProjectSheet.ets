@@ -1,0 +1,717 @@
+// Edit Project sheet — 1:1 port of Kettu for iOS EditProjectSheet.swift (PR #222):
+// - Edit display name (blank resets to folder name)
+// - Tap 62vp project icon tile to open ProjectIconPickerSheet in draft mode
+// - Multi-repo & folder management: primary root, discovered child repos (Ignore/Restore),
+//   added folders (Add via HostFolderBrowser with New Folder, Remove), Rescan (`projects.rescan`)
+// - Atomic Save via `projects.update` + `store.refreshHostProjects(hostId)`
+// - Remove project destructive footer action
+
+import {
+  encodeProjectIcon,
+  projectIconsEqual,
+} from '@yuyu/kit';
+import type {
+  Project,
+  ProjectIcon,
+  ProjectIconWireObject,
+  ProjectRepository,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import { projectStrings } from '../theme/ProjectStrings';
+import type { AppLanguage, YuyuStrings } from '../theme/Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { HostFolderBrowser } from './HostFolderBrowser';
+import { YuyuIcon } from './YuyuIcon';
+import { ProjectIconPickerSheet } from './ProjectIconPickerSheet';
+import { ProjectTile } from './ProjectIconMark';
+import { TurnDots } from './TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+interface ProjectRescanParams {
+  path: string;
+}
+
+interface ProjectUpdateParams {
+  path: string;
+  name: string | null;
+  folders: string[];
+  icon: ProjectIconWireObject | null;
+  ignoreRepositories: string[];
+}
+
+interface RawRepoEntry {
+  path?: string;
+  name?: string;
+  source?: string;
+  git?: boolean;
+  missing?: boolean;
+}
+
+interface RawProjectPayload {
+  repositories?: RawRepoEntry[];
+  ignoreRepositories?: string[];
+}
+
+interface RawRescanResponse {
+  project?: RawProjectPayload;
+  repositories?: RawRepoEntry[];
+  ignoreRepositories?: string[];
+}
+
+function pathBasename(rawPath: string): string {
+  const cleaned = rawPath.replace(/[\\/]+$/, '');
+  const idx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+  return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
+}
+
+function stringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+@Component
+export struct EditProjectSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop project: Project;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean = false;
+  onDismiss: () => void = () => {};
+  onSaved: () => void = () => {};
+  onRequestRemove: () => void = () => {};
+
+  @State private nameDraft: string = '';
+  @State private iconDraft: ProjectIcon | undefined = undefined;
+  @State private foldersDraft: string[] = [];
+  @State private ignoredDraft: string[] = [];
+  @State private initialIgnored: string[] = [];
+  @State private discoveredRepos: ProjectRepository[] = [];
+  @State private saving: boolean = false;
+  @State private rescanning: boolean = false;
+  @State private errorMessage: string = '';
+  @State private iconPickerOpen: boolean = false;
+  @State private folderBrowserOpen: boolean = false;
+
+  aboutToAppear(): void {
+    this.nameDraft = this.project.customName === true ? this.project.name : '';
+    this.iconDraft = this.project.icon;
+    this.foldersDraft = (this.project.folders ?? []).slice();
+    this.discoveredRepos = (this.project.repositories ?? []).slice();
+    this.ignoredDraft = [];
+    this.initialIgnored = [];
+  }
+
+  private lang(): AppLanguage {
+    return this.strings.language;
+  }
+
+  private hostOnline(): boolean {
+    return this.store.isHostConnected(this.hostId);
+  }
+
+  private hostIsWindows(): boolean {
+    return this.store.hostById(this.hostId)?.platform === 'win32';
+  }
+
+  private hostName(): string {
+    return this.store.hostById(this.hostId)?.name ?? this.hostId;
+  }
+
+  private folderFallbackName(): string {
+    const base = pathBasename(this.project.path);
+    return base.length > 0 ? base : this.project.name;
+  }
+
+  private isRepo(): boolean {
+    return this.project.isRepository === true || this.discoveredRepos.length > 0;
+  }
+
+  private isDirty(): boolean {
+    const initialName = this.project.customName === true ? this.project.name : '';
+    if (this.nameDraft.trim() !== initialName.trim()) return true;
+    if (!projectIconsEqual(this.iconDraft, this.project.icon)) return true;
+    if (!stringArraysEqual(this.foldersDraft, this.project.folders ?? [])) return true;
+    if (!stringArraysEqual(this.ignoredDraft, this.initialIgnored)) return true;
+    return false;
+  }
+
+  private visibleDiscoveredRepos(): ProjectRepository[] {
+    const out: ProjectRepository[] = [];
+    for (let i = 0; i < this.discoveredRepos.length; i++) {
+      const repo = this.discoveredRepos[i];
+      if (repo.path === this.project.path) continue;
+      if (repo.source !== 'discovered') continue;
+      if (this.ignoredDraft.includes(repo.path)) continue;
+      if (this.foldersDraft.includes(repo.path)) continue;
+      out.push(repo);
+    }
+    return out;
+  }
+
+  private async rescan(): Promise<void> {
+    if (this.rescanning || !this.hostOnline()) return;
+    this.rescanning = true;
+    this.errorMessage = '';
+    const params: ProjectRescanParams = { path: this.project.path };
+    try {
+      const raw = await this.store.requestHost(this.hostId, 'projects.rescan', params);
+      if (raw !== null && typeof raw === 'object') {
+        const res = raw as RawRescanResponse;
+        const proj = res.project;
+        const reposRaw = proj?.repositories ?? res.repositories;
+        if (Array.isArray(reposRaw)) {
+          const parsed: ProjectRepository[] = [];
+          for (let i = 0; i < reposRaw.length; i++) {
+            const r = reposRaw[i];
+            if (typeof r.path === 'string' && r.path.length > 0) {
+              parsed.push({
+                path: r.path,
+                name: typeof r.name === 'string' && r.name.length > 0 ? r.name : pathBasename(r.path),
+                source: typeof r.source === 'string' ? r.source : 'discovered',
+                git: r.git === true,
+                missing: r.missing === true,
+              });
+            }
+          }
+          this.discoveredRepos = parsed;
+        }
+        const ignRaw = proj?.ignoreRepositories ?? res.ignoreRepositories;
+        if (Array.isArray(ignRaw)) {
+          const ign: string[] = [];
+          for (let i = 0; i < ignRaw.length; i++) {
+            if (typeof ignRaw[i] === 'string' && ignRaw[i].length > 0) ign.push(ignRaw[i]);
+          }
+          this.ignoredDraft = ign;
+          this.initialIgnored = ign.slice();
+        }
+      }
+      await this.store.refreshHostProjects(this.hostId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.errorMessage = msg.length > 0 ? msg : homeNewSessionStrings(this.lang()).couldNotRescanProject;
+    } finally {
+      this.rescanning = false;
+    }
+  }
+
+  private ignoreRepo(repoPath: string): void {
+    if (!this.ignoredDraft.includes(repoPath)) {
+      this.ignoredDraft = this.ignoredDraft.concat([repoPath]);
+    }
+  }
+
+  private restoreIgnoredRepo(repoPath: string): void {
+    this.ignoredDraft = this.ignoredDraft.filter((p: string): boolean => p !== repoPath);
+  }
+
+  private addExtraFolder(folderPath: string): void {
+    if (folderPath.length === 0 || folderPath === this.project.path) return;
+    if (!this.foldersDraft.includes(folderPath)) {
+      this.foldersDraft = this.foldersDraft.concat([folderPath]);
+    }
+    if (this.ignoredDraft.includes(folderPath)) {
+      this.ignoredDraft = this.ignoredDraft.filter((p: string): boolean => p !== folderPath);
+    }
+  }
+
+  private removeExtraFolder(folderPath: string): void {
+    this.foldersDraft = this.foldersDraft.filter((p: string): boolean => p !== folderPath);
+  }
+
+  private async save(): Promise<void> {
+    if (this.saving || !this.hostOnline()) return;
+    this.saving = true;
+    this.errorMessage = '';
+    const trimmedName = this.nameDraft.trim();
+    const params: ProjectUpdateParams = {
+      path: this.project.path,
+      name: trimmedName.length > 0 ? trimmedName : null,
+      folders: this.foldersDraft.slice(),
+      icon: this.iconDraft !== undefined ? encodeProjectIcon(this.iconDraft) : null,
+      ignoreRepositories: this.ignoredDraft.slice(),
+    };
+    try {
+      await this.store.requestHost(this.hostId, 'projects.update', params);
+      await this.store.refreshHostProjects(this.hostId);
+      this.onSaved();
+      this.onDismiss();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.errorMessage = msg.length > 0 ? msg : homeNewSessionStrings(this.lang()).couldNotSaveProject;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => {
+          if (!this.saving) this.onDismiss();
+        });
+
+      Column({ space: 0 }) {
+        // Grab handle
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10, bottom: 10 });
+
+        // Header: Cancel | Edit project | Save
+        Row() {
+          Text(projectStrings(this.lang()).cancel)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .padding({ top: 4, bottom: 4, right: 8 })
+            .onClick((): void => {
+              if (!this.saving) this.onDismiss();
+            });
+
+          Text(homeNewSessionStrings(this.lang()).editProjectTitle)
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1);
+
+          Row({ space: 6 }) {
+            if (this.saving) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.control,
+                dotGridSize: 11,
+                reduceMotion: this.store.reduceMotion,
+              });
+            }
+            Text(projectStrings(this.lang()).save)
+              .fontSize(scaledFont(15, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.isDirty() && this.hostOnline() && !this.saving ? this.palette.control : this.palette.disabled);
+          }
+          .padding({ top: 4, bottom: 4, left: 8 })
+          .onClick((): void => {
+            if (this.isDirty() && this.hostOnline() && !this.saving) {
+              void this.save();
+            }
+          });
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, bottom: 12 })
+        .alignItems(VerticalAlign.Center);
+
+        Scroll() {
+          Column({ space: 18 }) {
+            if (!this.hostOnline()) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
+                Text(projectStrings(this.lang()).computerOffline)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.warning)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .padding(10)
+              .borderRadius(12)
+              .backgroundColor(this.palette.subtle);
+            }
+
+            if (this.errorMessage.length > 0) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
+                Text(this.errorMessage)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .layoutWeight(1);
+              }
+              .width('100%')
+              .padding(10)
+              .borderRadius(12)
+              .backgroundColor(this.palette.dangerTint);
+            }
+
+            // Icon + Display Name section
+            Column({ space: 10 }) {
+              Row({ space: 14 }) {
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  ProjectTile({
+                    icon: this.iconDraft,
+                    isNoProject: false,
+                    repo: this.isRepo(),
+                    tileSize: 62,
+                    groundColor: this.palette.card,
+                    palette: this.palette,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'edit', iconSize: 11, tint: '#FFFFFF' });
+                  }
+                  .width(22)
+                  .height(22)
+                  .borderRadius(11)
+                  .backgroundColor(this.palette.control)
+                  .border({ width: 2, color: this.palette.card })
+                  .offset({ x: 3, y: 3 });
+                }
+                .width(62)
+                .height(62)
+                .onClick((): void => { this.iconPickerOpen = true; });
+
+                Column({ space: 6 }) {
+                  Text(homeNewSessionStrings(this.lang()).displayNameLabel)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3);
+
+                  TextInput({
+                    text: this.nameDraft,
+                    placeholder: this.folderFallbackName(),
+                  })
+                    .fontSize(scaledFont(15, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .placeholderColor(this.palette.faint)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(11)
+                    .height(40)
+                    .padding({ left: 12, right: 12 })
+                    .onChange((val: string): void => { this.nameDraft = val; });
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start);
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
+
+              Text(homeNewSessionStrings(this.lang()).displayNameHint)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%');
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(16)
+            .backgroundColor(this.palette.raised)
+            .border({ width: 0.5, color: this.palette.lineSubtle });
+
+            // Repositories & folders section
+            Column({ space: 8 }) {
+              Row() {
+                Text(homeNewSessionStrings(this.lang()).repositoriesAndFolders)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .layoutWeight(1);
+
+                Row({ space: 5 }) {
+                  if (this.rescanning) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.control,
+                      dotGridSize: 10,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  } else {
+                    YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.hostOnline() ? this.palette.control : this.palette.faint });
+                  }
+                  Text(this.rescanning ? homeNewSessionStrings(this.lang()).rescanning : homeNewSessionStrings(this.lang()).rescan)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.hostOnline() ? this.palette.control : this.palette.faint);
+                }
+                .onClick((): void => { void this.rescan(); });
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4 });
+
+              Column({ space: 0 }) {
+                // Primary root
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: this.project.isRepository ? 'branch' : 'folder', iconSize: 16, tint: this.palette.control });
+                  Column({ space: 2 }) {
+                    Row({ space: 6 }) {
+                      Text(this.folderFallbackName())
+                        .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1);
+                      Text(homeNewSessionStrings(this.lang()).primaryRoot)
+                        .fontSize(scaledFont(11, this.store.textSizeIndex))
+                        .fontColor(this.palette.control)
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                        .backgroundColor(this.palette.controlTint);
+                    }
+                    Text(this.project.path)
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink3)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 10, bottom: 10 });
+
+                // Discovered child repos
+                ForEach(this.visibleDiscoveredRepos(), (repo: ProjectRepository) => {
+                  Column() {
+                    Divider().color(this.palette.lineSubtle).margin({ left: 38 });
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: repo.git ? 'branch' : 'folder', iconSize: 15, tint: this.palette.ink2 });
+                      Column({ space: 2 }) {
+                        Row({ space: 6 }) {
+                          Text(repo.name)
+                            .fontSize(scaledFont(14, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.ink)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .flexShrink(1);
+                          Text(homeNewSessionStrings(this.lang()).discoveredRepo)
+                            .fontSize(scaledFont(10.5, this.store.textSizeIndex))
+                            .fontColor(this.palette.ink3)
+                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                            .borderRadius(5)
+                            .backgroundColor(this.palette.subtle);
+                        }
+                        Text(repo.path)
+                          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(this.palette.ink3)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis });
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start);
+
+                      Text(homeNewSessionStrings(this.lang()).ignoreAction)
+                        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink3)
+                        .padding({ left: 8, right: 6, top: 4, bottom: 4 })
+                        .onClick((): void => this.ignoreRepo(repo.path));
+                    }
+                    .width('100%')
+                    .padding({ left: 12, right: 10, top: 10, bottom: 10 });
+                  }
+                  .width('100%');
+                }, (repo: ProjectRepository): string => `disc:${repo.path}`);
+
+                // Added extra folders
+                ForEach(this.foldersDraft, (folderPath: string) => {
+                  Column() {
+                    Divider().color(this.palette.lineSubtle).margin({ left: 38 });
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'folder', iconSize: 15, tint: this.palette.ink2 });
+                      Column({ space: 2 }) {
+                        Row({ space: 6 }) {
+                          Text(pathBasename(folderPath))
+                            .fontSize(scaledFont(14, this.store.textSizeIndex))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.ink)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .flexShrink(1);
+                          Text(homeNewSessionStrings(this.lang()).addedFolder)
+                            .fontSize(scaledFont(10.5, this.store.textSizeIndex))
+                            .fontColor(this.palette.ink3)
+                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                            .borderRadius(5)
+                            .backgroundColor(this.palette.subtle);
+                        }
+                        Text(folderPath)
+                          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontColor(this.palette.ink3)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis });
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start);
+
+                      Stack({ alignContent: Alignment.Center }) {
+                        YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+                      }
+                      .width(28)
+                      .height(28)
+                      .borderRadius(14)
+                      .backgroundColor(this.palette.subtle)
+                      .accessibilityText(homeNewSessionStrings(this.lang()).removeFolderAction)
+                      .onClick((): void => this.removeExtraFolder(folderPath));
+                    }
+                    .width('100%')
+                    .padding({ left: 12, right: 10, top: 10, bottom: 10 });
+                  }
+                  .width('100%');
+                }, (folderPath: string): string => `add:${folderPath}`);
+
+                // Add folder... action row
+                Divider().color(this.palette.lineSubtle).margin({ left: 38 });
+                Row({ space: 10 }) {
+                  YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.hostOnline() ? this.palette.control : this.palette.faint });
+                  Text(homeNewSessionStrings(this.lang()).addFolderEllipsis)
+                    .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.hostOnline() ? this.palette.control : this.palette.faint)
+                    .layoutWeight(1);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+                .onClick((): void => {
+                  if (this.hostOnline()) this.folderBrowserOpen = true;
+                });
+              }
+              .width('100%')
+              .borderRadius(16)
+              .backgroundColor(this.palette.raised)
+              .border({ width: 0.5, color: this.palette.lineSubtle })
+              .clip(true);
+            }
+            .width('100%');
+
+            // Ignored repositories section
+            if (this.ignoredDraft.length > 0) {
+              Column({ space: 8 }) {
+                Text(homeNewSessionStrings(this.lang()).ignoredRepositories)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink3)
+                  .padding({ left: 4 });
+
+                Column({ space: 0 }) {
+                  ForEach(this.ignoredDraft, (repoPath: string, idx: number) => {
+                    Column() {
+                      if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 12 });
+                      Row({ space: 10 }) {
+                        Column({ space: 2 }) {
+                          Text(pathBasename(repoPath))
+                            .fontSize(scaledFont(14, this.store.textSizeIndex))
+                            .fontColor(this.palette.ink3)
+                            .maxLines(1);
+                          Text(repoPath)
+                            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                            .fontFamily(MONO_FONT_FAMILY)
+                            .fontColor(this.palette.faint)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis });
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start);
+
+                        Text(homeNewSessionStrings(this.lang()).restoreAction)
+                          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.control)
+                          .padding({ left: 8, right: 6, top: 4, bottom: 4 })
+                          .onClick((): void => this.restoreIgnoredRepo(repoPath));
+                      }
+                      .width('100%')
+                      .padding({ left: 12, right: 10, top: 10, bottom: 10 });
+                    }
+                    .width('100%');
+                  }, (repoPath: string): string => `ign:${repoPath}`);
+                }
+                .width('100%')
+                .borderRadius(16)
+                .backgroundColor(this.palette.raised)
+                .border({ width: 0.5, color: this.palette.lineSubtle })
+                .clip(true);
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+            }
+
+            // Remove project footer action
+            Button(projectStrings(this.lang()).removeProjectEllipsis, { type: ButtonType.Normal })
+              .width('100%')
+              .height(44)
+              .borderRadius(14)
+              .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.dangerStrong)
+              .backgroundColor(this.palette.dangerTint)
+              .onClick((): void => {
+                this.onDismiss();
+                this.onRequestRemove();
+              });
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
+        }
+        .scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: 540 })
+        .width('100%');
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line })
+      .shadow({ radius: 28, color: '#33000000', offsetY: -6 })
+      .onClick((): void => {});
+
+      // Nested ProjectIconPickerSheet (draft mode)
+      if (this.iconPickerOpen) {
+        ProjectIconPickerSheet({
+          store: this.store,
+          hostId: this.hostId,
+          projectPath: this.project.path,
+          projectName: this.nameDraft.trim().length > 0 ? this.nameDraft.trim() : this.folderFallbackName(),
+          initialIcon: this.iconDraft,
+          isRepo: this.isRepo(),
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          draftOnly: true,
+          onDismiss: (): void => { this.iconPickerOpen = false; },
+          onSaved: (nextIcon: ProjectIcon | undefined): void => {
+            this.iconDraft = nextIcon;
+          },
+        });
+      }
+
+      // Nested HostFolderBrowser (Add folder)
+      if (this.folderBrowserOpen) {
+        Column() {
+          HostFolderBrowser({
+            store: this.store,
+            hostId: this.hostId,
+            hostName: this.hostName(),
+            windows: this.hostIsWindows(),
+            palette: this.palette,
+            strings: this.strings,
+            textStep: this.store.textSizeIndex,
+            pickPathOnly: true,
+            actionLabel: homeNewSessionStrings(this.lang()).addFolderVerb,
+            noteText: homeNewSessionStrings(this.lang()).addFolderNote,
+            onClose: (): void => { this.folderBrowserOpen = false; },
+            onPickPath: (pickedPath: string): void => {
+              this.addExtraFolder(pickedPath);
+              this.folderBrowserOpen = false;
+            },
+          });
+        }
+        .width('100%')
+        .height('88%')
+        .borderRadius({ topLeft: 22, topRight: 22 })
+        .clip(true);
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+}

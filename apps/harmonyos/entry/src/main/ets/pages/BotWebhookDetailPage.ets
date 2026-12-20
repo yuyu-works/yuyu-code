@@ -1,0 +1,1038 @@
+// Webhook Detail page + BotNewWebhookSheet + BotWebhookSecretSheet —
+// 1:1 port of Kettu for iOS BotWebhookDetailPage / BotNewWebhookSheet / BotWebhookSecretSheet
+// in BotEntriesAndWebhookPages.swift.
+
+import {
+  BOT_GRANT_LEVELS,
+  BOT_WEBHOOK_AUTH_MODES,
+  cleanBotWebhookAuthHeader,
+  isValidBotWebhookAuthHeaderInput,
+} from '@yuyu/kit';
+import type {
+  BotChannelProject,
+  BotGrantLevel,
+  BotHostProject,
+  BotHostTarget,
+  BotView,
+  BotWebhook,
+  BotWebhookAuthMode,
+  BotWebhookDelivery,
+  BotWebhookInput,
+  BotWebhookSecretResult,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage, YuyuStrings } from '../theme/Strings';
+import {
+  botV2Strings,
+  grantLevelShort,
+  relativeTimeText,
+  webhookAuthModeBadge,
+  webhookAuthModeLabel,
+  webhookCauseText,
+} from '../theme/BotV2Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { copyPlainText } from '../components/BotV2Parts';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { TurnDots } from '../components/TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+// MARK: One-Time Signing Secret Sheet
+
+@Component
+export struct BotWebhookSecretSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @Prop url: string;
+  @Prop secret: string;
+  @Prop authMode: BotWebhookAuthMode = 'signature';
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+  onDismiss: () => void = () => {};
+  onCopied: (msg: string) => void = () => {};
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => this.onDismiss());
+
+      Column({ space: 12 }) {
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10 });
+
+        Text(botV2Strings(this.lang).webhookSecretTitle)
+          .fontSize(scaledFont(16.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .width('100%')
+          .padding({ left: 18, right: 18 });
+
+        Text(botV2Strings(this.lang).webhookSecretWarning)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.warning)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .margin({ left: 16, right: 16 })
+          .backgroundColor(this.palette.warningTint)
+          .borderRadius(11);
+
+        Column({ space: 8 }) {
+          if (this.url.length > 0) {
+            Column({ space: 4 }) {
+              Text(botV2Strings(this.lang).endpointUrlLabel)
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              Row({ space: 8 }) {
+                Text(this.url)
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+                Text(botV2Strings(this.lang).copyAction)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control)
+                  .onClick((): void => {
+                    copyPlainText(this.url);
+                    this.onCopied(botV2Strings(this.lang).copiedAction);
+                  });
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(10);
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+
+          if (this.secret.length > 0) {
+            Column({ space: 4 }) {
+              Text(this.authMode === 'token'
+                ? botV2Strings(this.lang).webhookTokenSecretLabel
+                : botV2Strings(this.lang).signingSecretLabel)
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              Row({ space: 8 }) {
+                Text(this.secret)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+                Text(botV2Strings(this.lang).copyAction)
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.control)
+                  .onClick((): void => {
+                    copyPlainText(this.secret);
+                    this.onCopied(botV2Strings(this.lang).copiedAction);
+                  });
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(10);
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+
+          Button(botV2Strings(this.lang).done, { type: ButtonType.Normal })
+            .width('100%')
+            .height(44)
+            .fontSize(scaledFont(14.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.primaryInk)
+            .backgroundColor(this.palette.primaryBg)
+            .borderRadius(13)
+            .margin({ top: 6 })
+            .onClick((): void => this.onDismiss());
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
+
+// MARK: New Webhook Sheet
+
+@Component
+export struct BotNewWebhookSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop botId: string;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+
+  @State name: string = '';
+  @State instruction: string = '';
+  @State maxLevel: BotGrantLevel = 'read';
+  @State authMode: BotWebhookAuthMode = 'signature';
+  @State authHeader: string = '';
+  @State callbackUrl: string = '';
+  @State saving: boolean = false;
+  @State errorMsg: string = '';
+
+  onDismiss: () => void = () => {};
+  onCreated: (res: BotWebhookSecretResult) => void = () => {};
+
+  private authHeaderValid(): boolean {
+    return this.authMode !== 'token' || isValidBotWebhookAuthHeaderInput(this.authHeader);
+  }
+
+  private async submit(): Promise<void> {
+    if (this.name.trim().length === 0 || !this.authHeaderValid() || this.saving) return;
+    this.saving = true;
+    this.errorMsg = '';
+    try {
+      const cb = this.callbackUrl.trim();
+      const cleanedHeader = this.authMode === 'token' ? cleanBotWebhookAuthHeader(this.authHeader) : undefined;
+      const input: BotWebhookInput = {
+        name: this.name.trim(),
+        instruction: this.instruction.trim(),
+        maxLevel: this.maxLevel,
+        authMode: this.authMode,
+        hasAuthHeader: this.authMode === 'token' && cleanedHeader !== undefined,
+        authHeader: cleanedHeader ?? null,
+        hasCallbackUrl: cb.length > 0,
+        callbackUrl: cb.length > 0 ? cb : null,
+        enabled: true,
+      };
+      const res = await this.store.createBotWebhook(this.hostId, this.botId, input);
+      this.onDismiss();
+      this.onCreated(res);
+    } catch (error) {
+      this.errorMsg = (error as Error).message;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        .onClick((): void => { if (!this.saving) this.onDismiss(); });
+
+      Column({ space: 12 }) {
+        Column()
+          .width(36)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(this.palette.faint)
+          .margin({ top: 10 });
+
+        Row() {
+          Text(botV2Strings(this.lang).newWebhookTitle)
+            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => { if (!this.saving) this.onDismiss(); });
+        }
+        .width('100%')
+        .padding({ left: 18, right: 16 });
+
+        Scroll() {
+          Column({ space: 10 }) {
+            TextInput({ text: this.name, placeholder: botV2Strings(this.lang).webhookNamePlaceholder })
+              .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(11)
+              .height(42)
+              .onChange((v: string): void => { this.name = v; });
+
+            TextArea({ text: this.instruction, placeholder: botV2Strings(this.lang).webhookInstructionPlaceholder })
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(11)
+              .constraintSize({ minHeight: 84, maxHeight: 160 })
+              .onChange((v: string): void => { this.instruction = v; });
+
+            Text(botV2Strings(this.lang).webhookUntrustedPayloadNote)
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
+
+            Column({ space: 5 }) {
+              Text(botV2Strings(this.lang).permissionLevelLabel)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              Row({ space: 6 }) {
+                ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
+                  Text(grantLevelShort(lvl, this.lang))
+                    .layoutWeight(1)
+                    .textAlign(TextAlign.Center)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontWeight(this.maxLevel === lvl ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.maxLevel === lvl ? this.palette.primaryInk : this.palette.ink2)
+                    .padding({ top: 7, bottom: 7 })
+                    .backgroundColor(this.maxLevel === lvl ? this.palette.primaryBg : this.palette.subtle)
+                    .borderRadius(9)
+                    .onClick((): void => { this.maxLevel = lvl; });
+                }, (lvl: BotGrantLevel): string => `nw-${lvl}`);
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+
+            Column({ space: 6 }) {
+              Text(botV2Strings(this.lang).webhookAuthLabel)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              Column({ space: 5 }) {
+                ForEach(BOT_WEBHOOK_AUTH_MODES, (mode: BotWebhookAuthMode) => {
+                  Row({ space: 8 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (this.authMode === mode) {
+                        Column()
+                          .width(8)
+                          .height(8)
+                          .borderRadius(4)
+                          .backgroundColor(mode === 'none' ? this.palette.warning : this.palette.primaryBg);
+                      }
+                    }
+                    .width(16)
+                    .height(16)
+                    .borderRadius(8)
+                    .border({
+                      width: 1.2,
+                      color: this.authMode === mode
+                        ? (mode === 'none' ? this.palette.warning : this.palette.primaryBg)
+                        : this.palette.faint,
+                    });
+
+                    Text(webhookAuthModeLabel(mode, this.lang))
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(this.authMode === mode ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.authMode === mode ? this.palette.ink : this.palette.ink2)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                  .backgroundColor(this.authMode === mode
+                    ? (mode === 'none' ? this.palette.warningTint : this.palette.subtle)
+                    : Color.Transparent)
+                  .borderRadius(10)
+                  .border({
+                    width: 0.5,
+                    color: this.authMode === mode
+                      ? (mode === 'none' ? this.palette.warning : this.palette.line)
+                      : this.palette.lineSubtle,
+                  })
+                  .onClick((): void => { this.authMode = mode; });
+                }, (mode: BotWebhookAuthMode): string => `nwa-${mode}`);
+              }
+              .width('100%');
+
+              if (this.authMode === 'token') {
+                Column({ space: 4 }) {
+                  Text(botV2Strings(this.lang).webhookAuthHeaderLabel)
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                  TextInput({
+                    text: this.authHeader,
+                    placeholder: botV2Strings(this.lang).webhookAuthHeaderPlaceholder,
+                  })
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(10)
+                    .height(38)
+                    .border({
+                      width: !isValidBotWebhookAuthHeaderInput(this.authHeader) ? 1 : 0,
+                      color: this.palette.dangerStrong,
+                    })
+                    .onChange((v: string): void => { this.authHeader = v; });
+                  if (!isValidBotWebhookAuthHeaderInput(this.authHeader)) {
+                    Text(botV2Strings(this.lang).webhookAuthHeaderInvalid)
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontColor(this.palette.dangerStrong);
+                  }
+                  Text(botV2Strings(this.lang).webhookAuthTokenHelp)
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+                .padding({ top: 4 });
+              }
+
+              if (this.authMode === 'none') {
+                Row({ space: 7 }) {
+                  YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
+                  Text(botV2Strings(this.lang).webhookAuthNoneWarning)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.warning)
+                    .layoutWeight(1);
+                }
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                .backgroundColor(this.palette.warningTint)
+                .borderRadius(10)
+                .alignItems(VerticalAlign.Top);
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+
+            TextInput({ text: this.callbackUrl, placeholder: botV2Strings(this.lang).webhookCallbackPlaceholder })
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(11)
+              .height(40)
+              .onChange((v: string): void => { this.callbackUrl = v; });
+
+            if (this.errorMsg.length > 0) {
+              Text(this.errorMsg)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.danger)
+                .width('100%');
+            }
+
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.saving) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).createAction)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
+            .width('100%')
+            .height(44)
+            .backgroundColor(this.palette.primaryBg)
+            .borderRadius(13)
+            .enabled(this.name.trim().length > 0 && this.authHeaderValid() && !this.saving)
+            .onClick((): void => { void this.submit(); });
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
+        }
+        .scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: 540 });
+      }
+      .width('100%')
+      .backgroundColor(this.palette.card)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+    }
+    .width('100%')
+    .height('100%');
+  }
+}
+
+// MARK: Webhook Detail Page
+
+@Component
+export struct BotWebhookDetailPage {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string;
+  @Prop botId: string;
+  @Prop webhookId: string;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean = false;
+  @Prop topInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+
+  onBack: () => void = () => {};
+
+  @State nameDraft: string = '';
+  @State instructionDraft: string = '';
+  @State callbackDraft: string = '';
+  @State maxLevelDraft: BotGrantLevel = 'read';
+  @State authModeDraft: BotWebhookAuthMode = 'signature';
+  @State authHeaderDraft: string = '';
+  @State saving: boolean = false;
+  @State rotating: boolean = false;
+  @State rotatedSecret: BotWebhookSecretResult | null = null;
+
+  aboutToAppear(): void {
+    this.syncFromWebhook();
+    void this.store.refreshBotTargets(this.hostId);
+  }
+
+  private lang(): AppLanguage {
+    return this.strings.language;
+  }
+
+  private online(): boolean {
+    return this.store.isHostConnected(this.hostId);
+  }
+
+  private bot(): BotView | undefined {
+    return this.store.botById(this.hostId, this.botId);
+  }
+
+  private webhook(): BotWebhook | undefined {
+    return (this.bot()?.webhooks ?? []).find((w: BotWebhook): boolean => w.id === this.webhookId);
+  }
+
+  private syncFromWebhook(): void {
+    const wh = this.webhook();
+    if (wh === undefined) return;
+    this.nameDraft = wh.name;
+    this.instructionDraft = wh.instruction;
+    this.callbackDraft = wh.callbackUrl ?? '';
+    this.maxLevelDraft = wh.maxLevel;
+    this.authModeDraft = wh.authMode;
+    this.authHeaderDraft = wh.authHeader ?? '';
+  }
+
+  private authHeaderValid(): boolean {
+    return this.authModeDraft !== 'token' || isValidBotWebhookAuthHeaderInput(this.authHeaderDraft);
+  }
+
+  private endpointUrl(): string {
+    const base = (this.bot()?.webhookBaseUrl ?? '').replace(/\/+$/, '');
+    if (base.length === 0) return '';
+    return `${base}/webhooks/${this.botId}/${this.webhookId}`;
+  }
+
+  private deliveries(): BotWebhookDelivery[] {
+    return (this.bot()?.webhookDeliveries ?? [])
+      .filter((d: BotWebhookDelivery): boolean => d.webhookId === this.webhookId)
+      .sort((a: BotWebhookDelivery, b: BotWebhookDelivery): number => b.at - a.at);
+  }
+
+  private allProjectChoices(): BotChannelProject[] {
+    const out: BotChannelProject[] = [];
+    const targets: BotHostTarget[] = this.store.botTargetsByHost[this.hostId] ?? [];
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      for (let j = 0; j < t.projects.length; j++) {
+        const p: BotHostProject = t.projects[j];
+        out.push({ hostId: t.isSelf ? null : t.hostId, path: p.path, name: `${p.name} (${t.name})` });
+      }
+    }
+    return out;
+  }
+
+  private async saveConfig(): Promise<void> {
+    if (!this.online() || this.saving || !this.authHeaderValid()) return;
+    this.saving = true;
+    try {
+      const cb = this.callbackDraft.trim();
+      const cleanedHeader = this.authModeDraft === 'token'
+        ? cleanBotWebhookAuthHeader(this.authHeaderDraft)
+        : undefined;
+      const input: BotWebhookInput = {
+        name: this.nameDraft.trim(),
+        instruction: this.instructionDraft.trim(),
+        maxLevel: this.maxLevelDraft,
+        authMode: this.authModeDraft,
+        hasAuthHeader: true,
+        authHeader: cleanedHeader ?? null,
+        hasCallbackUrl: true,
+        callbackUrl: cb.length > 0 ? cb : null,
+      };
+      await this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, input);
+      this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private async rotateSecret(): Promise<void> {
+    if (!this.online() || this.rotating) return;
+    this.rotating = true;
+    try {
+      this.rotatedSecret = await this.store.rotateBotWebhook(this.hostId, this.botId, this.webhookId);
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.rotating = false;
+    }
+  }
+
+  private confirmDelete(): void {
+    const s = botV2Strings(this.lang());
+    this.getUIContext().showAlertDialog({
+      title: s.deleteWebhookTitle,
+      message: s.deleteWebhookBody,
+      primaryButton: { value: s.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: s.deletePermanently,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => {
+          void this.store.removeBotWebhook(this.hostId, this.botId, this.webhookId).then((): void => {
+            this.onBack();
+          }).catch(() => {});
+        },
+      },
+    });
+  }
+
+  @Builder
+  private ProjectMenu() {
+    Menu() {
+      MenuItem({ content: (this.webhook()?.project === undefined ? '✓ ' : '') + botV2Strings(this.lang()).noDefaultProject })
+        .onClick((): void => {
+          void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project: null }).catch(() => {});
+        });
+      ForEach(this.allProjectChoices(), (p: BotChannelProject) => {
+        MenuItem({ content: (this.webhook()?.project?.path === p.path ? '✓ ' : '') + p.name })
+          .onClick((): void => {
+            void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project: p }).catch(() => {});
+          });
+      }, (p: BotChannelProject): string => `wp-${p.hostId ?? 'self'}-${p.path}`);
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 0 }) {
+        // Top bar
+        Row({ space: 10 }) {
+          Button() {
+            YuyuIcon({ icon: 'back', iconSize: 19, tint: this.palette.ink });
+          }
+          .type(ButtonType.Circle)
+          .width(38)
+          .height(38)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.line })
+          .onClick((): void => this.onBack());
+
+          Column({ space: 1 }) {
+            Text(this.webhook()?.name ?? 'Webhook')
+              .fontSize(scaledFont(16, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .maxLines(1);
+            if (this.bot() !== undefined) {
+              Text(this.bot()!.name)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: Math.max(10, this.topInset + 6), bottom: 8 });
+
+        List({ space: 10 }) {
+          if (this.webhook() !== undefined) {
+            // Enable toggle & Endpoint URL
+            ListItem() {
+              Column({ space: 10 }) {
+                Row() {
+                  Text(botV2Strings(this.lang()).enabledLabel)
+                    .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.webhook()!.enabled })
+                    .selectedColor(this.palette.switchOn)
+                    .enabled(this.online())
+                    .onChange((val: boolean): void => {
+                      void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { enabled: val }).catch(() => {});
+                    });
+                }
+                .width('100%');
+
+                Row({ space: 8 }) {
+                  Text(botV2Strings(this.lang()).webhookAuthLabel)
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .layoutWeight(1);
+                  if (this.webhook()!.authMode === 'token' && (this.webhook()!.authHeader ?? '').length > 0) {
+                    Text(this.webhook()!.authHeader!)
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink2)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .backgroundColor(this.palette.subtle)
+                      .borderRadius(999);
+                  }
+                  Text(webhookAuthModeBadge(this.webhook()!.authMode, this.lang()))
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.webhook()!.authMode === 'none'
+                      ? this.palette.warning
+                      : (this.webhook()!.authMode === 'token' ? this.palette.control : this.palette.ink2))
+                    .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                    .backgroundColor(this.webhook()!.authMode === 'none'
+                      ? this.palette.warningTint
+                      : (this.webhook()!.authMode === 'token' ? this.palette.controlTint : this.palette.subtle))
+                    .borderRadius(999);
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
+
+                if (this.endpointUrl().length > 0) {
+                  Row({ space: 8 }) {
+                    Text(this.endpointUrl())
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.palette.ink2)
+                      .maxLines(2)
+                      .layoutWeight(1);
+                    Text(botV2Strings(this.lang()).copyAction)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.control)
+                      .onClick((): void => {
+                        copyPlainText(this.endpointUrl());
+                        this.store.showToast(botV2Strings(this.lang()).copiedAction, '', undefined, 'copy');
+                      });
+                  }
+                  .width('100%')
+                  .padding(10)
+                  .backgroundColor(this.palette.subtle)
+                  .borderRadius(10);
+                }
+              }
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.palette.card)
+              .borderRadius(15)
+              .border({ width: 0.5, color: this.palette.line });
+            }
+
+            // Config form
+            ListItem() {
+              Column({ space: 10 }) {
+                TextInput({ text: this.nameDraft, placeholder: botV2Strings(this.lang()).webhookNamePlaceholder })
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .backgroundColor(this.palette.subtle)
+                  .borderRadius(11)
+                  .height(42)
+                  .onChange((v: string): void => { this.nameDraft = v; });
+
+                TextArea({ text: this.instructionDraft, placeholder: botV2Strings(this.lang()).webhookInstructionPlaceholder })
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .backgroundColor(this.palette.subtle)
+                  .borderRadius(11)
+                  .constraintSize({ minHeight: 84, maxHeight: 160 })
+                  .onChange((v: string): void => { this.instructionDraft = v; });
+
+                Text(botV2Strings(this.lang()).webhookUntrustedPayloadNote)
+                  .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+
+                Row({ space: 6 }) {
+                  ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
+                    Text(grantLevelShort(lvl, this.lang()))
+                      .layoutWeight(1)
+                      .textAlign(TextAlign.Center)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontWeight(this.maxLevelDraft === lvl ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.maxLevelDraft === lvl ? this.palette.primaryInk : this.palette.ink2)
+                      .padding({ top: 7, bottom: 7 })
+                      .backgroundColor(this.maxLevelDraft === lvl ? this.palette.primaryBg : this.palette.subtle)
+                      .borderRadius(9)
+                      .onClick((): void => { this.maxLevelDraft = lvl; });
+                  }, (lvl: BotGrantLevel): string => `wl-${lvl}`);
+                }
+                .width('100%');
+
+                Column({ space: 6 }) {
+                  Text(botV2Strings(this.lang()).webhookAuthLabel)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                  Column({ space: 5 }) {
+                    ForEach(BOT_WEBHOOK_AUTH_MODES, (mode: BotWebhookAuthMode) => {
+                      Row({ space: 8 }) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          if (this.authModeDraft === mode) {
+                            Column()
+                              .width(8)
+                              .height(8)
+                              .borderRadius(4)
+                              .backgroundColor(mode === 'none' ? this.palette.warning : this.palette.primaryBg);
+                          }
+                        }
+                        .width(16)
+                        .height(16)
+                        .borderRadius(8)
+                        .border({
+                          width: 1.2,
+                          color: this.authModeDraft === mode
+                            ? (mode === 'none' ? this.palette.warning : this.palette.primaryBg)
+                            : this.palette.faint,
+                        });
+
+                        Text(webhookAuthModeLabel(mode, this.lang()))
+                          .fontSize(scaledFont(13, this.store.textSizeIndex))
+                          .fontWeight(this.authModeDraft === mode ? FontWeight.Medium : FontWeight.Normal)
+                          .fontColor(this.authModeDraft === mode ? this.palette.ink : this.palette.ink2)
+                          .layoutWeight(1);
+                      }
+                      .width('100%')
+                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                      .backgroundColor(this.authModeDraft === mode
+                        ? (mode === 'none' ? this.palette.warningTint : this.palette.subtle)
+                        : Color.Transparent)
+                      .borderRadius(10)
+                      .border({
+                        width: 0.5,
+                        color: this.authModeDraft === mode
+                          ? (mode === 'none' ? this.palette.warning : this.palette.line)
+                          : this.palette.lineSubtle,
+                      })
+                      .onClick((): void => { this.authModeDraft = mode; });
+                    }, (mode: BotWebhookAuthMode): string => `wa-${mode}`);
+                  }
+                  .width('100%');
+
+                  if (this.authModeDraft === 'token') {
+                    Column({ space: 4 }) {
+                      Text(botV2Strings(this.lang()).webhookAuthHeaderLabel)
+                        .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink3);
+                      TextInput({
+                        text: this.authHeaderDraft,
+                        placeholder: botV2Strings(this.lang()).webhookAuthHeaderPlaceholder,
+                      })
+                        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY)
+                        .fontColor(this.palette.ink)
+                        .backgroundColor(this.palette.subtle)
+                        .borderRadius(10)
+                        .height(38)
+                        .border({
+                          width: !isValidBotWebhookAuthHeaderInput(this.authHeaderDraft) ? 1 : 0,
+                          color: this.palette.dangerStrong,
+                        })
+                        .onChange((v: string): void => { this.authHeaderDraft = v; });
+                      if (!isValidBotWebhookAuthHeaderInput(this.authHeaderDraft)) {
+                        Text(botV2Strings(this.lang()).webhookAuthHeaderInvalid)
+                          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                          .fontColor(this.palette.dangerStrong);
+                      }
+                      Text(botV2Strings(this.lang()).webhookAuthTokenHelp)
+                        .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink3);
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                    .padding({ top: 4 });
+                  }
+
+                  if (this.authModeDraft === 'none') {
+                    Row({ space: 7 }) {
+                      YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
+                      Text(botV2Strings(this.lang()).webhookAuthNoneWarning)
+                        .fontSize(scaledFont(12, this.store.textSizeIndex))
+                        .fontColor(this.palette.warning)
+                        .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .backgroundColor(this.palette.warningTint)
+                    .borderRadius(10)
+                    .alignItems(VerticalAlign.Top);
+                  }
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+
+                TextInput({ text: this.callbackDraft, placeholder: botV2Strings(this.lang()).webhookCallbackPlaceholder })
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink)
+                  .backgroundColor(this.palette.subtle)
+                  .borderRadius(11)
+                  .height(40)
+                  .onChange((v: string): void => { this.callbackDraft = v; });
+
+                Row({ space: 8 }) {
+                  Text(botV2Strings(this.lang()).defaultProjectLabel)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .layoutWeight(1);
+                  Text(this.webhook()!.project?.name ?? botV2Strings(this.lang()).noDefaultProject)
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                  YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
+                }
+                .width('100%')
+                .padding({ top: 4, bottom: 4 })
+                .bindMenu(this.ProjectMenu);
+
+                Button(botV2Strings(this.lang()).save, { type: ButtonType.Normal })
+                  .width('100%')
+                  .height(40)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk)
+                  .backgroundColor(this.palette.primaryBg)
+                  .borderRadius(11)
+                  .enabled(this.online() && !this.saving && this.nameDraft.trim().length > 0 && this.authHeaderValid())
+                  .onClick((): void => { void this.saveConfig(); });
+              }
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.palette.card)
+              .borderRadius(15)
+              .border({ width: 0.5, color: this.palette.line });
+            }
+
+            // Signing secret / static token rotation (hidden when authMode === 'none')
+            if (this.webhook()!.authMode !== 'none') {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(this.webhook()!.authMode === 'token'
+                      ? botV2Strings(this.lang()).webhookTokenSecretLabel
+                      : botV2Strings(this.lang()).signingSecretLabel)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink);
+                    Text(relativeTimeText(this.webhook()!.secretAt, this.lang()))
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+
+                  Button(this.rotating ? '...' : botV2Strings(this.lang()).rotateSecretAction, { type: ButtonType.Normal })
+                    .height(34)
+                    .padding({ left: 12, right: 12 })
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.subtle)
+                    .borderRadius(9)
+                    .enabled(this.online() && !this.rotating)
+                    .onClick((): void => { void this.rotateSecret(); });
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor(this.palette.card)
+                .borderRadius(15)
+                .border({ width: 0.5, color: this.palette.line });
+              }
+            }
+
+            // Recent deliveries
+            if (this.deliveries().length > 0) {
+              ListItem() {
+                Column({ space: 8 }) {
+                  Text(botV2Strings(this.lang()).recentDeliveriesHeader)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3)
+                    .width('100%');
+                  ForEach(this.deliveries().slice(0, 12), (del: BotWebhookDelivery) => {
+                    Row({ space: 8 }) {
+                      Column()
+                        .width(7)
+                        .height(7)
+                        .borderRadius(3.5)
+                        .backgroundColor(del.status === 'accepted' ? this.palette.ok : this.palette.dangerStrong);
+                      Column({ space: 1 }) {
+                        Text(del.status === 'accepted'
+                          ? (del.outcome ?? 'accepted')
+                          : webhookCauseText(del.cause, del.reason, this.lang()))
+                          .fontSize(scaledFont(13, this.store.textSizeIndex))
+                          .fontColor(this.palette.ink);
+                        if (del.reason !== undefined && del.reason.length > 0) {
+                          Text(del.reason)
+                            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                            .fontColor(this.palette.ink3)
+                            .maxLines(2);
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start);
+                      Text(relativeTimeText(del.at, this.lang()))
+                        .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink3);
+                    }
+                    .width('100%');
+                  }, (d: BotWebhookDelivery): string => d.id);
+                }
+                .width('100%')
+                .padding(14)
+                .backgroundColor(this.palette.card)
+                .borderRadius(15)
+                .border({ width: 0.5, color: this.palette.line });
+              }
+            }
+
+            // Delete button
+            ListItem() {
+              Button(botV2Strings(this.lang()).deleteWebhookAction, { type: ButtonType.Normal })
+                .width('100%')
+                .height(42)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.dangerStrong)
+                .backgroundColor(this.palette.dangerTint)
+                .borderRadius(13)
+                .enabled(this.online())
+                .onClick((): void => this.confirmDelete());
+            }
+          }
+
+          ListItem() {
+            Column().height(28 + this.bottomInset);
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 14, right: 14 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring);
+      }
+      .width('100%')
+      .height('100%');
+
+      if (this.rotatedSecret !== null) {
+        BotWebhookSecretSheet({
+          url: this.rotatedSecret.url,
+          secret: this.rotatedSecret.secret,
+          authMode: this.webhook()?.authMode ?? 'signature',
+          palette: this.palette,
+          lang: this.lang(),
+          textSizeIndex: this.store.textSizeIndex,
+          onDismiss: (): void => { this.rotatedSecret = null; },
+          onCopied: (msg: string): void => this.store.showToast(msg, '', undefined, 'copy'),
+        });
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}

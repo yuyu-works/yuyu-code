@@ -1,0 +1,1296 @@
+// D3 Project File Preview & Monospace Text Editor (1:1 parity with hi-fi g6-workbench & iOS PR #222):
+// - FilePreviewPage: syntax-highlighted source with line numbers + Git diff gutter, Markdown Reading/Source toggle,
+//   inline uncommitted diff viewer, read-only reasons, and bottom Liquid Glass `Changes` / `Edit` capsule.
+// - FileEditorPage: monospace text editor with line numbers + live Git diff gutter, Undo/Redo, Indent/Outdent,
+//   Find & Replace (match case / whole word / regex), unsaved-changes confirmation, and `files.write` conflict resolution.
+
+import { pasteboard } from '@kit.BasicServicesKit';
+import {
+  adjustEditorIndent,
+  computeEditorLineChanges,
+  fileWriteLimitFor,
+  findEditorMatches,
+  parseMarkdown,
+  replaceAllEditorMatches,
+  replaceEditorMatch,
+  tokenizeCodeLine,
+  utf8ByteLength,
+} from '@yuyu/kit';
+import type {
+  DiffFile,
+  DiffLine,
+  EditorFindMatch,
+  EditorFindOptions,
+  EditorLineChanges,
+  MarkdownBlock,
+  SyntaxToken,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import {
+  buildFilesWriteParams,
+  isFileConflictError,
+  parseFileWrittenResult,
+} from '../state/GitFilesProtocol';
+import type { GitFileDiffResult, HostFileContent } from '../state/LiveSessions';
+import { gitFilesCopy } from '../theme/GitFilesStrings';
+import type { GitFilesCopy } from '../theme/GitFilesStrings';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { DiffBlock } from '../components/DiffBlock';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { MarkdownText } from '../components/MarkdownText';
+import { TurnDots } from '../components/TurnDots';
+
+const MAX_UNDO_STACK: number = 60;
+const EDITOR_LINE_HEIGHT: number = 20;
+
+interface EditorLineItem {
+  num: number;
+  text: string;
+}
+
+function isMarkdownPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.mdx');
+}
+
+function fileBasename(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
+function fileDirname(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx > 0 ? path.slice(0, idx) : '';
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatCopyTemplate(template: string, key: string, value: string): string {
+  return template.split(`{${key}}`).join(value);
+}
+
+function buildSingleFileDiff(result: GitFileDiffResult): DiffFile {
+  const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
+  const newLines = result.newText !== undefined ? result.newText.split('\n') : [];
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const removed = oldLines.length - prefix - suffix;
+  const added = newLines.length - prefix - suffix;
+  const lines: DiffLine[] = [];
+  for (let i = Math.max(0, prefix - 3); i < prefix; i++) {
+    lines.push({ kind: 'context', oldLine: i + 1, newLine: i + 1, text: oldLines[i] });
+  }
+  for (let i = prefix; i < prefix + removed; i++) {
+    lines.push({ kind: 'remove', oldLine: i + 1, text: oldLines[i] });
+  }
+  for (let i = prefix; i < prefix + added; i++) {
+    lines.push({ kind: 'add', newLine: i + 1, text: newLines[i] });
+  }
+  for (let i = 0; i < Math.min(suffix, 3); i++) {
+    lines.push({
+      kind: 'context',
+      oldLine: prefix + removed + 1 + i,
+      newLine: prefix + added + 1 + i,
+      text: newLines[prefix + added + i],
+    });
+  }
+  return { path: result.path, added, removed, lines };
+}
+
+function lineNumberAtOffset(text: string, offset: number): number {
+  const bounded = Math.max(0, Math.min(offset, text.length));
+  let line = 1;
+  for (let i = 0; i < bounded; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
+function lineSnippetAt(text: string, lineNo: number): string {
+  const lines = text.split('\n');
+  const idx = Math.max(0, Math.min(lineNo - 1, lines.length - 1));
+  return (lines[idx] ?? '').trim();
+}
+
+// MARK: - Monospace File Editor
+
+@Component
+export struct FileEditorPage {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop projectPath: string = '';
+  @Prop relativePath: string = '';
+  @Prop initialText: string = '';
+  @Prop initialVersion: string = '';
+  @Prop baselineOldText: string = '';
+  @Prop hasGitBaseline: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  onClose: () => void = () => {};
+  onSaved: (nextText: string, nextVersion: string, nextSize: number) => void = () => {};
+
+  @State private text: string = '';
+  @State private savedText: string = '';
+  @State private currentVersion: string = '';
+  @State private saving: boolean = false;
+  @State private errorText: string = '';
+  @State private selStart: number = 0;
+  @State private selEnd: number = 0;
+  @State private undoStack: string[] = [];
+  @State private redoStack: string[] = [];
+  @State private showFindBar: boolean = false;
+  @State private findQuery: string = '';
+  @State private replaceQuery: string = '';
+  @State private matchCase: boolean = false;
+  @State private wholeWord: boolean = false;
+  @State private useRegex: boolean = false;
+  @State private activeMatchIndex: number = 0;
+  @State private unsavedConfirmOpen: boolean = false;
+  @State private conflictConfirmOpen: boolean = false;
+  @State private closeAfterSave: boolean = false;
+  private textController: TextAreaController = new TextAreaController();
+  private suppressUndoPush: boolean = false;
+
+  aboutToAppear(): void {
+    this.text = this.initialText;
+    this.savedText = this.initialText;
+    this.currentVersion = this.initialVersion;
+  }
+
+  private copy(): GitFilesCopy {
+    return gitFilesCopy(this.language);
+  }
+
+  private hostName(): string {
+    return this.store.hostById(this.hostId)?.name ?? (this.language === 'zh-CN' ? '电脑' : 'the computer');
+  }
+
+  private isDirty(): boolean {
+    return this.text !== this.savedText;
+  }
+
+  private lineChanges(): EditorLineChanges {
+    return computeEditorLineChanges(
+      this.hasGitBaseline ? this.baselineOldText : undefined,
+      this.text,
+      false,
+    );
+  }
+
+  private lineNumbers(): number[] {
+    const count = Math.max(1, this.text.split('\n').length);
+    const out: number[] = [];
+    for (let i = 1; i <= count; i++) out.push(i);
+    return out;
+  }
+
+  private activeLineNumber(): number {
+    return lineNumberAtOffset(this.text, this.selStart);
+  }
+
+  private findOptions(): EditorFindOptions {
+    return {
+      matchCase: this.matchCase,
+      wholeWord: this.wholeWord,
+      useRegex: this.useRegex,
+    };
+  }
+
+  private currentMatches(): EditorFindMatch[] {
+    if (!this.showFindBar || this.findQuery.length === 0) return [];
+    return findEditorMatches(this.text, this.findQuery, this.findOptions());
+  }
+
+  private clampedMatchIndex(matches: EditorFindMatch[]): number {
+    if (matches.length === 0) return -1;
+    if (this.activeMatchIndex < 0) return 0;
+    if (this.activeMatchIndex >= matches.length) return matches.length - 1;
+    return this.activeMatchIndex;
+  }
+
+  private applyTextChange(next: string, recordUndo: boolean): void {
+    if (next === this.text) return;
+    if (recordUndo && !this.suppressUndoPush) {
+      const nextUndo = this.undoStack.concat([this.text]);
+      this.undoStack = nextUndo.length > MAX_UNDO_STACK
+        ? nextUndo.slice(nextUndo.length - MAX_UNDO_STACK)
+        : nextUndo;
+      this.redoStack = [];
+    }
+    this.text = next;
+    this.errorText = '';
+  }
+
+  private performUndo(): void {
+    if (this.undoStack.length === 0) return;
+    const prev = this.undoStack[this.undoStack.length - 1];
+    this.undoStack = this.undoStack.slice(0, this.undoStack.length - 1);
+    this.redoStack = this.redoStack.concat([this.text]);
+    this.suppressUndoPush = true;
+    this.text = prev;
+    this.suppressUndoPush = false;
+  }
+
+  private performRedo(): void {
+    if (this.redoStack.length === 0) return;
+    const next = this.redoStack[this.redoStack.length - 1];
+    this.redoStack = this.redoStack.slice(0, this.redoStack.length - 1);
+    this.undoStack = this.undoStack.concat([this.text]);
+    this.suppressUndoPush = true;
+    this.text = next;
+    this.suppressUndoPush = false;
+  }
+
+  private performIndent(outdent: boolean): void {
+    const res = adjustEditorIndent(this.text, this.selStart, this.selEnd, outdent);
+    this.applyTextChange(res.text, true);
+    this.selStart = res.start;
+    this.selEnd = res.end;
+  }
+
+  private jumpMatch(delta: number): void {
+    const matches = this.currentMatches();
+    if (matches.length === 0) return;
+    const current = this.clampedMatchIndex(matches);
+    const next = (current + delta + matches.length) % matches.length;
+    this.activeMatchIndex = next;
+    const m = matches[next];
+    this.selStart = m.start;
+    this.selEnd = m.start + m.length;
+    this.textController.caretPosition(m.start);
+  }
+
+  private replaceCurrentMatch(): void {
+    const matches = this.currentMatches();
+    const idx = this.clampedMatchIndex(matches);
+    if (idx < 0) return;
+    const target = matches[idx];
+    const next = replaceEditorMatch(this.text, target, this.replaceQuery);
+    this.applyTextChange(next, true);
+    const after = findEditorMatches(next, this.findQuery, this.findOptions());
+    if (after.length === 0) {
+      this.activeMatchIndex = 0;
+    } else {
+      this.activeMatchIndex = Math.min(idx, after.length - 1);
+    }
+  }
+
+  private replaceAllMatches(): void {
+    if (this.findQuery.length === 0) return;
+    const next = replaceAllEditorMatches(this.text, this.findQuery, this.replaceQuery, this.findOptions());
+    if (next !== this.text) {
+      this.applyTextChange(next, true);
+      this.activeMatchIndex = 0;
+    }
+  }
+
+  private handleCancelTap(): void {
+    if (this.isDirty()) {
+      this.unsavedConfirmOpen = true;
+    } else {
+      this.onClose();
+    }
+  }
+
+  private async saveFile(forceOverwrite: boolean): Promise<void> {
+    if (this.saving) return;
+    const limit = fileWriteLimitFor(this.relativePath);
+    if (utf8ByteLength(this.text) > limit) {
+      this.errorText = this.copy().tooLargeSaveError;
+      return;
+    }
+    this.saving = true;
+    this.errorText = '';
+    try {
+      const versionToSend: string | null = forceOverwrite
+        ? null
+        : (this.currentVersion.length > 0 ? this.currentVersion : null);
+      const raw = await this.store.requestHost(
+        this.hostId,
+        'files.write',
+        buildFilesWriteParams(this.projectPath, this.relativePath, this.text, versionToSend),
+      );
+      const written = parseFileWrittenResult(raw);
+      const nextVersion = written !== null ? written.version : this.currentVersion;
+      const nextSize = written !== null ? written.size : utf8ByteLength(this.text);
+      this.currentVersion = nextVersion;
+      this.savedText = this.text;
+      this.conflictConfirmOpen = false;
+      this.unsavedConfirmOpen = false;
+      this.store.showToast(this.copy().fileSaved);
+      this.onSaved(this.text, nextVersion, nextSize);
+      if (this.closeAfterSave) {
+        this.closeAfterSave = false;
+        this.onClose();
+      }
+    } catch (err) {
+      if (!forceOverwrite && isFileConflictError(err)) {
+        this.conflictConfirmOpen = true;
+      } else {
+        this.errorText = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private async reloadLatestFromHost(): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
+    this.errorText = '';
+    try {
+      const content = await this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath);
+      const nextText = content.text ?? '';
+      const nextVersion = content.version ?? '';
+      this.suppressUndoPush = true;
+      this.text = nextText;
+      this.savedText = nextText;
+      this.currentVersion = nextVersion;
+      this.undoStack = [];
+      this.redoStack = [];
+      this.suppressUndoPush = false;
+      this.conflictConfirmOpen = false;
+      this.store.showToast(this.copy().fileReloaded);
+      this.onSaved(nextText, nextVersion, content.size ?? utf8ByteLength(nextText));
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  @Builder
+  private FindOptionChip(label: string, active: boolean, onToggle: () => void) {
+    Text(label)
+      .fontSize(11.5)
+      .fontWeight(active ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(active ? this.palette.onFill : this.palette.ink2)
+      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+      .borderRadius(999)
+      .backgroundColor(active ? this.palette.control : this.palette.subtle)
+      .onClick((): void => onToggle());
+  }
+
+  @Builder
+  private FindReplaceBar() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        TextInput({ text: this.findQuery, placeholder: this.copy().findPlaceholder })
+          .fontSize(13)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(9)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .layoutWeight(1)
+          .onChange((val: string): void => {
+            this.findQuery = val;
+            this.activeMatchIndex = 0;
+          });
+
+        Text(this.currentMatches().length > 0
+          ? `${this.clampedMatchIndex(this.currentMatches()) + 1}/${this.currentMatches().length}`
+          : '0')
+          .fontSize(11.5)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink3)
+          .constraintSize({ minWidth: 32 })
+          .textAlign(TextAlign.Center);
+
+        Row() { YuyuIcon({ icon: 'chevron-up', iconSize: 14, tint: this.palette.ink }); }
+          .width(28).height(28).borderRadius(8).backgroundColor(this.palette.subtle)
+          .justifyContent(FlexAlign.Center)
+          .onClick((): void => this.jumpMatch(-1));
+
+        Row() { YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.ink }); }
+          .width(28).height(28).borderRadius(8).backgroundColor(this.palette.subtle)
+          .justifyContent(FlexAlign.Center)
+          .onClick((): void => this.jumpMatch(1));
+
+        Row() { YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink2 }); }
+          .width(28).height(28).borderRadius(8).backgroundColor(this.palette.subtle)
+          .justifyContent(FlexAlign.Center)
+          .onClick((): void => { this.showFindBar = false; });
+      }.width('100%').alignItems(VerticalAlign.Center);
+
+      Row({ space: 6 }) {
+        TextInput({ text: this.replaceQuery, placeholder: this.copy().replacePlaceholder })
+          .fontSize(13)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(9)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .layoutWeight(1)
+          .onChange((val: string): void => { this.replaceQuery = val; });
+
+        Button(this.copy().replaceOne)
+          .height(30)
+          .fontSize(12)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(8)
+          .enabled(this.currentMatches().length > 0)
+          .onClick((): void => this.replaceCurrentMatch());
+
+        Button(this.copy().replaceAll)
+          .height(30)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.onFill)
+          .backgroundColor(this.palette.control)
+          .borderRadius(8)
+          .enabled(this.currentMatches().length > 0)
+          .onClick((): void => this.replaceAllMatches());
+      }.width('100%').alignItems(VerticalAlign.Center);
+
+      Row({ space: 6 }) {
+        this.FindOptionChip(this.copy().matchCase, this.matchCase, (): void => {
+          this.matchCase = !this.matchCase;
+          this.activeMatchIndex = 0;
+        });
+        this.FindOptionChip(this.copy().wholeWord, this.wholeWord, (): void => {
+          this.wholeWord = !this.wholeWord;
+          this.activeMatchIndex = 0;
+        });
+        this.FindOptionChip(this.copy().regex, this.useRegex, (): void => {
+          this.useRegex = !this.useRegex;
+          this.activeMatchIndex = 0;
+        });
+      }.width('100%');
+
+      if (this.currentMatches().length > 0) {
+        Text(`L${lineNumberAtOffset(this.text, this.currentMatches()[this.clampedMatchIndex(this.currentMatches())].start)} · ${lineSnippetAt(this.text, lineNumberAtOffset(this.text, this.currentMatches()[this.clampedMatchIndex(this.currentMatches())].start))}`)
+          .fontSize(11.5)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(6)
+          .backgroundColor(this.palette.searchMark);
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+      colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+      inactiveColor: this.palette.card,
+    })
+    .border({ width: 0.5, color: this.palette.line })
+    .shadow({ radius: 12, color: '#1F000000', offsetY: 4 });
+  }
+
+  @Builder
+  private UnsavedConfirmSheet() {
+    Column({ space: 14 }) {
+      Text(formatCopyTemplate(this.copy().saveChangesTitle, 'file', fileBasename(this.relativePath)))
+        .fontSize(17)
+        .fontWeight(600)
+        .fontColor(this.palette.ink)
+        .width('100%');
+      Text(this.copy().saveChangesMessage)
+        .fontSize(13.5)
+        .fontColor(this.palette.ink2)
+        .width('100%');
+      Column({ space: 8 }) {
+        Button(this.copy().save)
+          .height(42)
+          .width('100%')
+          .fontSize(14.5)
+          .fontWeight(600)
+          .fontColor(this.palette.onFill)
+          .backgroundColor(this.palette.control)
+          .borderRadius(12)
+          .enabled(!this.saving)
+          .onClick((): void => {
+            this.closeAfterSave = true;
+            this.unsavedConfirmOpen = false;
+            void this.saveFile(false);
+          });
+        Button(this.copy().dontSave)
+          .height(42)
+          .width('100%')
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.dangerStrong)
+          .backgroundColor(this.palette.dangerTint)
+          .borderRadius(12)
+          .onClick((): void => {
+            this.unsavedConfirmOpen = false;
+            this.onClose();
+          });
+        Button(this.copy().cancel)
+          .height(40)
+          .width('100%')
+          .fontSize(14)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(12)
+          .onClick((): void => { this.unsavedConfirmOpen = false; });
+      }.width('100%');
+    }
+    .padding(20)
+    .width('100%')
+    .backgroundColor(this.palette.card);
+  }
+
+  @Builder
+  private SaveConflictSheet() {
+    Column({ space: 14 }) {
+      Row({ space: 8 }) {
+        YuyuIcon({ icon: 'alert-circle', iconSize: 18, tint: this.palette.warning });
+        Text(formatCopyTemplate(this.copy().conflictTitle, 'file', fileBasename(this.relativePath)))
+          .fontSize(17)
+          .fontWeight(600)
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+      }.width('100%').alignItems(VerticalAlign.Center);
+
+      Text(formatCopyTemplate(this.copy().conflictMessage, 'host', this.hostName()))
+        .fontSize(13.5)
+        .lineHeight(20)
+        .fontColor(this.palette.ink2)
+        .width('100%');
+
+      Column({ space: 8 }) {
+        Button(this.copy().reloadFromHost)
+          .height(42)
+          .width('100%')
+          .fontSize(14.5)
+          .fontWeight(600)
+          .fontColor(this.palette.onFill)
+          .backgroundColor(this.palette.control)
+          .borderRadius(12)
+          .enabled(!this.saving)
+          .onClick((): void => { void this.reloadLatestFromHost(); });
+
+        Button(this.copy().keepMine)
+          .height(42)
+          .width('100%')
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.dangerStrong)
+          .backgroundColor(this.palette.dangerTint)
+          .borderRadius(12)
+          .enabled(!this.saving)
+          .onClick((): void => { void this.saveFile(true); });
+
+        Button(this.copy().cancel)
+          .height(40)
+          .width('100%')
+          .fontSize(14)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(12)
+          .onClick((): void => { this.conflictConfirmOpen = false; });
+      }.width('100%');
+    }
+    .padding(20)
+    .width('100%')
+    .backgroundColor(this.palette.card);
+  }
+
+  @Builder
+  private AccessoryButton(icon: string, label: string, active: boolean, enabled: boolean, onTap: () => void) {
+    Row({ space: 4 }) {
+      YuyuIcon({
+        icon,
+        iconSize: 14,
+        tint: !enabled ? this.palette.disabled : (active ? this.palette.control : this.palette.ink),
+      });
+      if (label.length > 0) {
+        Text(label)
+          .fontSize(11.5)
+          .fontColor(!enabled ? this.palette.disabled : (active ? this.palette.control : this.palette.ink2))
+          .maxLines(1);
+      }
+    }
+    .height(32)
+    .padding({ left: 9, right: 9 })
+    .borderRadius(999)
+    .backgroundColor(active ? this.palette.controlTint : Color.Transparent)
+    .alignItems(VerticalAlign.Center)
+    .enabled(enabled)
+    .onClick((): void => onTap());
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      // Top navigation bar
+      Row({ space: 10 }) {
+        Text(this.copy().cancel)
+          .fontSize(14.5)
+          .fontColor(this.palette.ink2)
+          .padding({ left: 4, right: 6, top: 6, bottom: 6 })
+          .onClick((): void => this.handleCancelTap());
+
+        Column({ space: 2 }) {
+          Text(fileBasename(this.relativePath))
+            .fontSize(15)
+            .fontWeight(600)
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          if (this.isDirty()) {
+            Row({ space: 5 }) {
+              Column().width(6).height(6).borderRadius(3).backgroundColor(this.palette.warning);
+              Text(this.copy().unsavedChanges)
+                .fontSize(11)
+                .fontColor(this.palette.warning);
+            }.alignItems(VerticalAlign.Center);
+          } else if (fileDirname(this.relativePath).length > 0) {
+            Text(fileDirname(this.relativePath))
+              .fontSize(11)
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center);
+
+        Row({ space: 6 }) {
+          if (this.saving) {
+            TurnDots({ phase: 'write', color: this.palette.onFill, dotGridSize: 14 });
+          } else {
+            Text(this.copy().save)
+              .fontSize(13.5)
+              .fontWeight(600)
+              .fontColor(this.isDirty() ? this.palette.onFill : this.palette.disabled);
+          }
+        }
+        .height(32)
+        .padding({ left: 14, right: 14 })
+        .borderRadius(999)
+        .backgroundColor(this.isDirty() ? this.palette.control : this.palette.subtle)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .enabled(this.isDirty() && !this.saving)
+        .onClick((): void => {
+          this.closeAfterSave = false;
+          void this.saveFile(false);
+        });
+      }
+      .width('100%')
+      .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+      .alignItems(VerticalAlign.Center);
+
+      Divider().color(this.palette.lineSubtle);
+
+      if (this.errorText.length > 0) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
+          Text(this.errorText)
+            .fontSize(12.5)
+            .fontColor(this.palette.danger)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+        .backgroundColor(this.palette.dangerTint);
+      }
+
+      if (this.showFindBar) {
+        Column() {
+          this.FindReplaceBar();
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 8, bottom: 6 });
+      }
+
+      // Main monospace editor with synchronized line-number + Git diff gutter
+      Scroll() {
+        Row({ space: 0 }) {
+          // Gutter column
+          Column({ space: 0 }) {
+            ForEach(this.lineNumbers(), (lineNo: number) => {
+              Row({ space: 4 }) {
+                Column()
+                  .width(3)
+                  .height(this.lineChanges().changedLines.includes(lineNo) ? EDITOR_LINE_HEIGHT - 2 : 0)
+                  .borderRadius(1.5)
+                  .backgroundColor(this.palette.added);
+                Text(`${lineNo}`)
+                  .fontSize(11.5)
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(lineNo === this.activeLineNumber() ? this.palette.ink : this.palette.faint)
+                  .textAlign(TextAlign.End)
+                  .layoutWeight(1);
+              }
+              .width(44)
+              .height(EDITOR_LINE_HEIGHT)
+              .padding({ left: 4, right: 6 })
+              .alignItems(VerticalAlign.Center)
+              .border(this.lineChanges().removedBeforeLines.includes(lineNo)
+                ? { width: { top: 2 }, color: this.palette.removed }
+                : { width: 0 });
+            }, (lineNo: number): string => `g:${lineNo}`);
+          }
+          .padding({ top: 10, bottom: 24 })
+          .backgroundColor(this.palette.subtle)
+          .border({ width: { right: 0.5 }, color: this.palette.lineSubtle });
+
+          // Editable monospace text area
+          TextArea({ text: this.text, controller: this.textController })
+            .fontSize(13.5)
+            .lineHeight(EDITOR_LINE_HEIGHT)
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink)
+            .backgroundColor(Color.Transparent)
+            .padding({ left: 10, right: 14, top: 10, bottom: 24 })
+            .layoutWeight(1)
+            .constraintSize({ minHeight: 420 })
+            .onChange((val: string): void => {
+              this.applyTextChange(val, true);
+            })
+            .onTextSelectionChange((start: number, end: number): void => {
+              this.selStart = start;
+              this.selEnd = end;
+            });
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top);
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .backgroundColor(this.palette.app);
+
+      // Liquid Glass editor accessory bar
+      Row({ space: 4 }) {
+        this.AccessoryButton('undo', '', false, this.undoStack.length > 0, (): void => this.performUndo());
+        this.AccessoryButton('arrow-right', '', false, this.redoStack.length > 0, (): void => this.performRedo());
+        Divider().vertical(true).height(16).color(this.palette.line);
+        this.AccessoryButton('arrow-left', '', false, true, (): void => this.performIndent(true));
+        this.AccessoryButton('arrow-right-to-line', '', false, true, (): void => this.performIndent(false));
+        Divider().vertical(true).height(16).color(this.palette.line);
+        this.AccessoryButton('search', this.copy().findPlaceholder, this.showFindBar, true, (): void => {
+          this.showFindBar = !this.showFindBar;
+        });
+        Blank().layoutWeight(1);
+        Text(`L${this.activeLineNumber()}`)
+          .fontSize(11.5)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink3)
+          .padding({ right: 4 });
+        this.AccessoryButton('keyboard', '', false, true, (): void => {
+          this.textController.stopEditing();
+        });
+      }
+      .width('100%')
+      .padding({ left: 10, right: 10, top: 7, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+        policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+        colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        inactiveColor: this.palette.card,
+      })
+      .border({ width: { top: 0.5 }, color: this.palette.line });
+      Column().width(0).height(0).bindSheet($$this.unsavedConfirmOpen, this.UnsavedConfirmSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
+      Column().width(0).height(0).bindSheet($$this.conflictConfirmOpen, this.SaveConflictSheet, { height: SheetSize.FIT_CONTENT, showClose: false });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.app);
+  }
+}
+
+// MARK: - Project File Preview Page with Bottom Liquid Glass Changes / Edit Capsule
+
+@Component
+export struct FilePreviewPage {
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop projectPath: string = '';
+  @Prop relativePath: string = '';
+  @Prop focusLine: number = 0;
+  @Prop gitStatus: string = '';
+  @Prop editOnOpen: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  onClose: () => void = () => {};
+  onSaved?: () => void;
+
+  @State private loading: boolean = true;
+  @State private errorText: string = '';
+  @State private content: HostFileContent | null = null;
+  @State private diffResult: GitFileDiffResult | null = null;
+  @State private markdownReading: boolean = true;
+  @State private showingDiff: boolean = false;
+  @State private editing: boolean = false;
+  private autoEditTriggered: boolean = false;
+
+  aboutToAppear(): void {
+    this.markdownReading = isMarkdownPath(this.relativePath) && this.focusLine <= 0 && !this.editOnOpen;
+    void this.reload();
+  }
+
+  private copy(): GitFilesCopy {
+    return gitFilesCopy(this.language);
+  }
+
+  private zh(): boolean {
+    return this.language === 'zh-CN';
+  }
+
+  async reload(): Promise<void> {
+    if (this.hostId.length === 0 || this.projectPath.length === 0 || this.relativePath.length === 0) {
+      this.loading = false;
+      return;
+    }
+    this.loading = true;
+    this.errorText = '';
+    try {
+      const results = await Promise.all([
+        this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath),
+        this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null)
+          .catch((): GitFileDiffResult | null => null),
+      ]);
+      this.content = results[0];
+      this.diffResult = results[1];
+      if (this.editOnOpen && !this.autoEditTriggered && this.canEdit()) {
+        this.autoEditTriggered = true;
+        this.editing = true;
+      }
+    } catch (err) {
+      this.errorText = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private fileText(): string {
+    return this.content?.text ?? '';
+  }
+
+  private fileSize(): number {
+    if (this.content?.size !== undefined) return this.content.size;
+    return utf8ByteLength(this.fileText());
+  }
+
+  private writeLimit(): number {
+    if (this.content?.limit !== undefined && this.content.limit > 0) return this.content.limit;
+    return fileWriteLimitFor(this.relativePath);
+  }
+
+  private canEdit(): boolean {
+    if (this.content === null) return false;
+    if (this.content.kind !== 'text') return false;
+    if (this.content.editable === false) return false;
+    return this.fileSize() <= this.writeLimit();
+  }
+
+  private readOnlyReason(): string {
+    if (this.content === null || this.canEdit()) return '';
+    if (this.content.kind === 'too-large' || this.fileSize() > this.writeLimit()) {
+      return this.copy().readOnlyTooLarge;
+    }
+    if (this.content.editable === false || this.content.kind !== 'text') {
+      return this.copy().readOnlyNonUtf8;
+    }
+    return '';
+  }
+
+  private hasUncommittedDiff(): boolean {
+    if (this.gitStatus.length > 0) return true;
+    if (this.diffResult === null || this.diffResult.binary || this.diffResult.tooLarge) return false;
+    const oldText = this.diffResult.oldText ?? '';
+    const newText = this.diffResult.newText ?? this.fileText();
+    return oldText !== newText;
+  }
+
+  private lineChanges(): EditorLineChanges {
+    const oldText = this.diffResult !== null && !this.diffResult.binary ? this.diffResult.oldText : undefined;
+    const isNew = this.gitStatus === 'added' || this.gitStatus === 'untracked';
+    return computeEditorLineChanges(oldText, this.fileText(), isNew);
+  }
+
+  private lineItems(): EditorLineItem[] {
+    const text = this.fileText();
+    if (text.length === 0) return [];
+    const raw = text.endsWith('\n') ? text.slice(0, text.length - 1).split('\n') : text.split('\n');
+    const out: EditorLineItem[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      out.push({ num: i + 1, text: raw[i] });
+    }
+    return out;
+  }
+
+  private markdownBlocks(): MarkdownBlock[] {
+    return parseMarkdown(this.fileText());
+  }
+
+  private tokenColor(kind: string): string {
+    if (kind === 'keyword') return this.palette.syntaxKeyword;
+    if (kind === 'string') return this.palette.syntaxString;
+    if (kind === 'number') return this.palette.syntaxNumber;
+    if (kind === 'function') return this.palette.syntaxFunction;
+    if (kind === 'type') return this.palette.syntaxType;
+    if (kind === 'comment') return this.palette.syntaxComment;
+    return this.palette.ink;
+  }
+
+  private copyAllText(): void {
+    const text = this.fileText();
+    if (text.length === 0) return;
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      void pasteboard.getSystemPasteboard().setData(data);
+      this.store.showToast(this.zh() ? '已复制文件内容' : 'Copied file contents');
+    } catch {
+      // Ignore pasteboard unavailability in preview/test environments.
+    }
+  }
+
+  build() {
+    if (this.editing) {
+      FileEditorPage({
+        store: this.store,
+        hostId: this.hostId,
+        projectPath: this.projectPath,
+        relativePath: this.relativePath,
+        initialText: this.fileText(),
+        initialVersion: this.content?.version ?? '',
+        baselineOldText: this.diffResult?.oldText ?? '',
+        hasGitBaseline: this.diffResult !== null && this.diffResult.oldText !== undefined,
+        palette: this.palette,
+        language: this.language,
+        isDark: this.isDark,
+        onClose: (): void => {
+          this.editing = false;
+        },
+        onSaved: (nextText: string, nextVersion: string, nextSize: number): void => {
+          if (this.content !== null) {
+            const updated: HostFileContent = {
+              kind: 'text',
+              path: this.content.path,
+              size: nextSize,
+              text: nextText,
+              version: nextVersion,
+              editable: true,
+              limit: this.content.limit,
+            };
+            this.content = updated;
+          }
+          if (this.diffResult !== null) {
+            this.diffResult = {
+              path: this.diffResult.path,
+              oldText: this.diffResult.oldText,
+              newText: nextText,
+              binary: this.diffResult.binary,
+              tooLarge: this.diffResult.tooLarge,
+            };
+          }
+          this.onSaved?.();
+        },
+      });
+    } else if (this.showingDiff && this.diffResult !== null) {
+      Column({ space: 0 }) {
+        Row({ space: 10 }) {
+          Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+            .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+            .justifyContent(FlexAlign.Center)
+            .onClick((): void => { this.showingDiff = false; });
+          Column({ space: 1 }) {
+            Text(fileBasename(this.relativePath))
+              .fontSize(15).fontWeight(600).fontColor(this.palette.ink)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+            Text(this.copy().changesTitle)
+              .fontSize(11.5).fontColor(this.palette.ink3);
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 });
+
+        Divider().color(this.palette.lineSubtle);
+
+        Scroll() {
+          Column() {
+            DiffBlock({
+              diff: buildSingleFileDiff(this.diffResult),
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }.padding(12);
+        }
+        .layoutWeight(1)
+        .width('100%');
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.app);
+    } else {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        Column({ space: 0 }) {
+          // Top bar
+          Row({ space: 10 }) {
+            Row() { YuyuIcon({ icon: 'back', iconSize: 16, tint: this.palette.ink }); }
+              .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+              .justifyContent(FlexAlign.Center)
+              .onClick((): void => this.onClose());
+
+            Column({ space: 1 }) {
+              Text(fileBasename(this.relativePath))
+                .fontSize(15)
+                .fontWeight(600)
+                .fontColor(this.palette.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              if (fileDirname(this.relativePath).length > 0) {
+                Text(fileDirname(this.relativePath))
+                  .fontSize(11)
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1);
+
+            if (isMarkdownPath(this.relativePath) && this.content?.kind === 'text') {
+              Row({ space: 2 }) {
+                Text(this.copy().readingView)
+                  .fontSize(11.5)
+                  .fontWeight(this.markdownReading ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.markdownReading ? this.palette.onFill : this.palette.ink2)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .borderRadius(999)
+                  .backgroundColor(this.markdownReading ? this.palette.inkFill : Color.Transparent)
+                  .onClick((): void => { this.markdownReading = true; });
+                Text(this.copy().sourceView)
+                  .fontSize(11.5)
+                  .fontWeight(!this.markdownReading ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(!this.markdownReading ? this.palette.onFill : this.palette.ink2)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .borderRadius(999)
+                  .backgroundColor(!this.markdownReading ? this.palette.inkFill : Color.Transparent)
+                  .onClick((): void => { this.markdownReading = false; });
+              }
+              .padding(2)
+              .borderRadius(999)
+              .backgroundColor(this.palette.subtle);
+            }
+
+            if (this.content?.kind === 'text') {
+              Row() { YuyuIcon({ icon: 'copy', iconSize: 15, tint: this.palette.ink2 }); }
+                .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
+                .justifyContent(FlexAlign.Center)
+                .onClick((): void => this.copyAllText());
+            }
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Center);
+
+          Divider().color(this.palette.lineSubtle);
+
+          if (this.loading) {
+            Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 }); }
+              .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
+          } else if (this.errorText.length > 0) {
+            Column({ space: 10 }) {
+              Text(this.errorText).fontSize(13.5).fontColor(this.palette.danger).textAlign(TextAlign.Center);
+              Button(this.zh() ? '重试' : 'Retry')
+                .height(36).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
+                .onClick((): void => { void this.reload(); });
+            }.layoutWeight(1).width('100%').padding(24).justifyContent(FlexAlign.Center);
+          } else if (this.content === null || this.content.kind !== 'text') {
+            Column({ space: 8 }) {
+              YuyuIcon({ icon: 'file', iconSize: 28, tint: this.palette.faint });
+              Text(this.readOnlyReason().length > 0
+                ? this.readOnlyReason()
+                : (this.zh() ? '无法以文本预览此文件' : 'This file cannot be previewed as text.'))
+                .fontSize(14).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+              Text(formatByteSize(this.fileSize()))
+                .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+            }.layoutWeight(1).width('100%').padding(28).justifyContent(FlexAlign.Center);
+          } else if (this.fileText().length === 0) {
+            Column({ space: 8 }) {
+              Text(this.copy().fileEmpty).fontSize(14).fontColor(this.palette.ink3);
+            }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
+          } else if (isMarkdownPath(this.relativePath) && this.markdownReading) {
+            Scroll() {
+              Column({ space: 12 }) {
+                MarkdownText({
+                  blocks: this.markdownBlocks(),
+                  palette: this.palette,
+                  language: this.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  isDark: this.isDark,
+                });
+                this.FactsFooter();
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 14, bottom: 88 })
+              .alignItems(HorizontalAlign.Start);
+            }
+            .layoutWeight(1)
+            .width('100%');
+          } else {
+            Scroll() {
+              Column({ space: 0 }) {
+                ForEach(this.lineItems(), (item: EditorLineItem) => {
+                  Row({ space: 0 }) {
+                    // Diff gutter + line number
+                    Row({ space: 4 }) {
+                      Column()
+                        .width(3)
+                        .height(this.lineChanges().changedLines.includes(item.num) ? 18 : 0)
+                        .borderRadius(1.5)
+                        .backgroundColor(this.palette.added);
+                      Text(`${item.num}`)
+                        .fontSize(11)
+                        .fontFamily(MONO_FONT_FAMILY)
+                        .fontColor(item.num === this.focusLine ? this.palette.control : this.palette.faint)
+                        .textAlign(TextAlign.End)
+                        .layoutWeight(1);
+                    }
+                    .width(44)
+                    .padding({ left: 4, right: 8 })
+                    .alignItems(VerticalAlign.Center);
+
+                    // Syntax-highlighted code line
+                    Text() {
+                      ForEach(tokenizeCodeLine(item.text), (tok: SyntaxToken, idx: number) => {
+                        Span(tok.text)
+                          .fontColor(this.tokenColor(tok.kind))
+                          .fontFamily(MONO_FONT_FAMILY)
+                          .fontSize(scaledFont(12.5, this.store.textSizeIndex));
+                      }, (tok: SyntaxToken, idx: number): string => `${item.num}:${idx}:${tok.kind}`);
+                    }
+                    .lineHeight(19)
+                    .layoutWeight(1)
+                    .padding({ right: 14 });
+                  }
+                  .width('100%')
+                  .padding({ top: 1, bottom: 1 })
+                  .backgroundColor(item.num === this.focusLine ? this.palette.controlTint : Color.Transparent)
+                  .border(this.lineChanges().removedBeforeLines.includes(item.num)
+                    ? { width: { top: 2 }, color: this.palette.removed }
+                    : { width: 0 });
+                }, (item: EditorLineItem): string => `l:${item.num}:${item.text.length}`);
+
+                Column() {
+                  this.FactsFooter();
+                }.padding({ left: 14, right: 14, top: 16, bottom: 88 });
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+            }
+            .layoutWeight(1)
+            .width('100%');
+          }
+        }
+        .width('100%')
+        .height('100%');
+
+        // Bottom-trailing Liquid Glass `Changes` / `Edit` floating capsule
+        if (!this.loading && this.content !== null && (this.hasUncommittedDiff() || this.canEdit())) {
+          Row({ space: 2 }) {
+            if (this.hasUncommittedDiff()) {
+              Row({ space: 6 }) {
+                YuyuIcon({ icon: 'git-compare', iconSize: 15, tint: this.palette.ink });
+                Text(this.copy().changesTitle)
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+              }
+              .height(40)
+              .padding({ left: 14, right: 14 })
+              .borderRadius(999)
+              .alignItems(VerticalAlign.Center)
+              .onClick((): void => {
+                if (this.diffResult !== null) {
+                  this.showingDiff = true;
+                } else {
+                  void this.reload();
+                }
+              });
+            }
+            if (this.hasUncommittedDiff() && this.canEdit()) {
+              Divider().vertical(true).height(18).color(this.palette.line);
+            }
+            if (this.canEdit()) {
+              Row({ space: 6 }) {
+                YuyuIcon({ icon: 'edit', iconSize: 15, tint: this.palette.control });
+                Text(this.copy().editAction)
+                  .fontSize(13.5)
+                  .fontWeight(600)
+                  .fontColor(this.palette.control);
+              }
+              .height(40)
+              .padding({ left: 14, right: 16 })
+              .borderRadius(999)
+              .alignItems(VerticalAlign.Center)
+              .onClick((): void => { this.editing = true; });
+            }
+          }
+          .padding(4)
+          .borderRadius(999)
+          .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+            policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+            colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+            inactiveColor: this.palette.card,
+          })
+          .border({ width: 0.5, color: this.palette.line })
+          .shadow({ radius: 14, color: '#24000000', offsetY: 4 })
+          .margin({ right: 16, bottom: 18 });
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette.app);
+    }
+  }
+
+  @Builder
+  private FactsFooter() {
+    Column({ space: 4 }) {
+      Text(`${formatByteSize(this.fileSize())} · ${this.lineItems().length} ${this.zh() ? '行' : 'lines'}`)
+        .fontSize(11.5)
+        .fontFamily(MONO_FONT_FAMILY)
+        .fontColor(this.palette.ink3);
+      if (this.lineChanges().changedLines.length > 0) {
+        Text(formatCopyTemplate(
+          this.copy().changedSinceLastCommit,
+          'count',
+          `${this.lineChanges().changedLines.length}`,
+        ))
+          .fontSize(11.5)
+          .fontColor(this.palette.added);
+      }
+      if (this.readOnlyReason().length > 0) {
+        Text(this.readOnlyReason())
+          .fontSize(11.5)
+          .fontColor(this.palette.warning);
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+}

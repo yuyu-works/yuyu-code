@@ -1,0 +1,561 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES, MAX_UPLOAD_BYTES, NoiseHandshake,
+} from '../main/ets/index.ts';
+
+async function until(predicate) {
+  for (let i = 0; i < 1000; i++) {
+    if (predicate()) return;
+    await delay(1);
+  }
+  assert.fail('Host state did not settle');
+}
+
+async function fixture(t, welcome = () => ({}), options = {}) {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const rounds = [];
+  const states = [];
+  const connections = [];
+  const received = [];
+  const dialer = {
+    async dialDirect() {
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+      const round = { messages: [], wireMessages: [], requests: [], closed: false };
+      rounds.push(round);
+      let frameHandler;
+      let closeHandler;
+      let channel;
+      round.send = value => channel.send({ kind: 'json', value });
+      round.drop = () => closeHandler(1006);
+      return {
+        onFrame(handler) { frameHandler = handler; },
+        onClose(handler) { closeHandler = handler; },
+        close() { round.closed = true; },
+        async send(frame) {
+          if (!handshake.finished) {
+            await handshake.readMessage(frame);
+            const response = await handshake.writeMessage();
+            channel = new EncryptedChannel(await handshake.split(), {
+              write(bytes) { frameHandler(bytes); },
+              message(message) {
+                round.wireMessages.push(message);
+                if (message.kind === 'json') {
+                  round.messages.push(message.value);
+                  if (message.value.type === 'request') round.requests.push(message.value);
+                }
+              },
+              end(error) { throw error; },
+            });
+            frameHandler(response);
+          } else {
+            if (round.blockWrites) await round.blockWrites;
+            if (round.closed) throw new Error('Transport closed');
+            const before = round.wireMessages.length;
+            await channel.receive(frame);
+            for (const wire of round.wireMessages.slice(before)) {
+              if (round.onMessage) await round.onMessage(wire);
+              if (wire.kind !== 'json') continue;
+              const message = wire.value;
+              if (message.type === 'hello') {
+                round.hello = message;
+                await round.send({
+                  type: 'welcome', protocol: 4, resume: 'test-token',
+                  host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+                  ...await welcome(rounds.length, message),
+                });
+              }
+              if (message.type === 'ping') await round.send({ type: 'pong' });
+            }
+          }
+        },
+      };
+    },
+  };
+  const link = new HostLink(dialer, { appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' }, ...options }, {
+    onState(state) { states.push(state); },
+    onConnected(host, resumed, deviceId) { connections.push({ host, resumed, deviceId }); },
+    onReceive(raw) { received.push(JSON.parse(raw)); },
+  });
+  t.after(() => link.close());
+  const id = encodeBase64Url(hostKey.publicKey);
+  const host = { id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
+    addresses: [{ host: '127.0.0.1', port: 1234 }] };
+  link.start(host, key);
+  await until(() => connections.length === 1);
+  return { link, rounds, states, connections, received, dialer, host, key };
+}
+
+test('resume preserves read requests, retransmits unread requests with fresh wire IDs and carries receive cursor', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+  const one = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sessions.prompt', params: {} }));
+  const two = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sessions.queue', params: {} }));
+  await until(() => f.rounds[0].requests.length === 2);
+  await f.rounds[0].send({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => f.received.length === 1);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2 && f.rounds[1].requests.length === 1);
+  assert.deepEqual(f.rounds[1].hello.resume, { token: 'test-token', received: 1 });
+  assert.deepEqual(f.rounds[1].requests.map(request => [request.id, request.method]), [[3, 'sessions.queue']]);
+  assert.equal(f.connections[1].resumed, true);
+  await f.rounds[1].send({ type: 'response', id: 1, result: null });
+  await f.rounds[1].send({ type: 'response', id: 3, result: { itemId: 'queued' } });
+  await Promise.all([one, two]);
+  assert.deepEqual(f.received.slice(1).map(message => message.id), [41, 42]);
+  await until(() => f.rounds[1].messages.some(message => message.type === 'ack' && message.received === 3));
+  assert.equal(f.states.includes('reconnecting'), true);
+});
+
+test('fresh host session rejects uncertain sent writes instead of replaying them', async t => {
+  const f = await fixture(t);
+  const pending = f.link.send(JSON.stringify({ type: 'request', id: 7, method: 'sessions.prompt', params: {} }));
+  const failed = assert.rejects(pending, /host_restarted/);
+  await until(() => f.rounds[0].requests.length === 1);
+  f.rounds[0].drop();
+  await failed;
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].requests.length, 0);
+  const next = f.link.send(JSON.stringify({ type: 'request', id: 8, method: 'sessions.list', params: {} }));
+  await until(() => f.rounds[1].requests.length === 1);
+  assert.equal(f.rounds[1].requests[0].id, 1);
+  await f.rounds[1].send({ type: 'response', id: 1, result: [] });
+  await next;
+});
+
+test('background pace and network probes are control messages outside receive acknowledgement counts', async t => {
+  const f = await fixture(t);
+  f.link.setForeground(false);
+  await until(() => f.rounds[0].messages.some(message => message.type === 'pace' && message.ms === 1000));
+  f.link.setForeground(true);
+  await until(() => f.rounds[0].messages.some(message => message.type === 'pace' && message.ms === 0));
+  f.link.networkChanged(false);
+  await until(() => f.rounds[0].messages.some(message => message.type === 'ping'));
+  await f.rounds[0].send({ type: 'ping' });
+  await until(() => f.rounds[0].messages.some(message => message.type === 'pong'));
+  assert.deepEqual(f.received, []);
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'ack'), false);
+});
+
+test('reconnect reads the current account and sign-out omits a stale account', async t => {
+  let account = 'account-one';
+  const f = await fixture(t, () => ({}), { account: 'stale', getAccount: () => account });
+  assert.equal(f.rounds[0].hello.account, 'account-one');
+  account = 'account-two';
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].hello.account, 'account-two');
+  account = undefined;
+  f.rounds[1].drop();
+  await until(() => f.connections.length === 3);
+  assert.equal(f.rounds[2].hello.account, undefined);
+});
+
+test('account changes disconnect another account host and reconnect when allowed', async t => {
+  let account = 'account-one';
+  const f = await fixture(t, () => ({ account: 'account-one' }), { getAccount: () => account });
+  account = 'account-two';
+  f.link.accountChanged();
+  assert.equal(f.rounds[0].closed, true);
+  assert.equal(f.link.signal, 'unreachable');
+  f.link.networkChanged(false);
+  await delay(10);
+  assert.equal(f.rounds.length, 1);
+  account = undefined;
+  f.link.accountChanged();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].hello.account, undefined);
+});
+
+test('a host that refused an account wakes when the account changes', async t => {
+  let account = 'account-one';
+  const f = await fixture(t, () => ({}), { getAccount: () => account });
+  await f.rounds[0].send({ type: 'closing', reason: 'other_account' });
+  await until(() => f.link.signal === 'unreachable');
+  f.link.networkChanged(false);
+  await delay(10);
+  assert.equal(f.rounds.length, 1);
+  account = 'account-two';
+  f.link.accountChanged();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].hello.account, 'account-two');
+});
+
+test('network recovery cancels the old dial and resets backoff', async t => {
+  const f = await fixture(t);
+  let resolveOld;
+  let oldClosed = false;
+  const dial = f.dialer.dialDirect;
+  f.dialer.dialDirect = () => new Promise(resolve => { resolveOld = resolve; });
+  f.rounds[0].drop();
+  await until(() => resolveOld !== undefined);
+  f.link.failures = 5;
+  f.dialer.dialDirect = dial;
+  f.link.networkChanged(false);
+  resolveOld({ close() { oldClosed = true; } });
+  await until(() => f.connections.length === 2 && oldClosed);
+  assert.equal(f.link.failures, 0);
+});
+
+test('closing rejects pending requests and closes the transport', async t => {
+  const f = await fixture(t);
+  const pending = f.link.send(JSON.stringify({ type: 'request', id: 9, method: 'sessions.queue', params: {} }));
+  const failed = assert.rejects(pending, /host_restarted|offline/);
+  await until(() => f.rounds[0].requests.length === 1);
+  f.link.close();
+  await failed;
+  assert.equal(f.rounds[0].closed, true);
+  await assert.rejects(f.link.send(JSON.stringify({ type: 'request', id: 10 })), /offline/);
+});
+
+test('oversized local messages fail once while the existing connection remains usable', async t => {
+  const f = await fixture(t);
+  const request = { type: 'request', id: 1, method: 'sessions.prompt', params: { text: 'x'.repeat(32 * 1024 * 1024) } };
+  await assert.rejects(f.link.send(JSON.stringify(request)), /32 MiB/);
+  assert.equal(f.connections.length, 1);
+  assert.equal(f.rounds[0].closed, false);
+  const next = f.link.send(JSON.stringify({ type: 'request', id: 2, method: 'sessions.list', params: {} }));
+  await until(() => f.rounds[0].requests.length === 1);
+  await f.rounds[0].send({ type: 'response', id: f.rounds[0].requests[0].id, result: [] });
+  await next;
+});
+
+test('a resume started before expiry can finish after expiry without losing pending requests', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  let welcome;
+  const heldWelcome = new Promise(resolve => { welcome = resolve; });
+  const f = await fixture(t, round => round === 2 ? heldWelcome : {});
+  const pending = f.link.send(JSON.stringify({ type: 'request', id: 1, method: 'sessions.prompt', params: {} }));
+  let failure;
+  pending.catch(error => { failure = error; });
+  await until(() => f.rounds[0].requests.length === 1);
+  f.link.setForeground(false);
+  f.rounds[0].drop();
+  await until(() => f.states.includes('reconnecting'));
+  t.mock.timers.tick(299000);
+  f.link.setForeground(true);
+  await until(() => f.rounds[1]?.hello);
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.equal(failure, undefined);
+  welcome({ resumed: { request: 1 } });
+  await until(() => f.connections.length === 2);
+  await f.rounds[1].send({ type: 'response', id: 1, result: null });
+  await pending;
+  assert.equal(f.rounds[1].requests.length, 0);
+});
+
+test('a heartbeat queued behind an upload starts its timeout only after being written', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  let release;
+  f.rounds[0].blockWrites = new Promise(resolve => { release = resolve; });
+  const pending = f.link.send(JSON.stringify({ type: 'request', id: 1, method: 'sessions.prompt', params: {} }));
+  let failure;
+  pending.catch(error => { failure = error; });
+  t.mock.timers.tick(2000);
+  t.mock.timers.tick(4000);
+  assert.equal(f.link.signal, 'connected');
+  assert.equal(failure, undefined);
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'ping'), false);
+  release();
+  await until(() => f.rounds[0].requests.length === 1);
+  await f.rounds[0].send({ type: 'response', id: 1, result: null });
+  await pending;
+  assert.equal(f.rounds[0].closed, false);
+});
+
+test('late relay candidates receive a full connection window', async t => {
+  const f = await fixture(t);
+  f.link.close();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const urls = Array.from({ length: 8 }, (_, index) => `https://relay-${index}.yuyu-code-relay.anzhiyu.com`);
+  const attempted = [];
+  let connected = false;
+  const link = new HostLink({
+    async dialRelay(url) {
+      attempted.push(url);
+      if (url !== urls[5]) throw new Error('Unavailable');
+      return f.dialer.dialDirect();
+    },
+  }, { appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' } }, {
+    onState() {}, onReceive() {}, onConnected() { connected = true; },
+  });
+  t.after(() => link.close());
+  link.start({ ...f.host, addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls } }, f.key);
+  for (let index = 0; index < 5; index++) {
+    await delay(2);
+    t.mock.timers.tick(2000);
+  }
+  await until(() => connected);
+  assert.equal(attempted.includes(urls[5]), true);
+  assert.equal(link.signal, 'connected');
+});
+
+function attachment(id, source = { name: 'image.png', mimeType: 'image/png', bytes: null }) {
+  return JSON.stringify({ type: 'request', id, method: 'attachments.add', params: { sessionId: 'session', source } });
+}
+
+test('uploads use the welcome bytes feature and leave the hello download features unchanged', async t => {
+  for (const features of [undefined, [], 'bytes', ['bytes']]) {
+    const f = await fixture(t, () => ({ features }));
+    assert.equal(f.link.carriesBytes, Array.isArray(features) && features.includes('bytes'));
+    assert.deepEqual(f.rounds[0].hello.features, [
+      'image-refs',
+      'tool-digests',
+      'tool-output-append',
+      'response-stream',
+      'device-list-watch',
+    ]);
+    if (!f.link.carriesBytes) {
+      await assert.rejects(f.link.send(attachment(10), new Uint8Array(1)), /does not support byte uploads/);
+      assert.equal(f.rounds[0].messages.some(message => message.type === 'stream.open'), false);
+    }
+    const pending = f.link.send(JSON.stringify({ type: 'request', id: 11, method: 'sessions.list' }));
+    await until(() => f.rounds[0].requests.length === 1);
+    await f.rounds[0].send({ type: 'response', id: f.rounds[0].requests[0].id, result: [] });
+    await pending;
+    assert.equal(f.received.at(-1).id, 11);
+    f.link.close();
+    assert.equal(f.link.carriesBytes, false);
+  }
+});
+
+test('uploads snapshot bytes, use odd stream IDs and finish before their requests in send order', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const bytes = Uint8Array.from({ length: MAX_CHANNEL_BYTES + 7 }, (_, index) => index % 251);
+  const expected = bytes.slice();
+  const first = f.link.send(attachment(40), bytes);
+  bytes.fill(0);
+  const empty = f.link.send(attachment(41), new Uint8Array());
+  const ordinary = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sessions.list' }));
+  await until(() => f.rounds[0].requests.length === 3);
+  const sent = f.rounds[0].wireMessages.filter(message => message.value?.type !== 'hello');
+  assert.deepEqual(sent.map(message => message.kind === 'bytes' ? 'bytes' : message.value.type),
+    ['stream.open', 'bytes', 'bytes', 'stream.end', 'request', 'stream.open', 'stream.end', 'request', 'request']);
+  assert.deepEqual(sent[0].value, { type: 'stream.open', stream: 1, size: expected.length });
+  assert.equal(sent[1].data.length, MAX_CHANNEL_BYTES);
+  assert.equal(sent[2].data.length, 7);
+  assert.deepEqual(Buffer.concat(sent.filter(message => message.kind === 'bytes').map(message => message.data)),
+    Buffer.from(expected));
+  assert.deepEqual(sent[3].value, { type: 'stream.end', stream: 1 });
+  assert.deepEqual(sent[5].value, { type: 'stream.open', stream: 3, size: 0 });
+  assert.deepEqual(f.rounds[0].requests.map(request => [request.id, request.params?.source?.bytes]),
+    [[1, { $stream: 1 }], [2, { $stream: 3 }], [3, undefined]]);
+  assert.equal(f.rounds[0].requests[0].params.source.name, 'image.png');
+  for (const request of f.rounds[0].requests) await f.rounds[0].send({ type: 'response', id: request.id, result: {} });
+  await Promise.all([first, empty, ordinary]);
+  assert.deepEqual(f.received.map(message => message.id), [40, 41, 42]);
+});
+
+test('upload size and placeholder errors stay local and the 20 MiB boundary is accepted', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  await assert.rejects(f.link.send(attachment(1), new Uint8Array(MAX_UPLOAD_BYTES + 1)), /20 MiB/);
+  for (const raw of [attachment(2, { bytes: 'base64' }), attachment(2, {}),
+    JSON.stringify({ type: 'request', id: 2, method: 'sessions.prompt', params: { source: { bytes: null } } })]) {
+    await assert.rejects(f.link.send(raw, new Uint8Array(1)), /attachments.add with source.bytes set to null/);
+  }
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'stream.open'), false);
+  const pending = f.link.send(attachment(3), new Uint8Array(MAX_UPLOAD_BYTES));
+  await until(() => f.rounds[0].requests.length === 1);
+  const chunks = f.rounds[0].wireMessages.filter(message => message.kind === 'bytes');
+  assert.equal(chunks.reduce((size, chunk) => size + chunk.data.length, 0), MAX_UPLOAD_BYTES);
+  assert.ok(chunks.every(chunk => chunk.data.length <= MAX_CHANNEL_BYTES));
+  await f.rounds[0].send({ type: 'response', id: f.rounds[0].requests[0].id, result: {} });
+  await pending;
+  assert.equal(f.connections.length, 1);
+});
+
+test('host upload cancellation settles only that request and counts once in the resume cursor', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  f.rounds[0].onMessage = async message => {
+    if (message.value?.type === 'stream.open') {
+      await f.rounds[0].send({ type: 'stream.cancel', stream: message.value.stream,
+        error: { code: 'busy', message: 'A device may have at most 8 uploads at once' } });
+      await until(() => f.received.some(message => message.id === 30));
+    }
+  };
+  const rejected = f.link.send(attachment(30), new Uint8Array(MAX_CHANNEL_BYTES + 1));
+  const ordinary = f.link.send(JSON.stringify({ type: 'request', id: 31, method: 'sessions.list' }));
+  await rejected;
+  await until(() => f.rounds[0].requests.length === 1);
+  assert.equal(f.rounds[0].requests[0].method, 'sessions.list');
+  assert.equal(f.rounds[0].wireMessages.some(message => message.kind === 'bytes'), false);
+  assert.deepEqual(f.received[0], { type: 'error', id: 30,
+    error: { code: 'busy', message: 'A device may have at most 8 uploads at once' } });
+  await f.rounds[0].send({ type: 'response', id: f.rounds[0].requests[0].id, result: [] });
+  await ordinary;
+  await until(() => f.rounds[0].messages.some(message => message.type === 'ack' && message.received === 2));
+  assert.equal(f.connections.length, 1);
+});
+
+test('an upload can receive unrelated responses and events while its next write is blocked', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const ordinary = f.link.send(JSON.stringify({ type: 'request', id: 10, method: 'sessions.list' }));
+  await until(() => f.rounds[0].requests.length === 1);
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  f.rounds[0].onMessage = message => message.kind === 'bytes' ? blocked : undefined;
+  const pending = f.link.send(attachment(11), new Uint8Array(MAX_CHANNEL_BYTES + 1));
+  await until(() => f.rounds[0].wireMessages.some(message => message.kind === 'bytes'));
+  await f.rounds[0].send({ type: 'response', id: 1, result: [] });
+  await f.rounds[0].send({ type: 'event', event: { type: 'session.summary' } });
+  await ordinary;
+  await until(() => f.received.length === 2);
+  assert.equal(f.received[0].id, 10);
+  assert.equal(f.rounds[0].requests.length, 1);
+  await f.rounds[0].send({ type: 'stream.cancel', stream: 1, error: { code: 'busy', message: 'Cancelled' } });
+  await pending;
+  release();
+  const next = f.link.send(JSON.stringify({ type: 'request', id: 12, method: 'sessions.list' }));
+  await until(() => f.rounds[0].requests.length === 2);
+  assert.equal(f.rounds[0].wireMessages.filter(message => message.kind === 'bytes').length, 1);
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'stream.end'), false);
+  await f.rounds[0].send({ type: 'response', id: f.rounds[0].requests[1].id, result: [] });
+  await next;
+});
+
+test('failed request encoding cancels its finished upload and releases the connection for later calls', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  await assert.rejects(f.link.send(attachment(20, { bytes: null, name: 'x'.repeat(32 * 1024 * 1024) }),
+    new Uint8Array(1)), /32 MiB/);
+  assert.deepEqual(f.rounds[0].messages.filter(message => message.type.startsWith('stream.')).map(message => message.type),
+    ['stream.open', 'stream.end', 'stream.cancel']);
+  assert.equal(f.rounds[0].requests.length, 0);
+  const next = f.link.send(attachment(21), new Uint8Array(1));
+  await until(() => f.rounds[0].requests.length === 1);
+  assert.deepEqual(f.rounds[0].requests[0].params.source.bytes, { $stream: 3 });
+  await f.rounds[0].send({ type: 'response', id: f.rounds[0].requests[0].id, result: {} });
+  await next;
+  assert.equal(f.connections.length, 1);
+});
+
+test('resumed uploads resend unread bytes with increasing stream IDs and preserve read requests', async t => {
+  const f = await fixture(t, round => ({ features: ['bytes'], ...(round > 1 ? { resumed: { request: 1 } } : {}) }));
+  const bytes = Uint8Array.of(10, 20, 30);
+  const read = f.link.send(attachment(50), bytes);
+  const unread = f.link.send(attachment(51), bytes);
+  await until(() => f.rounds[0].requests.length === 2);
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2 && f.rounds[1].requests.length === 1);
+  assert.deepEqual(f.rounds[1].requests.map(request => [request.id, request.params.source.bytes]), [[3, { $stream: 5 }]]);
+  assert.deepEqual(f.rounds[1].wireMessages.find(message => message.kind === 'bytes').data, bytes);
+  await f.rounds[1].send({ type: 'response', id: 1, result: {} });
+  await f.rounds[1].send({ type: 'response', id: 3, result: {} });
+  await Promise.all([read, unread]);
+  assert.deepEqual(f.received.map(message => message.id), [50, 51]);
+});
+
+test('disconnecting mid-upload stops the old sender and resumes the full upload on a new stream', async t => {
+  const f = await fixture(t, round => ({ features: ['bytes'], ...(round > 1 ? { resumed: { request: 0 } } : {}) }));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  f.rounds[0].onMessage = message => message.kind === 'bytes' ? blocked : undefined;
+  const bytes = new Uint8Array(MAX_CHANNEL_BYTES + 8).fill(17);
+  const pending = f.link.send(attachment(60), bytes);
+  await until(() => f.rounds[0].wireMessages.some(message => message.kind === 'bytes'));
+  f.rounds[0].drop();
+  await until(() => f.rounds[1]?.requests.length === 1);
+  release();
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests[0].id, result: {} });
+  await pending;
+  assert.deepEqual(f.rounds[1].requests[0].params.source.bytes, { $stream: 3 });
+  assert.equal(f.rounds[0].wireMessages.filter(message => message.kind === 'bytes').length, 1);
+  assert.equal(f.rounds[0].requests.length, 0);
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'stream.end'), false);
+  assert.deepEqual(Buffer.concat(f.rounds[1].wireMessages.filter(message => message.kind === 'bytes').map(message => message.data)),
+    Buffer.from(bytes));
+});
+
+test('a fresh session fails uncertain uploads and resets stream IDs for new calls', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const pending = f.link.send(attachment(70), Uint8Array.of(1));
+  const failed = assert.rejects(pending, /host_restarted/);
+  await until(() => f.rounds[0].requests.length === 1);
+  f.rounds[0].drop();
+  await failed;
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].requests.length, 0);
+  const next = f.link.send(attachment(71), Uint8Array.of(2));
+  await until(() => f.rounds[1].requests.length === 1);
+  assert.deepEqual(f.rounds[1].requests[0].params.source.bytes, { $stream: 1 });
+  await f.rounds[1].send({ type: 'response', id: 1, result: {} });
+  await next;
+});
+
+test('resuming against a host without bytes fails only unread uploads', async t => {
+  const f = await fixture(t, round => round === 1 ? { features: ['bytes'] } : { resumed: { request: 0 }, features: [] });
+  const upload = f.link.send(attachment(80), Uint8Array.of(1));
+  const failed = assert.rejects(upload, /does not support byte uploads/);
+  const ordinary = f.link.send(JSON.stringify({ type: 'request', id: 81, method: 'sessions.list' }));
+  await until(() => f.rounds[0].requests.length === 2);
+  f.link.setForeground(false);
+  f.rounds[0].drop();
+  await until(() => f.states.includes('reconnecting'));
+  assert.equal(f.link.carriesBytes, false);
+  f.link.setForeground(true);
+  await failed;
+  await until(() => f.rounds[1].requests.length === 1);
+  assert.equal(f.link.carriesBytes, false);
+  assert.equal(f.rounds[1].requests[0].method, 'sessions.list');
+  await f.rounds[1].send({ type: 'response', id: f.rounds[1].requests[0].id, result: [] });
+  await ordinary;
+});
+
+test('completed uploads release their cancellation mapping before a request ID is reused', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  const first = f.link.send(attachment(90), Uint8Array.of(1));
+  await until(() => f.rounds[0].requests.length === 1);
+  await f.rounds[0].send({ type: 'response', id: 1, result: { id: 'attachment' } });
+  await first;
+  const next = f.link.send(attachment(90), Uint8Array.of(2));
+  await until(() => f.rounds[0].requests.length === 2);
+  await f.rounds[0].send({ type: 'stream.cancel', stream: 1, error: { code: 'busy', message: 'Late cancellation' } });
+  await f.rounds[0].send({ type: 'stream.cancel', stream: 3, error: { code: 'invalid_params', message: 'Upload expired' } });
+  await next;
+  assert.deepEqual(f.received, [
+    { type: 'response', id: 90, result: { id: 'attachment' } },
+    { type: 'error', id: 90, error: { code: 'invalid_params', message: 'Upload expired' } },
+  ]);
+  assert.equal(f.rounds[0].closed, false);
+});
+
+test('closing mid-upload rejects the call and prevents the remaining stream frames', async t => {
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  f.rounds[0].onMessage = message => message.kind === 'bytes' ? blocked : undefined;
+  const pending = f.link.send(attachment(100), new Uint8Array(MAX_CHANNEL_BYTES + 1));
+  const failed = assert.rejects(pending, /host_restarted|offline/);
+  await until(() => f.rounds[0].wireMessages.some(message => message.kind === 'bytes'));
+  f.link.close();
+  await failed;
+  release();
+  await delay(10);
+  assert.equal(f.link.carriesBytes, false);
+  assert.equal(f.rounds[0].wireMessages.filter(message => message.kind === 'bytes').length, 1);
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'stream.end'), false);
+  assert.equal(f.rounds[0].requests.length, 0);
+});
+
+test('a byte upload uses the idle heartbeat interval while its transport is busy', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t, () => ({ features: ['bytes'] }));
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  f.rounds[0].onMessage = message => message.kind === 'bytes' ? blocked : undefined;
+  const pending = f.link.send(attachment(110), Uint8Array.of(1));
+  await until(() => f.rounds[0].wireMessages.some(message => message.kind === 'bytes'));
+  t.mock.timers.tick(2000);
+  release();
+  await until(() => f.rounds[0].requests.length === 1);
+  assert.equal(f.rounds[0].messages.some(message => message.type === 'ping'), false);
+  await f.rounds[0].send({ type: 'response', id: 1, result: {} });
+  await pending;
+});

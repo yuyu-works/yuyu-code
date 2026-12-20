@@ -1,0 +1,375 @@
+// Multi-host Fleet Update banner & sheet (1:1 port of FleetUpdateSheet.swift, iOS PR #46).
+
+import type {
+  FleetHostSnapshot,
+  FleetUpdateStrategy,
+  FleetUpdateSummary,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { YuyuIcon } from './YuyuIcon';
+import { TurnDots } from './TurnDots';
+
+@Component
+export struct FleetUpdateBanner {
+  @ObjectLink store: AppStore;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+  onOpenSheet: () => void = () => {};
+
+  private summary(): FleetUpdateSummary {
+    const _rev = this.store.hostUpdatesRevision;
+    void _rev;
+    return this.store.fleetUpdateSummary();
+  }
+
+  private visible(): boolean {
+    const sum = this.summary();
+    return sum.overallPhase !== 'idle' || sum.primaryHosts.length > 0;
+  }
+
+  private headline(): string {
+    const s = hostAdminStrings(this.language);
+    const sum = this.summary();
+    if (sum.overallPhase === 'checking') return s.updateChecking;
+    if (sum.overallPhase === 'attention') return s.fleetBannerAttention;
+    if (sum.overallPhase === 'running') return s.fleetBannerRunning;
+    if (sum.overallPhase === 'done') return s.fleetBannerDone;
+    const ver = sum.highestTargetVersion !== undefined ? ` v${sum.highestTargetVersion}` : '';
+    return `${s.fleetBannerAvailable}${ver}`;
+  }
+
+  private subtitle(): string {
+    const sum = this.summary();
+    const total = sum.primaryHosts.length;
+    if (this.language === 'zh-CN') {
+      if (sum.overallPhase === 'done') return `${sum.updatedCount} 台电脑已更新`;
+      if (sum.attentionCount > 0) return `${sum.attentionCount} 台需要确认`;
+      return `${total} 台电脑可更新`;
+    }
+    if (sum.overallPhase === 'done') return `${sum.updatedCount} updated`;
+    if (sum.attentionCount > 0) return `${sum.attentionCount} need confirmation`;
+    return `${total} computer${total === 1 ? '' : 's'}`;
+  }
+
+  build() {
+    if (this.visible()) {
+      Row({ space: 10 }) {
+        if (this.summary().overallPhase === 'running' || this.summary().overallPhase === 'checking') {
+          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+        } else {
+          YuyuIcon({
+            icon: this.summary().overallPhase === 'done' ? 'check-circle'
+              : this.summary().overallPhase === 'attention' ? 'alert' : 'download',
+            iconSize: 18,
+            tint: this.summary().overallPhase === 'done' ? this.palette.success
+              : this.summary().overallPhase === 'attention' ? this.palette.warning : this.palette.control,
+          });
+        }
+        Column({ space: 2 }) {
+          Text(this.headline())
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontWeight(600)
+            .fontColor(this.palette.ink);
+          Text(this.subtitle())
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.ink3);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+      }
+      .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+      .borderRadius(14)
+      .backgroundColor(this.summary().overallPhase === 'attention' ? this.palette.warningTint
+        : this.summary().overallPhase === 'done' ? this.palette.successTint : this.palette.controlTint)
+      .border({
+        width: 0.5,
+        color: this.summary().overallPhase === 'attention' ? this.palette.warning
+          : this.summary().overallPhase === 'done' ? this.palette.success : this.palette.control,
+      })
+      .width('100%')
+      .onClick((): void => this.onOpenSheet());
+    }
+  }
+}
+
+@Component
+export struct FleetUpdateSheet {
+  @ObjectLink store: AppStore;
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop textSizeIndex: number = 2;
+  onClose: () => void = () => {};
+
+  @State showSkipped: boolean = false;
+
+  private summary(): FleetUpdateSummary {
+    const _rev = this.store.hostUpdatesRevision;
+    void _rev;
+    return this.store.fleetUpdateSummary();
+  }
+
+  private phaseLabel(host: FleetHostSnapshot): string {
+    const s = hostAdminStrings(this.language);
+    switch (host.phase) {
+      case 'checking': return s.updateChecking;
+      case 'available': return host.targetVersion ? `v${host.targetVersion}` : s.updateAvailableLabel;
+      case 'downloading': return `${s.updateDownloading} ${host.downloadPercent}%`;
+      case 'ready': return s.updateReadyLabel;
+      case 'awaitingConfirmation': return s.updateAwaitingConfirm;
+      case 'waitingForIdle': return s.updateWaitingIdle;
+      case 'awaitingHostConfirmation': return s.updateAwaitingHostConfirm;
+      case 'restarting': return host.restartTimedOut ? s.updateRestartTimedOut : s.updateRestarting;
+      case 'updated': return `${s.updateCompleted} · v${host.currentVersion}`;
+      case 'failed': return host.error ?? s.unknown;
+      case 'upToDate': return s.updateUpToDate;
+      case 'skipped': {
+        if (host.skipReason === 'offline') return s.offline;
+        if (host.skipReason === 'development') return s.updateOffDev;
+        if (host.skipReason === 'packageManager') return s.updateOffPkg;
+        if (host.skipReason === 'manualDaemon') return s.updateManualDaemon;
+        if (host.skipReason === 'linkOnly') return s.updateLinkOnly;
+        return s.updateUpToDate;
+      }
+      default: return s.unknown;
+    }
+  }
+
+  @Builder
+  private StrategyPill(strategy: FleetUpdateStrategy, label: string) {
+    Button(label)
+      .height(30)
+      .padding({ left: 10, right: 10 })
+      .fontSize(scaledFont(12, this.textSizeIndex))
+      .fontWeight(this.store.fleetStrategy === strategy ? 600 : FontWeight.Normal)
+      .fontColor(this.store.fleetStrategy === strategy ? '#FFFFFF' : this.palette.ink2)
+      .backgroundColor(this.store.fleetStrategy === strategy ? this.palette.control : this.palette.subtle)
+      .borderRadius(15)
+      .onClick((): void => this.store.setFleetUpdateStrategy(strategy));
+  }
+
+  @Builder
+  private HostRow(item: FleetHostSnapshot) {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text(item.name)
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(600)
+              .fontColor(this.palette.ink)
+              .maxLines(1);
+            Text(`v${item.currentVersion}`)
+              .fontSize(scaledFont(11.5, this.textSizeIndex))
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink3);
+          }
+          Text(this.phaseLabel(item))
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontColor(item.phase === 'failed' ? this.palette.dangerStrong
+              : item.phase === 'awaitingConfirmation' || item.phase === 'awaitingHostConfirmation' ? this.palette.warning
+                : item.phase === 'updated' ? this.palette.success : this.palette.ink2);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+
+        if (item.phase === 'downloading' || item.phase === 'restarting' || item.phase === 'checking') {
+          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+        } else if (item.phase === 'ready') {
+          Button(hostAdminStrings(this.language).updateRestartNow)
+            .height(28).padding({ left: 10, right: 10 })
+            .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
+            .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(14)
+            .onClick((): void => { void this.store.restartHostUpdate(item.id); });
+        } else if (item.phase === 'available' || item.phase === 'failed') {
+          Button(hostAdminStrings(this.language).updateDownloadNow)
+            .height(28).padding({ left: 10, right: 10 })
+            .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(14)
+            .onClick((): void => { void this.store.downloadHostUpdate(item.id); });
+        }
+      }
+      .width('100%');
+
+      if (item.phase === 'downloading') {
+        Stack({ alignContent: Alignment.Start }) {
+          Row().width('100%').height(4).borderRadius(2).backgroundColor(this.palette.subtle);
+          Row().width(`${item.downloadPercent}%`).height(4).borderRadius(2).backgroundColor(this.palette.control);
+        }
+        .width('100%');
+      }
+
+      if (item.phase === 'awaitingConfirmation' && item.confirmation !== undefined) {
+        Column({ space: 6 }) {
+          if (item.unsavedFiles > 0) {
+            Text(hostAdminStrings(this.language).updateUnsavedWarning)
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontColor(this.palette.warning);
+          }
+          Row({ space: 8 }) {
+            if (item.confirmation.choices.includes('whenIdle')) {
+              Button(hostAdminStrings(this.language).updateRestartWhenIdle)
+                .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
+                .onClick((): void => {
+                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'whenIdle');
+                });
+            }
+            if (item.confirmation.choices.includes('now')) {
+              Button(hostAdminStrings(this.language).updateRestartNow)
+                .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
+                .onClick((): void => {
+                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'now');
+                });
+            }
+            if (item.confirmation.choices.includes('cancel')) {
+              Button(hostAdminStrings(this.language).cancel)
+                .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint).borderRadius(12)
+                .onClick((): void => {
+                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'cancel');
+                });
+            }
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%');
+      }
+
+      if (item.phase === 'awaitingHostConfirmation' && item.hostConfirmation !== undefined) {
+        Text(item.hostConfirmation.kind === 'windows_system'
+          ? hostAdminStrings(this.language).updateHostConfirmWindows
+          : hostAdminStrings(this.language).updateHostConfirmMac)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontColor(this.palette.warning);
+      }
+
+      if (item.phase === 'waitingForIdle' || item.phase === 'downloading') {
+        Row() {
+          Text(hostAdminStrings(this.language).updateCancel)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.dangerStrong)
+            .onClick((): void => { void this.store.cancelHostUpdate(item.id); });
+        }
+        .width('100%');
+      }
+    }
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .width('100%');
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      // Header
+      Row() {
+        Text(hostAdminStrings(this.language).fleetSheetTitle)
+          .fontSize(scaledFont(17, this.textSizeIndex))
+          .fontWeight(600)
+          .fontColor(this.palette.ink);
+        Blank();
+        Button(hostAdminStrings(this.language).close)
+          .height(32).padding({ left: 12, right: 12 })
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle).borderRadius(16)
+          .onClick((): void => this.onClose());
+      }
+      .width('100%');
+
+      // Strategy row
+      Row({ space: 8 }) {
+        Text(hostAdminStrings(this.language).fleetStrategyLabel)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3);
+        this.StrategyPill('whenIdle', hostAdminStrings(this.language).fleetStrategyWhenIdle);
+        this.StrategyPill('now', hostAdminStrings(this.language).fleetStrategyNow);
+        this.StrategyPill('downloadOnly', hostAdminStrings(this.language).fleetStrategyDownloadOnly);
+      }
+      .width('100%');
+
+      // Action buttons
+      Row({ space: 10 }) {
+        Button(hostAdminStrings(this.language).fleetCheckAll)
+          .height(38)
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(12)
+          .enabled(!this.store.fleetCheckingAll)
+          .layoutWeight(1)
+          .onClick((): void => { void this.store.fleetCheckAll(); });
+
+        Button(hostAdminStrings(this.language).fleetUpdateAll)
+          .height(38)
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontWeight(600)
+          .fontColor(this.palette.primaryInk)
+          .backgroundColor(this.summary().triggerableCount > 0 ? this.palette.control : this.palette.disabled)
+          .borderRadius(12)
+          .enabled(this.summary().triggerableCount > 0)
+          .layoutWeight(1)
+          .onClick((): void => { void this.store.fleetUpdateAll(); });
+      }
+      .width('100%');
+
+      Scroll() {
+        Column({ space: 10 }) {
+          ForEach(this.summary().primaryHosts, (item: FleetHostSnapshot) => {
+            this.HostRow(item);
+          }, (item: FleetHostSnapshot): string => `${item.id}:${item.phase}:${item.downloadPercent}:${this.store.hostUpdatesRevision}`);
+
+          if (this.summary().skippedHosts.length > 0) {
+            Row({ space: 6 }) {
+              Text(`${hostAdminStrings(this.language).fleetSkippedSection} (${this.summary().skippedHosts.length})`)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(600)
+                .fontColor(this.palette.ink3);
+              Blank();
+              YuyuIcon({ icon: this.showSkipped ? 'chevron-up' : 'chevron-down', iconSize: 13, tint: this.palette.ink3 });
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 4 })
+            .onClick((): void => { this.showSkipped = !this.showSkipped; });
+
+            if (this.showSkipped) {
+              ForEach(this.summary().skippedHosts, (item: FleetHostSnapshot) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(item.name).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+                    Text(this.phaseLabel(item)).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3);
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1);
+                  Text(`v${item.currentVersion}`)
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink3);
+                }
+                .padding(11)
+                .borderRadius(12)
+                .backgroundColor(this.palette.subtle)
+                .width('100%');
+              }, (item: FleetHostSnapshot): string => `skip:${item.id}:${item.phase}`);
+            }
+          }
+        }
+        .width('100%');
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+    }
+    .padding(16)
+    .backgroundColor(this.palette.desk)
+    .width('100%')
+    .height('100%');
+  }
+}

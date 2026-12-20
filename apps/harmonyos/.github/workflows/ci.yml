@@ -1,0 +1,66 @@
+name: CI
+
+# Pull requests only: a merge to main is the commit its pull request already checked.
+on:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if printf '%s\n' "$changed" | grep -qvE '^([^/]+\.md|docs/.*\.md|LICENSE|\.github/ISSUE_TEMPLATE/.*|\.github/workflows/issue-[^/]+\.ya?ml)$'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  kettu-kit:
+    name: yuyu_kit protocol & vector tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run yuyu_kit test suite
+        run: npm test --prefix yuyu_kit
+
+  hap:
+    name: Compile entry HAP (unsigned)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install libGL for the HarmonyOS toolchain
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev
+      - name: Set up HarmonyOS command line tools (API 23)
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 6.1.0.818
+          cache: true
+      - name: Install ohpm dependencies
+        run: ohpm install --all
+      - name: Assemble the entry HAP
+        run: hvigorw assembleHap --mode module -p module=entry@default -p product=default -p buildMode=debug --no-daemon

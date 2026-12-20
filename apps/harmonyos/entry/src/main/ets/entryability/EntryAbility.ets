@@ -1,0 +1,410 @@
+// Main Stage UIAbility for Kettu for HarmonyOS.
+// Registers @kit.CryptoArchitectureKit primitives, tracks system dark mode, locale, safe-area
+// insets (separating gesture indicator vs system nav bar for harmonyos#121), live window size &
+// foldable posture breakpoints (g14-tablet), multitasking privacy blur lifecycle, and routes
+// incoming pairing links, deep links, and NotificationKit action Wants into AppStorage.
+
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { display, window } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
+import { i18n } from '@kit.LocalizationKit';
+import { connection } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import BuildProfile from 'BuildProfile';
+import {
+  parseExternalDeepLink,
+  registerHarmonyCrypto,
+  resolveAdaptiveLayout,
+} from '@yuyu/kit';
+import type { AdaptiveWidthTier, ExternalDeepLink } from '@yuyu/kit';
+import { accountSession, initializeAccount, refreshAccount } from '../state/AccountState';
+import { initializeDeviceCache } from '../state/DeviceCacheStore';
+import { initializeDrafts } from '../state/DraftStore';
+import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { appUpdateStore } from '../state/AppUpdateStore';
+import { inlineMathStore } from '../state/InlineMathStore';
+import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
+import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
+import { securityLock } from '../state/SecurityLockStore';
+import { relayRegions } from '../state/RelayRegionStore';
+import { themeStore } from '../state/ThemeStore';
+import { setSystemFontScale } from '../theme/Typography';
+
+export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
+export const PENDING_DEEP_LINK_KEY = 'kettu_pending_deep_link';
+export const PENDING_NOTIFICATION_ACTION_KEY = 'kettu_pending_notification_action';
+export const SYSTEM_DARK_MODE_KEY = 'kettu_system_dark_mode';
+export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
+export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
+export const TOP_INSET_KEY = 'kettu_top_inset';
+export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
+export const NAV_INDICATOR_INSET_KEY = 'kettu_nav_indicator_inset';
+export const SYSTEM_BOTTOM_INSET_KEY = 'kettu_system_bottom_inset';
+export const WINDOW_WIDTH_KEY = 'kettu_window_width';
+export const WINDOW_HEIGHT_KEY = 'kettu_window_height';
+export const WINDOW_BREAKPOINT_KEY = 'kettu_window_breakpoint';
+export const FOLD_STATUS_KEY = 'kettu_fold_status';
+export const APP_INACTIVE_PRIVACY_KEY = 'kettu_app_inactive_privacy';
+export const MAIN_WINDOW_KEY = 'kettu_main_window';
+export const HOST_FOREGROUND_KEY = 'kettu_host_foreground';
+export const HOST_NETWORK_KEY = 'kettu_host_network';
+export const DEMO_LAUNCH_KEY = 'kettu_demo_launch';
+
+export interface DemoLaunchConfig {
+  seq: number;
+  enabled: boolean;
+  lang?: string;
+  theme?: string;
+  onboarding?: string;
+  route?: string;
+  themeId?: string;
+}
+
+export type FoldPostureName = 'unknown' | 'expanded' | 'folded' | 'half_folded';
+
+export interface PendingDeepLinkEnvelope {
+  seq: number;
+  link: ExternalDeepLink;
+}
+
+export default class EntryAbility extends UIAbility {
+  private network: connection.NetConnection | undefined;
+  private mainWindow: window.Window | undefined;
+  private deepLinkSeq: number = 0;
+  private demoSeq: number = 0;
+  private foldListenerRegistered: boolean = false;
+  private readonly onFoldStatusChange = (status: display.FoldStatus): void => {
+    this.publishFoldStatus(status);
+    if (this.mainWindow !== undefined) {
+      this.syncInsets(this.mainWindow);
+      this.syncWindowMetrics(this.mainWindow);
+    }
+  };
+
+  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    try {
+      // Must run before any Web component initializes ArkWeb so off-screen inline math snapshots succeed.
+      webview.WebviewController.enableWholeWebPageDrawing();
+    } catch {
+      // Ignore on environments where ArkWeb whole-page drawing is already active or unsupported.
+    }
+    registerHarmonyCrypto();
+    initializeDeviceCache(this.context.cacheDir);
+    initializeDrafts(this.context);
+    initializeAppearancePrefs(this.context);
+    appUpdateStore.initialize();
+    themeStore.initialize(this.context.filesDir);
+    initializeOwnRelayDiscovery(this.context);
+    securityLock.initialize(this.context);
+    notificationController.initialize(this.context);
+    initializeAccount(this.context.filesDir);
+    relayRegions.initialize(this.context.filesDir, this.context);
+    this.observeNetwork();
+    this.observeFoldStatus();
+    this.completeSignInFrom(want);
+    this.syncColorMode(this.context.config);
+    this.syncFontScale(this.context.config);
+    this.syncLanguage();
+    this.captureDemoLaunch(want);
+    this.captureIncomingWant(want);
+  }
+
+  onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.completeSignInFrom(want);
+    this.captureDemoLaunch(want);
+    this.captureIncomingWant(want);
+  }
+
+  // Incoming links can contain credentials in any URI component.
+  private completeSignInFrom(want: Want): void {
+    const uri = want.uri ?? '';
+    void accountSession.completeSignIn(uri).then((handled: boolean): void => {
+      hilog.info(0x0000, 'YuyuCode', 'sign-in callback handled %{public}s', handled ? 'yes' : 'no');
+    });
+  }
+
+  onForeground(): void {
+    this.syncNetwork();
+    AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
+    inlineMathStore.retryRetainedFailures();
+    AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
+    securityLock.onForeground();
+    void notificationController.refreshPermission();
+    void refreshAccount();
+    relayRegions.setForeground(true);
+  }
+
+  onBackground(): void {
+    AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, false);
+    AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
+    securityLock.onBackground();
+    relayRegions.setForeground(false);
+  }
+
+  onDestroy(): void {
+    this.network?.unregister((): void => {});
+    if (this.foldListenerRegistered) {
+      try {
+        display.off('foldStatusChange', this.onFoldStatusChange);
+      } catch {
+        // Ignore teardown errors on non-foldable devices.
+      }
+      this.foldListenerRegistered = false;
+    }
+    this.mainWindow = undefined;
+  }
+
+  private observeNetwork(): void {
+    const network = connection.createNetConnection();
+    this.network = network;
+    network.on('netAvailable', (): void => this.syncNetwork());
+    network.on('netLost', (): void => this.syncNetwork());
+    network.on('netCapabilitiesChange', (): void => this.syncNetwork());
+    network.register((): void => this.syncNetwork());
+  }
+
+  private observeFoldStatus(): void {
+    try {
+      if (display.isFoldable()) {
+        this.publishFoldStatus(display.getFoldStatus());
+        display.on('foldStatusChange', this.onFoldStatusChange);
+        this.foldListenerRegistered = true;
+      } else {
+        AppStorage.setOrCreate<FoldPostureName>(FOLD_STATUS_KEY, 'unknown');
+      }
+    } catch {
+      AppStorage.setOrCreate<FoldPostureName>(FOLD_STATUS_KEY, 'unknown');
+    }
+  }
+
+  private publishFoldStatus(status: display.FoldStatus): void {
+    let posture: FoldPostureName = 'unknown';
+    if (status === display.FoldStatus.FOLD_STATUS_EXPANDED) {
+      posture = 'expanded';
+    } else if (status === display.FoldStatus.FOLD_STATUS_FOLDED) {
+      posture = 'folded';
+    } else if (status === display.FoldStatus.FOLD_STATUS_HALF_FOLDED) {
+      posture = 'half_folded';
+    }
+    AppStorage.setOrCreate<FoldPostureName>(FOLD_STATUS_KEY, posture);
+  }
+
+  private syncNetwork(): void {
+    let status = '';
+    try {
+      const net = connection.getDefaultNetSync();
+      if (net.netId > 0) {
+        const bearers = connection.getNetCapabilitiesSync(net).bearerTypes;
+        const cellular = bearers.length === 1 && bearers[0] === connection.NetBearType.BEARER_CELLULAR;
+        status = `${net.netId}:${cellular ? 'cellular' : bearers.join(',')}`;
+      }
+    } catch {
+      status = '';
+    }
+    AppStorage.setOrCreate<string>(HOST_NETWORK_KEY, status);
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    this.syncColorMode(newConfig);
+    this.syncFontScale(newConfig);
+    this.syncLanguage();
+    if (this.mainWindow !== undefined) {
+      this.syncInsets(this.mainWindow);
+      this.syncWindowMetrics(this.mainWindow);
+    }
+  }
+
+  // fp font sizes already scale with the system; the scale itself positions Appearance's slider
+  // and compensates a pinned size. It also goes into AppStorage so the settings page redraws.
+  private syncFontScale(config: Configuration): void {
+    const scale = config.fontSizeScale ?? 1;
+    setSystemFontScale(scale);
+    AppStorage.setOrCreate<number>(SYSTEM_FONT_SCALE_KEY, scale);
+  }
+
+  onWindowStageCreate(windowStage: window.WindowStage): void {
+    windowStage.on('windowStageEvent', (eventType: window.WindowStageEventType): void => {
+      if (eventType === window.WindowStageEventType.ACTIVE || eventType === window.WindowStageEventType.SHOWN) {
+        AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
+      } else if (
+        eventType === window.WindowStageEventType.INACTIVE ||
+        eventType === window.WindowStageEventType.HIDDEN
+      ) {
+        AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
+      }
+    });
+
+    // Edge-to-edge layout: pages and chrome components apply single-source system bar insets.
+    windowStage.getMainWindow().then((win: window.Window) => {
+      this.mainWindow = win;
+      AppStorage.setOrCreate<window.Window>(MAIN_WINDOW_KEY, win);
+      securityLock.attachWindow(win);
+      void win.setWindowLayoutFullScreen(true).catch(() => {});
+      this.syncInsets(win);
+      this.syncWindowMetrics(win);
+      win.on('avoidAreaChange', () => {
+        this.syncInsets(win);
+      });
+      win.on('windowSizeChange', (size: window.Size) => {
+        this.publishWindowSizePx(win, size.width, size.height);
+        this.syncInsets(win);
+      });
+    }).catch(() => {});
+
+    windowStage.loadContent('pages/Index', (err) => {
+      if (err && err.code) {
+        return;
+      }
+      if (this.mainWindow !== undefined) {
+        this.syncInsets(this.mainWindow);
+        this.syncWindowMetrics(this.mainWindow);
+      }
+    });
+  }
+
+  private pxToVp(win: window.Window, px: number): number {
+    if (!Number.isFinite(px) || px <= 0) {
+      return 0;
+    }
+    try {
+      return win.getUIContext().px2vp(px);
+    } catch {
+      try {
+        const density = Math.max(1, display.getDefaultDisplaySync().densityPixels);
+        return px / density;
+      } catch {
+        return px / 3;
+      }
+    }
+  }
+
+  private syncInsets(win: window.Window): void {
+    try {
+      const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      const topVp = Math.max(0, this.pxToVp(win, system.topRect.height));
+      const navBottomVp = Math.max(0, this.pxToVp(win, nav.bottomRect.height));
+      const systemBottomVp = Math.max(0, this.pxToVp(win, system.bottomRect.height));
+      AppStorage.setOrCreate<number>(TOP_INSET_KEY, topVp);
+      AppStorage.setOrCreate<number>(NAV_INDICATOR_INSET_KEY, navBottomVp);
+      AppStorage.setOrCreate<number>(SYSTEM_BOTTOM_INSET_KEY, systemBottomVp);
+      AppStorage.setOrCreate<number>(BOTTOM_INSET_KEY, Math.max(navBottomVp, systemBottomVp));
+    } catch {
+      // Keep the previous insets when the window is gone.
+    }
+  }
+
+  private syncWindowMetrics(win: window.Window): void {
+    try {
+      const rect = win.getWindowProperties().windowRect;
+      this.publishWindowSizePx(win, rect.width, rect.height);
+    } catch {
+      // Ignore transient window property failures before layout completes.
+    }
+  }
+
+  private publishWindowSizePx(win: window.Window, widthPx: number, heightPx: number): void {
+    const widthVp = Math.round(this.pxToVp(win, widthPx));
+    const heightVp = Math.round(this.pxToVp(win, heightPx));
+    if (widthVp <= 0 || heightVp <= 0) {
+      return;
+    }
+    const layout = resolveAdaptiveLayout(widthVp, heightVp);
+    AppStorage.setOrCreate<number>(WINDOW_WIDTH_KEY, widthVp);
+    AppStorage.setOrCreate<number>(WINDOW_HEIGHT_KEY, heightVp);
+    AppStorage.setOrCreate<AdaptiveWidthTier>(WINDOW_BREAKPOINT_KEY, layout.tier);
+  }
+
+  private syncLanguage(): void {
+    try {
+      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, i18n.System.getSystemLanguage());
+    } catch {
+      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, 'zh-Hans');
+    }
+  }
+
+  private syncColorMode(config: Configuration): void {
+    const isDark = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    AppStorage.setOrCreate<boolean>(SYSTEM_DARK_MODE_KEY, isDark);
+  }
+
+  private extractWantStringParams(want: Want): Record<string, string> {
+    const out: Record<string, string> = {};
+    const params = want.parameters;
+    if (params === undefined) {
+      return out;
+    }
+    const keys = Object.keys(params);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const val = params[k];
+      if (typeof val === 'string' && val.length > 0) {
+        out[k] = val;
+      } else if (typeof val === 'number' && Number.isFinite(val)) {
+        out[k] = String(val);
+      } else if (k === NOTIFICATION_INLINE_REPLY_KEY && val !== undefined && val !== null) {
+        const text = String(val).trim();
+        if (text.length > 0) {
+          out[k] = text;
+        }
+      }
+    }
+    return out;
+  }
+
+  private captureDemoLaunch(want: Want): void {
+    if (!BuildProfile.DEBUG) {
+      return;
+    }
+    const params = want.parameters;
+    if (params === undefined) {
+      return;
+    }
+    const rawFlag = params['kettu_demo'];
+    const enabled = rawFlag === true || rawFlag === 'true' || rawFlag === 1;
+    if (!enabled) {
+      return;
+    }
+    this.demoSeq += 1;
+    const cfg: DemoLaunchConfig = {
+      seq: this.demoSeq,
+      enabled: true,
+      lang: typeof params['kettu_demo_lang'] === 'string' ? (params['kettu_demo_lang'] as string) : undefined,
+      theme: typeof params['kettu_demo_theme'] === 'string' ? (params['kettu_demo_theme'] as string) : undefined,
+      onboarding: typeof params['kettu_demo_onboarding'] === 'string' ? (params['kettu_demo_onboarding'] as string) : undefined,
+      route: typeof params['kettu_demo_route'] === 'string' ? (params['kettu_demo_route'] as string) : undefined,
+      themeId: typeof params['kettu_demo_theme_id'] === 'string' ? (params['kettu_demo_theme_id'] as string) : undefined,
+    };
+    AppStorage.setOrCreate<string>(DEMO_LAUNCH_KEY, JSON.stringify(cfg));
+  }
+
+  /**
+   * Routes incoming pairing links (`https://kettu.sh/pair#...`), custom-scheme deep links
+   * (`com.anzhiyu.yuyucode.harmonyos://...`), and interactive notification action buttons / inline replies.
+   */
+  private captureIncomingWant(want: Want): void {
+    const extraParams = this.extractWantStringParams(want);
+    const parsed = parseExternalDeepLink(want.uri, extraParams);
+    if (parsed === null) {
+      return;
+    }
+    if (parsed.kind === 'pairing_link' && parsed.rawUri !== undefined) {
+      AppStorage.setOrCreate<string>(PENDING_PAIRING_LINK_KEY, parsed.rawUri);
+      return;
+    }
+    if (parsed.notificationId !== undefined) {
+      void notificationController.cancelNotificationId(parsed.notificationId);
+    }
+    this.deepLinkSeq += 1;
+    const envelope: PendingDeepLinkEnvelope = {
+      seq: this.deepLinkSeq,
+      link: parsed,
+    };
+    const serialized = JSON.stringify(envelope);
+    if (parsed.kind === 'notification_action') {
+      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, serialized);
+    } else {
+      AppStorage.setOrCreate<string>(PENDING_DEEP_LINK_KEY, serialized);
+    }
+  }
+}

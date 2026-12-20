@@ -1,0 +1,322 @@
+import { asset } from '@kit.AssetStoreKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import {
+  currentCryptoPrimitives, decodeBase64Url, EffectiveRelayPolicy, HostConnection, HostLink, HostSignal,
+  HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, LiveHostCallbacks,
+  LiveHostOptions, PairedHost, parseHostRelayRoutePreference, parsePairingLink, registerHarmonyCrypto, RelayGroup,
+  utf8Decode, utf8Encode, X25519KeyPair,
+} from '@yuyu/kit';
+import { relayRegions } from './RelayRegionStore';
+
+/** A dialer that pins certificate-pinned relay nodes against the verified region list. */
+function regionPinningDialer(): HarmonyTransportDialer {
+  const dialer = new HarmonyTransportDialer();
+  dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
+  return dialer;
+}
+
+export { LiveHostCallbacks, LiveHostOptions, PairedHost } from '@yuyu/kit';
+
+const HOST_ASSET_GROUP = 'kettu.paired-host.v1';
+
+export interface NativeHostCallbacks extends LiveHostCallbacks {
+  onState: (signal: HostSignal, reason?: string) => void;
+  onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
+}
+
+function assetQuery(id?: string): asset.AssetMap {
+  const query: asset.AssetMap = new Map();
+  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode(HOST_ASSET_GROUP));
+  if (id !== undefined) query.set(asset.Tag.ALIAS, utf8Encode(`kettu.host.${id}`));
+  return query;
+}
+
+/** Native host service. Credentials are retained in the OS Asset Store after approval. */
+export class LiveHost {
+  private connection: HostConnection | null = null;
+  private link: HostLink | null = null;
+  private foreground: boolean = true;
+  private cellularOnly: boolean = false;
+  private generation: number = 0;
+  private busy: boolean = false;
+  private readonly options: LiveHostOptions;
+  private readonly callbacks: NativeHostCallbacks;
+
+  constructor(options: LiveHostOptions, callbacks: NativeHostCallbacks) {
+    this.options = options;
+    this.callbacks = callbacks;
+    registerHarmonyCrypto();
+  }
+
+  static async loadPairedHosts(): Promise<PairedHost[]> {
+    const query = assetQuery();
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
+    let rows: asset.AssetMap[];
+    try {
+      rows = await asset.query(query);
+    } catch (error) {
+      if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) return [];
+      throw error as Error;
+    }
+    const hosts: PairedHost[] = [];
+    for (const row of rows) {
+      const data = row.get(asset.Tag.DATA_LABEL_NORMAL_2) as Uint8Array;
+      const host = JSON.parse(utf8Decode(data)) as PairedHost;
+      if (typeof host.hostKey !== 'string' || decodeBase64Url(host.hostKey)?.length !== 32 ||
+        host.id !== host.hostKey || !Array.isArray(host.addresses)) {
+        throw new Error('Stored host metadata is invalid');
+      }
+      const routePref = parseHostRelayRoutePreference(host.relayPreference);
+      if (routePref === 'follow') {
+        host.relayPreference = undefined;
+      } else {
+        host.relayPreference = routePref;
+      }
+      hosts.push(host);
+    }
+    return hosts;
+  }
+
+  static async forgetHost(id: string): Promise<void> {
+    try {
+      await asset.remove(assetQuery(id));
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+    }
+  }
+
+  /** Persists a paired host and the private key its connections use, the same
+   * store write `pair` does; account discovery pairing saves its host through it. */
+  static async savePairedHost(host: PairedHost, privateKey: Uint8Array): Promise<void> {
+    const attributes = assetQuery(host.id);
+    attributes.set(asset.Tag.SECRET, privateKey);
+    attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+    attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+    attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    await asset.add(attributes);
+  }
+
+  /** Updates stored metadata for an already-paired host without touching its private key. */
+  static async updatePairedHost(host: PairedHost): Promise<void> {
+    const attributes: asset.AssetMap = new Map();
+    attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+    await asset.update(assetQuery(host.id), attributes);
+  }
+
+  async pair(link: string): Promise<PairedHost> {
+    const payload = parsePairingLink(link);
+    if (payload === null) throw new Error('Invalid pairing link');
+    const generation = this.begin();
+    try {
+      const key = await currentCryptoPrimitives().generateX25519KeyPair();
+      const connection = this.createConnection(generation);
+      const host = await connection.pair(payload, key);
+      this.checkActive(generation);
+      await LiveHost.savePairedHost(host, key.privateKey);
+      this.checkActive(generation);
+      return host;
+    } catch (error) {
+      this.fail(generation, error as Error);
+      throw error as Error;
+    }
+  }
+
+  async connect(host: PairedHost): Promise<void> {
+    const generation = this.begin();
+    try {
+      const query = assetQuery(host.id);
+      query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+      const rows = await asset.query(query);
+      if (rows.length !== 1) throw new Error('Paired host credentials are unavailable');
+      const privateKey = rows[0].get(asset.Tag.SECRET) as Uint8Array;
+      const key: X25519KeyPair = await currentCryptoPrimitives().importX25519KeyPair(privateKey);
+      this.checkActive(generation);
+      let known = JSON.stringify(host);
+      const options: LiveHostOptions = {
+        appVersion: this.options.appVersion,
+        osVersion: this.options.osVersion,
+        device: this.options.device,
+        account: this.options.account,
+        getAccount: this.options.getAccount,
+        getRelayToken: this.options.getRelayToken,
+        getMainRelayToken: this.options.getMainRelayToken,
+        getRelayPin: this.options.getRelayPin,
+        prepareRelayToken: this.options.prepareRelayToken,
+        resolveRelayTargets: this.options.resolveRelayTargets,
+        isOfficialRelayAllowed: this.options.isOfficialRelayAllowed,
+        onRelayAttempted: this.options.onRelayAttempted,
+        onRelayFailed: this.options.onRelayFailed,
+        getRelayPenalty: this.options.getRelayPenalty,
+        keepaliveTimings: this.options.keepaliveTimings,
+        resolveRelayEndpoints: this.options.resolveRelayEndpoints,
+        onRelayDrain: this.options.onRelayDrain,
+        features: this.options.features,
+        hasRelayPreference: (): boolean =>
+          relayRegions.preferredRelayOriginForHost(host.id, host.relay, host.relayPreference) !== null,
+        getPreferredRelayOrigin: (relay: HostRelay, hostId: string, routePref?: HostRelayRoutePreference): string | null =>
+          relayRegions.preferredRelayOriginForHost(hostId, relay, routePref),
+        matchesRelayPreference: (origin: string, relay: HostRelay): boolean => relayRegions.matchesPreference(origin, relay),
+        getRelayGroup: (origin: string): RelayGroup | 'main' => relayRegions.cloudRelayGroup(origin),
+        resolveEffectivePolicy: (
+          relay: HostRelay,
+          hostId: string,
+          routePref?: HostRelayRoutePreference,
+        ): EffectiveRelayPolicy => relayRegions.resolveEffectivePolicyForHost(relay, hostId, routePref),
+        isOwnRelayConnected: (hostId: string, origin: string): boolean | null =>
+          relayRegions.isOwnRelayConnected(hostId, origin) ?? null,
+      };
+      const link = new HostLink(regionPinningDialer(), options, {
+        onReceive: (raw: string): void => this.callbacks.onReceive(raw),
+        onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
+        onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
+          this.callbacks.onConnected(next, resumed, deviceId);
+          const encoded = JSON.stringify(next);
+          if (known === encoded) return;
+          known = encoded;
+          const attributes: asset.AssetMap = new Map();
+          attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(encoded));
+          void asset.update(assetQuery(host.id), attributes).catch((): void => {});
+        },
+      }, new HarmonyChannelCompression());
+      this.link = link;
+      link.setForeground(this.foreground);
+      link.networkChanged(this.cellularOnly);
+      link.start(host, key);
+    } catch (error) {
+      this.fail(generation, error as Error);
+      throw error as Error;
+    }
+  }
+
+  confirmPairing(matches: boolean): void {
+    if (this.connection === null) throw new Error('Pairing has not started');
+    this.connection.confirmPairing(matches);
+  }
+
+  get carriesBytes(): boolean {
+    return this.link?.carriesBytes === true;
+  }
+
+  get terminalAllowed(): boolean {
+    return this.link?.terminalAllowed === true;
+  }
+
+  get pushSupported(): boolean {
+    return this.link?.pushSupported === true;
+  }
+
+  get accountAttachSupported(): boolean {
+    return this.link?.accountAttachSupported === true;
+  }
+
+  get loadSupported(): boolean {
+    return this.link?.loadSupported === true;
+  }
+
+  get sessionListDeltaSupported(): boolean {
+    return this.link?.sessionListDeltaSupported === true;
+  }
+
+  get welcomeFeatures(): string[] {
+    return this.link !== null ? this.link.welcomeFeatures : [];
+  }
+
+  get isOwnRelay(): boolean {
+    return this.link?.isOwnRelay === true;
+  }
+
+  async send(rawJson: string, upload?: Uint8Array): Promise<void> {
+    if (this.link === null) throw new Error('offline');
+    await this.link.send(rawJson, upload);
+  }
+
+  async sendControl(rawJson: string): Promise<void> {
+    if (this.link === null) throw new Error('offline');
+    await this.link.sendControl(rawJson);
+  }
+
+  setForeground(foreground: boolean): void {
+    this.foreground = foreground;
+    this.link?.setForeground(foreground);
+  }
+
+  networkChanged(cellularOnly: boolean): void {
+    this.cellularOnly = cellularOnly;
+    this.link?.networkChanged(cellularOnly);
+  }
+
+  accountChanged(): void {
+    this.link?.accountChanged();
+    this.link?.relayChanged();
+  }
+
+  relayChanged(): void {
+    this.link?.relayChanged();
+  }
+
+  relayRegionsChanged(): void {
+    this.link?.relayRegionsChanged();
+  }
+
+  relayDrained(origin: string): void {
+    this.link?.relayDrained(origin);
+  }
+
+  setRelayPreference(preference: HostRelayRoutePreference): void {
+    this.link?.setRelayPreference(preference);
+  }
+
+  updateHostRelay(relay: HostRelay, lastRelay?: string, lastRelayOwn?: boolean): void {
+    this.link?.updateHostRelay(relay, lastRelay, lastRelayOwn);
+  }
+
+  retry(): void {
+    this.link?.retry();
+  }
+
+  disconnect(): void {
+    this.generation++;
+    this.busy = false;
+    this.link?.close();
+    this.link = null;
+    const connection = this.connection;
+    this.connection = null;
+    connection?.disconnect();
+  }
+
+  private begin(): number {
+    if (this.busy) throw new Error('Host connection is already active');
+    this.busy = true;
+    return ++this.generation;
+  }
+
+  private checkActive(generation: number): void {
+    if (this.generation !== generation || !this.busy) throw new Error('Connection cancelled');
+  }
+
+  private createConnection(generation: number): HostConnection {
+    this.checkActive(generation);
+    const callbacks: LiveHostCallbacks = {
+      onReceive: (json: string): void => this.callbacks.onReceive(json),
+      onVerificationCode: (code: string): void => this.callbacks.onVerificationCode(code),
+      onDisconnect: (error: Error): void => {
+        if (this.generation === generation) {
+          this.busy = false;
+          this.callbacks.onDisconnect(error);
+        }
+      },
+    };
+    const connection = new HostConnection(regionPinningDialer(), this.options, callbacks,
+      new HarmonyChannelCompression());
+    this.connection = connection;
+    return connection;
+  }
+
+  private fail(generation: number, error: Error): void {
+    if (this.generation === generation) {
+      this.busy = false;
+      this.connection?.disconnect(error);
+    }
+  }
+}

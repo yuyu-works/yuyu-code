@@ -31,6 +31,11 @@ apps/android/app/src/main/res/drawable-nodpi/ic_launcher_*.png merge=ours
 apps/android/app/src/main/res/drawable-nodpi/app_icon_preview_*.png merge=ours
 apps/android/app/src/main/res/drawable-nodpi/onboarding_*fox*.png merge=ours
 apps/android/app/src/main/res/drawable*-nodpi/onboarding_scene_*.jpg merge=ours
+apps/harmonyos/AppScope/resources/base/media/app_icon.png merge=ours
+apps/harmonyos/entry/src/main/resources/base/media/layered_image.png merge=ours
+apps/harmonyos/entry/src/main/resources/base/media/startIcon.png merge=ours
+apps/harmonyos/entry/src/main/resources/base/media/start_window_icon.png merge=ours
+apps/harmonyos/entry/src/main/resources/base/media/onboarding_fox.png merge=ours
 
 # Text Yuyu Code wrote in place of Kettu's, which a sync keeps too: read upstream's change and
 # carry over what applies.
@@ -53,8 +58,14 @@ apps/ios/SECURITY.md merge=ours
 apps/android/README.md merge=ours
 apps/android/README.zh-CN.md merge=ours
 apps/android/SECURITY.md merge=ours
+apps/harmonyos/README.md merge=ours
+apps/harmonyos/README.zh-CN.md merge=ours
+apps/harmonyos/SECURITY.md merge=ours
+apps/harmonyos/CONTRIBUTING*.md merge=ours
+apps/harmonyos/LICENSE-EXCEPTION merge=ours
 apps/ios/AGENTS.md merge=ours
 apps/android/AGENTS.md merge=ours
+apps/harmonyos/AGENTS.md merge=ours
 
 # The public keys Yuyu Code's updates are signed for. Kettu's would let its releases in.
 src/main/update-keys.json merge=ours
