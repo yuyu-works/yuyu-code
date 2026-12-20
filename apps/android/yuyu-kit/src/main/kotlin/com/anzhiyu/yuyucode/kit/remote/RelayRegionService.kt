@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -682,6 +683,7 @@ class RelayRegionService(
         }
         emitChanged()
         if (sponsors.isNotEmpty()) scope.launch { measure(sponsors) }
+        if (!next && mutex.withLock { foreground && rdEnabledLocked() }) scope.launch { readList() }
     }
 
     private val sponsorsOn: Boolean
@@ -706,7 +708,7 @@ class RelayRegionService(
     }
 
     private fun rdEnabledLocked(): Boolean =
-        active && sponsorsOn && activeAccount != null && activeAccount == rdAccount() && activeSession == accountSession() &&
+        scope.isActive && active && sponsorsOn && activeAccount != null && activeAccount == rdAccount() && activeSession == accountSession() &&
             features?.contains(Relay.RELAY_TOKENS_FEATURE) != false && features?.contains(Relay.REGIONS_FEATURE) != false
 
     /** Rotate the login before accepting responses. Recompute on every token or policy change. */
@@ -756,14 +758,17 @@ class RelayRegionService(
 
     private suspend fun revalidateRd(previous: RdRelayGrant?, rejected: Boolean): RdRelayGrant? = rdRefreshMutex.withLock {
         if (previous != null && !isRdGrantCurrent(previous)) return null
-        val gen = mutex.withLock { if (!rdEnabledLocked()) return null else activeGeneration }
+        val gen = mutex.withLock {
+            if (!rdEnabledLocked()) return null
+            activeGeneration
+        }
         if (previous == null && !mutex.withLock { hasRelayTokenLocked() }) renewRelayToken() ?: return null
         val login = mutex.withLock {
             if (activeGeneration != gen) return null
             syncRdLocked()
             rdLogin ?: return null
         }
-        readList()
+        if (!readList()) return null
         val region = mutex.withLock {
             syncRdLocked()
             if (rdLogin !== login) return null
@@ -779,7 +784,7 @@ class RelayRegionService(
         }
         renewRelayToken(force = true)
         if (mutex.withLock { rdLogin !== login }) return null
-        readList()
+        if (!readList()) return null
         mutex.withLock {
             syncRdLocked()
             if (rdLogin !== login || login.region?.id != region.id) return null
@@ -2600,7 +2605,7 @@ class RelayRegionService(
         startReadFeaturesAsync()?.join()
     }
 
-    private suspend fun readList() {
+    private suspend fun readList(): Boolean {
         val job = mutex.withLock {
             readingJob?.takeIf { it.isActive } ?: run {
                 lastReadMs = nowMs()
@@ -2608,6 +2613,7 @@ class RelayRegionService(
             }
         }
         job.join()
+        return !job.isCancelled
     }
 
     private suspend fun fetchList() {
@@ -2710,7 +2716,7 @@ class RelayRegionService(
                     val dedicated = region.rdOrigin(requireNotNull(region.rd))
                     verified.regions.any { it.id == region.id || it.origin == region.origin || it.origin == dedicated }
                 }
-                login.etag = etag?.takeIf { login.region != null && RD_ETAG.matches(it) }
+                login.etag = etag?.takeIf { sponsors != null && sponsors.serial >= saved.sponsorSerial && RD_ETAG.matches(it) }
                 syncRdLocked()
             }
             var knownChanged = false
