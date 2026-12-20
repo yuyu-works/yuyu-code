@@ -402,7 +402,7 @@ class BotAndSessionComposerParityTest {
                     put("entryId", "ent-h1")
                 }
             }
-            .respondOk("sessions.prompt")
+            .respondOk("sessions.queue")
             .handle("sessions.context") { JsonNull }
             .handle("workflows.suggestions") { buildJsonArray {} }
             .handle("browser.tabs") { buildJsonArray {} }
@@ -423,12 +423,12 @@ class BotAndSessionComposerParityTest {
             assertEquals("run nightly checks", handoffReq.params.str("text"))
             assertEquals("Demo Session", handoffReq.params.str("contextSummary"))
             assertEquals("", userSession.state.value.draft)
-            assertTrue(channel.recorded.none { it.method == "sessions.prompt" })
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" })
 
-            // 2. Empty body after @ops does NOT fall through to sessions.prompt
+            // 2. Empty body after @ops does NOT fall through to sessions.queue
             userSession.updateDraft("@ops   ")
             userSession.send()
-            assertTrue(channel.recorded.none { it.method == "sessions.prompt" })
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" })
 
             // 3. Failed handoff restores the original draft
             failNextHandoff = true
@@ -443,7 +443,7 @@ class BotAndSessionComposerParityTest {
             botMainSession.open()
             botMainSession.updateDraft("@ops echo hello")
             botMainSession.send()
-            val promptReq = channel.recorded.last { it.method == "sessions.prompt" }
+            val promptReq = channel.recorded.last { it.method == "sessions.queue" }
             assertEquals("s-bot-main", promptReq.params.str("sessionId"))
             botMainSession.close()
         } finally {
@@ -464,7 +464,7 @@ class BotAndSessionComposerParityTest {
                     suggestion = "Check the latest CI failures on dev",
                 )
             }
-            .respondOk("sessions.prompt")
+            .respondOk("sessions.queue")
             .handle("sessions.context") { JsonNull }
             .handle("workflows.suggestions") { buildJsonArray {} }
             .handle("browser.tabs") { buildJsonArray {} }
@@ -522,7 +522,7 @@ class BotAndSessionComposerParityTest {
                         suggestion = "Summarize open PRs",
                     )
                 }
-                .respondOk("sessions.prompt")
+                .respondOk("sessions.queue")
                 .handle("sessions.context") { JsonNull }
                 .handle("workflows.suggestions") { buildJsonArray {} }
                 .handle("browser.tabs") { buildJsonArray {} }
@@ -533,7 +533,7 @@ class BotAndSessionComposerParityTest {
                 assertEquals("Summarize open PRs", botSession2.state.value.activeSuggestion)
                 botSession2.sendSuggestion("Summarize open PRs")
                 assertNull(botSession2.state.value.activeSuggestion)
-                assertEquals("sessions.prompt", freshChannel.recorded.last { it.method == "sessions.prompt" }.method)
+                assertEquals("sessions.queue", freshChannel.recorded.last { it.method == "sessions.queue" }.method)
                 botSession2.close()
             } finally {
                 host2.stop()

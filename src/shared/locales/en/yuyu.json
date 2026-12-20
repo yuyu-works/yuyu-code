@@ -375,5 +375,13 @@
     "findLead": "Agents installed on this computer show up here, with the sign-ins you already have in the terminal.",
     "slow": "This is taking longer than usual. You can skip it for now; agents show up once they are found.",
     "failed": "Could not look for your agents"
+  },
+  "handover": {
+    "to": "Handing over to {{agent}}…"
+  },
+  "connection": {
+    "slow": "Slow connection. Waiting for {{computer}} to answer.",
+    "reconnecting": "Connection lost. Reconnecting to {{computer}}…",
+    "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself."
   }
 }

@@ -1049,7 +1049,8 @@ public struct SessionProviderSwitchResult: Codable, Hashable, Sendable {
 }
 
 /// Explicit provider parameter for session create/prepare/switch RPCs (`null` for official vs provider object).
-public enum SessionProviderArg: Hashable, Sendable {
+/// `json` is what goes to the host; `Codable` only keeps it in a saved draft.
+public enum SessionProviderArg: Codable, Hashable, Sendable {
   case official
   case provider(SessionProviderView)
 

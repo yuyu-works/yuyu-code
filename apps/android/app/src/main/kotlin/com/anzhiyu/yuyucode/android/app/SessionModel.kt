@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
 import com.anzhiyu.yuyucode.kit.model.RewoundView
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
+import com.anzhiyu.yuyucode.kit.model.SentMark
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
 import com.anzhiyu.yuyucode.kit.model.extractContentDraftPayload
 import com.anzhiyu.yuyucode.kit.model.extractDraftPayload
@@ -150,6 +151,15 @@ internal fun resolvePendingSwitchOptions(
     return entry.startConfig(pendingPicks)
 }
 
+/** A message on its way: the computer has not answered it yet. */
+data class SendingMessage(
+    val message: UnsentMessage,
+    /** Its bubble in the thread; null for one that joins the queue. */
+    val bubbleId: String? = null,
+    /** It has been on its way long enough to say so. */
+    val late: Boolean = false,
+)
+
 /** 单个会话页完整可观察状态快照。 */
 data class SessionUiState(
     val ref: SessionRef,
@@ -186,6 +196,9 @@ data class SessionUiState(
     val activeSuggestion: String? = null,
     /** True while an optimistic send is holding the current suggestion hidden. */
     val suggestionHoldingSend: Boolean = false,
+    /** Messages on their way, oldest first. */
+    val sending: List<SendingMessage> = emptyList(),
+    /** Messages that wait for the computer, or that it did not take. */
     val unsent: List<UnsentMessage> = emptyList(),
     val sentHistory: List<String> = emptyList(),
     val contextBreakdown: ContextBreakdown? = null,
@@ -193,7 +206,10 @@ data class SessionUiState(
     val replyInsteadMode: Boolean = false,
     val findQuery: String = "",
     val findOpen: Boolean = false,
+    /** The agent the next message hands the session to, until that is undone or the thread shows it. */
     val pendingSwitchAgentId: String? = null,
+    /** The computer made the staged switch, which the thread here does not show yet. */
+    val switched: Boolean = false,
     /** Staged target agent config picks (model, effort, speed, mode) sent with `sessions.switchAgent`. */
     val pendingSwitchOptions: Map<String, ConfigValue> = emptyMap(),
     /** Staged provider override for `sessions.switchAgent` (handoff or cross-agent switch). */
@@ -228,11 +244,35 @@ data class SessionUiState(
     /** True while a notice card recovery action (Retry / Resume) is currently in flight. */
     val noticeActionBusy: Boolean
         get() = retryingTurn || resumingTurn
+    /** The message that hands the session to the staged agent is on its way; nothing else can go before it. */
+    val handingOver: Boolean
+        get() = sending.any { it.message.switchAgentId != null }
+
+    /** A message took the staged switch along, which cannot change until the computer answers it. */
+    val switchTaken: Boolean
+        get() = handingOver || unsent.any { it.switchAgentId != null && it.failure == null }
+
+    /** The staged switch waits for a message to take it along. */
+    val switchWaits: Boolean
+        get() = pendingSwitchAgentId != null && !switchTaken && !switched
+
+    /** Messages on their way to say over the box: the others show in the thread, or only just went. */
+    val slowSends: List<UnsentMessage>
+        get() = sending.filter { it.late && it.bubbleId == null }.map { it.message }
+
     /** The composer holds something to send. */
     val hasDraftPayload: Boolean
         get() = draft.isNotBlank() || pasted.isNotEmpty() || attachments.isNotEmpty() ||
             pendingFiles.isNotEmpty() || pendingPluginMentions.isNotEmpty() ||
             pendingPages.isNotEmpty() || annotations.isNotEmpty()
+
+    /** Whether the session has [agentId], with [provider] where one was picked. */
+    fun hasAgent(agentId: String, provider: SessionProviderArg?): Boolean {
+        val view = sessionView?.takeIf { it.agentId == agentId } ?: return false
+        if (provider == null) return true
+        val picked = provider.viewOrNull
+        return picked?.providerId == view.provider?.providerId && picked?.model == view.provider?.model
+    }
 
     /** Active set-aside turns from Edit from here until the next send or Put back. */
     val rewound: RewoundView?
@@ -437,6 +477,8 @@ class SessionModel(
         internal const val ATTACH_EARLY_THROTTLE_MS = 60_000L
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
+        /** How long a message may be on its way before the composer says so. */
+        private const val LATE_MS = 400L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + host.dispatcher)
@@ -482,8 +524,8 @@ class SessionModel(
     /** Live patch batches received while a snapshot is in flight, replayed after the snapshot lands. */
     private val earlyPatches = ArrayList<PatchBatch>()
     private var earlyPatchesOverflowed = false
-    /** Messages on their way to the host, here or from the unsent list. */
-    private var sending = 0
+    /** A hand-off to a Bot is on its way. */
+    private var handingOff = 0
     private var flushing = false
     /** Attachments restored with the draft are checked with the host once, as it keeps them. */
     private var attachmentsChecked = saved?.attachments.isNullOrEmpty()
@@ -598,7 +640,8 @@ class SessionModel(
 
     /** Messages not sent yet or still on their way, which a recycled model would drop. */
     val holdsUnsentWork: Boolean
-        get() = _state.value.unsent.isNotEmpty() || _state.value.uploading > 0 || sending > 0 || flushing || optimistic.hasPending
+        get() = _state.value.run { sending.isNotEmpty() || unsent.isNotEmpty() || uploading > 0 } ||
+            handingOff > 0 || flushing || optimistic.hasPending
 
     /** 在非 Unconfined 调度器下把耗时 I/O 或 JSON 解析切离主线程，单元测试保持同步确定性。 */
     private suspend fun <T> runOffMain(dispatcher: CoroutineDispatcher, block: () -> T): T =
@@ -882,9 +925,10 @@ class SessionModel(
         Traces.section(Traces.APPLY_PATCHES) {
             runCatching {
                 cur.apply(batches, partial = cur.older != null)
-                optimistic.onPatchesApplied(cur, batches, host.ownDeviceId)
+                val settled = optimistic.onPatchesApplied(cur, batches, host.ownDeviceId)
                 toolTimes.observe(cur, nowMs())
                 _state.update { syncWorkflowSuggestions(syncSuggestion(it.withThread(cur))) }
+                settleSends(settled)
                 host.cacheThread(cur)
             }.onFailure {
                 // Sequence gap or patch mismatch: invalidate live state and fetch a fresh snapshot.
@@ -1034,7 +1078,7 @@ class SessionModel(
                 hasLiveThread = true
                 threadFromHost = true
 
-                optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
+                val settled = optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
                 _state.update { cur ->
                     syncWorkflowSuggestions(
@@ -1047,10 +1091,11 @@ class SessionModel(
                         ),
                     )
                 }
+                settleSends(settled, whole = true)
                 host.cacheThread(thread)
+                flushOfflineOutbox()
                 if (runPostOpenTasks) {
                     refreshExtras()
-                    flushOfflineOutbox()
                     checkRestoredAttachments()
                 } else if (refreshSuggestions) {
                     refreshWorkflowSuggestions()
@@ -1115,7 +1160,7 @@ class SessionModel(
                 attachments = now.attachments,
                 files = now.pendingFiles,
                 pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
-                unsent = now.unsent,
+                unsent = now.sending.map { it.message } + now.unsent,
                 switchAgentId = now.pendingSwitchAgentId,
                 switchOptions = now.pendingSwitchOptions,
                 summarize = now.summarizeBeforeSwitch,
@@ -1468,79 +1513,41 @@ class SessionModel(
     fun sendSuggestion(rawSuggestion: String, runningMode: RunningSendMode = RunningSendMode.QUEUE) {
         val text = PromptSuggestion.acceptedText(rawSuggestion) ?: return
         val cur = _state.value
-        val content = listOf<UserContent>(UserContent.Text(text))
-        val sentAt = nowMs()
-        val message = UnsentMessage(
-            text = text,
-            content = content,
-            createdAt = sentAt,
-        )
-        if (!host.isOnline) {
-            editDraft { it.copy(unsent = it.unsent + message) }
+        if (cur.handingOver) return
+        val message = messageOf(cur, text, listOf(UserContent.Text(text)))
+        if (hasToWait(cur)) {
+            hold(message)
             return
         }
-        val hold = promptSuggestion.beginSend()
-        val shouldQueue = cur.shouldQueueDelivery
         val steerNow = cur.isRunning &&
             runningMode.effectiveMode(supportsSteering = supportsSteering) == RunningSendMode.STEER
-        val optimisticEntry = if (!shouldQueue) {
-            val thread = _state.value.thread
-            val created = optimistic.beginSend(
-                content = content,
-                thread = thread,
-                sentAtMs = sentAt,
-            )
-            if (thread != null) {
-                _state.update { syncSuggestion(it.withThread(thread)) }
-            } else {
-                _state.update { syncSuggestion(it) }
-            }
-            created
-        } else {
-            _state.update { syncSuggestion(it) }
-            null
+        post(message, steerNow) { true }
+    }
+
+    /** A message from this device, which takes the staged switch along when it starts a turn. */
+    private fun messageOf(cur: SessionUiState, text: String, content: List<UserContent>): UnsentMessage {
+        val message = UnsentMessage(text = text, content = content, createdAt = nowMs())
+        if (cur.pendingSwitchAgentId == null || cur.switchTaken || cur.switched || cur.shouldQueueDelivery) {
+            return message
         }
-        sending += 1
-        scope.launch {
-            var succeeded = false
-            try {
-                if (shouldQueue) {
-                    val queuedId = host.client.queue(ref.sessionId, content)
-                    if (steerNow && queuedId != null) {
-                        runCatching { host.client.steer(ref.sessionId, queuedId) }
-                            .onFailure { host.reportActionError(it.message) }
-                    }
-                } else {
-                    host.client.prompt(ref.sessionId, content)
-                }
-                succeeded = true
-            } catch (e: Throwable) {
-                if (optimisticEntry != null) {
-                    val currentThread = _state.value.thread
-                    val stillPending = optimistic.cancel(optimisticEntry.id, currentThread)
-                    if (stillPending && currentThread != null) {
-                        _state.update { it.withThread(currentThread) }
-                    }
-                }
-                val errText = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Not sent yet")
-                host.reportActionError(errText)
-                if (e is CancellationException) throw e
-            } finally {
-                sending -= 1
-                promptSuggestion.endSend(hold, succeeded = succeeded)
-                _state.update { syncSuggestion(it) }
-            }
-        }
+        return message.copy(
+            switchAgentId = cur.pendingSwitchAgentId,
+            switchOptions = cur.pendingSwitchOptions,
+            switchProvider = (cur.pendingSwitchProvider as? SessionProviderArg.Provider)?.view,
+            switchProviderOfficial = cur.pendingSwitchProvider is SessionProviderArg.Official,
+            summarize = cur.summarizeBeforeSwitch,
+        )
     }
 
     /**
      * 发送输入框当前内容：支持切换 Agent、运行中排队/插话、立即发送以及离线暂存。
      * 在线立即发送时马上在对话流末尾插入乐观 `.User` 气泡（前缀 `optimistic:`），
      * 主机真实回声抵达后原位无感替换；若发送 RPC 失败则立刻撤回该气泡，输入框为空时恢复原草稿并展示错误提示。
+     * Nothing goes while the session is being handed to another agent, or it would reach the old one.
      */
     fun send(steerNow: Boolean = false) {
         val cur = _state.value
-        if (!cur.hasDraftPayload || cur.uploading > 0) return
+        if (!cur.hasDraftPayload || cur.uploading > 0 || cur.handingOver) return
 
         // Regular sessions: route messages starting with `@<handle>` directly to the matching Bot.
         val isBotSession = cur.sessionView?.origin == SessionOrigin.BOT_MAIN ||
@@ -1561,146 +1568,216 @@ class SessionModel(
             return
         }
 
-        val savedDraft = cur.draft
-        val savedPasted = cur.pasted
-        val savedAttachments = cur.attachments
-        val savedAnnotations = cur.annotations
-        val savedPendingFiles = cur.pendingFiles
-        val savedPluginMentions = cur.pendingPluginMentions
-        val savedPages = cur.pendingPages
         val text = buildPromptText(composedBody(cur), cur.annotations)
-        val content = buildList {
-            if (text.isNotEmpty()) add(UserContent.Text(text))
-            cur.attachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
-            cur.pendingFiles.forEach { filePath ->
-                add(UserContent.Ref(ContentRef.Link(uri = filePath, name = filePath.substringAfterLast('/'))))
-            }
-            cur.pendingPluginMentions.forEach { mention ->
-                add(UserContent.Ref(ContentRef.Plugin(mention)))
-            }
-            cur.pendingPages.forEach { page ->
-                add(UserContent.Ref(page))
-            }
-        }
-        val sentAt = nowMs()
-        val message = UnsentMessage(
-            text = text,
-            content = content,
-            createdAt = sentAt,
-            switchAgentId = cur.pendingSwitchAgentId,
-            switchOptions = cur.pendingSwitchOptions,
-            switchProvider = (cur.pendingSwitchProvider as? SessionProviderArg.Provider)?.view,
-            switchProviderOfficial = cur.pendingSwitchProvider is SessionProviderArg.Official,
-            summarize = cur.summarizeBeforeSwitch,
-        )
-        val online = host.isOnline
-        val shouldQueue = cur.shouldQueueDelivery
-        val immediatePrompt = online && message.switchAgentId == null && !shouldQueue
-        val suggestionHold = if (online) promptSuggestion.beginSend() else null
+        val message = messageOf(cur, text, buildDraftContent(cur))
         editDraft {
-            syncSuggestion(
-                it.copy(
-                    draft = "",
-                    pasted = emptyList(),
-                    attachments = emptyList(),
-                    attachmentErrors = emptyList(),
-                    annotations = emptyList(),
-                    pendingFiles = emptyList(),
-                    pendingPluginMentions = emptyList(),
-                    pendingPages = emptyList(),
-                    replyInsteadMode = false,
-                    pendingSwitchAgentId = null,
-                    pendingSwitchOptions = emptyMap(),
-                    pendingSwitchProvider = null,
-                    providerSwitchNotice = null,
-                    sentHistory = if (text.isEmpty()) it.sentHistory else (listOf(text) + it.sentHistory).distinct().take(40),
-                    unsent = if (online) it.unsent else it.unsent + message,
-                ),
+            it.copy(
+                draft = "",
+                pasted = emptyList(),
+                attachments = emptyList(),
+                attachmentErrors = emptyList(),
+                annotations = emptyList(),
+                pendingFiles = emptyList(),
+                pendingPluginMentions = emptyList(),
+                pendingPages = emptyList(),
+                replyInsteadMode = false,
+                sentHistory = if (text.isEmpty()) it.sentHistory else (listOf(text) + it.sentHistory).distinct().take(40),
             )
         }
-        if (!online) return
-
-        // 在线立即发送普通消息时，马上在当前会话线程末尾插入乐观用户气泡，降低发送体感延迟
-        val optimisticEntry = if (immediatePrompt) {
-            val thread = _state.value.thread
-            val created = optimistic.beginSend(
-                content = content,
-                thread = thread,
-                sentAtMs = sentAt,
-            )
-            if (thread != null) {
-                _state.update { it.withThread(thread) }
-            }
-            created
-        } else {
-            null
+        if (hasToWait(cur)) {
+            hold(message)
+            return
         }
-
-        sending += 1
-        scope.launch {
-            var succeeded = false
-            try {
-                val switchTo = message.switchAgentId
-                if (switchTo != null) {
-                    host.client.switchAgent(
-                        sessionId = ref.sessionId,
-                        agentId = switchTo,
-                        content = content,
-                        options = message.switchOptions,
-                        summarize = message.summarize,
-                        provider = message.resolveSwitchProviderArg(),
+        post(message, steerNow && cur.isRunning) {
+            // 输入框仍为空时自动恢复原草稿内容，方便用户直接重试或修改；用户已开始撰写新内容时转入未发送列表。
+            val empty = !_state.value.hasDraftPayload
+            if (empty) {
+                editDraft {
+                    it.copy(
+                        draft = cur.draft,
+                        pasted = cur.pasted,
+                        attachments = cur.attachments,
+                        annotations = cur.annotations,
+                        pendingFiles = cur.pendingFiles,
+                        pendingPluginMentions = cur.pendingPluginMentions,
+                        pendingPages = cur.pendingPages,
                     )
-                } else if (shouldQueue) {
-                    val queuedId = host.client.queue(ref.sessionId, content)
-                    if (steerNow && cur.isRunning && queuedId != null) {
-                        // 消息已排入队列，仅插话失败时留在队列中并提示错误
-                        runCatching { host.client.steer(ref.sessionId, queuedId) }
-                            .onFailure { host.reportActionError(it.message) }
-                    }
-                } else {
-                    host.client.prompt(ref.sessionId, content)
-                }
-                succeeded = true
-            } catch (e: Throwable) {
-                if (optimisticEntry != null) {
-                    val currentThread = _state.value.thread
-                    val stillPending = optimistic.cancel(optimisticEntry.id, currentThread)
-                    if (stillPending) {
-                        if (currentThread != null) {
-                            _state.update { it.withThread(currentThread) }
-                        }
-                        val errText = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Not sent yet")
-                        host.reportActionError(errText)
-                        if (!_state.value.hasDraftPayload) {
-                            // 输入框仍为空时自动恢复原草稿内容，方便用户直接重试或修改
-                            editDraft {
-                                it.copy(
-                                    draft = savedDraft,
-                                    pasted = savedPasted,
-                                    attachments = savedAttachments,
-                                    annotations = savedAnnotations,
-                                    pendingFiles = savedPendingFiles,
-                                    pendingPluginMentions = savedPluginMentions,
-                                    pendingPages = savedPages,
-                                )
-                            }
-                        } else {
-                            // 用户已开始撰写新内容，不覆盖输入框，转入未发送列表供重试
-                            keepUnsent(message, e)
-                        }
-                    }
-                } else {
-                    keepUnsent(message, e)
-                }
-                if (e is CancellationException) throw e
-            } finally {
-                sending -= 1
-                if (suggestionHold != null) {
-                    promptSuggestion.endSend(suggestionHold, succeeded = succeeded)
-                    _state.update { syncSuggestion(it) }
                 }
             }
+            empty
         }
+    }
+
+    /** Whether a message has to wait: for the computer, or behind others that do. */
+    private fun hasToWait(cur: SessionUiState): Boolean = !host.isOnline || cur.unsent.any { it.failure == null }
+
+    private fun hold(message: UnsentMessage) {
+        editDraft { it.copy(unsent = it.unsent + message) }
+        flushOfflineOutbox()
+    }
+
+    /**
+     * Sends [message] now. One the computer does not take goes to [putBack], and stays on the
+     * unsent list when that has no place for it.
+     */
+    private fun post(message: UnsentMessage, steerNow: Boolean, putBack: () -> Boolean) {
+        val suggestion = promptSuggestion.beginSend()
+        val item = track(message)
+        _state.update { syncSuggestion(it) }
+        scope.launch {
+            var arrived = false
+            try {
+                arrived = deliver(item, steerNow) { error ->
+                    putBack().also { if (it) host.reportActionError(failureOf(error)) }
+                }
+            } finally {
+                promptSuggestion.endSend(suggestion, succeeded = arrived)
+                _state.update { syncSuggestion(it) }
+            }
+            // Its answer may have been lost with the connection, which is back already.
+            if (!arrived) flushOfflineOutbox()
+        }
+    }
+
+    /** Puts [message] on its way, in the thread at once where it starts a turn. */
+    private fun track(message: UnsentMessage): SendingMessage {
+        val cur = _state.value
+        val thread = cur.thread
+        val now = nowMs()
+        val toBot = message.handoffBotId != null
+        // Behind a running turn, or a message still on its way, it joins the queue.
+        val bubble = if (toBot || cur.shouldQueueDelivery || cur.sending.isNotEmpty()) {
+            null
+        } else {
+            optimistic.beginSend(content = message.content, thread = thread, sentAtMs = now)
+        }
+        val item = SendingMessage(
+            message = message.copy(failure = null, sent = if (toBot) null else SentMark.of(thread, now)),
+            bubbleId = bubble?.id,
+        )
+        editDraft {
+            val next = it.copy(sending = it.sending + item, unsent = it.unsent.filterNot { m -> m.id == message.id })
+            if (bubble != null && thread != null) next.withThread(thread) else next
+        }
+        scope.launch {
+            delay(LATE_MS)
+            _state.update { state ->
+                state.copy(sending = state.sending.map { if (it.message.id == message.id) it.copy(late = true) else it })
+            }
+        }
+        return item
+    }
+
+    /**
+     * Waits for the computer to answer a message on its way, and gives whether it has it. One it
+     * did not take goes to [putBack] first, and else stays on the unsent list, as one whose
+     * connection was lost does.
+     */
+    private suspend fun deliver(
+        item: SendingMessage,
+        steerNow: Boolean = false,
+        putBack: (Throwable) -> Boolean = { false },
+    ): Boolean {
+        val message = item.message
+        fun isOnItsWay() = _state.value.sending.any { it.message.id == message.id }
+        try {
+            val queued = request(message, steerNow)
+            if (queued) dropBubble(item)
+            // Its patches came before its answer.
+            flushPendingPatches()
+            if (isOnItsWay()) arrived(listOf(message))
+            return true
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            // The thread has it all the same.
+            if (!isOnItsWay()) return true
+            dropBubble(item)
+            editDraft { it.copy(sending = it.sending.filterNot { m -> m.message.id == message.id }) }
+            if (isLostConnection(e) || !putBack(e)) keepUnsent(message, e)
+            return false
+        }
+    }
+
+    /** Hands [message] to the computer, and gives whether it waits in the session's queue there. */
+    private suspend fun request(message: UnsentMessage, steerNow: Boolean): Boolean {
+        val botId = message.handoffBotId
+        if (botId != null) {
+            host.handoffToBot(
+                botId = botId,
+                sessionId = ref.sessionId,
+                text = message.handoffText?.takeIf { it.isNotBlank() } ?: message.text,
+                contextSummary = message.handoffContextSummary,
+            ).getOrThrow()
+            val bot = host.state.value.bots.firstOrNull { it.id == botId }
+            if (bot != null) host.app?.showToast(YuyuStrings.tf("Handed off to %@ (@%@)", bot.name, bot.handle))
+            return false
+        }
+        val switchTo = message.switchAgentId
+        if (switchTo != null && !_state.value.hasAgent(switchTo, message.resolveSwitchProviderArg())) {
+            host.client.switchAgent(
+                sessionId = ref.sessionId,
+                agentId = switchTo,
+                content = message.content,
+                options = message.switchOptions,
+                summarize = message.summarize,
+                provider = message.resolveSwitchProviderArg(),
+            )
+            return false
+        }
+        // Through the queue, which sends at once when no turn runs and keeps their order.
+        val itemId = host.client.queue(ref.sessionId, message.content) ?: return false
+        if (!steerNow) return true
+        // 消息已排入队列，仅插话失败时留在队列中并提示错误
+        return runCatching { host.client.steer(ref.sessionId, itemId) }
+            .onFailure { host.reportActionError(it.message) }
+            .isFailure
+    }
+
+    private fun dropBubble(item: SendingMessage) {
+        val bubble = item.bubbleId ?: return
+        val thread = _state.value.thread
+        if (optimistic.cancel(bubble, thread) && thread != null) _state.update { it.withThread(thread) }
+    }
+
+    /** The computer has [messages]. */
+    private fun arrived(messages: List<UnsentMessage>) {
+        val ids = messages.map { it.id }
+        editDraft {
+            it.copy(
+                sending = it.sending.filterNot { m -> m.message.id in ids },
+                unsent = it.unsent.filterNot { m -> m.id in ids },
+                switched = it.switched || messages.any { m -> m.switchAgentId != null },
+            )
+        }
+        settleSwitch()
+    }
+
+    /**
+     * Lets go of the messages whose copies are in the thread now, whatever became of their answers:
+     * those of [bubbles], and after a [whole] read those kept without knowing.
+     */
+    private fun settleSends(bubbles: List<String>, whole: Boolean = false) {
+        val cur = _state.value
+        val thread = cur.thread
+        val taken = HashSet<String>()
+        val found = cur.sending.filter { it.bubbleId != null && it.bubbleId in bubbles }.map { it.message } +
+            cur.unsent.filter {
+                whole && thread != null && it.failure != null &&
+                    it.sent?.delivery(it.content, thread, host.ownDeviceId, taken) == SentMark.Delivery.ARRIVED
+            }
+        if (found.isNotEmpty()) arrived(found) else settleSwitch()
+    }
+
+    /**
+     * Forgets the staged switch once the session has it, whoever made it. One the computer made is
+     * in the thread as soon as that is live, for its patches came before the answer.
+     */
+    private fun settleSwitch() {
+        val cur = _state.value
+        val agentId = cur.pendingSwitchAgentId ?: return
+        if (cur.switchTaken) return
+        val isLive = hasLiveThread && !awaitingSnapshot
+        if ((cur.switched && isLive) || cur.hasAgent(agentId, cur.pendingSwitchProvider)) clearSwitch()
     }
 
     /**
@@ -1783,7 +1860,7 @@ class SessionModel(
             )
         }
 
-        sending += 1
+        handingOff += 1
         scope.launch {
             var succeeded = false
             try {
@@ -1815,7 +1892,7 @@ class SessionModel(
                 val errText = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to hand off to Bot")
                 host.reportActionError(errText)
             } finally {
-                sending -= 1
+                handingOff -= 1
                 promptSuggestion.endSend(suggestionHold, succeeded = succeeded)
                 _state.update { syncSuggestion(it) }
             }
@@ -1830,38 +1907,73 @@ class SessionModel(
         }
     }
 
-    /** Sends again the messages held while the computer was away, oldest first. */
+    /**
+     * Sends the messages that wait for the computer, oldest first. One whose answer was lost with
+     * the connection is looked for in the thread first, and goes only when it is not there.
+     */
     fun flushOfflineOutbox() {
-        if (!host.isOnline || flushing) return
-        val held = _state.value.unsent.filter { it.failure == null }
-        if (held.isEmpty()) return
+        if (!host.isOnline || flushing || _state.value.unsent.none { it.failure == null }) return
         flushing = true
-        val ids = held.map { it.id }.toSet()
-        editDraft { it.copy(unsent = it.unsent.filterNot { m -> m.id in ids }) }
         scope.launch {
             try {
-                for (message in held) resendKeeping(message)
+                val taken = HashSet<String>()
+                while (host.isOnline) {
+                    val next = _state.value.unsent.firstOrNull { it.failure == null } ?: break
+                    val mark = next.sent
+                    if (mark != null) {
+                        val thread = freshThread() ?: break
+                        // The user may have taken it back while the thread was read.
+                        if (_state.value.unsent.none { it.id == next.id && it.failure == null }) continue
+                        when (mark.delivery(next.content, thread, host.ownDeviceId, taken)) {
+                            SentMark.Delivery.ARRIVED -> {
+                                arrived(listOf(next))
+                                continue
+                            }
+                            SentMark.Delivery.UNKNOWN -> {
+                                fail(
+                                    listOf(next),
+                                    YuyuStrings.tf(
+                                        "The connection dropped before %@ answered. Check the conversation before you send this again.",
+                                        host.state.value.name,
+                                    ),
+                                )
+                                continue
+                            }
+                            SentMark.Delivery.MISSING -> Unit
+                        }
+                    }
+                    if (deliver(track(next))) continue
+                    val waiting = _state.value.unsent.filter { it.failure == null }
+                    if (waiting.any { it.id == next.id }) break
+                    // What waits behind a switch that failed was written for the agent it was to.
+                    if (next.switchAgentId != null) fail(waiting, YuyuStrings.t("Not sent yet"))
+                }
             } finally {
                 flushing = false
             }
         }
     }
 
+    /** The thread as the host has it now; null while the page reads it, which then sends what waits. */
+    private suspend fun freshThread(): ThreadState? {
+        if (awaitingSnapshot) return null
+        if (hasLiveThread) {
+            flushPendingPatches()
+            return _state.value.thread?.takeIf { hasLiveThread }
+        }
+        return runCatching { ThreadState.fromSnapshot(host.client.snapshot(ref.sessionId)) }.getOrNull()
+    }
+
+    private fun fail(messages: List<UnsentMessage>, reason: String) {
+        val ids = messages.map { it.id }
+        editDraft { it.copy(unsent = it.unsent.map { m -> if (m.id in ids) m.copy(failure = reason) else m }) }
+    }
+
     fun retryUnsent(id: String) {
-        val message = _state.value.unsent.firstOrNull { it.id == id }?.copy(failure = null) ?: return
-        if (!host.isOnline) {
-            editDraft { it.copy(unsent = it.unsent.map { m -> if (m.id == id) message else m }) }
-            return
+        editDraft {
+            it.copy(unsent = it.unsent.map { m -> if (m.id == id) m.copy(failure = null, sent = null) else m })
         }
-        editDraft { it.copy(unsent = it.unsent.filterNot { m -> m.id == id }) }
-        sending += 1
-        scope.launch {
-            try {
-                resendKeeping(message)
-            } finally {
-                sending -= 1
-            }
-        }
+        flushOfflineOutbox()
     }
 
     /** Puts an unsent message back into the composer, to change it before it goes. */
@@ -1889,6 +2001,7 @@ class SessionModel(
                 pendingPages = (pages + cur.pendingPages).distinctBy { it.tabId },
                 pendingSwitchAgentId = if (restoresSwitch) message.switchAgentId else cur.pendingSwitchAgentId,
                 pendingSwitchOptions = if (restoresSwitch) message.switchOptions else cur.pendingSwitchOptions,
+                pendingSwitchProvider = if (restoresSwitch) message.resolveSwitchProviderArg() else cur.pendingSwitchProvider,
                 summarizeBeforeSwitch = if (restoresSwitch) message.summarize else cur.summarizeBeforeSwitch,
             )
         }
@@ -1906,54 +2019,23 @@ class SessionModel(
         }
     }
 
-    /**
-     * Resends an unsent message: Bot handoffs use `bots.handoff`, staged agent switches use
-     * `sessions.switchAgent`, and regular messages go through `sessions.queue` (which sends at
-     * once when idle and keeps order); anything that fails stays on the unsent list.
-     */
-    private suspend fun resendKeeping(message: UnsentMessage) {
-        try {
-            val handoffBotId = message.handoffBotId
-            val switchTo = message.switchAgentId
-            if (handoffBotId != null) {
-                val handoffText = message.handoffText?.takeIf { it.isNotBlank() } ?: message.text
-                host.handoffToBot(
-                    botId = handoffBotId,
-                    sessionId = ref.sessionId,
-                    text = handoffText,
-                    contextSummary = message.handoffContextSummary,
-                ).getOrThrow()
-                val targetBot = host.state.value.bots.firstOrNull { it.id == handoffBotId }
-                if (targetBot != null) {
-                    host.app?.showToast(YuyuStrings.tf("Handed off to %@ (@%@)", targetBot.name, targetBot.handle))
-                }
-            } else if (switchTo != null) {
-                host.client.switchAgent(
-                    sessionId = ref.sessionId,
-                    agentId = switchTo,
-                    content = message.content,
-                    options = message.switchOptions,
-                    summarize = message.summarize,
-                    provider = message.resolveSwitchProviderArg(),
-                )
-            } else {
-                host.client.queue(ref.sessionId, message.content)
-            }
-        } catch (e: Throwable) {
-            keepUnsent(message, e)
-            if (e is CancellationException) throw e
-        }
-    }
+    private fun failureOf(error: Throwable): String =
+        error.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Not sent yet")
 
-    /** Keeps a message that did not go: held when it never left the device, else with why. */
+    private fun isLostConnection(error: Throwable): Boolean =
+        (error as? HostRpcException)?.code.let { it == "offline" || it == "host_restarted" }
+
+    /** Keeps a message that did not go: until the computer is back when the connection was lost, else with why. */
     private fun keepUnsent(message: UnsentMessage, error: Throwable) {
         val code = (error as? HostRpcException)?.code
-        val failure = when (code) {
-            "offline" -> null
-            "host_restarted" -> YuyuStrings.t("Connection dropped before this computer responded")
-            else -> error.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Not sent yet")
+        val kept = when {
+            code == "offline" -> message.copy(failure = null, sent = null)
+            // Where the thread was tells whether it arrived.
+            code == "host_restarted" && message.sent != null -> message.copy(failure = null)
+            code == "host_restarted" ->
+                message.copy(failure = YuyuStrings.t("Connection dropped before this computer responded"))
+            else -> message.copy(failure = failureOf(error), sent = null)
         }
-        val kept = message.copy(failure = failure)
         editDraft { cur -> cur.copy(unsent = (cur.unsent.filterNot { it.id == kept.id } + kept).sortedBy { it.createdAt }) }
     }
 
@@ -2199,7 +2281,7 @@ class SessionModel(
 
     fun stageAgentSwitch(agentId: String) {
         val cleaned = agentId.trim()
-        if (cleaned.isEmpty()) return
+        if (cleaned.isEmpty() || _state.value.switchTaken) return
         val currentSessionAgentId = _state.value.sessionView?.agentId ?: _state.value.summary?.agentId
         if (cleaned == currentSessionAgentId) {
             cancelAgentSwitch()
@@ -2214,6 +2296,7 @@ class SessionModel(
             } else {
                 cur.copy(
                     pendingSwitchAgentId = cleaned,
+                    switched = false,
                     pendingSwitchOptions = seeded,
                     pendingSwitchProvider = defaultSwitchProvider,
                     providerSwitchNotice = null,
@@ -2242,6 +2325,7 @@ class SessionModel(
      * the active session's current agent configuration.
      */
     fun setPendingSwitchOption(optionId: String, value: ConfigValue) {
+        if (_state.value.switchTaken) return
         val targetId = _state.value.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return
         val entry = host.state.value.agentOptions.firstOrNull { it.agentId == targetId }
         editDraft { cur ->
@@ -2263,8 +2347,13 @@ class SessionModel(
     }
 
     fun cancelAgentSwitch() {
+        if (!_state.value.switchTaken) clearSwitch()
+    }
+
+    private fun clearSwitch() {
         editDraft {
             it.copy(
+                switched = false,
                 pendingSwitchAgentId = null,
                 pendingSwitchOptions = emptyMap(),
                 pendingSwitchProvider = null,
@@ -2277,6 +2366,8 @@ class SessionModel(
 
     /** Applies a picked custom provider or official model in this session, following desktop policy. */
     fun selectProvider(selection: ModelPickerProviderSelection) {
+        if (_state.value.switchTaken) return
+        if (_state.value.switched) clearSwitch()
         val cur = _state.value
         val currentAgentId = cur.sessionView?.agentId ?: cur.summary?.agentId ?: return
         val nextView = selection.provider?.let { prov ->
@@ -2543,6 +2634,7 @@ class SessionModel(
     }
 
     fun setSummarizeBeforeSwitch(on: Boolean) {
+        if (_state.value.switchTaken) return
         editDraft { it.copy(summarizeBeforeSwitch = on) }
     }
 
@@ -2748,6 +2840,12 @@ private fun SessionUiState.restoring(saved: SessionDraft?): SessionUiState {
         pendingSwitchAgentId = saved.switchAgentId,
         pendingSwitchOptions = saved.switchOptions,
         summarizeBeforeSwitch = saved.summarize,
-        unsent = saved.unsent.map { if (it.failure == null) it.copy(failure = YuyuStrings.t("Not sent yet")) else it },
+        unsent = saved.unsent.map {
+            when {
+                it.failure != null -> it
+                it.sent == null -> it.copy(failure = YuyuStrings.t("Not sent yet"))
+                else -> it.copy(failure = YuyuStrings.t("Connection dropped before this computer responded"))
+            }
+        },
     )
 }

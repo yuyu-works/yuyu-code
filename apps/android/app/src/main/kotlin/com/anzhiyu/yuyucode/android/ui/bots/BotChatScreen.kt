@@ -138,6 +138,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.ComposerFooterMetricsRow
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerFooterMetricsTier
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerModeIconButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerPlusButton
+import com.anzhiyu.yuyucode.android.ui.composer.HandoverBanner
 import com.anzhiyu.yuyucode.android.ui.composer.HostSystemIconWithSignal
 import com.anzhiyu.yuyucode.android.ui.composer.ModeSwitchBanner
 import com.anzhiyu.yuyucode.android.ui.composer.PermissionModeSheet
@@ -2327,6 +2328,9 @@ fun BotChatScreen(
                         summarizeBeforeSwitch = sessionState?.summarizeBeforeSwitch ?: true,
                         onToggleSummarizeSwitch = { sessionModel?.setSummarizeBeforeSwitch(it) },
                         onCancelAgentSwitch = { sessionModel?.cancelAgentSwitch() },
+                        switchWaits = sessionState?.switchWaits == true,
+                        switchTaken = sessionState?.switchTaken == true,
+                        handingOver = sessionState?.handingOver == true,
                         attachments = activeAttachments,
                         uploadingCount = activeUploading,
                         attachmentErrors = activeAttachmentErrors,
@@ -2352,6 +2356,8 @@ fun BotChatScreen(
                         replyInsteadBanner = sessionState?.replyInsteadMode == true && mainPendingRequests.isNotEmpty(),
                         onBackToRequestCard = { sessionModel?.setReplyInstead(false) },
                         unsentMessages = activeUnsent,
+                        slowSends = sessionState?.slowSends.orEmpty(),
+                        agentNameOf = { id -> hostState.agents.firstOrNull { it.id == id }?.name ?: id },
                         onSendUnsentNow = {
                             if (sessionModel != null) {
                                 sessionModel.flushOfflineOutbox()
@@ -3429,6 +3435,9 @@ private fun BotComposerBar(
     summarizeBeforeSwitch: Boolean,
     onToggleSummarizeSwitch: (Boolean) -> Unit,
     onCancelAgentSwitch: () -> Unit,
+    switchWaits: Boolean,
+    switchTaken: Boolean,
+    handingOver: Boolean,
     attachments: List<Attachment>,
     uploadingCount: Int,
     attachmentErrors: List<String>,
@@ -3442,6 +3451,8 @@ private fun BotComposerBar(
     replyInsteadBanner: Boolean,
     onBackToRequestCard: () -> Unit,
     unsentMessages: List<UnsentMessage>,
+    slowSends: List<UnsentMessage>,
+    agentNameOf: (String) -> String,
     onSendUnsentNow: () -> Unit,
     onRetryUnsent: (String) -> Unit,
     onEditUnsent: (String) -> Unit,
@@ -3506,7 +3517,7 @@ private fun BotComposerBar(
     }
 
     val uploading = uploadingCount > 0
-    val readyToSend = !uploading && !sending && (hasMainSession || (isOnline && !isRunning))
+    val readyToSend = !uploading && !sending && !handingOver && (hasMainSession || (isOnline && !isRunning))
     val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
     val canReturnSubmit = hasDraftPayload && readyToSend
@@ -3561,12 +3572,14 @@ private fun BotComposerBar(
 
         // 2. Offline and failed-send unsent outbox strip
         AnimatedVisibility(
-            visible = unsentMessages.isNotEmpty(),
+            visible = unsentMessages.isNotEmpty() || slowSends.isNotEmpty(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             UnsentMessagesStrip(
                 messages = unsentMessages,
+                sending = slowSends,
+                agentName = agentNameOf,
                 isOnline = isOnline,
                 onSendNow = onSendUnsentNow,
                 onRetry = onRetryUnsent,
@@ -3601,7 +3614,7 @@ private fun BotComposerBar(
 
         // 3.5. Pending agent switch banner for active Bot chats (with tappable target model/effort)
         AnimatedVisibility(
-            visible = pendingSwitchAgentId != null,
+            visible = switchWaits,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -3620,6 +3633,14 @@ private fun BotComposerBar(
                     onCancel = onCancelAgentSwitch,
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = handingOver,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            HandoverBanner(agentId = agentId, name = agentNameOf(agentId), computer = hostName)
         }
 
         // 3.6. Pending permission mode switch banner (matches Desktop ModeSwitchStrip)
@@ -3869,7 +3890,7 @@ private fun BotComposerBar(
                         pending = modeOption.pending,
                         pendingModeName = modeOption.pendingValueName,
                         open = modePickerOpen,
-                        enabled = isOnline,
+                        enabled = isOnline && !switchTaken,
                         onClick = onOpenModePicker,
                     )
                 }
@@ -3890,7 +3911,7 @@ private fun BotComposerBar(
                             compactSpeed = compactSpeed,
                             online = isOnline,
                             open = modelPickerOpen,
-                            enabled = isOnline,
+                            enabled = isOnline && !switchTaken,
                             onClick = onOpenModelPicker,
                         )
                     }
@@ -3937,6 +3958,7 @@ private fun BotComposerBar(
                         hasPayload = hasDraftPayload,
                         canSendPayload = canSendPayload,
                         steersByDefault = steersByDefault,
+                        handingOver = handingOver,
                     )
                     ComposerActionControls(
                         state = actionState,

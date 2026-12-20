@@ -70,6 +70,10 @@
             // A session switching agents: the strip the composer sits under.
             SwitchTab(agentId: "codex", name: "Codex", summarize: .constant(true), undo: {})
               .padding(.horizontal, 8).padding(.top, 420)
+          } else if name == "handover-strip" {
+            // The same strip while the message that hands the session over is on its way.
+            HandoverTab(agentId: "codex", name: "Codex", computer: "MacBook Pro")
+              .padding(.horizontal, 8).padding(.top, 420)
           } else {
             card(entry, last: name == "question-last").padding(16)
           }

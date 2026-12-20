@@ -340,14 +340,18 @@ subscribePageVisibility((hidden) => {
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
-/** A message sent from this window that the host has not put in the thread yet. */
-interface Sending {
-  entry: UserEntry
+/** Where a session's thread was when a message went, which tells its entry from earlier ones. */
+export interface SendPoint {
   sentAt: number
   /** The thread's last real entry when it was sent, if the replica was loaded. */
   after: string | null
   /** True when the replica was loaded and held no real entries yet at send time. */
   empty: boolean
+}
+
+/** A message sent from this window that the host has not put in the thread yet. */
+interface Sending extends SendPoint {
+  entry: UserEntry
   /** The suggestion cleared optimistically when this send started, for failure rollback. */
   clearedSuggestion: string | null
   /** True once the host updates suggestion or leaves idle, preventing stale rollback. */
@@ -1859,6 +1863,31 @@ export function suppressSuggestion(sessionId: string): (restore?: boolean) => vo
   }
 }
 
+export function sendPoint(sessionId: string): SendPoint {
+  const order = useThreadsStore.getState().replicas[sessionId]?.state?.order
+  const after = order?.findLast((id) => !id.startsWith('sending-')) ?? null
+  return { sentAt: Date.now(), after, empty: order !== undefined && after === null }
+}
+
+/** Whether the session has a message this window sent at `point`, in its thread or its queue. */
+export function hasSent(
+  sessionId: string,
+  point: SendPoint,
+  content: readonly UserContent[],
+): boolean {
+  const state = useThreadsStore.getState().replicas[sessionId]?.state
+  if (!state) return false
+  return (
+    echoOf(sessionId, state, point, content) !== null ||
+    state.session.queue.some(
+      (item) =>
+        item.at >= point.sentAt - ECHO_SKEW_MS &&
+        isOwnMessage(sessionId, { ...item, kind: 'user' }) &&
+        sameContent(content, item.content),
+    )
+  )
+}
+
 /**
  * Shows a message the user sent at the end of the session's thread at once and clears any stale
  * next-message suggestion on the replica. The host's own entry takes its place when it comes; the
@@ -1869,14 +1898,10 @@ export function showSending(
   content: UserContent[],
 ): (options?: { restoreSuggestion?: boolean }) => void {
   const replica = useThreadsStore.getState().replicas[sessionId]
-  const order = replica?.state?.order ?? []
-  const after = replica?.state ? (order.findLast((id) => !id.startsWith('sending-')) ?? null) : null
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
-    sentAt: Date.now(),
-    after,
-    empty: Boolean(replica?.state) && after === null,
+    ...sendPoint(sessionId),
     clearedSuggestion: replica?.state?.session.suggestion ?? null,
     suggestionSuperseded: false,
   }
@@ -1995,26 +2020,37 @@ function applySettledSending(
   return withSending(sessionId, state)
 }
 
+/** The host's entry for a message sent at `point`, the latest that is not in `taken`. */
+function echoOf(
+  sessionId: string,
+  state: ThreadState,
+  point: SendPoint,
+  content: readonly UserContent[],
+  taken?: ReadonlySet<string>,
+): string | null {
+  const start = point.after === null ? -1 : state.order.indexOf(point.after)
+  for (let i = state.order.length - 1; i > start; i--) {
+    const id = state.order[i]!
+    const entry = state.byId[id]
+    if (!entry || id.startsWith('sending-') || taken?.has(id)) continue
+    if (!isOwnMessage(sessionId, entry) || !sameContent(content, entry.content)) continue
+    // Without the entry it followed (and when the thread already had history), only a message
+    // from about the send's time is its own.
+    if (start < 0 && !point.empty && (entry.at ?? 0) < point.sentAt - ECHO_SKEW_MS) continue
+    return id
+  }
+  return null
+}
+
 /** After a snapshot: the messages it holds already go, the others stay at its end. */
 function settleSnapshot(sessionId: string, state: ThreadState): ThreadState {
   const list = sending.get(sessionId) ?? []
   const taken = new Set<string>()
-  const echoed = (item: Sending) => {
-    const start = item.after === null ? -1 : state.order.indexOf(item.after)
-    for (let i = state.order.length - 1; i > start; i--) {
-      const id = state.order[i]!
-      const entry = state.byId[id]
-      if (!entry || taken.has(id) || !isOwnMessage(sessionId, entry)) continue
-      if (!sameContent(item.entry.content, entry.content)) continue
-      // Without the entry it followed (and when the thread already had history), only a message
-      // from about the send's time is its own.
-      if (start < 0 && !item.empty && (entry.at ?? 0) < item.sentAt - ECHO_SKEW_MS) continue
-      taken.add(id)
-      return true
-    }
-    return false
-  }
-  const kept = list.filter((item) => !echoed(item))
+  const kept = list.filter((item) => {
+    const echo = echoOf(sessionId, state, item, item.entry.content, taken)
+    if (echo !== null) taken.add(echo)
+    return echo === null
+  })
   if (kept.length === 0) {
     sending.delete(sessionId)
     return state

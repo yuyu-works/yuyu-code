@@ -4,7 +4,7 @@ import Synchronization
 import os
 
 /// What a session's composer holds and has not sent: its text and the attachments the host keeps
-/// for it, by reference, and the messages held while the computer was away. The bytes stay on the
+/// for it, by reference, and the messages the computer has not answered yet. The bytes stay on the
 /// host.
 public struct SessionDraft: Codable, Hashable, Sendable {
   /// An attachment the host holds for the draft, and the word an `@` mention wrote for it in the
@@ -30,7 +30,27 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     }
   }
 
-  /// A message written while the computer was being reached again, which goes once it is back.
+  /// The agent picked to take over with a message, and what was chosen for it.
+  public struct Switch: Codable, Hashable, Sendable {
+    public var agentId: String
+    public var options: [String: ConfigValue]
+    /// It sums up the earlier conversation first.
+    public var summarize: Bool
+    public var provider: SessionProviderArg?
+
+    public init(
+      agentId: String, options: [String: ConfigValue] = [:], summarize: Bool = false,
+      provider: SessionProviderArg? = nil
+    ) {
+      self.agentId = agentId
+      self.options = options
+      self.summarize = summarize
+      self.provider = provider
+    }
+  }
+
+  /// A message the computer has not answered: one written while it was being reached again, which
+  /// goes once it is back, or one on its way.
   public struct Held: Codable, Hashable, Sendable {
     /// A passage of a reply the message comments on, and the note on it.
     public struct Comment: Codable, Hashable, Sendable {
@@ -47,12 +67,20 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var comments: [Comment]
     public var items: [Item]
     public var surfaces: [Surface]
+    public var switchTo: Switch?
+    /// Where the thread was when it went, which tells later whether it arrived; nil while it never did.
+    public var sent: SentMark?
 
-    public init(text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = []) {
+    public init(
+      text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [], switchTo: Switch? = nil,
+      sent: SentMark? = nil
+    ) {
       self.text = text
       self.comments = comments
       self.items = items
       self.surfaces = surfaces
+      self.switchTo = switchTo
+      self.sent = sent
     }
   }
 
