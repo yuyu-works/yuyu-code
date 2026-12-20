@@ -1,0 +1,128 @@
+package com.anzhiyu.yuyucode.kit.remote
+
+import com.anzhiyu.yuyucode.kit.account.RelayToken
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.primOrNull
+import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+/** Metadata on a single signed sponsor entry. Never a source of credentials. */
+data class RdRelayMarker(val generation: Long, val port: Int, val maxStreams: Int)
+
+private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
+private val keyId = Regex("[A-Za-z0-9_-]{1,16}")
+private val loginFamily = Regex("[A-Za-z0-9_-]{1,64}")
+private val nodeAlias = Regex("[0-9a-f]{32}")
+
+private fun JsonObject.count(key: String): Long? =
+    get(key).primOrNull()?.takeUnless { it.isString }?.content?.toLongOrNull()?.takeIf { it in 1..MAX_SAFE_INTEGER }
+
+private fun canonicalBytes(value: String): ByteArray? =
+    Base64Url.decode(value)?.takeIf { Base64Url.encode(it) == value }
+
+private fun validEndpoint(url: String, pin: String): Boolean =
+    canonicalBytes(pin)?.size == 32 && '%' !in url && RelayRegions.validateOrigin(url, pin, Relay.MAIN) == url
+
+/** Inspect all raw entries, including malformed or duplicate entries discarded by ordinary routing. */
+internal fun attachRdMarker(entries: JsonArray, kept: MutableList<ListedRegion>, main: String) {
+    val raw = entries.filterIsInstance<JsonObject>().singleOrNull { "rd" in it } ?: return
+    if (raw.str("group") != "community" || raw.str("operator") != "sponsor" || raw.str("state") != "active") return
+    val index = kept.indexOfFirst { it.id == raw.str("id") && it.origin == raw.str("url") }
+    if (index < 0) return
+    val region = kept[index]
+    if (!region.isSponsor || region.id == "main" || !validEndpoint(region.origin, region.pin ?: return)) return
+    val value = raw.obj("rd") ?: return
+    if (value.count("v") != 1L || "webOrigin" in value) return
+    val generation = value.count("generation") ?: return
+    val port = value.count("port")?.takeIf { it in 1024L..65535L }?.toInt() ?: return
+    val maxStreams = value.count("maxStreams")?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return
+    val dedicated = region.origin.substringBeforeLast(':') + ":$port"
+    val origins = setOf(region.origin, dedicated)
+    if (origins.size != 2 || Relay.origin(main) in origins) return
+    for (entry in entries) {
+        if (entry === raw) continue
+        if (entry.str("id") == region.id || entry.str("url")?.let(Relay::origin) in origins) return
+    }
+    kept[index] = region.copy(rd = RdRelayMarker(generation, port, maxStreams))
+}
+
+internal fun ListedRegion.rdOrigin(marker: RdRelayMarker): String =
+    origin.substringBeforeLast(':') + ":" + marker.port
+
+/** Check the local scope before disclosure. The listener verifies the signature and revocations. */
+private fun claims(token: String, type: String): JsonObject? {
+    if (token.length > Relay.MAX_ACCESS_TOKEN) return null
+    val parts = token.split('.', limit = 4)
+    if (parts.size != 3 || parts[0] != type || canonicalBytes(parts[2])?.size != 64) return null
+    val payload = canonicalBytes(parts[1]) ?: return null
+    return try {
+        Json.parseToJsonElement(payload.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Bind an authenticated main view to the current account and login, independently of node aliases. */
+internal fun RelayToken.rdFamily(account: String, now: Long): String? {
+    val body = claims(token, "kr1") ?: return null
+    if (account.isEmpty() || body.str("a") != account || body.count("e") != expiresAtMs || expiresAtMs <= now) return null
+    return body.str("f")?.takeIf(loginFamily::matches)
+}
+
+private fun nodeClaims(token: String, expiresAtMs: Long, id: String, generation: Long, now: Long): JsonObject? {
+    if (!RelayRegions.isRegionId(id) || id == "main" || generation !in 1..MAX_SAFE_INTEGER) return null
+    val body = claims(token, "kr2") ?: return null
+    if (body.str("n") != id || body.count("rd") != generation || body.count("e") != expiresAtMs) return null
+    if (body.str("k")?.matches(keyId) != true || body.str("a")?.matches(nodeAlias) != true ||
+        body.str("f")?.matches(nodeAlias) != true
+    ) return null
+    val issued = body.count("i") ?: return null
+    if (issued > now + 300_000L || expiresAtMs <= now || expiresAtMs - issued !in 1L..3_600_000L) return null
+    return body
+}
+
+/** Local only. Keep tokens and account aliases out of logs and paired control messages. */
+internal class RdRelayGrant(
+    val id: String,
+    val url: String,
+    val pin: String,
+    val name: String,
+    val names: Map<String, String>,
+    val generation: Long,
+    val maxStreams: Int,
+    val token: String,
+    val expiresAtMs: Long,
+    val account: String,
+    val family: String,
+    val authorization: Any = Any(),
+) {
+    fun validForDial(now: Long = System.currentTimeMillis()): Boolean {
+        val port = Relay.parseHttpOrigin(url)?.explicitPort ?: return false
+        if (!validEndpoint(url, pin) || port !in 1024..65535 || maxStreams <= 0) return false
+        val body = nodeClaims(token, expiresAtMs, id, generation, now) ?: return false
+        return body.str("a") == account && body.str("f") == family
+    }
+
+    fun sameRoute(other: RdRelayGrant): Boolean =
+        authorization === other.authorization && id == other.id && url == other.url && pin == other.pin &&
+            generation == other.generation && maxStreams == other.maxStreams && account == other.account && family == other.family
+}
+
+internal fun ListedRegion.rdGrant(token: RelayToken, now: Long, previous: RdRelayGrant? = null): RdRelayGrant? {
+    val marker = rd ?: return null
+    val entry = token.nodeTokens[id] ?: return null
+    val body = nodeClaims(entry.token, entry.expiresAtMs, id, marker.generation, now) ?: return null
+    val account = body.str("a") ?: return null
+    val family = body.str("f") ?: return null
+    val endpoint = rdOrigin(marker)
+    val authorization = previous?.takeIf {
+        it.id == id && it.url == endpoint && it.pin == pin && it.generation == marker.generation &&
+            it.maxStreams == marker.maxStreams && it.account == account && it.family == family
+    }?.authorization ?: Any()
+    return RdRelayGrant(
+        id, endpoint, pin ?: return null, name, names, marker.generation, marker.maxStreams,
+        entry.token, entry.expiresAtMs, account, family, authorization,
+    )
+}

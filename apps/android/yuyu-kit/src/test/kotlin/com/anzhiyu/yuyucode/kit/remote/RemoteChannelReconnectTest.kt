@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.account.RelayToken
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
@@ -116,6 +117,208 @@ class RemoteChannelReconnectTest {
     private fun sendJson(transport: Transport, channel: NoiseChannel, payload: JsonObject) {
         for (frame in channel.seal(NoiseChannel.Message.Json(payload))) {
             transport.send(frame)
+        }
+    }
+
+    @Test
+    fun `only the dedicated data hello carries a viewer binding`() {
+        val binding = RdRelayBinding("example", 42, "rd_test")
+        val hello = helloMessage(testClient, role = HelloRole.DATA, rd = binding)
+        assertEquals(JsonPrimitive("data"), hello["role"])
+        assertEquals(JsonPrimitive("acct_1"), hello["account"])
+        assertEquals(binding.message(), hello["rd"])
+        assertTrue(JsonPrimitive(RD_RELAY_FEATURE) in hello["features"] as JsonArray)
+        for (role in HelloRole.entries) {
+            val ordinary = helloMessage(testClient, role = role)
+            assertFalse(ordinary.containsKey("rd"))
+            assertEquals(role == HelloRole.CONTROL, JsonPrimitive(RD_RELAY_FEATURE) in ordinary["features"] as JsonArray)
+        }
+    }
+
+    @Test
+    fun `viewer preparation is bound to its control socket and never carries credentials`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val (client, server) = MemoryTransport.pair()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, listOf(DirectAddress("192.0.2.8", 4545))),
+            client = testClient,
+            deviceKey = { deviceKey },
+            connect = { client },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val wire = acceptHostHandshake(server, hostKey)
+                val hello = (wire.open(server.receive()) as NoiseChannel.Message.Json).value as JsonObject
+                assertTrue(JsonPrimitive(RD_RELAY_FEATURE) in hello["features"] as JsonArray)
+                sendJson(server, wire, welcomeJson(features = listOf(DATA_LANE_FEATURE, RD_RELAY_FEATURE)))
+                channel.connectionState.first { it == ConnectionState.Online }
+                val session = requireNotNull(channel.dataLaneContext().rdSession)
+                val lost = CompletableDeferred<Unit>()
+                val binding = RdRelayBinding("example", 42, "rd_one")
+                suspend fun next(): JsonObject {
+                    while (true) {
+                        val value = (wire.open(server.receive()) as NoiseChannel.Message.Json).value
+                        if (value.str("type")?.startsWith("rd.") == true) return value as JsonObject
+                    }
+                }
+                assertEquals("failed", channel.prepareRdRelay(binding, Any()) {})
+                val first = async { channel.prepareRdRelay(binding, session) { lost.complete(Unit) } }
+                assertEquals(jsonObj("type" to "rd.prepare", "viewerId" to "rd_one",
+                    "regionId" to "example", "generation" to 42), next())
+                assertEquals("failed", channel.prepareRdRelay(binding, session) {})
+                val prepared = binding.message("rd.prepared")
+                for (wrong in listOf(
+                    binding.copy(generation = 43).message("rd.prepared"),
+                    binding.copy(regionId = "other").message("rd.prepared"),
+                    binding.copy(viewerId = "other").message("rd.prepared"),
+                    JsonObject(prepared + ("generation" to JsonPrimitive("42"))),
+                    JsonObject(prepared + ("reason" to JsonPrimitive("unknown"))),
+                )) sendJson(server, wire, wrong)
+                sendJson(server, wire, JsonObject(prepared + ("reason" to JsonPrimitive("account-limit"))))
+                assertEquals("account-limit", first.await())
+                assertEquals(binding.message("rd.cancel"), next())
+                assertFalse(channel.isRdRelayActive(binding))
+
+                val second = binding.copy(viewerId = "rd_two")
+                val pending = async { channel.prepareRdRelay(second, session) { lost.complete(Unit) } }
+                assertEquals(second.message("rd.prepare"), next())
+                pending.cancel()
+                pending.join()
+                assertEquals(second.message("rd.cancel"), next())
+                assertFalse(lost.isCompleted)
+
+                val third = binding.copy(viewerId = "rd_three")
+                val live = async { channel.prepareRdRelay(third, session) { lost.complete(Unit) } }
+                assertEquals(third.message("rd.prepare"), next())
+                sendJson(server, wire, third.message("rd.prepared"))
+                assertNull(live.await())
+                assertTrue(channel.isRdRelayActive(third))
+                channel.stop()
+                lost.await()
+                assertFalse(channel.isRdRelayActive(third))
+            }
+        } finally {
+            channel.stop()
+            server.close()
+        }
+    }
+
+    @Test
+    fun `only a capable pair with two current views can open the scoped desktop socket`() = runBlocking {
+        // Each side independently has the capability bit and a visible signed marker.
+        for (host in 0..3) for (viewer in 0..3) {
+            exerciseViewer(host, viewer)
+        }
+    }
+
+    @Test
+    fun `sign out and marker withdrawal end a live viewer without ending control`() = runBlocking {
+        exerciseViewer(3, 3, consent = false)
+        exerciseViewer(3, 3) { it.service.setActive(false) }
+        exerciseViewer(3, 3) {
+            it.marked = false
+            it.serial++
+            assertNull(it.service.rdGrant())
+        }
+    }
+
+    private suspend fun exerciseViewer(
+        host: Int,
+        viewer: Int,
+        consent: Boolean = true,
+        revoke: suspend (RdTestCatalog) -> Unit = { it.service.setOfficialOnly(true) },
+    ): Unit = withTimeout(10_000L) {
+        val fixture = RdTestCatalog("acct_1")
+        val service = fixture.service
+        fixture.marked = viewer and 1 != 0
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val (client, control) = MemoryTransport.pair()
+        val (data, server) = MemoryTransport.pair()
+        val direct = AtomicBoolean(true)
+        val opened = AtomicInteger()
+        val prepared = AtomicInteger()
+        val relay = HostRelay("a".repeat(26), listOf(service.main))
+        val channel = RemoteChannel(
+            host = testHost(hostKey, listOf(DirectAddress("192.0.2.10", 4545))),
+            client = testClient,
+            deviceKey = { device },
+            connect = {
+                if (!direct.getAndSet(false)) throw IOException("No second direct connection")
+                client
+            },
+            relay = RemoteChannel.RelayAccess(
+                main = service.main,
+                regions = service,
+                token = { service.token(it) },
+                open = { _, _ -> error("No ordinary cloud data socket expected") },
+                rdProbe = { _, _ -> true },
+                rdOpen = { url, _ ->
+                    assertTrue(url.endsWith("/v1/rd/hosts/${relay.id}/connect"))
+                    opened.incrementAndGet()
+                    MemoryRelaySocket(data)
+                },
+            ),
+        )
+        try {
+            service.setActive(true)
+            channel.start()
+            val wire = acceptHostHandshake(control, hostKey)
+            wire.open(control.receive())
+            val features = listOfNotNull(DATA_LANE_FEATURE, RD_RELAY_FEATURE.takeIf { host and 2 != 0 })
+            sendJson(control, wire, welcomeJson(features = features, relay = relay))
+            channel.connectionState.first { it == ConnectionState.Online }
+            val binding = RdRelayBinding(fixture.id, fixture.generation, "rd_matrix")
+            val replies = launch {
+                while (true) {
+                    val msg = (wire.open(control.receive()) as? NoiseChannel.Message.Json)?.value ?: continue
+                    if (msg.str("type") == "rd.prepare") {
+                        assertEquals(binding.message("rd.prepare"), msg)
+                        prepared.incrementAndGet()
+                        val reply = binding.message("rd.prepared")
+                        sendJson(control, wire, if (host and 1 != 0) reply else
+                            JsonObject(reply + ("reason" to JsonPrimitive("unavailable"))))
+                    }
+                }
+            }
+            val dataHost = launch {
+                val ch = acceptHostHandshake(server, hostKey)
+                val hello = (ch.open(server.receive()) as NoiseChannel.Message.Json).value
+                assertEquals(binding.message(), hello.obj("rd"))
+                sendJson(server, ch, welcomeJson(features = features))
+            }
+            val lost = CompletableDeferred<HostRpcException>()
+            val request = RdRelayRequest(binding.viewerId, { consent }) { lost.complete(it) }
+            val lane = try {
+                ClientDataLane.dial(via = channel, rd = request.takeIf { viewer and 2 != 0 })
+            } catch (error: HostRpcException) {
+                if (!consent) assertEquals(DataLaneAttempts.Relay.DECLINED, error.dataLaneAttempts?.relay)
+                null
+            }
+            val expected = consent && viewer == 3 && host == 3
+            assertEquals(if (consent && viewer == 3 && host and 2 != 0) 1 else 0, prepared.get(), "host=$host viewer=$viewer")
+            assertEquals(if (expected) 1 else 0, opened.get(), "host=$host viewer=$viewer")
+            assertEquals(if (expected) DataLaneRouteKind.RD_RELAY else null, lane?.routeKind)
+            if (lane != null) {
+                revoke(fixture)
+                val attempts = requireNotNull(lost.await().dataLaneAttempts)
+                assertEquals(DataLaneAttempts.Direct.UNREACHABLE, attempts.direct)
+                assertEquals(DataLaneAttempts.P2p.UNSUPPORTED, attempts.p2p)
+                assertEquals(fixture.name, attempts.nodeName)
+                while (!lane.isClosed) delay(5)
+            }
+            assertEquals(ConnectionState.Online, channel.connectionState.value)
+            replies.cancel()
+            dataHost.cancel()
+            replies.join()
+            dataHost.join()
+        } finally {
+            channel.stop()
+            control.close()
+            server.close()
+            service.close()
         }
     }
 

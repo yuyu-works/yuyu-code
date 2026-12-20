@@ -2,7 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -39,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,12 +76,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.RelayDisplay
+import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -97,6 +101,7 @@ import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
+import kotlinx.coroutines.CompletableDeferred
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -114,7 +119,7 @@ private val BadgePillBg = Color(0x26FFFFFF)
 
 /**
  * Full-screen native Remote Desktop viewer backed by binary Data Lane (`rd/control` + `rd/video`),
- * WebRTC ICE/DataChannel P2P NAT traversal, strict official-relay hard-ban restriction UX,
+ * WebRTC ICE/DataChannel P2P NAT traversal, dedicated video relay fallback,
  * hardware `MediaCodec` H.264 decoding with JPEG fallback, local cursor overlay, and compact
  * real-time stream Diagnostics HUD.
  */
@@ -159,6 +164,7 @@ fun RemoteDesktopScreen(
     val latestViewport = rememberUpdatedState(viewport)
     val latestIsLocalDragging = rememberUpdatedState(isLocalDragging)
 
+    var relayPrompt by remember(host.id) { mutableStateOf<RelayPrompt?>(null) }
     val controller = remember(host.id) {
         RemoteDesktopSessionController(
             host = host,
@@ -173,6 +179,22 @@ fun RemoteDesktopScreen(
                 }
             },
             onToast = { message -> app.showToast(message) },
+            confirmRdRelay = { name ->
+                val prefs = context.applicationContext.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
+                if (prefs.getBoolean("sponsored-video-notice-v1", false)) {
+                    true
+                } else {
+                    val request = RelayPrompt(name)
+                    relayPrompt = request
+                    try {
+                        val accepted = request.answer.await()
+                        if (accepted) prefs.edit().putBoolean("sponsored-video-notice-v1", true).apply()
+                        accepted
+                    } finally {
+                        if (relayPrompt === request) relayPrompt = null
+                    }
+                }
+            },
         )
     }
     val session by controller.uiState.collectAsState()
@@ -214,6 +236,10 @@ fun RemoteDesktopScreen(
     }
 
     BackHandler { closeSessionAndExit() }
+
+    relayPrompt?.let { prompt ->
+        RelayConsentDialog(prompt.name) { prompt.answer.complete(it) }
+    }
 
     fun handleSendKey(code: String, extraModifiers: List<RemoteDesktopModifier>) {
         val combined = LinkedHashSet<RemoteDesktopModifier>().apply {
@@ -566,14 +592,22 @@ fun RemoteDesktopScreen(
                 }
             }
 
+            if (session.phase is RemoteDesktopSessionUiState.Phase.Live &&
+                session.routeKind == RemoteDesktopRouteKind.RD_RELAY
+            ) {
+                VideoRoutePill(session.rdNodeName)
+            }
+
             // Expandable Compact Diagnostics HUD card.
             AnimatedVisibility(
                 visible = showDiagnosticsHud,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
+                val snapshot by app.regionSnapshot.collectAsState()
                 DiagnosticsHudCard(
                     session = session,
+                    controlRoute = RelayDisplay.formatHostDetailCurrentRoute(hostUi, snapshot, app.regions.main),
                     onToggleLocalCursor = { enabled ->
                         haptics.toggle(enabled)
                         controller.setLocalCursor(enabled)
@@ -762,8 +796,16 @@ fun RemoteDesktopScreen(
             }
 
             is RemoteDesktopSessionUiState.Phase.Restricted -> {
+                val account by app.account.status.collectAsState()
+                val settings by app.state.collectAsState()
                 OfficialRelayRestrictedCard(
                     phase = phase,
+                    localBlock = when {
+                        account !is AccountStatus.SignedIn -> LocalRelayBlock.SIGNED_OUT
+                        settings.officialNodesOnly -> LocalRelayBlock.OFFICIAL_ONLY
+                        settings.localMode || !settings.relayEnabled -> LocalRelayBlock.DISABLED
+                        else -> null
+                    },
                     onClose = ::closeSessionAndExit,
                     onRetry = { controller.reconnect(bypassBackoff = true) },
                     modifier = Modifier.align(Alignment.Center),
@@ -824,6 +866,54 @@ fun RemoteDesktopScreen(
     }
 }
 
+private class RelayPrompt(val name: String) {
+    val answer = CompletableDeferred<Boolean>()
+}
+
+@Composable
+private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
+    val colors = Palette.colors
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(YuyuStrings.tf("Relay video via %@?", name), style = YuyuType.navTitle) },
+        text = {
+            Text(
+                text = YuyuStrings.t(
+                    "If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.",
+                ),
+                style = YuyuType.body,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onAnswer(true) }) {
+                Text(YuyuStrings.t("Continue"), color = colors.control)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(false) }) {
+                Text(YuyuStrings.t("Not now"), color = colors.ink2)
+            }
+        },
+    )
+}
+
+@Composable
+private fun VideoRoutePill(name: String?) {
+    Text(
+        text = YuyuStrings.tf("Video via %@", name ?: YuyuNodes.sponsoredNode()),
+        style = YuyuType.buttonSmall,
+        color = SkyBannerAccent,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(HudGlassBg)
+            .border(0.75.dp, SkyBannerBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+    )
+}
+
 @Composable
 private fun ConnectingOverlayCard(
     text: String,
@@ -853,6 +943,7 @@ private fun ConnectingOverlayCard(
 @Composable
 private fun OfficialRelayRestrictedCard(
     phase: RemoteDesktopSessionUiState.Phase.Restricted,
+    localBlock: LocalRelayBlock?,
     onClose: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
@@ -875,20 +966,13 @@ private fun OfficialRelayRestrictedCard(
             tint = AmberBannerAccent,
         )
         Text(
-            text = if (YuyuBrand.PRO_RELAY) YuyuStrings.t("Direct, Official Pro, or Self-Hosted Path Required")
-            else YuyuServiceText.desktopRoute(YuyuStrings.isChinese()),
+            text = relayRestrictionHeadline(phase),
             style = YuyuType.navTitle,
             color = HudInk,
             textAlign = TextAlign.Center,
         )
         Text(
-            text = YuyuStrings.t("Community Sponsored Pool and main relay servers do not carry Remote Desktop video traffic."),
-            style = YuyuType.facts,
-            color = HudInkMuted,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = routeDiagnosisText(phase),
+            text = routeDiagnosisText(phase, localBlock),
             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
             color = AmberBannerAccent,
             modifier = Modifier
@@ -1014,6 +1098,7 @@ private fun SessionEndedCard(
 @Composable
 private fun DiagnosticsHudCard(
     session: RemoteDesktopSessionUiState,
+    controlRoute: String,
     onToggleLocalCursor: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1052,6 +1137,14 @@ private fun DiagnosticsHudCard(
             ) {
                 YuyuIconView(icon = YuyuIcon.Close, size = 13.dp, tint = HudInkMuted)
             }
+        }
+
+        if (session.routeKind == RemoteDesktopRouteKind.RD_RELAY) {
+            Text(
+                text = YuyuStrings.tf("Session connection · %@", controlRoute),
+                style = YuyuType.facts,
+                color = HudInkMuted,
+            )
         }
 
         // Two-column compact metrics grid.
@@ -1214,6 +1307,7 @@ private fun shortRouteBadge(route: RemoteDesktopRouteKind?): String? = when (rou
     RemoteDesktopRouteKind.SSH -> "SSH"
     RemoteDesktopRouteKind.LOCAL -> YuyuStrings.t("Local")
     RemoteDesktopRouteKind.RELAY -> YuyuStrings.t("Relay")
+    RemoteDesktopRouteKind.RD_RELAY -> null // The separate video pill includes the verified name.
     null -> null
 }
 
@@ -1226,6 +1320,7 @@ private fun routeDisplayName(route: RemoteDesktopRouteKind?): String = when (rou
     RemoteDesktopRouteKind.SSH -> "SSH"
     RemoteDesktopRouteKind.LOCAL -> YuyuStrings.t("Local")
     RemoteDesktopRouteKind.RELAY -> YuyuStrings.t("Relay")
+    RemoteDesktopRouteKind.RD_RELAY -> YuyuNodes.sponsoredNode()
     null -> "—"
 }
 
@@ -1265,7 +1360,32 @@ private fun formatResolution(session: RemoteDesktopSessionUiState): String {
     return "—"
 }
 
-private fun routeDiagnosisText(phase: RemoteDesktopSessionUiState.Phase.Restricted): String {
+internal enum class LocalRelayBlock { SIGNED_OUT, OFFICIAL_ONLY, DISABLED }
+
+internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.Restricted): String {
+    val attempts = phase.attempts
+    return when (attempts?.relay) {
+        DataLaneAttempts.Relay.BUSY -> YuyuStrings.tf(
+            "Video bandwidth on %@ is full. Try again later.",
+            attempts.nodeName ?: YuyuNodes.sponsoredNode(),
+        )
+        DataLaneAttempts.Relay.ACCOUNT_LIMIT -> when (val limit = attempts.maxStreams?.takeIf { it > 0 }) {
+            null -> YuyuStrings.t("This account has reached its Remote Desktop limit. Close one stream and try again.")
+            1 -> YuyuStrings.t("This account is already viewing one remote desktop. Close it and try again.")
+            else -> YuyuStrings.tf("This account is already viewing %lld remote desktops. Close one and try again.", limit)
+        }
+        else -> if (phase.hostDisabled) {
+            YuyuStrings.t("Turn on Remote Desktop in Settings › Remote access on the computer.")
+        } else {
+            YuyuStrings.t("Couldn't connect to remote desktop")
+        }
+    }
+}
+
+internal fun routeDiagnosisText(
+    phase: RemoteDesktopSessionUiState.Phase.Restricted,
+    localBlock: LocalRelayBlock? = null,
+): String {
     val attempts = phase.attempts
     val reason = phase.p2pReason
     if (attempts == null) {
@@ -1289,11 +1409,30 @@ private fun routeDiagnosisText(phase: RemoteDesktopSessionUiState.Phase.Restrict
         DataLaneAttempts.P2p.NO_CONTROL -> YuyuStrings.t("P2P skipped. The control connection was offline.")
         DataLaneAttempts.P2p.UNSUPPORTED -> YuyuStrings.t("P2P skipped. One device does not support it.")
         DataLaneAttempts.P2p.HANDSHAKE_FAILED -> YuyuStrings.t("P2P opened, but the secure handshake failed.")
-        DataLaneAttempts.P2p.NEGOTIATION_FAILED -> p2pDiagnosisText(reason)
+        DataLaneAttempts.P2p.NEGOTIATION_FAILED -> p2pDiagnosisText(reason ?: P2pFailureReason.ICE_FAILED)
     }
+    val node = attempts.nodeName ?: YuyuNodes.sponsoredNode()
     val relay = when (attempts.relay) {
-        DataLaneAttempts.Relay.NO_ROUTE -> YuyuStrings.t("Relay skipped. No supported relay was available.")
+        DataLaneAttempts.Relay.NO_ROUTE -> when (localBlock) {
+            LocalRelayBlock.SIGNED_OUT ->
+                YuyuStrings.t("Relay skipped. Sign in to Yuyu Code on this device. Free accounts are supported.")
+            LocalRelayBlock.OFFICIAL_ONLY -> YuyuStrings.t("Relay skipped. “Official nodes only” is on.")
+            LocalRelayBlock.DISABLED -> YuyuStrings.t("Relay skipped. Cloud relays are off on this device.")
+            null -> YuyuStrings.t("Relay skipped. No supported relay was available.")
+        }
         DataLaneAttempts.Relay.FAILED -> YuyuStrings.t("Could not connect through a supported relay.")
+        DataLaneAttempts.Relay.DECLINED -> YuyuStrings.t("Relay skipped. You chose not to use a sponsored node.")
+        DataLaneAttempts.Relay.BUSY, DataLaneAttempts.Relay.ACCOUNT_LIMIT ->
+            YuyuStrings.tf("Tried to relay video via %@.", node)
+        DataLaneAttempts.Relay.HOST_SIGNED_OUT ->
+            YuyuStrings.t("Relay skipped. Sign in to the same Yuyu Code account on the computer. Free accounts are supported.")
+        DataLaneAttempts.Relay.HOST_DISABLED ->
+            YuyuStrings.t("Relay skipped. Check the relay settings on the computer.")
+        DataLaneAttempts.Relay.FORBIDDEN ->
+            YuyuStrings.t("Relay access denied. Check that both devices use the same Yuyu Code account.")
+        DataLaneAttempts.Relay.UNSUPPORTED ->
+            YuyuStrings.t("Relay skipped. Update Yuyu Code on the computer to relay video.")
+        DataLaneAttempts.Relay.NODE_FAILED -> YuyuStrings.tf("Could not connect to %@ for video.", node)
     }
     return listOf(direct, peer, relay).joinToString("\n")
 }

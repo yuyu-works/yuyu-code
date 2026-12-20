@@ -25,10 +25,15 @@ data class DataLaneAttempts(
     val direct: Direct,
     val p2p: P2p,
     val relay: Relay,
+    val nodeName: String? = null,
+    val maxStreams: Int? = null,
 ) {
     enum class Direct { NO_ADDRESS, FILTERED, UNREACHABLE, TIMED_OUT, HANDSHAKE_FAILED }
     enum class P2p { NO_CONTROL, UNSUPPORTED, NEGOTIATION_FAILED, HANDSHAKE_FAILED }
-    enum class Relay { NO_ROUTE, FAILED }
+    enum class Relay {
+        NO_ROUTE, FAILED, DECLINED, BUSY, ACCOUNT_LIMIT, HOST_SIGNED_OUT, HOST_DISABLED,
+        FORBIDDEN, UNSUPPORTED, NODE_FAILED,
+    }
 }
 
 // Independent client Data Lane (`Noise_IK` + `hello.role = "data"` + `StreamMux`) with strict
@@ -112,13 +117,17 @@ class ClientDataLane(
     private var keepaliveJob: Job? = null
     private var readJob: Job? = null
 
-    val mux: StreamMux = StreamMux(
+    private val rd = transport as? RdRelayTransport
+    val rdNodeName: String? get() = rd?.nodeName
+
+    private val mux: StreamMux = StreamMux(
         role = StreamMuxRole.INITIATOR,
         transport = muxTransport,
         onActiveCountChange = { count -> handleActiveCountChange(count) },
     )
 
     init {
+        require((routeKind == DataLaneRouteKind.RD_RELAY) == (rd != null))
         val reader = dataLaneScope.launch {
             readLoop(receiveChannel)
         }
@@ -149,6 +158,7 @@ class ClientDataLane(
         if (isClosed) {
             throw HostRpcException("unavailable", "Data lane is closed")
         }
+        rd?.reserveStream(target, meta)
         return mux.openStream(target = target, initWindow = initWindow, meta = meta, timeoutMs = timeoutMs)
     }
 
@@ -163,7 +173,8 @@ class ClientDataLane(
         while (!isClosed) {
             val frame = try {
                 transport.receive()
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                if (!isClosed) rd?.reportClosed(e)
                 break
             }
             synchronized(lock) {
@@ -242,7 +253,9 @@ class ClientDataLane(
 
     private fun handleActiveCountChange(count: Int) {
         if (isClosed) return
-        if (count > 0) {
+        if (rd?.pairEnded(count) == true) {
+            end()
+        } else if (count > 0) {
             cancelIdleTimer()
         } else {
             armIdleTimerIfNeeded()
@@ -359,16 +372,19 @@ class ClientDataLane(
                 runCatching { transport.close() }
             }
             try {
+                currentCoroutineContext().ensureActive()
                 val ciphers = (transport as? AuthenticatedDirect)?.ciphers
                     ?: authenticate(transport, hostKey, deviceKey)
 
                 // Independent NoiseChannel wrappers sharing separate send/receive cipher states.
                 val sendChannel = NoiseChannel(ciphers)
                 val receiveChannel = NoiseChannel(ciphers)
+                val rd = transport as? RdRelayTransport
                 val hello = helloMessage(
                     client = client,
                     role = HelloRole.DATA,
                     p2p = p2pFeature,
+                    rd = rd?.binding,
                 )
                 for (frame in sendChannel.seal(NoiseChannel.Message.Json(hello))) {
                     transport.send(frame)
@@ -380,7 +396,12 @@ class ClientDataLane(
                     val value = msg.value
                     val welcome = Welcome.fromJson(value)
                     if (welcome != null) {
-                        if (DATA_LANE_FEATURE !in welcome.features) {
+                        if (rd != null && (welcome.account == null || welcome.account != client.account)) {
+                            throw HostRpcException("forbidden", "Desktop account does not match the paired session")
+                        }
+                        if (DATA_LANE_FEATURE !in welcome.features ||
+                            (rd != null && RD_RELAY_FEATURE !in welcome.features)
+                        ) {
                             transport.close()
                             throw HostRpcException("unavailable", "Host does not support binary data lanes")
                         }
@@ -399,7 +420,9 @@ class ClientDataLane(
                         "closing" -> {
                             val reason = ClosingReason.fromRawValue(value.str("reason"))
                             transport.close()
-                            val code = if (reason == ClosingReason.REMOVED || reason == ClosingReason.OTHER_ACCOUNT) {
+                            val code = if (reason?.forgetsDevice == true || reason == ClosingReason.OTHER_ACCOUNT ||
+                                value.str("reason") == "expired"
+                            ) {
                                 "forbidden"
                             } else {
                                 "host_offline"
@@ -437,6 +460,8 @@ class ClientDataLane(
          * 3. Permitted relays in effective chain order (`own-relay` & paid `official-relay` ONLY under
          *    `NO_COMMUNITY`; `own-relay` ONLY under `NO_OFFICIAL`; strictly excluding `community-relay`
          *    and `main-relay`, and never sending Kettu tokens to self-hosted relays).
+         * With a viewer request, permit only self-hosted ordinary relays in step 3, then try
+         * the separately authorized viewer connection if the policy permits it.
          */
         suspend fun dial(
             via: RemoteChannel,
@@ -445,6 +470,7 @@ class ClientDataLane(
             timeoutMs: Long = 10_000L,
             onStage: ((DialStage) -> Unit)? = null,
             onEnded: (() -> Unit)? = null,
+            rd: RdRelayRequest? = null,
         ): ClientDataLane {
             val ctx = via.dataLaneContext()
             val key = ctx.deviceKey()
@@ -453,9 +479,12 @@ class ClientDataLane(
             val mainOrigin = ctx.relay?.main ?: Relay.MAIN
             val hostRelay = ctx.host.relay
             val relayAccess = ctx.relay
+            // A viewer may try configured self-hosted relays. Cloud access for this viewer
+            // goes exclusively through the independently authenticated dedicated socket.
+            val ordinaryPolicy = if (rd != null) DataLaneRelayPolicy.NO_OFFICIAL else policy
             val hasPermittedRelays = hasPotentialPermittedRelays(
                 ctx = ctx,
-                policy = policy,
+                policy = ordinaryPolicy,
             )
 
             val directConnected = AtomicBoolean(false)
@@ -499,7 +528,7 @@ class ClientDataLane(
                         timeoutMs = directTimeoutMs,
                         onTimeout = { directTimedOut = true },
                     )
-                    if (!routeKind.satisfies(policy)) {
+                    if (!routeKind.satisfies(ordinaryPolicy)) {
                         transport.close()
                         throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
                     }
@@ -554,18 +583,18 @@ class ClientDataLane(
                 val tokenTimeoutMs = if (timeoutMs == DEFAULT_DIAL_TIMEOUT_MS) DEFAULT_TOKEN_TIMEOUT_MS else timeoutMs
                 val prefetchCloudToken = shouldPrefetchCloudToken(
                     ctx = ctx,
-                    policy = policy,
+                    policy = ordinaryPolicy,
                 )
                 var currentToken: String? = if (prefetchCloudToken) {
                     fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
                 } else {
                     null
                 }
-                var selection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+                var selection = resolveDataLaneRelays(ctx = ctx, policy = ordinaryPolicy, mainOrigin = mainOrigin)
                 if (!prefetchCloudToken && currentToken == null && selection.endpoints.any { it.sendsToken }) {
                     currentToken = fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
                     if (currentToken != null) {
-                        selection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+                        selection = resolveDataLaneRelays(ctx = ctx, policy = ordinaryPolicy, mainOrigin = mainOrigin)
                     }
                 }
                 relaySelection = selection
@@ -610,7 +639,7 @@ class ClientDataLane(
                         )
                         if (fresh != null && fresh != currentToken) {
                             currentToken = fresh
-                            selection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+                            selection = resolveDataLaneRelays(ctx = ctx, policy = ordinaryPolicy, mainOrigin = mainOrigin)
                             relaySelection = selection
                             dialList = selection.endpoints
                             dialRes = if (dialList.isNotEmpty()) {
@@ -631,7 +660,7 @@ class ClientDataLane(
                                 mainOrigin = mainOrigin,
                             )
                             // Defense-in-depth fail-closed policy assertion.
-                            if (!routeKind.satisfies(policy)) {
+                            if (!routeKind.satisfies(ordinaryPolicy)) {
                                 settled.socket.close()
                                 throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
                             }
@@ -661,13 +690,28 @@ class ClientDataLane(
                 }
             }
 
+            if (rd != null && policy != DataLaneRelayPolicy.NO_OFFICIAL && ctx.isConnected) {
+                dialRdRelay(
+                    via = via,
+                    ctx = ctx,
+                    request = rd,
+                    deviceKey = key,
+                    attempts = attempts(),
+                    p2pReason = p2pError?.p2pReason ?: P2pFailureReason.UNSUPPORTED,
+                    retryAfterMs = p2pError?.retryAfterMs,
+                    timeoutMs = timeoutMs,
+                    onStage = onStage,
+                    onEnded = onEnded,
+                )?.let { return it }
+            }
+
             if (p2pError != null) {
                 throw officialRelayRestrictedError(p2pError.p2pReason, p2pError.retryAfterMs, attempts())
             }
-            val finalSelection = relaySelection ?: resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+            val finalSelection = relaySelection ?: resolveDataLaneRelays(ctx = ctx, policy = ordinaryPolicy, mainOrigin = mainOrigin)
             val hasBlockedCloudFallback = finalSelection.excludedBlockedRelay ||
                 ctx.isOnBlockedRdRelay ||
-                (policy == DataLaneRelayPolicy.NO_OFFICIAL && ctx.isOnOfficialRelay)
+                (ordinaryPolicy == DataLaneRelayPolicy.NO_OFFICIAL && ctx.isOnOfficialRelay)
             if (hasBlockedCloudFallback) {
                 throw officialRelayRestrictedError(
                     p2pReason = if (ctx.isConnected) P2pFailureReason.UNSUPPORTED else P2pFailureReason.CLOSED,

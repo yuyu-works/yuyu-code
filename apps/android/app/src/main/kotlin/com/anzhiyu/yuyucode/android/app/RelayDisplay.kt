@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.RelayRegionStatus
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
+import com.anzhiyu.yuyucode.kit.remote.ListedRegion
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
@@ -66,7 +67,15 @@ object RelayDisplay {
         /** Explicit cloud relay group (`official` vs `community`), or null for main / legacy regions. */
         val group: RelayGroup? = null,
         val sponsor: Boolean = false,
+        val rdRelay: Boolean = false,
     )
+
+    /** Video previews must not resolve a stale ID against remembered or host-forwarded names. */
+    internal fun desktopRelay(snapshot: RelayRegionService.Snapshot): ListedRegion? {
+        val id = snapshot.rdRegionId ?: return null
+        return snapshot.regions.singleOrNull { it.id == id }
+            ?.takeIf { it.isSponsor && it.state == ListedRegion.State.ACTIVE }
+    }
 
     /** Live active route, priority failover status, and RD path summary for Computer Detail. */
     data class HostDetailRouteStatus(
@@ -396,6 +405,7 @@ object RelayDisplay {
             normalizedLiveRtts[key] = rtt
         }
 
+        val desktopRelay = desktopRelay(snapshot)
         val base = if (snapshot.regions.isEmpty()) {
             listOf(
                 ConnectionRegionRow(
@@ -425,6 +435,7 @@ object RelayDisplay {
                     inUse = canonical in normalizedInUse,
                     group = if (isMain) null else region.group,
                     sponsor = region.isSponsor,
+                    rdRelay = !isMain && region == desktopRelay,
                 )
             }
         }
@@ -956,7 +967,8 @@ object RelayDisplay {
         val rdRelays = effectiveOrder.filter { it != "community" }
         val isDirect = hostUi.reach is HostReach.Direct
         val activeIsRdAllowed = isDirect || activeSlot == null || activeSlot != "community"
-        val rdAllowed = isDirect || rdRelays.isNotEmpty()
+        val rdNode = desktopRelay(snapshot)?.takeIf { hostUi.officialRelayActive && "community" in effectiveOrder }
+        val rdAllowed = isDirect || rdRelays.isNotEmpty() || rdNode != null
         val normalPreviewText = if (effectiveOrder.isEmpty()) {
             YuyuStrings.t("Local network / VPN")
         } else {
@@ -966,12 +978,13 @@ object RelayDisplay {
         val rdPreviewText = buildList {
             add(YuyuStrings.t("Direct / P2P"))
             for (slot in rdRelays) add(formatSlotLabel(slot, hostUi))
+            rdNode?.let { add(it.localizedName(languageTag)) }
         }.joinToString(" → ")
         val rdStatusText = when {
             isDirect -> YuyuStrings.t("Available via direct local network")
             YuyuBrand.PRO_RELAY && rdRelays.isNotEmpty() && activeIsRdAllowed -> YuyuStrings.t("P2P first, then allowed relays (own / Official Pro)")
-            rdRelays.isNotEmpty() -> YuyuStrings.t("Community pool excluded · uses P2P or allowed relays")
-            else -> YuyuStrings.t("Direct LAN / P2P only · Community pool does not carry video")
+            rdNode != null || rdRelays.isNotEmpty() -> rdPreviewText
+            else -> YuyuStrings.t("Direct / P2P")
         }
 
         return HostDetailRouteStatus(

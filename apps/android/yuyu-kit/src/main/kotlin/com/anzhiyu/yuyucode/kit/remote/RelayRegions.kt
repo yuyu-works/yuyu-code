@@ -73,6 +73,8 @@ data class ListedRegion(
     val bulk: Boolean = false,
     /** Whether someone else runs and shares it, as every node of the sponsors' list. */
     val isSponsor: Boolean = false,
+    /** Descriptive only. A fresh authenticated main response is required before dialing. */
+    val rd: RdRelayMarker? = null,
 ) {
     enum class State(val rawValue: String) {
         /** Active and eligible for routing and connections. */
@@ -501,6 +503,7 @@ object RelayRegions {
             if (kept.any { it.id == region.id || it.origin == region.origin }) continue
             kept.add(region)
         }
+        if (sponsors) attachRdMarker(entries, kept, main)
         val stunServers = ArrayList<String>()
         val seenStun = HashSet<String>()
         val rawStun = json.arr("stun")

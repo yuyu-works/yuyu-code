@@ -400,7 +400,9 @@ class AppModel(val context: Context) {
     val regions = RelayRegionService(
         file = File(context.filesDir, "relay_regions.json"),
         accessToken = { refused -> account.accessToken(refused) },
-        exchangeRelayToken = { account.relayToken() },
+        exchangeRelayToken = { account.relayToken(rd = true) },
+        rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
+        accountSession = { account.sessionGeneration },
         initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
             .normalizeOfficialOnly(),
         initialOfficialOnly = prefs.getBoolean("officialNodesOnly", false),

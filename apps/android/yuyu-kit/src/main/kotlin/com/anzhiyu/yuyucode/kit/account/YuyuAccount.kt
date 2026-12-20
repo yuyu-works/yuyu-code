@@ -604,10 +604,10 @@ class YuyuAccount(
     }
 
     /** 获取短期中继令牌；当 `/api/v1/me` 未返回 `relayGroups` 时将令牌中的分组权限同步回已登录账号。 */
-    suspend fun relayToken(): RelayToken {
+    suspend fun relayToken(rd: Boolean = false): RelayToken {
         val startGen = mutex.withLock { generation }
         val result = authorized { token ->
-            service.relayToken(token)
+            service.relayToken(token, rd)
         }
         val tokenGroups = result.relayGroups?.takeIf { it.isNotEmpty() }
             ?: Relay.relayTokenGroups(result.token)?.takeIf { it.isNotEmpty() }

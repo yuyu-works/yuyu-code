@@ -144,12 +144,13 @@ enum class DataLaneRouteKind(val rawValue: String) {
     P2P("p2p"),
     OWN_RELAY("own-relay"),
     OFFICIAL_RELAY("official-relay"),
+    RD_RELAY("rd-relay"),
     COMMUNITY_RELAY("community-relay"),
     MAIN_RELAY("main-relay");
 
     /** True for any Kettu cloud relay (paid official, community pool, or main fallback). */
     val isOfficialRelay: Boolean
-        get() = this == OFFICIAL_RELAY || this == COMMUNITY_RELAY || this == MAIN_RELAY
+        get() = this == OFFICIAL_RELAY || this == COMMUNITY_RELAY || this == MAIN_RELAY || this == RD_RELAY
 
     val isCommunityRelay: Boolean
         get() = this == COMMUNITY_RELAY
@@ -161,7 +162,8 @@ enum class DataLaneRouteKind(val rawValue: String) {
     val isBlockedForRemoteDesktop: Boolean
         get() = this == COMMUNITY_RELAY || this == MAIN_RELAY
 
-    fun satisfies(policy: DataLaneRelayPolicy): Boolean = when (policy) {
+    /** A dedicated viewer connection must never enter an ordinary lane pool. */
+    fun satisfies(policy: DataLaneRelayPolicy): Boolean = this != RD_RELAY && when (policy) {
         DataLaneRelayPolicy.ANY -> true
         DataLaneRelayPolicy.NO_MAIN -> !isMainRelay
         DataLaneRelayPolicy.NO_COMMUNITY -> !isCommunityRelay && !isMainRelay
