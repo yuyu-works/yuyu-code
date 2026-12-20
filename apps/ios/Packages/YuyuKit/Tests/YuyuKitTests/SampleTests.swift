@@ -88,7 +88,7 @@ import Testing
     let channel = SampleChannel.pc(pace: .zero) {}
     let client = HostClient(channel: channel)
     let opened = try await client.watchAndOpen("sample-export")
-    try await client.prompt("sample-export", content: [.text("Hello")])
+    #expect(try await client.queue("sample-export", content: [.text("Hello")]) == nil)
     let thread = try await waited(channel, from: opened)
     #expect(thread.entries.count == opened.entries.count + 3)
   }

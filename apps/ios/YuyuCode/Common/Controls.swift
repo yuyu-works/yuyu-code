@@ -266,7 +266,8 @@ struct SendButton: View {
 /// a running turn's Stop, or the ink square of Stop. A change cross-fades in 160 ms with the icon
 /// growing from 0.8.
 struct SendFace: View {
-  enum Face { case idle, send, queue, stop }
+  /// `sending` turns until the computer takes what was sent, where nothing else can go meanwhile.
+  enum Face { case idle, send, queue, stop, sending }
 
   let face: Face
   /// 并排展示独立停止按钮与主发送按钮时收窄外扩点击热区，避免相邻按钮重叠误触。
@@ -281,6 +282,7 @@ struct SendFace: View {
         case .stop: RoundedRectangle(cornerRadius: 3, style: .continuous).frame(width: 11, height: 11)
         case .queue: Image(icon: .queue).font(Typography.icon(16, .semibold))
         case .send, .idle: Image(icon: .send).font(Typography.icon(17, .semibold))
+        case .sending: ProgressView().controlSize(.small)
         }
       }
       .foregroundStyle(ink)
@@ -294,7 +296,7 @@ struct SendFace: View {
 
   private var ground: Color {
     switch face {
-    case .idle: Palette.selected
+    case .idle, .sending: Palette.selected
     case .send, .queue: Palette.primaryBg
     case .stop: Palette.inkFill
     }
@@ -302,7 +304,7 @@ struct SendFace: View {
 
   private var ink: Color {
     switch face {
-    case .idle: Palette.threadFaint
+    case .idle, .sending: Palette.threadFaint
     case .send, .queue: Palette.primaryInk
     case .stop: Palette.onFill
     }

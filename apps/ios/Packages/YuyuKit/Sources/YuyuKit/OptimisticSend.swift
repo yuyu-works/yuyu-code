@@ -11,12 +11,8 @@ public struct PendingOptimisticSend: Hashable, Sendable, Identifiable {
   public let id: String
   public let entry: UserEntry
   public let entryJSON: JSONObject
-  /// 发送当时线程中最后一个非乐观条目的 ID，用于在快照回声时限定搜索范围。
-  public let afterEntryId: String?
-  /// 发送当时线程是否为空（没有任何非乐观条目）。
-  public let wasEmpty: Bool
-  /// 发送时间戳（毫秒）。
-  public let sentAtMs: Double
+  /// Where the thread was when it went, which its echo in a snapshot comes after.
+  public let mark: SentMark
 
   public static func isOptimistic(id: String) -> Bool {
     id.hasPrefix(idPrefix)
@@ -27,28 +23,92 @@ public struct PendingOptimisticSend: Hashable, Sendable, Identifiable {
     id: String = "\(idPrefix)\(UUID().uuidString)",
     content: [UserContent],
     steered: Bool = false,
-    afterEntryId: String?,
-    wasEmpty: Bool,
-    at date: Date = .now
+    mark: SentMark
   ) throws -> PendingOptimisticSend {
-    let ms = (date.timeIntervalSince1970 * 1000).rounded()
-    let entry = UserEntry(id: id, content: content, at: ms, steered: steered ? true : nil)
+    let entry = UserEntry(id: id, content: content, at: mark.at, steered: steered ? true : nil)
     var json: JSONObject = [
       "kind": "user",
       "id": .string(id),
       "content": try JSONValue(encoding: content),
-      "at": .double(ms),
+      "at": .double(mark.at),
     ]
     if steered { json["steered"] = .bool(true) }
-    return PendingOptimisticSend(
-      id: id, entry: entry, entryJSON: json, afterEntryId: afterEntryId, wasEmpty: wasEmpty, sentAtMs: ms)
+    return PendingOptimisticSend(id: id, entry: entry, entryJSON: json, mark: mark)
   }
+}
+
+/// Where a session's thread was when a message of this device's went, to find the message in it
+/// later. With it, one whose answer was lost with the connection is neither sent twice nor said
+/// not to have gone.
+public struct SentMark: Codable, Hashable, Sendable {
+  public enum Delivery: Hashable, Sendable {
+    /// The thread or its queue has it.
+    case arrived
+    case missing
+    /// The thread has gone on since, past what this device holds of it.
+    case unknown
+  }
+
+  /// The last entry the thread held, besides messages still on their way; nil for an empty one.
+  public var after: String?
+  /// When it went, in milliseconds.
+  public var at: Double
+
+  public init(after: String?, at: Double) {
+    self.after = after
+    self.at = at
+  }
+
+  public init(in thread: ThreadState, at date: Date = .now) {
+    after = thread.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
+    at = (date.timeIntervalSince1970 * 1000).rounded()
+  }
+
+  /// Whether `content`, sent at this mark, is in the thread as the host has it now. `whole` says the
+  /// thread is here from its first entry. What it finds goes into `taken`, so that each of several
+  /// messages with the same words has to find its own.
+  public func delivery(
+    of content: [UserContent], in thread: ThreadState, whole: Bool, ownDeviceId: String?, taken: inout Set<String>
+  ) -> Delivery {
+    let queued = thread.session.queue.last { item in
+      !taken.contains(item.id) && item.at >= earliest
+        && (ownDeviceId == nil || item.device?.id == ownDeviceId)
+        && OptimisticSendQueue.sameContent(item.content, content)
+    }
+    if let found = echo(of: content, in: thread, ownDeviceId: ownDeviceId, besides: taken) ?? queued?.id {
+      taken.insert(found)
+      return .arrived
+    }
+    if whole || after.map({ thread.raw[$0] != nil }) == true { return .missing }
+    // Its first entry with a time tells how far back the page goes.
+    let start = thread.order.lazy.compactMap { thread.raw[$0]?["at"]?.numberValue }.first
+    return start.map { $0 < earliest } == true ? .missing : .unknown
+  }
+
+  /// The entry a message sent at this mark became, the latest with its content.
+  fileprivate func echo(
+    of content: [UserContent], in thread: ThreadState, ownDeviceId: String?, besides taken: Set<String>
+  ) -> String? {
+    let found = after.flatMap { thread.order.firstIndex(of: $0) }
+    return thread.order[(found.map { $0 + 1 } ?? 0)...].last { id in
+      guard !taken.contains(id), case .user(let user)? = thread.byId[id],
+        OptimisticSendQueue.isOwnEcho(user, ownDeviceId: ownDeviceId),
+        OptimisticSendQueue.sameContent(content, user.content)
+      else { return false }
+      // Without the entry it went after, only its time tells it from the same words sent before.
+      return found != nil || after == nil || (user.at ?? 0) >= earliest
+    }
+  }
+
+  private var earliest: Double { at - PendingOptimisticSend.echoSkewMs }
 }
 
 /// 乐观发送气泡的指纹比较、回声匹配与回滚管理（1:1 对齐桌面端 `threads.ts`）。
 public struct OptimisticSendQueue: Sendable {
   /// 按发送先后顺序保存挂起中的乐观发送条目。
   public private(set) var pending: [PendingOptimisticSend] = []
+  /// The bubbles whose messages the host's copies replaced, until `takeSettled` hands them over.
+  private var settled: Set<String> = []
 
   public init() {}
 
@@ -63,9 +123,8 @@ public struct OptimisticSendQueue: Sendable {
     id: String = "\(PendingOptimisticSend.idPrefix)\(UUID().uuidString)",
     at date: Date = .now
   ) throws -> PendingOptimisticSend {
-    let after = thread.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
     let item = try PendingOptimisticSend.make(
-      id: id, content: content, steered: steered, afterEntryId: after, wasEmpty: after == nil, at: date)
+      id: id, content: content, steered: steered, mark: SentMark(in: thread, at: date))
     pending.append(item)
     thread.upsertLocalEntry(item.entryJSON)
     return item
@@ -80,16 +139,22 @@ public struct OptimisticSendQueue: Sendable {
     return true
   }
 
+  /// The bubbles that settled since the last call: their messages arrived, whatever became of the
+  /// requests that sent them.
+  public mutating func takeSettled() -> Set<String> {
+    defer { settled = [] }
+    return settled
+  }
+
   /// 清空全部挂起乐观记录（例如线程被重置、释放或遗忘时）。
   public mutating func clear() {
     pending.removeAll()
   }
 
-  /// 将一批增量 `PatchBatch` 应用到线程并结算匹配的乐观发送气泡：
-  /// 1. 识别本批次中来自当前设备的真实 `entry.add(.user)` 回声，按先发先匹配配对；
-  /// 2. 在应用补丁前对可原位替换的乐观条目执行原位替换，避免先删后增导致的界面闪烁，并绝不产生重复气泡；
-  /// 3. 将尚未收到回声的其余乐观条目保持在线程末尾。
-  /// 返回值：`(lastSeq: 最新序号, touchedIds: 发生变化的条目 ID, structural: 是否发生结构变更需要重读轮次)`。
+  /// Applies batches of patches and settles the bubbles whose messages they bring, the oldest
+  /// bubble first. The thread keeps the host's order, such as a takeover line before the message it
+  /// came with, and the bubbles still waiting stay at its end.
+  /// Returns the last seq, the entries that changed, and whether the rows are to be read again whole.
   public mutating func apply(
     _ batches: [PatchBatch],
     after seq: Int,
@@ -100,75 +165,44 @@ public struct OptimisticSendQueue: Sendable {
     let relevant = batches.filter { $0.seq > seq }
     guard !relevant.isEmpty else { return (seq, [], false) }
 
-    // 收集本批次新增条目中匹配挂起乐观发送的映射关系（按发送先后顺序，oldest first）
-    var remaining = pending
-    var settled: [(optimisticId: String, hostEntry: JSONObject)] = []
+    var waiting = pending
+    var arrived: Set<String> = []
     var touchedIds: Set<String> = []
-    var hasStructuralPatch = false
+    var structural = !pending.isEmpty
 
-    for batch in relevant {
-      for patch in batch.patches {
-        switch patch {
-        case .entryAdd(let entryJSON):
-          if let id = entryJSON["id"]?.stringValue { touchedIds.insert(id) }
-          guard !remaining.isEmpty, case .user(let user) = ThreadEntry(json: entryJSON),
-            Self.isOwnEcho(user, ownDeviceId: ownDeviceId),
-            let matchIndex = remaining.firstIndex(where: { Self.sameContent($0.entry.content, user.content) })
-          else { continue }
-          let matched = remaining.remove(at: matchIndex)
-          settled.append((matched.id, entryJSON))
-        case .entryAppendText(let id, _), .entryAppendOutput(let id, _), .entryUpdate(let id, _):
-          touchedIds.insert(id)
-        case .sessionUpdate:
-          continue
-        case .threadReset, .threadTruncate:
-          hasStructuralPatch = true
-        }
+    for patch in relevant.lazy.flatMap(\.patches) {
+      switch patch {
+      case .entryAdd(let entryJSON):
+        if let id = entryJSON["id"]?.stringValue { touchedIds.insert(id) }
+        guard !waiting.isEmpty, case .user(let user) = ThreadEntry(json: entryJSON),
+          Self.isOwnEcho(user, ownDeviceId: ownDeviceId),
+          let match = waiting.firstIndex(where: { Self.sameContent($0.entry.content, user.content) })
+        else { continue }
+        arrived.insert(waiting.remove(at: match).id)
+      case .entryAppendText(let id, _), .entryAppendOutput(let id, _), .entryUpdate(let id, _):
+        touchedIds.insert(id)
+      case .sessionUpdate:
+        continue
+      case .threadReset:
+        structural = true
+        waiting = []
+      case .threadTruncate:
+        structural = true
       }
     }
 
-    // 先对未确认的乐观条目暂时移出线程尾部，使真实补丁按主机顺序落在真实历史末尾；
-    // 已结算且线程顺序未被打乱的条目将在下方直接原位替换或随补丁落地，避免重复与错位。
-    let hadPending = !pending.isEmpty
-    var snapshotBeforeApply = thread
-    var nextPending = remaining
-
-    // 若本次包含 thread.reset，清空所有乐观条目
-    let resets = relevant.contains { batch in
-      batch.patches.contains { if case .threadReset = $0 { true } else { false } }
-    }
-    if resets { nextPending.removeAll() }
-
-    if hadPending {
-      // 尝试在应用补丁前对已结算条目原位替换；未结算条目先暂离，待补丁应用后重新附于末尾
-      var inPlaceReplaced: Set<String> = []
-      if !hasStructuralPatch {
-        for pair in settled {
-          if let hostId = pair.hostEntry["id"]?.stringValue,
-            snapshotBeforeApply.replaceEntry(id: pair.optimisticId, with: pair.hostEntry)
-          {
-            inPlaceReplaced.insert(pair.optimisticId)
-            touchedIds.insert(hostId)
-          }
-        }
-      }
-      for item in pending where !inPlaceReplaced.contains(item.id) {
-        snapshotBeforeApply.removeEntry(id: item.id)
-      }
-    }
-
-    // 原子应用所有真实补丁；若抛错（如 PatchGap），不修改原 thread 与 pending
-    let lastSeq = try snapshotBeforeApply.apply(batches, after: seq, partial: partial)
-
-    // 将尚未结算的乐观条目按原发送顺序重新挂载到线程末尾
-    for item in nextPending {
-      snapshotBeforeApply.upsertLocalEntry(item.entryJSON)
+    // On a copy, so a patch that throws changes neither the thread nor the bubbles.
+    var next = thread
+    for item in pending { next.removeEntry(id: item.id) }
+    let lastSeq = try next.apply(batches, after: seq, partial: partial)
+    for item in waiting {
+      next.upsertLocalEntry(item.entryJSON)
       touchedIds.insert(item.id)
     }
-
-    thread = snapshotBeforeApply
-    pending = nextPending
-    return (lastSeq, touchedIds, hasStructuralPatch || hadPending)
+    thread = next
+    pending = waiting
+    settled.formUnion(arrived)
+    return (lastSeq, touchedIds, structural)
   }
 
   /// 收到 `sessions.open` / `sessions.snapshot` 全量快照后，核对挂起中的乐观条目：
@@ -177,35 +211,11 @@ public struct OptimisticSendQueue: Sendable {
     guard !pending.isEmpty else { return }
     var taken: Set<String> = []
     var kept: [PendingOptimisticSend] = []
-
     for item in pending {
-      let startIndex: Int
-      if let after = item.afterEntryId, let found = thread.order.firstIndex(of: after) {
-        startIndex = found
+      if let id = item.mark.echo(of: item.entry.content, in: thread, ownDeviceId: ownDeviceId, besides: taken) {
+        taken.insert(id)
+        settled.insert(item.id)
       } else {
-        startIndex = -1
-      }
-
-      var matched = false
-      // 从末尾向前扫描到 `startIndex` 之后，寻找尚未被占用的同设备同内容回声
-      var cursor = thread.order.count - 1
-      while cursor > startIndex {
-        let entryId = thread.order[cursor]
-        cursor -= 1
-        guard !taken.contains(entryId), case .user(let user)? = thread.byId[entryId],
-          Self.isOwnEcho(user, ownDeviceId: ownDeviceId),
-          Self.sameContent(item.entry.content, user.content)
-        else { continue }
-        // 若前驱条目不在本页且原线程非空，只匹配发送时间容差内的条目，防止误匹配历史同名消息
-        if startIndex < 0 && !item.wasEmpty && (user.at ?? 0) < item.sentAtMs - PendingOptimisticSend.echoSkewMs {
-          continue
-        }
-        taken.insert(entryId)
-        matched = true
-        break
-      }
-
-      if !matched {
         kept.append(item)
       }
     }

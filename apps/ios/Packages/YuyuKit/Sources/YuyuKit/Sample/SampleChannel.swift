@@ -87,9 +87,10 @@ public final class SampleChannel: HostChannel {
     case "permissions.respond":
       answer(id, option: params["optionId"]?.stringValue ?? "")
       return .null
-    case "sessions.prompt":
+    // Sent at once, as by a computer whose agent is idle; behind a running turn there is no queue.
+    case "sessions.queue" where state.withLock({ $0.sessions.contains { $0.id == id && $0.status == "ready" } }):
       talk(id, params["content"] ?? [])
-      return .null
+      return ["itemId": nil]
     default: break
     }
     if Self.acts(method) {

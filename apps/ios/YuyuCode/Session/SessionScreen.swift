@@ -2909,11 +2909,6 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
         guard now, !was else { return }
         backOnline = true
         Task {
-          // Once the session is live again, what was written meanwhile goes in order.
-          try? await Task.sleep(for: .seconds(1))
-          model.sendHeld()
-        }
-        Task {
           try? await Task.sleep(for: .seconds(2.5))
           backOnline = false
         }

@@ -1850,6 +1850,7 @@ final class HostModel: Identifiable {
         }
         maybeBackfillDaemonAccount()
         resuming = false
+        sessionModels.values.forEach { $0.sendHeld() }
       }
     case .reach(let reach):
       self.reach = reach

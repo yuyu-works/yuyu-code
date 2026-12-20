@@ -89,6 +89,8 @@ struct ComposerArea: View {
   /// The agent the next message goes to: the one picked to take over, or the session's own.
   private var agentId: String { model.switchingTo ?? session.agentId }
   private var agentName: String { model.host.agentName(agentId) }
+  /// The message that hands the session over is on its way.
+  private var handingOver: Bool { model.handover?.isSending == true }
   private var switchingOtherAgent: Bool {
     model.switchingTo != nil && model.switchingTo != session.agentId
   }
@@ -323,14 +325,22 @@ struct ComposerArea: View {
       } else if let computer = session.computer, computer.app != nil {
         ComputerTab(model: model, agentId: session.agentId, computer: computer)
           .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if let notice = model.providerSwitchNotice {
+      } else if handingOver {
+        HandoverTab(
+          agentId: agentId,
+          name: model.providerSwitchNotice.map { "\($0.targetProviderName) \u{00B7} \($0.targetModelName)" }
+            ?? agentName,
+          computer: model.host.displayName
+        )
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if model.handover == nil, !model.switched, let notice = model.providerSwitchNotice {
         ProviderSwitchTab(
           agentId: agentId,
           notice: notice,
           undo: model.undoProviderSwitch
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if let agent = model.switchingTo, agent != session.agentId {
+      } else if model.handover == nil, !model.switched, let agent = model.switchingTo, agent != session.agentId {
         SwitchTab(
           agentId: agent, name: model.host.agentName(agent), summarize: $model.switchSummarize,
           undo: model.cancelSwitch
@@ -341,7 +351,7 @@ struct ComposerArea: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if !session.queue.isEmpty {
         let canTuckUnderTray =
-          model.held.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
+          model.heldCards.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
         ComposerQueue(
           model: model,
           queue: session.queue,
@@ -354,7 +364,7 @@ struct ComposerArea: View {
         )
         .zIndex(0)
       }
-      if !model.held.isEmpty {
+      if !model.heldCards.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
       }
       if isBotMainComposer, let activeReq = activeBotWorkRequest {
@@ -439,6 +449,8 @@ struct ComposerArea: View {
     }
     .onChange(of: session.id) { queueOpen = false }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
+    .animation(.easeOut(duration: 0.22), value: handingOver)
+    .animation(.easeOut(duration: 0.22), value: model.heldCards.count)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.rewound)
@@ -672,7 +684,7 @@ struct ComposerArea: View {
         }
         .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
         .layoutPriority(1)
-        .offline(!connected)
+        .offline(!connected || model.handover != nil)
         .accessibilityLabel(Text("Mode, \(mode.valueName)"))
       }
       Spacer(minLength: 0)
@@ -691,7 +703,7 @@ struct ComposerArea: View {
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .layoutPriority(2)
-      .offline(!connected)
+      .offline(!connected || model.handover != nil)
       .accessibilityLabel(
         ComposerOptions.modelLabel(
           options,
@@ -915,10 +927,10 @@ struct ComposerArea: View {
       Button {
         sendCurrentDraft()
       } label: {
-        SendFace(face: enabled ? .send : .idle, compactHitArea: compactHitArea)
+        SendFace(face: handingOver ? .sending : enabled ? .send : .idle, compactHitArea: compactHitArea)
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Send")
+      .accessibilityLabel(handingOver ? "Sending…" : "Send")
     }
   }
 
@@ -1506,8 +1518,8 @@ private struct RewoundHeader: View {
 }
 
 /// A card over the composer once another agent is picked: from the next message it takes over
-/// with the earlier conversation, whether it sums that up first, and Undo. It goes once the message
-/// is sent.
+/// with the earlier conversation, whether it sums that up first, and Undo. `HandoverTab` takes its
+/// place once the message is sent.
 struct SwitchTab: View {
   let agentId: String
   let name: String
@@ -1553,6 +1565,47 @@ struct SwitchTab: View {
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
     .accessibilityElement(children: .contain)
+  }
+}
+
+/// A card over the composer while the message that hands the session to another agent waits for the
+/// computer's answer, which it says when that takes long.
+struct HandoverTab: View {
+  let agentId: String
+  let name: String
+  let computer: String
+  @State private var isSlow = false
+
+  var body: some View {
+    HStack(spacing: 9) {
+      AgentMark(agentId, size: 16)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(
+          "Handing over to \(Text(verbatim: name).fontWeight(.semibold).foregroundStyle(Palette.ink))…",
+          tableName: "Yuyu"
+        )
+        .foregroundStyle(Palette.ink2)
+        if isSlow {
+          Text("Slow connection. Waiting for \(computer) to answer.", tableName: "Yuyu")
+            .font(.system(size: 12.5))
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      ProgressView().controlSize(.small)
+    }
+    .font(.system(size: 14))
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+    .raised(.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .padding(.horizontal, 10)
+    .padding(.bottom, 8)
+    .accessibilityElement(children: .combine)
+    .task {
+      guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+      withAnimation(.easeOut(duration: 0.2)) { isSlow = true }
+    }
   }
 }
 

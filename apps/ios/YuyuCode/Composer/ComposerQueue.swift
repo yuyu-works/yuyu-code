@@ -589,34 +589,50 @@ private struct QueueStackCard: View {
   }
 }
 
-/// Messages written while the computer is being reached again, each removable; they go in order
-/// once it is back.
+/// Messages the computer has not taken: those written while it is being reached again, each
+/// removable, which go in order once it is back, and those on their way.
 struct HeldMessages: View {
   let model: SessionModel
 
   var body: some View {
     ComposerTab {
       VStack(alignment: .leading, spacing: 4) {
-        ForEach(model.held) { message in
+        ForEach(model.heldCards) { message in
           HStack(spacing: 8) {
-            Image(icon: .clock).font(Typography.icon(14)).foregroundStyle(.secondary)
+            Group {
+              if message.isSending {
+                ProgressView().controlSize(.mini)
+              } else {
+                Image(icon: .clock).font(Typography.icon(14)).foregroundStyle(.secondary)
+              }
+            }
+            .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
               Text(verbatim: message.text.isEmpty ? (message.comments.first?.note ?? "") : message.text)
                 .font(.system(size: 14.5)).foregroundStyle(Palette.ink).lineLimit(1)
-              Text("Sends when it is back").font(.caption).foregroundStyle(.tertiary)
+              what(message).font(.caption).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 4)
-            Button {
-              withAnimation(.easeOut(duration: 0.18)) { model.removeHeld(message) }
-            } label: {
-              Image(icon: .close).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
-                .frame(width: 30, height: 30).contentShape(Rectangle())
+            if message.isWaiting {
+              Button {
+                withAnimation(.easeOut(duration: 0.18)) { model.removeHeld(message) }
+              } label: {
+                Image(icon: .close).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+                  .frame(width: 30, height: 30).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Remove")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove")
           }
+          .frame(minHeight: 30)
         }
       }
     }
+  }
+
+  private func what(_ message: HeldMessage) -> Text {
+    if message.isSending { return Text("Sending…") }
+    guard let agent = message.switchTo?.agentId else { return Text("Sends when it is back") }
+    return Text("Goes to \(model.host.agentName(agent)) when it is back", tableName: "Yuyu")
   }
 }
