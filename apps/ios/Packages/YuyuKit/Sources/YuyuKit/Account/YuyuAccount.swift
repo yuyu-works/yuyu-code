@@ -14,9 +14,21 @@ public final class AccountStore: Sendable {
 
   private static let item = "kettu-account"
   private let store: any SecretStore
+  private let voiceStore: (any SecretStore)?
+  private let defaults: @Sendable () -> UserDefaults
 
-  public init(store: any SecretStore = KeychainStore(service: "sh.kettu.ios")) {
+  public convenience init() {
+    self.init(
+      store: KeychainStore(service: "sh.kettu.ios"), voiceStore: KeychainStore(service: VoiceInputStorage.service))
+  }
+
+  public init(
+    store: any SecretStore, voiceStore: (any SecretStore)? = nil,
+    defaults: @escaping @Sendable () -> UserDefaults = { .standard }
+  ) {
     self.store = store
+    self.voiceStore = voiceStore
+    self.defaults = defaults
   }
 
   func read() throws -> Stored? {
@@ -29,6 +41,14 @@ public final class AccountStore: Sendable {
   }
 
   func remove() throws {
+    if let voiceStore {
+      defaults().removeObject(forKey: VoiceInputStorage.engine)
+      do {
+        try voiceStore.delete(account: VoiceInputStorage.credentials)
+      } catch {
+        Logger.account.error("Could not remove voice credentials on sign-out")
+      }
+    }
     try store.delete(account: Self.item)
   }
 
@@ -677,15 +697,16 @@ public actor YuyuAccount {
   }
 
   private func forget(_ reason: SignedOutReason?) {
+    guard stored != nil else { return }
     generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = nil
     access = nil
-    set(.signedOut(reason: reason, failure: nil))
     do { try store.remove() } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
+    set(.signedOut(reason: reason, failure: nil))
   }
 
   @discardableResult
