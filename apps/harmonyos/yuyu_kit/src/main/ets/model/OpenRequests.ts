@@ -222,6 +222,11 @@ export function isSessionApproval(optionId?: string, kind?: string): boolean {
     optionId === 'allow_permissions_session' || optionId === 'kettu:allow-session');
 }
 
+export function isPermissionCancelled(optionId?: string, kind?: string): boolean {
+  // Codex sends both decline and dismiss as reject_once, but dismiss returns a cancellation.
+  return kind === 'cancelled' || (kind === 'reject_once' && optionId === 'dismiss');
+}
+
 export function isPlanApproval(request: PermissionRequest): boolean {
   // Settlement clears the pending plan but keeps its version on the tool entry.
   return request.plan !== undefined || (request.resolvedOptionId !== undefined && request.planVersion !== undefined);

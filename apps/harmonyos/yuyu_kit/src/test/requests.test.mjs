@@ -29,6 +29,7 @@ import {
   isDestructivePermission,
   isNewMarketListing,
   isNewMarketVersion,
+  isPermissionCancelled,
   isPlanApproval,
   isRiskyPermission,
   isSessionApproval,
@@ -191,6 +192,26 @@ test('Codex session and persistent grants stay distinct after settlement', () =>
   }
   assert.equal(isSessionApproval('allow_session', 'reject_once'), false);
   assert.equal(isSessionApproval('__kettu_allow_bot_mcp__', 'allow_always'), false);
+});
+
+test('Codex dismissal cancels the request without denying it', () => {
+  const options = [
+    { id: 'decline', kind: 'reject_once', name: 'Deny, and keep going' },
+    { id: 'dismiss', kind: 'reject_once', name: 'Dismiss without answering' },
+  ];
+  const tool = { kind: 'tool', title: 'Read file', toolKind: 'read' };
+  const { thread } = openEntries(new LiveSessions('host-1', 'WorkMac'), [
+    { ...tool, id: 'pending', permission: { requestId: 'r', options } },
+    ...options.map(({ id, kind }) => ({
+      ...tool, id, status: 'failed', permission: null, permissionResult: { optionId: id, kind },
+    })),
+  ]);
+  const [pending, ...results] = thread.entries.map(entry => entry.permission);
+  assert.deepEqual(pending.options.map(o => isPermissionCancelled(o.optionId, o.kind)), [false, true]);
+  assert.deepEqual(results.map(r => isPermissionCancelled(r.resolvedOptionId, r.resultKind)), [false, true]);
+  assert.deepEqual(results.map(permissionWasAllowed), [false, false]);
+  assert.equal(isPermissionCancelled(undefined, 'cancelled'), true);
+  assert.equal(isPermissionCancelled('dismiss', 'allow_once'), false);
 });
 
 test('Claude plan feedback remains a plan after the host clears the request', () => {
