@@ -79,6 +79,7 @@ class RemoteChannelReconnectTest {
         features: List<String> = listOf(STANDBY_FEATURE),
         account: String? = "acct_1",
         relay: HostRelay? = null,
+        addresses: List<DirectAddress> = emptyList(),
     ): JsonObject {
         val map = LinkedHashMap<String, JsonElement>()
         map["type"] = JsonPrimitive("welcome")
@@ -86,7 +87,7 @@ class RemoteChannelReconnectTest {
         map["host"] = jsonObj("name" to "Test Mac", "platform" to "darwin", "version" to "0.1.25")
         map["features"] = JsonArray(features.map { JsonPrimitive(it) })
         map["terminal"] = JsonPrimitive(true)
-        map["addresses"] = JsonArray(emptyList())
+        map["addresses"] = JsonArray(addresses.map { jsonObj("host" to it.host, "port" to it.port) })
         if (relay != null) {
             map["relay"] = jsonObj(
                 "id" to relay.id,
@@ -509,7 +510,8 @@ class RemoteChannelReconnectTest {
         val deviceKey = NoiseKeyPair.generate()
         val primaryAddr = DirectAddress("192.168.1.53", 42420)
         val altAddr = DirectAddress("192.168.1.54", 42420)
-        val host = testHost(hostKey = hostKey, addresses = listOf(primaryAddr, altAddr))
+        // Advertise the alternate route only in the welcome so the initial dial cannot signal the probe.
+        val host = testHost(hostKey = hostKey, addresses = listOf(primaryAddr))
         val altProbeStarted = CompletableDeferred<Unit>()
         val serverJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
 
@@ -525,15 +527,19 @@ class RemoteChannelReconnectTest {
             connect = { addr ->
                 if (addr == altAddr) {
                     altProbeStarted.complete(Unit)
-                    delay(10_000L)
-                    throw IOException("never")
+                    awaitCancellation()
                 }
                 val (cMem, sMem) = MemoryTransport.pair()
                 val job = launch(Dispatchers.Default) {
                     try {
                         val ch = acceptHostHandshake(sMem, hostKey)
                         ch.open(sMem.receive())
-                        sendJson(sMem, ch, welcomeJson(resumeToken = "tok_cmp", features = emptyList()))
+                        val welcome = welcomeJson(
+                            resumeToken = "tok_cmp",
+                            features = emptyList(),
+                            addresses = listOf(primaryAddr, altAddr),
+                        )
+                        sendJson(sMem, ch, welcome)
                         while (true) {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             if (msg.value.str("type") == "request") {
@@ -557,6 +563,7 @@ class RemoteChannelReconnectTest {
             withTimeout(15_000L) { altProbeStarted.await() }
             compareJob.cancel()
             compareJob.join()
+            assertTrue(compareJob.isCancelled)
 
             // After cancellation, channel must not be stuck holding requests or deadlocking serveLoop.
             val resp = withTimeout(15_000L) { channel.request("health.check", jsonObj()) }
