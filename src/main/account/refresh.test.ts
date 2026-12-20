@@ -475,13 +475,19 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           state.backend === 'basic_text' ? 'basic_text' : 'gnome_libsecret',
         encryptStringAsync: async (text) => {
           if (state.backend === 'locked') throw new Error('Keyring locked')
-          const id = 'item-' + items.size
+          // A locked GNOME keyring can still report libsecret and round-trip fallback data.
+          const id = (state.backend === 'fallback' ? 'v10' : 'v11') + items.size
           items.set(id, text)
           return Buffer.from(id)
         },
         decryptStringAsync: async (bytes) => {
           const result = items.get(bytes.toString())
-          if (!result || state.backend === 'locked' || state.backend === 'unreadable') {
+          if (
+            !result ||
+            state.backend === 'locked' ||
+            state.backend === 'unreadable' ||
+            (state.backend === 'fallback' && bytes.toString().startsWith('v11'))
+          ) {
             throw new Error('Keyring locked')
           }
           return { result, shouldReEncrypt: false }
@@ -507,15 +513,16 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     return { cipher, fetch, sent, state }
   }
 
-  it.each(['unavailable', 'basic_text', 'locked', 'unreadable'])(
+  it.each(['unavailable', 'basic_text', 'locked', 'unreadable', 'fallback'])(
     'defers legacy token rotation while storage is %s',
     async (backend) => {
       const { cipher, fetch, sent, state } = rotatingSignIn()
       const before = await readFile(file, 'utf8')
       state.backend = backend
       const account = await loadAccount(fetch, { cipher })
-      expect(await account.currentToken()).toBeNull()
+      expect.soft(await account.currentToken()).toBeNull()
       expect.soft(sent).toEqual([])
+      expect(account.status().state).toBe('signed-in')
       expect(await readFile(file, 'utf8')).toBe(before)
       account.stop()
 
@@ -524,7 +531,9 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       const restarted = await loadAccount(fetch, { cipher })
       expect((await restarted.currentToken())?.token).toBe('access-2')
       expect(restarted.status().state).toBe('signed-in')
-      expect(await readAccount(file, () => {})).toMatchObject({ encrypted: true, plainText: false })
+      const saved = (await readAccount(file, () => {}))!
+      expect(saved).toMatchObject({ encrypted: true, plainText: false })
+      expect(Buffer.from(saved.token, 'base64').toString('utf8', 0, 3)).toBe('v11')
     },
   )
 
@@ -533,6 +542,8 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     { backend: 'basic_text', encrypted: false },
     { backend: 'locked', encrypted: false },
     { backend: 'locked', encrypted: true },
+    { backend: 'fallback', encrypted: false },
+    { backend: 'fallback', encrypted: true },
   ])(
     'recovers the rotated token after $backend during refresh (encrypted: $encrypted)',
     async ({ backend, encrypted }) => {
@@ -555,7 +566,11 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       const saved = await readFile(file, 'utf8')
       expect(saved).not.toContain('refresh-2')
       expect(saved).not.toContain('access-2')
-      expect.soft(JSON.parse(saved)).toMatchObject({ encrypted: true, plainText: false })
+      expect.soft(JSON.parse(saved)).toMatchObject({
+        token: expect.stringMatching(/^rotation-v1:/),
+        encrypted: true,
+        plainText: false,
+      })
 
       now += 121_000
       const stillLocked = await loadAccount(fetch, { cipher })
