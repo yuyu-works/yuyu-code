@@ -524,6 +524,10 @@ struct RemoteDesktopView: View {
           Text(verbatim: peerDiagnosis(failure.peer, reason: info.p2pReason))
           Text(verbatim: relayDiagnosis(failure.relay))
         } else {
+          if !info.stages.isEmpty {
+            let tried = info.stages.map(stageName).joined(separator: " → ")
+            Text("Tried \(tried)", tableName: "Yuyu")
+          }
           Text(verbatim: p2pDiagnosisText(for: info.p2pReason))
         }
       }
@@ -684,6 +688,14 @@ struct RemoteDesktopView: View {
     return "—"
   }
 
+  private func stageName(_ stage: ClientDataLane.DialStage) -> String {
+    switch stage {
+    case .dialingDirect: String(localized: "Direct")
+    case .punchingP2p: "P2P"
+    case .dialingRelay: String(localized: "Relay")
+    }
+  }
+
   private func directDiagnosis(_ direct: DataLaneFailure.Direct) -> String {
     switch direct {
     case .noAddresses:
@@ -747,7 +759,7 @@ struct RemoteDesktopView: View {
       return String(localized: "P2P closed before the connection was ready.", table: "Yuyu")
     case nil:
       return String(
-        localized: "The host blocked this route without reporting direct, P2P or relay attempts.", table: "Yuyu")
+        localized: "The host blocked this video route without giving a reason.", table: "Yuyu")
     }
   }
 

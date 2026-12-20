@@ -884,7 +884,7 @@ private fun OfficialRelayRestrictedCard(
             textAlign = TextAlign.Center,
         )
         Text(
-            text = routeDiagnosisText(phase.attempts, phase.p2pReason),
+            text = routeDiagnosisText(phase),
             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
             color = AmberBannerAccent,
             modifier = Modifier
@@ -1261,8 +1261,19 @@ private fun formatResolution(session: RemoteDesktopSessionUiState): String {
     return "—"
 }
 
-private fun routeDiagnosisText(attempts: DataLaneAttempts?, reason: P2pFailureReason?): String {
-    if (attempts == null) return p2pDiagnosisText(reason)
+private fun routeDiagnosisText(phase: RemoteDesktopSessionUiState.Phase.Restricted): String {
+    val attempts = phase.attempts
+    val reason = phase.p2pReason
+    if (attempts == null) {
+        // The data lane can open even when the host rejects rd/control or rd/video.
+        if (phase.openedRoute != null && reason == null) {
+            return YuyuStrings.tf(
+                "The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.",
+                routeDisplayName(phase.openedRoute),
+            )
+        }
+        return p2pDiagnosisText(reason)
+    }
     val direct = when (attempts.direct) {
         DataLaneAttempts.Direct.NO_ADDRESS -> YuyuStrings.t("Direct skipped. The host provided no addresses.")
         DataLaneAttempts.Direct.FILTERED -> YuyuStrings.t("Direct skipped. Only LAN addresses were available on cellular.")

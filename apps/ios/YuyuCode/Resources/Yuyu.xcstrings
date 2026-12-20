@@ -1059,6 +1059,17 @@
         }
       }
     },
+    "Tried %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已尝试 %@"
+          }
+        }
+      }
+    },
     "Direct skipped. The host provided no addresses.": {
       "extractionState": "manual",
       "localizations": {
@@ -1180,13 +1191,13 @@
         }
       }
     },
-    "The host blocked this route without reporting direct, P2P or relay attempts.": {
+    "The host blocked this video route without giving a reason.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "电脑拒绝了当前线路，未返回直连、P2P 或中继的尝试详情。"
+            "value": "电脑拒绝了这条画面传输线路，未返回具体原因。"
           }
         }
       }

@@ -96,6 +96,7 @@ internal data class RemoteDesktopSessionUiState(
         data object Live : Phase
         data object Paused : Phase
         data class Restricted(
+            val openedRoute: RemoteDesktopRouteKind? = null,
             val attempts: DataLaneAttempts? = null,
             val p2pReason: P2pFailureReason? = null,
             val retryAfterMs: Int? = null,
@@ -586,7 +587,7 @@ internal class RemoteDesktopSessionController(
                         if (binarySession === session) binarySession = null
                         session.close()
                         if (event.error.isOfficialRelayRestricted) {
-                            enterRestricted(event.error)
+                            enterRestricted(event.error, openedRoute = session.routeKind)
                         } else {
                             _uiState.update {
                                 it.copy(
@@ -1159,7 +1160,7 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun enterRestricted(err: HostRpcException) {
+    private fun enterRestricted(err: HostRpcException, openedRoute: RemoteDesktopRouteKind? = null) {
         tearDownSession(closeRemoteViewer = false, resetPhase = false)
         val gen = generation
         _uiState.update {
@@ -1185,6 +1186,7 @@ internal class RemoteDesktopSessionController(
                 )
             } else {
                 RemoteDesktopSessionUiState.Phase.Restricted(
+                    openedRoute = openedRoute,
                     attempts = err.dataLaneAttempts,
                     p2pReason = err.p2pReason,
                     retryAfterMs = err.retryAfterMs,

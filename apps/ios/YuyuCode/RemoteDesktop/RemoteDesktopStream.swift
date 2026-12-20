@@ -28,6 +28,7 @@ enum RemoteDesktopMacro: String, CaseIterable, Identifiable {
 @Observable
 final class RemoteDesktopStream {
   struct RestrictionInfo: Equatable {
+    let stages: [ClientDataLane.DialStage]
     let failure: DataLaneFailure?
     let p2pReason: P2pFailureReason?
   }
@@ -1300,11 +1301,12 @@ final class RemoteDesktopStream {
   }
 
   private func failStream(with error: any Error) {
+    let stages = binarySession?.dialStages ?? []
     generation += 1
     teardownActiveSession(closeRemoteViewer: false)
     if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
       let gen = generation
-      let info = RestrictionInfo(failure: hostErr.dataLaneFailure, p2pReason: hostErr.p2pReason)
+      let info = RestrictionInfo(stages: stages, failure: hostErr.dataLaneFailure, p2pReason: hostErr.p2pReason)
       openTask = Task { [weak self, client] in
         let disabled = await client.confirmsDisabled()
         guard let self, self.generation == gen, !Task.isCancelled else { return }

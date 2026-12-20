@@ -142,6 +142,10 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    [
+      'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
+      '已通过 %@ 建立数据通道，但电脑拒绝了远程桌面连接。其他线路的尝试结果未知。',
+    ],
     ['The direct connection timed out.', '直连超时。'],
     ['Direct skipped. The host provided no addresses.', '跳过直连。电脑没有提供直连地址。'],
     [
