@@ -1,5 +1,6 @@
 // Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
 
+import type { SessionComputerUseState } from './ComputerUseState';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
 import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
@@ -391,6 +392,7 @@ export interface SessionSummary {
   mcpChanged?: string[];
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
+  computer?: SessionComputerUseState | null;
 }
 
 export type DiffLineKind = 'context' | 'add' | 'remove' | 'hunk';
@@ -911,6 +913,7 @@ export interface SessionThread {
   error?: string;
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
+  computer?: SessionComputerUseState | null;
 }
 
 export interface UsagePlanLimit {

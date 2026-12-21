@@ -14,6 +14,7 @@ import {
   DATA_LANE_FEATURE,
   DataLaneFailure,
   DataLaneForbidden,
+  DataLaneUnsupported,
   dataLaneFailureToComputerLiveReason,
   encodeBase64Url,
   EncryptedChannel,
@@ -355,6 +356,7 @@ test('ClientDataLane.openComputerLive isolates single computer-live stream and r
                   value: {
                     type: 'welcome', protocol: 4, role: 'owner',
                     features: [DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE],
+                    resume: 'resume-tok-1',
                     host: { name: 'Mac', platform: 'darwin', version: '1' },
                     addresses: [], device: { id: 'd1', name: 'Phone' }, terminal: false,
                   },
@@ -406,7 +408,11 @@ test('ClientDataLane.openComputerLive isolates single computer-live stream and r
   await stream.cancel();
   assert.equal(lane.closed, true);
 
-  // A data-lane welcome missing computer-live-v1 must be rejected.
+  // A data-lane welcome missing computer-live-v1 must fail immediately with DataLaneUnsupported
+  // without falling through to P2P, own relays, or sponsored RD relays (issue #5).
+  let peerCalls = 0;
+  let relayCalls = 0;
+  let rdConsentCalls = 0;
   const noFeatureDialer = {
     async dialDirect() {
       const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostPair });
@@ -441,12 +447,33 @@ test('ClientDataLane.openComputerLive isolates single computer-live stream and r
         },
       };
     },
-    async dialRelay() { throw new Error('offline'); },
+    async dialRelay() { relayCalls++; throw new Error('offline'); },
   };
-  await assert.rejects(
-    ClientDataLane.openComputerLive({ ...options, dialer: noFeatureDialer }, generateComputerLiveUuid()),
-    DataLaneFailure,
-  );
+  const unsupportedOptions = {
+    ...options,
+    host: {
+      ...options.host,
+      relay: { id: 'b'.repeat(26), urls: ['https://own.invalid'], own: { url: 'https://own.invalid' } },
+    },
+    relayTargets: [{ origin: 'https://own.invalid', pin: null, sendsToken: false, own: true }],
+    controlFeatures: [DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE, RD_RELAY_FEATURE, 'p2p-data'],
+    dialer: noFeatureDialer,
+    async openPeer() { peerCalls++; throw new Error('should not dial peer'); },
+    rd: { prepare() { rdConsentCalls++; return Promise.reject(new Error('should not prepare rd')); } },
+  };
+  let caught;
+  try {
+    await ClientDataLane.openComputerLive(unsupportedOptions, generateComputerLiveUuid(), {
+      async consent() { rdConsentCalls++; return false; },
+    });
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught instanceof DataLaneUnsupported, `expected DataLaneUnsupported, got ${caught?.constructor?.name}`);
+  assert.equal(peerCalls, 0);
+  assert.equal(relayCalls, 0);
+  assert.equal(rdConsentCalls, 0);
+  assert.equal(dataLaneFailureToComputerLiveReason(caught, true), 'update_host');
 });
 
 test('HostLink.computerLiveConnection advertises features, routes status & purpose rd.prepared, and retires on lock/account', async t => {
@@ -593,4 +620,139 @@ test('HostLink.computerLiveConnection advertises features, routes status & purpo
   assert.equal(disconnects, 2);
   assert.equal(conn2.options.signal.aborted, true);
   assert.equal(link.signal, 'unreachable');
+});
+
+test('HostLink.connectionGeneration ignores metadata pushes and advances on networkChanged / failed move reclaim (issues #1 & #2)', async t => {
+  const keys = currentCryptoPrimitives();
+  const hostPair = await keys.generateX25519KeyPair();
+  const devicePair = await keys.generateX25519KeyPair();
+  const hostKey = encodeBase64Url(hostPair.publicKey);
+  const relayId = 'c'.repeat(26);
+  const relay = { id: relayId, urls: ['https://relay.invalid'] };
+  const account = 'acct-1';
+  let serverChannel;
+  let directCalls = 0;
+
+  const dialer = {
+    async dialDirect() {
+      directCalls++;
+      if (directCalls > 1) throw new Error('probe move failed');
+      const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostPair });
+      let deliver;
+      let closed;
+      return {
+        onFrame(fn) { deliver = fn; },
+        onClose(fn) { closed = fn; },
+        close() { closed?.(0, ''); },
+        async send(frame) {
+          if (serverChannel) return serverChannel.receive(frame);
+          await handshake.readMessage(frame);
+          const reply = await handshake.writeMessage();
+          serverChannel = new EncryptedChannel(await handshake.split(), {
+            write(bytes) { deliver(bytes); },
+            end() {},
+            message(msg) {
+              if (msg.kind !== 'json') return;
+              if (msg.value.type === 'hello') {
+                return serverChannel.send({
+                  kind: 'json',
+                  value: {
+                    type: 'welcome', protocol: 4, role: 'owner',
+                    features: [DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE],
+                    resume: 'resume-tok-1',
+                    host: { name: 'Mac', platform: 'darwin', version: '1' },
+                    addresses: [{ host: '127.0.0.1', port: 12345 }],
+                    relay,
+                    account,
+                    device: { id: 'd1', name: 'Phone' }, terminal: false,
+                  },
+                });
+              }
+              if (msg.value.type === 'ping') {
+                return serverChannel.send({ kind: 'json', value: { type: 'pong' } });
+              }
+            },
+          });
+          deliver(reply);
+        },
+      };
+    },
+    async dialRelay() { throw new Error('relay unavailable'); },
+  };
+
+  let connectedCount = 0;
+  let readyNotifications = 0;
+  const link = new HostLink(dialer, {
+    appVersion: '0.2.5',
+    osVersion: 'HarmonyOS',
+    device: { name: 'Phone', model: 'Mate' },
+    getAccount: () => account,
+  }, {
+    onState() {},
+    onConnected() { connectedCount++; },
+    onReceive() {},
+    onComputerLiveReady() { readyNotifications++; },
+  });
+  t.after(() => link.close());
+
+  link.start({
+    id: hostKey, hostKey, name: 'Mac', platform: 'darwin', version: '1', route: 'direct',
+    addresses: [{ host: '127.0.0.1', port: 12345 }], relay, account,
+  }, devicePair);
+
+  for (let i = 0; i < 100 && connectedCount === 0; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(connectedCount, 1);
+  assert.equal(typeof link.connectionGeneration, 'number');
+  const gen1 = link.connectionGeneration;
+  assert.ok(gen1 >= 1);
+
+  let retired = 0;
+  const conn = link.computerLiveConnection(hostKey, 'req-meta-1', 'sess-1', () => {}, () => { retired++; });
+  assert.ok(conn);
+
+  // Routine metadata pushes trigger onConnected(resumed=true) but MUST NOT bump connectionGeneration or retire live stream.
+  await serverChannel.send({ kind: 'json', value: { type: 'addresses', addresses: [{ host: '127.0.0.1', port: 12345 }, { host: '10.0.0.2', port: 12345 }] } });
+  await serverChannel.send({ kind: 'json', value: { type: 'host.renamed', name: 'Mac Studio' } });
+  for (let i = 0; i < 100 && connectedCount < 3; i++) await new Promise(r => setTimeout(r, 5));
+  assert.equal(connectedCount, 3);
+  assert.equal(link.connectionGeneration, gen1);
+  assert.equal(retired, 0);
+  assert.equal(conn.options.signal.aborted, false);
+
+  // networkChanged() on an already-welcomed link retires active viewer, bumps generation, and notifies readiness.
+  const beforeReady = readyNotifications;
+  link.networkChanged(false);
+  assert.equal(retired, 1);
+  assert.ok(link.connectionGeneration > gen1);
+  assert.ok(readyNotifications > beforeReady);
+
+  // Foreground return and unlock fire onComputerLiveReady so views recover if their watcher raced the store.
+  const readyBeforeFg = readyNotifications;
+  link.setForeground(false);
+  link.setForeground(true);
+  assert.ok(readyNotifications > readyBeforeFg);
+  const readyBeforeUnlock = readyNotifications;
+  link.setDesktopLocked(true);
+  link.setDesktopLocked(false);
+  assert.ok(readyNotifications > readyBeforeUnlock);
+
+  // Failed non-standby path move reclaims the original connection, bumps generation, and fires onComputerLiveReady.
+  const genBeforeMove = link.connectionGeneration;
+  const readyBeforeMove = readyNotifications;
+  let moveRetired = 0;
+  const connMove = link.computerLiveConnection(hostKey, 'req-move-1', 'sess-1', () => {}, () => { moveRetired++; });
+  assert.ok(connMove);
+  const failedCandidate = {
+    pathKey: 'direct 10.0.0.2:12345',
+    origin: undefined,
+    failure: null,
+    supportsStandby: false,
+    async connectPrepared() { throw new Error('move candidate failed'); },
+    disconnect() {},
+  };
+  const moved = await link.move(link.connection, failedCandidate, false);
+  assert.equal(moved, false);
+  assert.equal(moveRetired, 1);
+  assert.ok(link.connectionGeneration > genBeforeMove);
+  assert.ok(readyNotifications > readyBeforeMove);
 });

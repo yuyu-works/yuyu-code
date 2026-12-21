@@ -45,6 +45,7 @@ export class DataLaneFailure extends Error {
 
 export class DataLaneCancelled extends Error {}
 export class DataLaneForbidden extends Error {}
+export class DataLaneUnsupported extends Error {}
 export class LocalNetworkDenied extends Error {}
 class DialTimeout extends Error {}
 class AuthenticationFailed extends Error {}
@@ -190,7 +191,9 @@ function ownerDials(options: DataLaneOptions): Dial[] {
 
 function checkRetry(error: unknown, signal?: CancelSignal): void {
   checkCancelled(signal);
-  if (error instanceof DataLaneForbidden || error instanceof DataLaneCancelled) throw error;
+  if (error instanceof DataLaneForbidden || error instanceof DataLaneCancelled || error instanceof DataLaneUnsupported) {
+    throw error;
+  }
 }
 
 export interface ComputerLiveStreamPair {
@@ -338,6 +341,7 @@ export class ClientDataLane {
       } catch (error) {
         rd.close();
         checkCancelled(options.signal);
+        if (error instanceof DataLaneUnsupported) throw error;
         throw failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
           error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
       }
@@ -438,7 +442,7 @@ export class ClientDataLane {
       return;
     }
     if (this.computerLiveViewerId !== undefined && !value.features.includes(COMPUTER_LIVE_FEATURE)) {
-      this.close(new AuthenticationFailed());
+      this.close(new DataLaneUnsupported('Host does not support computer-live-v1'));
       return;
     }
     parseHostWelcome(value, host);
@@ -504,8 +508,11 @@ export class ClientDataLane {
     this.rd?.close();
     clearTimeout(this.idle);
     clearTimeout(this.heartbeat);
-    this.rejectGreeting?.(error instanceof DataLaneForbidden || error instanceof DataLaneCancelled
-      ? error : new AuthenticationFailed());
+    this.rejectGreeting?.(
+      error instanceof DataLaneForbidden || error instanceof DataLaneCancelled || error instanceof DataLaneUnsupported
+        ? error
+        : new AuthenticationFailed(),
+    );
     this.reader.end(error);
     this.mux.close(error);
     if (this.online) this.onEnded?.(error);

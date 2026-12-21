@@ -40,10 +40,8 @@ import type { HostWireEvent } from '../state/LiveSessions';
 import {
   buildComputerUseTogglePatch,
   extractComputerFromHostEvent,
-  parseComputerFromSessionSnapshot,
 } from '../state/MobileDeviceProtocol';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
-import { buildSessionsSnapshotParams } from '../state/SwarmProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -111,8 +109,15 @@ async function decodeComputerLivePixelMap(frame: ComputerLiveFrame): Promise<ima
   }
 }
 
-function releasePixelMap(pixels: image.PixelMap): void {
-  void pixels.release().catch((): void => {});
+function releasePixelMap(pixels: image.PixelMap, published: boolean): void {
+  if (!published) {
+    try { void pixels.release().catch((): void => {}); } catch { /* ignore already-disposed PixelMap */ }
+    return;
+  }
+  // Defer release after ArkUI drops its reference on the next render pass (matching BotAvatarImageStore).
+  setTimeout((): void => {
+    try { void pixels.release().catch((): void => {}); } catch { /* ignore already-disposed PixelMap */ }
+  }, 200);
 }
 
 // MARK: - Session Live Computer Surface (D4, aligned with #427 computer-live-v1 protocol)
@@ -123,8 +128,8 @@ export struct ComputerLiveView {
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('handleVisibilityChange') inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('handleVisibilityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop sessionId: string = '';
+  @Prop @Watch('handleSessionPropChange') hostId: string = '';
+  @Prop @Watch('handleSessionPropChange') sessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -143,6 +148,7 @@ export struct ComputerLiveView {
   @State private typeDraft: string = '';
   private unsub: HostEventUnsubscribe | null = null;
   private unsubConn: (() => void) | null = null;
+  private unsubComputer: (() => void) | null = null;
   private windowStream: ComputerWindowStream<image.PixelMap> | null = null;
   private visible: boolean = false;
   private frameWidthVp: number = 0;
@@ -151,6 +157,7 @@ export struct ComputerLiveView {
   private lastAckedSeq: number = 0;
   private lastAckedReq: string = '';
   private ackTimer: number = -1;
+  private sessionLoadSeq: number = 0;
 
   aboutToAppear(): void {
     this.visible = true;
@@ -159,6 +166,7 @@ export struct ComputerLiveView {
         isOnline: (): boolean => this.store.hostOnline(this.hostId),
         isVisible: (): boolean => this.canWatchWindow(),
         welcomeFeatures: (): readonly string[] => this.store.hostWelcomeFeatures(this.hostId),
+        connectionGeneration: (): number => this.store.hostConnectionGeneration(this.hostId),
         confirmShowing: (): Promise<boolean> => this.store.confirmShowingSession(this.hostId, this.rawSessionId()),
         connect: (
           requestId: string,
@@ -174,7 +182,7 @@ export struct ComputerLiveView {
       },
       language: (): string => this.language,
       decodeFrame: (frame: ComputerLiveFrame): Promise<image.PixelMap | null> => decodeComputerLivePixelMap(frame),
-      releaseImage: (pixels: image.PixelMap): void => releasePixelMap(pixels),
+      releaseImage: (pixels: image.PixelMap, published: boolean): void => releasePixelMap(pixels, published),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
       onState: (next: ComputerWindowState<image.PixelMap>): void => {
         this.applyWindowState(next);
@@ -189,15 +197,22 @@ export struct ComputerLiveView {
         this.syncWindowStream();
       }
     });
-    void this.loadState();
+    this.unsubComputer = this.store.onSessionComputerChange((fullSessionId: string, state: SessionComputerUseState | null): void => {
+      if (fullSessionId === this.sessionId) {
+        this.applyComputerState(state);
+      }
+    });
+    const cached = this.store.sessionComputerState(this.sessionId);
+    if (cached !== null) {
+      this.applyComputerState(cached);
+      this.loading = false;
+    }
+    void this.loadState(cached === null);
   }
 
   aboutToDisappear(): void {
     this.visible = false;
-    if (this.ackTimer >= 0) {
-      clearTimeout(this.ackTimer);
-      this.ackTimer = -1;
-    }
+    this.clearAckTimer();
     this.windowStream?.stop();
     this.windowStream = null;
     if (this.unsub !== null) {
@@ -208,6 +223,39 @@ export struct ComputerLiveView {
       this.unsubConn();
       this.unsubConn = null;
     }
+    if (this.unsubComputer !== null) {
+      this.unsubComputer();
+      this.unsubComputer = null;
+    }
+  }
+
+  private clearAckTimer(): void {
+    if (this.ackTimer >= 0) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = -1;
+    }
+  }
+
+  private handleSessionPropChange(): void {
+    if (!this.visible) return;
+    this.clearAckTimer();
+    this.windowStream?.stop();
+    this.computer = null;
+    this.lastApp = '';
+    this.typeDraft = '';
+    this.tapGuardOpen = false;
+    this.showDiagnostics = false;
+    this.frameWidthVp = 0;
+    this.frameHeightVp = 0;
+    this.lastEpoch = '';
+    this.lastAckedReq = '';
+    this.lastAckedSeq = 0;
+    const cached = this.store.sessionComputerState(this.sessionId);
+    if (cached !== null) {
+      this.applyComputerState(cached);
+      this.loading = false;
+    }
+    void this.loadState(cached === null);
   }
 
   private copy(): TerminalDevicesCopy {
@@ -295,15 +343,21 @@ export struct ComputerLiveView {
     }
     this.windowState = next;
     this.framePixels = next.image;
-    if (next.frame !== undefined && next.image !== undefined) {
-      const seq = next.frame.seq;
-      const reqId = next.requestId;
-      if (this.ackTimer >= 0) clearTimeout(this.ackTimer);
-      this.ackTimer = setTimeout((): void => {
-        this.ackTimer = -1;
-        this.notifyFrameDisplayed(seq, reqId);
-      }, 16);
+    if (next.frame === undefined || next.image === undefined) {
+      this.clearAckTimer();
+      return;
     }
+    const seq = next.frame.seq;
+    const reqId = next.requestId;
+    if (this.lastAckedReq === reqId && this.lastAckedSeq === seq) {
+      this.clearAckTimer();
+      return;
+    }
+    this.clearAckTimer();
+    this.ackTimer = setTimeout((): void => {
+      this.ackTimer = -1;
+      this.notifyFrameDisplayed(seq, reqId);
+    }, 16);
   }
 
   private notifyFrameDisplayed(seq: number, requestId: string): void {
@@ -321,11 +375,7 @@ export struct ComputerLiveView {
   private syncWindowStream(): void {
     const stream = this.windowStream;
     if (stream === null) return;
-    if (!this.canWatchWindow() || !this.isLive() || this.rawSessionId().length === 0) {
-      stream.stop();
-      return;
-    }
-    stream.start();
+    stream.sync(this.canWatchWindow() && this.isLive() && this.rawSessionId().length > 0);
   }
 
   private applyComputerState(next: SessionComputerUseState | null): void {
@@ -335,8 +385,12 @@ export struct ComputerLiveView {
       this.lastApp = next.app!;
     }
     if (previous?.heldByYou === true && next?.heldByYou !== true) {
-      this.windowStream?.beginRelease();
-      this.windowStream?.refresh();
+      if (this.windowState.hasControl) {
+        this.windowStream?.beginRelease();
+        this.windowStream?.refresh();
+      } else if (!this.controlBusy && this.windowState.image === undefined) {
+        this.windowStream?.refresh();
+      }
     }
     if (!this.agentOperating()) {
       this.tapGuardOpen = false;
@@ -356,22 +410,41 @@ export struct ComputerLiveView {
     }
   }
 
-  private async loadState(): Promise<void> {
-    this.loading = true;
+  private async loadState(showSpinner: boolean): Promise<void> {
+    const loadSeq = ++this.sessionLoadSeq;
+    const targetHostId = this.hostId;
+    const targetSessionId = this.sessionId;
+    const targetRawId = this.rawSessionId();
+    if (showSpinner) this.loading = true;
     try {
-      void this.store.loadHostAdminCore(this.hostId).catch((): void => {});
-      if (this.rawSessionId().length > 0) {
-        const snap = await this.store.requestHost(
-          this.hostId,
-          'sessions.snapshot',
-          buildSessionsSnapshotParams(this.rawSessionId()),
-        );
-        this.applyComputerState(parseComputerFromSessionSnapshot(snap));
+      void this.store.loadHostAdminCore(targetHostId).catch((): void => {});
+      if (targetRawId.length > 0) {
+        const nextState = await this.store.refreshSessionComputer(targetHostId, targetRawId);
+        if (this.visible && loadSeq === this.sessionLoadSeq && this.sessionId === targetSessionId) {
+          this.applyComputerState(nextState);
+        }
       }
     } catch {
       // Fall back gracefully to idle view.
     } finally {
-      this.loading = false;
+      if (showSpinner && loadSeq === this.sessionLoadSeq) {
+        this.loading = false;
+      }
+    }
+  }
+
+  private async refreshComputerState(): Promise<void> {
+    const targetHostId = this.hostId;
+    const targetSessionId = this.sessionId;
+    const targetRawId = this.rawSessionId();
+    if (targetRawId.length === 0) return;
+    try {
+      const nextState = await this.store.refreshSessionComputer(targetHostId, targetRawId);
+      if (this.visible && this.sessionId === targetSessionId) {
+        this.applyComputerState(nextState);
+      }
+    } catch {
+      // Keep live stream running even if metadata snapshot fails.
     }
   }
 
@@ -384,10 +457,13 @@ export struct ComputerLiveView {
   private async handleHandBack(): Promise<void> {
     if (this.controlBusy) return;
     this.controlBusy = true;
+    this.typeDraft = '';
+    this.tapGuardOpen = false;
     const onFailed = this.windowStream?.beginRelease();
     try {
       await this.store.computerHandBack(this.hostId, this.rawSessionId());
-      await this.loadState();
+      this.windowStream?.refresh();
+      await this.refreshComputerState();
     } catch (err) {
       onFailed?.();
       this.store.showToast(err instanceof Error ? err.message : String(err));
@@ -399,10 +475,12 @@ export struct ComputerLiveView {
   private async handleStopUsing(): Promise<void> {
     if (this.controlBusy) return;
     this.controlBusy = true;
+    this.typeDraft = '';
+    this.tapGuardOpen = false;
     const onFailed = this.windowStream?.beginRelease();
     try {
       await this.store.computerStop(this.hostId, this.rawSessionId());
-      await this.loadState();
+      await this.refreshComputerState();
     } catch (err) {
       onFailed?.();
       this.store.showToast(err instanceof Error ? err.message : String(err));
@@ -422,7 +500,7 @@ export struct ComputerLiveView {
 
   private handleRefresh(): void {
     if (this.windowState.failed) {
-      this.syncWindowStream();
+      this.windowStream?.start();
     } else {
       this.windowStream?.refresh();
     }
@@ -668,12 +746,23 @@ export struct ComputerLiveView {
                     if (this.windowState.frame !== undefined) {
                       this.notifyFrameDisplayed(this.windowState.frame.seq, this.windowState.requestId);
                     }
+                  })
+                  .onAreaChange((_old: Area, next: Area): void => {
+                    const nw = Number(next.width);
+                    const nh = Number(next.height);
+                    if (nw > 0 && nh > 0) {
+                      this.frameWidthVp = nw;
+                      this.frameHeightVp = nh;
+                    }
+                  })
+                  .onClick((event: ClickEvent): void => {
+                    this.handleFrameTap(event.x, event.y);
                   });
 
                 if (this.agentOperating()) {
                   Column() {
                     AgentPointerBadge({ agentName: this.agentName(), palette: this.palette });
-                  }.margin({ top: 10, right: 10 });
+                  }.margin({ top: 10, right: 10 }).hitTestBehavior(HitTestMode.None);
                 }
               }
               .aspectRatio(this.windowState.frame!.width / Math.max(1, this.windowState.frame!.height))
@@ -687,18 +776,7 @@ export struct ComputerLiveView {
               })
               .shadow(this.agentOperating()
                 ? { radius: 22, color: '#59F2581B', offsetY: 0 }
-                : { radius: 14, color: '#1F000000', offsetY: 4 })
-              .onAreaChange((_old: Area, next: Area): void => {
-                const nw = Number(next.width);
-                const nh = Number(next.height);
-                if (nw > 0 && nh > 0) {
-                  this.frameWidthVp = nw;
-                  this.frameHeightVp = nh;
-                }
-              })
-              .onClick((event: ClickEvent): void => {
-                this.handleFrameTap(event.x, event.y);
-              });
+                : { radius: 14, color: '#1F000000', offsetY: 4 });
 
               if (this.windowState.reason !== undefined) {
                 Text(`${computerLiveReasonText(this.windowState.reason, undefined, true, this.windowState.hasControl, this.language)} (${this.windowState.reason})`)

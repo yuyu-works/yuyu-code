@@ -41,7 +41,7 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parsePermissionRisk, parseProjectIcon,
-  parseSessionBrowserTabs, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
+  parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -5620,6 +5620,7 @@ export class LiveSessions {
       mcpChanged: mapMcpChanged(raw.session.mcpChanged),
       provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
       pendingProvider: raw.session.pendingProvider === null ? null : parsePendingSessionProvider(raw.session.pendingProvider),
+      computer: parseSessionComputerUseState(raw.session.computer),
       error: text(optionalObject(raw.session.error)?.message) || undefined,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
@@ -5839,6 +5840,7 @@ export class LiveSessions {
     const mcpChanged = mapMcpChanged(raw.mcpChanged);
     const provider = raw.provider === null ? null : parseSessionProviderView(raw.provider);
     const pendingProvider = raw.pendingProvider === null ? null : parsePendingSessionProvider(raw.pendingProvider);
+    const computer = raw.computer === undefined ? undefined : parseSessionComputerUseState(raw.computer);
     return {
       id, hostId: this.hostId, hostName: this.hostName,
       title, rawTitle, projectName, projectPath, scratch,
@@ -5851,7 +5853,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider, computer,
     };
   }
 }

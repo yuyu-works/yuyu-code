@@ -39,6 +39,7 @@ interface PairingReceipt {
 export interface NativeHostCallbacks extends LiveHostCallbacks {
   onState: (signal: HostSignal, reason?: string) => void;
   onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
+  onComputerLiveReady?: () => void;
 }
 
 function assetQuery(id?: string): asset.AssetMap {
@@ -206,6 +207,9 @@ export class LiveHost {
           attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(encoded));
           void asset.update(assetQuery(host.id), attributes).catch((): void => {});
         },
+        onComputerLiveReady: (): void => {
+          this.callbacks.onComputerLiveReady?.();
+        },
       }, new HarmonyChannelCompression(), peers);
       this.link = link;
       link.setDesktopLocked(this.desktopLocked);
@@ -295,6 +299,10 @@ export class LiveHost {
 
   get welcomeFeatures(): string[] {
     return this.link !== null ? this.link.welcomeFeatures : [];
+  }
+
+  get connectionGeneration(): number {
+    return this.link !== null ? this.link.connectionGeneration : 0;
   }
 
   get isOwnRelay(): boolean {

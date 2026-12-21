@@ -5,7 +5,7 @@
 import { encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { COMPUTER_LIVE_FEATURE, LaneRequestError } from './DataLane';
-import { DataLaneCancelled, DataLaneFailure, DataLaneForbidden } from './ClientDataLane';
+import { DataLaneCancelled, DataLaneFailure, DataLaneForbidden, DataLaneUnsupported } from './ClientDataLane';
 
 export { COMPUTER_LIVE_FEATURE } from './DataLane';
 export const COMPUTER_LIVE_MAX_FRAME_BYTES = 192 * 1024;
@@ -227,6 +227,7 @@ export function buildComputerLiveUnsubscribe(viewerId: string): string {
 /** Maps a data-lane / transport error to a known Computer Live reason code (including client-side `relay_declined`). */
 export function dataLaneFailureToComputerLiveReason(error: unknown, isOfficialRelay: boolean = false): string {
   if (error instanceof ComputerLiveError) return 'capture_failed';
+  if (error instanceof DataLaneUnsupported) return 'update_host';
   if (error instanceof DataLaneForbidden) return 'forbidden';
   if (error instanceof DataLaneCancelled) return 'host_offline';
   if (error instanceof LaneRequestError) {

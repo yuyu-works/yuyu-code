@@ -54,6 +54,7 @@ export interface ComputerWindowHostAdapter {
   isOnline(): boolean;
   isVisible(): boolean;
   welcomeFeatures(): readonly string[];
+  connectionGeneration(): number;
   confirmShowing(): Promise<boolean>;
   connect(
     requestId: string,
@@ -66,7 +67,7 @@ export interface ComputerWindowStreamDeps<TImage> {
   host: ComputerWindowHostAdapter;
   language: () => string;
   decodeFrame: (frame: ComputerLiveFrame) => Promise<TImage | null>;
-  releaseImage?: (image: TImage) => void;
+  releaseImage?: (image: TImage, published: boolean) => void;
   onState: (state: ComputerWindowState<TImage>) => void;
   nowMs?: () => number;
   openLane?: typeof ClientDataLane.openComputerLive;
@@ -79,6 +80,7 @@ export interface ComputerWindowStreamDeps<TImage> {
 
 interface ActiveSubscription<TImage> {
   readonly requestId: string;
+  readonly generation: number;
   readonly viewer: ComputerLiveViewer;
   readonly binding: ComputerLiveConnection;
   lane?: ClientDataLane;
@@ -122,6 +124,8 @@ export class ComputerWindowStream<TImage> {
 
   private current: ActiveSubscription<TImage> | null = null;
   private decoding: boolean = false;
+  private lastGeneration: number = -1;
+  private retiredImages: TImage[] = [];
   private state: ComputerWindowState<TImage> = new ComputerWindowState<TImage>();
 
   constructor(deps: ComputerWindowStreamDeps<TImage>) {
@@ -139,8 +143,38 @@ export class ComputerWindowStream<TImage> {
     return this.state;
   }
 
+  /**
+   * Reconciles stream lifecycle with visibility, host online state, and control-connection generation:
+   * - Keeps an already-running subscription alive on the same generation (ignoring metadata updates).
+   * - Restarts when idle, failed with `host_offline` (foreground/unlock/network recovery), or generation advanced.
+   * - Preserves terminal non-`host_offline` errors on the same generation until manual Retry (`start()`).
+   */
+  sync(shouldWatch: boolean): void {
+    if (!shouldWatch) {
+      this.stop();
+      return;
+    }
+    if (!this.deps.host.isOnline()) {
+      if (this.current !== null || !this.state.failed || this.state.reason !== 'host_offline') {
+        this.stop('host_offline', true);
+      }
+      return;
+    }
+    const generation = this.deps.host.connectionGeneration();
+    if (this.current !== null && !this.current.closing && this.current.generation === generation) {
+      return;
+    }
+    if (this.current === null && this.state.failed && this.state.reason !== 'host_offline' &&
+      generation === this.lastGeneration) {
+      return;
+    }
+    this.start();
+  }
+
   start(): void {
     this.stop();
+    const generation = this.deps.host.connectionGeneration();
+    this.lastGeneration = generation;
     if (!this.deps.host.isOnline()) {
       this.stop('host_offline', true);
       return;
@@ -172,6 +206,7 @@ export class ComputerWindowStream<TImage> {
     }
     const sub: ActiveSubscription<TImage> = {
       requestId,
+      generation,
       viewer: new ComputerLiveViewer(requestId),
       binding,
       dialing: false,
@@ -210,6 +245,7 @@ export class ComputerWindowStream<TImage> {
     next.retryable = retryable ?? (reason !== 'forbidden' && reason !== 'idle' && reason !== 'update_host');
     this.state = next;
     this.deps.onState(next);
+    this.flushRetiredImages();
   }
 
   resolveNode(accepted: boolean): void {
@@ -250,7 +286,7 @@ export class ComputerWindowStream<TImage> {
     if (owner !== null) {
       if (owner.viewer.pending) this.clearDeadline(owner);
       owner.viewer.revoke();
-      this.clearImage(owner);
+      this.detachImage(owner);
       this.publish(owner);
     }
     return (): void => {
@@ -331,7 +367,7 @@ export class ComputerWindowStream<TImage> {
       this.startRenew(sub);
     }
     if (sub.viewer.frame === undefined || sub.viewer.frame !== sub.imageFrame) {
-      this.clearImage(sub);
+      this.detachImage(sub);
     }
     sub.stale = false;
     if (status.state === 'unavailable' || status.state === 'ended') {
@@ -425,7 +461,7 @@ export class ComputerWindowStream<TImage> {
               this.present(sub);
             } else {
               this.clearDeadline(sub);
-              if (sub.viewer.frame === undefined) this.clearImage(sub);
+              if (sub.viewer.frame === undefined) this.detachImage(sub);
               if (packet.ok && !(sub.viewer.canClick || sub.viewer.canType)) {
                 this.armDeadline(sub, 'frame_timeout');
               }
@@ -463,12 +499,12 @@ export class ComputerWindowStream<TImage> {
   private present(sub: ActiveSubscription<TImage>): void {
     const frame = sub.viewer.frame;
     if (frame === undefined) {
-      this.clearImage(sub);
+      this.detachImage(sub);
       this.armDeadline(sub, 'frame_timeout');
       return;
     }
     if (sub.imageFrame !== undefined && (frame.epoch !== sub.imageFrame.epoch || frame.rev !== sub.imageFrame.rev)) {
-      this.clearImage(sub);
+      this.detachImage(sub);
     }
     sub.receivedAtMs = this.nowMs();
     if (this.decoding) return;
@@ -481,7 +517,7 @@ export class ComputerWindowStream<TImage> {
     try {
       while (true) {
         const active = this.current;
-        if (active === null || active.closing || !this.deps.host.isVisible() || !this.deps.host.isOnline()) return;
+        if (active === null || !this.isActiveSub(active)) return;
         const targetFrame = active.viewer.frame;
         if (targetFrame === undefined) return;
         if (active.imageFrame === targetFrame && active.image !== undefined) return;
@@ -491,8 +527,8 @@ export class ComputerWindowStream<TImage> {
         } catch {
           decoded = null;
         }
-        if (this.current !== active || active.closing || active.viewer.frame !== targetFrame) {
-          if (decoded !== null) this.deps.releaseImage?.(decoded);
+        if (!this.isActiveSub(active) || active.viewer.frame !== targetFrame) {
+          if (decoded !== null) this.deps.releaseImage?.(decoded, false);
           continue;
         }
         if (decoded === null) {
@@ -500,7 +536,7 @@ export class ComputerWindowStream<TImage> {
           return;
         }
         if (active.image !== undefined && active.image !== decoded) {
-          this.deps.releaseImage?.(active.image);
+          this.retiredImages.push(active.image);
         }
         active.imageFrame = targetFrame;
         active.image = decoded;
@@ -523,7 +559,7 @@ export class ComputerWindowStream<TImage> {
     if (this.current !== sub || sub.closing) return;
     sub.closing = true;
     sub.viewer.revoke();
-    this.clearImage(sub);
+    this.detachImage(sub);
     this.clearDeadline(sub);
     const reason = error !== undefined
       ? dataLaneFailureToComputerLiveReason(error, sub.binding.isOfficialRelay)
@@ -538,6 +574,7 @@ export class ComputerWindowStream<TImage> {
     interim.retryable = reason !== 'forbidden' && reason !== 'update_host';
     this.state = interim;
     this.deps.onState(interim);
+    this.flushRetiredImages();
     // The control lane may carry a more precise terminal computer.live.status shortly after stream close.
     sub.closeTimer = setTimeout((): void => {
       if (this.current === sub) {
@@ -574,11 +611,20 @@ export class ComputerWindowStream<TImage> {
     }
   }
 
-  private clearImage(sub: ActiveSubscription<TImage>): void {
+  private detachImage(sub: ActiveSubscription<TImage>): void {
     const prev = sub.image;
     sub.image = undefined;
     sub.imageFrame = undefined;
-    if (prev !== undefined) this.deps.releaseImage?.(prev);
+    if (prev !== undefined) this.retiredImages.push(prev);
+  }
+
+  private flushRetiredImages(): void {
+    if (this.retiredImages.length === 0) return;
+    const pending = this.retiredImages;
+    this.retiredImages = [];
+    for (let i = 0; i < pending.length; i++) {
+      this.deps.releaseImage?.(pending[i], true);
+    }
   }
 
   private teardown(sub: ActiveSubscription<TImage>): void {
@@ -606,7 +652,7 @@ export class ComputerWindowStream<TImage> {
     sub.unsubClose = undefined;
     const viewerId = sub.viewer.status?.viewerId;
     sub.viewer.revoke();
-    this.clearImage(sub);
+    this.detachImage(sub);
     if (viewerId !== undefined) sub.binding.unsubscribe(viewerId);
     sub.binding.dispose();
     if (sub.stream !== undefined) {
@@ -621,7 +667,7 @@ export class ComputerWindowStream<TImage> {
 
   private publish(sub: ActiveSubscription<TImage>): void {
     if (this.current !== sub || sub.closing) return;
-    if (sub.viewer.frame === undefined && sub.image !== undefined) this.clearImage(sub);
+    if (sub.viewer.frame === undefined && sub.image !== undefined) this.detachImage(sub);
     const next = new ComputerWindowState<TImage>();
     next.requestId = sub.requestId;
     next.frame = sub.imageFrame;
@@ -643,6 +689,7 @@ export class ComputerWindowStream<TImage> {
     next.retryable = next.reason !== 'forbidden';
     this.state = next;
     this.deps.onState(next);
+    this.flushRetiredImages();
   }
 }
 

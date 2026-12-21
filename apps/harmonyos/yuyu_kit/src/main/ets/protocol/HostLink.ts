@@ -37,6 +37,7 @@ export interface HostLinkCallbacks {
   onState(signal: HostSignal, reason?: string): void;
   onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
   onReceive(raw: string): void;
+  onComputerLiveReady?(): void;
 }
 
 export interface DesktopConnection {
@@ -164,6 +165,7 @@ export class HostLink {
   private drainingPath: string | undefined;
   private earlyCompareLink: HostConnection | null = null;
   private localDisconnect: HostConnection | null = null;
+  private controlGeneration: number = 0;
   signal: HostSignal = 'connecting';
 
   constructor(dialer: TransportDialer, options: LiveHostOptions, callbacks: HostLinkCallbacks,
@@ -208,6 +210,10 @@ export class HostLink {
 
   get welcomeFeatures(): string[] {
     return this.welcomed && this.connection !== null ? this.connection.welcomeFeatures : [];
+  }
+
+  get connectionGeneration(): number {
+    return this.controlGeneration;
   }
 
   get isOwnRelay(): boolean {
@@ -600,10 +606,13 @@ export class HostLink {
   }
 
   setDesktopLocked(locked: boolean): void {
+    const unlocking = this.desktopLocked && !locked;
     this.desktopLocked = locked;
     if (locked) {
       this.retireDesktop();
       this.retireComputerLive();
+    } else if (unlocking && this.welcomed && !this.moving && this.foreground && !this.stopped) {
+      this.callbacks.onComputerLiveReady?.();
     }
   }
 
@@ -617,7 +626,12 @@ export class HostLink {
     if (this.welcomed) {
       this.connection?.setForeground(foreground);
       this.standby?.setForeground(foreground);
-      if (foreground) this.compareSoon();
+      if (foreground) {
+        this.compareSoon();
+        if (!this.moving && !this.desktopLocked && !this.stopped) {
+          this.callbacks.onComputerLiveReady?.();
+        }
+      }
     } else if (!foreground) {
       this.cancelDial();
     } else {
@@ -630,8 +644,12 @@ export class HostLink {
     this.retireDesktop();
     this.retireComputerLive();
     if (this.welcomed) {
+      this.controlGeneration++;
       this.connection?.probe();
       this.compareSoon();
+      if (!this.moving && this.foreground && !this.desktopLocked && !this.stopped) {
+        this.callbacks.onComputerLiveReady?.();
+      }
     }
     else {
       this.failures = 0;
@@ -1073,6 +1091,7 @@ export class HostLink {
         }
       }
       this.resume = link.resumeCursor;
+      this.controlGeneration++;
       clearTimeout(this.signalTimer);
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
@@ -1438,7 +1457,13 @@ export class HostLink {
         this.moving = false;
         from.release();
         if (from.failure !== null) this.dropped(from, from.failure);
-        else void this.flush();
+        else {
+          this.controlGeneration++;
+          void this.flush();
+          if (this.welcomed && this.foreground && !this.desktopLocked && !this.stopped) {
+            this.callbacks.onComputerLiveReady?.();
+          }
+        }
       }
       return false;
     } finally {
@@ -1749,6 +1774,7 @@ export class HostLink {
     const wasOnline = this.welcomed;
     this.connection = null;
     this.welcomed = false;
+    this.controlGeneration++;
     clearTimeout(this.attemptTimer);
     if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession();
     const reason = error instanceof HostClosedError ? error.reason : undefined;
@@ -1821,6 +1847,7 @@ export class HostLink {
   }
 
   private endSession(): void {
+    this.controlGeneration++;
     this.legacyOpens.clear();
     clearTimeout(this.resumeTimer);
     this.resumeExpiresAt = 0;
