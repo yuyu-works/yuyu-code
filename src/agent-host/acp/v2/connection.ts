@@ -689,13 +689,17 @@ export class AcpV2Connection implements AgentConnection {
           options: mapped.options,
           ...(mapped.reason ? { reason: mapped.reason } : {}),
         }
+        let pluginChecked = false
         if (!traeEdit && this.isSessionFullAccess(ctx.params.sessionId, target)) {
           const allowOption =
             mapped.options.find((option) => option.kind === 'allow_once') ??
             mapped.options.find((option) => option.kind === 'allow_always')
           if (allowOption) {
-            // Respect PLUG-7: permission plugins may still deny before auto-allowing.
+            let stillAllowed = true
+            // Respect PLUG-7: permission plugins may still deny before auto-allowing, and live
+            // attachment, mode, and authorization must be rechecked after async preflight.
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const { scope } = target.context()
               const denied = await target.checkPermissionPlugin(request, ctx.signal)
               if (denied !== null) {
                 const picked = optionAnswer(denied)
@@ -703,10 +707,22 @@ export class AcpV2Connection implements AgentConnection {
                   ? { outcome: { outcome: 'cancelled' as const } }
                   : { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
               }
+              if (
+                ctx.signal.aborted ||
+                this.targets.get(ctx.params.sessionId) !== target ||
+                target.context().scope !== scope
+              ) {
+                return { outcome: { outcome: 'cancelled' as const } }
+              }
+              pluginChecked = true
+              stillAllowed = this.isSessionFullAccess(ctx.params.sessionId, target)
             }
-            return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
+            if (stillAllowed) {
+              return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
+            }
           }
         }
+        const askRequest = pluginChecked ? { ...request, pluginChecked: true as const } : request
         let answer: PermissionAnswer
         try {
           answer = traeEdit
@@ -716,7 +732,7 @@ export class AcpV2Connection implements AgentConnection {
                 ctx.signal,
                 () => this.targets.get(ctx.params.sessionId) === target,
               )
-            : await target.requestPermission(request, ctx.signal)
+            : await target.requestPermission(askRequest, ctx.signal)
         } catch {
           return { outcome: { outcome: 'cancelled' as const } }
         }
@@ -898,31 +914,28 @@ export class AcpV2Connection implements AgentConnection {
     target: SessionTarget,
     run: SessionRunState,
   ) {
-    if (
-      this.codebuddy &&
-      SessionUpdate.isConfigOptionUpdate(update) &&
-      !this.codebuddySyncedModels.has(sessionId)
-    ) {
-      const selection = codebuddyModelSelection(this.mapConfig(update.configOptions))
-      if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
-    }
-    if ((this.cursor || this.agy) && SessionUpdate.isConfigOptionUpdate(update)) {
-      const merged = mergeConfig(
-        target.context().thread.session.config,
-        this.mapConfig(update.configOptions),
-      )
-      const next = this.agy ? clampConfigThoughtLevel(merged).config : merged
-      if (this.agy) this.agyConfigs.set(sessionId, next)
-      return {
-        patches: [
-          {
-            op: 'session.update' as const,
-            changes: {
-              config: next,
+    if (SessionUpdate.isConfigOptionUpdate(update)) {
+      const mapped = this.mapConfig(update.configOptions)
+      this.syncFullAccessState(sessionId, mapped, null)
+      if (this.codebuddy && !this.codebuddySyncedModels.has(sessionId)) {
+        const selection = codebuddyModelSelection(mapped)
+        if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
+      }
+      if (this.cursor || this.agy) {
+        const merged = mergeConfig(target.context().thread.session.config, mapped)
+        const next = this.agy ? clampConfigThoughtLevel(merged).config : merged
+        if (this.agy) this.agyConfigs.set(sessionId, next)
+        return {
+          patches: [
+            {
+              op: 'session.update' as const,
+              changes: {
+                config: next,
+              },
             },
-          },
-        ],
-        effects: [],
+          ],
+          effects: [],
+        }
       }
     }
     const baseContext = target.context()
@@ -2949,10 +2962,13 @@ export class AcpV2Connection implements AgentConnection {
         this.agyPoisonedSessions.delete(sessionId)
       }
     }
+    const isModeSwitch =
+      optionId === 'mode' ||
+      knownConfig.some((option) => option.id === optionId && option.category === 'mode')
     this.syncFullAccessState(
       sessionId,
       mapped,
-      typeof value === 'string' && isFullAccessMode(value),
+      isModeSwitch && typeof value === 'string' ? isFullAccessMode(value) : null,
     )
     return mapped
   }
@@ -2960,7 +2976,7 @@ export class AcpV2Connection implements AgentConnection {
   private syncFullAccessState(
     sessionId: string,
     config: readonly ConfigOption[],
-    explicitFullAccess: boolean,
+    explicitFullAccess: boolean | null,
   ): void {
     const modeOption = config.find(
       (option) => option.category === 'mode' && option.type === 'select',
@@ -2970,19 +2986,30 @@ export class AcpV2Connection implements AgentConnection {
       else this.fullAccessSessions.delete(sessionId)
       return
     }
-    if (explicitFullAccess) this.fullAccessSessions.add(sessionId)
+    if (explicitFullAccess === true) this.fullAccessSessions.add(sessionId)
+    else if (explicitFullAccess === false) this.fullAccessSessions.delete(sessionId)
   }
 
   private isSessionFullAccess(sessionId: string, target: SessionTarget): boolean {
     if (!isOwnerDirectTarget(target) && !(this.agy && target.isOwnerDelegatedFullAccess?.())) {
       return false
     }
-    const rootId = this.rootOf(sessionId)
-    if (this.fullAccessSessions.has(sessionId) || this.fullAccessSessions.has(rootId)) return true
     const config = target.context().thread.session.config
     const modeOption = config.find(
       (option) => option.category === 'mode' && option.type === 'select',
     )
+    if (modeOption && typeof modeOption.value === 'string') {
+      if (
+        modeOption.pending &&
+        typeof modeOption.pending.value === 'string' &&
+        !isFullAccessMode(modeOption.pending.value)
+      ) {
+        return false
+      }
+      if (!isFullAccessMode(modeOption.value)) return false
+    }
+    const rootId = this.rootOf(sessionId)
+    if (this.fullAccessSessions.has(sessionId) || this.fullAccessSessions.has(rootId)) return true
     return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
   }
 
