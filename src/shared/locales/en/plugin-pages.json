@@ -1,0 +1,134 @@
+{
+  "sidebar": {
+    "plugins": "Plugins",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "hideInMore": "Hide in More",
+    "showEntry": "Show {{name}} in sidebar"
+  },
+  "header": {
+    "manage": "Manage",
+    "refresh": "Refresh",
+    "retry": "Try again"
+  },
+  "nav": {
+    "backTo": "Back to {{target}}",
+    "session": "Session",
+    "marketplace": "Plugin settings"
+  },
+  "aside": {
+    "label": "Controls"
+  },
+  "source": {
+    "market": "Marketplace",
+    "marketBy": "Marketplace · @{{publisher}}",
+    "github": "GitHub",
+    "local": "Local",
+    "localFull": "Local folder"
+  },
+  "field": {
+    "secret": "This looks like an API key or secret. Remove it here and enter keys only in the host’s protected plugin settings."
+  },
+  "composer": {
+    "placeholder": "Describe what you want to create"
+  },
+  "options": {
+    "title": "Options",
+    "open": "Options: {{summary}}"
+  },
+  "profile": {
+    "open": "Service: {{service}}",
+    "none": "No service selected",
+    "usable": "Available",
+    "noneUsable": "No available service",
+    "unusable": "Unavailable",
+    "default": "Default",
+    "manage": "Manage services…"
+  },
+  "summary": {
+    "count_one": "{{count}} image",
+    "count_other": "{{count}} images",
+    "refs_one": "{{count}} reference",
+    "refs_other": "{{count}} references",
+    "maybeCost": "May incur charges"
+  },
+  "media": {
+    "add": "Add reference image",
+    "list_one": "{{count}} reference image",
+    "list_other": "{{count}} reference images",
+    "item": "Reference image {{place}} of {{count}}",
+    "remove": "Remove image {{place}}",
+    "earlier": "Move image {{place}} earlier",
+    "later": "Move image {{place}} later",
+    "over_one": "This service accepts at most {{max}} images ({{count}} over limit).",
+    "over_other": "This service accepts at most {{max}} images ({{count}} over limit).",
+    "removeExtra_one": "Remove {{count}} extra",
+    "removeExtra_other": "Remove {{count}} extra"
+  },
+  "ideas": {
+    "title": "Not sure where to start? Pick one to fill its prompt",
+    "use": "Use prompt"
+  },
+  "grid": {
+    "batchCount_one": "{{count}} image in batch",
+    "batchCount_other": "{{count}} images in batch",
+    "openItem": "Open artwork",
+    "thumbnailMissing": "Original available — rebuilds on open",
+    "originalMissing": "Original missing",
+    "spaceNearLimit": "Library space: {{used}} of {{limit}} used",
+    "loadMore": "Load more"
+  },
+  "viewer": {
+    "info": "Details",
+    "prompt": "Prompt",
+    "params": "Parameters",
+    "service": "Service",
+    "time": "Created",
+    "source": "Source",
+    "prev": "Previous image",
+    "next": "Next image",
+    "zoom": "Zoom",
+    "fit": "Fit",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out"
+  },
+  "job": {
+    "awaitingConsent": "Awaiting confirmation",
+    "declined": "Declined",
+    "expired": "Expired",
+    "queued": "Queued",
+    "submitting": "Submitting",
+    "running": "Generating",
+    "downloading": "Downloading",
+    "succeeded": "Completed",
+    "partial": "Partially completed",
+    "failed": "Failed",
+    "cancelled": "Stopped",
+    "unknown": "Result unconfirmed"
+  },
+  "cell": {
+    "waiting": "Starts after confirmation",
+    "queued": "Queued",
+    "running": "Generating",
+    "ready": "Ready",
+    "failed": "Failed",
+    "blocked": "Blocked by service",
+    "stopped": "Stopped",
+    "missing": "Not downloaded",
+    "unknown": "Result unconfirmed"
+  },
+  "action": {
+    "changed": "This page changed. Refreshing with the latest state."
+  },
+  "error": {
+    "not_found": "This page isn’t available",
+    "disabled": "The plugin was turned off after crashing too often",
+    "crashed": "The plugin was stopped for exceeding time or memory limits. Try again starts it again.",
+    "timeout": "The plugin took too long to answer",
+    "unavailable": "Plugin pages aren’t available on this connection",
+    "failed": "The plugin couldn’t render this page",
+    "invalid": "The plugin sent content Yuyu Code cannot display",
+    "gone": "This page was closed or updated",
+    "stale": "This page is out of date"
+  }
+}

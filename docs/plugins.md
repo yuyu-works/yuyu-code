@@ -389,6 +389,16 @@ Handle `mention.search` (3 s deadline, up to 20 items) and `mention.content` (5 
 
 Declare `https://host/path` patterns (literals, `*`, `{param}`, trailing `**`) restricted to hosts covered by the plugin's `network:` permissions. Handle `link.card` (3 s deadline) to return a structured hover card using one of five layout templates: `summary` (default), `grid`, `media-row`, `media-banner`, or `reference`. Card images (`media.src`, `footer.image`) may be PNG/JPEG/WebP `data:` URLs (up to 512 KiB) or `https://` URLs on permitted domains, which the host fetches and validates before display.
 
+### Platform 2 Pages (`yuyu.pages@1`, permission `yuyu.pages`)
+
+A platform 2 plugin can declare full-window pages under `extensions["com.anzhiyu.yuyucode"].pages` and at most one left-sidebar entry under `sidebar`, with `requires: ["yuyu.pages@1"]` and `permissions: ["yuyu.pages"]`.
+
+- **Window isolation**: each open page instance is bound to the desktop window port that opened it. Another window or a paired device cannot read it, invoke its actions, fetch its media previews or close it. Closing a window or disabling/updating the plugin closes its instances and delivers `yuyu.page.closed`.
+- **Hooks and calls**: handle `yuyu.page.data` (30 s deadline) to return `{ body, aside?, actions?, next? }`, and `yuyu.page.action` to handle enabled actions drawn in the current revision, optionally returning `{ refresh?, open?: { page, params? }, notice? }`. Call `yuyu.pages.invalidate` (`{ page }`) to request a refresh of open windows showing that page, coalesced to at most 2 refreshes per second per page.
+- **Host components**: pages compose only the host's declarative components: `text`, `icon`, `badge`, `button`, `empty`, `error`, `skeleton`, `section`, `stack`, `toolbar`, `tabs`, `form`, `fieldRow`, `list`, `detail`, `menu`, `dialog`, `textInput`, `textArea`, `numberField`, `select`, `switch`, `segmented`, `mediaPicker`, `optionsPopover`, `profilePicker`, `submitSummary`, `imageComposer`, `ideaCards`, `mediaGrid`, `mediaViewer`, `batchRow`, and `progress`.
+- **Responsive layout**: `widthClass` (`wide` or `narrow`) lets wide views display `aside` beside `body` and narrow views stack `aside` above `body` without clearing typed inputs or losing focus.
+- **Provenance and boundaries**: the host always displays the plugin's name and source badge on sidebar entries, page headers and ordinary plugin dialogs, refuses system-impersonating names or icons (`settings`, `user`, `lock`, `check`), disallows password input fields, warns locally on text that looks like an API key, and rejects raw CSS, HTML, SVG, inline styles, coordinates or external image URLs. Each answer is bounded to 256 KiB UTF-8, 300 nodes, depth 8, 30 form fields, 50 thumbnails and 8,000 prompt characters.
+
 ## 8. Pluggable Backends and Bridges
 
 ### Cloud Sync Backend (`syncBackend`)
@@ -463,6 +473,9 @@ Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for exa
 | `channel.notice`              | `channels`      | —                  | The user sent a notice to one of the `channels`         | Stable    |
 | `view.data`                   | `views`         | —                  | A view opened; returns what it shows                    | Stable    |
 | `view.action`                 | `views`         | —                  | A button of a view was pressed; may return what to show | Stable    |
+| `yuyu.page.data`              | `pages`         | `yuyu.pages`       | A platform 2 page opened or refreshed; returns its tree | Trial     |
+| `yuyu.page.action`            | `pages`         | `yuyu.pages`       | An enabled action drawn by a platform 2 page ran        | Trial     |
+| `yuyu.page.closed`            | `pages`         | `yuyu.pages`       | A window closed or left a platform 2 page instance      | Trial     |
 | `action.run`                  | `actions`       | —                  | A Search action ran; may return what to show            | Stable    |
 | `mention.search`              | `mentions`      | `prompt.attach`    | The user typed after `@`; returns the items             | Stable    |
 | `mention.content`             | `mentions`      | `prompt.attach`    | A mentioned item is being sent; returns its text        | Stable    |

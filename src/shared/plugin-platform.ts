@@ -2,7 +2,7 @@ import type { PermissionRisk, PluginTexts, PluginToolArgument } from './plugins'
 
 /** A declaration is not an implementation. Only advertise capabilities the host can run. */
 export const PLUGIN_PLATFORMS = [1, 2] as const
-export const PLUGIN_CAPABILITIES = ['yuyu.manifest@1'] as const
+export const PLUGIN_CAPABILITIES = ['yuyu.manifest@1', 'yuyu.pages@1'] as const
 export const PLATFORM_LIMITS = {
   pages: 8,
   sidebar: 1,

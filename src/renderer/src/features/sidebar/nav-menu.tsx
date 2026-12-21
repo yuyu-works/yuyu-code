@@ -3,6 +3,7 @@ import {
   Download04Icon,
   SlidersHorizontalIcon,
   Tick02Icon,
+  ViewIcon,
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -23,6 +24,11 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import type { PluginPageEntry } from '@renderer/features/plugin-pages/entries'
+import { PluginSidebarOrigin } from '@renderer/features/plugin-pages/origin-badge'
+import { PAGE_ICONS } from '@renderer/features/plugin-pages/page-icons'
+import { showPluginEntry } from '@renderer/features/plugin-pages/sidebar-prefs'
+import { openPluginPageView } from '@renderer/stores/view'
 import { isWeb } from '@renderer/lib/platform'
 import { ImportLocalDialog } from './import-local'
 import { MarketplaceSignalMark } from './nav-ends'
@@ -86,6 +92,9 @@ export function HiddenPagesMenu({
   activePage,
   marketplaceSignal,
   onOpenMarketplace,
+  pluginPages = [],
+  activePluginKey = null,
+  pluginHostId = null,
 }: {
   row: ReactElement
   pages: readonly SidebarPage[]
@@ -93,12 +102,15 @@ export function HiddenPagesMenu({
   activePage: SidebarPage | null
   marketplaceSignal?: SidebarMarketplaceSignal
   onOpenMarketplace?: () => void
+  pluginPages?: readonly PluginPageEntry[]
+  activePluginKey?: string | null
+  pluginHostId?: string | null
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'plugin-pages'])
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={row} />
-      <DropdownMenuContent side="right" align="start" sideOffset={6} className="min-w-44">
+      <DropdownMenuContent side="right" align="start" sideOffset={6} className="min-w-48">
         {pages.map((page) => (
           <DropdownMenuItem
             key={page}
@@ -117,11 +129,52 @@ export function HiddenPagesMenu({
             )}
           </DropdownMenuItem>
         ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => customizeSidebar(pages[0])}>
-          <MenuGlyph icon={SlidersHorizontalIcon} />
-          {t('nav.customize')}
-        </DropdownMenuItem>
+        {pages.length > 0 && pluginPages.length > 0 && <DropdownMenuSeparator />}
+        {pluginPages.map((entry) => (
+          <DropdownMenuItem
+            key={entry.key}
+            data-sidebar-hidden-plugin={entry.key}
+            onClick={() =>
+              openPluginPageView({
+                hostId: pluginHostId,
+                pluginId: entry.pluginId,
+                pageId: entry.pageId,
+              })
+            }
+          >
+            <MenuGlyph icon={PAGE_ICONS[entry.icon]} />
+            <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+            <PluginSidebarOrigin surface={entry.surface} entryLabel={entry.label} />
+            {activePluginKey === entry.key && (
+              <Glyph icon={Tick02Icon} size={14} className="opacity-70" />
+            )}
+          </DropdownMenuItem>
+        ))}
+        {pluginPages.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            {pluginPages.map((entry) => (
+              <DropdownMenuItem
+                key={`show:${entry.key}`}
+                onClick={() => showPluginEntry(pluginHostId, entry.key)}
+              >
+                <MenuGlyph icon={ViewIcon} />
+                <span className="min-w-0 flex-1 truncate">
+                  {t('plugin-pages:sidebar.showEntry', { name: entry.label })}
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </>
+        )}
+        {pages.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => customizeSidebar(pages[0])}>
+              <MenuGlyph icon={SlidersHorizontalIcon} />
+              {t('sidebar:nav.customize')}
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

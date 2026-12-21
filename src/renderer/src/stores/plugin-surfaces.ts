@@ -6,9 +6,11 @@ import {
   pluginScriptUnsupported,
   pluginViewRevision,
   type InstalledYuyuPlugin,
+  type PluginSource,
   type PluginSetting,
   type PluginTexts,
 } from '@shared/plugins'
+import type { PluginPlatform } from '@shared/plugin-platform'
 import { hostAt } from '@renderer/lib/host'
 
 /** What a plugin that is on shows outside its own page: panes for the side panel, actions for Search. */
@@ -28,6 +30,22 @@ export interface PluginSurface {
   missing: PluginSetting[]
 }
 
+/** A plugin that is on and shows pages of its own: where they open from and who it comes from. */
+export interface PluginPagesSurface {
+  pluginId: string
+  name: string
+  title: string
+  titles: PluginTexts
+  icon: string | null
+  source: PluginSource
+  /** For a listing: `@<publisher>/<slug>`. */
+  origin: string | null
+  development: boolean
+  revision: string
+  pages: PluginPlatform['pages']
+  sidebar: PluginPlatform['sidebar']
+}
+
 /** A plugin's settings, which Search finds whether the plugin is on or not. */
 export interface PluginSettingsSurface {
   pluginId: string
@@ -41,6 +59,8 @@ export interface PluginSettingsSurface {
 interface HostSurfaces {
   /** The plugins of the host that give a pane or an action. */
   plugins: PluginSurface[]
+  /** The plugins of the host that show pages. */
+  pages: PluginPagesSurface[]
   /** The plugins of the host that declare settings. */
   settings: PluginSettingsSurface[]
   /** Whether the host has answered once; false for a host not read yet, or one that failed. */
@@ -52,7 +72,7 @@ interface PluginSurfacesStore {
   byHost: Record<string, HostSurfaces>
 }
 
-const NOT_READ: HostSurfaces = { plugins: [], settings: [], loaded: false }
+const NOT_READ: HostSurfaces = { plugins: [], pages: [], settings: [], loaded: false }
 
 export const usePluginSurfacesStore = create<PluginSurfacesStore>()(() => ({ byHost: {} }))
 
@@ -77,6 +97,31 @@ export function surfacesOf(plugins: readonly InstalledYuyuPlugin[]): PluginSurfa
         panes,
         actions,
         missing: missingSettings(plugin),
+      },
+    ]
+  })
+}
+
+/** The plugins of a host that are on and were granted their pages. */
+export function pagesOf(plugins: readonly InstalledYuyuPlugin[]): PluginPagesSurface[] {
+  return plugins.flatMap((plugin): PluginPagesSurface[] => {
+    const { contents } = plugin
+    const platform = contents.platform
+    if (!plugin.enabled || !contents.script || pluginScriptUnsupported(plugin)) return []
+    if (!platform?.pages.length || !platform.permissions.includes('yuyu.pages')) return []
+    return [
+      {
+        pluginId: plugin.id,
+        name: contents.name,
+        title: contents.title,
+        titles: contents.titles,
+        icon: contents.icon,
+        source: plugin.source,
+        origin: plugin.origin,
+        development: plugin.development,
+        revision: pluginViewRevision(plugin),
+        pages: platform.pages,
+        sidebar: platform.sidebar,
       },
     ]
   })
@@ -115,7 +160,12 @@ export function loadPluginSurfaces(hostId: string | null): Promise<void> {
         usePluginSurfacesStore.setState((s) => ({
           byHost: {
             ...s.byHost,
-            [key]: { plugins: surfacesOf(plugins), settings: settingsOf(plugins), loaded: true },
+            [key]: {
+              plugins: surfacesOf(plugins),
+              pages: pagesOf(plugins),
+              settings: settingsOf(plugins),
+              loaded: true,
+            },
           },
         }))
       },

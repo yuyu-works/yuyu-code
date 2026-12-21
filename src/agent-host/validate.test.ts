@@ -5866,4 +5866,64 @@ describe('static model provider requests', () => {
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: -1 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
   })
+
+  it('validates plugin page requests', () => {
+    const pluginId = 'p0123456789ab'
+    const instance = 'pg_0123456789abcdef0123'
+    expect(
+      posix['plugins.pageData']({
+        pluginId,
+        pageId: 'studio',
+        widthClass: 'wide',
+        params: { itemRef: 'art-1' },
+      }),
+    ).toEqual({
+      pluginId,
+      pageId: 'studio',
+      widthClass: 'wide',
+      params: { itemRef: 'art-1' },
+    })
+    rejects(() =>
+      posix['plugins.pageData']({ pluginId: 'bad', pageId: 'studio', widthClass: 'wide' }),
+    )
+    rejects(() => posix['plugins.pageData']({ pluginId, pageId: '../x', widthClass: 'wide' }))
+    rejects(() => posix['plugins.pageData']({ pluginId, pageId: 'studio', widthClass: 'huge' }))
+    rejects(() =>
+      posix['plugins.pageData']({
+        pluginId,
+        pageId: 'studio',
+        widthClass: 'wide',
+        params: { itemRef: 'https://evil.test/x' },
+      }),
+    )
+
+    expect(
+      posix['plugins.pageAction']({
+        pluginId,
+        instance,
+        revision: 2,
+        action: 'generate',
+        values: { prompt: 'cat' },
+      }),
+    ).toEqual({
+      pluginId,
+      instance,
+      revision: 2,
+      action: 'generate',
+      values: { prompt: 'cat' },
+    })
+    rejects(() =>
+      posix['plugins.pageAction']({ pluginId, instance: 'bad', revision: 1, action: 'go' }),
+    )
+    rejects(() => posix['plugins.pageAction']({ pluginId, instance, revision: 0, action: 'go' }))
+    expect(posix['plugins.pageClose']({ pluginId, instance })).toEqual({ pluginId, instance })
+    expect(posix['plugins.pageMedia']({ pluginId, instance, ref: 'pm_0123456789abcdef' })).toEqual({
+      pluginId,
+      instance,
+      ref: 'pm_0123456789abcdef',
+    })
+    rejects(() =>
+      posix['plugins.pageMedia']({ pluginId, instance, ref: 'https://example.com/a.png' }),
+    )
+  })
 })

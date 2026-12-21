@@ -19,6 +19,8 @@ import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
+import { PLATFORM_PERMISSIONS } from '@shared/plugin-platform'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
@@ -830,7 +832,7 @@ describe('the plugin API', () => {
     // Every call asks for a permission a plugin can declare.
     for (const call of Object.values(api)) {
       if (call.permission === null || call.permission === 'network') continue
-      expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(call.permission)
+      expect([...PLUGIN_PERMISSIONS, ...PLATFORM_PERMISSIONS]).toContain(call.permission)
     }
   })
 
@@ -971,7 +973,7 @@ describe('the plugin API', () => {
       api: 1,
       apiVersions: [1],
       platforms: [1, 2],
-      capabilities: ['yuyu.manifest@1'],
+      capabilities: ['yuyu.manifest@1', 'yuyu.pages@1'],
       limits: expect.objectContaining({ pages: 8, sidebar: 1 }),
       calls: Object.keys(api).sort(),
       events: ALL_PLUGIN_EVENTS,
@@ -1135,6 +1137,7 @@ describe('the sample plugin and the published types', () => {
       [
         ...PLUGIN_EVENTS,
         ...PLUGIN_VIEW_EVENTS,
+        ...PLUGIN_PAGE_EVENTS,
         ...PLUGIN_REF_EVENTS,
         PLUGIN_CHANNEL_EVENT,
         ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),

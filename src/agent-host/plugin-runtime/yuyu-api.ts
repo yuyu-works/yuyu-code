@@ -4,6 +4,7 @@
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_PLATFORMS, PLUGIN_CAPABILITIES, PLATFORM_LIMITS } from '@shared/plugin-platform'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
@@ -21,6 +22,7 @@ export const ALL_PLUGIN_EVENTS: readonly string[] = [
   ...PLUGIN_EVENTS,
   ...Object.keys(PLUGIN_HOOK_EVENTS),
   ...PLUGIN_VIEW_EVENTS,
+  ...PLUGIN_PAGE_EVENTS,
   ...PLUGIN_REF_EVENTS,
   PLUGIN_CHANNEL_EVENT,
   ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),

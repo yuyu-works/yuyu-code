@@ -261,6 +261,11 @@ export class PluginMedia {
     return copyImage(this.resolve(origin, [ref])[0]!.image)
   }
 
+  /** The WebP thumbnail of a held image, for the page that owns it to show. Never to a script. */
+  thumbnail(origin: MediaOrigin, ref: string): Uint8Array {
+    return new Uint8Array(this.resolve(origin, [ref])[0]!.image.thumbnail)
+  }
+
   /** A host job can outlive its page. Only the job may consume the frozen order, once. */
   pin(origin: MediaOrigin, refs: readonly string[], job: string): void {
     const items = this.resolve(origin, refs)

@@ -1,0 +1,104 @@
+// Where a plugin's pages open from and who it comes from, as the sidebar and a page's header
+// show them. A page or entry whose name passes for the app's own is left out here too, so one a
+// host kept from before the check never reaches the sidebar.
+
+import { useTranslation } from 'react-i18next'
+import { impersonatesSystem, isPageIcon, type PageIconName } from '@shared/plugin-pages'
+import { pluginText, type PluginTexts } from '@shared/plugins'
+import type { PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
+
+export interface PluginPageEntry {
+  /** Unique in the sidebar: the plugin's id and the entry's. */
+  key: string
+  pluginId: string
+  pageId: string
+  label: string
+  icon: PageIconName
+  surface: PluginPagesSurface
+}
+
+export function localText(texts: PluginTexts, locale: string): string {
+  return pluginText(texts, Object.values(texts)[0] ?? '', locale)
+}
+
+/** The name a plugin's page shows in the language shown; null when it passes for the app's own. */
+export function pageTitle(
+  surface: PluginPagesSurface,
+  pageId: string,
+  locale: string,
+  taken: ReadonlySet<string> = new Set(),
+): string | null {
+  const page = surface.pages.find((item) => item.id === pageId)
+  if (!page) return null
+  const title = localText(page.title, locale).trim()
+  if (!title || impersonatesSystem(title) || taken.has(title.toLowerCase())) return null
+  return title
+}
+
+/**
+ * The sidebar entries of a host's plugins, in the order the plugins were read. `taken` holds the
+ * labels of the app's own rows in the language shown; an entry with one of them is left out.
+ */
+export function pageEntries(
+  surfaces: readonly PluginPagesSurface[],
+  locale: string,
+  taken: ReadonlySet<string>,
+): PluginPageEntry[] {
+  const used = new Set(taken)
+  const out: PluginPageEntry[] = []
+  for (const surface of surfaces) {
+    for (const entry of surface.sidebar) {
+      const page = surface.pages.find((item) => item.id === entry.page)
+      if (!page) continue
+      const own = entry.title ? localText(entry.title, locale).trim() : null
+      const label = own ?? pageTitle(surface, page.id, locale, taken)
+      if (!label || impersonatesSystem(label) || taken.has(label.toLowerCase())) continue
+      // Two plugins may name their pages alike; the sidebar tells rows apart by their labels.
+      const unique = used.has(label.toLowerCase())
+        ? `${label} · ${localText(surface.titles, locale) || surface.title}`
+        : label
+      used.add(unique.toLowerCase())
+      const icon = entry.icon ?? page.icon
+      out.push({
+        key: `${surface.pluginId}:${entry.id}`,
+        pluginId: surface.pluginId,
+        pageId: page.id,
+        label: unique,
+        icon: isPageIcon(icon) ? icon : 'file',
+        surface,
+      })
+    }
+  }
+  return out
+}
+
+export type PluginSourceKind = 'market' | 'github' | 'local'
+
+export function sourceKind(surface: Pick<PluginPagesSurface, 'source'>): PluginSourceKind {
+  return surface.source.kind === 'kettu'
+    ? 'market'
+    : surface.source.kind === 'github'
+      ? 'github'
+      : 'local'
+}
+
+/** Who a plugin comes from, in a few words: never a folder's path, which stays in the tooltip. */
+export function useSourceText(): (surface: PluginPagesSurface) => { short: string; full: string } {
+  const { t } = useTranslation('plugin-pages')
+  return (surface) => {
+    const { source } = surface
+    if (source.kind === 'kettu') {
+      const publisher = /^@([^/]+)\//.exec(surface.origin ?? '')?.[1]
+      return {
+        short: t('source.market'),
+        full: publisher ? t('source.marketBy', { publisher }) : t('source.market'),
+      }
+    }
+    if (source.kind === 'github') {
+      const parts = URL.parse(source.url)?.pathname.split('/').filter(Boolean) ?? []
+      const repo = parts.slice(0, 2).join('/')
+      return { short: t('source.github'), full: repo ? `GitHub · ${repo}` : t('source.github') }
+    }
+    return { short: t('source.local'), full: t('source.localFull') }
+  }
+}

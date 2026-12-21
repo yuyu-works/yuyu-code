@@ -101,7 +101,32 @@ describe('Yuyu platform negotiation', () => {
     const preview = parseManifest(text, versions, true)
     expect(preview.platform?.permissions).toEqual(['yuyu.pages'])
     expect(preview.kettu?.permissions).toEqual([])
-    expect(() => parseManifest(text, versions)).toThrow(/yuyu\.pages@1/)
+    expect(parseManifest(text, versions).platform?.pages).toEqual(pages)
+    const profiles = pack({
+      ...base,
+      requires: ['yuyu.profiles@1'],
+      permissions: ['yuyu.profiles.use'],
+      profiles: [profile],
+    })
+    expect(() => parseManifest(profiles, versions)).toThrow(/yuyu\.profiles@1/)
+  })
+
+  it.each([
+    { pages: [{ id: 'studio', title: { en: 'Settings', 'zh-CN': '生图' } }] },
+    { pages: [{ id: 'studio', title: { en: 'Images', 'zh-CN': '登录' } }] },
+    { pages: [{ id: 'studio', title: 'Ѕign in' }] },
+    { pages: [{ id: 'studio', title: 'Images', icon: 'settings' }] },
+    { pages, sidebar: [{ id: 'nav', page: 'studio', title: { en: 'Approve' } }] },
+    { pages, sidebar: [{ id: 'nav', page: 'studio', icon: 'lock' }] },
+    { pages, sidebar: [{ id: 'nav', page: 'studio', title: { en: 'Marketplace' } }] },
+  ])('refuses a page or entry that passes for the system: %j', (declared) => {
+    const text = pack({
+      ...base,
+      requires: ['yuyu.pages@1'],
+      permissions: ['yuyu.pages'],
+      ...declared,
+    })
+    expect(() => parseManifest(text, versions, true)).toThrow()
   })
 
   it('requires a script and refuses native entry points and conflicting tools', () => {

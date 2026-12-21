@@ -255,6 +255,12 @@ import type {
   PluginViewResult,
 } from './plugin-views'
 import type {
+  PageParams,
+  PageWidthClass,
+  PluginPageActionReply,
+  PluginPageReply,
+} from './plugin-pages'
+import type {
   InstalledYuyuPlugin,
   PluginLogEntry,
   PluginPlan,
@@ -2893,6 +2899,38 @@ export interface HostContract {
     params: { pluginId: string; actionId: string }
     result: PluginViewActionResult
   }
+  // Opens a page of a plugin for this window, or reads one it holds again. The page stays the
+  // window's: another window or a paired device cannot read it, act on it or close it.
+  'plugins.pageData': {
+    params: {
+      pluginId: string
+      pageId: string
+      instance?: string
+      params?: PageParams
+      widthClass: PageWidthClass
+      cursor?: string
+    }
+    result: PluginPageReply
+  }
+  // Runs an action the window's page drew in its last revision, with the fields it drew.
+  'plugins.pageAction': {
+    params: {
+      pluginId: string
+      instance: string
+      revision: number
+      action: string
+      values?: Record<string, unknown>
+      item?: string
+    }
+    result: PluginPageActionReply
+  }
+  // The window left one of its pages.
+  'plugins.pageClose': { params: { pluginId: string; instance: string }; result: void }
+  // The thumbnail of an image the window's page holds, as a data URL; null when it holds none.
+  'plugins.pageMedia': {
+    params: { pluginId: string; instance: string; ref: string }
+    result: { dataUrl: string } | null
+  }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
   // The items a plugin's mention source offers for what was typed after the `@`. A script that
@@ -4936,6 +4974,10 @@ export const HOST_METHODS = [
   'plugins.viewData',
   'plugins.viewAction',
   'plugins.actionRun',
+  'plugins.pageData',
+  'plugins.pageAction',
+  'plugins.pageClose',
+  'plugins.pageMedia',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
@@ -5290,6 +5332,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  // To the windows showing a plugin's page: its script asked them to read it again.
+  | { type: 'plugins.pageInvalidated'; pluginId: string; page: string }
   | { type: 'plugins.permissionAsked'; ask: PluginPermissionAsk }
   | { type: 'plugins.permissionSettled'; requestId: string }
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }

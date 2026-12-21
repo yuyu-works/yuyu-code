@@ -19,20 +19,31 @@ export function PluginPermissionDialog() {
   return ask ? <PermissionCard key={ask.requestId} ask={ask} /> : null
 }
 
+const PERMISSION_ARM_MS = 500
+
 function PermissionCard({ ask }: { ask: PluginPermissionAsk }) {
   const { t } = useTranslation('marketplace')
   const host = useResolvedHostLabel(null)
   const [row] = permissionRows([ask.permission])
   const [busy, setBusy] = useState(false)
+  const [armed, setArmed] = useState(false)
   const [error, setError] = useState<string>()
   const sending = useRef(false)
+  const denyRef = useRef<HTMLButtonElement>(null)
   const remaining = ask.expiresAt - useSeconds()
+  useEffect(() => {
+    const timer = setTimeout(() => setArmed(true), PERMISSION_ARM_MS)
+    return () => clearTimeout(timer)
+  }, [ask.requestId])
+  useEffect(() => {
+    denyRef.current?.focus()
+  }, [ask.requestId])
   useEffect(() => {
     if (remaining <= 0) dismissPermission(ask.requestId)
   }, [ask, remaining])
 
   const answer = async (allow: boolean) => {
-    if (sending.current || (allow && !row)) return
+    if (sending.current || (allow && (!row || !armed))) return
     if (ask.expiresAt <= Date.now()) {
       dismissPermission(ask.requestId)
       return
@@ -88,12 +99,18 @@ function PermissionCard({ ask }: { ask: PluginPermissionAsk }) {
             {t('pluginConsent.expires', { time: countdown(remaining) })}
           </span>
           <div className="mx-sheet-foot__acts">
-            <SetButton variant="ghost" disabled={busy} onClick={() => void answer(false)}>
+            <SetButton
+              ref={denyRef}
+              autoFocus
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void answer(false)}
+            >
               {t('pluginConsent.deny')}
             </SetButton>
             <SetButton
               variant="primary"
-              disabled={busy || !row || remaining <= 0}
+              disabled={busy || !armed || !row || remaining <= 0}
               onClick={() => void answer(true)}
             >
               {t('pluginConsent.allow')}

@@ -745,6 +745,13 @@
       "crashed": "Its script was stopped after it crashed three times in a minute. Turn the plugin off and on again to start it."
     },
     "where": {
+      "sidebar": "Sidebar",
+      "page": "Plugin page",
+      "open": "Open",
+      "showInSidebar": "Show in sidebar",
+      "statusAvailable": "Available",
+      "statusHidden": "Hidden",
+      "statusDisabled": "Disabled",
       "sidePanel": "Side panel",
       "mentions": "@ menu",
       "mentionNote": "Mention one, and what it gives goes with your message",

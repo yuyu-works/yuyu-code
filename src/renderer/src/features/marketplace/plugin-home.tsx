@@ -27,6 +27,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { isPageIcon } from '@shared/plugin-pages'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   hasPermission,
@@ -43,7 +44,13 @@ import {
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Badge } from '@renderer/components/ui/badge'
 import { toast } from '@renderer/components/ui/toast'
+import { PAGE_ICONS } from '@renderer/features/plugin-pages/page-icons'
+import {
+  showPluginEntry,
+  usePluginSidebarPrefs,
+} from '@renderer/features/plugin-pages/sidebar-prefs'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
@@ -64,6 +71,7 @@ import {
   openBotEditor,
   openBotManage,
   openMarketplace,
+  openPluginPageView,
   openPluginPane,
   openSession,
   openSettingsRow,
@@ -159,12 +167,78 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const scope = useHostScope()
   const agentName = useAgentName()
   const last = useLastSession(scope.hostId)
+  const sidebarPrefs = usePluginSidebarPrefs(scope.hostId)
   const [choosing, setChoosing] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
   const syncBackend = CLOUD_SYNC ? contents.syncBackend : null
   if (!contents.script && !contents.memoryBackend && !syncBackend) return null
   const rows: ReactNode[] = []
+  const platform = contents.platform
+  if (platform && platform.pages.length > 0 && platform.permissions.includes('yuyu.pages')) {
+    const canOpenHere = plugin.enabled && scope.hostId === null
+    const selfTitle = pluginTitle(contents, locale)
+    for (const page of platform.pages) {
+      const sidebarEntry = platform.sidebar.find((entry) => entry.page === page.id)
+      const entryKey = sidebarEntry ? `${plugin.id}:${sidebarEntry.id}` : null
+      const hidden = entryKey !== null && sidebarPrefs.hidden.includes(entryKey)
+      const iconName = sidebarEntry?.icon ?? page.icon
+      const glyph = iconName && isPageIcon(iconName) ? PAGE_ICONS[iconName] : WHERE_ICON.pane
+      const place = sidebarEntry ? t('plugin.where.sidebar') : t('plugin.where.page')
+      const statusBadge = !plugin.enabled ? (
+        <Badge variant="neutral">{t('plugin.where.statusDisabled')}</Badge>
+      ) : hidden ? (
+        <Badge variant="warning">{t('plugin.where.statusHidden')}</Badge>
+      ) : (
+        <Badge variant="success">{t('plugin.where.statusAvailable')}</Badge>
+      )
+      rows.push(
+        <WhereRow
+          key={`page:${page.id}`}
+          icon={glyph}
+          place={place}
+          title={languageText(page.title, locale) || page.id}
+          note={
+            sidebarEntry && sidebarEntry.title ? languageText(sidebarEntry.title, locale) : null
+          }
+          end={
+            <span className="k-plug-where__status">
+              {statusBadge}
+              {canOpenHere && hidden && entryKey && (
+                <button
+                  type="button"
+                  className="k-plug-go"
+                  onClick={() => showPluginEntry(scope.hostId, entryKey)}
+                >
+                  {t('plugin.where.showInSidebar')}
+                </button>
+              )}
+              {canOpenHere && (
+                <button
+                  type="button"
+                  className="k-plug-go"
+                  onClick={() =>
+                    openPluginPageView({
+                      hostId: scope.hostId,
+                      pluginId: plugin.id,
+                      pageId: page.id,
+                      returnTo: {
+                        kind: 'marketplace',
+                        item: itemKey({ kind: 'plugin', id: plugin.id }),
+                        label: selfTitle,
+                      },
+                    })
+                  }
+                >
+                  {t('plugin.where.open')}
+                </button>
+              )}
+            </span>
+          }
+        />,
+      )
+    }
+  }
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
       <WhereRow
