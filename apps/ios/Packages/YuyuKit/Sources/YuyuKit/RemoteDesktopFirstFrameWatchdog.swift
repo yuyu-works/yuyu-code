@@ -1,0 +1,282 @@
+import Foundation
+import Synchronization
+
+/// Structured reason code reported when a live Remote Desktop stream renders no first frame
+/// within the watchdog deadline, matching desktop (`frame_timeout`).
+public enum RemoteDesktopFirstFrameTimeoutReason: String, Codable, Hashable, Sendable {
+  case frameTimeout = "frame_timeout"
+}
+
+/// Monotonic clock and sleep primitive injected into `RemoteDesktopFirstFrameWatchdog` so
+/// production uses `ContinuousClock` while unit tests drive exact virtual time deterministically.
+public struct RemoteDesktopWatchdogClock: Sendable {
+  public var now: @Sendable () -> Duration
+  public var sleep: @Sendable (Duration) async throws -> Void
+
+  public init(
+    now: @escaping @Sendable () -> Duration,
+    sleep: @escaping @Sendable (Duration) async throws -> Void
+  ) {
+    self.now = now
+    self.sleep = sleep
+  }
+
+  /// Production clock backed by `ContinuousClock` and `Task.sleep`.
+  public static let continuous: RemoteDesktopWatchdogClock = {
+    let origin = ContinuousClock.now
+    return RemoteDesktopWatchdogClock(
+      now: { origin.duration(to: ContinuousClock.now) },
+      sleep: { try await Task.sleep(for: $0) }
+    )
+  }()
+}
+
+/// Pure, clock-agnostic state machine for the Remote Desktop first-frame watchdog.
+///
+/// Matches the cross-platform schedule (`1.5 s` and `4.0 s` keyframe recovery nudges, then a
+/// `15.0 s` `frame_timeout` deadline) while remaining deterministic under virtual time.
+public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
+  /// How long a stream the host called ready may render no picture before ending (`15 s`).
+  public static let defaultTimeout: Duration = .seconds(15)
+  /// Offsets from arming at which keyframe recovery is requested (`1.5 s`, `4.0 s`).
+  public static let defaultKeyframeRetryOffsets: [Duration] = [
+    .milliseconds(1500),
+    .milliseconds(4000),
+  ]
+
+  public enum Phase: Equatable, Sendable {
+    case idle
+    case armed(viewerId: String, generation: Int, startedAt: Duration, nextRetryIndex: Int)
+    case satisfied(viewerId: String, generation: Int)
+    case timedOut(viewerId: String, generation: Int, reason: RemoteDesktopFirstFrameTimeoutReason)
+    case closed
+  }
+
+  public enum Event: Equatable, Sendable {
+    case requestKeyframe(viewerId: String, generation: Int, attempt: Int)
+    case timedOut(viewerId: String, generation: Int, reason: RemoteDesktopFirstFrameTimeoutReason)
+  }
+
+  public let timeout: Duration
+  public let keyframeRetryOffsets: [Duration]
+  public private(set) var phase: Phase = .idle
+  public private(set) var activeToken: UInt64 = 0
+
+  public init(
+    timeout: Duration = RemoteDesktopFirstFrameWatchdogState.defaultTimeout,
+    keyframeRetryOffsets: [Duration] = RemoteDesktopFirstFrameWatchdogState.defaultKeyframeRetryOffsets
+  ) {
+    let safeTimeout = timeout > .zero ? timeout : Self.defaultTimeout
+    self.timeout = safeTimeout
+    self.keyframeRetryOffsets = keyframeRetryOffsets
+      .filter { $0 > .zero && $0 < safeTimeout }
+      .sorted()
+  }
+
+  public var isArmed: Bool {
+    if case .armed = phase { return true }
+    return false
+  }
+
+  /// Next monotonic deadline while armed, or `nil` when idle, satisfied, timed out, or closed.
+  public var nextDeadline: Duration? {
+    guard case .armed(_, _, let startedAt, let nextRetryIndex) = phase else { return nil }
+    if nextRetryIndex < keyframeRetryOffsets.count {
+      return startedAt + keyframeRetryOffsets[nextRetryIndex]
+    }
+    return startedAt + timeout
+  }
+
+  /// Remaining delay from `now` until the next deadline, clamped to `.zero`.
+  public func remainingDelay(from now: Duration) -> Duration? {
+    guard let deadline = nextDeadline else { return nil }
+    let remaining = deadline - now
+    return remaining > .zero ? remaining : .zero
+  }
+
+  /// Arms (or re-arms after reconnect/resume) the watchdog starting at `now`.
+  @discardableResult
+  public mutating func arm(viewerId: String, generation: Int, at now: Duration) -> UInt64 {
+    activeToken &+= 1
+    phase = .armed(viewerId: viewerId, generation: generation, startedAt: now, nextRetryIndex: 0)
+    return activeToken
+  }
+
+  /// Cancels the armed countdown once a first frame is rendered.
+  ///
+  /// When `viewerId` or `generation` is provided, a mismatched call is ignored so a late frame
+  /// from an earlier session cannot disarm a newer attempt.
+  @discardableResult
+  public mutating func markFirstFrameReceived(viewerId: String? = nil, generation: Int? = nil) -> Bool {
+    guard case .armed(let armedViewerId, let armedGeneration, _, _) = phase else { return false }
+    if let viewerId, viewerId != armedViewerId { return false }
+    if let generation, generation != armedGeneration { return false }
+    activeToken &+= 1
+    phase = .satisfied(viewerId: armedViewerId, generation: armedGeneration)
+    return true
+  }
+
+  /// Closes and clears any armed countdown so no further retries or timeouts can fire.
+  public mutating func close() {
+    activeToken &+= 1
+    phase = .closed
+  }
+
+  /// Evaluates all deadlines reached at or before `now` and returns the actions to perform.
+  public mutating func poll(
+    at now: Duration,
+    token: UInt64? = nil,
+    canRequestKeyframe: Bool = true,
+    canTimeout: Bool = true
+  ) -> [Event] {
+    if let token, token != activeToken { return [] }
+    guard case .armed(let viewerId, let generation, let startedAt, var nextRetryIndex) = phase else {
+      return []
+    }
+
+    var events: [Event] = []
+    while nextRetryIndex < keyframeRetryOffsets.count {
+      let retryDeadline = startedAt + keyframeRetryOffsets[nextRetryIndex]
+      guard now >= retryDeadline else { break }
+      nextRetryIndex += 1
+      if canRequestKeyframe {
+        events.append(.requestKeyframe(viewerId: viewerId, generation: generation, attempt: nextRetryIndex))
+      }
+    }
+
+    if nextRetryIndex >= keyframeRetryOffsets.count, now >= startedAt + timeout {
+      activeToken &+= 1
+      if canTimeout {
+        phase = .timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout)
+        events.append(.timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout))
+      } else {
+        phase = .idle
+      }
+    } else {
+      phase = .armed(
+        viewerId: viewerId,
+        generation: generation,
+        startedAt: startedAt,
+        nextRetryIndex: nextRetryIndex
+      )
+    }
+
+    return events
+  }
+}
+
+/// Clock-injectable `@MainActor` runner driving `RemoteDesktopFirstFrameWatchdogState` for a
+/// Remote Desktop viewer stream.
+@MainActor
+public final class RemoteDesktopFirstFrameWatchdog {
+  public private(set) var state: RemoteDesktopFirstFrameWatchdogState
+  private let clock: RemoteDesktopWatchdogClock
+  private let activeTask = Mutex<Task<Void, Never>?>(nil)
+  private var taskToken: UInt64 = 0
+
+  public init(
+    timeout: Duration = RemoteDesktopFirstFrameWatchdogState.defaultTimeout,
+    keyframeRetryOffsets: [Duration] = RemoteDesktopFirstFrameWatchdogState.defaultKeyframeRetryOffsets,
+    clock: RemoteDesktopWatchdogClock = .continuous
+  ) {
+    self.state = RemoteDesktopFirstFrameWatchdogState(
+      timeout: timeout,
+      keyframeRetryOffsets: keyframeRetryOffsets
+    )
+    self.clock = clock
+  }
+
+  nonisolated deinit {
+    activeTask.withLock { $0 }?.cancel()
+  }
+
+  public var phase: RemoteDesktopFirstFrameWatchdogState.Phase { state.phase }
+  public var isArmed: Bool { state.isArmed }
+
+  /// Starts or restarts the first-frame countdown for `(viewerId, generation)`.
+  public func arm(
+    viewerId: String,
+    generation: Int,
+    isStillValid: @escaping @MainActor () -> Bool = { true },
+    canRequestKeyframe: @escaping @MainActor () -> Bool = { true },
+    canTimeout: @escaping @MainActor () -> Bool = { true },
+    onRequestKeyframe: @escaping @MainActor () -> Void,
+    onTimeout: @escaping @MainActor (RemoteDesktopFirstFrameTimeoutReason) -> Void
+  ) {
+    cancelActiveTask()
+    let token = state.arm(viewerId: viewerId, generation: generation, at: clock.now())
+    taskToken = token
+    let nextTask = Task { @MainActor [weak self] in
+      defer {
+        if let self, self.taskToken == token {
+          self.activeTask.withLock { $0 = nil }
+        }
+      }
+      while !Task.isCancelled {
+        guard let self, self.state.activeToken == token,
+          let delay = self.state.remainingDelay(from: self.clock.now())
+        else { return }
+        if delay > .zero {
+          do {
+            try await self.clock.sleep(delay)
+          } catch {
+            return
+          }
+        }
+        guard !Task.isCancelled, self.state.activeToken == token else { return }
+        guard isStillValid() else {
+          self.close()
+          return
+        }
+        let previousPhase = self.state.phase
+        let events = self.state.poll(
+          at: self.clock.now(),
+          token: token,
+          canRequestKeyframe: canRequestKeyframe(),
+          canTimeout: canTimeout()
+        )
+        for event in events {
+          guard !Task.isCancelled else { return }
+          switch event {
+          case .requestKeyframe:
+            onRequestKeyframe()
+          case .timedOut(_, _, let reason):
+            onTimeout(reason)
+          }
+        }
+        if delay == .zero && self.state.phase == previousPhase {
+          return
+        }
+      }
+    }
+    activeTask.withLock { $0 = nextTask }
+  }
+
+  /// Records that a first frame was rendered, cancelling any pending retry or timeout timer.
+  @discardableResult
+  public func markFirstFrameReceived(viewerId: String? = nil, generation: Int? = nil) -> Bool {
+    if state.markFirstFrameReceived(viewerId: viewerId, generation: generation) {
+      cancelActiveTask()
+      return true
+    }
+    if viewerId == nil && generation == nil {
+      cancelActiveTask()
+    }
+    return false
+  }
+
+  /// Cancels any active timer and clears watchdog state so no further callbacks fire.
+  public func close() {
+    cancelActiveTask()
+    state.close()
+  }
+
+  private func cancelActiveTask() {
+    let previous = activeTask.withLock { current -> Task<Void, Never>? in
+      let existing = current
+      current = nil
+      return existing
+    }
+    previous?.cancel()
+  }
+}
