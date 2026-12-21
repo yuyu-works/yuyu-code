@@ -19,12 +19,10 @@ import { Trans } from '@renderer/components/trans'
 import { botOpeningPrompt } from '@shared/bot-prompts'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
-import { LOCALES } from '@shared/locale' // yuyu: recognize stored turn failure headings
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
   isYuyuDividerEvent,
-  localizeTurnFailedTitle,
   parseAgyInlineWarning,
   sessionReportFrom,
   turnFailedNoticeState,
@@ -41,7 +39,7 @@ import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answ
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dayTime } from '@renderer/features/routines/model'
 import { PANEL } from './helpers'
-import { i18n } from '@renderer/lib/i18n'
+import { localizeTurnFailureNoticeTitle } from '@renderer/lib/turn-failure'
 import { cn } from '@renderer/lib/utils'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -446,9 +444,6 @@ export const SessionMessageEntry = memo(function SessionMessageEntry({
 
 const NOTICE_ICON = { info: InformationCircleIcon, warning: Alert02Icon, error: AlertCircleIcon }
 
-// yuyu: match only the built-in headings, including ones saved in a previous language.
-const TURN_FAILURE_TITLES = LOCALES.map((lng) => i18n.t('yuyu:turnFailure.generic', { lng }))
-
 export const NoticeEntry = memo(function NoticeEntry({
   sessionId,
   entryId,
@@ -466,7 +461,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       : null,
   )
   if (!entry || entry.dismissed) return null
-  const title = localizeTurnFailedTitle(entry, TURN_FAILURE_TITLES, t('turnFailure.generic'))
+  const title = localizeTurnFailureNoticeTitle(entry, t('turnFailure.generic'))
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (
       <RecoveredTurnFailedNotice
@@ -545,7 +540,7 @@ export const NoticeEntry = memo(function NoticeEntry({
         <FailedTurnActions
           sessionId={sessionId}
           entryId={entryId}
-          error={entry.description ? `${entry.title}\n${entry.description}` : entry.title}
+          error={entry.description ? `${title}\n${entry.description}` : title}
         />
       )}
       {entry.cause === 'protocol_conversion_failed' && (
