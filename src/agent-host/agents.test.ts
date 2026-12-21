@@ -1,9 +1,10 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import JSZip from 'jszip'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -12,6 +13,7 @@ import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agen
 import { readInstall, removeStaleInstalls, removeStalePartials } from './adapter-install'
 import { INSTALL_FOLDER, ROOT_MARKER } from './agent-install-roots'
 import { AGENT_TIMINGS, agentError, AgentManager, type AgentManagerDeps } from './agents'
+import { installArchive } from './archive-install'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
 import {
   AgentRequestError,
@@ -20,7 +22,7 @@ import {
   type ConnectionHooks,
   type SessionOptions,
 } from './connection'
-import type { Env } from './find-command'
+import { isExecutableFile, type Env } from './find-command'
 import { formatCommand } from './quote'
 import { TextRing } from './ring'
 import { setLocale } from './i18n'
@@ -323,6 +325,107 @@ describe('agent install location', () => {
     await agents.uninstall('fast-agent')
     expect(await readUvxVersion(root, 'fast-agent')).toBeNull()
     expect(await readFile(notes, 'utf8')).toBe('keep')
+  })
+
+  async function cursorArchive() {
+    const { root } = await windowsFolder()
+    const version = '2026.11.13'
+    const executable = process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent'
+    const cmd = './' + path.join('dist-package', executable)
+    const dir = path.join(root, 'cursor', version)
+    const dist = path.join(dir, 'dist-package')
+    const file = path.join(dir, cmd)
+    const record = {
+      version,
+      cmd,
+      url: 'https://example.org/cursor.zip',
+      sha256: '1'.repeat(64),
+      installedAt: 1,
+    }
+    await mkdir(dist, { recursive: true })
+    await writeFile(file, 'old', { mode: 0o755 })
+    await writeFile(path.join(dir, 'installed.json'), JSON.stringify(record))
+    const settings = makeSettings({ agentInstall: { location: root, previous: [] } })
+    const { agents, program } = await createManager({
+      catalog: [CURSOR],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version }),
+    })
+    onTestFinished(() => agents.stopAll())
+    const zip = new JSZip()
+    zip.file('dist-package/' + executable, 'new', { unixPermissions: 0o100755 })
+    const data = await zip.generateAsync({ type: 'base64', platform: 'UNIX' })
+    const install = () =>
+      installArchive({
+        root,
+        agentId: 'cursor',
+        version,
+        cmd,
+        url: 'data:application/zip;base64,' + data,
+        env: {},
+        platform: process.platform,
+        timeoutMs: 10000,
+      })
+    const hasInstall = () => agents['hasInstall'](agents['slot']('cursor').h, version)
+    return { root, dir, dist, file, record, settings, agents, install, hasInstall }
+  }
+
+  it('reinstalls the same Cursor archive beside a legacy folder after uninstall', async () => {
+    const { root, dir, dist, agents, install, record, hasInstall } = await cursorArchive()
+    await agents.uninstall('cursor')
+    expect(await readdir(dist)).toEqual([])
+    const next = await install()
+    expect(next.dir).toBe(dir + '~' + next.installedAt)
+    expect(await readdir(dist)).toEqual([])
+    expect(await hasInstall()).toBe(true)
+    const detected = await detectAgent(CURSOR, {
+      platform: process.platform,
+      env: {},
+      nodeRuntime: { command: process.execPath, env: {} },
+      node: { nodePath: null, nodeVersion: null, npmPath: null },
+      binaryOverride: null,
+      adaptersDir: root,
+      versions: { wanted: record.version },
+      isExecutable: (file) => isExecutableFile(file, process.platform),
+    })
+    expect(detected).toMatchObject({
+      state: 'available',
+      release: { dir: next.dir },
+      spec: { command: path.join(next.dir, record.cmd) },
+    })
+    expect((await install()).dir).toBe(next.dir)
+  })
+
+  it('finishes an interrupted archive uninstall without removing personal files', async () => {
+    const { dir, dist, file, record, agents } = await cursorArchive()
+    const helper = path.join(dist, 'helper.js')
+    const entries = [path.relative(dir, file), path.relative(dir, helper), 'dist-package']
+    await writeFile(path.join(dir, 'installed.json'), JSON.stringify({ ...record, entries }))
+    await writeFile(helper, 'installed helper')
+    await writeFile(path.join(dist, 'notes.txt'), 'keep')
+    await rm(file)
+    await agents.uninstall('cursor')
+    expect(await readdir(dir)).toEqual(['dist-package'])
+    expect(await readdir(dist)).toEqual(['notes.txt'])
+  })
+
+  it('ignores an unusable archive in a previous location and replaces it alongside', async () => {
+    const { root, dir, dist, file, settings, install, hasInstall, record } = await cursorArchive()
+    settings.agentInstall = { location: null, previous: [root] }
+    expect(await hasInstall()).toBe(true)
+    if (process.platform !== 'win32') {
+      await chmod(file, 0o644)
+      expect.soft(await hasInstall()).toBe(false)
+    }
+    await rm(file)
+    expect.soft(await hasInstall()).toBe(false)
+    await writeFile(path.join(dist, 'notes.txt'), 'keep')
+    settings.agentInstall = { location: root, previous: [] }
+    const next = await install()
+    expect(next.dir).not.toBe(dir)
+    expect(await readFile(path.join(next.dir, record.cmd), 'utf8')).toBe('new')
+    expect(await readFile(path.join(dist, 'notes.txt'), 'utf8')).toBe('keep')
   })
 
   it('preserves personal files inside and beside an archive version on uninstall', async () => {

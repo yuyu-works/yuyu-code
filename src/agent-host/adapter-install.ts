@@ -116,12 +116,11 @@ export async function binEntry(dir: string, packageName: string): Promise<string
 export async function recordedVersion(
   dir: string,
   record: { version: string; installedAt: number },
-  alongside = false,
 ): Promise<boolean> {
   const { version, installedAt } = record
   const name = path.basename(dir)
   if (!isVersion(version) || !Number.isSafeInteger(installedAt) || installedAt <= 0) return false
-  if (name !== version && !(alongside && name === `${version}~${installedAt}`)) return false
+  if (name !== version && name !== `${version}~${installedAt}`) return false
   try {
     return (
       (await lstat(path.dirname(dir))).isDirectory() &&
@@ -139,11 +138,7 @@ export async function readInstall(
   packageName: string,
 ): Promise<InstalledAdapter | null> {
   const record = await readJson(path.join(dir, INSTALLED_FILE))
-  if (
-    !isRecord(record) ||
-    record.package !== packageName ||
-    !(await recordedVersion(dir, record, true))
-  )
+  if (!isRecord(record) || record.package !== packageName || !(await recordedVersion(dir, record)))
     return null
   const entry = await binEntry(dir, packageName)
   if (!entry) return null

@@ -196,6 +196,7 @@ import {
 import {
   installArchive,
   listArchiveInstalls,
+  listArchiveRecords,
   programPath,
   removeArchive,
   removeStaleArchives,
@@ -3378,7 +3379,7 @@ export class AgentManager {
       } else if (launch.kind === 'uvx') {
         await removeUvxVersion(root, id)
       } else if (installs?.archive) {
-        for (const install of await listArchiveInstalls(root, id)) await removeArchive(install)
+        for (const install of await listArchiveRecords(root, id)) await removeArchive(install)
       }
     }
     // What the stopped processes reported belongs to the install that is gone.

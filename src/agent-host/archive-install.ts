@@ -41,7 +41,7 @@ import {
   removeTree,
   renameWithRetry,
 } from './adapter-install'
-import type { Env } from './find-command'
+import { isExecutableFile, type Env } from './find-command'
 import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
 import { proxyFetch } from './proxy-fetch'
@@ -1733,8 +1733,8 @@ async function isFile(file: string): Promise<boolean> {
   }
 }
 
-/** The archive installs for an agent, oldest first; a directory without its record is no install. */
-export async function listArchiveInstalls(
+/** Uninstall can resume from a record even after the program itself has gone. */
+export async function listArchiveRecords(
   root: string,
   agentId: AgentId,
 ): Promise<InstalledArchive[]> {
@@ -1746,6 +1746,24 @@ export async function listArchiveInstalls(
       .map((name) => readRecord(path.join(agentDir, name))),
   )
   return found.filter((install) => install !== null).sort((a, b) => a.installedAt - b.installedAt)
+}
+
+/** Only runnable copies can satisfy an update or serve as a fallback. */
+export async function listArchiveInstalls(
+  root: string,
+  agentId: AgentId,
+): Promise<InstalledArchive[]> {
+  const records = await listArchiveRecords(root, agentId)
+  const runnable = await Promise.all(
+    records.map(async ({ dir, cmd }) => {
+      try {
+        return await isExecutableFile(programPath(dir, cmd, process.platform), process.platform)
+      } catch {
+        return false
+      }
+    }),
+  )
+  return records.filter((_, index) => runnable[index])
 }
 
 /**
@@ -1773,7 +1791,11 @@ export async function removeArchive(install: InstalledArchive): Promise<void> {
   if (!/^[a-f0-9]{64}$/i.test(current.sha256)) return
   const { dir } = current
   const file = programPath(dir, current.cmd, process.platform)
-  if (!(await isFile(file))) return
+  const program = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  if (program && !program.isFile() && !program.isSymbolicLink()) return
   // Match the on-disk tree instead of treating paths in a record as deletion targets.
   // Old records name only the program. Leave anything else in its folder alone.
   const owned = new Set(current.entries ?? [path.relative(dir, file)])
@@ -1797,6 +1819,9 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
   const p = platformPath(options.platform)
   const agentDir = p.join(root, agentId)
   await mkdir(agentDir, { recursive: true })
+  const installs = await listArchiveInstalls(root, agentId)
+  const current = installs.findLast((install) => install.version === options.version)
+  if (current) return current
   await removeStalePartials(agentDir, options.timeoutMs)
   const partial = p.join(agentDir, `${PARTIAL_PREFIX}${randomBytes(6).toString('hex')}`)
   const file = `${partial}.download`
@@ -1839,17 +1864,20 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
       ...(options.bare ? { bare: true as const } : {}),
       installedAt: Date.now(),
     }
-    await writeFile(path.join(partial, INSTALLED_FILE), `${JSON.stringify(record, null, 2)}\n`)
-    const target = p.join(agentDir, options.version)
-    const existing = await lstat(target).catch(() => null)
-    if (existing) {
-      const current = await readRecord(target)
-      if (current?.version === options.version) {
-        await removeTree(partial)
-        return current
-      }
-      throw new Error(t('files.alreadyExists', { path: target }))
+    // A legacy uninstall can leave an empty subfolder or files it could not identify.
+    // Never replace the old directory, even when it looks empty.
+    const base = p.join(agentDir, options.version)
+    let target = base
+    while (
+      await lstat(target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+    ) {
+      if (target !== base) record.installedAt++
+      target = `${base}~${record.installedAt}`
     }
+    await writeFile(path.join(partial, INSTALLED_FILE), `${JSON.stringify(record, null, 2)}\n`)
     await renameWithRetry(partial, target, options.platform)
     const installed = await readRecord(target)
     if (installed?.version !== options.version) {
