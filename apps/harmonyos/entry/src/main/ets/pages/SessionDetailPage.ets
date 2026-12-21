@@ -2103,8 +2103,8 @@ export struct SessionDetailPage {
             pluginMentionGroups: this.pluginMentionGroups,
             mentionSearching: this.mentionSearching,
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs, true),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
+              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {

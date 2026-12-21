@@ -11,6 +11,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import {
   handoverMessageOf,
+  isDraftEmpty,
   normalizeLoadedDraft,
   serializeDraftForStorage,
   visibleHeldCards,
@@ -91,7 +92,7 @@ function makeUserEntry(id, text, at, deviceId = 'dev-harmony', extra = {}) {
   };
 }
 
-function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {} } = {}) {
+function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, onWriteDraft = null } = {}) {
   const rawAppStore = readFileSync(
     new URL('../main/ets/state/AppStore.ets', import.meta.url),
     'utf8',
@@ -112,11 +113,15 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {} } 
     withThread,
     HostCallError,
     HostSessions,
+    LiveHost: { forgetHost: async () => {} },
     normalizeLoadedDraft,
     SessionSendCoordinator,
     showAppToast: () => {},
     askLinkConfirmation: () => true,
     writeAppearancePref: () => {},
+    writeStoredStringListPref: () => {},
+    HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'hostOrder', flatProjectOrder: 'flatProjectOrder', folds: 'folds' },
+    homeHostFoldKey: (id) => `host:${id}`,
     APPEARANCE_KEY_HOST_FILTER: 'hostFilter',
     APPEARANCE_KEY_HOME_BOT_ORDER: 'homeBotOrder',
     APPEARANCE_KEY_STAR_RECORD: 'starRecord',
@@ -126,7 +131,13 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {} } 
       return saved ? JSON.parse(JSON.stringify(saved)) : { text: '', held: [] };
     },
     writeDraft: async (id, draft) => {
-      persisted.set(id, JSON.parse(JSON.stringify(serializeDraftForStorage(draft))));
+      if (onWriteDraft) await onWriteDraft(id, draft);
+      const clean = serializeDraftForStorage(draft);
+      if (isDraftEmpty(clean)) {
+        persisted.delete(id);
+      } else {
+        persisted.set(id, JSON.parse(JSON.stringify(clean)));
+      }
     },
     listModelProviders: async () => [],
     listAllAgentProviders: async () => ({}),
@@ -848,4 +859,329 @@ test('YuyuSessionText provides English and Chinese copy for handover, slow wait,
 
   assert.match(connectionDroppedUnansweredText('en', 'Mac Studio'), /Mac Studio/);
   assert.match(connectionDroppedUnansweredText('zh-CN', 'Mac Studio'), /Mac Studio/);
+});
+
+// ---------------------------------------------------------------------------
+// 3. Regression tests for review findings on #576
+// ---------------------------------------------------------------------------
+
+test('AppStore: lost-connection error clears live readiness before persistDraft so follow-up send never duplicate-sends against stale thread', async (t) => {
+  let blockNextPersist = null;
+  let activePersistGate = null;
+  const h = createAppStoreHarness({
+    onWriteDraft: async () => {
+      if (blockNextPersist) {
+        activePersistGate = blockNextPersist;
+        blockNextPersist = null;
+        await activePersistGate.promise;
+      }
+    },
+  });
+  t.after(() => h.store.closeConnections());
+
+  await h.store.openSession(h.fullSessionId);
+  h.store.setDraft(h.fullSessionId, 'First message');
+
+  const snapshotGate = deferred();
+  let queueCount = 0;
+  h.setRpcHandler((req, client) => {
+    if (req.method === 'sessions.queue') {
+      queueCount++;
+      if (queueCount === 1) {
+        blockNextPersist = deferred();
+        return Promise.reject(new Error('host_restarted'));
+      }
+      client.receive({ type: 'response', id: req.id, result: { itemId: null } });
+      return true;
+    }
+    if (req.method === 'sessions.snapshot') {
+      return snapshotGate.promise.then(() => {
+        client.receive({
+          type: 'response',
+          id: req.id,
+          result: makeSnapshot(h.rawSessionId, {
+            agentId: 'claude',
+            status: 'running',
+            seq: 1,
+            entries: [
+              makeUserEntry('u:1', 'Initial question', 1_700_000_000_000),
+              makeUserEntry('u:2', 'First message', Date.now()),
+            ],
+          }),
+        });
+        return true;
+      });
+    }
+    return false;
+  });
+
+  const p1 = h.store.sendMessage(h.fullSessionId, 'First message', 'send', [], true);
+  await flushMicrotasks(20);
+
+  // Before persistDraft finishes, live readiness MUST already be cleared so nothing flushes on stale thread.
+  assert.equal(h.store.isLive(h.fullSessionId), false, 'readySession must be cleared synchronously before persistDraft');
+
+  // Calling flushHeld or sending while persistDraft & resync snapshot are in flight must not duplicate M1.
+  await h.store.flushHeld(h.fullSessionId);
+  const p2WhileResyncing = await h.store.sendMessage(h.fullSessionId, 'Second message', 'send', [], false);
+  assert.equal(p2WhileResyncing, false, 'cannot flush or send against stale thread while resync snapshot is pending');
+
+  const sentBeforeSnapshot = h.rpcCalls
+    .filter((c) => c.method === 'sessions.queue')
+    .map((c) => c.params.content[0].text);
+  assert.deepEqual(sentBeforeSnapshot, ['First message'], 'must not resend First message before fresh snapshot');
+
+  if (activePersistGate) activePersistGate.resolve();
+  else if (blockNextPersist) blockNextPersist.resolve();
+  snapshotGate.resolve();
+  await p1;
+  await flushMicrotasks(30);
+
+  // Fresh snapshot settled M1 as arrived without duplicating it, and subsequent send works normally.
+  assert.equal(h.store.activeDraft.held.length, 0);
+  assert.equal(await h.store.sendMessage(h.fullSessionId, 'Second message', 'send', [], false), true);
+  const allSent = h.rpcCalls
+    .filter((c) => c.method === 'sessions.queue')
+    .map((c) => c.params.content[0].text);
+  assert.deepEqual(allSent, ['First message', 'Second message'], 'First message must not be sent twice');
+
+  // Coordinator-level check: even if an adapter keeps isLive()=true during persistDraft,
+  // pendingResync blocks flushHeld from checking SentMark against stale rawThread until a live snapshot arrives.
+  let cDraft = { text: 'First message', held: [] };
+  let cRaw = { entries: [makeUserEntry('u:1', 'Init', 1_700_000_000_000)], queue: [], agentId: 'claude' };
+  const cPersistGate = deferred();
+  let holdNextPersist = false;
+  const cSent = [];
+  let cSeq = 0;
+  const coord = new SessionSendCoordinator({
+    now: () => 1_700_000_010_000,
+    nextId: () => `c-${++cSeq}`,
+    isLive: () => true,
+    canSend: () => true,
+    isRunning: () => false,
+    hasOptimistic: () => false,
+    ownDeviceId: () => 'dev-harmony',
+    rawThread: () => cRaw,
+    loadDraft: () => cDraft,
+    updateDraft: (_sid, next) => { cDraft = next; },
+    persistDraft: async () => {
+      if (holdNextPersist) {
+        holdNextPersist = false;
+        await cPersistGate.promise;
+      }
+      return true;
+    },
+    clearIssue: () => {},
+    setIssue: () => {},
+    putBackDraft: () => {},
+    beginOptimistic: () => {},
+    rollbackOptimistic: () => {},
+    sendSwitchAgent: async () => {},
+    sendQueue: async (_sid, text) => {
+      cSent.push(text);
+      if (cSent.length === 1) {
+        holdNextPersist = true;
+        throw new Error('host_restarted');
+      }
+      return null;
+    },
+    sendNow: async () => {},
+    lateDelayMs: -1,
+  });
+
+  const cp1 = coord.send('h1/s1', { text: cDraft.text, fromDraft: true });
+  await flushMicrotasks(15);
+  // Follow-up send queues M2 behind M1 and calls flushHeld, which MUST NOT resend M1 on stale cRaw.
+  const cp2 = coord.send('h1/s1', { text: 'Second message', fromDraft: false });
+  await flushMicrotasks(15);
+  assert.deepEqual(cSent, ['First message'], 'pendingResync must block stale-thread flushHeld during persistDraft');
+
+  cPersistGate.resolve();
+  await Promise.all([cp1, cp2]);
+
+  // Now fresh snapshot arrives containing First message -> settles M1 as arrived and sends Second message once.
+  cRaw = {
+    entries: [
+      makeUserEntry('u:1', 'Init', 1_700_000_000_000),
+      makeUserEntry('u:2', 'First message', 1_700_000_010_050),
+    ],
+    queue: [],
+    agentId: 'claude',
+  };
+  coord.onThreadUpdated('h1/s1', [], true);
+  await coord.flushHeld('h1/s1');
+  assert.deepEqual(cSent, ['First message', 'Second message']);
+  assert.equal(cDraft.held.length, 0);
+});
+
+test('AppStore: sending with attachments clears persisted draft attachments, releases tiles, and avoids double putBack on persist failure', async (t) => {
+  // Part A: successful send clears draft.attachments in memory and storage and calls releaseTiles.
+  {
+    const h = createAppStoreHarness();
+    t.after(() => h.store.closeConnections());
+    await h.store.openSession(h.fullSessionId);
+
+    const att = {
+      id: 'att-1',
+      type: 'image',
+      name: 'shot.png',
+      mimeType: 'image/png',
+      size: 123,
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    };
+    const box = h.store.attachmentBox(h.fullSessionId, h.hostId);
+    const releasedUris = [];
+    box.host.releaseLocalUri = (uri) => releasedUris.push(uri);
+    box.replaceRecords([att]);
+    box.items[0].localUri = 'file://temp/shot.png';
+    h.store.setDraft(h.fullSessionId, 'Check screenshot');
+    assert.equal(h.store.drafts.get(h.fullSessionId)?.attachments?.length, 1);
+
+    const ok = await h.store.sendMessage(h.fullSessionId, 'Check screenshot', 'send', [], true);
+    assert.equal(ok, true);
+    await flushMicrotasks(20);
+
+    assert.equal(box.items.length, 0);
+    assert.equal(h.store.drafts.get(h.fullSessionId)?.attachments?.length ?? 0, 0, 'in-memory draft must not retain sent attachments');
+    assert.equal(h.persisted.get(h.fullSessionId), undefined, 'persisted draft must be cleared after send');
+    assert.deepEqual(releasedUris, ['file://temp/shot.png'], 'taken attachment tiles must be released after send');
+  }
+
+  // Part B: offline persistDraft failure restores each attachment tile only once (no duplicate putBack).
+  {
+    let failWrite = false;
+    const h = createAppStoreHarness({
+      onWriteDraft: async () => {
+        if (failWrite) throw new Error('disk full');
+      },
+    });
+    t.after(() => h.store.closeConnections());
+    await h.store.openSession(h.fullSessionId);
+
+    const att = {
+      id: 'att-2',
+      type: 'image',
+      name: 'retry.png',
+      mimeType: 'image/png',
+      size: 456,
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    };
+    const box = h.store.attachmentBox(h.fullSessionId, h.hostId);
+    box.addRecord(att);
+    h.store.setDraft(h.fullSessionId, 'Offline with photo');
+
+    h.disconnect();
+    failWrite = true;
+    const ok = await h.store.sendMessage(h.fullSessionId, 'Offline with photo', 'send', [], true);
+    assert.equal(ok, false);
+    assert.equal(box.items.length, 1, 'failed offline persist must not duplicate restored attachment tiles');
+    assert.equal(h.store.activeDraft.text, 'Offline with photo');
+  }
+});
+
+test('ComposerBar/SessionDetailPage prompt suggestion Send now passes fromDraft=false and sends with empty draft', async (t) => {
+  const composerSource = readFileSync(
+    new URL('../main/ets/components/ComposerBar.ets', import.meta.url),
+    'utf8',
+  );
+  const pageSource = readFileSync(
+    new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url),
+    'utf8',
+  );
+
+  // ComposerBar.sendSuggestionNow must guard handingOver and pass fromDraft=false so suggestion text is not ignored.
+  const suggestionFn = composerSource.match(/private async sendSuggestionNow\(\): Promise<void> \{[\s\S]*?\n  \}/);
+  assert.ok(suggestionFn, 'sendSuggestionNow method should exist');
+  assert.match(suggestionFn[0], /this\.draft\.handingOver/, 'sendSuggestionNow must guard handingOver');
+  assert.match(suggestionFn[0], /this\.onSend\(accepted,\s*'send',\s*\[\],\s*false\)/, 'sendSuggestionNow must pass fromDraft=false');
+  assert.match(
+    pageSource,
+    /onSend:\s*\(text:\s*string,\s*action:\s*'send' \| 'now' \| 'deny',\s*refs:\s*ContentRefItem\[\],\s*fromDraft:\s*boolean\s*=\s*true\):\s*Promise<boolean>\s*=>\s*\r?\n\s*this\.store\.sendMessage\(this\.sessionId,\s*text,\s*action,\s*refs,\s*fromDraft\)/,
+    'SessionDetailPage must forward fromDraft to store.sendMessage',
+  );
+
+  // Runtime check: AppStore.sendMessage(..., fromDraft=false) sends explicit suggestion text even when draft is empty.
+  const h = createAppStoreHarness();
+  t.after(() => h.store.closeConnections());
+  await h.store.openSession(h.fullSessionId);
+  assert.equal(h.store.activeDraft.text, '');
+
+  const ok = await h.store.sendMessage(h.fullSessionId, 'Run the unit tests now', 'send', [], false);
+  assert.equal(ok, true);
+  const queueCalls = h.rpcCalls.filter((c) => c.method === 'sessions.queue');
+  assert.equal(queueCalls.length, 1);
+  assert.deepEqual(queueCalls[0].params.content, [{ type: 'text', text: 'Run the unit tests now' }]);
+});
+
+test('AppStore: deleting a session or removing a host clears persisted switchTo, draft, and coordinator state', async (t) => {
+  // Part A: session.removed clears staged switchTo, pending draft timer, persisted DraftStore record, and ignores late ack.
+  {
+    const h = createAppStoreHarness();
+    t.after(() => h.store.closeConnections());
+    await h.store.openSession(h.fullSessionId);
+
+    h.store.stageSessionSwitch(h.fullSessionId, 'codex');
+    h.store.setDraft(h.fullSessionId, 'Draft to be deleted');
+    await flushMicrotasks(15);
+    assert.equal(h.persisted.get(h.fullSessionId)?.switchTo?.agentId, 'codex');
+
+    const switchGate = deferred();
+    h.setRpcHandler((req, client) => {
+      if (req.method === 'sessions.switchAgent') {
+        return switchGate.promise.then(() => {
+          client.receive({ type: 'response', id: req.id, result: { ok: true } });
+          return true;
+        });
+      }
+      return false;
+    });
+    const inFlight = h.store.switchSessionAgent(
+      h.fullSessionId, 'codex', 'Draft to be deleted', {}, false, [], undefined, true,
+    );
+    await flushMicrotasks(10);
+
+    // Session is removed while handover is in flight.
+    h.client.receive({ type: 'event', event: { type: 'session.removed', sessionId: h.rawSessionId } });
+    await flushMicrotasks(15);
+
+    assert.equal(h.store.drafts.has(h.fullSessionId), false, 'in-memory draft must be cleared on session.removed');
+    assert.equal(h.persisted.get(h.fullSessionId), undefined, 'persisted switchTo/draft must be deleted on session.removed');
+    assert.equal(h.store.draftTimers.has(h.fullSessionId), false, 'pending draft write timer must be cancelled');
+
+    // Late response for the removed session must not resurrect switchTo or mark switchedSessions.
+    switchGate.resolve();
+    await inFlight;
+    await flushMicrotasks(15);
+    assert.equal(h.store.drafts.has(h.fullSessionId), false);
+    assert.equal(h.persisted.get(h.fullSessionId), undefined);
+    assert.equal(h.store.sendCoordinator.isSwitched(h.fullSessionId), false);
+  }
+
+  // Part B: removeHost clears persisted switchTo/drafts for both active and background sessions on that host.
+  {
+    const h = createAppStoreHarness();
+    t.after(() => h.store.closeConnections());
+    const otherSessionId = `${h.hostId}/s2`;
+    await h.store.openSession(h.fullSessionId);
+    h.store.stageSessionSwitch(h.fullSessionId, 'codex');
+    h.store.stageSessionSwitch(otherSessionId, 'codex');
+    h.store.setDraft(otherSessionId, 'Background draft');
+    await flushMicrotasks(15);
+    assert.equal(h.persisted.get(h.fullSessionId)?.switchTo?.agentId, 'codex');
+    assert.equal(h.persisted.get(otherSessionId)?.switchTo?.agentId, 'codex');
+
+    await h.store.removeHost(h.hostId);
+    await flushMicrotasks(15);
+
+    assert.equal(h.store.drafts.has(h.fullSessionId), false);
+    assert.equal(h.store.drafts.has(otherSessionId), false);
+    assert.equal(h.persisted.get(h.fullSessionId), undefined);
+    assert.equal(h.persisted.get(otherSessionId), undefined);
+  }
 });

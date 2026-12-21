@@ -215,7 +215,7 @@ export struct ComposerBar {
   @State rewindingPutBack: boolean = false;
 
   onDraft: (text: string) => void = () => {};
-  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]) => Promise<boolean> = async () => false;
+  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
   onCancelSwitchAgent: () => void = () => {};
   onToggleSwitchSummarize: () => void = () => {};
@@ -355,14 +355,14 @@ export struct ComposerBar {
 
   private async sendSuggestionNow(): Promise<void> {
     const raw = this.rawSuggestion();
-    if (raw === undefined || this.submitting) return;
+    if (raw === undefined || this.submitting || this.draft.handingOver) return;
     const accepted = acceptedSuggestionText(raw);
     if (accepted === null || accepted.length === 0) return;
     const holdToken: SuggestionHoldToken = this.suggestionState.beginSend(raw);
     this.suggestionRevision++;
     this.submitting = true;
     try {
-      const ok = await this.onSend(accepted, 'send', []);
+      const ok = await this.onSend(accepted, 'send', [], false);
       this.suggestionState.endSend(holdToken, !ok);
       this.suggestionRevision++;
     } catch {
@@ -598,7 +598,7 @@ export struct ComposerBar {
         }
         const sendMode: 'send' | 'now' | 'deny' =
           control.action === 'deny' ? 'deny' : control.action === 'steer' ? 'now' : 'send';
-        const ok = await this.onSend(this.draft.text, sendMode, refsToSend);
+        const ok = await this.onSend(this.draft.text, sendMode, refsToSend, true);
         if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
           (!hadText || this.draft.text.trim().length > 0)) {
           this.pendingRefs = refsToSend.concat(this.pendingRefs);
@@ -618,7 +618,7 @@ export struct ComposerBar {
     this.pendingRefs = [];
     this.submitting = true;
     try {
-      const ok = await this.onSend(this.draft.text, action, refsToSend);
+      const ok = await this.onSend(this.draft.text, action, refsToSend, true);
       if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
         (!hadText || this.draft.text.trim().length > 0)) {
         this.pendingRefs = refsToSend.concat(this.pendingRefs);

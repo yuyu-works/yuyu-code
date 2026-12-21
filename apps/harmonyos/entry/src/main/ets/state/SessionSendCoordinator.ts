@@ -19,6 +19,7 @@ export interface SendRequestInput {
   consumeStagedSwitch?: boolean;
   onTaken?: () => void;
   onPutBackAttachments?: () => void;
+  onReleaseAttachments?: () => void;
 }
 
 export interface SessionSendAdapter {
@@ -89,6 +90,11 @@ export function sessionHasSwitch(
     raw.provider?.model === switchTo.provider.model;
 }
 
+interface LateTimerEntry {
+  sessionId: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 /**
  * Coordinates optimistic sends, agent handovers, slow-connection holding, reconnect delivery
  * verification via `SentMark`, and duplicate-send prevention across sessions.
@@ -96,10 +102,12 @@ export function sessionHasSwitch(
 export class SessionSendCoordinator {
   private readonly adapter: SessionSendAdapter;
   private readonly switchedSessions: Set<string> = new Set();
+  private readonly pendingResync: Set<string> = new Set();
+  private readonly sessionEpoch: Map<string, number> = new Map();
   private readonly flushing: Set<string> = new Set();
   private readonly inFlightIds: Set<string> = new Set();
   private readonly receipts: Map<string, OptimisticReceipt> = new Map();
-  private readonly lateTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private readonly lateTimers: Map<string, LateTimerEntry> = new Map();
 
   constructor(adapter: SessionSendAdapter) {
     this.adapter = adapter;
@@ -206,7 +214,11 @@ export class SessionSendCoordinator {
 
     this.adapter.clearIssue(sessionId);
     const originalDraftText = initialDraft.text;
+    const epoch = this.sessionEpoch.get(sessionId) ?? 0;
     input.onTaken?.();
+    // Reload draft after onTaken() so synchronous attachment-box updates (clearing draft.attachments)
+    // are preserved instead of overwritten by the pre-take snapshot.
+    const postTakeDraft = this.adapter.loadDraft(sessionId);
 
     const item: HeldMessage = {
       id: this.adapter.nextId(),
@@ -216,26 +228,30 @@ export class SessionSendCoordinator {
       ...(switchTo !== undefined ? { switchTo } : {}),
     };
 
-    const nextText = initialDraft.text.trim() === trimmed ? '' : initialDraft.text;
-    let nextSwitch: SessionSwitchPick | undefined = switchTo ?? initialDraft.switchTo;
+    const nextText = postTakeDraft.text.trim() === trimmed ? '' : postTakeDraft.text;
+    let nextSwitch: SessionSwitchPick | undefined = switchTo ?? postTakeDraft.switchTo;
     if (switchTo === undefined && this.isSwitched(sessionId)) {
       this.switchedSessions.delete(sessionId);
       nextSwitch = undefined;
     }
-    const hasWaitingAhead = initialDraft.held.some((entry: HeldMessage): boolean => entry.sending !== true);
+    const hasWaitingAhead = postTakeDraft.held.some((entry: HeldMessage): boolean => entry.sending !== true);
 
     if (!this.adapter.isLive(sessionId) || hasWaitingAhead) {
       const queuedItem: HeldMessage = { ...item, sending: false };
       const updatedDraft: SessionDraft = {
-        ...initialDraft,
+        ...postTakeDraft,
         text: nextText,
-        held: initialDraft.held.concat([queuedItem]),
+        held: postTakeDraft.held.concat([queuedItem]),
       };
       if (nextSwitch !== undefined) updatedDraft.switchTo = nextSwitch;
       else delete updatedDraft.switchTo;
       this.adapter.updateDraft(sessionId, updatedDraft);
       this.adapter.onStateChanged?.(sessionId);
       const saved = await this.adapter.persistDraft(sessionId);
+      if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) {
+        input.onReleaseAttachments?.();
+        return false;
+      }
       if (!saved) {
         const latest = this.adapter.loadDraft(sessionId);
         this.adapter.updateDraft(sessionId, {
@@ -246,18 +262,19 @@ export class SessionSendCoordinator {
         this.adapter.putBackDraft(
           sessionId,
           originalDraftText.trim() === trimmed ? originalDraftText : trimmed,
-          attachments,
+          input.onPutBackAttachments !== undefined ? [] : attachments,
           switchTo,
         );
         this.adapter.onStateChanged?.(sessionId);
         return false;
       }
+      input.onReleaseAttachments?.();
       if (this.adapter.isLive(sessionId)) void this.flushHeld(sessionId);
       return true;
     }
 
     const clearedDraft: SessionDraft = {
-      ...initialDraft,
+      ...postTakeDraft,
       text: nextText,
     };
     if (nextSwitch !== undefined) clearedDraft.switchTo = nextSwitch;
@@ -269,6 +286,7 @@ export class SessionSendCoordinator {
       action,
       originalDraftText.trim() === trimmed ? originalDraftText : trimmed,
       input.onPutBackAttachments,
+      input.onReleaseAttachments,
       false,
     );
   }
@@ -288,12 +306,15 @@ export class SessionSendCoordinator {
       return;
     }
     this.flushing.add(sessionId);
+    const epoch = this.sessionEpoch.get(sessionId) ?? 0;
     try {
       const taken = new Set<string>();
-      while (this.adapter.isLive(sessionId) && this.adapter.canSend(sessionId)) {
+      while ((this.sessionEpoch.get(sessionId) ?? 0) === epoch &&
+          this.adapter.isLive(sessionId) && this.adapter.canSend(sessionId)) {
         const next = this.adapter.loadDraft(sessionId).held.find((item: HeldMessage): boolean => item.sending !== true);
         if (next === undefined) break;
         if (next.sent !== undefined) {
+          if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);
           if (raw === undefined) break;
           const content = messageContent(next.text, next.attachments ?? [], next.refs ?? []);
@@ -316,7 +337,7 @@ export class SessionSendCoordinator {
             continue;
           }
         }
-        const ok = await this.deliverItem(sessionId, next, 'send', next.text, undefined, true);
+        const ok = await this.deliverItem(sessionId, next, 'send', next.text, undefined, undefined, true);
         if (!ok) break;
       }
     } finally {
@@ -330,6 +351,9 @@ export class SessionSendCoordinator {
     settledBubbleIds: readonly string[],
     isLiveSnapshot: boolean = false,
   ): void {
+    if (isLiveSnapshot) {
+      this.pendingResync.delete(sessionId);
+    }
     const draft = this.adapter.loadDraft(sessionId);
     if (settledBubbleIds.length > 0 && draft.held.length > 0) {
       const settledSet = new Set(settledBubbleIds);
@@ -370,9 +394,35 @@ export class SessionSendCoordinator {
     return removed;
   }
 
+  discardSession(sessionId: string): void {
+    this.sessionEpoch.set(sessionId, (this.sessionEpoch.get(sessionId) ?? 0) + 1);
+    this.switchedSessions.delete(sessionId);
+    this.pendingResync.delete(sessionId);
+    this.lateTimers.forEach((entry: LateTimerEntry, itemId: string): void => {
+      if (entry.sessionId === sessionId) {
+        clearTimeout(entry.timer);
+        this.lateTimers.delete(itemId);
+      }
+    });
+  }
+
+  discardHost(hostId: string): void {
+    const prefix = `${hostId}/`;
+    this.switchedSessions.forEach((sessionId: string): void => {
+      if (sessionId.startsWith(prefix)) this.discardSession(sessionId);
+    });
+    this.pendingResync.forEach((sessionId: string): void => {
+      if (sessionId.startsWith(prefix)) this.discardSession(sessionId);
+    });
+    this.lateTimers.forEach((entry: LateTimerEntry): void => {
+      if (entry.sessionId.startsWith(prefix)) this.discardSession(entry.sessionId);
+    });
+  }
+
   disposeAll(): void {
-    for (const timer of this.lateTimers.values()) clearTimeout(timer);
+    for (const entry of this.lateTimers.values()) clearTimeout(entry.timer);
     this.lateTimers.clear();
+    this.pendingResync.clear();
   }
 
   private async deliverItem(
@@ -381,8 +431,10 @@ export class SessionSendCoordinator {
     action: 'send' | 'now' | 'deny',
     putBackText: string | undefined,
     onPutBackAttachments: (() => void) | undefined,
+    onReleaseAttachments: (() => void) | undefined,
     fromHeld: boolean,
   ): Promise<boolean> {
+    const epoch = this.sessionEpoch.get(sessionId) ?? 0;
     const currentDraft = this.adapter.loadDraft(sessionId);
     const raw = this.adapter.rawThread(sessionId);
     const now = this.adapter.now();
@@ -424,19 +476,23 @@ export class SessionSendCoordinator {
       const delay = this.adapter.lateDelayMs ?? 400;
       if (delay >= 0) {
         this.clearLateTimer(item.id);
-        this.lateTimers.set(item.id, setTimeout((): void => {
-          this.lateTimers.delete(item.id);
-          const draftNow = this.adapter.loadDraft(sessionId);
-          if (!draftNow.held.some((entry: HeldMessage): boolean => entry.id === item.id && entry.sending === true)) {
-            return;
-          }
-          this.adapter.updateDraft(sessionId, {
-            ...draftNow,
-            held: draftNow.held.map((entry: HeldMessage): HeldMessage =>
-              entry.id === item.id ? { ...entry, late: true } : entry),
-          });
-          this.adapter.onStateChanged?.(sessionId);
-        }, delay));
+        this.lateTimers.set(item.id, {
+          sessionId,
+          timer: setTimeout((): void => {
+            this.lateTimers.delete(item.id);
+            if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) return;
+            const draftNow = this.adapter.loadDraft(sessionId);
+            if (!draftNow.held.some((entry: HeldMessage): boolean => entry.id === item.id && entry.sending === true)) {
+              return;
+            }
+            this.adapter.updateDraft(sessionId, {
+              ...draftNow,
+              held: draftNow.held.map((entry: HeldMessage): HeldMessage =>
+                entry.id === item.id ? { ...entry, late: true } : entry),
+            });
+            this.adapter.onStateChanged?.(sessionId);
+          }, delay),
+        });
       }
     }
 
@@ -444,8 +500,14 @@ export class SessionSendCoordinator {
     try {
       if (action === 'deny' && this.adapter.respondDeny !== undefined) {
         const doneByNote = await this.adapter.respondDeny(sessionId, item.text, attachments);
+        if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) {
+          this.finishInFlight(item.id);
+          onReleaseAttachments?.();
+          return false;
+        }
         if (doneByNote) {
           this.finishInFlight(item.id);
+          onReleaseAttachments?.();
           this.markArrived(sessionId, [item.id], item.switchTo !== undefined, false);
           return true;
         }
@@ -454,6 +516,11 @@ export class SessionSendCoordinator {
         await this.adapter.sendSwitchAgent(sessionId, item.switchTo, item.text, attachments, refs);
       } else {
         const itemId = await this.adapter.sendQueue(sessionId, item.text, attachments, refs);
+        if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) {
+          this.finishInFlight(item.id);
+          onReleaseAttachments?.();
+          return false;
+        }
         if (itemId !== null) {
           queued = true;
           if (action === 'now' || action === 'deny') {
@@ -469,21 +536,37 @@ export class SessionSendCoordinator {
         }
       }
       this.finishInFlight(item.id);
+      onReleaseAttachments?.();
+      if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) return false;
       this.markArrived(sessionId, [item.id], item.switchTo !== undefined, false);
       return true;
     } catch (error) {
       const receipt = this.receipts.get(item.id);
       this.finishInFlight(item.id);
+      if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) {
+        onReleaseAttachments?.();
+        return false;
+      }
       const stillHeld = this.adapter.loadDraft(sessionId).held.some(
         (entry: HeldMessage): boolean => entry.id === item.id,
       );
       if (queued || receipt?.echoed === true || !stillHeld) {
+        onReleaseAttachments?.();
         if (stillHeld) this.markArrived(sessionId, [item.id], item.switchTo !== undefined, false);
         return true;
       }
       if (bubbleId !== undefined) this.adapter.rollbackOptimistic(sessionId, bubbleId);
 
       if (isLostConnectionError(error)) {
+        // Require a fresh host snapshot before checkSentDelivery may inspect this SentMark,
+        // and clear live readiness synchronously before awaiting persistDraft so no concurrent
+        // send() or timer can flush against the stale thread.
+        this.pendingResync.add(sessionId);
+        const shouldResync = this.adapter.isLive(sessionId);
+        if (shouldResync) {
+          this.adapter.resyncSession?.(sessionId);
+        }
+        onReleaseAttachments?.();
         const latest = this.adapter.loadDraft(sessionId);
         const waitingItem: HeldMessage = {
           ...item,
@@ -498,9 +581,6 @@ export class SessionSendCoordinator {
         });
         this.adapter.onStateChanged?.(sessionId);
         await this.adapter.persistDraft(sessionId);
-        if (this.adapter.isLive(sessionId)) {
-          this.adapter.resyncSession?.(sessionId);
-        }
         return false;
       }
 
@@ -539,9 +619,9 @@ export class SessionSendCoordinator {
   }
 
   private clearLateTimer(itemId: string): void {
-    const timer = this.lateTimers.get(itemId);
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    const entry = this.lateTimers.get(itemId);
+    if (entry !== undefined) {
+      clearTimeout(entry.timer);
       this.lateTimers.delete(itemId);
     }
   }

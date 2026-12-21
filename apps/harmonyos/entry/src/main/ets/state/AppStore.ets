@@ -3723,6 +3723,9 @@ export class AppStore {
       onPutBackAttachments: (): void => {
         if (tiles.length > 0) box?.putBack(tiles);
       },
+      onReleaseAttachments: (): void => {
+        if (tiles.length > 0) box?.releaseTiles(tiles);
+      },
     };
     return await this.sendCoordinator.send(sessionId, req);
   }
@@ -6271,10 +6274,12 @@ export class AppStore {
         return takesNote;
       },
       resyncSession: (sessionId: string): void => {
-        if (this.activeSessionId === sessionId && this.readySession === sessionId) {
-          this.readySession = null;
-          void this.loadSession(sessionId, true);
-        }
+        if (this.activeSessionId !== sessionId) return;
+        const snapshotOnly = this.readySession === sessionId;
+        this.readySession = null;
+        this.resyncAgain = true;
+        this.resyncSeq = Math.max(this.resyncSeq ?? 0, 0);
+        if (this.resyncTimer === -1) void this.loadSession(sessionId, snapshotOnly);
       },
       onStateChanged: (sessionId: string): void => {
         if (sessionId === this.activeSessionId) this.syncActiveDraftState(sessionId);
@@ -6499,6 +6504,57 @@ export class AppStore {
     void this.persistDraft(id);
   }
 
+  private discardSessionDraft(fullSessionId: string): void {
+    const timer = this.draftTimers.get(fullSessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.draftTimers.delete(fullSessionId);
+    }
+    const box = this.attachmentDrafts.get(fullSessionId);
+    if (box !== undefined) {
+      box.releaseTiles(box.items);
+      this.attachmentDrafts.delete(fullSessionId);
+    }
+    this.sendCoordinator.discardSession(fullSessionId);
+    this.drafts.delete(fullSessionId);
+    this.sessionIssues.delete(fullSessionId);
+    if (fullSessionId === this.activeSessionId) {
+      this.activeDraft.text = '';
+      this.activeDraft.held = [];
+      this.activeDraft.switchAgentId = '';
+      this.activeDraft.switchSummarize = false;
+      this.activeDraft.handingOver = false;
+      this.activeDraft.switchTaken = false;
+      this.activeDraft.switched = false;
+      this.activeTiles = [];
+      this.sessionIssue = '';
+    }
+    void writeDraft(fullSessionId, { text: '', held: [] }).catch((): void => {});
+  }
+
+  private discardHostDrafts(hostId: string): void {
+    const prefix = hostId + '/';
+    const ids: Set<string> = new Set();
+    this.drafts.forEach((_draft: SessionDraft, id: string): void => {
+      if (id.startsWith(prefix)) ids.add(id);
+    });
+    this.draftTimers.forEach((_timer: number, id: string): void => {
+      if (id.startsWith(prefix)) ids.add(id);
+    });
+    this.attachmentDrafts.forEach((_box: AttachmentDraft, id: string): void => {
+      if (id.startsWith(prefix)) ids.add(id);
+    });
+    for (const s of this.sessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.subSessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.archivedSessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.botSessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.taskSessions) if (s.hostId === hostId) ids.add(s.id);
+    this.sendCoordinator.discardHost(hostId);
+    ids.forEach((id: string): void => {
+      this.discardSessionDraft(id);
+    });
+  }
+
   async removeHeld(id: string, itemId: string): Promise<void> {
     const removed = await this.sendCoordinator.removeHeld(id, itemId);
     if (removed !== undefined) {
@@ -6540,6 +6596,9 @@ export class AppStore {
       },
       onPutBackAttachments: (): void => {
         if (tiles.length > 0) box?.putBack(tiles);
+      },
+      onReleaseAttachments: (): void => {
+        if (tiles.length > 0) box?.releaseTiles(tiles);
       },
     };
     return await this.sendCoordinator.send(sessionId, req);
@@ -7326,7 +7385,10 @@ export class AppStore {
       const key = hostId + '/' + update.preparedSessionId;
       this.preparedConfigsByKey = recordSet(this.preparedConfigsByKey, key, update.preparedConfig);
     }
-    if (update.removedSessionId) this.clearPreparedState(hostId, update.removedSessionId);
+    if (update.removedSessionId) {
+      this.clearPreparedState(hostId, update.removedSessionId);
+      this.discardSessionDraft(hostId + '/' + update.removedSessionId);
+    }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
       this.closeSession();
     }
@@ -7764,7 +7826,9 @@ export class AppStore {
   async deleteSession(fullSessionId: string): Promise<boolean> {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.deleteSession(target.id));
+    const deleted = await this.call(fullSessionId, target, target.client.wire.deleteSession(target.id));
+    if (deleted) this.discardSessionDraft(fullSessionId);
+    return deleted;
   }
 
   async setSessionMuted(fullSessionId: string, muted: boolean): Promise<boolean> {
@@ -9493,6 +9557,7 @@ export class AppStore {
       if (!id.startsWith(hostId + '/')) { retained[id] = this.threads[id]; }
     }
     this.threads = retained;
+    this.discardHostDrafts(hostId);
     if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     const nextHostOrder = removeFromSequence(hostId, this.hostOrder);
