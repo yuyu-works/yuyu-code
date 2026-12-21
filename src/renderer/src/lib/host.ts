@@ -804,6 +804,31 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
   return event
 }
 
+function qualifyReassignRefRecord(hostId: string | null, value: unknown): void {
+  const ref = value as { botId?: unknown } | null | undefined
+  if (typeof ref?.botId === 'string' && ref.botId.length > 0) {
+    ref.botId = botKey(hostId, ref.botId)
+  }
+}
+
+function qualifyBotHandoffRecord(hostId: string | null, value: unknown): void {
+  const h = value as {
+    fromBotId?: unknown
+    toBotId?: unknown
+    reassignedTo?: unknown
+    reassignedFrom?: unknown
+  } | null
+  if (!h || typeof h !== 'object') return
+  if (typeof h.fromBotId === 'string' && h.fromBotId.length > 0) {
+    h.fromBotId = botKey(hostId, h.fromBotId)
+  }
+  if (typeof h.toBotId === 'string' && h.toBotId.length > 0) {
+    h.toBotId = botKey(hostId, h.toBotId)
+  }
+  qualifyReassignRefRecord(hostId, h.reassignedTo)
+  qualifyReassignRefRecord(hostId, h.reassignedFrom)
+}
+
 /** Qualifies a BotView's ID and same-host Bot references for `hostId` (in place, idempotent). */
 export function qualifyBotRecord(hostId: string | null, value: unknown): void {
   const item = value as {
@@ -823,18 +848,18 @@ export function qualifyBotRecord(hostId: string | null, value: unknown): void {
     }
   }
   if (Array.isArray(item.handoffs)) {
-    for (const handoff of item.handoffs) {
-      const h = handoff as { fromBotId?: unknown; toBotId?: unknown } | null
-      if (!h) continue
-      if (typeof h.fromBotId === 'string') h.fromBotId = botKey(hostId, h.fromBotId)
-      if (typeof h.toBotId === 'string') h.toBotId = botKey(hostId, h.toBotId)
-    }
+    for (const handoff of item.handoffs) qualifyBotHandoffRecord(hostId, handoff)
   }
 }
 
-/** Qualifies a BotRequest's `botId` and `handoffChain` for `hostId` (in place, idempotent). */
+/** Qualifies a BotRequest's `botId`, `handoffChain`, and reassignment refs for `hostId` (in place, idempotent). */
 export function qualifyBotRequestRecord(hostId: string | null, value: unknown): void {
-  const item = value as { botId?: unknown; handoffChain?: unknown } | null
+  const item = value as {
+    botId?: unknown
+    handoffChain?: unknown
+    reassignedTo?: unknown
+    reassignedFrom?: unknown
+  } | null
   if (typeof item?.botId !== 'string') return
   item.botId = botKey(hostId, item.botId)
   if (Array.isArray(item.handoffChain)) {
@@ -842,6 +867,8 @@ export function qualifyBotRequestRecord(hostId: string | null, value: unknown): 
       typeof entry === 'string' ? botKey(hostId, entry) : entry,
     )
   }
+  qualifyReassignRefRecord(hostId, item.reassignedTo)
+  qualifyReassignRefRecord(hostId, item.reassignedFrom)
 }
 
 /** Qualifies channel `defaultBotId` and per-Bot connection `botId`s for `hostId` (in place). */
@@ -1043,6 +1070,8 @@ function learnBots(hostId: string, value: unknown): void {
     bot?: unknown
     bots?: unknown
     botId?: unknown
+    personalBotId?: unknown
+    handoff?: unknown
     channels?: unknown
     displayPath?: unknown
     request?: unknown
@@ -1080,6 +1109,12 @@ function learnBots(hostId: string, value: unknown): void {
       learnBotWorkspaceHost(record.botId, record.displayPath, hostId)
     }
     record.botId = botKey(hostId, record.botId)
+  }
+  if (typeof record.personalBotId === 'string' && record.personalBotId.length > 0) {
+    record.personalBotId = botKey(hostId, record.personalBotId)
+  }
+  if (record.handoff && typeof record.handoff === 'object') {
+    qualifyBotHandoffRecord(hostId, record.handoff)
   }
   const requests = Array.isArray(record.requests) ? record.requests : [record.request ?? value]
   for (const request of requests) {
@@ -1222,8 +1257,24 @@ function qualifySessions(hostId: string, value: unknown): void {
   qualifySession(hostId, value)
 }
 
+function hintDeliverableArtifacts(hostId: string, deliverables: unknown): void {
+  if (!Array.isArray(deliverables)) return
+  for (const item of deliverables) {
+    const rec = item as { kind?: unknown; artifactId?: unknown; hostId?: unknown } | null
+    if (rec?.kind !== 'artifact' || typeof rec.artifactId !== 'string') continue
+    const artifactOwner =
+      typeof rec.hostId === 'string' && rec.hostId.length > 0
+        ? knownRemoteHost(rec.hostId)
+          ? rec.hostId
+          : null
+        : hostId
+    hintArtifactHost(rec.artifactId, artifactOwner)
+  }
+}
+
 function qualifyHandoff(hostId: string, value: unknown): void {
-  const handoff = value as { botId?: unknown; name?: unknown } | null | undefined
+  const handoff = value as
+    { botId?: unknown; name?: unknown; deliverables?: unknown } | null | undefined
   if (
     typeof handoff?.botId === 'string' &&
     handoff.botId.length > 0 &&
@@ -1231,6 +1282,7 @@ function qualifyHandoff(hostId: string, value: unknown): void {
   ) {
     handoff.botId = botKey(hostId, handoff.botId)
   }
+  hintDeliverableArtifacts(hostId, handoff?.deliverables)
 }
 
 /**

@@ -1,0 +1,209 @@
+// Capability gating, ordering, and candidate selection helpers for the Personal Agent (#408).
+
+import {
+  BOT_HANDLE_RE,
+  isBotPrivate,
+  normalizeBotCollab,
+  normalizeBotRoutingProfile,
+  slugifyBotHandle,
+  type BotRoutingMode,
+  type BotView,
+} from '@shared/bots'
+import { isWeb } from '@renderer/lib/platform'
+import { readJson, writeJson } from '@renderer/lib/storage'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
+
+/** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
+export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
+
+const DISMISSED_SETUP_KEY = 'bots.personalSetupDismissed'
+
+/**
+ * Whether `hostId` supports Personal Agent v1 UI and RPCs.
+ *
+ * - Remote paired hosts (`hostId !== null`) and the web client's primary host (`isWeb && hostId === null`)
+ *   require the `personal-agent-v1` capability flag on the live connection so legacy hosts stay clean
+ *   and never receive unsupported RPCs.
+ * - On desktop local host (`!isWeb && hostId === null`), the bundled host supports Personal Agent once
+ *   `bots.list` or `bot.personalChanged` confirms Personal Agent fields are present.
+ */
+export function hostSupportsPersonalAgent(hostId: string | null): boolean {
+  if (hostId === null) {
+    if (!isWeb) {
+      return useBotsStore.getState().personalKnownByHost[''] === true
+    }
+    const conn = useWebHostStore.getState().host?.connection
+    return conn?.state === 'online' && conn.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
+  }
+  const match = useHostsStore.getState().status?.hosts?.find((h) => h.id === hostId)
+  return (
+    match?.connection.state === 'online' &&
+    match.connection.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
+  )
+}
+
+/** Reactive subscription to whether `hostId` advertises Personal Agent v1 support. */
+export function useHostSupportsPersonalAgent(hostId: string | null): boolean {
+  const localKnown = useBotsStore(
+    (s) => !isWeb && hostId === null && s.personalKnownByHost[''] === true,
+  )
+  const webSupports = useWebHostStore((state) => {
+    if (!isWeb || hostId !== null) return false
+    const conn = state.host?.connection
+    return conn?.state === 'online' && conn.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
+  })
+  const remoteSupports = useHostsStore((state) => {
+    if (hostId === null) return false
+    const match = state.status?.hosts?.find((h) => h.id === hostId)
+    return (
+      match?.connection.state === 'online' &&
+      match.connection.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
+    )
+  })
+  if (hostId === null) return isWeb ? webSupports : localKnown
+  return remoteSupports
+}
+
+/** Returns the configured Personal Agent Bot ID on `hostId` when supported, else null. */
+export function usePersonalBotId(hostId: string | null): string | null {
+  const supported = useHostSupportsPersonalAgent(hostId)
+  const id = useBotsStore((s) => s.personalBotByHost[hostId ?? ''] ?? null)
+  return supported ? id : null
+}
+
+/** Returns the configured Personal Agent routing mode on `hostId`. */
+export function usePersonalRoutingMode(hostId: string | null): BotRoutingMode {
+  return useBotsStore((s) => s.routingModeByHost[hostId ?? ''] ?? 'auto')
+}
+
+/** Returns whether `botId` is the configured Personal Agent on its home host (and capability is active). */
+export function useIsPersonalBot(botId: string | null | undefined): boolean {
+  const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : null))
+  const personalId = usePersonalBotId(home)
+  return Boolean(botId && personalId === botId)
+}
+
+/** Pins the Personal Agent Bot to row 0 while preserving the relative order of all other Bots. */
+export function sortWithPersonalFirst(
+  bots: readonly BotView[],
+  personalBotId: string | null,
+): BotView[] {
+  if (!personalBotId) return [...bots]
+  const index = bots.findIndex((bot) => bot.id === personalBotId)
+  if (index <= 0) return [...bots]
+  const personal = bots[index]!
+  return [personal, ...bots.slice(0, index), ...bots.slice(index + 1)]
+}
+
+/** Whether `target` can receive auto-routed jobs from `personalBotId` on the same host. */
+export function isAutoRoutablePeer(target: BotView, personalBotId: string | null): boolean {
+  if (target.id === personalBotId || target.relocatedTo || target.paused) return false
+  const collab = normalizeBotCollab(target.collab)
+  if (collab.private) {
+    if (!personalBotId || !collab.exceptions.includes(personalBotId)) return false
+  } else if (!collab.acceptHandoffs) {
+    return false
+  }
+  const routing = normalizeBotRoutingProfile(target.routing)
+  return routing.acceptAutoRoute
+}
+
+/** Splits same-host peer Bots into auto-routable specialists and excluded peers for display. */
+export function partitionAutoRoutePeers(
+  peers: readonly BotView[],
+  personalBotId: string | null,
+): { enabled: BotView[]; excluded: BotView[] } {
+  const enabled: BotView[] = []
+  const excluded: BotView[] = []
+  for (const peer of peers) {
+    if (peer.id === personalBotId || peer.relocatedTo) continue
+    if (isAutoRoutablePeer(peer, personalBotId)) enabled.push(peer)
+    else excluded.push(peer)
+  }
+  return { enabled, excluded }
+}
+
+export interface ReassignBotCandidate {
+  bot: BotView
+  /** True when the candidate is currently assigned to the job. */
+  current: boolean
+  /** True when the candidate can accept a reassigned handoff now. */
+  selectable: boolean
+  /** Human-meaningful blocker code when not selectable. */
+  disabledReason: 'current' | 'paused' | 'no_handoffs' | null
+}
+
+/**
+ * Lists same-host Bots visible to the Personal Agent in the Reassign dialog.
+ * Private Bots that did not whitelist `originBotId` are excluded entirely so private Bots stay hidden.
+ */
+export function personalAgentReassignCandidates(params: {
+  peers: readonly BotView[]
+  originBotId: string
+  currentTargetBotId: string | null
+}): ReassignBotCandidate[] {
+  const { peers, originBotId, currentTargetBotId } = params
+  const out: ReassignBotCandidate[] = []
+  for (const bot of peers) {
+    if (bot.id === originBotId || bot.relocatedTo) continue
+    const collab = normalizeBotCollab(bot.collab)
+    if (isBotPrivate(bot) && !collab.exceptions.includes(originBotId)) continue
+    const current = bot.id === currentTargetBotId
+    const blockedByHandoffs = !collab.private && !collab.acceptHandoffs
+    const disabledReason = current
+      ? 'current'
+      : bot.paused
+        ? 'paused'
+        : blockedByHandoffs
+          ? 'no_handoffs'
+          : null
+    out.push({
+      bot,
+      current,
+      selectable: disabledReason === null,
+      disabledReason,
+    })
+  }
+  return out.sort(
+    (a, b) => Number(b.selectable) - Number(a.selectable) || a.bot.name.localeCompare(b.bot.name),
+  )
+}
+
+/** Generates a valid, non-colliding `@handle` for one-click Personal Agent creation on a host. */
+export function pickPersonalHandle(
+  preferredName: string,
+  existingHandles: Iterable<string>,
+  preferredBase = 'me',
+): string {
+  const taken = new Set<string>()
+  for (const h of existingHandles) taken.add(h.trim().toLowerCase())
+  const candidates = [preferredBase, 'assistant', slugifyBotHandle(preferredName)].filter(
+    (item): item is string => Boolean(item) && BOT_HANDLE_RE.test(item),
+  )
+  for (const base of candidates) {
+    if (!taken.has(base)) return base
+  }
+  const stem = (candidates[0] ?? 'assistant').slice(0, 28)
+  for (let n = 2; n <= 99; n++) {
+    const next = `${stem}-${n}`
+    if (BOT_HANDLE_RE.test(next) && !taken.has(next)) return next
+  }
+  return `me-${Date.now().toString(36).slice(-4)}`
+}
+
+/** Reads whether the user dismissed the one-click setup row for `hostId` on this device. */
+export function isPersonalSetupDismissed(hostId: string | null): boolean {
+  const map = readJson<Record<string, boolean>>(DISMISSED_SETUP_KEY, {})
+  return map[hostId ?? ''] === true
+}
+
+/** Persists dismissal (or re-enabling) of the one-click setup row for `hostId` on this device. */
+export function setPersonalSetupDismissed(hostId: string | null, dismissed: boolean): void {
+  const map = readJson<Record<string, boolean>>(DISMISSED_SETUP_KEY, {})
+  const key = hostId ?? ''
+  if (dismissed) map[key] = true
+  else delete map[key]
+  writeJson(DISMISSED_SETUP_KEY, map)
+}

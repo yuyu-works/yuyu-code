@@ -1,0 +1,791 @@
+/* Personal Agent (#408) styles: sidebar badge & one-click setup, routing receipt cards,
+   reassign dialog, inline deliverables, right-side artifact drawer, and Bot Settings blocks.
+   Uses only existing theme tokens and respects --motion-scale for reduced motion. */
+
+/* ---------- Sidebar & TopBar badge ---------- */
+
+.kpa-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--control-on-tint);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  line-height: 16px;
+  color: var(--control-on);
+  white-space: nowrap;
+}
+
+.kpa-tag--topbar {
+  height: 18px;
+  padding: 0 6px;
+}
+
+/* ---------- Sidebar one-click setup guide (Row 1 when unset) ---------- */
+
+.kpa-setup-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  margin: 0 4px 4px;
+  padding: 8px 8px 8px 10px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  transition:
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.kpa-setup-row:hover {
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+
+.kpa-setup-row__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+
+.kpa-setup-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kpa-setup-row__title {
+  overflow: hidden;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: 17px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpa-setup-row__desc {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: var(--text-caption);
+  line-height: 15px;
+  color: var(--text-tertiary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.kpa-setup-row__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.kpa-setup-row__dismiss {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius);
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kpa-setup-row__dismiss:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kpa-setup-row__dismiss:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+.ui-as-app[data-collapsed] .kpa-setup-row {
+  display: none;
+}
+
+/* ---------- Empty state specialist list ---------- */
+
+.kpa-handsto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+.kpa-handsto__bot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 3px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kpa-handsto__bot:hover {
+  background: var(--bg-hover);
+}
+
+.kpa-handsto__bot:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+/* ---------- Routing receipt ticket card ---------- */
+
+@keyframes kpa-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kpa-status-swap {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.kpa-ticket {
+  animation: kpa-card-in calc(220ms * var(--motion-scale)) var(--ease-out-quint) both;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kpa-ticket[data-state='reassigned'],
+.kpa-ticket[data-state='cancelled'] {
+  opacity: 0.72;
+}
+
+.kpa-ticket[data-state='waiting_host'] {
+  box-shadow: inset 0 0 0 var(--hairline) color-mix(in srgb, var(--warning) 30%, transparent);
+}
+
+.kpa-ticket__row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 10px 8px 12px;
+}
+
+.kpa-ticket__lead {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  min-width: 0;
+  text-align: left;
+  border-radius: var(--radius);
+  outline: none;
+}
+
+.kpa-ticket__lead:hover .kpa-ticket__title {
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+
+.kpa-ticket__lead:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+.kpa-ticket__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kpa-ticket__title {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  line-height: 18px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpa-ticket__title b {
+  font-weight: var(--weight-semibold);
+}
+
+.kpa-ticket__meta {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpa-ticket__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+}
+
+.kpa-ticket__state {
+  animation: kpa-status-swap var(--duration-fast) ease both;
+}
+
+.kpa-ticket__time {
+  margin-left: calc(-1px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpa-ticket__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--attention);
+}
+
+.kpa-ticket__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: calc(4px * var(--spacing-scale));
+}
+
+.kpa-ticket__moved {
+  color: var(--text-tertiary);
+}
+
+.kpa-ticket__moved b {
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+
+/* Folded details rows: where, why, access. */
+.kpa-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 5px calc(14px * var(--spacing-scale));
+  margin: 0;
+  padding: 6px 12px 11px 48px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: var(--text-small);
+  line-height: 17px;
+}
+
+.kpa-facts dt {
+  color: var(--text-tertiary);
+}
+
+.kpa-facts dd {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Contextual footer for waiting_host / failed / expired tickets. */
+.kpa-ticket__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 9px 12px 11px 48px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+
+.kpa-ticket__foot-text {
+  flex: 1;
+  min-width: 160px;
+}
+
+.kpa-ticket__foot-text[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.kpa-ticket__foot-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ---------- Deliverables inline card ---------- */
+
+.kpa-deliv-wrap {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 2px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+}
+
+.kpa-deliv-wrap--standalone {
+  margin: 8px 12px 10px;
+}
+
+.kpa-deliv-wrap--indent {
+  margin: 8px 0 2px 30px;
+}
+
+.kpa-deliv-row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 7px 8px;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kpa-deliv-row + .kpa-deliv-row {
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+
+.kpa-deliv-row:hover {
+  background: var(--bg-hover);
+}
+
+.kpa-deliv-row__ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 34px;
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--bg-surface);
+  color: var(--icon-default);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+}
+
+.kpa-deliv-row__ic svg {
+  width: 18px;
+  height: 18px;
+}
+
+.kpa-deliv-row__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kpa-deliv-row__name {
+  overflow: hidden;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpa-deliv-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+
+.kpa-deliv-row__offline {
+  color: var(--warning);
+}
+
+.kpa-deliv-row__acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.kpa-back-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 10px 0 0 30px;
+  padding-top: 9px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+
+.kpa-back-foot__grow {
+  flex: 1;
+}
+
+.kpa-back-foot__sent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--success);
+}
+
+/* ---------- Reassign & Setup dialogs ---------- */
+
+.kpa-dialog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.kpa-option {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.kpa-option:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.kpa-option[data-selected] {
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--control-on);
+}
+
+.kpa-option:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+.kpa-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kpa-option__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kpa-option__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+
+.kpa-option__desc {
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpa-option__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.kpa-option__badge[data-tone='warning'] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kpa-remember {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: 10px;
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+
+.kpa-remember__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.kpa-remember__check input {
+  accent-color: var(--control-on);
+  width: 15px;
+  height: 15px;
+}
+
+.kpa-dialog-err {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--danger-tint);
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+
+.kpa-setup-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.kpa-setup-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+
+.kpa-setup-mode:hover {
+  background: var(--bg-hover);
+}
+
+.kpa-setup-mode[data-active] {
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--control-on);
+}
+
+.kpa-setup-mode:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+.kpa-setup-mode b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.kpa-setup-mode span {
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--text-tertiary);
+}
+
+/* ---------- Bot Settings routing tags & examples ---------- */
+
+.kpa-tags-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 14px 12px;
+}
+
+.kpa-tags-input {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.kpa-tags-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpa-examples-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kpa-example-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px 6px 10px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  font-size: var(--text-small);
+  color: var(--text-primary);
+}
+
+.kpa-example-item span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kpa-scope-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 14px 12px;
+}
+
+.kpa-scope-item {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  text-align: left;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kpa-scope-item:hover {
+  background: var(--bg-hover);
+}
+
+.kpa-scope-item:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+.kpa-scope-item__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kpa-scope-item__name {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+
+.kpa-scope-item__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.kpa-scope-item__tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+/* ---------- Right-side artifact drawer inside BotWorkbench ---------- */
+
+.kpa-art-drawer__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kpa-art-drawer__offline {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: 32px 24px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.kpa-art-drawer__offline b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+.kpa-art-drawer__offline p {
+  max-width: 300px;
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+
+/* ---------- Narrow viewport adjustments ---------- */
+
+@media (max-width: 640px) {
+  .kpa-setup-modes {
+    grid-template-columns: 1fr;
+  }
+  .kpa-ticket__row {
+    flex-wrap: wrap;
+  }
+  .kpa-ticket__end {
+    width: 100%;
+    justify-content: flex-end;
+    padding-left: 36px;
+  }
+  .kpa-facts,
+  .kpa-ticket__foot {
+    padding-left: 12px;
+  }
+  .kpa-deliv-wrap--indent,
+  .kpa-back-foot {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kpa-ticket,
+  .kpa-ticket__state {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion='always'] .kpa-ticket,
+:root[data-reduce-motion='always'] .kpa-ticket__state {
+  animation: none;
+}

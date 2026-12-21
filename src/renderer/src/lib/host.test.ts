@@ -2931,3 +2931,156 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
   })
 })
+
+describe('Personal Agent remote-host qualification and deliverables decoding (#408)', () => {
+  it('qualifies personalBotId, reassigned pointers, and deliverable artifact hosts from remote hosts', async () => {
+    const { readDeliverables, readRoutingReason } =
+      await import('@renderer/features/bots/personal-deliverables')
+    try {
+      const list = fromHost(HOST_A, 'bots.list', {
+        bots: [
+          {
+            id: 'bot-zhuli001',
+            handle: 'me',
+            handoffs: [
+              {
+                id: 'ho-1',
+                fromBotId: 'bot-zhuli001',
+                toBotId: 'bot-quote001',
+                fromSessionId: 's-main',
+                title: 'Quote',
+                chain: ['bot-zhuli001', 'bot-quote001'],
+                status: 'completed',
+                createdAt: 100,
+                endedAt: 200,
+                reassignedTo: { kind: 'bot', botId: 'bot-ops00001', at: 150 },
+              },
+            ],
+          },
+        ],
+        requests: [
+          {
+            id: 'req-1',
+            botId: 'bot-zhuli001',
+            prompt: 'Export report',
+            reassignedFrom: { kind: 'bot', botId: 'bot-quote001', at: 150 },
+          },
+        ],
+        channels: [],
+        personalBotId: 'bot-zhuli001',
+        routingMode: 'auto',
+      }) as {
+        bots: Array<{ id: string; handoffs: Array<{ reassignedTo?: { botId: string } }> }>
+        requests: Array<{ botId: string; reassignedFrom?: { botId: string } }>
+        personalBotId: string | null
+      }
+
+      expect(list.personalBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+      expect(list.bots[0]?.handoffs[0]?.reassignedTo?.botId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      expect(list.requests[0]?.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-quote001'))
+
+      const changed = fromHostEvent(HOST_A, {
+        type: 'bot.personalChanged',
+        personalBotId: 'bot-zhuli001',
+        routingMode: 'confirm',
+      }) as { personalBotId: string | null; routingMode: string }
+      expect(changed.personalBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+
+      const reassigned = fromHost(HOST_A, 'bots.reassign', {
+        previousRequestId: 'req-1',
+        handoff: {
+          id: 'ho-2',
+          fromBotId: 'bot-zhuli001',
+          toBotId: 'bot-ops00001',
+          fromSessionId: 's-main',
+          title: 'Export report',
+          chain: ['bot-zhuli001', 'bot-ops00001'],
+          status: 'running',
+          createdAt: 300,
+          endedAt: null,
+          reassignedFrom: { kind: 'self', botId: 'bot-zhuli001', requestId: 'req-1', at: 300 },
+        },
+        rememberedMemoryId: null,
+      }) as {
+        handoff: { fromBotId: string; toBotId: string; reassignedFrom?: { botId: string } }
+      }
+      expect(reassigned.handoff.fromBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+      expect(reassigned.handoff.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      expect(reassigned.handoff.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+
+      // Defensive deliverable decoding filters traversal paths and deduplicates legacy files.
+      const items = readDeliverables(
+        {
+          deliverables: [
+            {
+              kind: 'artifact',
+              artifactId: 'art_01TEST00000000000000000001',
+              version: 2,
+              title: 'Q1 Quote',
+              artifactType: 'sheet',
+              hostId: null,
+              projectPath: '/repo/sales',
+            },
+            {
+              kind: 'file',
+              name: 'quote.xlsx',
+              relativePath: 'notes/deliveries/r1/quote.xlsx',
+              bytes: 38_000,
+            },
+            {
+              kind: 'file',
+              name: 'bad.txt',
+              relativePath: '../escape.txt',
+              bytes: 12,
+            },
+            {
+              kind: 'code_change',
+              requestId: 'req-code-1',
+            },
+          ],
+        },
+        [
+          { name: 'quote.xlsx', path: 'notes/deliveries/r1/quote.xlsx', bytes: 38_000 },
+          { name: 'summary.pdf', path: 'notes/handoffs/h1/summary.pdf', bytes: 9_500 },
+        ],
+      )
+      expect(items).toEqual([
+        {
+          kind: 'artifact',
+          artifactId: 'art_01TEST00000000000000000001',
+          version: 2,
+          title: 'Q1 Quote',
+          artifactType: 'sheet',
+          hostId: null,
+          projectPath: '/repo/sales',
+        },
+        {
+          kind: 'file',
+          name: 'quote.xlsx',
+          relativePath: 'notes/deliveries/r1/quote.xlsx',
+          bytes: 38_000,
+          mimeType: null,
+          hostId: null,
+        },
+        {
+          kind: 'code_change',
+          requestId: 'req-code-1',
+        },
+        {
+          kind: 'file',
+          name: 'summary.pdf',
+          relativePath: 'notes/handoffs/h1/summary.pdf',
+          bytes: 9_500,
+          mimeType: null,
+          hostId: null,
+        },
+      ])
+      expect(readRoutingReason({ routingReason: '  Handles weekly reports  ' })).toBe(
+        'Handles weekly reports',
+      )
+      expect(readRoutingReason({})).toBeNull()
+    } finally {
+      forgetHostSessions(HOST_A)
+    }
+  })
+})

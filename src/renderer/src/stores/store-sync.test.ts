@@ -7098,4 +7098,213 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
     })
   })
+
+  describe('Personal Agent capability gate, ordering, and reassign candidates (#408)', () => {
+    it('hides Personal Agent UI when personal-agent-v1 is absent and isolates private Bots from candidates', async () => {
+      const botsMod = await import('./bots')
+      const hostsMod = await import('./hosts')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      const remoteWithFeature = '11111111111111111111111111111111'
+      const remoteLegacy = '22222222222222222222222222222222'
+      const remoteOffline = '33333333333333333333333333333333'
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            name: 'Local Mac',
+            platform: 'darwin',
+            version: '0.2.5',
+            model: 'MacBook Pro',
+          },
+          plainTextKey: false,
+          keyFailed: false,
+          hosts: [
+            {
+              id: remoteWithFeature,
+              publicKey: 'pk-1',
+              name: 'Office Mac',
+              platform: 'darwin',
+              version: '0.2.5',
+              addresses: [],
+              deviceName: 'Local Mac',
+              addedAt: 1000,
+              removed: false,
+              connection: {
+                state: 'online',
+                relay: 'https://relay.example.test',
+                features: [personalMod.PERSONAL_AGENT_V1_FEATURE],
+              },
+              lastOnlineAt: 1000,
+            },
+            {
+              id: remoteLegacy,
+              publicKey: 'pk-2',
+              name: 'Old Linux',
+              platform: 'linux',
+              version: '0.2.1',
+              addresses: [],
+              deviceName: 'Local Mac',
+              addedAt: 1000,
+              removed: false,
+              connection: {
+                state: 'online',
+                relay: 'https://relay.example.test',
+                features: [],
+              },
+              lastOnlineAt: 1000,
+            },
+            {
+              id: remoteOffline,
+              publicKey: 'pk-3',
+              name: 'Away Mac',
+              platform: 'darwin',
+              version: '0.2.5',
+              addresses: [],
+              deviceName: 'Local Mac',
+              addedAt: 1000,
+              removed: false,
+              connection: { state: 'offline' },
+              lastOnlineAt: 1000,
+            },
+          ],
+        },
+      })
+
+      expect(personalMod.hostSupportsPersonalAgent(remoteWithFeature)).toBe(true)
+      expect(personalMod.hostSupportsPersonalAgent(remoteLegacy)).toBe(false)
+      expect(personalMod.hostSupportsPersonalAgent(remoteOffline)).toBe(false)
+
+      // Local desktop host hides Personal Agent until bots.list or bot.personalChanged reports it.
+      botsMod.useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        personalBotByHost: {},
+        routingModeByHost: {},
+        personalKnownByHost: {},
+      })
+      botsMod.useBotsStore.getState().receiveBotList({ bots: [], requests: [], channels: [] }, null)
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
+
+      const makeBot = (
+        overrides: Partial<import('@shared/bots').BotView> & {
+          id: string
+          name: string
+          handle: string
+        },
+      ): import('@shared/bots').BotView => ({
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        authorizedHosts: [],
+        unassignedTargetPolicy: 'ask',
+        targetMode: 'all',
+        targets: [],
+        scope: { level: 'read', web: true },
+        limits: {
+          maxConcurrent: null,
+          maxDaily: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        roleMarkdown: '',
+        paused: false,
+        unread: false,
+        status: 'idle',
+        mainSessionId: null,
+        activeCount: 0,
+        needsYouCount: 0,
+        pendingHostCount: 0,
+        todayCount: 0,
+        memoryCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        lastActivityAt: null,
+        ...overrides,
+      })
+
+      const personal = makeBot({
+        id: 'bot-zhuli001',
+        name: 'My Assistant',
+        handle: 'me',
+        createdAt: 3,
+      })
+      const quote = makeBot({ id: 'bot-quote001', name: 'Quotes', handle: 'quotes', createdAt: 1 })
+      const pausedBot = makeBot({
+        id: 'bot-paused01',
+        name: 'Paused Bot',
+        handle: 'paused',
+        paused: true,
+        createdAt: 2,
+      })
+      const secretBot = makeBot({
+        id: 'bot-secret01',
+        name: 'Private HR',
+        handle: 'hr',
+        collab: { acceptHandoffs: true, private: true, exceptions: [] },
+        createdAt: 4,
+      })
+      const whitelistedPrivate = makeBot({
+        id: 'bot-allow001',
+        name: 'VIP Client',
+        handle: 'vip',
+        collab: { acceptHandoffs: true, private: true, exceptions: ['bot-zhuli001'] },
+        createdAt: 5,
+      })
+      const noHandoff = makeBot({
+        id: 'bot-noho0001',
+        name: 'Solo Bot',
+        handle: 'solo',
+        collab: { acceptHandoffs: false, private: false, exceptions: [] },
+        createdAt: 6,
+      })
+
+      botsMod.useBotsStore.getState().receiveBotList(
+        {
+          bots: [quote, pausedBot, personal, secretBot, whitelistedPrivate, noHandoff],
+          requests: [],
+          channels: [],
+          personalBotId: 'bot-zhuli001',
+          routingMode: 'auto',
+        },
+        null,
+      )
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(true)
+      expect(botsMod.useBotsStore.getState().personalBotByHost['']).toBe('bot-zhuli001')
+
+      // Personal Assistant is pinned to row 0 while preserving other Bots' order.
+      const pinned = personalMod.sortWithPersonalFirst([quote, pausedBot, personal], 'bot-zhuli001')
+      expect(pinned.map((b) => b.id)).toEqual(['bot-zhuli001', 'bot-quote001', 'bot-paused01'])
+
+      // Reassign candidates never leak private Bots without an exception, and mark paused / no_handoffs.
+      const candidates = personalMod.personalAgentReassignCandidates({
+        peers: [personal, quote, pausedBot, secretBot, whitelistedPrivate, noHandoff],
+        originBotId: 'bot-zhuli001',
+        currentTargetBotId: 'bot-quote001',
+      })
+      expect(candidates.map((c) => c.bot.id)).not.toContain('bot-secret01')
+      expect(candidates.find((c) => c.bot.id === 'bot-allow001')?.selectable).toBe(true)
+      expect(candidates.find((c) => c.bot.id === 'bot-quote001')?.disabledReason).toBe('current')
+      expect(candidates.find((c) => c.bot.id === 'bot-paused01')?.disabledReason).toBe('paused')
+      expect(candidates.find((c) => c.bot.id === 'bot-noho0001')?.disabledReason).toBe(
+        'no_handoffs',
+      )
+
+      // Removing the designated Personal Assistant clears personalBotByHost cleanly.
+      botsMod.useBotsStore.getState().receiveRemoved('bot-zhuli001', null)
+      expect(botsMod.useBotsStore.getState().personalBotByHost['']).toBeNull()
+
+      // Handle generator avoids existing handles deterministically.
+      expect(personalMod.pickPersonalHandle('My Assistant', ['me', 'assistant'])).toBe(
+        'my-assistant',
+      )
+      expect(
+        personalMod.pickPersonalHandle('My Assistant', ['me', 'assistant', 'my-assistant']),
+      ).toBe('me-2')
+    })
+  })
 })

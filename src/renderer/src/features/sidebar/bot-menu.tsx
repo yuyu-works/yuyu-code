@@ -14,6 +14,7 @@ import {
   PencilEdit02Icon,
   PlayIcon,
   Settings02Icon,
+  SparklesIcon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -56,6 +57,10 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
+import {
+  useHostSupportsPersonalAgent,
+  usePersonalBotId,
+} from '@renderer/features/bots/personal-agent'
 import { CONFIRM } from '@renderer/features/settings/controls'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
@@ -99,10 +104,27 @@ export function BotMenuItems({
   density: BotSidebarDensity
   onRequestDelete: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
+  const supportsPersonal = useHostSupportsPersonalAgent(home) && !bot.relocatedTo
+  const personalBotId = usePersonalBotId(home)
+  const isPersonal = supportsPersonal && personalBotId === bot.id
   // 仅桌面端且属于本机的 Bot 可在系统文件管理器中直接打开工作区目录。
   const revealable = !isWeb && home === null
-  const groups = botMenuGroups({ hasMultipleChats, revealable, away })
+  const groups = botMenuGroups({ hasMultipleChats, revealable, away, supportsPersonal })
+
+  const handleTogglePersonal = () => {
+    void useBotsStore
+      .getState()
+      .setPersonal({ botId: isPersonal ? null : bot.id, hostId: home })
+      .then(() => {
+        toast(
+          isPersonal
+            ? t('yuyu:personalAgent.unsetDone')
+            : t('yuyu:personalAgent.setDone', { name: bot.name }),
+        )
+      })
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
 
   const handleTogglePause = () => {
     void useBotsStore
@@ -145,7 +167,16 @@ export function BotMenuItems({
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => openBotEditor(bot.id)}>
             <MenuGlyph icon={Settings02Icon} />
-            {t('sidebar.menu.edit')}
+            {t('bots:sidebar.menu.edit')}
+          </DropdownMenuItem>
+        )
+      case 'togglePersonal':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={handleTogglePersonal}>
+            <MenuGlyph icon={SparklesIcon} />
+            {isPersonal
+              ? t('yuyu:personalAgent.unsetPersonal')
+              : t('yuyu:personalAgent.setAsPersonal')}
           </DropdownMenuItem>
         )
       case 'toggleChats':

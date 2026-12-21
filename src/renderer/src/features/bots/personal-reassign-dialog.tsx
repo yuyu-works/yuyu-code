@@ -1,0 +1,444 @@
+// Reassign dialog for Personal Agent routing receipts: switch a running or finished job to
+// another specialist Bot or to the Personal Agent's own session, optionally remembering the rule.
+
+import { useMemo, useState } from 'react'
+import { AlertCircleIcon, Tick02Icon, Undo02Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { BOT_REASSIGN_RULE_NOTE_CHARS, type BotReassignTarget } from '@shared/bots'
+import { Button } from '@renderer/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { Input } from '@renderer/components/ui/input'
+import { toast } from '@renderer/components/ui/toast'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { basename } from '@renderer/lib/format'
+import { botHost, errorMessage } from '@renderer/lib/host'
+import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { useResolveHostLabel } from '@renderer/stores/hosts'
+import { BotAvatar } from './bot-avatar'
+import { personalAgentReassignCandidates } from './personal-agent'
+import './personal-agent.css'
+
+export interface PersonalReassignContext {
+  originBotId: string
+  requestId?: string
+  handoffId?: string
+  title: string
+  currentTargetBotId: string
+  currentTargetKind: 'bot' | 'self'
+  currentHostId?: string | null
+  currentProjectPath?: string | null
+}
+
+type Selection = { kind: 'bot'; botId: string } | { kind: 'self' }
+
+const WORKSPACE_OPTION = '__workspace__'
+
+function encodeTargetKey(hostId: string | null, projectPath: string): string {
+  return `${hostId ?? ''}\0${projectPath}`
+}
+
+function decodeTargetKey(key: string): { hostId: string | null; projectPath: string } | null {
+  if (!key || key === WORKSPACE_OPTION) return null
+  const sep = key.indexOf('\0')
+  if (sep < 0) return null
+  const hostId = key.slice(0, sep) || null
+  const projectPath = key.slice(sep + 1)
+  return projectPath ? { hostId, projectPath } : null
+}
+
+export function PersonalReassignDialog({
+  context,
+  open,
+  onOpenChange,
+}: {
+  context: PersonalReassignContext | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation('yuyu')
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const reassign = useBotsStore((s) => s.reassign)
+
+  const originBot = context ? byId[context.originBotId] : undefined
+  const home = context ? (homes[context.originBotId] ?? botHost(context.originBotId)) : null
+  const resolveHostName = useResolveHostLabel(home)
+
+  const candidates = useMemo(() => {
+    if (!context) return []
+    const peers = botsOn(byId, homes, home)
+    return personalAgentReassignCandidates({
+      peers,
+      originBotId: context.originBotId,
+      currentTargetBotId: context.currentTargetKind === 'bot' ? context.currentTargetBotId : null,
+    })
+  }, [byId, homes, home, context])
+
+  const authorizedProjects = useMemo(() => {
+    if (!originBot || !Array.isArray(originBot.grants)) return []
+    const seen = new Set<string>()
+    const list: { key: string; hostId: string | null; projectPath: string; label: string }[] = []
+    for (const grant of originBot.grants) {
+      if ((grant.kind !== 'project' && grant.kind !== 'folder') || !grant.path) continue
+      const key = encodeTargetKey(grant.hostId, grant.path)
+      if (seen.has(key)) continue
+      seen.add(key)
+      const name = grant.name || basename(grant.path) || grant.path
+      const hostLabel = resolveHostName(grant.hostId, '')
+      list.push({
+        key,
+        hostId: grant.hostId,
+        projectPath: grant.path,
+        label: hostLabel ? `${name} · ${hostLabel}` : name,
+      })
+    }
+    return list
+  }, [originBot, resolveHostName])
+
+  const defaultSelection = useMemo<Selection | null>(() => {
+    const firstBot = candidates.find((c) => c.selectable)
+    if (firstBot) return { kind: 'bot', botId: firstBot.bot.id }
+    if (context?.currentTargetKind !== 'self') return { kind: 'self' }
+    if (authorizedProjects.length > 0) return { kind: 'self' }
+    return null
+  }, [candidates, context?.currentTargetKind, authorizedProjects.length])
+
+  const [trackedKey, setTrackedKey] = useState<string | null>(null)
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [selfProjectKey, setSelfProjectKey] = useState<string>(WORKSPACE_OPTION)
+  const [rememberRule, setRememberRule] = useState(true)
+  const [ruleNote, setRuleNote] = useState('')
+  const [noteTouched, setNoteTouched] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const contextKey = context
+    ? `${context.requestId ?? ''}:${context.handoffId ?? ''}:${context.currentTargetBotId}`
+    : null
+  if (open && contextKey !== trackedKey) {
+    setTrackedKey(contextKey)
+    setSelection(defaultSelection)
+    setSelfProjectKey(
+      context?.currentProjectPath
+        ? encodeTargetKey(context.currentHostId ?? null, context.currentProjectPath)
+        : WORKSPACE_OPTION,
+    )
+    setRememberRule(true)
+    setNoteTouched(false)
+    setRuleNote('')
+    setError(null)
+  }
+
+  if (!context || !originBot) return null
+
+  const activeSelection = selection ?? defaultSelection
+  const selectedBot = activeSelection?.kind === 'bot' ? (byId[activeSelection.botId] ?? null) : null
+
+  const autoNote =
+    activeSelection?.kind === 'bot' && selectedBot
+      ? t('personalAgent.reassign.rememberDefaultBot', {
+          title: context.title,
+          name: selectedBot.name,
+        })
+      : t('personalAgent.reassign.rememberDefaultSelf', { title: context.title })
+  const effectiveNote = noteTouched ? ruleNote : autoNote
+
+  const selfCurrent =
+    context.currentTargetKind === 'self' &&
+    (context.currentProjectPath ?? null) === (decodeTargetKey(selfProjectKey)?.projectPath ?? null)
+
+  const canSubmit =
+    !busy &&
+    activeSelection !== null &&
+    (activeSelection.kind === 'bot'
+      ? candidates.some((c) => c.bot.id === activeSelection.botId && c.selectable)
+      : !selfCurrent)
+
+  const buildTarget = (): BotReassignTarget => {
+    if (activeSelection?.kind === 'bot') {
+      return { kind: 'bot', botId: activeSelection.botId }
+    }
+    const decoded = decodeTargetKey(selfProjectKey)
+    return decoded
+      ? { kind: 'self', hostId: decoded.hostId, projectPath: decoded.projectPath }
+      : { kind: 'self', hostId: null, projectPath: null }
+  }
+
+  const handleSubmit = async () => {
+    if (!canSubmit) return
+    setBusy(true)
+    setError(null)
+    const target = buildTarget()
+    const targetLabel = target.kind === 'bot' ? (byId[target.botId]?.name ?? '') : originBot.name
+    const previousTarget: BotReassignTarget =
+      context.currentTargetKind === 'bot'
+        ? { kind: 'bot', botId: context.currentTargetBotId }
+        : {
+            kind: 'self',
+            hostId: context.currentHostId ?? null,
+            projectPath: context.currentProjectPath ?? null,
+          }
+    try {
+      const result = await reassign({
+        ...(context.requestId ? { requestId: context.requestId } : {}),
+        ...(context.handoffId ? { handoffId: context.handoffId } : {}),
+        target,
+        rememberRule,
+        ...(rememberRule && effectiveNote.trim()
+          ? { ruleNote: effectiveNote.trim().slice(0, BOT_REASSIGN_RULE_NOTE_CHARS) }
+          : {}),
+        homeHostId: home,
+      })
+      onOpenChange(false)
+      const nextRequestId = result.request?.id
+      const nextHandoffId = result.handoff?.id
+      const undoAction =
+        nextRequestId || nextHandoffId
+          ? {
+              label: t('personalAgent.reassign.undo'),
+              icon: Undo02Icon,
+              onClick: () => {
+                void reassign({
+                  ...(nextRequestId ? { requestId: nextRequestId } : {}),
+                  ...(nextHandoffId && !nextRequestId ? { handoffId: nextHandoffId } : {}),
+                  target: previousTarget,
+                  rememberRule: false,
+                  homeHostId: home,
+                })
+                  .then(() => toast(t('personalAgent.reassign.undoneToast')))
+                  .catch((err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }))
+              },
+            }
+          : undefined
+      toast(
+        result.rememberedMemoryId
+          ? t('personalAgent.reassign.doneRememberedToast', { name: targetLabel })
+          : t('personalAgent.reassign.doneToast', { name: targetLabel }),
+        undoAction,
+      )
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !busy) onOpenChange(false)
+      }}
+    >
+      <DialogContent className="max-w-[460px]">
+        <DialogHeader>
+          <DialogTitle>{t('personalAgent.reassign.title')}</DialogTitle>
+          <DialogDescription>
+            {t('personalAgent.reassign.subtitle', { title: context.title })}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3">
+          <div
+            className="kpa-dialog-list"
+            role="radiogroup"
+            aria-label={t('personalAgent.reassign.botsHeading')}
+          >
+            {candidates.length === 0 ? (
+              <p className="px-2 py-2 text-small text-(--text-tertiary)">
+                {t('personalAgent.reassign.noTargets')}
+              </p>
+            ) : (
+              candidates.map(({ bot, current, selectable, disabledReason }) => {
+                const selected = activeSelection?.kind === 'bot' && activeSelection.botId === bot.id
+                const tag =
+                  disabledReason === 'current'
+                    ? t('personalAgent.reassign.currentTag')
+                    : disabledReason === 'paused'
+                      ? t('personalAgent.reassign.pausedTag')
+                      : disabledReason === 'no_handoffs'
+                        ? t('personalAgent.reassign.noHandoffTag')
+                        : null
+                return (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-selected={selected ? '' : undefined}
+                    className="kpa-option"
+                    disabled={!selectable || busy}
+                    onClick={() => {
+                      setSelection({ kind: 'bot', botId: bot.id })
+                      setError(null)
+                    }}
+                  >
+                    <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={22} />
+                    <span className="kpa-option__main">
+                      <span className="kpa-option__title">
+                        <span className="truncate">{bot.name}</span>
+                        {tag && (
+                          <span
+                            className="kpa-option__badge"
+                            data-tone={disabledReason === 'paused' ? 'warning' : undefined}
+                          >
+                            {tag}
+                          </span>
+                        )}
+                      </span>
+                      {(bot.routing?.specialties?.length || bot.description) && (
+                        <span className="kpa-option__desc">
+                          {bot.routing?.specialties?.length
+                            ? bot.routing.specialties.slice(0, 4).join(' · ')
+                            : bot.description}
+                        </span>
+                      )}
+                    </span>
+                    {(selected || current) && (
+                      <Glyph
+                        icon={Tick02Icon}
+                        size={15}
+                        className={
+                          selected
+                            ? 'shrink-0 text-(--control-on)'
+                            : 'shrink-0 text-(--text-tertiary)'
+                        }
+                      />
+                    )}
+                  </button>
+                )
+              })
+            )}
+
+            <button
+              type="button"
+              role="radio"
+              aria-checked={activeSelection?.kind === 'self'}
+              data-selected={activeSelection?.kind === 'self' ? '' : undefined}
+              className="kpa-option mt-1 border-t border-(--border-subtle) pt-2.5"
+              disabled={busy}
+              onClick={() => {
+                setSelection({ kind: 'self' })
+                setError(null)
+              }}
+            >
+              <BotAvatar
+                avatar={originBot.avatar}
+                name={originBot.name}
+                botId={originBot.id}
+                size={22}
+              />
+              <span className="kpa-option__main">
+                <span className="kpa-option__title">
+                  <span className="truncate">
+                    {t('personalAgent.reassign.selfOption', { name: originBot.name })}
+                  </span>
+                  {context.currentTargetKind === 'self' && (
+                    <span className="kpa-option__badge">
+                      {t('personalAgent.reassign.currentTag')}
+                    </span>
+                  )}
+                </span>
+                <span className="kpa-option__desc">
+                  {t('personalAgent.reassign.selfOptionDesc')}
+                </span>
+              </span>
+              {activeSelection?.kind === 'self' && (
+                <Glyph icon={Tick02Icon} size={15} className="shrink-0 text-(--control-on)" />
+              )}
+            </button>
+          </div>
+
+          {activeSelection?.kind === 'self' && authorizedProjects.length > 0 && (
+            <label className="flex flex-col gap-1.5">
+              <span className="text-small font-medium text-(--text-secondary)">
+                {t('personalAgent.reassign.whereLabel')}
+              </span>
+              <select
+                value={selfProjectKey}
+                disabled={busy}
+                aria-label={t('personalAgent.reassign.whereLabel')}
+                className="h-8 rounded-md border border-(--border-default) bg-(--bg-surface) px-2.5 text-small text-(--text-primary) outline-none focus-visible:ring-2 focus-visible:ring-(--focus-ring-color)"
+                onChange={(event) => setSelfProjectKey(event.target.value)}
+              >
+                <option value={WORKSPACE_OPTION}>
+                  {t('personalAgent.reassign.workspaceOption')}
+                </option>
+                {authorizedProjects.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <div className="kpa-remember">
+            <label className="kpa-remember__check">
+              <input
+                type="checkbox"
+                checked={rememberRule}
+                disabled={busy}
+                onChange={(event) => setRememberRule(event.target.checked)}
+              />
+              <span>{t('personalAgent.reassign.rememberLabel')}</span>
+            </label>
+            {rememberRule && (
+              <Input
+                value={effectiveNote}
+                maxLength={BOT_REASSIGN_RULE_NOTE_CHARS}
+                disabled={busy}
+                placeholder={t('personalAgent.reassign.rememberPlaceholder')}
+                onChange={(event) => {
+                  setNoteTouched(true)
+                  setRuleNote(event.target.value)
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter' && canSubmit) {
+                    event.preventDefault()
+                    void handleSubmit()
+                  }
+                }}
+              />
+            )}
+          </div>
+
+          {error && (
+            <div className="kpa-dialog-err" role="alert">
+              <Glyph icon={AlertCircleIcon} size={15} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 flex-1">{error}</span>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="dialog"
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('personalAgent.reassign.cancel')}
+          </Button>
+          <Button
+            type="button"
+            size="dialog"
+            disabled={!canSubmit}
+            onClick={() => void handleSubmit()}
+          >
+            {busy ? t('personalAgent.reassign.submitting') : t('personalAgent.reassign.submit')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

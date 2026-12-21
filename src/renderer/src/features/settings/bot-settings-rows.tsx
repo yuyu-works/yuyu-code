@@ -1,17 +1,37 @@
 // Inline controls for Settings > Agents > Bots.
 
-import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import { Add01Icon, PlugSocketIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import {
+  sortWithPersonalFirst,
+  useHostSupportsPersonalAgent,
+  usePersonalBotId,
+} from '@renderer/features/bots/personal-agent'
+import '@renderer/features/bots/personal-agent.css'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { closeSettings, openBot, openBotEditor, openMarketplace } from '@renderer/stores/view'
 import { ControlError, SetButton, SetInput, SettingSwitch } from './controls'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
+
+const PersonalSetupDialog = lazy(() =>
+  import('@renderer/features/bots/personal-setup-dialog').then((m) => ({
+    default: m.PersonalSetupDialog,
+  })),
+)
 
 const BOT_CONCURRENT_MIN = 1
 const BOT_CONCURRENT_MAX = 50
@@ -30,10 +50,13 @@ function parseConcurrent(text: string): number | null {
 
 /** Entry row inside Settings > Bots so users can create, open, or extend Bots on the selected host. */
 export function BotManageRow({ text }: { text: ReactNode }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const { hostId } = useHostScope()
   const byId = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
+  const supportsPersonal = useHostSupportsPersonalAgent(hostId)
+  const personalBotId = usePersonalBotId(hostId)
+  const [setupOpen, setSetupOpen] = useState(false)
 
   useEffect(() => {
     if (hostId === null) return
@@ -43,13 +66,23 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   }, [hostId])
 
   const quickBots = useMemo(
-    () => sortedBotsForHost({ byId, homes, hostId }).slice(0, 3),
-    [byId, homes, hostId],
+    () =>
+      sortWithPersonalFirst(sortedBotsForHost({ byId, homes, hostId }), personalBotId).slice(0, 3),
+    [byId, homes, hostId, personalBotId],
   )
 
   return (
     <div className="k-bots-manage">
       <BlockLine text={text}>
+        {supportsPersonal && !personalBotId && (
+          <SetButton
+            variant="secondary"
+            icon={<Icon icon={SparklesIcon} size={14} />}
+            onClick={() => setSetupOpen(true)}
+          >
+            {t('yuyu:personalAgent.setup.rowTitle')}
+          </SetButton>
+        )}
         <SetButton
           variant="secondary"
           icon={<Icon icon={PlugSocketIcon} size={14} />}
@@ -86,9 +119,26 @@ export function BotManageRow({ text }: { text: ReactNode }) {
               }}
             >
               {bot.name}
+              {supportsPersonal && personalBotId === bot.id && (
+                <span className="kpa-tag ml-1">{t('yuyu:personalAgent.badge')}</span>
+              )}
             </SetButton>
           ))}
         </div>
+      )}
+      {setupOpen && (
+        <Suspense fallback={null}>
+          <PersonalSetupDialog
+            hostId={hostId}
+            open={setupOpen}
+            onOpenChange={(next) => {
+              setSetupOpen(next)
+              if (!next && useBotsStore.getState().personalBotByHost[hostId ?? '']) {
+                closeSettings()
+              }
+            }}
+          />
+        </Suspense>
       )}
     </div>
   )

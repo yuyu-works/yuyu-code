@@ -15,8 +15,10 @@ import {
   Add01Icon,
   Archive01Icon,
   ArrowRight01Icon,
+  Cancel01Icon,
   Home01Icon,
   MoreHorizontalIcon,
+  SparklesIcon,
   SquareLock01Icon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
@@ -57,6 +59,15 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
+import { Button } from '@renderer/components/ui/button'
+import {
+  isPersonalSetupDismissed,
+  setPersonalSetupDismissed,
+  sortWithPersonalFirst,
+  useHostSupportsPersonalAgent,
+  usePersonalBotId,
+} from '@renderer/features/bots/personal-agent'
+import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -106,6 +117,11 @@ import { startNewBotChat } from './bot-menu-model'
 const DeleteBotDialog = lazy(() =>
   import('@renderer/features/bots/delete-bot-dialog').then((m) => ({ default: m.DeleteBotDialog })),
 )
+const PersonalSetupDialog = lazy(() =>
+  import('@renderer/features/bots/personal-setup-dialog').then((m) => ({
+    default: m.PersonalSetupDialog,
+  })),
+)
 import {
   botIdleSummary,
   botLastActivityAt,
@@ -137,24 +153,34 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   detailed: 44,
 }
 
-/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), ordered by local drag order. */
+/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), with any
+ * configured Personal Agent pinned to row 1 and the remaining Bots ordered by local drag order. */
 function useHostBots(hostId: string | null, away = false): BotView[] {
   const byId = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
+  const personalBotId = usePersonalBotId(hostId)
   return useMemo(() => {
     const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
     const place = (id: string) => {
       const at = order?.indexOf(id) ?? -1
       return at < 0 ? Number.MAX_SAFE_INTEGER : at
     }
-    return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-  }, [byId, homes, hostId, remoteBotBackups, away, order])
+    const sorted = [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
+    return sortWithPersonalFirst(sorted, personalBotId)
+  }, [byId, homes, hostId, remoteBotBackups, away, order, personalBotId])
 }
 
 /** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
-function moveBot(hostId: string | null, bots: readonly BotView[], from: number, to: number): void {
+function moveBot(
+  hostId: string | null,
+  bots: readonly BotView[],
+  from: number,
+  to: number,
+  pinnedFirst: boolean,
+): void {
+  if (pinnedFirst && (from === 0 || to === 0)) return
   const order = bots.map((bot) => bot.id)
   const [moved] = order.splice(from, 1)
   order.splice(to, 0, moved!)
@@ -379,26 +405,95 @@ export const HostBots = memo(function HostBots({
   return <BotList hostId={hostId} away={away} />
 })
 
-/** 单台电脑下的 Bot 列表，支持拖拽排序。 */
+/** Row-1 one-click onboarding prompt shown when Personal Agent is supported on `hostId` but unset. */
+function PersonalSetupRow({ hostId }: { hostId: string | null }) {
+  const { t } = useTranslation('yuyu')
+  const [dismissed, setDismissed] = useState(() => isPersonalSetupDismissed(hostId))
+  const [dialogOpen, setDialogOpen] = useState(false)
+  if (dismissed) return null
+  return (
+    <>
+      <div className="kpa-setup-row" data-personal-setup-row="">
+        <span className="kpa-setup-row__icon" aria-hidden>
+          <Glyph icon={SparklesIcon} size={15} />
+        </span>
+        <span className="kpa-setup-row__main">
+          <span className="kpa-setup-row__title">{t('personalAgent.setup.rowTitle')}</span>
+          <span className="kpa-setup-row__desc">{t('personalAgent.setup.rowDesc')}</span>
+        </span>
+        <span className="kpa-setup-row__acts">
+          <Button
+            type="button"
+            size="xs"
+            onClick={() => setDialogOpen(true)}
+            data-personal-setup-open=""
+          >
+            {t('personalAgent.setup.rowAction')}
+          </Button>
+          <button
+            type="button"
+            className="kpa-setup-row__dismiss"
+            aria-label={t('personalAgent.setup.dismiss')}
+            title={t('personalAgent.setup.dismiss')}
+            onClick={() => {
+              setPersonalSetupDismissed(hostId, true)
+              setDismissed(true)
+            }}
+          >
+            <Glyph icon={Cancel01Icon} size={12} />
+          </button>
+        </span>
+      </div>
+      {dialogOpen && (
+        <Suspense fallback={null}>
+          <PersonalSetupDialog hostId={hostId} open={dialogOpen} onOpenChange={setDialogOpen} />
+        </Suspense>
+      )}
+    </>
+  )
+}
+
+/** 单台电脑下的 Bot 列表，支持拖拽排序（个人智能体固定在第一行）。 */
 function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
   const density = useViewStore((s) => s.botDensity)
-  const movable = !away && bots.length > 1
+  const supportsPersonal = useHostSupportsPersonalAgent(hostId)
+  const personalBotId = usePersonalBotId(hostId)
+  const pinnedFirst = Boolean(personalBotId && bots[0]?.id === personalBotId)
+  const showSetupRow = supportsPersonal && !away && personalBotId === null
+  const movable = !away && bots.length > (pinnedFirst ? 2 : 1)
   return (
     <div className="kettu-bot-list" data-density={density}>
-      <SortableList
-        className="kettu-bot-rows"
-        onMove={(from, to) => moveBot(hostId, bots, from, to)}
-        onPress={(id) => openBot(id)}
-      >
-        {bots.map((bot, index) => (
-          <SortableGroup key={bot.id} id={bot.id} index={index} disabled={!movable}>
-            {(handleRef) => (
-              <BotRow bot={bot} away={away} density={density} handleRef={handleRef} />
-            )}
-          </SortableGroup>
-        ))}
-      </SortableList>
+      {showSetupRow && <PersonalSetupRow hostId={hostId} />}
+      {bots.length > 0 && (
+        <SortableList
+          className="kettu-bot-rows"
+          onMove={(from, to) => moveBot(hostId, bots, from, to, pinnedFirst)}
+          onPress={(id) => openBot(id)}
+        >
+          {bots.map((bot, index) => {
+            const isPersonal = pinnedFirst && index === 0
+            return (
+              <SortableGroup
+                key={bot.id}
+                id={bot.id}
+                index={index}
+                disabled={!movable || isPersonal}
+              >
+                {(handleRef) => (
+                  <BotRow
+                    bot={bot}
+                    away={away}
+                    density={density}
+                    isPersonal={isPersonal}
+                    handleRef={handleRef}
+                  />
+                )}
+              </SortableGroup>
+            )
+          })}
+        </SortableList>
+      )}
     </div>
   )
 }
@@ -435,14 +530,16 @@ const BotRow = memo(function BotRow({
   bot,
   away,
   density,
+  isPersonal,
   handleRef,
 }: {
   bot: BotView
   away: boolean
   density: BotSidebarDensity
+  isPersonal: boolean
   handleRef: (element: Element | null) => void
 }) {
-  const { t } = useTranslation(['bots', 'sidebar'])
+  const { t } = useTranslation(['bots', 'sidebar', 'yuyu'])
   const getCurrent = useCallback((): boolean => {
     const view = useViewStore.getState()
     if (view.settings.open) return false
@@ -693,6 +790,11 @@ const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          {isPersonal && (
+            <span className="kpa-tag" data-personal-badge="">
+              {t('yuyu:personalAgent.badge')}
+            </span>
+          )}
           <span className="kettu-bot-row__agent" title={modelShort}>
             <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
           </span>
@@ -731,6 +833,9 @@ const BotRow = memo(function BotRow({
           </span>
         </span>
         <BotRowSub
+          bot={bot}
+          requests={requests}
+          isPersonal={isPersonal}
           home={home}
           line={line}
           idleSummary={idleSummary}
@@ -869,6 +974,9 @@ const BotRow = memo(function BotRow({
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
+  bot,
+  requests,
+  isPersonal,
   home,
   line,
   idleSummary,
@@ -877,6 +985,9 @@ function BotRowSub({
   unread,
   onOpenNeedsYou,
 }: {
+  bot: BotView
+  requests: readonly BotRequest[]
+  isPersonal: boolean
   home: string | null
   line: BotLine
   idleSummary: BotIdleSummary
@@ -885,11 +996,86 @@ function BotRowSub({
   unread: boolean
   onOpenNeedsYou?: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const lineHost =
     line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
   const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
+
+  // For the Personal Agent, aggregate active self-work + handed-out jobs into one concise status
+  // line when multiple categories are active at once (matching v2 design).
+  const personalSummary = useMemo(() => {
+    if (!isPersonal || away || bot.paused) return null
+    const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
+    const activeReqs = requests.filter(
+      (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
+    )
+    const workingCount =
+      activeReqs.filter((r) => r.status === 'running' || r.status === 'received').length +
+      outgoing.filter((h) => h.status === 'running').length
+    const queuedCount = activeReqs.filter((r) => r.status === 'queued').length
+    const waitingHostCount = activeReqs.filter((r) => r.status === 'waiting_host').length
+    const needsCount =
+      bot.needsYouCount + activeReqs.filter((r) => isBotRequestAwaitingApproval(r)).length
+    const failedCount =
+      activeReqs.filter((r) => r.status === 'failed').length +
+      outgoing.filter((h) => h.status === 'failed').length
+    const doneToday =
+      outgoing.filter((h) => h.status === 'completed').length +
+      (unread ? activeReqs.filter((r) => r.status === 'delivered').length : 0)
+
+    const buckets = [
+      needsCount > 0
+        ? {
+            tone: 'attention' as const,
+            text: t('yuyu:personalAgent.sidebar.needsYou', { count: needsCount }),
+          }
+        : null,
+      failedCount > 0 && workingCount === 0 && needsCount === 0
+        ? {
+            tone: 'danger' as const,
+            text: t('yuyu:personalAgent.sidebar.failed', { count: failedCount }),
+          }
+        : null,
+      workingCount > 0
+        ? {
+            tone: 'strong' as const,
+            text: t('yuyu:personalAgent.sidebar.working', { count: workingCount }),
+          }
+        : null,
+      queuedCount > 0
+        ? {
+            tone: 'muted' as const,
+            text: t('yuyu:personalAgent.sidebar.queued', { count: queuedCount }),
+          }
+        : null,
+      waitingHostCount > 0
+        ? {
+            tone: 'warning' as const,
+            text: t('yuyu:personalAgent.sidebar.waitingHost', { count: waitingHostCount }),
+          }
+        : null,
+      doneToday > 0 && (workingCount > 0 || waitingHostCount > 0 || queuedCount > 0 || unread)
+        ? {
+            tone: 'muted' as const,
+            text: t('yuyu:personalAgent.sidebar.done', { count: doneToday }),
+          }
+        : null,
+    ].filter(
+      (
+        item,
+      ): item is { tone: 'attention' | 'danger' | 'strong' | 'warning' | 'muted'; text: string } =>
+        item !== null,
+    )
+
+    if (
+      buckets.length < 2 &&
+      !(outgoing.some((h) => h.status === 'running') && line.kind === 'idle')
+    ) {
+      return null
+    }
+    return buckets.slice(0, 3)
+  }, [away, bot, isPersonal, line.kind, requests, t, unread])
 
   if (away && homeName) {
     return (
@@ -897,6 +1083,24 @@ function BotRowSub({
         <span className="kettu-bot-row__tag" data-tone="warning">
           {t('sidebar.line.offline', { host: homeName })}
         </span>
+      </span>
+    )
+  }
+
+  if (personalSummary && personalSummary.length > 0) {
+    return (
+      <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
+        {personalSummary.map((part, idx) => (
+          <span key={part.text}>
+            {idx > 0 && <span className="kettu-bot-row__summary"> · </span>}
+            <span
+              className={idx === 0 ? 'kettu-bot-row__tag' : 'kettu-bot-row__summary'}
+              data-tone={idx === 0 && part.tone !== 'muted' ? part.tone : undefined}
+            >
+              {part.text}
+            </span>
+          </span>
+        ))}
       </span>
     )
   }

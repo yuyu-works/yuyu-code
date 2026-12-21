@@ -11,6 +11,7 @@ import {
 import { botChats } from '@shared/bots'
 import { create } from 'zustand'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
+import { hintArtifactHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
 import { sameBotMemoryTarget } from '@shared/bot-memory-draft'
@@ -140,6 +141,8 @@ interface BotPanelState {
   folderFocus: BotSpaceFolderFocus | null
   /** A read-only diff opened in a lightweight sheet from a Bot chat; not kept. */
   diffPreview: BotDiffPreviewTarget | null
+  /** An artifact deliverable opened in the right-side Artifact Viewer drawer; not kept. */
+  artifactPreview: BotArtifactPreviewTarget | null
   /** The Bot whose work record shows in place of its chat; not kept. */
   record: string | null
   /** The Bot memory currently open in the full-sheet document editor; not kept. */
@@ -171,6 +174,14 @@ export interface BotDiffPreviewTarget {
   botId: string
   projectPath: string
   tab: Extract<DocTab, { kind: 'diff' }>
+}
+
+export interface BotArtifactPreviewTarget {
+  botId: string
+  artifactId: string
+  title?: string
+  hostId?: string | null
+  projectPath?: string | null
 }
 
 const KEY = 'bot-panel'
@@ -269,6 +280,7 @@ function read(): BotPanelState {
     fileFocus: null,
     folderFocus: null,
     diffPreview: null,
+    artifactPreview: null,
     record: null,
     memoryDoc: null,
   }
@@ -342,6 +354,7 @@ export function openBotColumn(botId: string, view?: BotPanelView): void {
         ...(view ? { view: { ...s.view, [botId]: view } } : {}),
         overlay: botId,
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
+        artifactPreview: s.artifactPreview?.botId === botId ? null : s.artifactPreview,
         record: s.record === botId ? null : s.record,
         memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
       }
@@ -369,6 +382,7 @@ export function openBotSpaceFile(botId: string, path: string, line: number | nul
         overlay: botId,
         fileFocus: { botId, path: normalized, line, seq },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
+        artifactPreview: s.artifactPreview?.botId === botId ? null : s.artifactPreview,
         record: s.record === botId ? null : s.record,
         memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
       }
@@ -405,6 +419,7 @@ export function openBotSpaceFolder(botId: string, path: string): void {
         fileFocus: null,
         folderFocus: { botId, path: normalized, seq },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
+        artifactPreview: s.artifactPreview?.botId === botId ? null : s.artifactPreview,
         record: s.record === botId ? null : s.record,
         memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
       }
@@ -427,6 +442,11 @@ export function openBotBrowser(sessionId: string, botId?: string | null): void {
       record: botId ? (s.record === botId ? null : s.record) : null,
       memoryDoc: botId ? (s.memoryDoc?.botId === botId ? null : s.memoryDoc) : null,
       diffPreview: botId ? (s.diffPreview?.botId === botId ? null : s.diffPreview) : null,
+      artifactPreview: botId
+        ? s.artifactPreview?.botId === botId
+          ? null
+          : s.artifactPreview
+        : null,
     }))
     toggleSidePane(sessionId, 'browser', true)
   })
@@ -449,6 +469,11 @@ export function openBotSwarm(sessionId: string, botId?: string | null): void {
       record: botId ? (s.record === botId ? null : s.record) : null,
       memoryDoc: botId ? (s.memoryDoc?.botId === botId ? null : s.memoryDoc) : null,
       diffPreview: botId ? (s.diffPreview?.botId === botId ? null : s.diffPreview) : null,
+      artifactPreview: botId
+        ? s.artifactPreview?.botId === botId
+          ? null
+          : s.artifactPreview
+        : null,
     }))
     toggleSidePane(sessionId, 'swarm', true)
   })
@@ -493,6 +518,33 @@ export function closeBotDiffPreview(botId?: string): void {
   })
 }
 
+/** Opens an artifact deliverable in the right-side Artifact Viewer drawer inside `BotWorkbench`. */
+export function openBotArtifactPreview(target: BotArtifactPreviewTarget): void {
+  if (target.hostId !== undefined) {
+    hintArtifactHost(target.artifactId, target.hostId)
+  }
+  guardDismissingMemoryDoc(target.botId, () => {
+    closeBotManage()
+    closeBotRightDrawer(activeBotPanel(target.botId), { markDismissed: true })
+    useBotPanelStore.setState((s) => ({
+      overlay: s.overlay === target.botId ? null : s.overlay,
+      record: s.record === target.botId ? null : s.record,
+      memoryDoc: s.memoryDoc?.botId === target.botId ? null : s.memoryDoc,
+      diffPreview: s.diffPreview?.botId === target.botId ? null : s.diffPreview,
+      artifactPreview: target,
+    }))
+  })
+}
+
+/** Closes the right-side Artifact Viewer drawer inside `BotWorkbench`. */
+export function closeBotArtifactPreview(botId?: string): void {
+  useBotPanelStore.setState((s) => {
+    if (!s.artifactPreview) return s
+    if (botId !== undefined && s.artifactPreview.botId !== botId) return s
+    return { artifactPreview: null }
+  })
+}
+
 /** Resolves the active chat panel key for `botId` (for bottom terminal dock and file ops). */
 export function activeBotPanel(botId: string): string {
   const pagePanel = useViewStore.getState().botPagePanel
@@ -520,6 +572,7 @@ export function openBotTask(botId: string, kind: BotTaskFocus['kind'], id: strin
         overlay: botId,
         focus: { botId, kind, id },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
+        artifactPreview: s.artifactPreview?.botId === botId ? null : s.artifactPreview,
         record: s.record === botId ? null : s.record,
         memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,
       }

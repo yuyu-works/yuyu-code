@@ -11,12 +11,14 @@ import { BotAvatar } from './bot-avatar'
 
 /** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
 export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHandoffView }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const now = useNow()
-  const to = useBotsStore((s) => s.byId[handoff.toBotId])
-  const from = useBotsStore((s) => (handoff.fromBotId ? s.byId[handoff.fromBotId] : undefined))
+  const byId = useBotsStore((s) => s.byId)
+  const to = byId[handoff.toBotId]
+  const from = handoff.fromBotId ? byId[handoff.fromBotId] : undefined
   const toName = to?.name ?? t('collab.goneBot')
-  const running = handoff.status === 'running'
+  const reassignedTo = handoff.reassignedTo
+  const running = !reassignedTo && handoff.status === 'running'
   const until = running ? now : (handoff.endedAt ?? now)
   const minutes = Math.max(1, Math.round((until - handoff.createdAt) / 60_000))
   const took =
@@ -77,7 +79,15 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
         </span>
         <span className="kbp-it__d">{desc}</span>
         <span className="kbp-it__m">
-          {running ? (
+          {reassignedTo ? (
+            <span>
+              {reassignedTo.kind === 'self'
+                ? t('yuyu:personalAgent.ticket.status.reassignedSelf')
+                : t('yuyu:personalAgent.ticket.status.reassignedTo', {
+                    name: byId[reassignedTo.botId]?.name ?? reassignedTo.botName ?? '',
+                  })}
+            </span>
+          ) : running ? (
             <>
               <TurnDots phase="working" className="text-(--thread-fox)" />
               <span>{t('profile.workingTime', { time: took })}</span>
