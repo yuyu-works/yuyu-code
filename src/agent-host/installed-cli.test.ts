@@ -886,13 +886,13 @@ describe('DevEco Code ACP launch', () => {
     })
   })
 
-  it('runs the installed Mac CLI per session and skips a namesake on Linux', async () => {
-    const program = '/opt/homebrew/bin/deveco'
+  it('uses the detected Mac CLI off PATH for both sign-in and sessions and skips Linux', async () => {
+    const program = '/custom prefix/bin/deveco'
     const ctx = winDetectContext(
       { [program]: '' },
       {
         platform: 'darwin',
-        env: { PATH: '/opt/homebrew/bin' },
+        env: { PATH: '/usr/bin', npm_config_prefix: '/custom prefix' },
         sessionRouterPath: 'router.js',
         probeCli: async () => ({ version: '0.2.6' }),
       },
@@ -900,7 +900,10 @@ describe('DevEco Code ACP launch', () => {
     expect(await detectAgent(DEVECO, ctx)).toMatchObject({
       state: 'available',
       cli: { path: program, version: '0.2.6' },
-      spec: { args: ['router.js', '--folder-per-session', program, ...args] },
+      spec: {
+        args: ['router.js', '--folder-per-session', program, ...args],
+        display: { command: program, args },
+      },
     })
     expect(await detectAgent(DEVECO, { ...ctx, platform: 'linux' })).toMatchObject({
       state: 'not-installed',

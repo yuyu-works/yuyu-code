@@ -1453,7 +1453,11 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         const command = runner ?? installed.path
         const args = [...(runner ? [...(runnerArgs ?? []), installed.path] : []), ...launch.args]
         const runEnv = { ...env, ...cliEnv }
-        const cliDisplay = runner ? { command, args, env: runEnv } : { ...display, env: runEnv }
+        // Terminal sign-in must also work when the CLI was found outside the shell's PATH.
+        const cliDisplay =
+          runner || def.terminalLogins
+            ? { command, args, env: runEnv }
+            : { ...display, env: runEnv }
         if (launch.perSession && ctx.sessionRouterPath) {
           return {
             ...routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv),
