@@ -9,6 +9,8 @@ import {
   ipcMain,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
+  net,
+  session,
   shell,
   type WebContents,
 } from 'electron'
@@ -86,6 +88,7 @@ import {
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
+import { testProxyConnection } from './proxy'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
   AppInfo,
@@ -1009,6 +1012,11 @@ export function registerIpcHandlers({
   })
 
   handle('settings:get', 0, () => settings.get())
+  handle('settings:test-proxy', 1, (_, url) =>
+    testProxyConnection(url, session.fromPartition('proxy-test', { cache: false }), (options) =>
+      net.request(options),
+    ),
+  )
   handle('settings:update', 1, async (_, patch) => {
     const scratchRoot =
       typeof patch === 'object' &&
@@ -1215,7 +1223,7 @@ export function registerIpcHandlers({
   handle('dialog:choose-mcpb-file', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseMcpbFile'),
-      filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
+      filters: [{ name: t('dialogs.mcpbFilter'), extensions: ['mcpb'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
     const result = window
@@ -1229,7 +1237,7 @@ export function registerIpcHandlers({
       title: t('dialogs.chooseExtensionFile'),
       filters: [
         {
-          name: 'Extensions (.zip, .json, .yaml, .mcpb)',
+          name: t('dialogs.extensionFilter'),
           extensions: ['zip', 'json', 'yaml', 'yml', 'mcpb'],
         },
       ],
@@ -1244,7 +1252,7 @@ export function registerIpcHandlers({
   handle('dialog:choose-publish-zip', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.choosePublishZip'),
-      filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
+      filters: [{ name: t('dialogs.publishZipFilter'), extensions: ['zip'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
     const result = window
@@ -1812,7 +1820,7 @@ export function registerIpcHandlers({
     const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
     const saveOpts: Electron.SaveDialogOptions = {
       defaultPath: join(app.getPath('downloads'), defaultName),
-      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+      filters: [{ name: t('dialogs.zipArchiveFilter'), extensions: ['zip'] }],
     }
     const picked = window
       ? await dialog.showSaveDialog(window, saveOpts)

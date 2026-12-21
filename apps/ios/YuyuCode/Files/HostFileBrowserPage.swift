@@ -135,11 +135,18 @@ struct HostFileBrowserPage: View {
           }
           .toggleStyle(.automatic)
           if !currentPath.isEmpty {
+            let folderName =
+              currentPath
+              .trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+              .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+              .last
+              .map(String.init)
+            let zipName = folderName.flatMap { $0.isEmpty ? nil : "\($0).zip" }
             ShareLink(
               item: HostFolderArchiveExport(
                 client: host.client, projectPath: nil, paths: [currentPath],
-                archiveName: "\(FilePath.name(currentPath)).zip"),
-              preview: SharePreview("\(FilePath.name(currentPath)).zip")
+                archiveName: zipName),
+              preview: SharePreview(zipName ?? "archive.zip")
             ) {
               Label("Download folder as ZIP…", image: .download)
             }

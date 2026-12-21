@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -50,7 +49,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -58,6 +56,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarPhoto
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.model.SwarmActivityCount
 import com.anzhiyu.yuyucode.kit.model.SwarmMemberColorKey
@@ -243,16 +242,13 @@ fun SwarmYouMark(
                 tint = Color.White,
             )
         }
-        if (avatarUrl != null) {
-            AsyncImage(
-                model = avatarUrl,
-                contentDescription = displayName ?: YuyuStrings.t("You"),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-            )
-        }
+        AccountAvatarPhoto(
+            avatarUrl = avatarUrl,
+            contentDescription = displayName ?: YuyuStrings.t("You"),
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
+        )
     }
 }
 

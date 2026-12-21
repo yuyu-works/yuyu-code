@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
-import type {
-  RemoteDesktopBinaryViewerHandle,
-  RemoteDesktopEvent,
-  RemoteDesktopHostStatus,
-  RemoteDesktopViewerInbound,
-  RemoteDesktopViewerToHostControl,
+import {
+  REMOTE_DESKTOP_ERROR_REASONS,
+  type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopEvent,
+  type RemoteDesktopHostStatus,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { PortRequestError } from '@shared/port-rpc'
+import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
+import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
   detachRemoteDesktopViewer,
@@ -1534,6 +1538,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const timedOut = useRemoteDesktopSessionsStore.getState().byKey['host-timeout']!
     expect(timedOut.phase).toBe('error')
     expect(timedOut.viewerError?.code).toBe('timeout')
+    expect(timedOut.viewerError?.errorReason).toBe('connect_timeout')
     expect(conn1.isClosed()).toBe(true)
 
     // Late messages on the timed-out handle are ignored.
@@ -1781,6 +1786,130 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(
       useRemoteDesktopSessionsStore.getState().byKey['host-legacy-race']?.agentOperator,
     ).toEqual({ sessionId: 'sess-live', agentName: 'Codex' })
+  })
+
+  it('propagates structured errorReason on legacy open failure and formats errors per locale', async () => {
+    const initialLocale = currentLocale()
+    try {
+      const requestMock = vi.fn((_hostId: string | null, method: string) => {
+        if (method === 'remoteDesktop.status') return Promise.resolve(makeStatus())
+        if (method === 'remoteDesktop.open') {
+          return Promise.reject(
+            new PortRequestError({
+              code: 'forbidden',
+              message:
+                'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+              data: { errorReason: 'permissions_missing' },
+            }),
+          )
+        }
+        return Promise.resolve({ ok: true })
+      })
+
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => null,
+        request: requestMock as never,
+        subscribe: () => () => {},
+        supportsWebCodecs: () => true,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+        idleSuspendMs: 5 * 60_000,
+      })
+
+      attachRemoteDesktopViewer('host-perm-err', 'Mac Mini', noopCanvasSink)
+      await flushMicrotasks()
+
+      const snap = useRemoteDesktopSessionsStore.getState().byKey['host-perm-err']!
+      expect(snap.phase).toBe('error')
+      expect(snap.viewerError?.errorReason).toBe('permissions_missing')
+
+      applyLanguage('zh-CN')
+      const tZh = i18n.getFixedT('zh-CN', ['remoteDesktop', 'yuyu'] as const)
+      const tEn = i18n.getFixedT('en', ['remoteDesktop', 'yuyu'] as const)
+      const tReqZh = i18n.getFixedT('zh-CN', 'remoteDesktop')
+      const tReqEn = i18n.getFixedT('en', 'remoteDesktop')
+
+      expect(formatRemoteDesktopViewerError(snap.viewerError, tZh)).toBe(
+        '该电脑尚未授予屏幕录制与辅助功能权限。',
+      )
+      expect(formatRemoteDesktopViewerError(snap.viewerError, tEn)).toBe(
+        'Screen Recording and Accessibility permissions are not granted on this computer.',
+      )
+
+      // Every structured reason has distinct localized text in en and zh-CN without raw placeholders.
+      for (const reason of REMOTE_DESKTOP_ERROR_REASONS) {
+        const enText = formatRemoteDesktopViewerError(
+          { code: 'unavailable', errorReason: reason, message: 'raw fallback' },
+          tEn,
+        )
+        const zhText = formatRemoteDesktopViewerError(
+          { code: 'unavailable', errorReason: reason, message: 'raw fallback' },
+          tZh,
+        )
+        expect(enText).not.toBe('raw fallback')
+        expect(zhText).not.toBe('raw fallback')
+        expect(zhText).not.toBe(enText)
+        expect(zhText).not.toMatch(/{{[^{}]+}}/)
+      }
+
+      // Falls back by error code when an older host omits errorReason, and to raw message when unknown.
+      expect(
+        formatRemoteDesktopViewerError(
+          { code: 'frame_timeout', message: 'No new picture arrived. Try again.' },
+          tZh,
+        ),
+      ).toBe('未能及时收到画面，请重试。')
+      expect(
+        formatRemoteDesktopViewerError({ code: 'timeout', message: 'Connection timed out' }, tZh),
+      ).toBe('连接超时。')
+      expect(
+        formatRemoteDesktopViewerError(
+          { code: 'busy', message: 'A window viewer holds control.' },
+          tZh,
+        ),
+      ).toBe('当前有窗口查看器正在占用控制权。')
+      expect(
+        formatRemoteDesktopViewerError({ code: 'denied', message: 'Custom upstream detail' }, tZh),
+      ).toBe('Custom upstream detail')
+
+      // Request error formatter translates structured PortRequestError reasons too.
+      const pluginErr = new PortRequestError({
+        code: 'unavailable',
+        message: 'Install the Remote Desktop plugin first',
+        data: { errorReason: 'plugin_not_installed' },
+      })
+      expect(formatRemoteDesktopRequestError(pluginErr, tReqZh)).toBe(
+        '请先在该电脑安装远程桌面插件。',
+      )
+      expect(formatRemoteDesktopRequestError(pluginErr, tReqEn)).toBe(
+        'Install the Remote Desktop plugin on this computer first.',
+      )
+
+      // In-flight rate-limit busy errors with structured errorReason stay distinct from window_viewer_busy.
+      const tooManyErr = new PortRequestError({
+        code: 'busy',
+        message: 'Too many remote desktop requests in flight',
+        data: { errorReason: 'too_many_requests' },
+      })
+      expect(
+        formatRemoteDesktopViewerError(
+          {
+            code: 'busy',
+            errorReason: 'too_many_requests',
+            message: 'Too many remote desktop requests in flight',
+          },
+          tZh,
+        ),
+      ).toBe('当前远程桌面请求过多，请稍后重试。')
+      expect(formatRemoteDesktopRequestError(tooManyErr, tReqZh)).toBe(
+        '当前远程桌面请求过多，请稍后重试。',
+      )
+      expect(formatRemoteDesktopRequestError(tooManyErr, tReqEn)).toBe(
+        'Too many Remote Desktop requests are in flight. Try again shortly.',
+      )
+    } finally {
+      applyLanguage(initialLocale)
+    }
   })
 })
 

@@ -34,7 +34,7 @@ public enum RawFileRead: Hashable, Sendable {
 
 /// `file.archive`: live-streamed ZIP archive returned over Control Lane.
 public enum FileArchiveResult: Hashable, Sendable {
-  case granted(name: String, fileCount: Int, totalBytes: Int, bytes: Data)
+  case granted(archiveName: String, entryCount: Int, totalBytes: Int, bytes: Data)
   case notFound
   case forbidden
   case unsupported(kind: String)
@@ -46,15 +46,27 @@ public enum FileArchiveResult: Hashable, Sendable {
       guard let bytes = json["bytes"]?.bytesValue else {
         throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
       }
+      let archiveName =
+        Self.nonEmpty(json["archiveName"]?.stringValue)
+        ?? Self.nonEmpty(json["name"]?.stringValue)
+        ?? "archive.zip"
+      let entryCount = json["entryCount"]?.intValue ?? json["fileCount"]?.intValue ?? 0
       self = .granted(
-        name: json["name"]?.stringValue ?? "archive.zip",
-        fileCount: json["fileCount"]?.intValue ?? 0,
+        archiveName: archiveName,
+        entryCount: entryCount,
         totalBytes: json["totalBytes"]?.intValue ?? bytes.count,
         bytes: bytes)
     case "not_found": self = .notFound
     case "forbidden": self = .forbidden
     default: self = .unsupported(kind: kind)
     }
+  }
+
+  private static func nonEmpty(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    return trimmed
   }
 }
 
@@ -192,11 +204,13 @@ extension HostClient {
 
   /// Requests a live-streamed ZIP archive of one or more host paths via `file.archive`.
   public func archiveFiles(
-    paths: [String], projectPath: String? = nil, name: String? = nil
+    paths: [String], projectPath: String? = nil, archiveName: String? = nil
   ) async throws -> FileArchiveResult {
     var params: JSONObject = ["paths": .array(paths.map(JSONValue.string))]
     if let projectPath { params["projectPath"] = .string(projectPath) }
-    if let name { params["name"] = .string(name) }
+    if let archiveName = archiveName?.trimmingCharacters(in: .whitespacesAndNewlines), !archiveName.isEmpty {
+      params["archiveName"] = .string(archiveName)
+    }
     return try FileArchiveResult(json: try await channel.request("file.archive", .object(params)))
   }
 

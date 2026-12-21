@@ -8,6 +8,8 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.MediaKind
+import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.ProjectRepository
 
 class LocalLinkRouterTest {
 
@@ -420,5 +422,255 @@ class LocalLinkRouterTest {
         assertEquals("docs", deliverableFileDisplayName("""C:\workspace\project\docs\"""))
         assertEquals("", deliverableFileDisplayName("   "))
         assertTrue(deliverableFileDisplayName("/").isNotEmpty())
+    }
+
+    @Test
+    fun `collectSessionProjectRoots and findProjectForPath cover worktrees, multi-root folders, and repositories`() {
+        val multiProject = Project(
+            path = "/workspace/api",
+            name = "Platform",
+            folders = listOf("/workspace/api", "/workspace/web", "/workspace/shared"),
+            repositories = listOf(
+                ProjectRepository(path = "/workspace/api", name = "api", source = "root", git = true),
+                ProjectRepository(path = "/workspace/shared/sdk", name = "sdk", source = "discovered", git = true),
+                ProjectRepository(path = "/workspace/missing-repo", name = "missing", source = "added", git = true, missing = true),
+            ),
+        )
+
+        // Matching a session started inside a secondary folder still finds its owning Project.
+        assertEquals(multiProject, findProjectForPath(listOf(multiProject), "/workspace/web/"))
+        assertEquals(multiProject, findProjectForPath(listOf(multiProject), "/workspace/shared/sdk"))
+        assertNull(findProjectForPath(listOf(multiProject), "/workspace/unrelated"))
+
+        // Worktree working folder stays first, followed by base project, extra folders, and non-missing repos.
+        val roots = collectSessionProjectRoots(
+            projectFolder = "/workspace/worktrees/feat-453",
+            sessionProjectPath = "/workspace/web",
+            project = multiProject,
+        )
+        assertEquals(
+            listOf(
+                "/workspace/worktrees/feat-453",
+                "/workspace/web",
+                "/workspace/api",
+                "/workspace/shared",
+                "/workspace/shared/sdk",
+            ),
+            roots,
+        )
+    }
+
+    @Test
+    fun `routeSessionFileTap enforces project boundary, multi-root resolution, and media handling for tool chips, diffs, refs, and changes`() {
+        val primaryRoot = "/home/meny/Code/DLMTP-Template"
+        val secondaryRoot = "/home/meny/Code/DLMTP-Shared"
+        val roots = listOf(primaryRoot, secondaryRoot)
+
+        // Exact issue #453 repro: out-of-project absolute path in /tmp/opencode/... must never route to FileViewer.
+        assertEquals(
+            LinkTapDecision.ShowNotice("This file is outside the project."),
+            routeSessionFileTap(
+                rawPath = "/tmp/opencode/canterlot_white_follow_20261220_0637/source/before.cs.txt",
+                projectRoots = roots,
+                line = 12,
+            ),
+        )
+        // Sibling directory sharing the project name prefix must also be rejected as outside project.
+        assertEquals(
+            LinkTapDecision.ShowNotice("This file is outside the project."),
+            routeSessionFileTap(
+                rawPath = "/home/meny/Code/DLMTP-Template-other/src/App.cs",
+                projectRoots = roots,
+            ),
+        )
+        // In-project absolute path resolves to normalized relative path + matched root + line.
+        assertEquals(
+            LinkTapDecision.OpenProjectFile(
+                relativePath = "src/App.cs",
+                line = 42,
+                projectPath = primaryRoot,
+            ),
+            routeSessionFileTap(
+                rawPath = "/home/meny/Code/DLMTP-Template/src/App.cs",
+                projectRoots = roots,
+                line = 42,
+            ),
+        )
+        // Secondary root path resolves to the secondary root so host files.read uses the matching projectPath.
+        assertEquals(
+            LinkTapDecision.OpenProjectFile(
+                relativePath = "core/Helper.cs",
+                line = 7,
+                projectPath = secondaryRoot,
+            ),
+            routeSessionFileTap(
+                rawPath = "/home/meny/Code/DLMTP-Shared/core/Helper.cs",
+                projectRoots = roots,
+                line = 7,
+            ),
+        )
+        // Literal '#' in filesystem path is preserved for tool chips / diffs.
+        assertEquals(
+            LinkTapDecision.OpenProjectFile(
+                relativePath = "C#/Program.cs",
+                line = 10,
+                projectPath = primaryRoot,
+            ),
+            routeSessionFileTap(
+                rawPath = "/home/meny/Code/DLMTP-Template/C#/Program.cs",
+                projectRoots = roots,
+                line = 10,
+            ),
+        )
+        // Out-of-project media keeps routing to session-authorized media.read instead of failing files.read.
+        assertEquals(
+            LinkTapDecision.OpenMediaImage(
+                path = "/tmp/opencode/shots/capture.png",
+                title = "capture.png",
+                projectPath = primaryRoot,
+            ),
+            routeSessionFileTap(
+                rawPath = "/tmp/opencode/shots/capture.png",
+                projectRoots = roots,
+            ),
+        )
+        assertEquals(
+            LinkTapDecision.OpenMediaFile(
+                path = "/tmp/opencode/out/report.pdf",
+                title = "report.pdf",
+                kind = MediaKind.DOCUMENT,
+                projectPath = primaryRoot,
+            ),
+            routeSessionFileTap(
+                rawPath = "/tmp/opencode/out/report.pdf",
+                projectRoots = roots,
+            ),
+        )
+        // In-project image in a secondary root resolves relative to that secondary root.
+        assertEquals(
+            LinkTapDecision.OpenMediaImage(
+                path = "assets/diagram.png",
+                title = "diagram.png",
+                projectPath = secondaryRoot,
+            ),
+            routeSessionFileTap(
+                rawPath = "/home/meny/Code/DLMTP-Shared/assets/diagram.png",
+                projectRoots = roots,
+            ),
+        )
+        // Message ContentRef.Link external URLs and kettu:// deep links route safely instead of FileViewer.
+        assertEquals(
+            LinkTapDecision.ConfirmExternalUrl("https://github.com/KettuAI/android/issues/453"),
+            routeSessionFileTap("https://github.com/KettuAI/android/issues/453", projectRoots = roots),
+        )
+        assertEquals(
+            LinkTapDecision.OpenYuyuUri("kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW"),
+            routeSessionFileTap("kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW", projectRoots = roots),
+        )
+        // Traversal, UNC, glob, and root directory paths are blocked.
+        assertEquals(
+            LinkTapDecision.ShowNotice("Can't open this file link."),
+            routeSessionFileTap("../../etc/passwd", projectRoots = roots),
+        )
+        assertEquals(
+            LinkTapDecision.ShowNotice("Can't open this file link."),
+            routeSessionFileTap("""\\server\share\before.cs.txt""", projectRoots = roots),
+        )
+        assertEquals(
+            LinkTapDecision.ShowNotice("Can't open this file link."),
+            routeSessionFileTap("/home/meny/Code/DLMTP-Template/src/*.cs", projectRoots = roots),
+        )
+        assertEquals(
+            LinkTapDecision.ShowNotice("Can't open this file link."),
+            routeSessionFileTap("/home/meny/Code/DLMTP-Template", projectRoots = roots),
+        )
+    }
+
+    @Test
+    fun `routeLinkTap and openDeliverableFile resolve files inside secondary project roots`() {
+        val worktree = "/workspace/wt-1"
+        val mainRepo = "/workspace/main"
+        val extra = "/workspace/shared"
+        val roots = listOf(worktree, mainRepo, extra)
+
+        assertEquals(
+            LinkTapDecision.OpenProjectFile(relativePath = "src/A.kt", line = 5, projectPath = null),
+            routeLinkTap("/workspace/wt-1/src/A.kt:5", projectPath = worktree, projectRoots = roots),
+        )
+        assertEquals(
+            LinkTapDecision.OpenProjectFile(relativePath = "lib/B.kt", line = 9, projectPath = extra),
+            routeLinkTap("/workspace/shared/lib/B.kt#L9", projectPath = worktree, projectRoots = roots),
+        )
+        assertEquals(
+            DeliverableFileDecision.OpenFile(relativePath = "docs/spec.md", projectPath = mainRepo),
+            resolveDeliverableFile("/workspace/main/docs/spec.md", projectPath = worktree, projectRoots = roots),
+        )
+
+        var navigated: AppRoute? = null
+        var error: String? = null
+        openDeliverableFile(
+            hostId = "h1",
+            projectPath = worktree,
+            rawPath = "/workspace/shared/docs/api.md",
+            onNavigate = { navigated = it },
+            onError = { error = it },
+            projectRoots = roots,
+        )
+        assertEquals(AppRoute.FileViewer("h1", extra, "docs/api.md"), navigated)
+        assertNull(error)
+    }
+
+    @Test
+    fun `resolveFileViewerTarget normalizes valid targets and blocks out-of-project or traversal paths before files read`() {
+        val posixProject = "/home/meny/Code/DLMTP-Template"
+        val winProject = """C:\Work\App"""
+
+        assertEquals(
+            FileViewerTarget.Valid(posixProject, "src/App.cs"),
+            resolveFileViewerTarget(posixProject, "/home/meny/Code/DLMTP-Template/src/App.cs"),
+        )
+        assertEquals(
+            FileViewerTarget.Valid(posixProject, "docs/C# Guide.md"),
+            resolveFileViewerTarget(posixProject, "docs/C# Guide.md"),
+        )
+        assertEquals(
+            FileViewerTarget.Valid(posixProject, "logs/run:12.log"),
+            resolveFileViewerTarget(posixProject, "logs/run:12.log"),
+        )
+        assertEquals(
+            FileViewerTarget.Valid(winProject, "src/Main.kt"),
+            resolveFileViewerTarget(winProject, """c:/work/app/src\Main.kt"""),
+        )
+        assertEquals(
+            FileViewerTarget.Invalid(
+                reason = LocalFileLink.UnreadableReason.OUTSIDE_PROJECT,
+                messageKey = "This file is outside the project.",
+            ),
+            resolveFileViewerTarget(
+                posixProject,
+                "/tmp/opencode/canterlot_white_follow_20261220_0637/source/before.cs.txt",
+            ),
+        )
+        assertEquals(
+            FileViewerTarget.Invalid(
+                reason = LocalFileLink.UnreadableReason.OUTSIDE_PROJECT,
+                messageKey = "This file is outside the project.",
+            ),
+            resolveFileViewerTarget(winProject, """D:\Other\secret.txt"""),
+        )
+        assertEquals(
+            FileViewerTarget.Invalid(
+                reason = LocalFileLink.UnreadableReason.TRAVERSAL,
+                messageKey = "Can't open this file link.",
+            ),
+            resolveFileViewerTarget(posixProject, "../../etc/passwd"),
+        )
+        assertEquals(
+            FileViewerTarget.Invalid(
+                reason = LocalFileLink.UnreadableReason.INVALID,
+                messageKey = "Can't open this file link.",
+            ),
+            resolveFileViewerTarget("", "src/App.cs"),
+        )
     }
 }

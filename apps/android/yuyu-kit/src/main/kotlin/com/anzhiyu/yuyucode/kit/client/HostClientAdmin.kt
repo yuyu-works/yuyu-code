@@ -152,15 +152,15 @@ suspend fun HostClient.setAgentColor(agentId: String, color: String) {
 
 suspend fun HostClient.remoteStatus(): RemoteAccessStatus = call("remote.status")
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or desktop/web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.openPairing(): Int? = callNullable("remote.pair")
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or desktop/web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.closePairing(codeId: Int) {
     send("remote.closePairing", buildJsonObject { put("codeId", codeId) })
 }
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or desktop/web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.answerPairing(codeId: Int, add: Boolean, name: String) {
     send("remote.answerPairing", buildJsonObject {
         put("codeId", codeId)
@@ -293,7 +293,7 @@ private fun parseOwnRelayCheck(result: JsonObject?, fallbackUrl: String): OwnRel
     return OwnRelayCheck.Failed(OwnRelayProblem.fromRaw(result?.str("problem")))
 }
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): OwnRelayCheck {
     val result = channel.request("remote.useOwnRelay", buildJsonObject {
         put("url", url)
@@ -303,7 +303,7 @@ suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): Own
     return parseOwnRelayCheck(result, url)
 }
 
-/** Adds a self-hosted relay entry to a multi-relay host (`remote.addOwnRelay`). */
+/** Host-only (or web-admin daemon) RPC: adds a self-hosted relay (`remote.addOwnRelay`; `forbidden` for Android). */
 suspend fun HostClient.addOwnRelay(
     url: String,
     key: String?,
@@ -319,7 +319,7 @@ suspend fun HostClient.addOwnRelay(
     return parseOwnRelayCheck(result, url)
 }
 
-/** Updates an existing self-hosted relay entry by ID (`remote.updateOwnRelay`). */
+/** Host-only (or web-admin daemon) RPC: updates a self-hosted relay (`remote.updateOwnRelay`; `forbidden` for Android). */
 suspend fun HostClient.updateOwnRelay(
     id: String,
     name: String? = null,
@@ -342,19 +342,19 @@ suspend fun HostClient.updateOwnRelay(
     return parseOwnRelayCheck(result, url ?: "")
 }
 
-/** Removes a self-hosted relay entry by ID (`remote.removeOwnRelay`). */
+/** Host-only (or web-admin daemon) RPC: removes a self-hosted relay (`remote.removeOwnRelay`; `forbidden` for Android). */
 suspend fun HostClient.removeOwnRelay(id: String) {
     send("remote.removeOwnRelay", buildJsonObject { put("id", id) })
 }
 
-/** Reorders the host's relay combination priority slots (`remote.reorderRelays`). */
+/** Host-only (or web-admin daemon) RPC: reorders relay slots (`remote.reorderRelays`; `forbidden` for Android). */
 suspend fun HostClient.reorderRelays(order: List<String>) {
     send("remote.reorderRelays", buildJsonObject {
         put("order", JsonArray(order.map { JsonPrimitive(it) }))
     })
 }
 
-/** Switches the host's relay routing mode (`priority` or `auto`) via `remote.setRelayMode`. */
+/** Host-only (or web-admin daemon) RPC: sets relay routing mode (`remote.setRelayMode`; `forbidden` for Android). */
 suspend fun HostClient.setRelayMode(mode: RelayRoutingMode) {
     send("remote.setRelayMode", buildJsonObject { put("mode", mode.rawValue) })
 }
@@ -445,7 +445,7 @@ suspend fun HostClient.clearVerboseRecords() {
 
 /** Restarts the desktop app normally (leaving debug mode); never enables debug mode. */
 suspend fun HostClient.restartNormally() {
-    send("diagnostics.restartNormally")
+    channel.requestNull("diagnostics.restartNormally")
 }
 
 suspend fun HostClient.buildReport(

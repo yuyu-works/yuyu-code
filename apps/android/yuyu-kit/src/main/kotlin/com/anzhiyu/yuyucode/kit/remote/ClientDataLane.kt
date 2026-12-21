@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -320,21 +321,39 @@ class ClientDataLane(
     }
 
     private fun armIdleTimerIfNeeded() {
-        val timer = dataLaneScope.launch {
+        val timer = dataLaneScope.launch(start = CoroutineStart.LAZY) {
             delay(idleTimeoutMs)
-            if (!isClosed && mux.activeCount == 0) {
+            val shouldClose = synchronized(lock) {
+                if (!_closed && mux.activeCount == 0) {
+                    true
+                } else {
+                    if (idleTimerJob === coroutineContext[Job]) {
+                        idleTimerJob = null
+                    }
+                    false
+                }
+            }
+            if (shouldClose) {
                 end()
+            } else if (!isClosed && mux.activeCount == 0) {
+                armIdleTimerIfNeeded()
             }
         }
-        val replaced = synchronized(lock) {
-            if (_closed || idleTimerJob != null || mux.activeCount != 0) {
-                timer
+        val installed = synchronized(lock) {
+            val existing = idleTimerJob
+            val hasLiveTimer = existing != null && !existing.isCompleted && !existing.isCancelled
+            if (_closed || hasLiveTimer || mux.activeCount != 0) {
+                false
             } else {
                 idleTimerJob = timer
-                null
+                true
             }
         }
-        replaced?.cancel()
+        if (installed) {
+            timer.start()
+        } else {
+            timer.cancel()
+        }
     }
 
     private fun cancelIdleTimer() {

@@ -89,6 +89,7 @@ import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
+import com.anzhiyu.yuyucode.android.ui.common.ChildRowMenuKind
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.DustKey
@@ -107,12 +108,15 @@ import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
+import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
 import com.anzhiyu.yuyucode.android.ui.common.TypingDotsCapsule
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.common.copyResumeCommandToClipboard
+import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.dustAnchor
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
@@ -142,6 +146,7 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarDocked
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarOpen
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
+import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.requestIcon
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
@@ -339,10 +344,26 @@ fun ProjectPageScreen(
         }
     }
 
+    LaunchedEffect(host.id, online, hostState.hostSettingsLoaded) {
+        if (online && !hostState.hostSettingsLoaded) {
+            host.refreshHostSettings()
+        }
+    }
+
     // Default agent + model pill for the floating ProjectNewSessionBar
-    val defaultAgentBadge = remember(hostState.agents, hostState.agentOptions) {
+    val defaultAgentBadge = remember(
+        hostState.agents,
+        hostState.agentOptions,
+        hostState.defaultAgentId,
+        hostState.disabledAgentIds,
+    ) {
         val agents = hostState.agents.menuAgents()
-        val picked = agents.firstOrNull { it.id == "claude-code" } ?: agents.firstOrNull()
+        val pickedId = resolveNewSessionAgentId(
+            usableAgents = agents,
+            configuredDefaultAgentId = hostState.defaultAgentId,
+            disabledAgentIds = hostState.disabledAgentIds,
+        )
+        val picked = pickedId?.let { id -> agents.firstOrNull { it.id == id } }
         if (picked != null) {
             val opts = hostState.agentOptions.firstOrNull { it.agentId == picked.id }
             val modelOpt = opts?.config?.firstOrNull { it.category == com.anzhiyu.yuyucode.kit.model.ConfigOption.Category.MODEL }
@@ -1549,6 +1570,7 @@ private fun ProjectTreeNodeItem(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
+                        val showUnread = node.showsUnreadIndicator(expanded = expanded)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1557,7 +1579,7 @@ private fun ProjectTreeNodeItem(
                             Text(
                                 text = node.title,
                                 style = YuyuType.rowTitle.copy(
-                                    fontWeight = if (node.isUnread || node.needsYou) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontWeight = if (showUnread || node.needsYou) FontWeight.SemiBold else FontWeight.Medium,
                                 ),
                                 color = colors.ink,
                                 maxLines = 1,
@@ -1584,7 +1606,7 @@ private fun ProjectTreeNodeItem(
                                     color = colors.ink3,
                                 )
                             }
-                            if (node.isUnread) {
+                            if (showUnread) {
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
@@ -1802,8 +1824,18 @@ private fun ProjectTreeNodeItem(
             ) {
                 node.children.forEach { child ->
                     ProjectTreeChildRow(
+                        app = app,
+                        host = node.host,
                         child = child,
+                        online = online,
+                        onNavigate = onNavigate,
                         onOpenSession = { sid -> onOpenSession(sid) },
+                        onPinSession = onPinSession,
+                        onMarkSessionReadToggle = onMarkSessionReadToggle,
+                        onRenameSession = onRenameSession,
+                        onArchiveSessionAll = onArchiveSessionAll,
+                        onArchiveSessionOnly = onArchiveSessionOnly,
+                        onDeleteSession = onDeleteSession,
                     )
                 }
             }
@@ -1811,39 +1843,158 @@ private fun ProjectTreeNodeItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProjectTreeChildRow(
+    app: AppModel,
+    host: HostModel,
     child: HomeChild,
+    online: Boolean,
+    onNavigate: (AppRoute) -> Unit,
     onOpenSession: (String) -> Unit,
+    onPinSession: (SessionSummary) -> Unit,
+    onMarkSessionReadToggle: (SessionSummary) -> Unit,
+    onRenameSession: (SessionSummary) -> Unit,
+    onArchiveSessionAll: (SessionSummary) -> Unit,
+    onArchiveSessionOnly: (SessionSummary) -> Unit,
+    onDeleteSession: (SessionSummary) -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val targetSessionId = child.sessionId
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = ((child.level - 1).coerceAtLeast(0) * 12).dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = targetSessionId != null) {
-                targetSessionId?.let(onOpenSession)
-            }
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        YuyuIconView(icon = YuyuIcon.Subsession, size = 13.dp, tint = colors.faint)
-        child.agentId?.let { AgentMark(agentId = it, size = 14.dp) }
-        Text(
-            text = child.step?.name ?: child.session?.displayTitle ?: "",
-            style = YuyuType.facts.copy(fontSize = 13.5.sp),
-            color = if (child.waits) colors.att else colors.ink2,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+    val showUnread = child.showsUnreadDot
+    val menuState = remember(child.step?.sessionId, child.session, child.step != null) {
+        SessionIdCopyActions.resolveChildRowContextMenu(
+            stepSessionId = child.step?.sessionId,
+            session = child.session,
+            isStepRow = child.step != null,
         )
-        if (child.waits) {
-            AttentionDot(size = 7.dp)
-        } else if (child.running) {
-            DotMatrix(size = 11.dp, color = colors.fox)
+    }
+    var menuOpen by remember(child.id) { mutableStateOf(false) }
+    var menuEverOpened by remember(child.id) { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = ((child.level - 1).coerceAtLeast(0) * 12).dp)
+                .clip(RoundedCornerShape(10.dp))
+                .combinedClickable(
+                    enabled = targetSessionId != null || menuState.hasContextMenu,
+                    onClick = { targetSessionId?.let(onOpenSession) },
+                    onLongClick = if (menuState.hasContextMenu) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuEverOpened = true
+                            menuOpen = true
+                        }
+                    } else {
+                        null
+                    },
+                )
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            YuyuIconView(icon = YuyuIcon.Subsession, size = 13.dp, tint = colors.faint)
+            child.agentId?.let { AgentMark(agentId = it, size = 14.dp) }
+            Text(
+                text = child.step?.name ?: child.session?.displayTitle ?: "",
+                style = YuyuType.facts.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = if (showUnread || child.waits) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = when {
+                    child.waits -> colors.att
+                    showUnread -> colors.ink
+                    else -> colors.ink2
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (child.waits) {
+                AttentionDot(size = 7.dp)
+            } else if (child.running) {
+                DotMatrix(size = 11.dp, color = colors.fox)
+            } else if (showUnread) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.control),
+                )
+            }
+        }
+
+        if (menuState.hasContextMenu && (menuEverOpened || menuOpen)) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+            ) {
+                when (menuState.kind) {
+                    ChildRowMenuKind.FULL_SESSION -> {
+                        val childSession = child.session
+                        if (childSession != null) {
+                            HomeSessionContextMenuItems(
+                                app = app,
+                                host = host,
+                                session = childSession,
+                                hasKids = false,
+                                online = online,
+                                onDismiss = { menuOpen = false },
+                                onNavigate = onNavigate,
+                                onPinToggle = { onPinSession(childSession) },
+                                onMarkReadToggle = { onMarkSessionReadToggle(childSession) },
+                                onRename = { onRenameSession(childSession) },
+                                onArchiveAll = { onArchiveSessionAll(childSession) },
+                                onArchiveOnlyThis = { onArchiveSessionOnly(childSession) },
+                                onDelete = { onDeleteSession(childSession) },
+                            )
+                        }
+                    }
+
+                    ChildRowMenuKind.STEP_COPY_ONLY -> {
+                        if (menuState.hasCopyResumeCommand) {
+                            val resumeCmd = menuState.resumeCommand!!
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = YuyuStrings.t("Copy resume command"),
+                                        style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                        color = colors.ink,
+                                    )
+                                },
+                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.ink) },
+                                onClick = {
+                                    menuOpen = false
+                                    copyResumeCommandToClipboard(context = context, app = app, resumeCommand = resumeCmd)
+                                },
+                            )
+                        }
+                        if (menuState.hasCopySessionId) {
+                            val copySessionId = menuState.sessionId!!
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = YuyuStrings.t("Copy session ID"),
+                                        style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                        color = colors.ink,
+                                    )
+                                },
+                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink) },
+                                onClick = {
+                                    menuOpen = false
+                                    copySessionIdToClipboard(context = context, app = app, sessionId = copySessionId)
+                                },
+                            )
+                        }
+                    }
+
+                    ChildRowMenuKind.NONE -> Unit
+                }
+            }
         }
     }
 }

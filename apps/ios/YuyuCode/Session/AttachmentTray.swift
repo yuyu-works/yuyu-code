@@ -129,7 +129,18 @@ private struct AttachmentTile: View {
 
   @ViewBuilder private var content: some View {
     if let thumb = attachment.thumb {
-      Image(uiImage: thumb).resizable().scaledToFill()
+      ZStack {
+        Image(uiImage: thumb).resizable().scaledToFill()
+        if attachment.kind == .video {
+          Image(icon: .play)
+            .font(Typography.icon(11))
+            .foregroundStyle(.white)
+            .padding(.leading, 1)
+            .frame(width: 24, height: 24)
+            .background(.black.opacity(0.45), in: Circle())
+            .accessibilityHidden(true)
+        }
+      }
     } else if let lines = attachment.lines {
       VStack(alignment: .leading, spacing: 2) {
         Spacer(minLength: 0)
@@ -142,7 +153,7 @@ private struct AttachmentTile: View {
       .background(Palette.subtle)
     } else {
       VStack(spacing: 4) {
-        Image(icon: attachment.kind == .image ? .image : .doc).font(Typography.icon(16, .medium))
+        Image(icon: fallbackIcon).font(Typography.icon(16, .medium))
           .accessibilityHidden(true).foregroundStyle(Palette.iconInk)
         Text(attachment.name)
           .font(.caption2)
@@ -153,6 +164,14 @@ private struct AttachmentTile: View {
       .padding(6)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Palette.subtle)
+    }
+  }
+
+  private var fallbackIcon: ImageResource {
+    switch attachment.kind {
+    case .image: .image
+    case .video: .video
+    case .file, .folder, .text: .doc
     }
   }
 
@@ -187,15 +206,31 @@ private struct AttachmentPickers: ViewModifier {
     content
       .photosPicker(
         isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: max(1, attachments?.room ?? 1),
-        matching: .images, preferredItemEncoding: .compatible
+        matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible
       )
       .onChange(of: photos) { _, picked in
         guard !picked.isEmpty else { return }
         photos = []
-        for item in picked {
-          attachments?.attachImage {
-            guard let data = try await item.loadTransferable(type: Data.self) else { throw MediaFailure.unreadable }
-            return data
+        guard let attachments else { return }
+        for item in picked.prefix(attachments.room) {
+          switch PhotoLibraryAttachment.mediaKind(for: item.supportedContentTypes) {
+          case .image:
+            attachments.attachImage {
+              guard let data = try await item.loadTransferable(type: Data.self) else { throw MediaFailure.unreadable }
+              return data
+            }
+          case .video:
+            let contentTypes = item.supportedContentTypes
+            attachments.attachVideo(contentTypes: contentTypes) { fallbackBaseName in
+              guard let transferred = try await item.loadTransferable(type: PickedVideoTransfer.self) else {
+                return .unreadable
+              }
+              return PhotoLibraryAttachment.finalizeVideoTransfer(
+                transferred.outcome,
+                supportedContentTypes: contentTypes,
+                fallbackBaseName: fallbackBaseName
+              )
+            }
           }
         }
       }

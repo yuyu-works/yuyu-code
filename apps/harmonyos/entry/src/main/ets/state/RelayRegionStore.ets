@@ -10,6 +10,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
   AccountHostRelay, COLD_START_REGIONS, decodeBase64Url, effectiveRtt, EffectiveRelayPolicy, failurePenalty,
+  effectiveHostRelayPreference, effectiveRelayPreference,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
   ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, measureRoundTrips, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
@@ -467,7 +468,8 @@ class RelayRegionStore {
   }
 
   get preferring(): RelayPreference {
-    return this.preference;
+    if (this.preference.kind !== 'official' || this.preference.id === 'main') return this.preference;
+    return effectiveRelayPreference(this.preference, this.knownRegionRows());
   }
 
   setHostRoutePreference(hostId: string, preference: HostRelayRoutePreference): void {
@@ -481,7 +483,7 @@ class RelayRegionStore {
   }
 
   hostRoutePreference(hostId: string): HostRelayRoutePreference {
-    return this.hostRoutePreferences.get(hostId) ?? 'follow';
+    return effectiveHostRelayPreference(this.hostRoutePreferences.get(hostId));
   }
 
   /** Returns the cloud tier (`'official'`, `'community'`, or `'main'`) for an official relay origin. */
@@ -547,7 +549,7 @@ class RelayRegionStore {
   }
 
   matchesPreference(origin: string, relay: HostRelay): boolean {
-    const preference = this.preference;
+    const preference = this.preferring;
     const owns = hostOwnRelays(relay, RELAY_URL);
     const matchesOwn = owns.some((ep: OwnRelayEndpoint): boolean => ep.url === origin);
     if (preference.kind === 'own') return origin === preference.origin && matchesOwn;
@@ -577,7 +579,7 @@ class RelayRegionStore {
     if (resolvedRelay === null) {
       return null;
     }
-    const routePref: HostRelayRoutePreference = normalizeHostRelayRoute(routePreference ?? this.hostRoutePreferences.get(hostId)) ?? 'follow';
+    const routePref = effectiveHostRelayPreference(routePreference ?? this.hostRoutePreferences.get(hostId));
     const owns = hostOwnRelays(resolvedRelay, RELAY_URL);
     const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(resolvedRelay, RELAY_URL);
     if (routePref.startsWith('prefer:own:')) {
@@ -600,15 +602,16 @@ class RelayRegionStore {
         return null;
       }
     }
-    if (this.preference.kind === 'auto') {
+    const preference = this.preferring;
+    if (preference.kind === 'auto') {
       return null;
     }
     if ((routePref === 'official' || routePref === 'prefer:official' || routePref === 'prefer:community') &&
-      this.preference.kind === 'own') {
+      preference.kind === 'own') {
       return null;
     }
-    if (this.preference.kind === 'own') {
-      const preferredOrigin = this.preference.origin;
+    if (preference.kind === 'own') {
+      const preferredOrigin = preference.origin;
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === preferredOrigin);
       if (matched === undefined || this.isDrained(matched.url) || this.isCoolingDown(matched.url)) {
         return null;
@@ -1073,7 +1076,7 @@ class RelayRegionStore {
       coldStartRegions: coldStartRegions.length > 0 ? coldStartRegions : undefined,
       excluding,
       routePreference,
-      preference: this.preference,
+      preference: this.preferring,
       officialOrigin: (id: string): string | null => {
         if (id === 'main') {
           return RELAY_URL;
@@ -1109,8 +1112,9 @@ class RelayRegionStore {
         out.push(this.withLatestRegionPenalty(region));
       }
     };
-    if (this.preference.kind === 'official' && this.preference.id !== 'main') {
-      const chosen = regionListRegionById(list, this.preference.id);
+    const preference = this.preferring;
+    if (preference.kind === 'official' && preference.id !== 'main') {
+      const chosen = regionListRegionById(list, preference.id);
       if (chosen !== null && !this.isDrained(chosen.origin) && !this.isCoolingDown(chosen.origin)) {
         pushUnique(chosen);
       }
@@ -1211,8 +1215,9 @@ class RelayRegionStore {
       PREFERRED_REGIONS,
       (region: ListedRegion): boolean => this.isRepeatedFailureCoolingDown(region.origin)
     );
-    if (this.preference.kind === 'official' && this.preference.id !== 'main') {
-      const chosen = regionListRegionById(list, this.preference.id);
+    const preference = this.preferring;
+    if (preference.kind === 'official' && preference.id !== 'main') {
+      const chosen = regionListRegionById(list, preference.id);
       if (chosen !== null && chosen.state === 'active' && chosen.origin !== RELAY_URL && chosen.id !== 'main' &&
         !this.isRepeatedFailureCoolingDown(chosen.origin)) {
         const rest = fastest.filter((entry: string): boolean => entry !== chosen.id);

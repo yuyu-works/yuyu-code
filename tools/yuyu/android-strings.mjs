@@ -473,6 +473,18 @@ function brandTable(source) {
     ['This control can’t receive remote input.', '这个控件不支持远程输入。'],
     ['Type in this window', '在此窗口输入文字'],
     ['Remote Desktop node', '远程桌面节点'],
+    // Extension approval preview rows (ExtensionPreview.kt).
+    ['Activate', '启用'],
+    ['Applied', '已应用'],
+    ['Change extensions', '更改扩展'],
+    ['Changed again', '已再次更改'],
+    ['External', '外部'],
+    ['Install extension', '安装扩展'],
+    ['Low', '低'],
+    ['Native code', '原生代码'],
+    ['Risk', '风险'],
+    ['Runs with your permissions', '以你的权限运行'],
+    ['Runtime', '运行方式'],
     // The link to the website's guide to running a relay, which upstream has no text for.
     ['How to set up your own relay', '如何自建中继'],
     // A message on its way over a slow or broken connection, worded as Yuyu.xcstrings is.

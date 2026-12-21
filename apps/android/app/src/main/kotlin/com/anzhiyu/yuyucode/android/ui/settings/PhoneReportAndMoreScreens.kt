@@ -92,6 +92,10 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.hosts.HostReportDraftOutcome
+import com.anzhiyu.yuyucode.android.ui.hosts.hostReportDraftLanguage
+import com.anzhiyu.yuyucode.android.ui.hosts.requestHostReportDraft
 import com.anzhiyu.yuyucode.android.ui.requests.formatProblemReportFailure
 import com.anzhiyu.yuyucode.android.ui.requests.reportQuotaMessage
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
@@ -1072,7 +1076,7 @@ fun PhoneReportScreen(
     val scope = rememberCoroutineScope()
 
     val signedIn = accountStatus is AccountStatus.SignedIn
-    val hostPairs = ui.hosts.map { it to it.state.collectAsState().value }
+    val hostPairs = collectKeyedHostStates(ui.hosts)
     val onlineHosts = remember(hostPairs) {
         hostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
     }
@@ -1204,33 +1208,44 @@ fun PhoneReportScreen(
     fun requestHostDraft() {
         val target = chosenOnlineHost ?: return
         if (drafting) return
+        val hostOnline = target.second.effectiveLinkVisual() == HostLinkVisual.Online && target.first.isOnline
         drafting = true
         scope.launch {
-            runCatching {
-                target.first.client.draftReport(
-                    origin = if (includeCrash || withCrash) ReportOrigin.CRASH else null,
-                    sessionId = null,
-                    agentId = null,
-                    error = null,
-                    language = if (YuyuStrings.isChinese()) "zh-CN" else "en",
-                )
-            }.onSuccess { draft ->
-                val text = draft.draft?.trim()
-                if (!text.isNullOrEmpty()) {
-                    description = text
-                    val by = draft.agent ?: target.second.name
-                    draftNote = if (YuyuStrings.isChinese()) {
-                        "已由 ${target.second.name} 上的 $by 结合最近状态起草，可自由编辑。"
-                    } else {
-                        "Drafted by $by on ${target.second.name}. Edit it freely."
+            try {
+                when (
+                    val outcome = requestHostReportDraft(
+                        isHostOnline = hostOnline,
+                        hostName = target.second.name,
+                        origin = if (includeCrash || withCrash) ReportOrigin.CRASH else null,
+                        language = hostReportDraftLanguage(),
+                    ) { origin, lang ->
+                        target.first.client.draftReport(
+                            origin = origin,
+                            sessionId = null,
+                            agentId = null,
+                            error = null,
+                            language = lang,
+                        )
                     }
-                } else {
-                    app.showToast(if (YuyuStrings.isChinese()) "电脑暂未生成草稿，请手动描述问题" else "No draft generated")
+                ) {
+                    is HostReportDraftOutcome.Drafted -> {
+                        description = outcome.draft
+                        draftNote = outcome.note
+                    }
+                    is HostReportDraftOutcome.Empty -> {
+                        draftNote = outcome.message
+                        app.showToast(outcome.message)
+                    }
+                    is HostReportDraftOutcome.HostOffline -> {
+                        app.showToast(outcome.message)
+                    }
+                    is HostReportDraftOutcome.Failed -> {
+                        app.showToast(outcome.message)
+                    }
                 }
-            }.onFailure {
-                app.showToast(if (YuyuStrings.isChinese()) "无法从电脑起草描述" else "Couldn't draft from computer")
+            } finally {
+                drafting = false
             }
-            drafting = false
         }
     }
 
@@ -1362,7 +1377,7 @@ fun PhoneReportScreen(
                                     YuyuIconView(icon = YuyuIcon.Sparkles, size = 14.dp, tint = colors.control)
                                 }
                                 Text(
-                                    text = if (YuyuStrings.isChinese()) "由电脑起草" else "Draft from computer",
+                                    text = YuyuStrings.t("Draft from computer"),
                                     style = YuyuType.buttonSmall.copy(fontSize = 13.sp),
                                     color = colors.control,
                                 )

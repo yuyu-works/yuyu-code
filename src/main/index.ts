@@ -3205,18 +3205,21 @@ async function start(): Promise<void> {
   globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
-    if (changed.has('appearance') || changed.has('general')) {
+    const localeChanged = localeOf(next) !== currentLocale()
+    if (localeChanged) {
+      setLocale(localeOf(next))
+    }
+    if (localeChanged || changed.has('appearance') || changed.has('general')) {
       browserViews.lookChanged()
       externalBrowser.lookChanged()
     }
     if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
-    const localeChanged = localeOf(next) !== currentLocale()
     if (localeChanged) {
-      setLocale(localeOf(next))
       installMenu(menuDeps)
       tray.updateMenu()
+      nativePlugins.localeChanged()
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()

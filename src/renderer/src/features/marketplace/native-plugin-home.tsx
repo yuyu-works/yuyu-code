@@ -50,6 +50,7 @@ import {
 } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
+import { formatRemoteDesktopRequestError } from '@renderer/features/remote-desktop/viewer-error'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { ConfirmDialog } from './dialogs'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
@@ -82,6 +83,7 @@ function localizedField(
 /** Remote Desktop local host configuration card, macOS TCC 2-step guide, quality, shortcut, and auto-lock. */
 function RemoteDesktopSettingsCard({ installed }: { installed: boolean }) {
   const { t } = useTranslation('marketplace')
+  const { t: trd } = useTranslation('remoteDesktop')
   const rd = useSettingsStore((s) => s.settings.remoteDesktop)
   const stopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
   const [saving, setSaving] = useState<string | null>(null)
@@ -165,9 +167,13 @@ function RemoteDesktopSettingsCard({ installed }: { installed: boolean }) {
       })
       setHostStatus(next)
     } catch (err) {
-      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
-        tone: 'warning',
-      })
+      toast(
+        t('nativePlugins.toast.failed', { error: formatRemoteDesktopRequestError(err, trd) }),
+        undefined,
+        {
+          tone: 'warning',
+        },
+      )
     } finally {
       setRequestingPerm(null)
     }

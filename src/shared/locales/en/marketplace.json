@@ -2779,7 +2779,12 @@
         "sessionThree": "Release checklist",
         "userMsg": "Run the unit tests for theme validation.",
         "assistantMsg": "All package checks passed with zero errors.",
-        "askPlaceholder": "Ask anything..."
+        "askPlaceholder": "Ask anything...",
+        "syntaxComment": "// Live syntax tokens",
+        "reset": "Reset",
+        "statusDone": "Done",
+        "statusStopped": "Stopped",
+        "statusFailed": "Failed"
       }
     },
     "mix": {

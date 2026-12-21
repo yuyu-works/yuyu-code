@@ -16,6 +16,7 @@ import {
   type ThemeToken,
 } from '@shared/themes'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
+import { i18n } from '@renderer/lib/i18n'
 import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import tokensCss from '@renderer/styles/tokens.css?raw'
 
@@ -151,7 +152,7 @@ export function themeFile(theme: Theme | null): string {
   const modes = theme ? THEME_MODES.filter((mode) => theme[mode] !== undefined) : THEME_MODES
   const file = {
     kettuTheme: THEME_FORMAT,
-    name: theme?.name ?? 'My Theme',
+    name: theme?.name ?? i18n.t('settings:appearance.theme.defaultExportName'),
     ...(theme?.author ? { author: theme.author } : {}),
     ...(theme?.version ? { version: theme.version } : {}),
     ...(theme?.fonts ? { fonts: theme.fonts } : {}),

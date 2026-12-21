@@ -7,6 +7,7 @@
 import { create } from 'zustand'
 import {
   avcCodecFromConfig,
+  isRemoteDesktopErrorReason,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopKeyTracker,
@@ -487,7 +488,8 @@ function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
       viewerId: null,
       viewerError: {
         code: 'timeout',
-        message: 'Connection timed out',
+        errorReason: 'connect_timeout',
+        message: '',
       },
       phase: 'error',
       pausedAt: null,
@@ -952,6 +954,9 @@ function startConnection(
           viewerError: {
             code: (err as { code?: string } | null)?.code ?? 'unavailable',
             message: msg,
+            ...(isRemoteDesktopErrorReason(rawData?.errorReason)
+              ? { errorReason: rawData.errorReason }
+              : {}),
             ...(rawData?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
             ...(typeof rawData?.p2pReason === 'string' ? { p2pReason: rawData.p2pReason } : {}),
           },
@@ -1185,7 +1190,8 @@ function startConnection(
               viewerId: null,
               viewerError: {
                 code: 'restricted',
-                message: 'ICE P2P failed',
+                errorReason: 'ice_failed',
+                message: '',
                 officialRelayRestricted: true,
                 p2pReason: 'ice_failed',
               },
