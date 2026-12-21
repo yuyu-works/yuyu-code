@@ -627,11 +627,17 @@ object WidgetSnapshotStore {
         }.getOrDefault(WidgetPlanSnapshot())
     }
 
+    internal fun shouldRefreshPlanWidgets(
+        decision: WidgetPlanSyncDecision,
+        forcePlanWidgetRefresh: Boolean,
+    ): Boolean = decision is WidgetPlanSyncDecision.Save || forcePlanWidgetRefresh
+
     internal suspend fun reconcileAndSavePlanToFile(
         file: File,
         visibleHostsInitialized: Boolean,
         hosts: List<WidgetPlanHostInput>,
         displayMode: String,
+        forcePlanWidgetRefresh: Boolean = false,
         onRefreshWidgets: suspend () -> Unit = {},
     ): WidgetPlanSnapshot? {
         val decision = resolveWidgetPlanSnapshot(
@@ -641,10 +647,17 @@ object WidgetSnapshotStore {
             existing = readPlanFile(file),
         )
         return when (decision) {
-            WidgetPlanSyncDecision.Skip -> null
+            WidgetPlanSyncDecision.Skip -> {
+                if (shouldRefreshPlanWidgets(decision, forcePlanWidgetRefresh)) {
+                    runCatching { onRefreshWidgets() }
+                }
+                null
+            }
             is WidgetPlanSyncDecision.Save -> {
                 runCatching { writePlanFile(file, decision.snapshot) }
-                runCatching { onRefreshWidgets() }
+                if (shouldRefreshPlanWidgets(decision, forcePlanWidgetRefresh)) {
+                    runCatching { onRefreshWidgets() }
+                }
                 decision.snapshot
             }
         }
@@ -656,6 +669,7 @@ object WidgetSnapshotStore {
         visibleHostsInitialized: Boolean,
         planHosts: List<WidgetPlanHostInput>,
         planDisplayMode: String,
+        forcePlanWidgetRefresh: Boolean = false,
     ) {
         val planDecision = resolveWidgetPlanSnapshot(
             visibleHostsInitialized = visibleHostsInitialized,
@@ -668,7 +682,7 @@ object WidgetSnapshotStore {
         }
         runCatching { writeAtomicText(sessionsFile(context), json.encodeToString(sessions)) }
         runCatching { SessionsWidgetReceiver().updateInstances(context) }
-        if (planDecision is WidgetPlanSyncDecision.Save) {
+        if (shouldRefreshPlanWidgets(planDecision, forcePlanWidgetRefresh)) {
             runCatching { PlanLimitsWidgetReceiver().updateInstances(context) }
         }
         runCatching { OverviewWidgetReceiver().updateInstances(context) }

@@ -128,6 +128,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.LocalDustCoordinator
 import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarScrollReporter
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
@@ -334,7 +335,7 @@ fun HomeScreen(
     // Refresh relative timestamps every 30s while any visible project or Needs you item is active.
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val homeNeedsYouList = remember(visiblePairs, routinesByHost, requestSnapshot, answersByHost, nowMs) {
+    val homeNeedsYouList = remember(visiblePairs, routinesByHost, requestSnapshot, answersByHost, nowMs, langVersion) {
         val hostInputs = visiblePairs.map { (h, st) ->
             HomeNeedsYouHostData(
                 hostId = h.id,
@@ -2912,7 +2913,9 @@ private fun HomeProjectSecondLine(
                 ) {
                     YuyuIconView(icon = YuyuIcon.Alert, size = 13.dp, tint = colors.danger)
                     val text = if (summary.lastTurn?.reason == LastTurn.Reason.LIMIT) {
-                        val label = limit?.label?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Subscription plan")
+                        val label = limit?.let { localizedPlanLimitLabel(it.label, it.window) }
+                            ?.takeIf { it.isNotBlank() }
+                            ?: YuyuStrings.t("Subscription plan")
                         val reset = limit?.resetsAt?.let { formatLimitResetShort(it, nowMs) }
                         if (reset != null) {
                             "${YuyuStrings.tf("%@ limit", label)} · $reset"

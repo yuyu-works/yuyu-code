@@ -382,6 +382,7 @@ fun OverviewScreen(
         liveJobs.size,
         effectiveHostFilter,
         scopedHostPairs,
+        langVersion,
     ) {
         val status = when {
             allReviewGroups.counts.total > 0 && liveJobs.isNotEmpty() ->
