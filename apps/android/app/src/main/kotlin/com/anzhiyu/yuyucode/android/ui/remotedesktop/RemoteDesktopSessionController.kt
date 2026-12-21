@@ -242,6 +242,9 @@ internal class RemoteDesktopSessionController(
     private var reachGuardJob: Job? = null
     private var pingJob: Job? = null
     private var watchdogJob: Job? = null
+
+    internal val isFirstFrameWatchdogActive: Boolean
+        get() = watchdogJob?.isActive == true
     private var ackDrainJob: Job? = null
     private var inputFlushJob: Job? = null
     private var p2pReconnectJob: Job? = null
@@ -355,6 +358,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || pausedByLifecycle == paused) return
         pausedByLifecycle = paused
         if (paused) {
+            cancelFirstFrameWatchdog()
             val currentState = _uiState.value
             val currentPhase = currentState.phase
             val isActiveOrConnecting = generation > 0 && currentPhase.isActiveOrConnecting()
@@ -802,8 +806,7 @@ internal class RemoteDesktopSessionController(
                         session.close()
                         pingJob?.cancel()
                         pingJob = null
-                        watchdogJob?.cancel()
-                        watchdogJob = null
+                        cancelFirstFrameWatchdog()
 
                         val retryable = isRetryableTransientError(event.error)
                         if (pausedByLifecycle && retryable) {

@@ -64,10 +64,27 @@ const HARMONY_ADDRESSES = [
   [/\bkettu\/\{slug\}/g, 'yuyu/{slug}'],
 ]
 
-// Whole-string overrides specific to HarmonyOS copy (our fish icon and geometric monster avatars).
+// Whole-string overrides specific to HarmonyOS copy (our fish icon and Help FAQ answers, which
+// share answerEn/answerZh keys across entries).
 const HARMONY_OWN_TEXT = new Map([
   ['Origami Fox', 'Origami Fish'],
   ['折纸狐', '折纸白鱼'],
+  [
+    'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure Yuyu Code Relay or your own relay is enabled on that computer.',
+    'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure the official relay or your own relay is enabled on that computer.',
+  ],
+  [
+    '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启鱼鱼 Code 官方中继或自建中继。',
+    '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启官方中继或自建中继。',
+  ],
+  [
+    'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using Yuyu Code Relay, traffic is opaque ciphertext.',
+    'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using the official relay, traffic is opaque ciphertext.',
+  ],
+  [
+    '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过鱼鱼 Code 官方中继也只是密文转发。',
+    '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过官方中继也只是密文转发。',
+  ],
 ])
 
 // Keyed overrides for terms where Yuyu Code uses its own wording in both languages or in Chinese.
@@ -87,6 +104,46 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/Strings.ets:zh:appIconUnsupported', '社区预览版不支持更换应用图标。'],
   ['entry/src/main/ets/theme/Strings.ets:en:aboutUpdateDownloadHap', 'Download unsigned HAP'],
   ['entry/src/main/ets/theme/Strings.ets:zh:aboutUpdateDownloadHap', '下载未签名 HAP'],
+  ['entry/src/main/ets/theme/Strings.ets:en:hostsRelayLabel', 'Official relay'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:hostsRelayLabel', '官方中继'],
+  ['entry/src/main/ets/theme/Strings.ets:en:hostsRelayRegion', 'Official relay · %s'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:hostsRelayRegion', '官方中继 · %s'],
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:hostRoutePrefOfficialDesc',
+    'Routes through the official relay only and skips this computer’s own relay.',
+  ],
+  ['entry/src/main/ets/theme/Strings.ets:en:connOfficialTitle', 'Use official relay'],
+  ['entry/src/main/ets/theme/Strings.ets:en:connOfficialAccountNeeded', 'Official relay'],
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:connNeedsAccountFooter',
+    'The official relay needs a Yuyu Code account. Without one this device reaches your computers on your local network or VPN only.',
+  ],
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:connNeedsAccountOwnFooter',
+    'The official relay needs a Yuyu Code account. Computers on your own relay still connect without one.',
+  ],
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:connPickerAutoNote',
+    'Picks the fastest official relay region automatically',
+  ],
+  ['entry/src/main/ets/theme/Strings.ets:zh:connPickerAutoNote', '自动选择延迟最低的官方中继节点'],
+  [
+    'entry/src/main/ets/theme/Strings.ets:en:connPickerFooter',
+    'Applies to the official relay only. Per-computer own relay preferences live in each computer’s details.',
+  ],
+  ['entry/src/main/ets/theme/Strings.ets:en:raOfficialRelayTitle', 'Official relay'],
+  ['entry/src/main/ets/theme/ProvidersThemesStrings.ets:en:remoteOfficialRelay', 'Official relay'],
+  ['entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:remoteOfficialRelay', '官方中继'],
+  [
+    'entry/src/main/ets/theme/ProvidersThemesStrings.ets:en:remoteGuardDisableRelay',
+    'This phone is currently connected through the official relay (or has no other enabled transport). Turning it off may disconnect you.',
+  ],
+  [
+    'entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:remoteGuardDisableRelay',
+    '当前手机正通过官方中继连接（或无其他可用通道），关闭后可能会断连。',
+  ],
+  ['entry/src/main/ets/theme/HostAdminStrings.ets:en:hostRelayOfficial', 'Official relay'],
+  ['entry/src/main/ets/theme/HostAdminStrings.ets:zh:hostRelayOfficial', '官方中继'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:origamiTab', 'Monsters'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:zh:origamiTab', '几何小怪'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:avatarTabAnimal', 'Monsters'],
@@ -112,6 +169,12 @@ for (const [key, en, zh] of [
   ['officialBadgePro', 'Dedicated', '专属'],
   ['officialDescPro', 'Dedicated relay nodes', '专属中继节点'],
   ['officialDescFreeLocked', 'Unavailable for this account.', '此账号暂不可用。'],
+  [
+    'officialDescSignedOut',
+    'Sign in to a Yuyu Code account on this host to enable the official relay.',
+    '请先在此电脑登录鱼鱼 Code 账号以启用官方中继。',
+  ],
+  ['routeBadgeOfficial', 'Official relay', '官方中继'],
   ['pickerOfficialSection', 'Official relay', '官方中继'],
   ['pickerOfficialSectionSub', 'Dedicated relay nodes', '专属中继节点'],
   ['previewRdLabel', 'Remote Desktop', '远程桌面'],

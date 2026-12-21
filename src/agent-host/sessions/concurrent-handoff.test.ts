@@ -32,10 +32,11 @@ const tempDirs: string[] = []
 const managers: SessionManager[] = []
 
 afterEach(async () => {
-  for (const mgr of managers.splice(0)) {
-    mgr.shutdown()
-    await mgr.flush()
-  }
+  const created = managers.splice(0)
+  for (const mgr of created) mgr.shutdown()
+  // Drain microtasks from turns resolved at the end of a test before flushing persisted state.
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  for (const mgr of created) await mgr.flush()
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 

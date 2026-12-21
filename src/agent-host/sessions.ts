@@ -487,6 +487,7 @@ import {
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
 import { MODE_OPTION as AGY_MODE_OPTION } from './acp/agy-plan'
 import { GROK_MODE_OPTION } from './acp/grok-access'
+import { hasLiveTraeEditAccess } from './acp/trae-access'
 import {
   isManagedOmpModeOption,
   isOmpMode,
@@ -1295,6 +1296,8 @@ export interface BotWorkPermissionSnapshot {
   /** Owning BotRequest id recorded on the work session, for startup-safe lookup before `sessionId` binding. */
   botRequestId?: string
   requestId: string
+  /** Only the remote work session sees its original ID. The chat uses a host-scoped ID. */
+  remoteRequestId?: string
   toolEntryId: string
   toolTitle: string
   toolKind: ToolEntry['toolKind']
@@ -1765,6 +1768,7 @@ interface PendingRequest {
   toolEntryId: string
   /** A later segment or mode change cannot make this request less restrictive. */
   ownerDirect: boolean
+  requireTraeApproval?: true
   workDecision?: Pick<BotWorkPermissionSnapshot, 'reason' | 'requiresUser'>
   options: PermissionOption[]
   questions?: PendingQuestion[]
@@ -2060,8 +2064,6 @@ interface Live {
   botTurn: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
   startedMode: StartedModeHold | null
-  /** TRAE's edit grant belongs to this live target and cannot authorize a further delegation. */
-  ownerDelegatedTraeEdits?: true
   /** Task-level permission policy handed to a workflow step session, if any. */
   taskPermission: TaskPermissionPolicy | null
   /** True when this task step session lacks Kettu MCP and reports via a fenced JSON block. */
@@ -15029,24 +15031,72 @@ export class SessionManager {
     }
   }
 
+  private hasTraeEditGrant(live: Live): boolean {
+    const { ownerDelegatedTraeEdits: grant, startedBy, remoteStartedBy, parentId } = live.record
+    if (
+      !grant ||
+      grant.targetId !== live.id ||
+      grant.agentId !== live.record.agentId ||
+      !grant.starterId ||
+      isPluginStarter(grant.starterId) ||
+      isExternalStarter(grant.starterId) ||
+      live.botTurn ||
+      live.routineScope !== null ||
+      (live.record.permissionPolicy && live.record.permissionPolicy.level !== 'full-access') ||
+      (live.taskPermission && live.taskPermission.level !== 'full-access') ||
+      live.closing ||
+      live.turn?.ended ||
+      this.live.get(live.id) !== live
+    ) {
+      return false
+    }
+    if (grant.hostId !== null) {
+      // A paired dispatch only attests to the sender's mode at startup.
+      return (
+        startedBy === undefined &&
+        parentId === null &&
+        remoteStartedBy?.hostId === grant.hostId &&
+        remoteStartedBy.sessionId === grant.starterId &&
+        grant.targetFullAccess === true
+      )
+    }
+    if (remoteStartedBy || startedBy !== grant.starterId || (parentId && parentId !== startedBy)) {
+      return false
+    }
+    if (grant.targetFullAccess !== undefined) return grant.targetFullAccess
+
+    // A saved child tier is never evidence of the starter's current permission.
+    const starter = this.live.get(startedBy)
+    const source = starter?.record ?? this.records.get(startedBy)
+    if (
+      source?.origin !== 'user' ||
+      !this.isOwnerDirectSession(startedBy) ||
+      starter?.closing ||
+      starter?.removing ||
+      starter?.botTurn ||
+      starter?.prepared ||
+      starter?.thread.session.config.some((option) => option.category === 'mode' && option.pending)
+    ) {
+      return false
+    }
+    return this.starterRank(startedBy) === FULL_ACCESS_RANK
+  }
+
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
     const view: SessionView = { ...this.closedView(record), status }
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
       isOwnerDirect: () => this.isOwnerDirectSession(live.id),
       isOwnerDelegatedFullAccess: () =>
-        (harnessOf(live.record.agentId) === 'trae'
-          ? live.ownerDelegatedTraeEdits === true &&
-            !live.botTurn &&
-            live.routineScope === null &&
-            live.record.permissionPolicy?.level === 'full-access'
-          : live.record.ownerDelegatedFullAccess === true) &&
         live.record.origin === 'user' &&
-        (live.record.remoteStartedBy
-          ? live.record.permissionPolicy?.level === 'full-access'
-          : live.record.startedBy !== undefined) &&
         !live.channelTurn &&
-        live.turn?.interSession === false,
+        live.turn?.interSession === false &&
+        (harnessOf(live.record.agentId) === 'trae'
+          ? this.hasTraeEditGrant(live)
+          : live.record.ownerDelegatedFullAccess === true &&
+            (live.record.remoteStartedBy
+              ? live.record.permissionPolicy?.level === 'full-access'
+              : live.record.startedBy !== undefined)),
       context: () => ({
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
@@ -18914,16 +18964,23 @@ export class SessionManager {
         live.record.permissionPolicy = { source: 'inherited', level: enforcedLevel }
       }
     }
-    // TRAE has no ranked startup mode. Verify the inherited tier here and its live mode
-    // at each ACP edit request, after the startup hold has been cleared.
+    // Keep the verified dispatch identity, never a copy of the starter's Full access.
     if (
       ownerInitiated &&
       targetHarness === 'trae' &&
+      params.from &&
       live.startedMode?.scope === 'same-scope' &&
       live.record.permissionPolicy?.level === 'full-access' &&
       (live.startedMode.wanted === null || isFullAccessMode(live.startedMode.wanted))
     ) {
-      live.ownerDelegatedTraeEdits = true
+      record.ownerDelegatedTraeEdits = {
+        targetId: record.id,
+        agentId: record.agentId,
+        starterId: params.from.sessionId,
+        hostId: record.remoteStartedBy?.hostId ?? null,
+      }
+      delete record.permissionPolicy
+      live.taskPermission = null
     }
     // A remembered default alone does not count as an inherited or explicitly requested mode.
     if (
@@ -28526,6 +28583,7 @@ export class SessionManager {
         delete record.systemPromptSentTo
       }
       this.clearPromptPrefix(record)
+      delete record.ownerDelegatedTraeEdits
       record.agentId = agentId
       if (botPolicy) {
         live.taskPermission = record.permissionPolicy = botPolicy
@@ -38950,7 +39008,8 @@ export class SessionManager {
       !request.nonBlocking &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // A delegated session must reach its own scope and permission checks below.
-    if (isPlainToolGate && this.isSessionFullAccess(live.id)) {
+    const requireApproval = request.requireTraeApproval && live.record.origin === 'user'
+    if (isPlainToolGate && !requireApproval && this.isSessionFullAccess(live.id)) {
       const allowOption =
         request.options.find((option) => option.kind === 'allow_once') ??
         request.options.find((option) => option.kind === 'allow_always')
@@ -39127,7 +39186,7 @@ export class SessionManager {
         ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
           policyForGate?.level != null))
-    if (hasPolicyGate && !workDecision?.requiresUser) {
+    if (hasPolicyGate && !requireApproval && !workDecision?.requiresUser) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
         this.emit(live, [
@@ -39354,6 +39413,7 @@ export class SessionManager {
         requestId,
         toolEntryId: request.toolEntryId,
         ownerDirect: this.isOwnerDirectSession(live.id),
+        ...(requireApproval ? { requireTraeApproval: true } : {}),
         ...(workDecision?.requiresUser ? { workDecision } : {}),
         options,
         ...(request.questions ? { questions: request.questions } : {}),
@@ -40670,6 +40730,13 @@ export class SessionManager {
             this.deps.options?.chose(live.record.agentId, appliedOption, rememberedValue, next)
           }
         }
+        const traeGrant = live.record.ownerDelegatedTraeEdits
+        if (traeGrant && opts.remember && option.category === 'mode' && typeof value === 'string') {
+          const applied = live.thread.session.config.find((item) => item.id === optionId)
+          traeGrant.targetFullAccess =
+            isFullAccessMode(value) && applied?.value === value && !applied.pending
+          if (live.saved) this.persist(live)
+        }
         // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
         // workflow step or an enforced Pi delegated user sub-session.
         const isEnforcedPiUser =
@@ -40924,6 +40991,7 @@ export class SessionManager {
   ): PermissionOption | null {
     if (
       (!explicitSessionGrant && (!pending.ownerDirect || !this.isOwnerDirectSession(target.id))) ||
+      (pending.requireTraeApproval && !hasLiveTraeEditAccess(target.target, pending.ownerDirect)) ||
       pending.workDecision?.requiresUser ||
       this.asksInBotChat(target.id) ||
       pending.questions ||
@@ -41885,6 +41953,8 @@ export class SessionManager {
     if (!live || live.record.origin !== 'user' || live.channelTurn || live.turn?.interSession) {
       return false
     }
+    // Losing the starter metadata cannot promote a delegated edit grant to direct access.
+    if (live.record.ownerDelegatedTraeEdits) return false
     const { startedBy, remoteStartedBy, parentId, ownerDelegatedFullAccess } = live.record
     if (startedBy !== undefined || remoteStartedBy !== undefined) {
       return ownerDelegatedFullAccess === true
@@ -41902,6 +41972,7 @@ export class SessionManager {
     if (!record || live?.channelTurn || live?.turn?.interSession) return false
     return (
       (record.origin === 'user' &&
+        !record.ownerDelegatedTraeEdits &&
         !record.parentId &&
         !record.startedBy &&
         !record.remoteStartedBy) ||
