@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import shlex
+import shutil
 import signal
 import stat
 import sys
@@ -16,7 +17,12 @@ import termios
 def fake(tool, args):
     signal.alarm(4)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    if tool == 'unzip':
+    if tool == 'git':
+        assert args[0] == 'archive'
+        with open('/dev/tty', 'w') as tty:
+            print('Archiving fixture', file=tty)
+        signal.pause()
+    elif tool == 'unzip':
         print('{"app":{"bundleName":"com.anzhiyu.yuyucode.harmonyos","minAPIVersion":60100023}}')
     elif tool == 'java':
         assert all(os.isatty(fd) for fd in range(3))
@@ -42,10 +48,26 @@ def fake(tool, args):
             print('install bundle successfully.')
             print('[Fail] Incompatible signing identity', file=sys.stderr)
             return
+        if os.environ['SCENARIO'] == 'nonzero':
+            print('[Fail] Device rejected the update')
+            sys.exit(1)
+        if os.environ['SCENARIO'] == 'stuck':
+            def refuse(*_):
+                with open('/dev/tty', 'w') as tty:
+                    print('Interrupt received', file=tty)
+
+            def expired(*_):
+                Path(os.environ['TMPDIR'], 'child survived').touch()
+                sys.exit(2)
+
+            signal.signal(signal.SIGINT, refuse)
+            signal.signal(signal.SIGALRM, expired)
+            signal.alarm(2)
         # The CLI captures hdc output. Signal readiness on the controlling terminal.
         with open('/dev/tty', 'w') as tty:
             print('Installing fixture', file=tty)
-        signal.pause()
+        while True:
+            signal.pause()
 
 
 def timeout(*_):
@@ -53,10 +75,10 @@ def timeout(*_):
 
 
 def run(root, node, preview, scenario):
-    assert scenario in ('sign', 'install', 'failure')
+    assert scenario in ('sign', 'install', 'failure', 'nonzero', 'stuck', 'build')
     scratch = root / 'tmp'
     scratch.mkdir()
-    for tool in ('unzip', 'java', 'hdc'):
+    for tool in ('unzip', 'java', 'hdc', 'git'):
         cmd = shlex.join([sys.executable, '-I', str(Path(__file__).resolve()), tool])
         (root / tool).write_text(f'#!/bin/sh\nexec {cmd} "$@"\n')
         (root / tool).chmod(0o700)
@@ -68,11 +90,19 @@ def run(root, node, preview, scenario):
         args.extend(['--' + key, str(root / name)])
     env = dict(HOME=str(root), PATH=str(root), TMPDIR=str(scratch), SCENARIO=scenario)
     preview = os.path.abspath(preview)
+    args.extend(['--alias', 'fixture'])
+    if scenario == 'build':
+        script = root / 'apps/harmonyos/tools/preview.mjs'
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(preview, script)
+        preview = str(script.resolve())
+        args = ['build', '0.2.5', str(hap)]
+        scratch = root / 'out/harmonyos'
     pid, master = pty.fork()
     if not pid:
         try:
             os.chdir(root)
-            os.execve(node, [node, preview, *args, '--alias', 'fixture'], env)
+            os.execve(node, [node, preview, *args], env)
         finally:
             os._exit(127)
 
@@ -85,16 +115,26 @@ def run(root, node, preview, scenario):
 
     exited = False
     try:
-        expect(b'SDK prompt')
-        assert not termios.tcgetattr(master)[3] & termios.ECHO
-        if scenario != 'sign':
-            os.write(master, b'\n')
-        if scenario == 'failure':
-            expect(b'Incompatible signing identity')
-        else:
-            if scenario == 'install':
-                expect(b'Installing fixture')
+        if scenario == 'build':
+            expect(b'Archiving fixture')
+            assert list(scratch.glob('source-*'))
             os.write(master, b'\x03')
+        else:
+            expect(b'SDK prompt')
+            assert not termios.tcgetattr(master)[3] & termios.ECHO
+            if scenario != 'sign':
+                os.write(master, b'\n')
+            if scenario == 'failure':
+                expect(b'Incompatible signing identity')
+            elif scenario == 'nonzero':
+                expect(b'Device rejected the update')
+            else:
+                if scenario in ('install', 'stuck'):
+                    expect(b'Installing fixture')
+                if scenario == 'stuck':
+                    os.kill(pid, signal.SIGINT)
+                    expect(b'Interrupt received')
+                os.write(master, b'\x03')
         # macOS can wait for pending terminal output to drain on exit.
         try:
             while os.read(master, 4096):
@@ -106,7 +146,7 @@ def run(root, node, preview, scenario):
         exited = True
         code = os.waitstatus_to_exitcode(status)
         leftovers = list(scratch.iterdir())
-        expected = (1,) if scenario == 'failure' else (130, -signal.SIGINT)
+        expected = (1,) if scenario in ('failure', 'nonzero') else (130,)
         assert code in expected and not leftovers, (code, leftovers)
     finally:
         os.close(master)
@@ -120,7 +160,7 @@ def run(root, node, preview, scenario):
             os.waitpid(pid, 0)
 
 
-if sys.argv[1] in ('java', 'hdc', 'unzip'):
+if sys.argv[1] in ('java', 'hdc', 'unzip', 'git'):
     fake(sys.argv[1], sys.argv[2:])
 else:
     signal.signal(signal.SIGALRM, timeout)

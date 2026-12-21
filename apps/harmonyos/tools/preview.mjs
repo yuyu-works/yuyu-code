@@ -3,6 +3,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { unlink, writeFile } from 'node:fs/promises'
 import { constants, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -32,26 +33,25 @@ export function previewFiles(version, bytes, notes, publishedAt = Date.now()) {
   return { name, sums: hash + '  ' + name + '\n', manifest }
 }
 
-function build(version, notesFile) {
+async function build(version, notesFile) {
   const code = versionCode(version)
   const notes = readFileSync(notesFile, 'utf8')
   const out = join(root, 'out', 'harmonyos')
   mkdirSync(out, { recursive: true })
-  const cwd = mkdtempSync(join(out, 'source-'))
-  try {
-    const input = execFileSync('git', ['archive', 'HEAD:apps/harmonyos'], {
-      cwd: root, maxBuffer: 128 * 1024 * 1024,
-    })
-    execFileSync('tar', ['-xf', '-'], { cwd, input })
+  await withWorkspace(join(out, 'source-'), async (cwd, run) => {
+    const archive = join(cwd, 'source.tar')
+    await run('git', ['archive', '--output', archive, 'HEAD:apps/harmonyos'], { cwd: root, stdio: 'inherit' })
+    await run('tar', ['-xf', archive], { cwd, stdio: 'inherit' })
+    await unlink(archive)
     const profile = JSON.parse(readFileSync(join(cwd, 'build-profile.json5'), 'utf8'))
     if (profile.app.signingConfigs.length) throw new Error('Expected an unsigned project')
     const appPath = join(cwd, 'AppScope/app.json5')
     const scope = JSON.parse(readFileSync(appPath, 'utf8'))
     scope.app.versionName = version
     scope.app.versionCode = code
-    writeFileSync(appPath, JSON.stringify(scope, null, 2))
-    execFileSync('ohpm', ['install', '--all'], { cwd, stdio: 'inherit' })
-    execFileSync('hvigorw', [
+    await writeFile(appPath, JSON.stringify(scope, null, 2))
+    await run('ohpm', ['install', '--all'], { cwd, stdio: 'inherit' })
+    await run('hvigorw', [
       'assembleHap', '--mode', 'module', '-p', 'module=entry@default',
       '-p', 'product=default', '-p', 'buildMode=release', '--no-daemon',
     ], { cwd, stdio: 'inherit' })
@@ -63,9 +63,7 @@ function build(version, notesFile) {
     writeFileSync(join(dir, 'SHA256SUMS'), sums)
     writeFileSync(join(dir, 'harmonyos/latest.json'), JSON.stringify(manifest, null, 2) + '\n')
     console.log(dir)
-  } finally {
-    rmSync(cwd, { recursive: true, force: true })
-  }
+  })
 }
 
 function verifiedBytes(hap, checksum) {
@@ -100,33 +98,77 @@ const usage = 'Use sideload <target> <unsigned.hap> <SHA256-or-file> --tool <hap
 const capture = promisify(execFile)
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
 
-// Keep the event loop free to forward interruptions. Wait for the tool to exit
-// before removing its working directory, even when it handles the signal itself.
-async function runSideloadTool(command, args, options) {
-  const result = options.stdio === 'inherit' ? null : capture(command, args, options)
-  const child = result ? result.child : spawn(command, args, options)
+// Own the signals for the lifetime of the directory, including gaps between tools.
+// Wait for the child to exit before cleanup. A second interrupt forces it to stop.
+async function withWorkspace(prefix, task) {
+  let child
   let interrupted
   function interrupt(signal) {
-    if (interrupted) return
+    if (interrupted) {
+      child?.kill('SIGKILL')
+      return
+    }
     interrupted = signal
     process.exitCode = 128 + constants.signals[signal]
-    child.kill(signal)
+    child?.kill(signal)
   }
+
+  function checkInterrupted() {
+    if (interrupted) throw new Error('Interrupted')
+  }
+
+  async function run(command, args, options) {
+    checkInterrupted()
+    const result = options.stdio === 'inherit' ? null : capture(command, args, options)
+    child = result ? result.child : spawn(command, args, options)
+    try {
+      if (result) {
+        const { stdout, stderr } = await result
+        checkInterrupted()
+        return command === 'hdc' ? [stdout, stderr].filter(Boolean).join('\n') : stdout
+      }
+      const [code, signal] = await once(child, 'close')
+      checkInterrupted()
+      if (code !== 0) throw new Error(command + ' stopped: ' + (signal ?? code))
+    } finally {
+      child = undefined
+    }
+  }
+
   for (const signal of signals) process.on(signal, interrupt)
   try {
-    if (result) {
-      const { stdout, stderr } = await result
-      if (interrupted) throw new Error('Interrupted')
-      return command === 'hdc' ? [stdout, stderr].filter(Boolean).join('\n') : stdout
+    const dir = mkdtempSync(prefix)
+    try {
+      await task(dir, run)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
-    const [code, signal] = await once(child, 'close')
-    if (interrupted || code !== 0) throw new Error('Signing stopped: ' + (signal ?? code))
   } finally {
     for (const signal of signals) process.off(signal, interrupt)
   }
 }
 
-export async function sideload(args, run = runSideloadTool, interactive = process.stdin.isTTY && process.stdout.isTTY) {
+async function installSigned(run, target, signed) {
+  const timeout = 120_000
+  let result
+  try {
+    result = await run('hdc', ['-t', target, 'install', '-r', signed], {
+      encoding: 'utf8', timeout, killSignal: 'SIGKILL',
+    })
+  } catch (error) {
+    const message = error.killed && error.signal === 'SIGKILL'
+      ? 'hdc timed out after ' + timeout / 1000 + ' seconds'
+      : 'hdc installation failed'
+    const reason = [error.stdout, error.stderr].filter(Boolean).join('\n').trim()
+    throw new Error(message + '\n' + (reason || error.message), { cause: error })
+  }
+  if (!/(?:^|msg:\s*)install bundle successfully\.?\s*$/im.test(result) || /\[Fail(?:ure)?\]/i.test(result)) {
+    const reason = result.trim()
+    throw new Error('hdc did not confirm the installation' + (reason ? '\n' + reason : ''))
+  }
+}
+
+export async function sideload(args, tool, interactive = process.stdin.isTTY && process.stdout.isTTY) {
   const [target, hap, checksum, ...flags] = args
   if (!hap?.endsWith('.hap') || !checksum || flags.length !== signingOptions.length * 2) throw new Error(usage)
   checkTarget(target)
@@ -140,12 +182,12 @@ export async function sideload(args, run = runSideloadTool, interactive = proces
   }
   if (!interactive) throw new Error('Run sideload in an interactive terminal for the signing prompts')
   const bytes = verifiedBytes(hap, checksum)
-  const dir = mkdtempSync(join(tmpdir(), 'yuyu-hap-'))
-  try {
+  await withWorkspace(join(tmpdir(), 'yuyu-hap-'), async (dir, runTool) => {
+    const run = tool ?? runTool
     // Sign the same bytes we checked, even if the original download changes.
     const input = join(dir, 'entry-unsigned.hap')
     const signed = join(dir, 'entry-signed.hap')
-    writeFileSync(input, bytes, { mode: 0o600 })
+    await writeFile(input, bytes, { mode: 0o600 })
     const { app } = JSON.parse(await run('unzip', ['-p', input, 'module.json'], { encoding: 'utf8' }))
     if (app?.bundleName !== 'com.anzhiyu.yuyucode.harmonyos' ||
         !Number.isSafeInteger(app.minAPIVersion) || app.minAPIVersion <= 0) {
@@ -160,30 +202,24 @@ export async function sideload(args, run = runSideloadTool, interactive = proces
       '-signCode', '1', '-inFile', input, '-outFile', signed,
     ], { stdio: 'inherit', cwd: dir })
     if (!statSync(signed).size) throw new Error('Missing signed HAP')
-    const result = await run('hdc', ['-t', target, 'install', '-r', signed], { encoding: 'utf8', timeout: 120000 })
-    if (!/(?:^|msg:\s*)install bundle successfully\.?\s*$/im.test(result) || /\[Fail(?:ure)?\]/i.test(result)) {
-      const reason = result.trim()
-      throw new Error('hdc did not confirm the installation' + (reason ? '\n' + reason : ''))
-    }
+    await installSigned(run, target, signed)
     console.log('Installed Yuyu Code on ' + target)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  })
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2)
   const commands = new Map([['build', build], ['verify', verify], ['install', install]])
-  if (command === 'sideload') {
-    try {
+  try {
+    if (command === 'sideload') {
       await sideload(args)
-    } catch (error) {
-      process.exitCode ||= 1
-      console.error(process.exitCode === 1 ? error.message : 'Sideload interrupted')
+    } else if (commands.has(command) && args.length === 2 && args.every(Boolean)) {
+      await commands.get(command)(...args)
+    } else {
+      throw new Error('Use build <version> <notes.md>, verify <hap> <SHA256-or-file> or install <target> <signed.hap>. ' + usage)
     }
-  } else if (commands.has(command) && args.length === 2 && args.every(Boolean)) {
-    commands.get(command)(...args)
-  } else {
-    throw new Error('Use build <version> <notes.md>, verify <hap> <SHA256-or-file> or install <target> <signed.hap>. ' + usage)
+  } catch (error) {
+    process.exitCode ||= 1
+    console.error(process.exitCode === 1 ? error.message : command + ' interrupted')
   }
 }

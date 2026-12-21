@@ -56,9 +56,12 @@ function fixture(t) {
       return;
     }
     assert.equal(command, 'hdc');
+    assert.equal(options.timeout, 120_000);
+    assert.equal(options.killSignal, 'SIGKILL');
     assert.deepEqual(argv, ['-t', target, 'install', '-r', f.signed]);
     assert.equal(readFileSync(f.signed, 'utf8'), 'signed fixture');
     assert.deepEqual(readdirSync(dirname(f.signed)).sort(), [f.copy, f.signed].map(s => basename(s)).sort());
+    if (f.error) throw f.error;
     return f.answer;
   };
   f.start = (tty = true) => sideload(f.args, run, tty);
@@ -116,6 +119,15 @@ test('sideload keeps the hdc failure reason even when hdc exits successfully', a
   assert.equal(existsSync(dirname(f.signed)), false);
 });
 
+test('sideload reports an hdc timeout with the device output and cleans up', async t => {
+  const f = fixture(t);
+  f.error = Object.assign(new Error('Command failed: hdc'), {
+    killed: true, signal: 'SIGKILL', stdout: '[Fail] device offline', stderr: 'transport stopped',
+  });
+  await assert.rejects(f.start(), /hdc timed out after 120 seconds.*device offline.*transport stopped/s);
+  assert.equal(existsSync(dirname(f.signed)), false);
+});
+
 const preview = fileURLToPath(new URL('../../../tools/preview.mjs', import.meta.url));
 
 test('sideload refuses a redirected terminal before starting any tools', t => {
@@ -132,6 +144,9 @@ test('sideload refuses a redirected terminal before starting any tools', t => {
 for (const [step, title] of [
   ['sign', 'Ctrl-C at the SDK prompt removes private HAPs with terminal echo disabled'],
   ['install', 'Ctrl-C during installation removes both temporary HAPs'],
+  ['nonzero', 'sideload reports the failure on stdout when hdc exits non-zero'],
+  ['stuck', 'a second interrupt ends an unresponsive hdc before cleanup'],
+  ['build', 'interrupting a preview build removes the temporary source directory'],
   ['failure', 'sideload reports an hdc error on stderr even when stdout says success'],
 ]) {
   test(title, {

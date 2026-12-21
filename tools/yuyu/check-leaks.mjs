@@ -143,13 +143,31 @@ function displaysBrand(file, line) {
   return label !== null && /["'`][^"`\n]*\bKettu\b/.test(line.slice(label.index))
 }
 
+// Animated wordmarks can give each letter its own Text node. Only skip styling,
+// comments and blank lines between letters so separate labels cannot join across rows.
+const GLYPH = /^\s*(?:Text|Span)\(\s*(["'`])([a-zA-Z])\1\s*\)/
+
+function splitWordmark(lines, i) {
+  if (GLYPH.exec(lines[i])?.[2] !== 'K') return false
+  for (const letter of 'ettu') {
+    i++
+    while (i < lines.length && /^\s*(?:$|\.|\/\/|\/\*|\*)/.test(lines[i])) i++
+    if (GLYPH.exec(lines[i] ?? '')?.[2] !== letter) return false
+  }
+  return true
+}
+
 function sourceMatches(file, text, keys, errors) {
   const counts = {}
   const catalog = /^src\/shared\/locales\//.test(file)
   const daemon = file.startsWith('src/daemon/')
+  const nativeUI = UI.test(file) && /\.(?:ets|kt|swift)$/.test(file)
   const lines = text.split('\n')
   for (const [i, source] of lines.entries()) {
     if (/^\s*(?:\/\/|\/\*|\*)/.test(source)) continue
+    if (nativeUI && splitWordmark(lines, i)) {
+      errors.push(`${file}:${i + 1}: Kettu split across text nodes`)
+    }
     if (PRIVATE_PLUGIN_CHANNEL.test(source) || NATIVE_PLUGIN.test(source)) {
       errors.push(`${file}:${i + 1}: ${source.trim().slice(0, 150)}`)
       continue
