@@ -4,6 +4,7 @@
 
 import { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer } from '../artifact-capabilities'
 import { artifactPathProblem, isHtmlPath } from '../artifact-files'
+import type { Locale } from '../locale'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
 import { parseDocReport, type DocDrive, type DocReport } from './document-sheet'
 import { parseBookReport, type BookDrive, type BookReport } from './workbook-sheet'
@@ -221,6 +222,8 @@ export type DriveMessage =
   | { v: typeof RUNTIME_VERSION; kind: 'select-up'; levels: number }
   // Lets the user type the picked element's text in place, reported as `typed`, or stops.
   | { v: typeof RUNTIME_VERSION; kind: 'text-edit'; on: boolean }
+  // Updates a type viewer's interface language without reloading its frame.
+  | { v: typeof RUNTIME_VERSION; kind: 'viewer-locale'; locale: Locale }
 
 /** The properties a direct edit may write into a start tag's `style`, by their CSS names. */
 export const EDITABLE_PROPERTIES = [

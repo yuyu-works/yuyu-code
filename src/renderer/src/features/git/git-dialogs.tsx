@@ -71,6 +71,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import {
   closeGitDialog,
+  gitFailureText,
   gitToolsOf,
   openGitDialog,
   runGitOperation,
@@ -461,7 +462,7 @@ function DirtyConflictForm({
       })
       if (!stashed) {
         setBusy(null)
-        setError(useGitStore.getState().failed[projectPath]?.log ?? '')
+        setError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
         return
       }
       setStashedOnce(true)
@@ -481,7 +482,7 @@ function DirtyConflictForm({
       toast(title, undefined, { tone: 'success' })
       return
     }
-    const nextLog = useGitStore.getState().failed[projectPath]?.log ?? ''
+    const nextLog = gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy'))
     if (!includeUntracked && /untracked/i.test(nextLog)) {
       setIncludeUntracked(true)
     }
@@ -672,7 +673,7 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
     )
     setBusy(null)
     if (done) onClose()
-    else setError(useGitStore.getState().failed[projectPath]?.log ?? '')
+    else setError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
   }
 
   const submit = (event: FormEvent): void => {
@@ -1040,7 +1041,7 @@ function LogView({ projectPath }: { projectPath: string }) {
   const { t } = useTranslation(['git', 'common'])
   const failed = useGitStore((s) => s.failed[projectPath] ?? null)
   const [copied, setCopied] = useState(false)
-  const log = failed?.log ?? ''
+  const log = gitFailureText(failed, t('failure.busy'))
   const copy = (): void => {
     void navigator.clipboard.writeText(log).then(() => {
       setCopied(true)
