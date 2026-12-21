@@ -1,9 +1,15 @@
 import type { ReactNode } from 'react'
 import {
   Alert02Icon,
+  Download01Icon,
+  FlashIcon,
+  Folder01Icon,
   GlobeIcon,
+  Image01Icon,
   InformationCircleIcon,
+  Message01Icon,
   Shield01Icon,
+  SidebarLeftIcon,
   ViewIcon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons'
@@ -114,8 +120,31 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
   )
 }
 
+type PlatformPermissionName = keyof typeof PLATFORM_PERMISSION_RISK
+type PlatformPermissionCopyKey =
+  | 'pages'
+  | 'filesPick'
+  | 'library'
+  | 'profilesUse'
+  | 'jobsSubmit'
+  | 'mediaExport'
+  | 'sessionsAttach'
+
+const PLATFORM_PERMISSION_UI: Record<
+  PlatformPermissionName,
+  { key: PlatformPermissionCopyKey; icon: IconSvgElement }
+> = {
+  'yuyu.pages': { key: 'pages', icon: SidebarLeftIcon },
+  'yuyu.files.pick': { key: 'filesPick', icon: Folder01Icon },
+  'yuyu.library': { key: 'library', icon: Image01Icon },
+  'yuyu.profiles.use': { key: 'profilesUse', icon: GlobeIcon },
+  'yuyu.jobs.submit': { key: 'jobsSubmit', icon: FlashIcon },
+  'yuyu.media.export': { key: 'mediaExport', icon: Download01Icon },
+  'yuyu.sessions.attach': { key: 'sessionsAttach', icon: Message01Icon },
+}
+
 export function PermissionList({ names }: { names: string[] }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'plugin-pages'])
   if (!names.length) return <Line icon={InformationCircleIcon} title={t('pluginConsent.none')} />
   return (
     <>
@@ -126,13 +155,17 @@ export function PermissionList({ names }: { names: string[] }) {
         .filter((name) => !isPluginPermission(name))
         .map((name) => {
           const risk = Object.hasOwn(PLATFORM_PERMISSION_RISK, name)
-            ? PLATFORM_PERMISSION_RISK[name as keyof typeof PLATFORM_PERMISSION_RISK]
+            ? PLATFORM_PERMISSION_RISK[name as PlatformPermissionName]
+            : undefined
+          const ui = Object.hasOwn(PLATFORM_PERMISSION_UI, name)
+            ? PLATFORM_PERMISSION_UI[name as PlatformPermissionName]
             : undefined
           return (
             <Line
               key={name}
-              title={name}
-              icon={Shield01Icon}
+              title={ui ? t(`plugin-pages:permissions.${ui.key}.name`) : name}
+              note={ui ? t(`plugin-pages:permissions.${ui.key}.description`) : undefined}
+              icon={ui ? ui.icon : Shield01Icon}
               risk={risk === 'normal' ? undefined : risk}
               tag={
                 risk &&

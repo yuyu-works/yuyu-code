@@ -12,10 +12,13 @@ import { useTranslation } from 'react-i18next'
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuGroup,
   ContextMenuItem,
+  ContextMenuLabel,
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
@@ -61,34 +64,60 @@ export function PluginSidebarGroup() {
             >
               {(handleRef) => (
                 <ContextMenu>
-                  <ContextMenuTrigger
-                    render={
-                      <button
-                        ref={handleRef}
-                        type="button"
-                        data-kettu-slot="sidebar-item"
-                        data-sidebar-row=""
-                        data-plugin-page-entry={entry.key}
-                        className="ui-as-side__item kpp-side-item"
-                        aria-current={active ? 'page' : undefined}
-                        aria-label={`${entry.label} — ${pluginName} (${full})`}
-                        onClick={() =>
-                          openPluginPageView({
-                            hostId,
-                            pluginId: entry.pluginId,
-                            pageId: entry.pageId,
-                          })
-                        }
-                      >
-                        <Glyph icon={PAGE_ICONS[entry.icon]} size={16} />
-                        <span className="ui-as-side__text" title={entry.label}>
-                          {entry.label}
+                  <Tooltip>
+                    <TooltipTrigger
+                      delay={700}
+                      render={
+                        <ContextMenuTrigger
+                          render={
+                            <button
+                              ref={handleRef}
+                              type="button"
+                              data-kettu-slot="sidebar-item"
+                              data-sidebar-row=""
+                              data-plugin-page-entry={entry.key}
+                              className="ui-as-side__item kpp-side-item"
+                              aria-current={active ? 'page' : undefined}
+                              aria-label={`${entry.label} — ${pluginName} (${full})`}
+                              onClick={() =>
+                                openPluginPageView({
+                                  hostId,
+                                  pluginId: entry.pluginId,
+                                  pageId: entry.pageId,
+                                })
+                              }
+                            >
+                              <Glyph icon={PAGE_ICONS[entry.icon]} size={16} />
+                              <span className="kpp-side-item__body">
+                                <span className="ui-as-side__text kpp-side-item__label">
+                                  {entry.label}
+                                </span>
+                                <PluginSidebarOrigin
+                                  surface={entry.surface}
+                                  entryLabel={entry.label}
+                                />
+                              </span>
+                            </button>
+                          }
+                        />
+                      }
+                    />
+                    <TooltipContent side="right">
+                      <span className="kpp-side-tip">
+                        <b>{entry.label}</b>
+                        <span>
+                          {pluginName} · {full}
                         </span>
-                        <PluginSidebarOrigin surface={entry.surface} entryLabel={entry.label} />
-                      </button>
-                    }
-                  />
+                      </span>
+                    </TooltipContent>
+                  </Tooltip>
                   <ContextMenuContent>
+                    <ContextMenuGroup>
+                      <ContextMenuLabel className="kpp-side-menu-origin">
+                        {pluginName} · {full}
+                      </ContextMenuLabel>
+                    </ContextMenuGroup>
+                    <ContextMenuSeparator />
                     {index > 0 && (
                       <ContextMenuItem onClick={() => move(index, index - 1)}>
                         <MenuGlyph icon={ArrowUp01Icon} />

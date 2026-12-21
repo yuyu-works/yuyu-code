@@ -8,6 +8,7 @@ import { surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
 import { sourceKind, useSourceText } from './entries'
+import './plugin-pages.css'
 
 const SOURCE_ICON = {
   market: Store01Icon,
@@ -48,7 +49,7 @@ export function PluginOriginPill({
   )
 }
 
-/** Compact source mark at the end of a sidebar entry, showing plugin name when it differs. */
+/** Second-line provenance under a sidebar entry label: source tag stays intact, followed by plugin name. */
 export function PluginSidebarOrigin({
   surface,
   entryLabel,
@@ -64,8 +65,11 @@ export function PluginSidebarOrigin({
   const sameName = pluginName.trim().toLowerCase() === entryLabel.trim().toLowerCase()
   return (
     <span className="kpp-side-origin" data-kind={kind} title={`${pluginName} · ${full}`}>
-      {!sameName && <span className="kpp-side-origin__name">{pluginName}</span>}
-      <span className="kpp-side-origin__tag">{short}</span>
+      <span className="kpp-side-origin__tag">
+        <Glyph icon={SOURCE_ICON[kind]} size={10} />
+        <span>{short}</span>
+      </span>
+      {!sameName && <bdi className="kpp-side-origin__name">{pluginName}</bdi>}
     </span>
   )
 }

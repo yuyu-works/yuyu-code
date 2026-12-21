@@ -131,41 +131,41 @@ export function HiddenPagesMenu({
         ))}
         {pages.length > 0 && pluginPages.length > 0 && <DropdownMenuSeparator />}
         {pluginPages.map((entry) => (
-          <DropdownMenuItem
-            key={entry.key}
-            data-sidebar-hidden-plugin={entry.key}
-            onClick={() =>
-              openPluginPageView({
-                hostId: pluginHostId,
-                pluginId: entry.pluginId,
-                pageId: entry.pageId,
-              })
-            }
-          >
-            <MenuGlyph icon={PAGE_ICONS[entry.icon]} />
-            <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-            <PluginSidebarOrigin surface={entry.surface} entryLabel={entry.label} />
-            {activePluginKey === entry.key && (
-              <Glyph icon={Tick02Icon} size={14} className="opacity-70" />
-            )}
-          </DropdownMenuItem>
+          <div key={entry.key} className="kpp-more-row">
+            <DropdownMenuItem
+              data-sidebar-hidden-plugin={entry.key}
+              className="kpp-more-row__open"
+              onClick={() =>
+                openPluginPageView({
+                  hostId: pluginHostId,
+                  pluginId: entry.pluginId,
+                  pageId: entry.pageId,
+                })
+              }
+            >
+              <MenuGlyph icon={PAGE_ICONS[entry.icon]} />
+              <span className="kpp-more-row__text">
+                <span className="kpp-more-row__label">{entry.label}</span>
+                <PluginSidebarOrigin surface={entry.surface} entryLabel={entry.label} />
+              </span>
+              {activePluginKey === entry.key && (
+                <Glyph icon={Tick02Icon} size={14} className="ml-auto shrink-0 opacity-70" />
+              )}
+            </DropdownMenuItem>
+            <button
+              type="button"
+              className="kpp-more-row__show"
+              aria-label={t('plugin-pages:sidebar.showEntry', { name: entry.label })}
+              title={t('plugin-pages:sidebar.showEntry', { name: entry.label })}
+              onClick={(event) => {
+                event.stopPropagation()
+                showPluginEntry(pluginHostId, entry.key)
+              }}
+            >
+              <Glyph icon={ViewIcon} size={14} />
+            </button>
+          </div>
         ))}
-        {pluginPages.length > 0 && (
-          <>
-            <DropdownMenuSeparator />
-            {pluginPages.map((entry) => (
-              <DropdownMenuItem
-                key={`show:${entry.key}`}
-                onClick={() => showPluginEntry(pluginHostId, entry.key)}
-              >
-                <MenuGlyph icon={ViewIcon} />
-                <span className="min-w-0 flex-1 truncate">
-                  {t('plugin-pages:sidebar.showEntry', { name: entry.label })}
-                </span>
-              </DropdownMenuItem>
-            ))}
-          </>
-        )}
         {pages.length > 0 && (
           <>
             <DropdownMenuSeparator />

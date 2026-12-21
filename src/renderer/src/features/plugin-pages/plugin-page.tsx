@@ -6,8 +6,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowReloadHorizontalIcon,
+  Copy01Icon,
   File01Icon,
   Settings02Icon,
 } from '@hugeicons/core-free-icons'
@@ -19,6 +21,7 @@ import {
   PLUGIN_PAGE_LIMITS,
   type PageParams,
   type PageWidthClass,
+  type PluginPageError,
 } from '@shared/plugin-pages'
 import { newSessionInPlace } from '@renderer/app/actions'
 import { backTo, canShow } from '@renderer/app/history'
@@ -32,8 +35,10 @@ import {
   EmptyTitle,
 } from '@renderer/components/ui/empty'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { toast } from '@renderer/components/ui/toast'
 import { FILL, Turning } from '@renderer/components/ui/turning'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
+import { surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import {
@@ -60,6 +65,74 @@ export interface PluginPageProps {
   restore?: { scrollTop: number; focusId?: string }
 }
 
+interface PageErrorPresentation {
+  /** Whether offering Retry can resolve this error. */
+  retryable: boolean
+  /** Whether Manage should be promoted as the primary action button. */
+  managePrimary: boolean
+  /** Whether technical detail text may be offered inside an expandable disclosure. */
+  allowDetails: boolean
+}
+
+/** Decides actions and technical-detail visibility for each host page error code. */
+function pageErrorPresentation(code: PluginPageError['code']): PageErrorPresentation {
+  switch (code) {
+    case 'disabled':
+      return { retryable: false, managePrimary: true, allowDetails: false }
+    case 'unavailable':
+    case 'not_found':
+      return { retryable: false, managePrimary: true, allowDetails: false }
+    case 'failed':
+    case 'invalid':
+    case 'crashed':
+    case 'timeout':
+    case 'gone':
+    case 'stale':
+      return { retryable: true, managePrimary: false, allowDetails: true }
+  }
+}
+
+function ErrorTechnicalDetails({
+  detail,
+  defaultOpen,
+  compact,
+}: {
+  detail: string
+  defaultOpen?: boolean
+  compact?: boolean
+}) {
+  const { t } = useTranslation('plugin-pages')
+  const copy = () => {
+    void navigator.clipboard
+      ?.writeText(detail)
+      .then(() => toast(t('errorUi.copiedDetails'), undefined, { tone: 'success' }))
+      .catch(() => {})
+  }
+  return (
+    <details
+      className="kpp-error-details"
+      data-compact={compact || undefined}
+      open={defaultOpen || undefined}
+    >
+      <summary className="kpp-error-details__summary">
+        <Glyph icon={ArrowDown01Icon} size={13} className="kpp-error-details__caret" />
+        <span>{t('errorUi.details')}</span>
+      </summary>
+      <div className="kpp-error-details__body">
+        <pre className="kpp-error-details__pre" data-selectable="">
+          {detail}
+        </pre>
+        <div className="kpp-error-details__foot">
+          <Button type="button" size="xs" variant="ghost" onClick={copy}>
+            <Glyph icon={Copy01Icon} size={12} data-icon="inline-start" />
+            {t('errorUi.copyDetails')}
+          </Button>
+        </div>
+      </div>
+    </details>
+  )
+}
+
 function trimHistory(
   entry: PluginPageReturn | undefined,
   depth: number = PLUGIN_PAGE_LIMITS.history,
@@ -84,6 +157,8 @@ export default function PluginPage({
   const shellRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const restoredRef = useRef(false)
+  const lastPluginNameRef = useRef<string | null>(null)
+  const closedToastRef = useRef(false)
   const [widthClass, setWidthClass] = useState<PageWidthClass>('wide')
 
   const surface = surfaces.find((item) => item.pluginId === pluginId) ?? null
@@ -91,6 +166,17 @@ export default function PluginPage({
   const title = surface ? pageTitle(surface, pageId, i18n.language) : null
   const pageIcon =
     pageDecl?.icon && isPageIcon(pageDecl.icon) ? PAGE_ICONS[pageDecl.icon] : File01Icon
+
+  useEffect(() => {
+    closedToastRef.current = false
+    lastPluginNameRef.current = null
+  }, [pluginId, hostId])
+
+  useEffect(() => {
+    if (surface) {
+      lastPluginNameRef.current = surfaceTitle(surface, i18n.language)
+    }
+  }, [surface, i18n.language])
 
   // Observe the page sheet's own inline size so wide <-> narrow flips with hysteresis.
   useEffect(() => {
@@ -149,12 +235,18 @@ export default function PluginPage({
     [hostId, pluginId],
   )
 
-  // When a plugin is disabled or removed while open, leave its page and return where it came from.
+  // When a plugin is disabled or removed while open, tell the user and return where it came from.
   useEffect(() => {
     if (loaded && (!surface || !pageDecl || !title)) {
+      if (lastPluginNameRef.current && !closedToastRef.current) {
+        closedToastRef.current = true
+        toast(t('nav.pluginClosed', { name: lastPluginNameRef.current }), undefined, {
+          tone: 'info',
+        })
+      }
       leaveToReturn(returnTo, false)
     }
-  }, [loaded, surface, pageDecl, title, returnTo, leaveToReturn])
+  }, [loaded, surface, pageDecl, title, returnTo, leaveToReturn, t])
 
   const openSubpage = useCallback(
     (nextPage: string, nextParams: PageParams) => {
@@ -375,52 +467,120 @@ export default function PluginPage({
           </div>
         )}
 
-        {state.status === 'error' && (
-          <Empty className="kpp-empty">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Glyph icon={Alert02Icon} size={20} />
-              </EmptyMedia>
-              <EmptyTitle>{t(`error.${state.error.code}`)}</EmptyTitle>
-              {state.error.detail && <EmptyDescription>{state.error.detail}</EmptyDescription>}
-            </EmptyHeader>
-            <EmptyContent>
-              <div className="kpp-error-actions">
-                <Button size="sm" variant="outline" onClick={reload}>
-                  {t('header.retry')}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={manage}>
-                  {t('header.manage')}
-                </Button>
-              </div>
-            </EmptyContent>
-          </Empty>
-        )}
+        {state.status === 'error' &&
+          (() => {
+            const view = pageErrorPresentation(state.error.code)
+            const detail = view.allowDetails ? state.error.detail?.trim() : undefined
+            return (
+              <Empty className="kpp-empty">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Glyph icon={Alert02Icon} size={20} />
+                  </EmptyMedia>
+                  <EmptyTitle>{t(`error.${state.error.code}`)}</EmptyTitle>
+                  <EmptyDescription>{t(`errorDescription.${state.error.code}`)}</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent className="kpp-error-content">
+                  <div className="kpp-error-actions">
+                    {view.retryable && (
+                      <Button size="sm" variant="outline" onClick={reload}>
+                        {t('header.retry')}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={view.managePrimary ? 'default' : 'ghost'}
+                      onClick={manage}
+                    >
+                      {view.managePrimary ? t('errorUi.openManage') : t('header.manage')}
+                    </Button>
+                    {!view.retryable && returnTo && (
+                      <Button size="sm" variant="outline" onClick={goBack}>
+                        {t('errorUi.goBack')}
+                      </Button>
+                    )}
+                  </div>
+                  {detail && (
+                    <ErrorTechnicalDetails
+                      detail={detail}
+                      defaultOpen={surface?.development === true}
+                    />
+                  )}
+                </EmptyContent>
+              </Empty>
+            )
+          })()}
 
         {state.status === 'ready' && context && (
           <PageContext.Provider value={context}>
-            {state.problem && (
-              <div className="kpp-banner" role="alert">
-                <Glyph icon={Alert02Icon} size={15} />
-                <span className="kpp-banner__text">
-                  <b>{t(`error.${state.problem.code}`)}</b>
-                  {state.problem.detail && <span> — {state.problem.detail}</span>}
-                </span>
-                <Button size="xs" variant="outline" onClick={reload}>
-                  {t('header.retry')}
-                </Button>
+            {state.problem &&
+              (() => {
+                const view = pageErrorPresentation(state.problem.code)
+                const detail = view.allowDetails ? state.problem.detail?.trim() : undefined
+                return (
+                  <div className="kpp-banner" role="alert">
+                    <div className="kpp-banner__row">
+                      <Glyph icon={Alert02Icon} size={15} />
+                      <span className="kpp-banner__text">
+                        <b>{t(`error.${state.problem.code}`)}</b>
+                        <span> — {t(`errorDescription.${state.problem.code}`)}</span>
+                      </span>
+                      {view.retryable ? (
+                        <Button size="xs" variant="outline" onClick={reload}>
+                          {t('header.retry')}
+                        </Button>
+                      ) : (
+                        <Button size="xs" variant="outline" onClick={manage}>
+                          {t('errorUi.openManage')}
+                        </Button>
+                      )}
+                    </div>
+                    {detail && (
+                      <ErrorTechnicalDetails
+                        detail={detail}
+                        defaultOpen={surface?.development === true}
+                        compact
+                      />
+                    )}
+                  </div>
+                )
+              })()}
+            {state.data.body.length === 0 && !hasAside ? (
+              <Empty className="kpp-empty">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Glyph icon={pageIcon} size={20} />
+                  </EmptyMedia>
+                  <EmptyTitle>{t('empty.title')}</EmptyTitle>
+                  <EmptyDescription>{t('empty.description')}</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                  <div className="kpp-error-actions">
+                    <Button size="sm" variant="outline" onClick={reload}>
+                      {t('header.refresh')}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={manage}>
+                      {t('header.manage')}
+                    </Button>
+                  </div>
+                </EmptyContent>
+              </Empty>
+            ) : (
+              <div
+                className="kpp-layout"
+                data-width={widthClass}
+                data-split={hasAside || undefined}
+              >
+                <main className="kpp-main">
+                  <PageNodes nodes={state.data.body} />
+                </main>
+                {hasAside && (
+                  <aside className="kpp-aside" aria-label={t('aside.label')}>
+                    <PageNodes nodes={state.data.aside!} />
+                  </aside>
+                )}
               </div>
             )}
-            <div className="kpp-layout" data-width={widthClass} data-split={hasAside || undefined}>
-              <main className="kpp-main">
-                <PageNodes nodes={state.data.body} />
-              </main>
-              {hasAside && (
-                <aside className="kpp-aside" aria-label={t('aside.label')}>
-                  <PageNodes nodes={state.data.aside!} />
-                </aside>
-              )}
-            </div>
           </PageContext.Provider>
         )}
       </div>

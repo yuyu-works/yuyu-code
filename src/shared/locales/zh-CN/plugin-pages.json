@@ -14,7 +14,8 @@
   "nav": {
     "backTo": "返回 {{target}}",
     "session": "会话",
-    "marketplace": "插件设置"
+    "marketplace": "插件设置",
+    "pluginClosed": "「{{name}}」已停用或移除，已返回上一页。"
   },
   "aside": {
     "label": "参数与表单"
@@ -27,7 +28,7 @@
     "localFull": "本地目录"
   },
   "field": {
-    "secret": "这段文字像密钥或访问令牌。请在此删掉，并改到宿主的受保护插件设置窗口中填写。"
+    "secret": "这像是密钥或访问令牌，不要填在这里。请删掉，到「管理」里的插件设置中填写。"
   },
   "composer": {
     "placeholder": "描述你想生成的画面"
@@ -120,15 +121,67 @@
   "action": {
     "changed": "页面内容已变动，正在刷新最新状态。"
   },
+  "empty": {
+    "title": "这个页面还没有内容",
+    "description": "插件还没有返回可显示的内容。可以刷新重试，或打开「管理」查看插件设置。"
+  },
+  "permissions": {
+    "pages": {
+      "name": "在侧栏显示它自己的页面",
+      "description": "在左侧栏添加入口，并在鱼鱼 Code 里打开插件页面。"
+    },
+    "filesPick": {
+      "name": "读取你挑选的文件",
+      "description": "仅在你通过文件选择器选中后，读取你挑出的文件。"
+    },
+    "library": {
+      "name": "保存作品到插件图库",
+      "description": "将生成的图片或文件存放在插件自己的图库里并展示。"
+    },
+    "profilesUse": {
+      "name": "使用你配置的服务",
+      "description": "通过你为这个插件配置好的接口服务发送请求。"
+    },
+    "jobsSubmit": {
+      "name": "提交后台任务",
+      "description": "发起生成等可能耗时或产生费用的后台任务。"
+    },
+    "mediaExport": {
+      "name": "导出媒体文件",
+      "description": "将生成的图片或文件导出保存到你指定的位置。"
+    },
+    "sessionsAttach": {
+      "name": "将内容附到会话中",
+      "description": "把插件页面里的内容附到你的对话会话中。"
+    }
+  },
   "error": {
     "not_found": "这个页面不可用",
     "disabled": "插件多次崩溃，已被停用",
-    "crashed": "插件用时或内存超出限制，已被停止。重试会重新启动它。",
+    "crashed": "插件被停下了",
     "timeout": "插件响应太慢",
     "unavailable": "当前连接暂不支持打开插件页面",
-    "failed": "插件没能画出这个页面",
-    "invalid": "插件返回了无法显示的内容",
+    "failed": "这个页面没能加载出来",
+    "invalid": "这个页面的内容无法显示",
     "gone": "页面已关闭或插件已更新",
     "stale": "页面状态已过期"
+  },
+  "errorDescription": {
+    "not_found": "这个页面可能已被移除或改名，可以在「管理」中查看插件。",
+    "disabled": "前往「管理」，将这个插件关掉再重新打开，即可重新启动。",
+    "crashed": "它用时或内存超出了限制。重试会重新启动它。",
+    "timeout": "可以重试，或在「管理」中查看插件状态。",
+    "unavailable": "插件页面目前只能在这台电脑上打开。",
+    "failed": "插件加载这个页面时出了错。你可以重试，或把这个问题告诉插件作者。",
+    "invalid": "插件返回了当前无法显示的内容。你可以把这个问题告诉插件作者。",
+    "gone": "重试以重新加载这个页面的最新内容。",
+    "stale": "重试以刷新这个页面的最新状态。"
+  },
+  "errorUi": {
+    "details": "查看技术详情",
+    "copyDetails": "复制详情",
+    "copiedDetails": "已复制详情",
+    "openManage": "前往管理",
+    "goBack": "返回"
   }
 }

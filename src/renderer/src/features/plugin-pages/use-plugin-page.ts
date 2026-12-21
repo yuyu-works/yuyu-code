@@ -303,9 +303,9 @@ export function usePluginPage(
               void read(result.error.code === 'gone')
               return
             }
-            const text = t(`error.${result.error.code}`)
-            toast(result.error.detail ? `${text}: ${result.error.detail}` : text, undefined, {
+            toast(t(`error.${result.error.code}`), undefined, {
               tone: 'warning',
+              description: t(`errorDescription.${result.error.code}`),
             })
             return
           }
@@ -315,9 +315,13 @@ export function usePluginPage(
           if (value.open) onOpen.current(value.open.page, value.open.params ?? {})
           else if (value.refresh !== false) void read(false, cursor)
         })
-        .catch((error: unknown) => {
-          if (mounted.current)
-            toast(`${t('error.failed')}: ${errorMessage(error)}`, undefined, { tone: 'warning' })
+        .catch(() => {
+          if (mounted.current) {
+            toast(t('error.failed'), undefined, {
+              tone: 'warning',
+              description: t('errorDescription.failed'),
+            })
+          }
         })
         .finally(() => {
           if (!mounted.current) return
