@@ -221,7 +221,9 @@ struct DesktopStage {
     if (issue === 'timeout') return copy.timeout;
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
-    if (issue === 'restricted') return copy.help;
+    if (issue === 'restricted') {
+      return this.info.failure?.relay === 'approval-timeout' ? copy.rdApprovalRetry : copy.help;
+    }
     return copy.disconnected;
   }
 
@@ -278,6 +280,7 @@ struct DesktopStage {
       case 'host-policy': return copy.rdHostPolicy;
       case 'unsupported': return copy.rdUpdate;
       case 'declined': return copy.rdDeclined;
+      case 'approval-timeout': return copy.rdApprovalTimeout;
       case 'no-node': return copy.rdUnavailable;
       case 'node-failed': return copy.rdFailed.replace('%s', () => node);
       case 'failed': return copy.relayFailed;
