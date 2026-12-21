@@ -10633,18 +10633,37 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(warnings).toEqual([])
   })
 
-  it('跨机工作会话进入 awaiting_permission 时拉取 read_work_requests 生成审批卡并通过 respond_permission 转发审批', async () => {
+  async function remoteApproval() {
     const sessions = makeFakeSessionBridge()
-    const escalatedCards: { chatSessionId: string; card: unknown }[] = []
-    sessions.bridge.addBotWorkRequestEntry = async (chatSessionId, card) => {
-      escalatedCards.push({ chatSessionId, card })
-      return 'card-entry-1'
+    const post = vi.fn<NonNullable<BotSessionBridge['addBotWorkRequestEntry']>>(
+      async () => 'card-entry-1',
+    )
+    const settle = vi.fn<NonNullable<BotSessionBridge['settleBotWorkRequestEntry']>>(() => true)
+    sessions.bridge.addBotWorkRequestEntry = post
+    sessions.bridge.settleBotWorkRequestEntry = settle
+    const entry = {
+      kind: 'tool',
+      id: 'tool-entry-bash',
+      toolCallId: 'call-1',
+      title: 'Run shell command',
+      toolKind: 'execute',
+      status: 'pending',
+      locations: [],
+      permission: {
+        requestId: 'perm-remote-1',
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
     }
-
-    const remoteCalls: BotRemoteCall[] = []
+    const read = vi.fn(async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [entry] }))
+    const respond = vi.fn<(call: BotRemoteCall) => Promise<BotRemoteAnswer>>(async () => ({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    }))
     const manager = makeRecoveryManager(sessions, {
       remote: async (call) => {
-        remoteCalls.push(call)
         if (call.kind === 'list_targets') {
           return {
             ok: true,
@@ -10665,35 +10684,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         if (call.kind === 'dispatch_session') {
           return { ok: true, data: { sessionId: 'work-remote-perm', branch: null } }
         }
-        if (call.kind === 'read_work_requests') {
-          return {
-            ok: true,
-            data: [
-              {
-                kind: 'tool',
-                id: 'tool-entry-bash',
-                toolCallId: 'call-1',
-                title: 'Run shell command',
-                toolKind: 'execute',
-                status: 'pending',
-                locations: [],
-                permission: {
-                  requestId: 'perm-remote-1',
-                  options: [
-                    { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-                    { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
-                  ],
-                },
-              },
-            ],
-          }
-        }
-        if (call.kind === 'respond_permission') {
-          return {
-            ok: true,
-            data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
-          }
-        }
+        if (call.kind === 'read_work_requests') return read()
+        if (call.kind === 'respond_permission') return respond(call)
         return { ok: true, data: null }
       },
     })
@@ -10716,38 +10708,185 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(req.status).toBe('running')
     expect(req.sessionId).toBe('work-remote-perm')
 
-    // The remote permission event posts the user-only card in the main chat.
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-mac',
-      sessionId: 'work-remote-perm',
-      status: 'awaiting_permission',
-      permissionCount: 1,
-    })
+    const update = (permissionCount: number) =>
+      manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mac',
+        sessionId: 'work-remote-perm',
+        status: permissionCount ? 'awaiting_permission' : 'running',
+        permissionCount,
+      })
+    const poll = async (ms = 2_000) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await update(1)
+        await vi.advanceTimersByTimeAsync(ms)
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+    const answer = (optionId = 'allow-once') =>
+      manager.answerEscalatedWorkRequest(mainId, entry.permission.requestId, { optionId })
+    const running = () => update(0)
+    return {
+      manager,
+      sessions,
+      mainId,
+      req,
+      post,
+      settle,
+      entry,
+      read,
+      respond,
+      poll,
+      answer,
+      running,
+    }
+  }
 
+  it('routes a persistent remote approval to the owner after one waiting update', async () => {
+    const h = await remoteApproval()
+    await h.poll()
     await vi.waitFor(async () => {
-      expect(remoteCalls.some((c) => c.kind === 'read_work_requests')).toBe(true)
-      const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
+      const escalated = (await h.manager.list()).requests.find((r) => r.id === h.req.id)
       expect(escalated?.status).toBe('waiting_user')
       expect(escalated?.escalatedEntryId).toBe('card-entry-1')
       expect(escalated?.waitingTitle).toBeTruthy()
       expect(escalated?.askedAt).toBeDefined()
     })
-    expect(escalatedCards).toHaveLength(1)
-    expect(escalatedCards[0]?.chatSessionId).toBe(mainId)
-
-    // 用户批准审批卡 -> 通过 respond_permission 转发回远端主机
-    const result = await manager.answerEscalatedWorkRequest(mainId, 'perm-remote-1', {
-      optionId: 'allow-once',
-    })
+    expect(h.post).toHaveBeenCalledTimes(1)
+    expect(h.post).toHaveBeenCalledWith(
+      h.mainId,
+      expect.objectContaining({ kind: 'bot_work_request' }),
+    )
+    await expect(
+      h.manager.answerWorkRequestFromBot({
+        botId: h.req.botId,
+        workSessionId: 'work-remote-perm',
+        requestId: 'perm-remote-1',
+        answer: { optionId: 'allow-once' },
+      }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    expect(h.respond).not.toHaveBeenCalled()
+    const result = await h.answer()
+    await h.running()
     expect(result).toEqual({ optionId: 'allow-once', kind: 'allow_once' })
-    expect(remoteCalls).toContainEqual({
+    expect(h.respond).toHaveBeenCalledWith({
       kind: 'respond_permission',
       hostId: 'host-mac',
       sessionId: 'work-remote-perm',
       requestId: 'perm-remote-1',
       answer: { optionId: 'allow-once' },
     })
+    expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', result]])
+  })
+
+  it.each([
+    ['allow-once', 'allow_once'],
+    ['reject-once', 'reject_once'],
+  ])(
+    'keeps the remote approval answer %s when running arrives before the reply',
+    async (optionId, kind) => {
+      const h = await remoteApproval()
+      await h.poll()
+      const permissionResult = { optionId, kind }
+      h.respond.mockImplementationOnce(async () => {
+        await h.running()
+        return { ok: true, data: { permissionResult } }
+      })
+      await expect(h.answer(optionId)).resolves.toEqual(permissionResult)
+      expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', permissionResult]])
+    },
+  )
+
+  it('skips a remote approval and a Bot wakeup when requests vanish on recheck', async () => {
+    const h = await remoteApproval()
+    const plan = {
+      ...h.entry,
+      id: 'tool-plan',
+      permission: {
+        ...h.entry.permission,
+        requestId: 'plan',
+        plan: { markdown: 'Plan', previous: null },
+      },
+    }
+    h.read.mockResolvedValueOnce({ ok: true, data: [h.entry, plan] })
+    h.read.mockResolvedValue({ ok: true, data: [] })
+    await h.poll()
+    expect(h.post).not.toHaveBeenCalled()
+    expect(h.sessions.reports).toEqual([])
+    expect(h.read).toHaveBeenCalledTimes(2)
+    expect(h.respond).not.toHaveBeenCalled()
+    expect(h.sessions.dispatches.some((d) => d.status === 'waiting_user')).toBe(false)
+  })
+
+  it('confirms a replacement remote approval by its own ID without another update', async () => {
+    const h = await remoteApproval()
+    const replacement = { ...h.entry.permission, requestId: 'second', risk: 'destructive' }
+    h.read.mockResolvedValueOnce({ ok: true, data: [h.entry] })
+    h.read.mockResolvedValue({ ok: true, data: [{ ...h.entry, permission: replacement }] })
+    await h.poll(4_000)
+    expect(h.read).toHaveBeenCalledTimes(3)
+    expect(h.post).toHaveBeenCalledTimes(1)
+    expect(h.post).toHaveBeenCalledWith(
+      h.mainId,
+      expect.objectContaining({ permission: replacement }),
+    )
+    expect(h.respond).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale remote approval recheck after the session resumes', async () => {
+    const h = await remoteApproval()
+    h.read.mockResolvedValueOnce({ ok: true, data: [h.entry] })
+    h.read.mockImplementationOnce(async () => {
+      await h.running()
+      return { ok: true, data: [h.entry] }
+    })
+    await h.poll()
+    expect(h.read).toHaveBeenCalledTimes(2)
+    expect(h.post).not.toHaveBeenCalled()
+    expect(h.sessions.reports).toEqual([])
+  })
+
+  it('keeps a remote approval actionable when the recheck fails', async () => {
+    const h = await remoteApproval()
+    h.read.mockResolvedValueOnce({ ok: true, data: [h.entry] })
+    h.read.mockResolvedValueOnce({ ok: false, code: 'failed', message: 'Read failed' })
+    await h.poll()
+    expect(h.post).toHaveBeenCalledTimes(1)
+    expect(h.respond).not.toHaveBeenCalled()
+    await h.answer()
+    expect(h.respond).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a remote approval retryable after forwarding fails', async () => {
+    const h = await remoteApproval()
+    await h.poll()
+    h.respond.mockResolvedValueOnce({ ok: false, code: 'offline', message: 'Disconnected' })
+    await expect(h.answer()).rejects.toThrow('Disconnected')
+    expect(h.settle).not.toHaveBeenCalled()
+    await h.answer()
+    expect(h.settle.mock.calls).toEqual([
+      [h.mainId, 'perm-remote-1', { optionId: 'allow-once', kind: 'allow_once' }],
+    ])
+  })
+
+  it('cancels a remote approval if forwarding fails after the request ends', async () => {
+    const h = await remoteApproval()
+    await h.poll()
+    h.respond.mockImplementationOnce(async () => {
+      await h.running()
+      return { ok: false, code: 'failed', message: 'No reply' }
+    })
+    await expect(h.answer()).rejects.toThrow('No reply')
+    expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', 'cancelled']])
+  })
+
+  it('withdraws an unanswered remote approval when the session resumes', async () => {
+    const h = await remoteApproval()
+    await h.poll()
+    await h.running()
+    expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', 'withdrawn']])
   })
 
   it('caches Bot memoryCount across repeated list() calls and clips oversized request fields in client projections', async () => {

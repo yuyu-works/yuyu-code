@@ -540,6 +540,9 @@ const WEBHOOK_RESULT_CHARS = 100_000
 /** How long remote host target discovery results stay warm for Bot main-session preambles. */
 const REMOTE_TARGETS_TTL_MS = 30_000
 
+/** Give short-lived remote requests time to settle before posting a card or waking the Bot. */
+const REMOTE_PERMISSION_RECHECK_MS = 2_000
+
 /** Cap on remote host discovery during Bot main-session startup so slow peers cannot stall the first turn. */
 const PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS = 3_000
 
@@ -1758,7 +1761,7 @@ export class BotManager {
   /** 正在收口落盘中的工作会话权限结算任务（按 workPermissionKey 索引），确保重复调用共享同一次等待。 */
   private readonly settlingWorkPermissions = new Map<string, Promise<void>>()
   /** Prevents overlapping remote `sessions.requests` polls for the same work session. */
-  private readonly remoteRequestSyncs = new Set<string>()
+  private readonly remoteRequestSyncs = new Map<string, { again: boolean }>()
   /** 启动自动恢复阶段已拉起且仍在运行的本机 bot_work 请求 ID，用于限制冷启动并发度。 */
   private readonly startupAutoResuming = new Set<string>()
   /** 正在执行探测/发送续跑指令的中断任务 ID，防止并发重复恢复。 */
@@ -2219,6 +2222,7 @@ export class BotManager {
     this.settlingWorkPermissions.clear()
     this.inFlightWorkPermissions.clear()
     this.settledWorkPermissions.clear()
+    this.remoteRequestSyncs.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
     this.flushingReports.clear()
@@ -6091,7 +6095,14 @@ export class BotManager {
     ) {
       await this.persistBotMcpGrantFromWorkSnapshot(tracked)
     }
-    const result = await this.forwardWorkPermissionAnswer(tracked, answer, device)
+    const reply = this.forwardWorkPermissionAnswer(tracked, answer, device)
+    if (tracked.targetHostId !== null) tracked.remoteAnswer = reply
+    let result: NonNullable<ToolEntry['permissionResult']>
+    try {
+      result = await reply
+    } finally {
+      delete tracked.remoteAnswer
+    }
     await this.onWorkPermissionSettled(tracked.workSessionId, requestId, result)
     return result
   }
@@ -6163,18 +6174,8 @@ export class BotManager {
     const tracked = this.workPermissions.get(key)
     if (!tracked) return
     const run = (async () => {
-      this.workPermissions.delete(key)
-      if (this.escalatedByRequestId.get(requestId) === tracked) {
-        this.escalatedByRequestId.delete(requestId)
-      }
+      this.finishTrackedWorkPermission(key, tracked, result)
       const bot = this.bots.get(tracked.botId)
-      if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
-        this.deps.sessions.settleBotWorkRequestEntry?.(
-          tracked.escalatedSessionId,
-          requestId,
-          result,
-        )
-      }
       const req = this.requests.get(tracked.botRequestId)
       if (!req) return
       const nextEscalated = [...this.workPermissions.values()].find(
@@ -6230,10 +6231,34 @@ export class BotManager {
     return run
   }
 
+  private finishTrackedWorkPermission(
+    key: string,
+    tracked: TrackedWorkPermission,
+    result: NonNullable<ToolEntry['permissionResult']>,
+  ): void {
+    const { requestId } = tracked.snapshot
+    this.workPermissions.delete(key)
+    if (this.escalatedByRequestId.get(requestId) === tracked) {
+      this.escalatedByRequestId.delete(requestId)
+    }
+    const chat = tracked.escalatedSessionId
+    if (tracked.state !== 'escalated' || !chat) return
+    const settle = (answer: NonNullable<ToolEntry['permissionResult']>) =>
+      this.deps.sessions.settleBotWorkRequestEntry?.(chat, requestId, answer)
+    // A status update or an empty poll can beat the reply. Free the work session now,
+    // but only the reply can confirm what the other computer accepted.
+    if (tracked.remoteAnswer) {
+      void tracked.remoteAnswer.then(settle, () => settle('cancelled'))
+    } else {
+      settle(result)
+    }
+  }
+
   private clearTrackedWorkPermissionsSync(
     workSessionId: string,
     result: 'cancelled' | 'withdrawn',
   ): boolean {
+    this.remoteRequestSyncs.delete(workSessionId)
     const matching = [...this.workPermissions.values()].filter(
       (item) => item.workSessionId === workSessionId,
     )
@@ -6241,17 +6266,7 @@ export class BotManager {
     for (const tracked of matching) {
       const key = workPermissionKey(workSessionId, tracked.snapshot.requestId)
       this.rememberSettledWorkPermission(key)
-      this.workPermissions.delete(key)
-      if (this.escalatedByRequestId.get(tracked.snapshot.requestId) === tracked) {
-        this.escalatedByRequestId.delete(tracked.snapshot.requestId)
-      }
-      if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
-        this.deps.sessions.settleBotWorkRequestEntry?.(
-          tracked.escalatedSessionId,
-          tracked.snapshot.requestId,
-          result,
-        )
-      }
+      this.finishTrackedWorkPermission(key, tracked, result)
     }
     return true
   }
@@ -6260,6 +6275,7 @@ export class BotManager {
     workSessionId: string,
     result: 'cancelled' | 'withdrawn',
   ): Promise<void> {
+    this.remoteRequestSyncs.delete(workSessionId)
     const matching = [...this.workPermissions.values()].filter(
       (item) => item.workSessionId === workSessionId,
     )
@@ -6621,51 +6637,88 @@ export class BotManager {
   private async syncRemoteWorkPermissions(request: BotRequest): Promise<void> {
     if (!request.sessionId || request.targetHostId === null) return
     const workSessionId = request.sessionId
-    if (this.remoteRequestSyncs.has(workSessionId)) return
-    this.remoteRequestSyncs.add(workSessionId)
+    const hostId = request.targetHostId
+    const pending = this.remoteRequestSyncs.get(workSessionId)
+    if (pending) {
+      pending.again = true
+      return
+    }
+    const sync = { again: false }
+    this.remoteRequestSyncs.set(workSessionId, sync)
+    const current = () =>
+      this.remoteRequestSyncs.get(workSessionId) === sync &&
+      request.sessionId === workSessionId &&
+      !BOT_TERMINAL_STATUSES.has(request.status) &&
+      request.archivedAt === null
+    let unconfirmed = new Map<string, BotWorkPermissionSnapshot>()
     try {
-      const res = await this.callRemote({
-        kind: 'read_work_requests',
-        hostId: request.targetHostId,
-        sessionId: workSessionId,
-      })
-      if (!res.ok || !Array.isArray(res.data)) {
-        if (!res.ok) {
-          this.deps.log(
-            'warn',
-            `Could not read remote work requests for ${request.id} on ${request.targetHostName} (${res.code}): ${res.message}`,
-          )
+      while (current()) {
+        sync.again = false
+        const res = await this.callRemote({
+          kind: 'read_work_requests',
+          hostId,
+          sessionId: workSessionId,
+        })
+        if (!current()) return
+        if (!res.ok || !Array.isArray(res.data)) {
+          if (!res.ok) {
+            this.deps.log(
+              'warn',
+              `Could not read remote work requests for ${request.id} on ${request.targetHostName} (${res.code}): ${res.message}`,
+            )
+          }
+          // A failed recheck is not an empty list. Keep the last known requests actionable.
+          if (!unconfirmed.size) await this.showRemoteApprovalWait(request)
+          for (const snapshot of unconfirmed.values()) {
+            if (!current()) return
+            await this.onWorkPermissionRequested(snapshot)
+          }
+          return
         }
-        // Older remote host or transient read failure: surface waiting_user directly so work never stalls silently.
-        if (request.status === 'running') {
-          request.status = 'waiting_user'
-          request.updatedAt = this.now()
-          await this.persistRequests()
-          const bot = this.bots.get(request.botId)
-          if (bot) {
-            this.syncMainDispatchCard(bot, request)
-            this.emitRequest(request)
-            await this.emitBotChanged(bot)
-            void this.channels.notifyWaitingApproval(request)
+        const activeIds = new Set<string>()
+        const next = new Map<string, BotWorkPermissionSnapshot>()
+        for (const entry of res.data as ThreadEntry[]) {
+          if (!current()) return
+          if (entry.kind !== 'tool' || !entry.permission) continue
+          const id = entry.permission.requestId
+          activeIds.add(id)
+          const key = workPermissionKey(workSessionId, id)
+          if (this.workPermissions.has(key) || this.settledWorkPermissions.has(key)) continue
+          const snapshot = remoteToolEntryToSnapshot(request, entry)
+          if (unconfirmed.has(id)) await this.onWorkPermissionRequested(snapshot)
+          else next.set(id, snapshot)
+        }
+        for (const tracked of [...this.workPermissions.values()]) {
+          if (!current()) return
+          const id = tracked.snapshot.requestId
+          if (tracked.workSessionId === workSessionId && !activeIds.has(id)) {
+            await this.onWorkPermissionSettled(workSessionId, id, 'withdrawn')
           }
         }
-        return
-      }
-      const entries = res.data as ThreadEntry[]
-      const activeIds = new Set<string>()
-      for (const entry of entries) {
-        if (entry.kind !== 'tool' || !entry.permission) continue
-        activeIds.add(entry.permission.requestId)
-        const snapshot = remoteToolEntryToSnapshot(request, entry)
-        await this.onWorkPermissionRequested(snapshot)
-      }
-      for (const tracked of [...this.workPermissions.values()]) {
-        if (tracked.workSessionId === workSessionId && !activeIds.has(tracked.snapshot.requestId)) {
-          await this.onWorkPermissionSettled(workSessionId, tracked.snapshot.requestId, 'withdrawn')
-        }
+        // A peer may send just one waiting update. Confirm each new ID even if no more arrive.
+        if (!next.size && !sync.again) return
+        unconfirmed = next
+        if (!(await this.sleepUntilDisposed(REMOTE_PERMISSION_RECHECK_MS))) return
       }
     } finally {
-      this.remoteRequestSyncs.delete(workSessionId)
+      if (this.remoteRequestSyncs.get(workSessionId) === sync) {
+        this.remoteRequestSyncs.delete(workSessionId)
+      }
+    }
+  }
+
+  /** Older remote hosts may only report that a session is waiting. */
+  private async showRemoteApprovalWait(request: BotRequest): Promise<void> {
+    if (request.status !== 'running') return
+    request.status = 'waiting_user'
+    request.updatedAt = this.now()
+    await this.persistRequests()
+    const bot = this.bots.get(request.botId)
+    if (bot) {
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      await this.emitBotChanged(bot)
+      void this.channels.notifyWaitingApproval(request)
     }
   }
 
@@ -17138,12 +17191,11 @@ export class BotManager {
               // Fallback when no detailed permission snapshot is wired (e.g. legacy or test stub).
               request.status = 'waiting_user'
             }
-          } else if (request.sessionId && this.deps.remote) {
-            // Remote work session paused: fetch its pending requests and route through the Bot.
-            request.status = 'running'
-            void this.syncRemoteWorkPermissions(request)
           } else {
-            request.status = 'waiting_user'
+            request.status = request.sessionId && this.deps.remote ? 'running' : 'waiting_user'
+          }
+          if (request.targetHostId !== null && request.sessionId && this.deps.remote) {
+            void this.syncRemoteWorkPermissions(request)
           }
         } else if (update.status === 'running' || update.status === 'starting') {
           if (request.sessionId && update.permissionCount === 0) {
@@ -19140,6 +19192,7 @@ export class BotManager {
 }
 
 interface TrackedWorkPermission {
+  remoteAnswer?: Promise<NonNullable<ToolEntry['permissionResult']>>
   botId: string
   botRequestId: string
   workSessionId: string
