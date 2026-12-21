@@ -54,6 +54,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -102,7 +103,7 @@ fun BotChannelsSheet(
     }
     val channels = hostState.botChannels
     val isOnline = host.isOnline
-    val activeLocale = if (YuyuStrings.isChinese()) "zh-CN" else Locale.getDefault().toLanguageTag()
+    val activeLocale = YuyuStrings.activeLocale().toLanguageTag()
 
     val testingKeys = remember { mutableStateMapOf<String, Boolean>() }
     val testResults = remember { mutableStateMapOf<String, BotChannelTestResult>() }

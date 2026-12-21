@@ -550,6 +550,13 @@ describe('ACP v2 connection end-to-end', () => {
     ['delegated', 'allow'],
     ['unknown', 'deny'],
     ['narrowed', 'deny'],
+    ['pending upgrade', 'deny'],
+    ['missing mode', 'deny'],
+    ['missing permissions', 'deny'],
+    ['mode changed during preflight', 'deny'],
+    ['grant lost during preflight', 'deny'],
+    ['disconnect during preflight', 'cancelled'],
+    ['plugin abstains', 'allow'],
     ['ask permissions', 'deny'],
     ['execute', 'deny'],
     ['persistent only', 'deny'],
@@ -598,7 +605,11 @@ describe('ACP v2 connection end-to-end', () => {
           name: 'Mode',
           category: 'mode',
           type: 'select',
-          value: kind === 'narrowed' ? 'default' : 'bypass_permissions',
+          value:
+            kind === 'narrowed' || kind === 'pending upgrade' ? 'default' : 'bypass_permissions',
+          ...(kind === 'pending upgrade'
+            ? { pending: { value: 'bypass_permissions', wait: 'turn' as const } }
+            : {}),
         },
         {
           id: '_permissions',
@@ -608,15 +619,41 @@ describe('ACP v2 connection end-to-end', () => {
           value: kind === 'ask permissions' ? 'ask' : 'always_allow',
         },
       ]
+      const config = state.thread().session.config
+      if (kind === 'missing mode') config.shift()
+      if (kind === 'missing permissions') config.pop()
+      let delegated = kind !== 'unknown' && kind !== 'direct'
+      const preflight = vi.fn(async () => {
+        if (kind === 'mode changed during preflight') config[0]!.value = 'default'
+        if (kind === 'grant lost during preflight') delegated = false
+        if (kind === 'disconnect during preflight') conn.unregister(sessionId)
+        return kind === 'plugin veto' ? { optionId: 'deny' } : null
+      })
       conn.register(sessionId, {
         ...state.target,
         isOwnerDirect: () => kind === 'direct',
-        isOwnerDelegatedFullAccess: () => kind !== 'unknown' && kind !== 'direct',
-        hasPermissionPlugins: () => kind === 'plugin veto',
-        checkPermissionPlugin: async () => ({ optionId: 'deny' }),
+        isOwnerDelegatedFullAccess: () => delegated,
+        hasPermissionPlugins: () => kind.startsWith('plugin') || kind.endsWith('during preflight'),
+        checkPermissionPlugin: preflight,
       })
-      expect(await edit()).toEqual({ outcome: { outcome: 'selected', optionId: expected } })
+      const answer = await edit()
+      if (expected === 'cancelled') {
+        expect(answer).toEqual({ outcome: { outcome: 'cancelled' } })
+        expect(state.permissions).toHaveLength(0)
+        expect(state.entries()).toHaveLength(0)
+        return
+      }
+      expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: expected } })
       expect(state.permissions).toHaveLength(expected === 'deny' && kind !== 'plugin veto' ? 1 : 0)
+      if (kind.endsWith('during preflight')) {
+        expect(preflight).toHaveBeenCalledOnce()
+        expect(state.permissions[0]?.pluginChecked).toBe(true)
+      }
+      if (expected === 'allow') {
+        expect(state.entries().filter((entry) => entry.kind === 'tool')).toMatchObject([
+          { permission: null, permissionResult: { optionId: 'allow', kind: 'allow_once' } },
+        ])
+      }
     } finally {
       conn.close()
     }

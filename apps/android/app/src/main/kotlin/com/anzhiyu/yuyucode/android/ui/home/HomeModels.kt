@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.SegmentStepState
 import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HOME_TREE_ROWS_SHOWN
 import com.anzhiyu.yuyucode.kit.model.HomeSortableProject
@@ -570,7 +571,9 @@ internal fun formatAbnormalTurnLine(
     if (lastTurn == null) return null
     return when (lastTurn.reason) {
         LastTurn.Reason.LIMIT -> {
-            val label = lastTurn.limit?.label?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Subscription plan")
+            val label = lastTurn.limit?.let { localizedPlanLimitLabel(it.label, it.window) }
+                ?.takeIf { it.isNotBlank() }
+                ?: YuyuStrings.t("Subscription plan")
             val reset = lastTurn.limit?.resetsAt
                 ?.let { formatLimitResetTime(it, nowMs = nowMs, zoneId = zoneId) }
                 ?.takeIf { it.isNotBlank() }

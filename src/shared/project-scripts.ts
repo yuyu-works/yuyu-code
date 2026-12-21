@@ -1,5 +1,6 @@
 // 项目级自定义一键脚本的数据结构、安全校验与容错解析逻辑，跨进程与各端共享。
 
+import type { TemplateParams } from './message-templates'
 import { replyCommandProblem, type ReplyCommandProblem } from './terminal-agent'
 
 /** 单个项目允许配置的最大自定义脚本数量。 */
@@ -90,12 +91,18 @@ export function projectScriptCommandProblem(command: string): ProjectScriptComma
 }
 
 export type ProjectScriptValidation =
-  { ok: true; script: ProjectScript } | { ok: false; code: ProjectScriptErrorCode; reason: string }
+  | { ok: true; script: ProjectScript }
+  | { ok: false; code: ProjectScriptErrorCode; reason: string; params?: TemplateParams }
 
 /** 严格校验来自 IPC 或远端请求的单条项目脚本载荷。 */
 export function validateProjectScript(value: unknown, label = 'script'): ProjectScriptValidation {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return { ok: false, code: 'not_object', reason: `${label} must be an object` }
+    return {
+      ok: false,
+      code: 'not_object',
+      params: { label },
+      reason: `${label} must be an object`,
+    }
   }
   const record = value as Record<string, unknown>
 
@@ -104,18 +111,25 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
     return {
       ok: false,
       code: 'id_invalid',
+      params: { label, max: PROJECT_SCRIPT_ID_MAX },
       reason: `${label}.id must be 1 to ${PROJECT_SCRIPT_ID_MAX} URL-safe identifier characters`,
     }
   }
 
   if (typeof name !== 'string') {
-    return { ok: false, code: 'name_not_string', reason: `${label}.name must be a string` }
+    return {
+      ok: false,
+      code: 'name_not_string',
+      params: { label },
+      reason: `${label}.name must be a string`,
+    }
   }
   const trimmedName = name.trim()
   if (trimmedName.length === 0) {
     return {
       ok: false,
       code: 'name_empty',
+      params: { label },
       reason: `${label}.name must be 1 to ${PROJECT_SCRIPT_NAME_MAX} characters`,
     }
   }
@@ -123,6 +137,7 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
     return {
       ok: false,
       code: 'name_too_long',
+      params: { label, max: PROJECT_SCRIPT_NAME_MAX },
       reason: `${label}.name must be 1 to ${PROJECT_SCRIPT_NAME_MAX} characters`,
     }
   }
@@ -130,12 +145,18 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
     return {
       ok: false,
       code: 'name_invalid_chars',
+      params: { label },
       reason: `${label}.name must be one line without control or invisible characters`,
     }
   }
 
   if (typeof command !== 'string') {
-    return { ok: false, code: 'command_not_string', reason: `${label}.command must be a string` }
+    return {
+      ok: false,
+      code: 'command_not_string',
+      params: { label },
+      reason: `${label}.command must be a string`,
+    }
   }
   const normalizedCommand = command.replace(/\r\n/g, '\n').trim()
   const commandProblem = projectScriptCommandProblem(normalizedCommand)
@@ -143,6 +164,8 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
     return {
       ok: false,
       code: commandProblemErrorCode(commandProblem),
+      params:
+        commandProblem === 'too_long' ? { label, max: PROJECT_SCRIPT_COMMAND_MAX } : { label },
       reason: `${label}.command is invalid (${commandProblem})`,
     }
   }
@@ -153,6 +176,7 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
       return {
         ok: false,
         code: 'icon_invalid',
+        params: { label },
         reason: `${label}.icon must be a supported script icon`,
       }
     }
@@ -172,7 +196,7 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
 
 export type ProjectScriptsValidation =
   | { ok: true; scripts: ProjectScript[] }
-  | { ok: false; code: ProjectScriptErrorCode; reason: string }
+  | { ok: false; code: ProjectScriptErrorCode; reason: string; params?: TemplateParams }
 
 /** 严格校验来自 RPC 的项目脚本列表，限制数量上限并禁止重复 ID。 */
 export function validateProjectScripts(value: unknown): ProjectScriptsValidation {
@@ -183,6 +207,7 @@ export function validateProjectScripts(value: unknown): ProjectScriptsValidation
     return {
       ok: false,
       code: 'limit_exceeded',
+      params: { max: MAX_PROJECT_SCRIPTS },
       reason: `scripts holds more than ${MAX_PROJECT_SCRIPTS}`,
     }
   }
@@ -195,6 +220,7 @@ export function validateProjectScripts(value: unknown): ProjectScriptsValidation
       return {
         ok: false,
         code: 'id_duplicate',
+        params: { label: `scripts[${index}]` },
         reason: `scripts[${index}].id "${checked.script.id}" is duplicated`,
       }
     }

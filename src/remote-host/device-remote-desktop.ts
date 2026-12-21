@@ -1,6 +1,7 @@
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
+import { desktopReason } from '@shared/message-templates'
 import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -23,21 +24,25 @@ const MAX_WAITING = 1024
 const unavailable = (): PortError => ({
   code: 'unavailable',
   message: 'Remote desktop is unavailable on this host',
+  data: desktopReason('rd_unavailable'),
 })
 
 const tooMany = (): PortError => ({
   code: 'busy',
   message: 'Too many remote desktop requests in flight',
-  data: { errorReason: 'too_many_requests' },
+  data: desktopReason('rd_too_many_requests', 'too_many_requests'),
 })
 
 const forbiddenLocalOnly = (method: string): PortError => ({
   code: 'forbidden',
   message: `Method "${method}" is only allowed locally on the host computer`,
+  data: { ...desktopReason('rd_local_only'), params: { method } },
 })
 
-const officialRelayRestricted = (): PortError =>
-  portError('restricted', 'remoteDesktop.officialRelayRestricted')
+const officialRelayRestricted = (): PortError => ({
+  ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+  data: desktopReason('rd_restricted'),
+})
 
 function isRemoteDesktopFrameEvent(data: unknown): data is { event: { viewerId?: unknown } } {
   if (typeof data !== 'object' || data === null) return false

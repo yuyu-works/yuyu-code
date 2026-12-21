@@ -246,6 +246,13 @@ it('says what is wrong and what to do when a relay refuses a turn', () => {
 
   const broke = refused('403 Forbidden', { code: 'INSUFFICIENT_BALANCE', message: 'No money.' })
   expect(broke?.kind).toBe('balance')
+  expect(broke).toMatchObject({
+    failureKind: 'balance',
+    titleTemplate: { key: 'turnFailure.balance.title', params: { provider: provider.name } },
+    descriptionTemplate: { key: 'turnFailure.balance.next' },
+    detail: 'HTTP 403 · No money.',
+    link: `${BASE}/dashboard`,
+  })
   expect(broke?.description).toContain(`${BASE}/dashboard\nHTTP 403 · No money.`)
   expect(broke?.noticeCopy).toEqual({
     kind: 'provider_failure',

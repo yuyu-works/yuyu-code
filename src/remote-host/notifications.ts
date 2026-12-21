@@ -3,6 +3,7 @@
 // senders between them, the push gateway's for APNs and Web Push's for browsers. Only a host with
 // its Ed25519 key has them, since every push is signed.
 
+import { template, type MessageTemplate } from '@shared/message-templates'
 import { t } from '@shared/hosts-text'
 import type {
   HostActivityLimit,
@@ -126,6 +127,31 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
   return { target: raw.target, total, questionCount, multiSelect, items }
 }
 
+function readTemplate(value: unknown): MessageTemplate | undefined {
+  if (!value || typeof value !== 'object') return
+  const { key, params } = value as Record<string, unknown>
+  if (
+    typeof key !== 'string' ||
+    !/^(attention|tasks|routines|notice|turnFailure)\.[a-zA-Z0-9._]{1,100}$/.test(key)
+  )
+    return
+  if (params === undefined) return template(key as MessageTemplate['key'])
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return
+  const entries = Object.entries(params)
+  if (
+    entries.length > 8 ||
+    entries.some(
+      ([name, item]) =>
+        !/^[a-zA-Z]{1,40}$/.test(name) ||
+        !(typeof item === 'number'
+          ? Number.isFinite(item)
+          : typeof item === 'string' && item.length <= MAX_TEXT),
+    )
+  )
+    return
+  return template(key as MessageTemplate['key'], Object.fromEntries(entries))
+}
+
 /**
  * An attention message from the host's parent, as the remote host reads it; null when it is not
  * one. The parent passes on the agent host's, so it is checked like any message across processes.
@@ -139,6 +165,8 @@ export function parseAttention(value: unknown): Attention | null {
   if (title.length > MAX_TEXT || body.length > MAX_TEXT) return null
   const attention: Attention = {
     kind: kind as AttentionKind,
+    titleTemplate: readTemplate((value as Record<string, unknown>).titleTemplate),
+    bodyTemplate: readTemplate((value as Record<string, unknown>).bodyTemplate),
     title,
     body,
     inFront: false,
@@ -529,6 +557,8 @@ export class DeviceNotifications {
       event: { kind: 'device-request', requestId },
       title: t('push.deviceRequestTitle', { device: request.device.name, host }),
       body: t('push.deviceRequestBody'),
+      titleTemplate: template('push.deviceRequestTitle', { device: request.device.name, host }),
+      bodyTemplate: template('push.deviceRequestBody'),
     })
   }
 
@@ -541,6 +571,8 @@ export class DeviceNotifications {
         event: { kind: 'device-joined', deviceId: device.id },
         title: t('push.deviceJoinedTitle', { device: device.name, host }),
         body: t('push.deviceJoinedBody'),
+        titleTemplate: template('push.deviceJoinedTitle', { device: device.name, host }),
+        bodyTemplate: template('push.deviceJoinedBody'),
       },
       device.id,
     )

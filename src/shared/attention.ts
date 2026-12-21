@@ -98,6 +98,8 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
     sessionId: message.sessionId,
     title: message.title,
     body: message.body,
+    ...(message.titleTemplate ? { titleTemplate: message.titleTemplate } : {}),
+    ...(message.bodyTemplate ? { bodyTemplate: message.bodyTemplate } : {}),
     ...(message.front ? { front: message.front } : {}),
   }
 }

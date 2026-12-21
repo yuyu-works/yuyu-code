@@ -618,6 +618,8 @@ function brandTable(source) {
     ['Account service returned an unexpected error. Try again.', '账号服务返回异常，请稍后重试。'],
     ['Computer declined pairing.', '电脑拒绝了这次配对。'],
     ['Peer-to-peer connection failed. Try again.', '点对点连接失败，请重试。'],
+    // Accessibility action for opening an attached composer image in the full-screen viewer.
+    ['Open picture', '打开图片'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

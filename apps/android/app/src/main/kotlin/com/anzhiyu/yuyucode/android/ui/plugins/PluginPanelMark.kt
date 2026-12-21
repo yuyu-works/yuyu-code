@@ -23,6 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.PluginPanelId
@@ -54,11 +57,13 @@ private val PLUGIN_MONGRAM_PALETTE = listOf(
 @Composable
 fun PluginPanelMark(
     plugin: InstalledYuyuPlugin,
-    locale: String = Locale.getDefault().toLanguageTag(),
+    locale: String = YuyuStrings.activeLocale().toLanguageTag(),
     size: Dp = 28.dp,
     cornerRadius: Dp = 8.dp,
     modifier: Modifier = Modifier,
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val langVersion = LocalLanguageVersion.current
     val iconSpec = plugin.contents.icon?.trim()
     val shape = RoundedCornerShape(cornerRadius)
     val title = plugin.contents.shownTitle(locale).ifBlank { plugin.id }

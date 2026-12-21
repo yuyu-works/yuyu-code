@@ -295,7 +295,7 @@ function parseSyncHandoff(raw: unknown): HostSyncKeyHandoffRequest | undefined {
   return {
     id: id || sasCode,
     fromDeviceId: str(h.fromDeviceId) || str(h.deviceId),
-    fromDeviceName: str(h.fromDeviceName) || str(h.deviceName) || 'Another device',
+    fromDeviceName: str(h.fromDeviceName) || str(h.deviceName),
     fromPlatform: optStr(h.fromPlatform) ?? optStr(h.platform),
     sasCode,
     requestedAt: num(h.requestedAt, num(h.createdAt, 0)),

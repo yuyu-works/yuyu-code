@@ -4,7 +4,8 @@ import { redactLogText } from '@shared/log/process-log'
 import type { ThreadNoticeExitDetail } from '@shared/yuyu/thread-notices'
 import type { ExitInfo } from './agent-process'
 import { isDiskFullText } from './disk-full'
-import { t } from './i18n'
+import { template, type MessageTemplate } from '@shared/message-templates'
+import { translate } from './i18n'
 
 /** Max stderr lines inspected from the tail of the agent's stderr stream. */
 const TAIL_LINES = 60
@@ -154,13 +155,24 @@ export function extractStderrSummary(
 }
 
 /**
- * Extracts both the localized diagnostic description and structured exit metadata for a turn
- * interrupted by an unexpected agent exit.
+ * Formats a human-readable diagnostic description for a turn interrupted by an unexpected agent exit.
+ * Returns `undefined` when no exit status, stderr detail, or disk-full signal is available.
  */
-export function describeExitReason(
+export function formatExitReason(
   detail: AgentExitDetail,
   options: StderrSummaryOptions = {},
-): { description?: string; exit?: ThreadNoticeExitDetail } {
+): string | undefined {
+  return exitReason(detail, options).text
+}
+
+/**
+ * Extracts the localized diagnostic text, wire template, and structured exit metadata for a turn
+ * interrupted by an unexpected agent exit.
+ */
+export function exitReason(
+  detail: AgentExitDetail,
+  options: StderrSummaryOptions = {},
+): { text?: string; descriptionTemplate?: MessageTemplate; exit?: ThreadNoticeExitDetail } {
   const redact = options.redact ?? redactLogText
   const maxChars = options.maxChars ?? MAX_SUMMARY_CHARS
   const stderrInfo = detail.stderr ? extractStderrSummary(detail.stderr, options) : null
@@ -183,12 +195,12 @@ export function describeExitReason(
   )
 
   const info = detail.info ?? null
-  let exitLine = ''
+  let line: MessageTemplate | undefined
   let exit: ThreadNoticeExitDetail | undefined
   if (info?.signal) {
-    exitLine = detailText
-      ? t('notice.stopped.signalWithDetail', { signal: info.signal, detail: detailText })
-      : t('notice.stopped.signal', { signal: info.signal })
+    line = detailText
+      ? template('notice.stopped.signalWithDetail', { signal: info.signal, detail: detailText })
+      : template('notice.stopped.signal', { signal: info.signal })
     exit = {
       kind: 'signal',
       signal: info.signal,
@@ -196,9 +208,9 @@ export function describeExitReason(
       ...(diskFull ? { diskFull: true } : {}),
     }
   } else if (info && info.code !== null) {
-    exitLine = detailText
-      ? t('notice.stopped.codeWithDetail', { code: String(info.code), detail: detailText })
-      : t('notice.stopped.code', { code: String(info.code) })
+    line = detailText
+      ? template('notice.stopped.codeWithDetail', { code: String(info.code), detail: detailText })
+      : template('notice.stopped.code', { code: String(info.code) })
     exit = {
       kind: 'code',
       code: info.code,
@@ -206,16 +218,15 @@ export function describeExitReason(
       ...(diskFull ? { diskFull: true } : {}),
     }
   } else if (info?.closed) {
-    exitLine = detailText
-      ? t('notice.stopped.closedWithDetail', { detail: detailText })
-      : t('notice.stopped.closed')
+    line = detailText
+      ? template('notice.stopped.closedWithDetail', { detail: detailText })
+      : template('notice.stopped.closed')
     exit = {
       kind: 'closed',
       ...(detailText ? { detail: detailText } : {}),
       ...(diskFull ? { diskFull: true } : {}),
     }
   } else if (detailText) {
-    exitLine = detailText
     exit = {
       kind: 'detail',
       detail: detailText,
@@ -225,24 +236,40 @@ export function describeExitReason(
     exit = { kind: 'disk_full' }
   }
 
-  const description = diskFull
-    ? exitLine
-      ? t('notice.stopped.diskFullWithDetail', { detail: exitLine })
-      : t('notice.stopped.diskFull')
-    : exitLine || undefined
+  const text = line ? translate(line) : detailText
+  if (diskFull) {
+    line = text
+      ? template('notice.stopped.diskFullWithDetail', { detail: text })
+      : template('notice.stopped.diskFull')
+    return {
+      text: translate(line),
+      descriptionTemplate: line,
+      ...(exit ? { exit } : {}),
+    }
+  }
   return {
-    ...(description ? { description } : {}),
+    text: text || undefined,
+    descriptionTemplate: line,
     ...(exit ? { exit } : {}),
   }
 }
 
 /**
- * Formats a human-readable diagnostic description for a turn interrupted by an unexpected agent exit.
- * Returns `undefined` when no exit status, stderr detail, or disk-full signal is available.
+ * Extracts both the localized diagnostic description and structured exit metadata for a turn
+ * interrupted by an unexpected agent exit.
  */
-export function formatExitReason(
+export function describeExitReason(
   detail: AgentExitDetail,
   options: StderrSummaryOptions = {},
-): string | undefined {
-  return describeExitReason(detail, options).description
+): {
+  description?: string
+  descriptionTemplate?: MessageTemplate
+  exit?: ThreadNoticeExitDetail
+} {
+  const reason = exitReason(detail, options)
+  return {
+    ...(reason.text ? { description: reason.text } : {}),
+    ...(reason.descriptionTemplate ? { descriptionTemplate: reason.descriptionTemplate } : {}),
+    ...(reason.exit ? { exit: reason.exit } : {}),
+  }
 }

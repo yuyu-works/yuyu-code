@@ -573,7 +573,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     }
   })
 
-  it.each(['channel', 'webhook', 'main', 'routine'] as const)(
+  it.each(['channel', 'webhook', 'main', 'routine', 'standalone routine'] as const)(
     'keeps confirmation cards for Full access work from %s',
     async (sourceKind) => {
       let strict = true
@@ -585,7 +585,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       const bot = makeBot()
       const start = { agentId: bot.agentId, projectPath: projectDir, prompt: 'Check the build' }
       let id: string
-      if (sourceKind === 'routine') {
+      if (sourceKind === 'standalone routine') {
         const run = await sessions.createRun({
           ...start,
           options: {},
@@ -618,7 +618,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         mode: 'ask',
         unattended: true,
       })
-      if (sourceKind !== 'routine') {
+      if (sourceKind !== 'standalone routine') {
         const grantBotAccess = vi.fn(async () => {})
         const askBotAccess = vi.fn(() => ({
           entryId: 'ask',
@@ -680,7 +680,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       )
       try {
         expect(sessions.summary(id).permissionCount).toBe(1)
-        if (sourceKind !== 'routine') {
+        if (sourceKind !== 'standalone routine') {
           expect(sessions.pendingWorkPermissions(id)).toMatchObject([{ requiresUser: true }])
         }
       } finally {
@@ -2073,7 +2073,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(createDefault).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves full-access permissionPolicy on remote handoff Codex sessions and respects host allowsAgentFullAccess (#5780)', async () => {
+  it.each(['handoff', 'routine'] as const)('caps remote %s at host policy', async (sourceKind) => {
     const codexMode: ConfigOption = {
       id: 'mode',
       name: 'Mode',
@@ -2108,14 +2108,14 @@ describe("A Bot main chat's permissions in its workspace", () => {
         homeHostId: null,
         botName: 'Dev',
         botHandle: 'dev',
-        sourceKind: 'handoff',
+        sourceKind,
       },
     })
     expect(hFull.newSessionCalls[0]?.fullAccess).toBe(true)
     expect(hFull.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'agent-full-access' })
     expect(hFull.sessions.starterRank(created.id)).toBe(4)
 
-    // When the host disallows Full access for Codex, remote handoff clamps safely below agent-full-access.
+    // The receiving host can still disallow Full access for Codex.
     const hCapped = createHarness({
       agentId: 'codex',
       initialConfig: [codexMode],
@@ -2136,7 +2136,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         homeHostId: null,
         botName: 'Dev',
         botHandle: 'dev',
-        sourceKind: 'handoff',
+        sourceKind,
       },
     })
     expect(hCapped.newSessionCalls[0]?.fullAccess).not.toBe(true)

@@ -323,6 +323,7 @@ export function buildCodexConfigWarningNotice(
     id,
     severity: 'warning',
     title: t('codex.notice.configWarning'),
+    titleTemplate: { key: 'codex.notice.configWarning' },
     description,
     configWarning: detail,
     noticeCopy: { kind: 'codex_config_warning' },

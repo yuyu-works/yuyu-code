@@ -24,12 +24,15 @@ import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import {
+  BOT_ROUTINE_LEVELS,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
   KEPT_RUN_SESSIONS,
   ROUTINE_NAME_CHARS,
+  routineLevelChange,
+  selectedRoutineLevel,
   TIME_LIMITS,
   type KeptRunSessions,
   type PermissionScope,
@@ -103,7 +106,46 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openSession } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
 
-const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
+function RoutineScopeRow({
+  botName,
+  scope,
+  botFullAccess,
+  onChange,
+}: {
+  botName: string
+  scope: PermissionScope
+  botFullAccess?: boolean
+  onChange: (choice: ReturnType<typeof routineLevelChange>) => void
+}) {
+  const { t } = useTranslation('bots')
+  const { t: tr } = useTranslation('routines')
+  const selected = selectedRoutineLevel(scope, botFullAccess)
+  return (
+    <>
+      <PlainRow
+        name={t('manage.routineScope')}
+        line={t('manage.routineScopeHint', { name: botName })}
+      >
+        <SettingSelect
+          label={t('manage.routineScope')}
+          value={selected}
+          className="kbm-select"
+          options={BOT_ROUTINE_LEVELS.map((level) => ({
+            value: level,
+            label: tr(`permission.level.${level}.name`),
+          }))}
+          onChange={(level) => onChange(routineLevelChange(scope, level))}
+        />
+      </PlainRow>
+      {selected === 'full' && (
+        <div className="k-perm-danger" role="note">
+          <Icon icon={Alert02Icon} size={15} />
+          <span>{tr('permission.mode.botWarning')}</span>
+        </div>
+      )}
+    </>
+  )
+}
 
 function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -407,6 +449,7 @@ export function NewBotRoutinePage({
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   const [projectPath, setProjectPath] = useState<string | null>(null)
   const [scope, setScope] = useState<PermissionScope>(() => ({ ...DEFAULT_SCOPE }))
+  const [botFullAccess, setBotFullAccess] = useState(false)
   const [allowSubsessions, setAllowSubsessions] = useState(false)
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(defaultTimeLimit)
   const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
@@ -437,6 +480,7 @@ export function NewBotRoutinePage({
           options: [],
           trigger: { kind: 'schedule', schedule },
           scope,
+          ...(botFullAccess ? { botFullAccess: true } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
@@ -550,21 +594,15 @@ export function NewBotRoutinePage({
               onChange={(next) => setProjectPath(next === '' ? null : next)}
             />
           </PlainRow>
-          <PlainRow
-            name={t('manage.routineScope')}
-            line={t('manage.routineScopeHint', { name: bot.name })}
-          >
-            <SettingSelect
-              label={t('manage.routineScope')}
-              value={scope.level}
-              className="kbm-select"
-              options={SCOPE_LEVELS.map((level) => ({
-                value: level,
-                label: tr(`permission.level.${level}.name`),
-              }))}
-              onChange={(level) => setScope((prev) => ({ ...prev, level }))}
-            />
-          </PlainRow>
+          <RoutineScopeRow
+            botName={bot.name}
+            scope={scope}
+            botFullAccess={botFullAccess}
+            onChange={(choice) => {
+              setScope(choice.scope)
+              setBotFullAccess(choice.botFullAccess)
+            }}
+          />
           <PlainRow name={t('manage.routineWeb')} line={t('manage.routineWebHint')}>
             <SettingSwitch
               label={t('manage.routineWeb')}
@@ -1004,21 +1042,12 @@ function BotRoutineBody({
               onChange={(next) => void save({ projectPath: next === '' ? null : next })}
             />
           </PlainRow>
-          <PlainRow
-            name={t('manage.routineScope')}
-            line={t('manage.routineScopeHint', { name: bot.name })}
-          >
-            <SettingSelect
-              label={t('manage.routineScope')}
-              value={routine.scope.level}
-              className="kbm-select"
-              options={SCOPE_LEVELS.map((level) => ({
-                value: level,
-                label: tr(`permission.level.${level}.name`),
-              }))}
-              onChange={(level) => void save({ scope: { ...routine.scope, level } })}
-            />
-          </PlainRow>
+          <RoutineScopeRow
+            botName={bot.name}
+            scope={routine.scope}
+            botFullAccess={routine.botFullAccess}
+            onChange={(choice) => void save(choice)}
+          />
           <PlainRow name={t('manage.routineWeb')} line={t('manage.routineWebHint')}>
             <SettingSwitch
               label={t('manage.routineWeb')}

@@ -1878,6 +1878,17 @@ describe('routine requests', () => {
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
   })
 
+  it('validates the explicit Bot Full access choice on create and update', () => {
+    const routineId = 'r-0123456789ab'
+    expect(
+      posix['routines.create']({ ...draft, botId: 'bot-1', botFullAccess: true }),
+    ).toHaveProperty('botFullAccess', true)
+    const changes = { botFullAccess: false }
+    expect(posix['routines.update']({ routineId, changes })).toEqual({ routineId, changes })
+    rejects(() => posix['routines.create']({ ...draft, botFullAccess: 'true' }))
+    rejects(() => posix['routines.update']({ routineId, changes: { botFullAccess: 1 } }))
+  })
+
   it('validates botId on routine create and update', () => {
     const routineId = 'r-0123456789ab'
     expect(posix['routines.create'](draft)).not.toHaveProperty('botId')

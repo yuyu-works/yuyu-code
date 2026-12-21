@@ -64,10 +64,27 @@ const HARMONY_ADDRESSES = [
   [/\bkettu\/\{slug\}/g, 'yuyu/{slug}'],
 ]
 
-// Whole-string overrides specific to HarmonyOS copy (our fish icon and geometric monster avatars).
+// Whole-string overrides specific to HarmonyOS copy (our fish icon and Help FAQ answers, which
+// share answerEn/answerZh keys across entries).
 const HARMONY_OWN_TEXT = new Map([
   ['Origami Fox', 'Origami Fish'],
   ['折纸狐', '折纸白鱼'],
+  [
+    'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure Yuyu Code Relay or your own relay is enabled on that computer.',
+    'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure the official relay or your own relay is enabled on that computer.',
+  ],
+  [
+    '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启鱼鱼 Code 官方中继或自建中继。',
+    '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启官方中继或自建中继。',
+  ],
+  [
+    'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using Yuyu Code Relay, traffic is opaque ciphertext.',
+    'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using the official relay, traffic is opaque ciphertext.',
+  ],
+  [
+    '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过鱼鱼 Code 官方中继也只是密文转发。',
+    '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过官方中继也只是密文转发。',
+  ],
 ])
 
 // Keyed overrides for terms where Yuyu Code uses its own wording in both languages or in Chinese.
@@ -133,6 +150,37 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/BotV2Strings.ets:zh:avatarTabAnimal', '几何小怪'],
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:accessCode', '访问密码'],
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:newCode', '更换访问密码'],
+  // Localized zh-CN fixes for untranslated upstream entries and missing placeholders.
+  ['entry/src/main/ets/theme/BotStrings.ets:zh:agentLabel', '智能体'],
+  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '标识名'],
+  [
+    'entry/src/main/ets/theme/BotV2Strings.ets:zh:roleDeliveryFooter',
+    '如需让 {name} 自动推送、提 PR 或合并，请在 ROLE.md 中写明 # Delivery 规则。',
+  ],
+  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:folderPathPlaceholder', '/文件夹绝对路径'],
+  ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:pageTitle', '市场'],
+  ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:searchDiscoverPlaceholder', '搜索市场'],
+  ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:catSkills', '技能'],
+  ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:catWorkflows', '工作流'],
+  [
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:addFolderPathPlaceholder',
+    '/路径/文件夹或扩展包.mcpb',
+  ],
+  [
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:importAllSubtitle',
+    '将 {host} 上其他智能体已配置的 MCP 服务器与技能统一导入鱼鱼 Code。',
+  ],
+  ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:importAllSkillsGroup', '技能'],
+  ['entry/src/main/ets/theme/MarketplaceStrings.ets:zh:youEditHandlePlaceholder', '你的标识'],
+  ['entry/src/main/ets/theme/ProjectStrings.ets:zh:worktreesTitle', '工作树'],
+  ['entry/src/main/ets/theme/ProjectStrings.ets:zh:agentFilter', '智能体'],
+  ['entry/src/main/ets/theme/ProjectStrings.ets:zh:allAgentsCount', '全部智能体 ({n})'],
+  ['entry/src/main/ets/theme/RoutineStrings.ets:zh:fieldAgent', '智能体'],
+  ['entry/src/main/ets/theme/SshSessionStrings.ets:zh:prodBadge', '生产'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeInbox', '收件箱'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeFlow', '流程'],
+  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeTimeline', '时间线'],
+  ['entry/src/main/ets/theme/WorkflowStrings.ets:zh:worktreeChipNew', '新工作树'],
 ])
 
 // Keep upstream keys for sync. The community slot is the free official relay.
