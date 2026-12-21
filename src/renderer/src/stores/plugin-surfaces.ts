@@ -10,6 +10,7 @@ import {
   type PluginSetting,
   type PluginTexts,
 } from '@shared/plugins'
+import { entryNameProblem } from '@shared/plugin-pages'
 import type { PluginPlatform } from '@shared/plugin-platform'
 import { hostAt } from '@renderer/lib/host'
 
@@ -109,6 +110,9 @@ export function pagesOf(plugins: readonly InstalledYuyuPlugin[]): PluginPagesSur
     const platform = contents.platform
     if (!plugin.enabled || !contents.script || pluginScriptUnsupported(plugin)) return []
     if (!platform?.pages.length || !platform.permissions.includes('yuyu.pages')) return []
+    // Installed records may predate the checks at install time.
+    if (entryNameProblem(contents.title) || Object.values(contents.titles).some(entryNameProblem))
+      return []
     return [
       {
         pluginId: plugin.id,

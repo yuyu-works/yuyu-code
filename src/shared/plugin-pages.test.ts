@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  entryNameProblem,
+  hasStackedMarks,
   impersonatesSystem,
   isReservedEntryIcon,
   looksLikeSecretText,
+  pageActionFields,
   pageWidthClass,
+  PLUGIN_PAGE_LIMITS,
   PLUGIN_PAGE_NARROW_BELOW,
+  type PluginPageData,
 } from './plugin-pages'
 
 describe('plugin page names', () => {
@@ -48,6 +53,22 @@ describe('plugin page names', () => {
     expect(impersonatesSystem(label)).toBe(true)
   })
 
+  it.each([
+    'Lo\u034fgin',
+    'Pass\ufe0fword',
+    'Al\u034flow',
+    'Ap\ufe0fprove',
+    'Acc\u034fount',
+    '\u13deogin',
+    '\u13daettings',
+    'Ápprove',
+    '登陆',
+    '口令',
+    '密钥',
+  ])('sees through marks, invisible characters and letters of other scripts in %j', (label) => {
+    expect(impersonatesSystem(label)).toBe(true)
+  })
+
   it.each(['Images', '生图', 'Image settings', 'Gallery', 'Allowance report', 'Login history'])(
     'keeps %s',
     (label) => {
@@ -62,6 +83,113 @@ describe('plugin page names', () => {
     for (const icon of ['image', 'images', 'sparkles', 'folder']) {
       expect(isReservedEntryIcon(icon)).toBe(false)
     }
+  })
+})
+
+describe('the name of a plugin with pages, or of one of its pages', () => {
+  it.each([
+    '鱼鱼 Code',
+    '鱼鱼 Code 设置',
+    '鱼鱼 Code 会员',
+    'Yuyu Code Settings',
+    'Kettu Images',
+    '通用设置',
+    'Settings · General',
+    '偏好',
+  ])('refuses %s, which passes for the app or one of its screens', (label) => {
+    expect(entryNameProblem(label)).toBe('system')
+  })
+
+  it('refuses a name long enough to crowd out the source badge', () => {
+    expect(entryNameProblem('鱼鱼 Code' + '\u3000'.repeat(400) + '.')).not.toBeNull()
+    expect(entryNameProblem('Images' + '\u3000'.repeat(400) + '.')).not.toBeNull()
+    expect(entryNameProblem('a'.repeat(PLUGIN_PAGE_LIMITS.nameChars + 1))).toBe('long')
+    expect(entryNameProblem('a'.repeat(PLUGIN_PAGE_LIMITS.nameChars))).toBeNull()
+  })
+
+  it('refuses runs of blank space, invisible characters and stacked marks', () => {
+    expect(entryNameProblem('Images\u3000\u3000Pro')).toBe('spacing')
+    expect(entryNameProblem('Images  Pro')).toBe('spacing')
+    expect(entryNameProblem('Ima\u200bges')).toBe('spacing')
+    expect(entryNameProblem('Ima\u2800\u2800ges')).toBe('spacing')
+    expect(entryNameProblem('I' + '\u0301'.repeat(3) + 'mages')).toBe('marks')
+    expect(entryNameProblem(' ')).toBe('empty')
+  })
+
+  it.each(['Images', '生图工作室', 'Image Studio', 'Tiê\u0323\u0301ng Việt', 'Café', 'AI 生图'])(
+    'keeps %s',
+    (label) => {
+      expect(entryNameProblem(label)).toBeNull()
+    },
+  )
+})
+
+describe('stacked marks', () => {
+  it('allows two marks on a letter and no more', () => {
+    expect(hasStackedMarks('e\u0323\u0302')).toBe(false)
+    expect(hasStackedMarks('ज\u093c\u0940\u0902')).toBe(false)
+    expect(hasStackedMarks('a' + '\u0301'.repeat(3))).toBe(true)
+    expect(hasStackedMarks('Z' + '\u0336\u0335\u0334'.repeat(15))).toBe(true)
+  })
+})
+
+describe('the fields an action carries', () => {
+  const refs = [1, 2, 3].map((n) => ({ ref: `pm_${String(n).repeat(16)}`, width: 1, height: 1 }))
+  const data: PluginPageData = {
+    actions: [{ type: 'button', action: 'reload', label: 'Reload' }],
+    body: [
+      {
+        type: 'tabs',
+        id: 'view',
+        value: 'all',
+        action: 'filter',
+        items: [
+          { value: 'all', label: 'All' },
+          { value: 'liked', label: 'Liked' },
+        ],
+      },
+      {
+        type: 'form',
+        children: [
+          { type: 'textInput', id: 'name' },
+          { type: 'section', children: [{ type: 'switch', id: 'hd', label: 'HD' }] },
+        ],
+        submit: { type: 'button', action: 'save', label: 'Save' },
+      },
+      {
+        type: 'dialog',
+        id: 'connect',
+        trigger: { action: 'open', label: 'Connect' },
+        title: 'Connect',
+        children: [{ type: 'textInput', id: 'key' }],
+        actions: [{ type: 'button', action: 'link', label: 'Link' }],
+      },
+      { type: 'mediaGrid', id: 'library', items: [], open: 'view', next: 'more' },
+      { type: 'button', action: 'download', label: 'Download again' },
+    ],
+    aside: [
+      {
+        type: 'imageComposer',
+        id: 'prompt',
+        maxLength: 8000,
+        media: { id: 'refs', items: refs, maxItems: 2 },
+        profile: { id: 'service', items: [{ id: 'a', label: 'A', available: false }] },
+        options: {
+          groups: [{ id: 'ratio', label: 'Ratio', options: [{ value: '1:1', label: '1:1' }] }],
+        },
+        submit: { action: 'generate', label: 'Generate' },
+      },
+    ],
+  }
+
+  it('gives a form its fields, a dialog its own, a composer its own and tabs their value', () => {
+    const fields = pageActionFields(data)
+    const of = (action: string) => [...(fields.get(action) ?? [])].sort()
+    expect(of('save')).toEqual(['hd', 'name'])
+    expect(of('link')).toEqual(['key'])
+    expect(of('generate')).toEqual(['prompt', 'ratio', 'refs', 'service'])
+    expect(of('filter')).toEqual(['view'])
+    for (const action of ['view', 'more', 'download', 'reload']) expect(of(action)).toEqual([])
   })
 })
 

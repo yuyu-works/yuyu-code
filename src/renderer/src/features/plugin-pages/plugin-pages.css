@@ -73,12 +73,19 @@
 
 .kpp-head__tools {
   display: flex;
+  max-width: 45%;
   flex: none;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
 }
 
+.kpp-head[data-narrow] .kpp-head__tools {
+  max-width: 75%;
+}
+
 .kpp-head__actions {
+  min-width: 0;
+  overflow-x: auto;
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
@@ -104,6 +111,7 @@
 
 .kpp-origin {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: calc(5px * var(--spacing-scale));
   max-width: 100%;
@@ -118,6 +126,8 @@
 }
 
 .kpp-origin__plugin {
+  min-width: 0;
+  max-width: 16em;
   overflow: hidden;
   font-weight: 500;
   color: var(--text-primary);
@@ -134,15 +144,14 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-tertiary);
-  white-space: nowrap;
+  flex: none;
+  max-width: calc(100% - 4em);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
-.kpp-origin__source > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.kpp-origin__source > svg {
+  flex: none;
 }
 
 .kpp-side-origin {
@@ -719,7 +728,19 @@
   color: var(--text-tertiary);
 }
 
+.kpp-dialog {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .kpp-dialog__origin {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-width: 0;
+  margin-inline-end: 1.5rem;
+  background: var(--shell-card);
   display: flex;
   align-items: center;
   padding-bottom: calc(8px * var(--spacing-scale));
@@ -727,6 +748,8 @@
 }
 
 .kpp-dialog__body {
+  min-width: 0;
+  overflow: clip;
   display: flex;
   flex-direction: column;
   gap: calc(10px * var(--spacing-scale));

@@ -3,7 +3,7 @@
 // host kept from before the check never reaches the sidebar.
 
 import { useTranslation } from 'react-i18next'
-import { impersonatesSystem, isPageIcon, type PageIconName } from '@shared/plugin-pages'
+import { entryNameProblem, isPageIcon, type PageIconName } from '@shared/plugin-pages'
 import { pluginText, type PluginTexts } from '@shared/plugins'
 import type { PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
 
@@ -31,7 +31,7 @@ export function pageTitle(
   const page = surface.pages.find((item) => item.id === pageId)
   if (!page) return null
   const title = localText(page.title, locale).trim()
-  if (!title || impersonatesSystem(title) || taken.has(title.toLowerCase())) return null
+  if (!title || entryNameProblem(title) || taken.has(title.toLowerCase())) return null
   return title
 }
 
@@ -50,9 +50,10 @@ export function pageEntries(
     for (const entry of surface.sidebar) {
       const page = surface.pages.find((item) => item.id === entry.page)
       if (!page) continue
-      const own = entry.title ? localText(entry.title, locale).trim() : null
-      const label = own ?? pageTitle(surface, page.id, locale, taken)
-      if (!label || impersonatesSystem(label) || taken.has(label.toLowerCase())) continue
+      const title = pageTitle(surface, page.id, locale, taken)
+      if (!title) continue
+      const label = entry.title ? localText(entry.title, locale).trim() : title
+      if (!label || entryNameProblem(label) || taken.has(label.toLowerCase())) continue
       // Two plugins may name their pages alike; the sidebar tells rows apart by their labels.
       const unique = used.has(label.toLowerCase())
         ? `${label} · ${localText(surface.titles, locale) || surface.title}`

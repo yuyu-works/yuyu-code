@@ -4719,7 +4719,7 @@ export function viewKey(view: HistoryView): string {
     case 'remote-desktop':
       return `remote-desktop:${view.hostId ?? 'self'}`
     case 'plugin-page':
-      return `plugin-page:${view.hostId ?? ''}:${view.pluginId}:${view.pageId}`
+      return `plugin-page:${view.hostId ?? ''}:${view.pluginId}:${view.pageId}:${JSON.stringify(view.params ?? {})}`
     default:
       return view.kind
   }
@@ -4758,7 +4758,21 @@ function inPlace(change: () => void): void {
  * changed, as when only the focus moved.
  */
 function stepBetween(before: ViewStore, after: ViewStore, at: number): Step | null {
-  const page = pageOf(before.main)
+  let page = pageOf(before.main)
+  // Opening a subpage captures the departing page's position for both Back buttons.
+  const next = after.main
+  if (
+    page?.kind === 'plugin-page' &&
+    next.kind === 'plugin-page' &&
+    page.pluginId === next.pluginId &&
+    page.hostId === next.hostId &&
+    next.returnTo?.kind === 'page' &&
+    page.pageId === next.returnTo.pageId &&
+    JSON.stringify(page.params ?? {}) === JSON.stringify(next.returnTo.params ?? {})
+  ) {
+    const { scrollTop, focusId } = next.returnTo
+    page = { ...page, restore: { scrollTop, focusId } }
+  }
   const panes = allPanes(before.layout).flatMap((pane) => {
     const now = findPane(after.layout, pane.id)
     return now && viewKey(now.view) !== viewKey(pane.view) ? [{ id: pane.id, view: pane.view }] : []

@@ -114,7 +114,7 @@ export function PermissionLine({ row }: { row: PermissionRow }) {
   )
 }
 
-function PermissionList({ names }: { names: string[] }) {
+export function PermissionList({ names }: { names: string[] }) {
   const { t } = useTranslation('marketplace')
   if (!names.length) return <Line icon={InformationCircleIcon} title={t('pluginConsent.none')} />
   return (

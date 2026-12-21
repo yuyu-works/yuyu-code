@@ -1,12 +1,14 @@
 import { createContext, useContext } from 'react'
 import type { PageValues, PageWidthClass } from '@shared/plugin-pages'
 import type { PluginPagesSurface } from '@renderer/stores/plugin-surfaces'
+import type { PageHandle } from './use-plugin-page'
 
 export interface PageContextValue {
   surface: PluginPagesSurface
   values: PageValues
   setValue(id: string, value: PageValues[string]): void
-  run(action: string, extra?: { item?: string }): void
+  discard: PageHandle['discard']
+  run: PageHandle['run']
   /** The action running now; the page's buttons wait for it. */
   busy: string | null
   /** The page on screen is older than the last answer, which did not fit: its actions are off. */

@@ -13,8 +13,13 @@ function setup(over: Partial<PluginPagesDeps> = {}) {
   const closed: string[] = []
   let answer: (asked: Asked) => unknown | Promise<unknown> = () => ({
     body: [
-      { type: 'textInput', id: 'name' },
-      { type: 'button', action: 'go', label: 'Go' },
+      {
+        type: 'form',
+        children: [{ type: 'textInput', id: 'name' }],
+        submit: { action: 'go', label: 'Go' },
+      },
+      { type: 'textInput', id: 'note' },
+      { type: 'button', action: 'more', label: 'More' },
     ],
   })
   let generation = 'g1'
@@ -145,11 +150,15 @@ describe('plugin pages', () => {
       await t.pages.action(win, { ...base, action: 'pay', values: {} }),
       await t.pages.action(win, { ...base, action: 'go', values: { other: 'x' } }),
       await t.pages.action(win, { ...base, revision: revision - 1, action: 'go', values: {} }),
+      await t.pages.action(win, { ...base, action: 'go', values: { note: 'typed' } }),
+      await t.pages.action(win, { ...base, action: 'more', values: { name: 'cat' } }),
     ]
     expect(results.map((r) => !r.result.ok && r.result.error.code)).toEqual([
       'invalid',
       'invalid',
       'stale',
+      'invalid',
+      'invalid',
     ])
     expect(t.asked.map((a) => a.name)).toEqual(['yuyu.page.data'])
     await t.pages.action(win, { ...base, action: 'go', values: { name: 'cat' } })
@@ -164,6 +173,21 @@ describe('plugin pages', () => {
         locale: 'zh-CN',
       },
     })
+  })
+
+  it('opens no page for an action that answers after the page was read again', async () => {
+    const t = setup()
+    const { instance, revision } = await open(t)
+    let answerAction!: (value: unknown) => void
+    const answer = new Promise((resolve) => {
+      answerAction = resolve
+    })
+    t.answerWith(({ name }) => (name === 'yuyu.page.action' ? answer : { body: [] }))
+    const late = t.pages.action(win, { pluginId: 'plug', instance, revision, action: 'more' })
+    await Promise.resolve()
+    await t.pages.data(win, { pluginId: 'plug', pageId: 'studio', instance, widthClass: 'wide' })
+    answerAction({ open: { page: 'detail' }, notice: 'Done' })
+    expect((await late).result).toEqual({ ok: false, error: { code: 'stale' } })
   })
 
   it('closes the pages of a window that went away and tells the script', async () => {
@@ -217,5 +241,37 @@ describe('plugin pages', () => {
     t.timers[0]!()
     expect(t.sent).toHaveLength(3)
     expect(() => t.pages.invalidate('plug', { page: 'nope' })).toThrow()
+  })
+
+  it('coalesces invalidations even if the trailing timer wakes late', async () => {
+    const t = setup()
+    await open(t)
+    const invalidate = () => t.pages.invalidate('plug', { page: 'studio' })
+    invalidate()
+    t.tick(900)
+    invalidate()
+    invalidate()
+    t.tick(110)
+    invalidate()
+    t.timers[0]!()
+    expect(t.sent).toHaveLength(3)
+  })
+
+  it('keeps to two reads in any second across the trailing one', async () => {
+    const t = setup()
+    await open(t)
+    t.pages.invalidate('plug', { page: 'studio' })
+    t.tick(900)
+    t.pages.invalidate('plug', { page: 'studio' })
+    t.tick(50)
+    t.pages.invalidate('plug', { page: 'studio' })
+    expect(t.sent).toHaveLength(2)
+    t.tick(50)
+    t.timers[0]!()
+    expect(t.sent).toHaveLength(3)
+    // 900 and 1000 are in the last second: a read now would be the third in it.
+    t.tick(1)
+    t.pages.invalidate('plug', { page: 'studio' })
+    expect(t.sent).toHaveLength(3)
   })
 })

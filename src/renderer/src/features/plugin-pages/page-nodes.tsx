@@ -210,7 +210,7 @@ function PageTabsView({ node }: { node: PageTabs }) {
       onValueChange={(next: unknown) => {
         if (typeof next !== 'string' || next === value) return
         page.setValue(node.id, next)
-        page.run(node.action)
+        page.run(node.action, { values: { [node.id]: next } })
       }}
     >
       <TabsList className="kpp-tabs">
@@ -382,7 +382,13 @@ function PageDialogView({ node }: { node: PageDialog }) {
   const page = usePage()
   const [open, setOpen] = useState(false)
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && node.children) page.discard(node.children)
+        setOpen(next)
+      }}
+    >
       <DialogTrigger
         render={
           <Button
@@ -432,10 +438,7 @@ function hasOverLimitPicker(nodes: readonly PageNode[], values: Record<string, u
   for (const node of nodes) {
     if (node.type === 'mediaPicker' && overBy(node, values[node.id]) > 0) return true
     if (
-      (node.type === 'section' ||
-        node.type === 'stack' ||
-        node.type === 'toolbar' ||
-        node.type === 'form') &&
+      (node.type === 'section' || node.type === 'stack' || node.type === 'toolbar') &&
       hasOverLimitPicker(node.children, values)
     ) {
       return true
@@ -457,6 +460,7 @@ function PageFormView({ node }: { node: Extract<PageNode, { type: 'form' }> }) {
     : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    event.stopPropagation()
     if (!submitNode || submitNode.disabled || page.frozen || page.busy !== null) return
     page.run(submitNode.action)
   }

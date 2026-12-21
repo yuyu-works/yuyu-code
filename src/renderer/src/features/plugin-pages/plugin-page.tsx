@@ -21,6 +21,7 @@ import {
   type PageWidthClass,
 } from '@shared/plugin-pages'
 import { newSessionInPlace } from '@renderer/app/actions'
+import { backTo, canShow } from '@renderer/app/history'
 import { Button } from '@renderer/components/ui/button'
 import {
   Empty,
@@ -124,14 +125,17 @@ export default function PluginPage({
         return
       }
       if (samePluginAllowed) {
-        openPluginPageView({
+        const previous = {
+          kind: 'plugin-page' as const,
           hostId,
           pluginId,
           pageId: target.pageId,
           params: target.params,
           returnTo: target.returnTo,
           restore: { scrollTop: target.scrollTop, focusId: target.focusId },
-        })
+        }
+        if (canShow(previous)) backTo(previous, () => openPluginPageView(previous))
+        else newSessionInPlace()
         return
       }
       // Walk past pages of the now-disabled plugin to reach the session or marketplace behind them.
@@ -193,7 +197,7 @@ export default function PluginPage({
         const target = shellRef.current?.querySelector<HTMLElement>(
           `[data-kpp-focus="${CSS.escape(restore.focusId!)}"]`,
         )
-        target?.focus()
+        target?.focus({ preventScroll: true })
       })
     }
   }, [restore, page.state.status])
@@ -206,7 +210,7 @@ export default function PluginPage({
     leaveToReturn(returnTo, true)
   }, [leaveToReturn, returnTo])
 
-  const { setValue, values, run, busy, mediaUrl, state, refreshing, reload } = page
+  const { setValue, discard, values, run, busy, mediaUrl, state, refreshing, reload } = page
 
   const fill = useCallback(
     (field: string, text: string) => {
@@ -239,6 +243,7 @@ export default function PluginPage({
             surface,
             values,
             setValue,
+            discard,
             run,
             busy,
             frozen,
@@ -254,6 +259,7 @@ export default function PluginPage({
       surface,
       values,
       setValue,
+      discard,
       run,
       busy,
       frozen,

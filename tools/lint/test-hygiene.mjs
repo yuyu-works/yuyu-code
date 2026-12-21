@@ -30,6 +30,8 @@ const FORBIDDEN_TEST_PREFIXES = [
 // otherwise UI/non-core directories. Keep this list tight; new entries require a real boundary.
 const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/app/host-sessions.test.ts',
+  // What typed text a plugin page sends to the plugin with each action.
+  'src/renderer/src/features/plugin-pages/page-draft.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/lib/host.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',

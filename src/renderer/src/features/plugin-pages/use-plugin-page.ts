@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { pageActionFields } from '@shared/plugin-pages'
 import type {
   PageNode,
   PageParams,
@@ -15,12 +16,19 @@ import type {
 } from '@shared/plugin-pages'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { PageDraft } from './page-draft'
 import { onPluginPageInvalidated } from './page-events'
 
 export type PageState =
   | { status: 'loading' }
   | { status: 'error'; error: PluginPageError }
-  | { status: 'ready'; data: PluginPageData; revision: number; problem?: PluginPageError }
+  | {
+      status: 'ready'
+      data: PluginPageData
+      fields: ReturnType<typeof pageActionFields>
+      revision: number
+      problem?: PluginPageError
+    }
 
 export interface PageTarget {
   hostId: string | null
@@ -32,7 +40,7 @@ export interface PageTarget {
 type Value = PageValues[string]
 
 /** Every field a tree draws, with the value it starts at. */
-export function fieldDefaults(nodes: readonly PageNode[] = [], out: PageValues = {}): PageValues {
+function fieldDefaults(nodes: readonly PageNode[] = [], out: PageValues = {}): PageValues {
   for (const node of nodes) {
     switch (node.type) {
       case 'section':
@@ -98,7 +106,8 @@ export interface PageHandle {
   busy: string | null
   refreshing: boolean
   setValue(id: string, value: Value): void
-  run(action: string, extra?: { item?: string }): void
+  discard(nodes: readonly PageNode[]): void
+  run(action: string, extra?: { item?: string; values?: PageValues; next?: boolean }): void
   reload(): void
   mediaUrl(ref: string): Promise<string | null>
 }
@@ -115,7 +124,7 @@ export function usePluginPage(
   const [busy, setBusy] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const instance = useRef<string | null>(null)
-  const dirty = useRef(new Set<string>())
+  const [draft] = useState(() => new PageDraft())
   const seq = useRef(0)
   const width = useRef(widthClass)
   const pending = useRef(false)
@@ -135,16 +144,20 @@ export function usePluginPage(
     onOpen.current = options.onOpen
   }, [options.visible, options.onOpen])
 
-  useEffect(() => {
-    valuesRef.current = values
-  }, [values])
+  const replaceValues = useCallback((next: PageValues) => {
+    valuesRef.current = next
+    setValues(next)
+  }, [])
 
-  useEffect(() => {
-    busyRef.current = busy
-  }, [busy])
+  const close = useCallback(
+    (id: string) => {
+      void hostAt(hostId, 'plugins.pageClose', { pluginId, instance: id }).catch(() => {})
+    },
+    [hostId, pluginId],
+  )
 
   const read = useCallback(
-    async (initialFresh: boolean) => {
+    async (initialFresh: boolean, cursor?: string) => {
       let fresh = initialFresh
       for (let attempt = 0; attempt < 2; attempt++) {
         const mine = ++seq.current
@@ -154,25 +167,29 @@ export function usePluginPage(
         }
         setRefreshing(!fresh)
         try {
+          const existing = instance.current
           const reply = await hostAt(hostId, 'plugins.pageData', {
             pluginId,
             pageId,
             widthClass: width.current,
-            ...(instance.current ? { instance: instance.current } : { params }),
+            ...(existing ? { instance: existing } : { params }),
+            ...(existing && cursor !== undefined ? { cursor } : {}),
           })
-          if (!mounted.current || mine !== seq.current) return
+          if (!mounted.current || mine !== seq.current) {
+            // Cleanup could not close an instance whose id was still in flight.
+            if (!existing && reply.instance) close(reply.instance)
+            return
+          }
           instance.current = reply.instance || instance.current
           const { result } = reply
           if (result.ok) {
-            const next = defaultsOf(result.data)
-            setValues((current) => {
-              const merged: PageValues = {}
-              for (const [id, value] of Object.entries(next)) {
-                merged[id] = dirty.current.has(id) && id in current ? current[id]! : value
-              }
-              return merged
+            replaceValues(draft.merge(valuesRef.current, defaultsOf(result.data)))
+            setState({
+              status: 'ready',
+              data: result.data,
+              fields: pageActionFields(result.data),
+              revision: reply.revision,
             })
-            setState({ status: 'ready', data: result.data, revision: reply.revision })
             setRefreshing(false)
             return
           }
@@ -201,21 +218,21 @@ export function usePluginPage(
         return
       }
     },
-    [hostId, pluginId, pageId, params],
+    [hostId, pluginId, pageId, params, close, draft, replaceValues],
   )
 
   useEffect(() => {
     mounted.current = true
-    const timer = queueMicrotask(() => {
-      if (mounted.current) void read(true)
+    const start = ++seq.current
+    queueMicrotask(() => {
+      if (mounted.current && start === seq.current) void read(true)
     })
-    void timer
     return () => {
       mounted.current = false
-      const id = instance.current
-      if (id) void hostAt(hostId, 'plugins.pageClose', { pluginId, instance: id }).catch(() => {})
+      if (instance.current) close(instance.current)
+      instance.current = null
     }
-  }, [read, hostId, pluginId])
+  }, [read, close])
 
   const reload = useCallback(() => {
     void read(false)
@@ -240,30 +257,46 @@ export function usePluginPage(
     }
   }, [options.visible, reload])
 
-  const setValue = useCallback((id: string, value: Value) => {
-    dirty.current.add(id)
-    setValues((current) => ({ ...current, [id]: value }))
-  }, [])
+  const setValue = useCallback(
+    (id: string, value: Value) => {
+      draft.edit(id)
+      replaceValues({ ...valuesRef.current, [id]: value })
+    },
+    [draft, replaceValues],
+  )
 
-  const run = useCallback(
-    (action: string, extra: { item?: string } = {}) => {
+  const discard = useCallback(
+    (nodes: readonly PageNode[]) => {
+      const defaults = fieldDefaults(nodes)
+      draft.discard(Object.keys(defaults))
+      replaceValues({ ...valuesRef.current, ...defaults })
+    },
+    [draft, replaceValues],
+  )
+
+  const run = useCallback<PageHandle['run']>(
+    (action, extra = {}) => {
       if (state.status !== 'ready' || state.problem || busyRef.current !== null) return
       const id = instance.current
       if (!id) return
       const key = `${action}:${extra.item ?? ''}`
       busyRef.current = key
       setBusy(key)
-      const sent = valuesRef.current
+      const sent = draft.send(valuesRef.current, {
+        fields: state.fields.get(action),
+        values: extra.values,
+      })
+      const cursor = extra.next ? state.data.next : undefined
       void hostAt(hostId, 'plugins.pageAction', {
         pluginId,
         instance: id,
         revision: state.revision,
         action,
-        values: sent,
-        ...extra,
+        values: sent.values,
+        ...(extra.item === undefined ? {} : { item: extra.item }),
       })
         .then(({ result }) => {
-          if (!mounted.current) return
+          if (!mounted.current || instance.current !== id) return
           if (!result.ok) {
             if (result.error.code === 'stale' || result.error.code === 'gone') {
               toast(t('action.changed'), undefined, { tone: 'warning' })
@@ -277,11 +310,10 @@ export function usePluginPage(
             return
           }
           const value: PluginPageActionResult = result.value
-          // What was sent is the plugin's now; what it answers next may replace it.
-          for (const field of Object.keys(sent)) dirty.current.delete(field)
+          sent.settle()
           if (value.notice) toast(value.notice, undefined, { tone: 'success' })
           if (value.open) onOpen.current(value.open.page, value.open.params ?? {})
-          else if (value.refresh !== false) reload()
+          else if (value.refresh !== false) void read(false, cursor)
         })
         .catch((error: unknown) => {
           if (mounted.current)
@@ -293,7 +325,7 @@ export function usePluginPage(
           setBusy(null)
         })
     },
-    [state, hostId, pluginId, read, reload, t],
+    [state, hostId, pluginId, draft, read, t],
   )
 
   const mediaUrl = useCallback(
@@ -318,6 +350,7 @@ export function usePluginPage(
     busy,
     refreshing,
     setValue,
+    discard,
     run,
     reload,
     mediaUrl,

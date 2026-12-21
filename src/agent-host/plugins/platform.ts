@@ -16,7 +16,7 @@ import {
   type PlatformTool,
   type PluginPlatform,
 } from '@shared/plugin-platform'
-import { impersonatesSystem, isReservedEntryIcon } from '@shared/plugin-pages'
+import { entryNameProblem, isReservedEntryIcon } from '@shared/plugin-pages'
 import { isPluginViewIcon, PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
 import {
   appRelease,
@@ -155,7 +155,7 @@ function icon(value: unknown, at: string) {
 /** A page's or sidebar entry's name, in every language, must not pass for the app's own. */
 function entryTitle(value: unknown, at: string): PluginTexts {
   const localized = title(value, at)
-  if (Object.values(localized).some(impersonatesSystem)) throw badField(`${at}.title`)
+  if (Object.values(localized).some(entryNameProblem)) throw badField(`${at}.title`)
   return localized
 }
 

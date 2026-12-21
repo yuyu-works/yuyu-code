@@ -86,13 +86,14 @@ import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
 import { applyAvailablePluginUpdate, pluginBusy, setPluginOn } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
-import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PermissionList } from './plugin-consent'
+import { pluginAccess } from './plugin-consent-model'
+import { Line, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
   contentsRows,
   mergeTemplateRows,
   missingWords,
-  permissionRows,
   pluginDescription,
   pluginTitle,
   SCRIPT_ICON,
@@ -824,7 +825,7 @@ function PluginBody({
     templateKey && loadedTemplates?.key === templateKey ? loadedTemplates.items : []
   const missing = missingSettings(plugin)
   const attention = plugin.enabled && missing.length > 0
-  const permissions = permissionRows(contents.permissions)
+  const permissions = pluginAccess(contents).required
   const resolveOpenItem = (row: ReturnType<typeof contentsRows>[number]): (() => void) | null => {
     if (row.kind === 'skill' && row.name) {
       const id = pluginItemId(plugin.id, row.name)
@@ -904,9 +905,7 @@ function PluginBody({
                 title={t('plugin.script.runs')}
                 note={t('plugin.script.runsNote')}
               />
-              {permissions.map((row) => (
-                <PermissionLine key={row.permission} row={row} />
-              ))}
+              {permissions.length > 0 && <PermissionList names={permissions} />}
               {contents.hooks && (
                 <Line
                   icon={Alert02Icon}

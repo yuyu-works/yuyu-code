@@ -6,11 +6,13 @@
 
 import { MEDIA_LIMITS } from '@shared/plugin-media'
 import {
+  hasStackedMarks,
   impersonatesSystem,
   isPageIcon,
   isReservedEntryIcon,
   PAGE_CELL_STATES,
   PAGE_JOB_STATES,
+  pageActionFields,
   PLUGIN_PAGE_LIMITS as LIMITS,
   type PageBadge,
   type PageBatchCell,
@@ -66,6 +68,7 @@ export interface PageSchema {
   fields: Record<string, FieldSpec>
   /** The actions of enabled buttons and of the components that send one. */
   actions: Set<string>
+  actionFields: ReadonlyMap<string, readonly string[]>
   /** The ids of the grid items and jobs an action may name. */
   items: Set<string>
 }
@@ -152,6 +155,7 @@ function text(value: unknown, path: string, max: number, lines = false): string 
   if (typeof value !== 'string') return bad(path, 'must be a string')
   if ((lines ? UNPRINTABLE_TEXT : UNPRINTABLE_LINE).test(value))
     bad(path, 'has a control character')
+  if (hasStackedMarks(value)) bad(path, 'has too many stacked marks')
   return value.slice(0, max)
 }
 
@@ -231,7 +235,13 @@ function defined<T extends object>(value: T): T {
 }
 
 class Reader {
-  readonly schema: PageSchema = { fields: {}, actions: new Set(), items: new Set() }
+  readonly schema: PageSchema = {
+    fields: {},
+    actions: new Set(),
+    items: new Set(),
+    actionFields: new Map(),
+  }
+  readonly repeatedActions = new Set<string>()
   private nodes = 0
   private thumbnails = 0
 
@@ -246,7 +256,10 @@ class Reader {
 
   private action(value: unknown, path: string, enabled = true): string {
     const id = pattern(value, path, PLUGIN_ACTION_ID)
-    if (enabled) this.schema.actions.add(id)
+    if (enabled) {
+      if (this.schema.actions.has(id)) this.repeatedActions.add(id)
+      this.schema.actions.add(id)
+    }
     return id
   }
 
@@ -916,18 +929,25 @@ export function parsePageData(raw: unknown): ParsedPage {
     actions: o.actions === undefined ? undefined : reader.headerActions(o.actions, 'actions'),
     next: o.next === undefined ? undefined : text(o.next, 'next', 512),
   })
+  const fields = pageActionFields(data)
+  // An action id alone must identify its owner. Repeated item actions carry no fields.
+  for (const action of reader.repeatedActions) {
+    if (fields.has(action)) bad('page', `reuses the field action ${action}`)
+  }
+  reader.schema.actionFields = fields
   return { data, schema: reader.schema }
 }
 
 /** The values a window sends, held to the fields the page drew and the values each may take. */
-export function parsePageValues(raw: unknown, schema: PageSchema): PageValues {
+export function parsePageValues(raw: unknown, schema: PageSchema, action: string): PageValues {
   if (raw === undefined) return {}
   if (!isRecord(raw)) return bad('values', 'must be an object')
+  const allowed = schema.actionFields.get(action)
   const out: PageValues = {}
   for (const [key, value] of Object.entries(raw)) {
     const path = at('values', key.slice(0, 64))
     const spec = Object.hasOwn(schema.fields, key) ? schema.fields[key] : undefined
-    if (!spec) bad(path, 'is not a field of the page')
+    if (!spec || !allowed?.includes(key)) bad(path, 'is not a field of the action')
     switch (spec.kind) {
       case 'text':
         if (typeof value !== 'string' || value.length > spec.max) bad(path, 'is not a fitting text')

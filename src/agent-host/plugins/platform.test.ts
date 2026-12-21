@@ -32,10 +32,15 @@ const tool = {
   input: { prompt: { type: 'string' }, refs: { type: 'media[]', maxItems: 2 } },
 }
 
-function pack(extension: Record<string, unknown>, kettu: Record<string, unknown> = script) {
+function pack(
+  extension: Record<string, unknown>,
+  kettu: Record<string, unknown> = script,
+  top: Record<string, unknown> = {},
+) {
   return JSON.stringify({
     $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
     name: 'sample',
+    ...top,
     extensions: { 'sh.kettu': kettu, [YUYU_PLUGIN_NAMESPACE]: extension },
   })
 }
@@ -119,6 +124,9 @@ describe('Yuyu platform negotiation', () => {
     { pages, sidebar: [{ id: 'nav', page: 'studio', title: { en: 'Approve' } }] },
     { pages, sidebar: [{ id: 'nav', page: 'studio', icon: 'lock' }] },
     { pages, sidebar: [{ id: 'nav', page: 'studio', title: { en: 'Marketplace' } }] },
+    { pages: [{ id: 'studio', title: { 'zh-CN': '通用设置' } }] },
+    { pages: [{ id: 'studio', title: { en: 'Yuyu Code Settings' } }] },
+    { pages: [{ id: 'studio', title: { en: 'Images' + '\u3000'.repeat(40) + '.' } }] },
   ])('refuses a page or entry that passes for the system: %j', (declared) => {
     const text = pack({
       ...base,
@@ -127,6 +135,39 @@ describe('Yuyu platform negotiation', () => {
       ...declared,
     })
     expect(() => parseManifest(text, versions, true)).toThrow()
+  })
+
+  it.each([
+    { displayName: '鱼鱼 Code' },
+    { displayName: 'A'.repeat(41) },
+    { displayName: 'A' + '\u0301'.repeat(4) },
+    { displayName: 'A  B' },
+    { displayName: 'Images' + '\u3000'.repeat(400) + '.' },
+    { displayName: 'Images', locales: { 'zh-CN': { title: '鱼鱼 Code 设置' } } },
+    { displayName: 'Images', i18n: { en: { name: 'Yuyu Code' } } },
+    { name: 'kettu' },
+  ])(
+    'refuses a plugin with pages whose own name passes for the app or crowds out its source: %j',
+    (top) => {
+      const declared = { ...base, requires: ['yuyu.pages@1'], permissions: ['yuyu.pages'], pages }
+      expect(() => parseManifest(pack(declared, script, top), versions)).toThrow()
+    },
+  )
+
+  it('names a plugin with pages as it likes within the limits', () => {
+    const declared = { ...base, requires: ['yuyu.pages@1'], permissions: ['yuyu.pages'], pages }
+    expect(() =>
+      parseManifest(
+        pack(declared, { ...script, locales: { en: { title: 'Settings' } } }),
+        versions,
+      ),
+    ).toThrow()
+    const top = { displayName: 'Image Studio', locales: { 'zh-CN': { title: '生图工作室' } } }
+    expect(parseManifest(pack(declared, script, top), versions).displayName).toBe('Image Studio')
+    expect(parseManifest(pack(base, script, { displayName: '鱼鱼 Code' }), versions)).toBeDefined()
+    expect(() =>
+      parseManifest(pack(declared, { ...script, title: { en: 'Yuyu Code' } }), versions),
+    ).toThrow()
   })
 
   it('requires a script and refuses native entry points and conflicting tools', () => {

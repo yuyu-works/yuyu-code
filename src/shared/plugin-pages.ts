@@ -30,6 +30,7 @@ export const PLUGIN_PAGE_LIMITS = {
   promptChars: 8_000,
   textChars: 2_000,
   labelChars: 120,
+  nameChars: 40,
   options: 50,
   headerActions: 3,
   invalidatesPerSecond: 2,
@@ -105,6 +106,8 @@ const LOOK_ALIKES: Record<string, string> = {
   υ: 'u',
   χ: 'x',
   ı: 'i',
+  '\uabae': 'l',
+  '\uabaa': 's',
 }
 
 // Names a whole label may not be: the app, its screens and its sidebar pages.
@@ -138,13 +141,13 @@ const RESERVED_NAMES = [
 // Words a label may not hold anywhere: signing in, accounts, approvals and keys.
 const RESERVED_WORDS =
   /\b(?:sign\s?in|sign\s?up|log\s?in|login|logon|account|accounts|approve|approval|allow|authori[sz]e|authentication|password|passcode|permission|permissions)\b/
-const RESERVED_CJK = /登录|登入|注册|账户|账号|帐户|帐号|批准|允许|授权|权限|密码/
+const RESERVED_CJK = /登录|登入|注册|账户|账号|帐户|帐号|批准|允许|授权|权限|密码|登陆|口令|密钥/
 
 function folded(label: string): string {
   return label
-    .normalize('NFKC')
+    .normalize('NFKD')
     .toLowerCase()
-    .replace(/[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/g, '')
+    .replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, '')
     .replace(/[^\s\p{L}\p{N}]|[\s\u00a0]+/gu, ' ')
     .replace(/./g, (char) => LOOK_ALIKES[char] ?? char)
     .trim()
@@ -157,10 +160,26 @@ function folded(label: string): string {
 export function impersonatesSystem(label: string): boolean {
   const text = folded(label)
   const squashed = text.replace(/\s+/g, '')
-  if (RESERVED_NAMES.includes(squashed)) return true
+  if (RESERVED_NAMES.includes(squashed) || /鱼鱼|yuyu|kettu|设置|偏好/.test(squashed)) return true
+  if (/^(?:settings?|preferences)\b/.test(text)) return true
   // A label spelled out a letter at a time reads as one word.
   const spaced = /^(?:\p{L}\s)+\p{L}$/u.test(text) ? squashed : text
   return RESERVED_WORDS.test(spaced) || RESERVED_CJK.test(squashed)
+}
+
+/** Limit vertical stacks without counting spacing vowel signs as accents. */
+export function hasStackedMarks(text: string): boolean {
+  return /\p{Mn}{3}/u.test(text)
+}
+
+/** Names beside host controls are short, single-line and distinct from built-in destinations. */
+export function entryNameProblem(label: string) {
+  if (!label.trim()) return 'empty'
+  if (label.length > PLUGIN_PAGE_LIMITS.nameChars) return 'long'
+  if (/[\p{Cc}\p{Default_Ignorable_Code_Point}\u2800\u2028\u2029]|\s{2}/u.test(label))
+    return 'spacing'
+  if (hasStackedMarks(label)) return 'marks'
+  return impersonatesSystem(label) ? 'system' : null
 }
 
 const TOKEN_SPLIT = /[\s"'`,;()[\]{}<>]+/
@@ -727,6 +746,65 @@ export interface PluginPageData {
   actions?: PageButton[]
   /** A cursor the next read passes back, for a page that loads more. */
   next?: string
+}
+
+/**
+ * Only submit buttons, dialog actions and tabs send values. Layout nodes pass their
+ * enclosing form through, but an inner form, composer or dialog starts its own scope.
+ * Both ends derive this map from the same checked tree.
+ */
+export function pageActionFields(data: PluginPageData): Map<string, string[]> {
+  const actions = new Map<string, string[]>()
+  function bind(button: Omit<PageButton, 'type'> | undefined, fields: string[]) {
+    if (button && !button.disabled) actions.set(button.action, fields)
+  }
+  function visit(nodes: PageNode[], fields: string[]) {
+    for (const node of nodes) {
+      switch (node.type) {
+        case 'section':
+        case 'stack':
+        case 'toolbar':
+        case 'fieldRow':
+          if (node.children) visit(node.children, fields)
+          break
+        case 'form':
+        case 'dialog': {
+          const own: string[] = []
+          if (node.children) visit(node.children, own)
+          if (node.type === 'form') bind(node.submit, own)
+          else for (const button of node.actions ?? []) bind(button, own)
+          break
+        }
+        case 'imageComposer': {
+          const own = [node.id]
+          if (node.media) own.push(node.media.id)
+          if (node.profile) own.push(node.profile.id)
+          for (const group of node.options?.groups ?? []) own.push(group.id)
+          bind(node.submit, own)
+          break
+        }
+        case 'tabs':
+          actions.set(node.action, [node.id])
+          break
+        case 'optionsPopover':
+          for (const group of node.groups) fields.push(group.id)
+          break
+        case 'textInput':
+        case 'textArea':
+        case 'numberField':
+        case 'select':
+        case 'segmented':
+        case 'switch':
+        case 'mediaPicker':
+        case 'profilePicker':
+          fields.push(node.id)
+          break
+      }
+    }
+  }
+  visit(data.body, [])
+  if (data.aside) visit(data.aside, [])
+  return actions
 }
 
 /** What a window sends of its fields: text, numbers, switches, choices and ordered images. */

@@ -35,15 +35,15 @@ export function PluginOriginPill({
       data-compact={compact || undefined}
       title={`${pluginName} · ${full}`}
     >
-      <PluginTile name={surface.name} icon={surface.icon} size={14} />
-      <span className="kpp-origin__plugin">{pluginName}</span>
-      <span className="kpp-origin__sep" aria-hidden>
-        ·
-      </span>
       <span className="kpp-origin__source">
         <Glyph icon={SOURCE_ICON[kind]} size={11} />
         <span>{compact ? short : full}</span>
       </span>
+      <span className="kpp-origin__sep" aria-hidden>
+        ·
+      </span>
+      <PluginTile name={surface.name} icon={surface.icon} size={14} />
+      <bdi className="kpp-origin__plugin">{pluginName}</bdi>
     </span>
   )
 }

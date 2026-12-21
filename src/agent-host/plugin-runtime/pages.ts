@@ -214,7 +214,7 @@ export class PluginPages {
       return refuse('The page has no such item')
     let values
     try {
-      values = parsePageValues(input.values, drawn.schema)
+      values = parsePageValues(input.values, drawn.schema, input.action)
     } catch (error) {
       if (!(error instanceof PageDataError)) throw error
       return refuse(cut(error.message))
@@ -230,6 +230,8 @@ export class PluginPages {
     }
     const asked = await this.ask(entry.pluginId, entry.page, 'yuyu.page.action', request, 'action')
     if (this.instances.get(entry.instance) !== entry) return { result: gone() }
+    if (entry.revision !== input.revision)
+      return { result: { ok: false, error: { code: 'stale' } } }
     if (!asked.ok) return { result: asked }
     if (asked.reply.answers.length === 0 && asked.reply.errors.length > 0)
       return { result: { ok: false, error: pageError(silence(asked.reply, NO_ACTION)) } }
@@ -280,24 +282,28 @@ export class PluginPages {
     )
       throw new PluginCallError('invalid_params', 'page is not a page of the plugin')
     const key = `${pluginId}\n${page}`
+    this.requestRefresh(pluginId, page, key)
+    return { queued: true }
+  }
+
+  private requestRefresh(pluginId: string, page: string, key: string): void {
+    if (this.trailing.has(key)) return
     const now = this.now()
     const recent = (this.sends.get(key) ?? []).filter((at) => now - at < 1_000)
     if (recent.length < PLUGIN_PAGE_LIMITS.invalidatesPerSecond) {
       recent.push(now)
       this.sends.set(key, recent)
       this.notify(pluginId, page)
-    } else if (!this.trailing.has(key)) {
+    } else {
       this.trailing.add(key)
       this.schedule(
         () => {
           this.trailing.delete(key)
-          this.sends.set(key, [this.now()])
-          this.notify(pluginId, page)
+          this.requestRefresh(pluginId, page, key)
         },
         1_000 - (now - recent[0]!),
       )
     }
-    return { queued: true }
   }
 
   private notify(pluginId: string, page: string): void {

@@ -142,7 +142,12 @@ export function MediaGrid({ node }: { node: PageMediaGrid }) {
       ))}
       {node.next && (
         <div className="kpp-grid__more">
-          <Button variant="outline" size="sm" disabled={next.disabled} onClick={next.press}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={next.disabled}
+            onClick={() => page.run(node.next!, { next: true })}
+          >
             {next.running && <Spinner className="size-3.5" />}
             {t('grid.loadMore')}
           </Button>
