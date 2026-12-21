@@ -45,7 +45,7 @@ struct AccountView: View {
             }
             PlanDetailRows(plan: plan)
           } header: {
-            Text(LocalizedStringResource("Subscription plan", defaultValue: "Plan"))
+            Text(LocalizedStringResource("Subscription plan", defaultValue: "Plan").shown)
             Spacer(minLength: 8)
             Pill(Text(verbatim: plan.name))
           } footer: {
@@ -85,7 +85,7 @@ struct AccountView: View {
         }
       } footer: {
         FormFootnoteMark {
-          Text(YuyuBrand.deletionNote())
+          Text(YuyuBrand.deletionNote().shown)
         }
       }
     }

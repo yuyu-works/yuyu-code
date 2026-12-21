@@ -86,6 +86,7 @@ test('AppStore coordinates ref-counted device list watch across devices.restarte
   store.clients.set('h1', {
     wire,
     close() { wire.reset(); },
+    cancelCalls() {},
     async call(req) {
       if (req.method === 'devices.watchList' || req.method === 'devices.unwatchList') {
         calls.push({ method: req.method, params: req.params });
@@ -148,6 +149,7 @@ test('AppStore silently ignores unknown_method and method_not_found from older h
     store.clients.set('h1', {
       wire,
       close() { wire.reset(); },
+      cancelCalls() {},
       async call(req) {
         calls.push(req.method);
         throw new HostCallError(errorCode, `Unknown method: ${req.method}`);
@@ -176,6 +178,7 @@ test('AppStore silently ignores unknown_method and method_not_found from older h
   retryStore.clients.set('h1', {
     wire: retryWire,
     close() { retryWire.reset(); },
+    cancelCalls() {},
     async call(req) {
       if (req.method === 'devices.watchList') {
         watchAttempts += 1;

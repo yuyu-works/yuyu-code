@@ -983,10 +983,12 @@ export class MarketCommunityService {
         !this.deps.account() &&
         (code === 'not_found' || status === 404))
     ) {
-      return new HostError('auth_required', t('marketCommunity.signedOut'))
+      return new HostError('auth_required', t('marketCommunity.signedOut'), { code: 'signed_out' })
     }
-    if (code === 'taken_down') return new HostError('not_found', t('marketCommunity.takenDown'))
-    if (code === 'withdrawn') return new HostError('conflict', t('marketCommunity.withdrawn'))
-    return new HostError('unavailable', t('marketCommunity.failed', { reason: message }))
+    if (code === 'taken_down')
+      return new HostError('not_found', t('marketCommunity.takenDown'), { code })
+    if (code === 'withdrawn')
+      return new HostError('conflict', t('marketCommunity.withdrawn'), { code })
+    return new HostError('unavailable', t('marketCommunity.failed', { reason: message }), { code })
   }
 }

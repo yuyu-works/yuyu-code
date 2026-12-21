@@ -716,24 +716,32 @@ export function buildBeforeYouInstallFacts(
     facts.push({
       id: 'theme_device_choice',
       icon: 'paint',
-      title: 'Appearance choice stays on this device',
-      subtitle: `Installs to ${computer} and caches locally for offline use.`,
+      title: zh ? '外观选择仅保存在此设备' : 'Appearance choice stays on this device',
+      subtitle: zh
+        ? `安装到 ${computer} 并在本地缓存，离线可用。`
+        : `Installs to ${computer} and caches locally for offline use.`,
     });
     if (pinned !== null) {
-      const modeName = pinned === 'dark' ? 'Dark' : 'Light';
+      const modeName = zh
+        ? (pinned === 'dark' ? '深色' : '浅色')
+        : (pinned === 'dark' ? 'Dark' : 'Light');
       facts.push({
         id: 'theme_single_mode',
         icon: pinned === 'dark' ? 'moon' : 'sun',
-        title: `${modeName} only`,
-        subtitle: `Pins color mode to ${modeName} while active. Your saved setting returns when switching back.`,
+        title: zh ? `仅支持${modeName}模式` : `${modeName} only`,
+        subtitle: zh
+          ? `启用后将外观锁定为${modeName}模式；切回默认主题后恢复原有设置。`
+          : `Pins color mode to ${modeName} while active. Your saved setting returns when switching back.`,
       });
     }
     if (summary !== null && summary.css) {
       facts.push({
         id: 'theme_css',
         icon: 'info',
-        title: 'Includes custom CSS (desktop only)',
-        subtitle: 'Custom CSS applies on desktop only; this app applies mapped colors, radii, fonts, and backgrounds.',
+        title: zh ? '包含自定义 CSS（仅桌面端生效）' : 'Includes custom CSS (desktop only)',
+        subtitle: zh
+          ? '自定义 CSS 仅在桌面端生效；此应用会应用配色、圆角、字体与背景设置。'
+          : 'Custom CSS applies on desktop only; this app applies mapped colors, radii, fonts, and backgrounds.',
       });
     }
     const contrastCount = marketThemeTotalContrastIssues(summary);
@@ -741,8 +749,12 @@ export function buildBeforeYouInstallFacts(
       facts.push({
         id: 'theme_contrast',
         icon: 'alert',
-        title: `${contrastCount} low-contrast ${contrastCount === 1 ? 'pair' : 'pairs'}`,
-        subtitle: 'Some foreground and background pairs fall below standard contrast ratio; you can still install and use this theme.',
+        title: zh
+          ? `${contrastCount} 处低对比度配色`
+          : `${contrastCount} low-contrast ${contrastCount === 1 ? 'pair' : 'pairs'}`,
+        subtitle: zh
+          ? '部分前景与背景配色对比度低于标准值，但仍可正常安装与使用。'
+          : 'Some foreground and background pairs fall below standard contrast ratio; you can still install and use this theme.',
       });
     }
     return facts;

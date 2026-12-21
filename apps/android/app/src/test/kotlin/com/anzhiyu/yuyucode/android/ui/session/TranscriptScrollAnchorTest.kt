@@ -227,7 +227,7 @@ class TranscriptScrollAnchorTest {
     }
 
     @Test
-    fun `SessionModel preserves loaded history prefix across setConfigOption, side chat, close-open, resync, and resets on branch switch`() = runBlocking {
+    fun `SessionModel preserves loaded history prefix across setConfigOption, side chat, close-open, reload, and resets on branch switch`() = runBlocking {
         var currentModel = "claude-sonnet-4-6"
         var currentSideChat: SideChatView? = null
         var snapshotSeq = 10
@@ -367,9 +367,9 @@ class TranscriptScrollAnchorTest {
             assertEquals(listOf("e1", "e2", "e3", "e4"), model.state.value.entries.map { it.id })
             assertEquals(10, model.state.value.olderCursor)
 
-            // 4. Resync keeps loaded older history intact.
+            // 4. A routine reload with no known gap keeps loaded older history intact.
             snapshotSeq += 1
-            model.resync()
+            model.reloadSnapshot()
             assertEquals(listOf("e1", "e2", "e3", "e4"), model.state.value.entries.map { it.id })
             assertEquals(10, model.state.value.olderCursor)
 

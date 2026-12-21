@@ -22,6 +22,7 @@ export struct TabTopBar {
   @ObjectLink store: AppStore;
   @Prop currentTab: number = 0;
   @Prop scrolled: boolean = false;
+  @Prop accountId: string = '';
   @Prop accountInitial: string = '';
   @Prop accountAvatarUrl: string = '';
   @Prop overviewCount: number = 0;
@@ -213,6 +214,7 @@ export struct TabTopBar {
       Stack({ alignContent: Alignment.Center }) {
         if (this.accountInitial.length > 0 || this.accountAvatarUrl.length > 0) {
           AccountAvatar({
+            accountId: this.accountId,
             name: this.accountInitial,
             url: this.accountAvatarUrl,
             avatarSize: this.buttonSize(),

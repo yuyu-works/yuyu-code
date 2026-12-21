@@ -1,18 +1,10 @@
 // What to tell the user when a turn over a model provider fails. Harnesses pass a provider's
 // refusal on as a status line with raw JSON, which says neither what is wrong nor what to do.
 
+import { template, type NoticeTemplates, type ProviderFailure } from '@shared/message-templates'
 import { tYuyu } from '../i18n'
 
-export type ProviderFailure =
-  | 'balance'
-  | 'quota'
-  | 'key'
-  | 'denied'
-  | 'missing'
-  | 'noRoute'
-  | 'rateLimited'
-  | 'offline'
-  | 'server'
+export type { ProviderFailure } from '@shared/message-templates'
 
 /** What the notice names and links to. */
 export interface FailedProvider {
@@ -86,7 +78,7 @@ function ownWords(message: string): string {
 export function providerFailureNotice(
   message: string,
   provider: FailedProvider,
-): { kind: ProviderFailure; title: string; description: string } | null {
+): (NoticeTemplates & { kind: ProviderFailure; title: string; description: string }) | null {
   const kind = providerFailureOf(message)
   if (!kind) return null
   const names = { provider: provider.name, model: provider.model }
@@ -99,9 +91,16 @@ export function providerFailureNotice(
         : undefined
   const route =
     kind === 'offline' && provider.hasRoutes ? tYuyu('turnFailure.offline.route', names) : ''
+  const detail = ownWords(message)
   return {
     kind,
+    failureKind: kind,
+    titleTemplate: template(`turnFailure.${kind}.title`, names),
+    descriptionTemplate: template(`turnFailure.${kind}.next`, names),
+    ...(route ? { routeTemplate: template('turnFailure.offline.route', names) } : {}),
+    ...(link ? { link } : {}),
+    detail,
     title: tYuyu(`turnFailure.${kind}.title`, names),
-    description: [`${steps}${route}`, link, ownWords(message)].filter(Boolean).join('\n'),
+    description: [`${steps}${route}`, link, detail].filter(Boolean).join('\n'),
   }
 }

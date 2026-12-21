@@ -185,6 +185,7 @@ enum GenUiStyle {
     case .number(let number):
       guard number.isFinite else { return "—" }
       let formatter = NumberFormatter()
+      formatter.locale = ShownLanguage.locale
       formatter.numberStyle = .decimal
       formatter.usesGroupingSeparator = true
       if let precision {

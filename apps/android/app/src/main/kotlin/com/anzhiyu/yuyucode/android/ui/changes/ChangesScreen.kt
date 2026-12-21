@@ -75,6 +75,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
@@ -1018,7 +1019,8 @@ fun DiffViewerScreen(
     val language = remember(currentPath) { CodeLanguage.fromPath(currentPath) }
     val diff = lineDiff
 
-    val subtitle = remember(currentPath, currentIndex, allChangedFiles.size) {
+    val langVersion = LocalLanguageVersion.current
+    val subtitle = remember(currentPath, currentIndex, allChangedFiles.size, langVersion) {
         val folder = FilePath.folder(currentPath)
         val place = if (currentIndex >= 0 && allChangedFiles.size > 1) {
             YuyuStrings.tf("%lld of %lld", currentIndex + 1, allChangedFiles.size)

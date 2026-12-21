@@ -751,11 +751,17 @@ export function formatSwarmDuration(durationMs: number): string {
 
 // MARK: - Coordinator Composer Prefills & Direct Message Wire Params
 
-export function swarmSwitchModelPrompt(memberName: string): string {
+export function swarmSwitchModelPrompt(memberName: string, language: string = 'en'): string {
+  if (language.toLowerCase().startsWith('zh')) {
+    return `请把 @${memberName} 切换到其他模型，并告诉我目前有哪些可用模型。`;
+  }
   return `Switch @${memberName} to another model and let me know which models are available.`;
 }
 
-export function swarmRemoveMemberPrompt(memberName: string): string {
+export function swarmRemoveMemberPrompt(memberName: string, language: string = 'en'): string {
+  if (language.toLowerCase().startsWith('zh')) {
+    return `请把 @${memberName} 未完成的工作收尾后将其移出协作群，并清理它的工作区。`;
+  }
   return `Remove @${memberName} from the swarm once any unfinished work is landed, and clean up its workspace.`;
 }
 

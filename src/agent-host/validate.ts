@@ -2,6 +2,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
+import { parseShownSessions, SESSION_ID_CHARS } from '@shared/front-sessions'
 import { START_MODE_CHARS } from '@shared/agents'
 import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
 import {
@@ -352,8 +353,6 @@ const PROMPT_ITEMS = 1_000
 const KEPT_SESSIONS = 10_000
 // Sessions one archive or delete may take at once, as a selection in the sidebar can.
 const STAKED_SESSIONS = 10_000
-// The panes a split view shows at most, which a window reports as in front.
-const SHOWN_SESSIONS = 9
 // The Marketplace's search, which the registry matches against server names.
 const MARKET_QUERY_MIN = 3
 const MARKET_QUERY_MAX = 100
@@ -1586,6 +1585,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const botFullAccess = optionalFlag(o, 'botFullAccess')
   const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
@@ -1605,6 +1605,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     scope: routineScope(o.scope),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
+    ...(botFullAccess === undefined ? {} : { botFullAccess }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1625,6 +1626,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'readRoots',
     'botId',
     'inheritBotAgent',
+    'botFullAccess',
     'options',
     'trigger',
     'scope',
@@ -1659,6 +1661,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.inheritBotAgent !== undefined) {
     changes.inheritBotAgent = flag(o, 'inheritBotAgent')
   }
+  if (o.botFullAccess !== undefined) changes.botFullAccess = flag(o, 'botFullAccess')
   if (o.options !== undefined) changes.options = routineOptions(o.options)
   if (o.trigger !== undefined) changes.trigger = routineTrigger(o.trigger)
   if (o.scope !== undefined) changes.scope = routineScope(o.scope)
@@ -2040,7 +2043,7 @@ function botChanges(value: unknown): BotChanges {
 }
 
 function sessionId(o: Fields): string {
-  return string(o, 'sessionId', ID_CHARS)
+  return string(o, 'sessionId', SESSION_ID_CHARS)
 }
 
 function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
@@ -3934,7 +3937,8 @@ export function createValidators(platform: Platform): Validators {
       let scripts: ProjectScript[] | undefined
       if (o.scripts !== undefined) {
         const checked = validateProjectScripts(o.scripts)
-        if (!checked.ok) throw invalidParams(checked.reason)
+        if (!checked.ok)
+          throw invalidParams(checked.reason, { reason: checked.code, params: checked.params })
         scripts = checked.scripts
       }
       let groupId: string | null | undefined
@@ -4455,18 +4459,9 @@ export function createValidators(platform: Platform): Validators {
     'sessions.watch': session,
     'sessions.unwatch': session,
     'sessions.show': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > SHOWN_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
-      }
-      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
-        throw invalidParams('focused must be a boolean')
-      }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-        ...(o.focused !== undefined ? { focused: o.focused } : {}),
-      }
+      const shown = parseShownSessions(params)
+      if (typeof shown === 'string') throw invalidParams(shown)
+      return shown
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
@@ -4871,11 +4866,13 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.toolStop': (params) => {
       const o = fields(params)
+      const routineAccessRevoked = optionalFlag(o, 'routineAccessRevoked')
       if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {
         throw invalidParams('cascade must be a boolean')
       }
       return {
         sessionId: sessionId(o),
+        ...(routineAccessRevoked ? { routineAccessRevoked } : {}),
         ...(o.cascade !== undefined ? { cascade: o.cascade } : {}),
       }
     },

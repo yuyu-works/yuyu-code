@@ -6,13 +6,13 @@
 // subscription.
 
 import { logDevicePush } from '@shared/log/requests'
-import { MAX_PUSH_BODY_TEXT, MAX_PUSH_TITLE, pushTag, type PushContent } from '@shared/remote/push'
+import { MAX_PUSH_BODY_TEXT, MAX_PUSH_TITLE, pushTag } from '@shared/remote/push'
 import { decodeRelayBytes, type RelayKey } from '@shared/remote/relay'
 import { MAX_WEB_PUSH_PAYLOAD, signWebPush, type StoredWebPush } from '@shared/remote/web-push'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 import type { PushJob } from './notifier'
-import { clip, retryAfter, withoutActions, type PushRetry } from './push-sender'
+import { clip, pushVariants, retryAfter, withoutActions, type PushRetry } from './push-sender'
 import { encryptWebPush, vapidAuthorization, type WebPushSecrets } from './web-push'
 
 const RETRY: PushRetry = { firstMs: 1000, maxMs: 60_000, attempts: 6 }
@@ -232,10 +232,9 @@ export class WebPushSender {
     const text = details
       ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
       : {}
-    for (const content of [
-      { ...base, ...text, ...event },
-      { ...base, ...event },
-    ] as PushContent[]) {
+    const variants = pushVariants({ ...base, ...text, ...event }, job, details)
+    if (details) variants.push({ ...base, ...event })
+    for (const content of variants) {
       const payload = await signWebPush(content, p256dh, this.options.key)
       if (payload.length <= MAX_WEB_PUSH_PAYLOAD) return payload
     }

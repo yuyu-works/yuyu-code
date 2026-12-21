@@ -48,7 +48,17 @@ import { AccountPage } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
-import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
+import { accountAvatarStore } from '../state/AccountAvatarStore';
+import { botAvatarImageStore } from '../state/BotAvatarImageStore';
+import {
+  accountAvatarCacheRoot,
+  artifactCacheRoot,
+  botAvatarCacheRoot,
+  deviceCache,
+  folderSize,
+  linkIconCacheRoot,
+  removeFolder,
+} from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
 import { relayRegions, RELAY_REGION_STATE_KEY, RelayRegionSnapshot, emptyRelaySnapshot } from '../state/RelayRegionStore';
 import { SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot, emptySecuritySnapshot } from '../state/SecurityLockStore';
@@ -1187,7 +1197,7 @@ export struct SettingsPage {
     this.storageSizes = {
       sessions: deviceCache()?.size() ?? 0,
       artifacts: folderSize(artifactCacheRoot()),
-      icons: folderSize(linkIconCacheRoot()),
+      icons: folderSize(linkIconCacheRoot()) + folderSize(accountAvatarCacheRoot()) + folderSize(botAvatarCacheRoot()),
     };
   }
 
@@ -1228,6 +1238,8 @@ export struct SettingsPage {
         removeFolder(artifactCacheRoot());
       } else {
         removeFolder(linkIconCacheRoot());
+        accountAvatarStore.clearCache();
+        botAvatarImageStore.clearCache();
       }
     } catch {
       this.toast(this.strings.storageClearFailed);
@@ -2058,6 +2070,7 @@ export struct SettingsPage {
       Column({ space: 14 }) {
         Row({ space: 12 }) {
           AccountAvatar({
+            accountId: this.account.reading.account.id,
             name: accountDisplayName(this.account.reading.account),
             url: this.account.reading.account.avatarUrl ?? '',
             avatarSize: 56,

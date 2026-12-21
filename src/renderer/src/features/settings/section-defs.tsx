@@ -26,7 +26,11 @@ import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
-import { matchesHarnessQuery, sortHarnessesByName } from '@shared/harness-list'
+import {
+  harnessSearchAliases,
+  matchesHarnessQuery,
+  sortHarnessesByName,
+} from '@shared/harness-list'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { localizeUpstreamTitlesState, orderAgentSessionRows } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
@@ -1054,12 +1058,12 @@ export function useAgentsSection(): SectionDef {
   )
   const agentMetaKey = useAgentsStore((s) =>
     usableAgents(s.order, s.byId)
-      .map(
-        (status) =>
-          `${status.id}\0${status.name}\0${status.account?.label ?? ''}\0${status.harnessName} ${
-            status.account?.kind === 'none' ? '' : (status.account?.email ?? '')
-          }`,
-      )
+      .map((status) => {
+        const aliases = harnessSearchAliases(status.harnessId).join(' ')
+        const email = status.account?.kind === 'none' ? '' : (status.account?.email ?? '')
+        const keywords = [status.harnessName, aliases, email].filter(Boolean).join(' ')
+        return `${status.id}\0${status.name}\0${status.account?.label ?? ''}\0${keywords}`
+      })
       .join('\n'),
   )
   const idleRows = useIdleSessionRows()
@@ -1318,15 +1322,24 @@ export function useHarnessesSection(): SectionDef {
         actions: <HarnessMissingSearch value={missingQuery} onChange={setMissingQuery} />,
       },
     }
-    const row = (item: (typeof items)[number], grp: GroupDef): RowDef => ({
-      id: item.harnessId,
-      setting: 'harnesses.installed',
-      item: { name: item.harnessName },
-      group: grp,
-      layout: 'custom',
-      render: () => <HarnessListItemById harnessId={item.harnessId} />,
-      open: () => openHarnessSettings(item.harnessId),
-    })
+    const row = (item: (typeof items)[number], grp: GroupDef): RowDef => {
+      const aliases = harnessSearchAliases(item.harnessId).join(' ')
+      const description =
+        item.harnessId === 'trae' ? i18n.t('yuyu:harnesses.about.trae') : undefined
+      return {
+        id: item.harnessId,
+        setting: 'harnesses.installed',
+        item: {
+          name: item.harnessName,
+          ...(description ? { description } : {}),
+          ...(aliases ? { keywords: aliases } : {}),
+        },
+        group: grp,
+        layout: 'custom',
+        render: () => <HarnessListItemById harnessId={item.harnessId} />,
+        open: () => openHarnessSettings(item.harnessId),
+      }
+    }
     // Filtered-out harnesses stay in section.rows as searchOnly so global Settings search still finds them.
     const missingRows: RowDef[] = missing.map((h) =>
       matchedMissingIds.has(h.harnessId)
@@ -1377,7 +1390,7 @@ export function useHarnessesSection(): SectionDef {
           ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
           : undefined,
     }
-  }, [harnessMetaKey, environment, hostId, locale, missingQuery, t])
+  }, [harnessMetaKey, environment, hostId, i18n, locale, missingQuery, t])
 }
 
 export function useTerminalSection(): SectionDef {

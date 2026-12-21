@@ -1,6 +1,6 @@
 import ImageIO
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A picture or video the viewer shows, and where its bytes come from.
 struct MediaItem: Identifiable, Hashable {
@@ -12,6 +12,8 @@ struct MediaItem: Identifiable, Hashable {
     case blob(sessionId: String, hash: String)
     /// A picture or a clip the thread carries as base64, kept in `CarriedBytes` under this key.
     case carried(key: String)
+    /// An unsent picture attached to a composer draft.
+    case draft(DraftAttachmentPreviewSource)
   }
 
   let source: Source
@@ -26,6 +28,7 @@ struct MediaItem: Identifiable, Hashable {
     case file(projectPath: String, normalizedPath: String, sessionId: String?)
     case blob(sessionId: String, hash: String)
     case carried(key: String)
+    case draft(DraftAttachmentPreviewSource)
   }
 
   var canonicalKey: CanonicalKey {
@@ -39,6 +42,8 @@ struct MediaItem: Identifiable, Hashable {
       .blob(sessionId: sessionId, hash: hash)
     case .carried(let key):
       .carried(key: key)
+    case .draft(let draft):
+      .draft(draft)
     }
   }
 
@@ -51,6 +56,17 @@ struct MediaItem: Identifiable, Hashable {
       .blob(hostId: hostId, sessionId: sessionId, hash: hash)
     case .carried(let key):
       .carried(hostId: hostId, key: key)
+    case .draft(let draft):
+      switch draft {
+      case .local(let draftId):
+        .carried(hostId: hostId, key: "draft\u{0}local\u{0}\(draftId.uuidString)")
+      case .hostAttachment(let id, _):
+        .carried(hostId: hostId, key: "draft\u{0}attachment\u{0}\(id)")
+      case .sessionBlob(let sessionId, let hash, _, _):
+        .blob(hostId: hostId, sessionId: sessionId, hash: hash)
+      case .thumbnail(let draftId, _):
+        .carried(hostId: hostId, key: "draft\u{0}thumbnail\u{0}\(draftId.uuidString)")
+      }
     }
   }
 
@@ -81,6 +97,13 @@ struct MediaItem: Identifiable, Hashable {
     source = .blob(sessionId: sessionId, hash: hash)
     kind = .image
     label = attachment.name
+  }
+
+  /// An unsent picture in the composer attachment tray.
+  init(draftPreview item: DraftAttachmentPreviewItem) {
+    source = .draft(item.source)
+    kind = .image
+    label = item.name
   }
 }
 
@@ -315,6 +338,11 @@ enum MediaLoading {
           return data
         },
         decode: decode)
+    case .draft:
+      let payload = try await bytes(item, host: host, revalidation: revalidation)
+      let decoded = try await decode(payload.data, payload.media)
+      return MediaThumbnailPayload(
+        thumbnail: decoded.thumbnail, revision: payload.revision, contentChanged: payload.contentChanged)
     }
   }
 
@@ -554,6 +582,44 @@ enum MediaLoading {
       return try await resourceCache.loadImmutableBytes(for: cacheKey) {
         guard let bytes = await CarriedBytes.dataAsync(carriedKey) else { throw MediaFailure.unreadable }
         return bytes
+      }
+    case .draft(let draft):
+      switch draft {
+      case .local(let draftId):
+        guard let bytes = DraftPreviewBytes.data(for: draftId) else { throw MediaFailure.unreadable }
+        // Avoid duplicating in-memory draft bytes in the shared media cache.
+        return MediaBytesPayload(data: bytes, media: nil, revision: 0, contentChanged: false)
+      case .hostAttachment(let id, let fallbackThumbDataURL):
+        let client = host.client
+        do {
+          return try await resourceCache.loadImmutableBytes(for: cacheKey) {
+            try await client.readAttachment(id).bytes
+          }
+        } catch {
+          // Return thumbnail fallback uncached so reconnecting can fetch full resolution later.
+          guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
+          return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
+        }
+      case .sessionBlob(let sessionId, let hash, let attachmentId, let fallbackThumbDataURL):
+        let client = host.client
+        do {
+          return try await resourceCache.loadImmutableBytes(for: cacheKey) {
+            do {
+              return try await client.blob(sessionId, hash: hash).bytes
+            } catch {
+              if let attachmentId {
+                return try await client.readAttachment(attachmentId).bytes
+              }
+              throw error
+            }
+          }
+        } catch {
+          guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
+          return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
+        }
+      case .thumbnail(_, let dataURL):
+        guard let bytes = DraftAttachmentPreview.decodeDataURL(dataURL) else { throw MediaFailure.unreadable }
+        return MediaBytesPayload(data: bytes, media: nil, revision: 0, contentChanged: false)
       }
     }
   }

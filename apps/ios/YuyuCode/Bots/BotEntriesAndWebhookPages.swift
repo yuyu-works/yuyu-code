@@ -804,7 +804,7 @@ struct BotWebhookDetailPage: View {
                   VStack(alignment: .leading, spacing: 2) {
                     Text(
                       verbatim: call.status == .accepted
-                        ? (call.outcome?.rawValue.capitalized ?? String(localized: "Accepted"))
+                        ? Self.webhookOutcomeText(call.outcome)
                         : BotV2Labels.webhookCauseText(call.cause, fallback: call.reason)
                     )
                     .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
@@ -814,7 +814,7 @@ struct BotWebhookDetailPage: View {
                   }
                   Spacer()
                   if let cb = call.callback {
-                    BotMiniTag(verbatim: cb == .sent ? "Callback ok" : "Callback err")
+                    BotMiniTag(verbatim: Self.webhookCallbackText(cb))
                   }
                 }
               }
@@ -875,6 +875,28 @@ struct BotWebhookDetailPage: View {
     case .signature: String(localized: "Signing secret")
     case .token: String(localized: "Webhook token")
     case .none: String(localized: "Callback secret")
+    }
+  }
+
+  private static func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  }
+
+  private static func webhookOutcomeText(_ outcome: BotWebhookDelivery.Outcome?) -> String {
+    switch outcome {
+    case .opened: yuyuText("Opened a session")
+    case .joined: yuyuText("Joined open session")
+    case .repeat: yuyuText("Repeated call")
+    case nil: String(localized: "Accepted")
+    }
+  }
+
+  private static func webhookCallbackText(_ callback: BotWebhookDelivery.CallbackState) -> String {
+    switch callback {
+    case .sent: yuyuText("Callback ok")
+    case .failed: yuyuText("Callback err")
     }
   }
 

@@ -43,6 +43,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -638,10 +639,11 @@ private fun formatDelegationTime(epochMs: Double): String = runCatching {
     val cal = Calendar.getInstance().apply { time = target }
     val sameDay = today.get(Calendar.YEAR) == cal.get(Calendar.YEAR) &&
         today.get(Calendar.DAY_OF_YEAR) == cal.get(Calendar.DAY_OF_YEAR)
+    val locale = YuyuStrings.activeLocale()
     if (sameDay) {
-        DateFormat.getTimeInstance(DateFormat.SHORT).format(target)
+        DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(target)
     } else {
-        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(target)
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(target)
     }
 }.getOrDefault("")
 
@@ -994,7 +996,7 @@ internal fun RateLimitThreadCard(
 }
 
 private fun formatLimitTime(epochMs: Double): String = runCatching {
-    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochMs.toLong()))
+    DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale()).format(Date(epochMs.toLong()))
 }.getOrDefault("")
 
 // ============================================================================
