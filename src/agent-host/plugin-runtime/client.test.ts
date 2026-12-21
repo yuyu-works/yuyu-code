@@ -15,6 +15,7 @@ import {
   type PluginHostToAgent,
 } from '@shared/plugin-host'
 import { PLUGIN_HOOK_EVENTS, PLUGIN_PERMISSIONS } from '@shared/plugins'
+import { PLATFORM_PERMISSIONS } from '@shared/plugin-platform'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
@@ -26,6 +27,7 @@ import type { PortChannel } from '@shared/port-channel'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { HostError } from '../errors'
+import { parseManifest } from '../plugins/manifest'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
 import type { PluginApiCall } from './call'
@@ -740,6 +742,167 @@ function apiDeps() {
   return { deps, sessions, transport }
 }
 
+describe('platform profile access from QuickJS', () => {
+  const permission = 'yuyu.profiles.use'
+  const list = 'yuyu.profiles.list'
+  const manage = 'yuyu.profiles.manage'
+  const read = 'yuyu.settings.secret'
+  const template = 'images'
+  const proxy = `exports.ask = (name, ...args) =>
+    kettu.call(name, ...args).catch(error => ({ error: error.code }))`
+  const platform = parseManifest(
+    JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+      name: 'sample',
+      extensions: {
+        'sh.kettu': { format: 1, script: './sh.kettu/main.js', api: 1 },
+        'com.anzhiyu.yuyucode': {
+          app: '*',
+          platform: 2,
+          requires: ['yuyu.profiles@1'],
+          permissions: [permission],
+          settings: [
+            { key: 'token', type: 'secret', title: 'Token', sync: false },
+            { key: 'hidden', type: 'secret', title: 'Hidden', access: 'inject', sync: false },
+          ],
+          profiles: [
+            {
+              id: template,
+              kind: 'endpoint',
+              auth: 'bearer',
+              secretKey: 'hidden',
+              operations: [
+                {
+                  id: 'create',
+                  method: 'POST',
+                  path: 'images',
+                  body: 'json',
+                  parameters: { model: { from: 'profile.model' } },
+                  result: { kind: 'binary' },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+    '0.1.83',
+    true,
+  ).platform!
+
+  async function script(permissions = [permission], desktop = true) {
+    const { deps } = apiDeps()
+    const request = vi.fn<NonNullable<PluginApiDeps['profiles']>['request']>(async () => null)
+    deps.profiles = {
+      available: () => desktop,
+      platform: (id) => (id === 'sample' ? platform : undefined),
+      request,
+    }
+    const { client, add } = setup(createPluginApi(deps))
+    add('sample', proxy, undefined, permissions)
+    await client.activate('sample', 'command:run')
+    const ask = (...args: unknown[]) => client.call('sample', 'ask', args)
+    return { ask, request, add }
+  }
+
+  it('reports busy when the protected editor is already open', async () => {
+    const { ask, request } = await script()
+    request.mockResolvedValue({ busy: true })
+    expect(await ask(manage, { template, action: 'add' })).toEqual({ error: 'busy' })
+  })
+
+  it('refuses both profile calls before reaching the host without a grant', async () => {
+    const { ask, request } = await script([])
+    expect(await ask(list, {})).toEqual({ error: 'permission_denied' })
+    expect(await ask(manage, { template, action: 'add' })).toEqual({ error: 'permission_denied' })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('never forwards a target, injected value or foreign owner supplied by the script', async () => {
+    const { ask, request } = await script()
+    const add = { template, action: 'add' }
+    for (const args of [
+      [manage, { ...add, secret: 'hidden' }],
+      [manage, { ...add, url: 'https://example.com' }],
+      [manage, { ...add, id: 'second' }],
+      [manage, add, { secret: 'hidden' }],
+      [manage, { template, action: 'delete' }],
+      [manage, { template, action: 'save' }],
+      [list, { template, pluginId: 'other' }],
+      [read, { key: 'token', pluginId: 'other' }],
+    ])
+      expect(await ask(...args)).toEqual({ error: 'invalid_params' })
+    expect(await ask(list, { template: 'other' })).toEqual({ error: 'permission_denied' })
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('passes through only public columns and a pending handle', async () => {
+    const { ask, request } = await script()
+    const row = {
+      id: 'one',
+      label: 'Images',
+      kind: 'endpoint',
+      model: 'test',
+      enabled: true,
+      isDefault: false,
+      revision: 1,
+      secretState: 'set',
+    }
+    const extra = { url: 'https://example.com', secret: 'hidden' }
+    request.mockResolvedValueOnce([{ ...row, ...extra }])
+    expect(await ask(list, { template })).toEqual([row])
+    expect(request).toHaveBeenCalledWith('sample', { type: 'list', template })
+    request.mockResolvedValueOnce({ pending: 'pending', ...extra })
+    const edit = { template, id: row.id, action: 'edit' }
+    expect(await ask(manage, edit)).toEqual({ pending: 'pending' })
+    expect(request).toHaveBeenCalledWith('sample', { type: 'manage', ...edit })
+    request.mockResolvedValueOnce([{ ...row, model: extra }])
+    expect(await ask(list, {})).toEqual({ error: 'unavailable' })
+    request.mockResolvedValueOnce(Array(33).fill(row))
+    expect(await ask(list, {})).toEqual({ error: 'too_large' })
+  })
+
+  it('limits the zero-permission reader to static readable keys and 8192 bytes', async () => {
+    const { ask, request } = await script([])
+    for (const key of ['hidden', 'other']) {
+      expect(await ask(read, { key })).toEqual({ error: 'permission_denied' })
+    }
+    expect(request).not.toHaveBeenCalled()
+    const key = 'token'
+    const value = '\u00e9'.repeat(4096)
+    request.mockResolvedValueOnce(value)
+    expect(await ask(read, { key })).toEqual(value)
+    expect(request).toHaveBeenCalledWith('sample', { type: 'secret', key })
+    request.mockResolvedValueOnce(value + 'x')
+    expect(await ask(read, { key })).toEqual({ error: 'too_large' })
+    request.mockRejectedValueOnce(new Error('synthetic decryption failure'))
+    expect(await ask(read, { key })).toEqual({ error: 'unavailable' })
+  })
+
+  it('rejects late secret replies after script replacement', async () => {
+    const { ask, request, add } = await script()
+    request.mockImplementationOnce(async () => {
+      add('sample', proxy)
+      return 'synthetic'
+    })
+    expect(await ask(read, { key: 'token' })).toEqual({ error: 'unavailable' })
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(await ask(read, { key: 'token' })).toEqual({ error: 'unavailable' })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not offer access on a host without protected storage', async () => {
+    const desktop = await script()
+    expect(await desktop.ask('yuyu.api.info')).toMatchObject({
+      capabilities: expect.arrayContaining(['yuyu.profiles@1']),
+    })
+    const { ask } = await script([permission], false)
+    expect(await ask('yuyu.api.info')).toMatchObject({ capabilities: ['yuyu.manifest@1'] })
+    expect(await ask(list, {})).toEqual({ error: 'unavailable' })
+    expect(await ask(read, { key: 'token' })).toEqual({ error: 'unavailable' })
+  })
+})
+
 describe('the plugin API', () => {
   it('answers a call only to a plugin that has its permission, naming the one it lacks', async () => {
     const { deps, sessions, transport } = apiDeps()
@@ -815,7 +978,8 @@ describe('the plugin API', () => {
     const { deps } = apiDeps()
     const api = createPluginApi(deps)
     const { client, add } = setup(api)
-    for (const permission of PLUGIN_PERMISSIONS) {
+    const permissions = [...PLUGIN_PERMISSIONS, ...PLATFORM_PERMISSIONS]
+    for (const permission of permissions) {
       add(`only-${permission}`, RELAY, ['command:run'], [permission])
       await client.activate(`only-${permission}`, 'command:run')
       for (const [name, call] of Object.entries(api)) {
@@ -830,7 +994,7 @@ describe('the plugin API', () => {
     // Every call asks for a permission a plugin can declare.
     for (const call of Object.values(api)) {
       if (call.permission === null || call.permission === 'network') continue
-      expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(call.permission)
+      expect(permissions).toContain(call.permission)
     }
   })
 

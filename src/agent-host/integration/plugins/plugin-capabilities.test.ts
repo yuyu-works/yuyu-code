@@ -1,7 +1,9 @@
 // Consolidated plugin sessions, templates, mentions, and network proxy integration tests.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { pluginStarter } from '@shared/plugins'
+import { gzipSync } from 'node:zlib'
+import { pluginStarter, YUYU_PLUGIN_NAMESPACE } from '@shared/plugins'
+import { tarball } from '../../testing/tarball'
 import { startTestHost, type TestHost, type TestPort } from '../../testing/harness'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -15,6 +17,55 @@ import type { Duplex } from 'node:stream'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 
 vi.setConfig({ testTimeout: 60_000 })
+
+describe('plugin discovery and installation', () => {
+  it.each([
+    { isDesktopApp: true, appVersion: '1.0.0', supported: true },
+    { isDesktopApp: false, appVersion: '1.0.0', supported: false },
+    { isDesktopApp: true, appVersion: '0.9.0', supported: false },
+  ])(
+    'checks local and GitHub profile plugins against the installation host: %j',
+    async (options) => {
+      const host = await startTestHost(options)
+      const window = host.connect()
+      const manifest = JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'profiles',
+        extensions: {
+          'sh.kettu': { format: 1 },
+          [YUYU_PLUGIN_NAMESPACE]: {
+            platform: 2,
+            app: '>=1.0.0',
+            requires: ['yuyu.profiles@1'],
+            optionalPermissions: ['yuyu.profiles.use', 'yuyu.jobs.submit'],
+          },
+        },
+      })
+      const archive = gzipSync(tarball([{ name: 'repo-main/plugin.json', data: manifest }]))
+      const fetcher = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response(new Uint8Array(archive)))
+      try {
+        await writeFile(path.join(host.project, 'plugin.json'), manifest)
+        const preview = await window.request('plugins.inspect', {
+          source: { kind: 'local', path: host.project },
+          platform: 2,
+        })
+        expect(preview.blocked === null).toBe(options.supported)
+        expect(preview.promptPermissions).toEqual(options.isDesktopApp ? ['yuyu.profiles.use'] : [])
+        const local = await window.request('market.inspectLocal', { path: host.project })
+        const github = await window.request('market.inspectGithub', { url: 'sample/profiles' })
+        expect([local.items, github.items]).toMatchObject([
+          [{ kind: 'agent-plugin', valid: options.supported }],
+          [{ kind: 'agent-plugin', valid: options.supported }],
+        ])
+      } finally {
+        fetcher.mockRestore()
+        await host.stop()
+      }
+    },
+  )
+})
 
 describe('plugin-sessions', () => {
   const hosts: TestHost[] = []

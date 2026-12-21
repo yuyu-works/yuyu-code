@@ -72,6 +72,7 @@ import {
   BotRoutineSummary,
   BotScreens,
   BotSendMainResult,
+  BotSessionRef,
   BotShowTransport,
   BotSpaceList,
   BotSshAccessDecision,
@@ -126,6 +127,7 @@ import {
   ComputerUseStatus,
   ContentRefItem,
   ControlAskAnswer,
+  ConversationBuildContext,
   ConversationRow,
   ConversationRows,
   ClaudeSettings,
@@ -162,6 +164,7 @@ import {
   HostDetails,
   HostDiagnosticsStatus,
   HostEnvironmentInfo,
+  HostInboxStatus,
   HostLoad,
   HostNotificationsPatch,
   HostNotificationsState,
@@ -241,6 +244,7 @@ import {
   trackerReconcileAfterReconnect,
   UpdateConfirmationAction,
   UpdateOwnRelayInput,
+  UserForwardsStatus,
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
@@ -1121,6 +1125,8 @@ export class AppStore {
   // HM-6 Host Admin Suite, Live Load, Fleet Updates & Wire Protocol caches
   hostDetailsByHost: Record<string, HostDetails> = {};
   hostSettingsByHost: Record<string, HostSettings> = {};
+  hostForwardsByHost: Record<string, UserForwardsStatus> = {};
+  hostInboxByHost: Record<string, HostInboxStatus> = {};
   hostDiagnosticsByHost: Record<string, HostDiagnosticsStatus> = {};
   hostComputerUseByHost: Record<string, ComputerUseStatus> = {};
   hostUpdateTrackersByHost: Record<string, HostUpdateTrackerState> = {};
@@ -1215,6 +1221,7 @@ export class AppStore {
   private loadingPage: Set<string> = new Set();
   private sessionIssues: Map<string, string> = new Map();
   private activeRunState: TurnRunState = 'idle';
+  private activeConversationContextKey: string = '';
   private browserTabsUnsupportedHosts: Set<string> = new Set();
   private daemonDecisionId: number = 0;
   private daemonDecision: ((approved: boolean) => void) | null = null;
@@ -5520,15 +5527,35 @@ export class AppStore {
     if (id === this.activeSessionId) this.syncActiveThread(id);
   }
 
+  private conversationContextFor(id: string, thread: SessionThread): ConversationBuildContext {
+    const summary = this.findSession(id);
+    const origin = thread.origin ?? summary?.origin;
+    const bot: BotSessionRef | undefined = thread.bot ?? summary?.bot;
+    return {
+      origin,
+      bot,
+      hasOlder: thread.older !== undefined,
+    };
+  }
+
+  private conversationContextKey(ctx: ConversationBuildContext): string {
+    const b = ctx.bot;
+    return `${ctx.origin ?? ''}|${ctx.hasOlder === true ? '1' : '0'}|${b?.botId ?? ''}|${b?.botName ?? ''}|${b?.botHandle ?? ''}|${b?.sourceKind ?? ''}`;
+  }
+
   private syncActiveThread(id: string): void {
     const thread = this.getThread(id);
     const runState = resolveTurnRunState(thread.status, thread.waitingBackground);
+    const ctx = this.conversationContextFor(id, thread);
+    const ctxKey = this.conversationContextKey(ctx);
     if (this.activeThread.entries !== thread.entries ||
       this.activeThread.sessionId !== id ||
-      this.activeRunState !== runState) {
+      this.activeRunState !== runState ||
+      this.activeConversationContextKey !== ctxKey) {
       this.activeRunState = runState;
+      this.activeConversationContextKey = ctxKey;
       this.toolTimes.update(id, thread.entries, Date.now());
-      this.conversation = this.conversationBuilder.build(thread.entries, runState);
+      this.conversation = this.conversationBuilder.build(thread.entries, runState, ctx);
       if (threadHasGrantedSshLease(thread.entries)) {
         const slash = id.indexOf('/');
         if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
@@ -5557,6 +5584,12 @@ export class AppStore {
     const hostId = this.activeSummary?.hostId ??
       (id !== null && id.indexOf('/') > 0 ? id.substring(0, id.indexOf('/')) : undefined);
     this.activeHost = hostId === undefined ? undefined : this.hosts.find((host: HostSummary): boolean => host.id === hostId);
+    if (id !== null && this.activeThread.sessionId === id && this.activeThread.entries.length > 0) {
+      const ctxKey = this.conversationContextKey(this.conversationContextFor(id, this.activeThread));
+      if (ctxKey !== this.activeConversationContextKey) {
+        this.syncActiveThread(id);
+      }
+    }
   }
 
   private target(sessionId: string): LiveSessionTarget | undefined {
@@ -7363,6 +7396,14 @@ export class AppStore {
       this.hostSettingsByHost = recordSet(this.hostSettingsByHost, hostId, update.hostSettings);
       this.hostAdminRevision++;
     }
+    if (update.forwardsStatus !== undefined) {
+      this.hostForwardsByHost = recordSet(this.hostForwardsByHost, hostId, update.forwardsStatus);
+      this.remoteAccessRevision++;
+    }
+    if (update.inboxStatus !== undefined) {
+      this.hostInboxByHost = recordSet(this.hostInboxByHost, hostId, update.inboxStatus);
+      this.remoteAccessRevision++;
+    }
     if (update.diagnosticsStatus !== undefined) {
       this.hostDiagnosticsByHost = recordSet(this.hostDiagnosticsByHost, hostId, update.diagnosticsStatus);
       this.hostAdminRevision++;
@@ -7704,6 +7745,7 @@ export class AppStore {
     this.sessionIssue = '';
     this.activeThread = { sessionId: '', entries: [], queuedMessages: [] };
     this.activeRunState = 'idle';
+    this.activeConversationContextKey = '';
     this.conversation = this.conversationBuilder.build([], 'idle');
     this.toolTimes.update('', [], Date.now());
     this.syncSelection();
@@ -9798,6 +9840,8 @@ export class AppStore {
     this.deviceListWatchersByHost.delete(hostId);
     this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, hostId);
     this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, hostId);
+    this.hostForwardsByHost = recordDropKey(this.hostForwardsByHost, hostId);
+    this.hostInboxByHost = recordDropKey(this.hostInboxByHost, hostId);
     this.hostDiagnosticsByHost = recordDropKey(this.hostDiagnosticsByHost, hostId);
     this.hostComputerUseByHost = recordDropKey(this.hostComputerUseByHost, hostId);
     this.hostUpdateTrackersByHost = recordDropKey(this.hostUpdateTrackersByHost, hostId);
@@ -9982,6 +10026,14 @@ export class AppStore {
 
   hostSettings(hostId: string): HostSettings | undefined {
     return this.hostSettingsByHost[hostId];
+  }
+
+  hostForwardsStatus(hostId: string): UserForwardsStatus | undefined {
+    return this.hostForwardsByHost[hostId];
+  }
+
+  hostInboxStatus(hostId: string): HostInboxStatus | undefined {
+    return this.hostInboxByHost[hostId];
   }
 
   hostDiagnostics(hostId: string): HostDiagnosticsStatus | undefined {
