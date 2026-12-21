@@ -55,6 +55,7 @@ import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
   type DiagnosticsStatus,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -303,7 +304,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
-    ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+    ...params: HostAdminArgs<M>
   ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
   const adminEvent = <T extends HostAdminEvent['type']>(
     type: T,
@@ -502,6 +503,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       getInfo: () => hostInfo(),
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
+      // macOS Dock tile and bundle icon inspection apply only to the macOS desktop app.
+      dockIconStatus: async () => 'unsupported',
+      bundleIconStatus: async () => 'unsupported',
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
@@ -586,10 +590,18 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       refresh: () => admin('sharing.refresh'),
       connect: (token, accountId) => admin('sharing.connect', { token, accountId }),
       remove: () => admin('sharing.remove'),
-      publish: (id, version, target, access) =>
-        admin('sharing.publish', { id, version, target, access }),
+      publish: (id, version, target, access, code) =>
+        admin('sharing.publish', {
+          id,
+          version,
+          target,
+          access,
+          ...(code ? { code } : {}),
+        }),
       update: (id, version) => admin('sharing.update', { id, version }),
-      setAccess: (id, access) => admin('sharing.setAccess', { id, access }),
+      setAccess: (id, access, code) =>
+        admin('sharing.setAccess', { id, access, ...(code ? { code } : {}) }),
+      setCode: (id, code) => admin('sharing.setCode', { id, code }),
       newCode: (id) => admin('sharing.newCode', { id }),
       openLink: (id) => admin('sharing.openLink', { id }),
       visitors: (id) => admin('sharing.visitors', { id }),
@@ -814,6 +826,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       changeSsh: () => unsupported('connect to other hosts'),
       reconnect: () => unsupported('connect to other hosts'),
       uninstall: () => unsupported('connect to other hosts'),
+      wslDistros: () => unsupported('connect to other hosts'),
+      addWsl: () => unsupported('connect to other hosts'),
+      updateWsl: () => unsupported('connect to other hosts'),
+      wakeWsl: () => unsupported('connect to other hosts'),
+      disconnectWsl: () => unsupported('connect to other hosts'),
+      setWslStartup: () => unsupported('connect to other hosts'),
+      uninstallWsl: () => unsupported('connect to other hosts'),
       onChanged: never,
       onPairing: never,
       request: () => unsupported('connect to other hosts'),
@@ -850,7 +869,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return admin('avatars.load', { url }).catch(() => null)
       },
     },
-    loginItem: { getStatus: async () => ({ available: false, requiresApproval: false }) },
+    loginItem: {
+      getStatus: async () => ({
+        available: false,
+        enabled: null,
+        requiresApproval: false,
+        error: null,
+      }),
+    },
     // A browser has no system dialog for the host's files, so the path is typed in the page.
     dialogs: {
       // Beside the project opened last, as projects tend to share a folder.
@@ -1180,6 +1206,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       transfer: async () => false,
       answerAsk: () => unsupported('show the browser'),
       answerOrigin: () => unsupported('show the browser'),
+      answerDialog: () => unsupported('show the browser'),
+      acceptCertError: () => unsupported('show the browser'),
+      revokeCertException: () => unsupported('show the browser'),
       allowedSites: async () => [],
       removeAllowedSite: () => unsupported('show the browser'),
       clearData: () => unsupported('show the browser'),
@@ -1538,11 +1567,23 @@ function openWebRemoteDesktopBinaryViewer(
   }
 
   void (async () => {
-    const features = link.welcomeFeatures
-    if (!officialRelayOnly && features.length > 0 && !features.includes(DATA_LANE_FEATURE)) {
+    // Yield one microtask so callers registering `onMessage` immediately after
+    // `openBinaryViewer()` always receive synchronous fallback/phase events before `cleanup()`.
+    await Promise.resolve()
+    if (closed) return
+
+    const canFallbackToControlRpc = (): boolean => {
+      if (officialRelayOnly) return false
+      const state = link.state
+      return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
+    }
+    const fallbackRoute = (): RemoteDesktopRouteKind =>
+      dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
+
+    if (canFallbackToControlRpc()) {
       emit({
         type: 'fallback-rpc',
-        routeKind: dataLane.routeKind ?? 'direct',
+        routeKind: fallbackRoute(),
       })
       cleanup()
       return
@@ -1584,8 +1625,12 @@ function openWebRemoteDesktopBinaryViewer(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      if (!officialRelayOnly && error instanceof PortRequestError && error.code === 'unavailable') {
-        emit({ type: 'fallback-rpc', routeKind: 'direct' })
+      if (
+        error instanceof PortRequestError &&
+        error.code === 'unavailable' &&
+        canFallbackToControlRpc()
+      ) {
+        emit({ type: 'fallback-rpc', routeKind: fallbackRoute() })
         cleanup()
         return
       }

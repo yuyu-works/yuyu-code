@@ -65,12 +65,17 @@ import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
 import { preprocessMarkdown } from './preprocess'
+import {
+  loadDisplayTexValidator,
+  loadedDisplayTexValidator,
+  type DisplayTexValidator,
+} from './tex-loader'
 import { useConcurrentStreaming, useSmoothStream } from './smooth-stream'
 import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
-import { createStreamGate, InsideLink, LiveContext, StreamGateContext } from './live'
+import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -436,42 +441,67 @@ const linkSafety = { enabled: false }
 // The blocks and tables draw their own actions (code-frame.tsx, markdown-table.tsx).
 const controls = false
 
-/** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath`), reusing settled prefixes while streaming. */
+/** Preprocessed markdown (`fenceInlineSvg` + `fenceBracketMath` + `fenceBareMath`), reusing settled prefixes while streaming. */
 function usePreprocessedMarkdown(
   markdown: string,
   live: boolean,
   appendEpoch: number,
 ): { output: string; appendEpoch: number } {
+  const [validator, setValidator] = useState<DisplayTexValidator | null>(loadedDisplayTexValidator)
   const [state, setState] = useState(() => ({
     inputEpoch: appendEpoch,
     outputEpoch: 0,
-    result: preprocessMarkdown(markdown, live),
+    result: preprocessMarkdown(markdown, live, undefined, false, validator ?? undefined),
   }))
+  const activeValidator = validator ?? undefined
+  let currentResult = state.result
+  let currentOutputEpoch = state.outputEpoch
   if (
-    state.result.markdown === markdown &&
-    state.result.live === live &&
-    state.inputEpoch === appendEpoch
+    state.result.markdown !== markdown ||
+    state.result.live !== live ||
+    state.inputEpoch !== appendEpoch ||
+    state.result.bareMath.validate !== activeValidator
   ) {
-    return { output: state.result.output, appendEpoch: state.outputEpoch }
+    const validatorChanged = state.result.bareMath.validate !== activeValidator
+    const trustedAppend =
+      !validatorChanged &&
+      state.inputEpoch === appendEpoch &&
+      markdown.length >= state.result.markdown.length
+    const result = preprocessMarkdown(
+      markdown,
+      live,
+      trustedAppend ? state.result : undefined,
+      trustedAppend,
+      activeValidator,
+    )
+    const outputEpoch =
+      trustedAppend &&
+      !result.svg.active &&
+      !result.math.active &&
+      !result.bareMath.active &&
+      !state.result.svg.active &&
+      !state.result.math.active &&
+      !state.result.bareMath.active
+        ? state.outputEpoch
+        : state.outputEpoch + 1
+    currentResult = result
+    currentOutputEpoch = outputEpoch
+    setState({ inputEpoch: appendEpoch, outputEpoch, result })
   }
-  const trustedAppend =
-    state.inputEpoch === appendEpoch && markdown.length >= state.result.markdown.length
-  const result = preprocessMarkdown(
-    markdown,
-    live,
-    trustedAppend ? state.result : undefined,
-    trustedAppend,
-  )
-  const outputEpoch =
-    trustedAppend &&
-    !result.svg.active &&
-    !result.math.active &&
-    !state.result.svg.active &&
-    !state.result.math.active
-      ? state.outputEpoch
-      : state.outputEpoch + 1
-  setState({ inputEpoch: appendEpoch, outputEpoch, result })
-  return { output: result.output, appendEpoch: outputEpoch }
+  const needsValidator = currentResult.bareMath.needsValidator && validator === null
+  useEffect(() => {
+    if (!needsValidator) return
+    let mounted = true
+    void loadDisplayTexValidator()
+      .then((loaded) => {
+        if (mounted) setValidator(() => loaded)
+      })
+      .catch(() => {})
+    return () => {
+      mounted = false
+    }
+  }, [needsValidator])
+  return { output: currentResult.output, appendEpoch: currentOutputEpoch }
 }
 
 /** The text's chunks, kept from the previous render while the text only grows. */
@@ -544,10 +574,6 @@ function MarkdownImpl({
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
-  const [streamGate] = useState(() => createStreamGate(activeStreaming))
-  useEffect(() => {
-    streamGate.setLive(activeStreaming)
-  }, [streamGate, activeStreaming])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
   const rootRef = useRef<HTMLDivElement>(null)
   const containCutoff =
@@ -562,25 +588,23 @@ function MarkdownImpl({
   return (
     <div ref={rootRef} className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
-        <StreamGateContext value={streamGate}>
-          {chunks.map((chunk, i) => {
-            const isTail = i === chunks.length - 1
-            return (
-              // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-              // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
-              <Chunk
-                key={i}
-                markdown={chunk}
-                live={live && isTail}
-                reveal={allowReveal && isTail}
-                plugins={plugins}
-                components={customComponents}
-                remarkPlugins={customRemarkPlugins}
-                hardBreaks={hardBreaks}
-              />
-            )
-          })}
-        </StreamGateContext>
+        {chunks.map((chunk, i) => {
+          const isTail = i === chunks.length - 1
+          return (
+            // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
+            // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
+            <Chunk
+              key={i}
+              markdown={chunk}
+              live={live && isTail}
+              reveal={allowReveal && isTail}
+              plugins={plugins}
+              components={customComponents}
+              remarkPlugins={customRemarkPlugins}
+              hardBreaks={hardBreaks}
+            />
+          )
+        })}
       </NamedMediaContext>
     </div>
   )

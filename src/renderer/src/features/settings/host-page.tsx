@@ -1,12 +1,4 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react'
 import {
   Cancel01Icon,
   CloudIcon,
@@ -19,7 +11,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
-import { DEVICE_NAME_CHARS } from '@shared/remote/device'
+import { resolveDeviceNameCommit } from '@shared/settings-draft-input'
 import {
   hostDisplayName,
   hostOriginalName,
@@ -28,6 +20,7 @@ import {
   type HostStatus,
   type SshAddress,
   type SshRoute,
+  type WslRoute,
 } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { twoWayHostSupport } from '@shared/remote/two-way'
@@ -59,8 +52,8 @@ import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browse
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import { PairedHostYuyuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   IconAction,
@@ -77,6 +70,13 @@ import {
   ReconnectNow,
   RemoveSshHost,
 } from './host-ssh-manage'
+import {
+  RemoveWslHost,
+  WslConnectionActions,
+  WslKettuRow,
+  WslKettuUpdateFailure,
+  WslStartupRow,
+} from './host-wsl-manage'
 import { openHostSettings } from './host-sections'
 import {
   changeHost,
@@ -128,11 +128,9 @@ import {
 import { HostAccessChoice } from './two-way-pairing'
 import { useRemoteDesktopNodes } from './use-sponsor-nodes'
 import { useComputerName, useHostAccess } from './use-two-way-pairing'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 const back = () => openSettingsItem('hosts', null)
-
-const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
-  event.nativeEvent.isComposing || event.keyCode === 229
 
 /**
  * A known host's page: whether it is online, how it is reached and at which addresses, this
@@ -141,12 +139,15 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 export function HostPage({ id }: { id: string }) {
   const { t } = useTranslation('settings')
   const host = useHostsStore((s) => s.status?.hosts?.find((entry) => entry.id === id) ?? null)
-  // Kept past the host: adding it over SSH again replaces it with one of a new id.
-  const [again, setAgain] = useState<{ ssh?: SshAddress } | null>(null)
+  // Kept past the host: adding it over SSH/WSL again replaces it with one of a new id.
+  const [again, setAgain] = useState<{ ssh?: SshAddress; wsl?: boolean } | null>(null)
   return (
     <>
       {host ? (
-        <HostPageBody host={host} onAddAgain={() => setAgain({ ssh: host.ssh })} />
+        <HostPageBody
+          host={host}
+          onAddAgain={() => setAgain({ ssh: host.ssh, wsl: host.wsl !== undefined })}
+        />
       ) : (
         <>
           <ItemPageHeader
@@ -165,6 +166,7 @@ export function HostPage({ id }: { id: string }) {
           if (!open) setAgain(null)
         }}
         ssh={again?.ssh}
+        initialTab={again?.wsl ? 'wsl' : undefined}
         onAdded={(added) => openSettingsItem('hosts', added.id)}
       />
     </>
@@ -180,6 +182,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
+  const wslHost = host.wsl ? (host as HostStatus & { wsl: WslRoute }) : null
   const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
   const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
@@ -257,6 +260,38 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
                 {version && <YuyuRow host={sshHost} version={version} />}
+              </>
+            ) : wslHost ? (
+              <>
+                <RowFrame
+                  text={
+                    <RowText name={t('hosts.page.route')} description={routeText(t, wslHost)} />
+                  }
+                >
+                  <WslConnectionActions host={wslHost} />
+                </RowFrame>
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.wsl.distro')}
+                      description={
+                        <span data-selectable="" className="k-mono">
+                          {wslHost.wsl.distro}
+                          {' · '}
+                          {t(
+                            wslHost.wsl.managedRun
+                              ? 'hosts.page.wsl.modeDirect'
+                              : 'hosts.page.wsl.modeSystemd',
+                          )}
+                        </span>
+                      }
+                    />
+                  }
+                >
+                  <Pill tone={online ? 'success' : 'neutral'}>{t('hosts.via.wsl')}</Pill>
+                </RowFrame>
+                <WslStartupRow host={wslHost} />
+                {version && <WslKettuRow host={wslHost} version={version} />}
               </>
             ) : (
               <>
@@ -360,12 +395,15 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             )}
           </RowGroup>
           {sshHost && <YuyuUpdateFailure host={sshHost} />}
+          {wslHost && <WslKettuUpdateFailure host={wslHost} />}
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : multiRelay
-                ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
-                : t('hosts.page.addressesNote', { name })}
+              : host.wsl
+                ? t('hosts.page.wsl.note', { distro: host.wsl.distro })
+                : multiRelay
+                  ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
+                  : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
         <section aria-label={t('hosts.page.self', { name })} className="k-group">
@@ -464,6 +502,8 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             >
               {sshHost ? (
                 <RemoveSshHost host={sshHost} onRemoved={back} />
+              ) : wslHost ? (
+                <RemoveWslHost host={wslHost} onRemoved={back} />
               ) : (
                 <RemoveHost host={host} />
               )}
@@ -619,43 +659,32 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
 function DeviceNameField({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const name = hostDisplayName(host)
-  const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const online = host.connection.state === 'online'
-  const commit = (): void => {
-    if (draft === null) return
-    const next = draft.trim()
-    setDraft(null)
-    if (next === '' || next === host.deviceName || [...next].length > DEVICE_NAME_CHARS) return
-    void changeHost(t, host, () => window.kettu.hosts.rename(host.id, next)).then(setError)
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: host.deviceName,
+    onBeforeFocus: () => setError(null),
+    onCommit: (currentDraft) => {
+      const resolved = resolveDeviceNameCommit(currentDraft, host.deviceName)
+      if (resolved.changed) {
+        void changeHost(t, host, () => window.kettu.hosts.rename(host.id, resolved.value)).then(
+          setError,
+        )
+      }
+      return resolved.outcome
+    },
+  })
   return (
     <>
       <ControlError error={error} />
       <SetInput
         aria-label={t('hosts.add.nameLabel', { name })}
-        value={draft ?? host.deviceName}
         disabled={!online}
         maxLength={256}
         spellCheck={false}
         autoComplete="off"
         className="k-input--wide"
-        onFocus={() => {
-          setError(null)
-          setDraft(host.deviceName)
-        }}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -1073,6 +1102,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const remove = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     const failed = await changeHost(t, host, () => window.kettu.hosts.remove(host.id))
@@ -1081,27 +1111,35 @@ function RemoveHost({ host }: { host: HostStatus }) {
       setBusy(false)
       return
     }
-    setOpen(false)
     back()
   }
+  const name = hostDisplayName(host)
   return (
     <>
       <ControlError error={open ? null : error} />
-      <DangerButton onClick={() => setOpen(true)}>{t('hosts.page.remove.button')}</DangerButton>
+      <DangerButton busy={busy} onClick={() => setOpen(true)}>
+        {t('hosts.page.remove.button')}
+      </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('hosts.page.remove.title', { name: hostDisplayName(host) })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('hosts.page.remove.body', { name: hostDisplayName(host) })}
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('hosts.page.remove.body', { name })}</AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-xs text-danger">{error}</p>}
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: [
+                  t('hosts.page.remove.keepsHost', { name }),
+                  t('hosts.page.remove.keepsList', { name }),
+                ],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+            <AlertDialogAction variant="destructive" onClick={() => void remove()}>
               {t('hosts.page.remove.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

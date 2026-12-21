@@ -14,8 +14,11 @@ import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import {
+  DEFAULT_ROUTINE_REPORT_POLICY,
+  effectiveRoutineReportPolicy,
   isKeptRunSessions,
   isPermissionScope,
+  isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
   ROUTINE_ID,
@@ -29,6 +32,7 @@ import {
   type RoutineChanges,
   type RoutineDraft,
   type RoutineRef,
+  type RoutineReportPolicy,
   type RoutineRun,
   type RoutineView,
   type RoutinesProblem,
@@ -366,6 +370,12 @@ export class RoutinesManager {
     return this.deps.file.flushWritten()
   }
 
+  /** Effective completion report policy for a routine, or null when the routine does not exist. */
+  reportPolicyOf(routineId: string): RoutineReportPolicy | null {
+    const routine = this.routines.get(routineId)
+    return routine ? effectiveRoutineReportPolicy(routine.reportPolicy) : null
+  }
+
   /** 导出当前全部定时任务的原始副本，供配置 E2EE 云同步按白名单脱敏。 */
   async listRawForSync(): Promise<Routine[]> {
     if (!this.loaded) await this.load()
@@ -456,6 +466,16 @@ export class RoutinesManager {
         if (item.allowSubsessions === true) next.allowSubsessions = true
         else delete next.allowSubsessions
       }
+      if (item.reportPolicy !== undefined) {
+        if (
+          !isRoutineReportPolicy(item.reportPolicy) ||
+          item.reportPolicy === DEFAULT_ROUTINE_REPORT_POLICY
+        ) {
+          delete next.reportPolicy
+        } else {
+          next.reportPolicy = item.reportPolicy
+        }
+      }
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
@@ -484,6 +504,11 @@ export class RoutinesManager {
         ? { permissionMode: item.permissionMode }
         : {}),
       ...(item.allowSubsessions === true ? { allowSubsessions: true } : {}),
+      ...(item.reportPolicy &&
+      isRoutineReportPolicy(item.reportPolicy) &&
+      item.reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
+        ? { reportPolicy: item.reportPolicy }
+        : {}),
       timeLimitMinutes: item.timeLimitMinutes,
       keptRunSessions: item.keptRunSessions,
       // 安全红线：跨机新建定时任务强制置为暂停态（enabled: false）
@@ -531,6 +556,7 @@ export class RoutinesManager {
       inheritBotAgent,
       permissionMode,
       allowSubsessions,
+      reportPolicy,
       readRoots: draftReadRoots,
       ...rest
     } = draft
@@ -548,6 +574,11 @@ export class RoutinesManager {
       ...(cleanBotId && inheritBotAgent === true ? { inheritBotAgent: true } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       ...(allowSubsessions === true ? { allowSubsessions: true } : {}),
+      ...(reportPolicy &&
+      isRoutineReportPolicy(reportPolicy) &&
+      reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
+        ? { reportPolicy }
+        : {}),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath,
@@ -624,6 +655,16 @@ export class RoutinesManager {
       if (changes.allowSubsessions) next.allowSubsessions = true
       else delete next.allowSubsessions
     }
+    if (changes.reportPolicy !== undefined) {
+      if (
+        !isRoutineReportPolicy(changes.reportPolicy) ||
+        changes.reportPolicy === DEFAULT_ROUTINE_REPORT_POLICY
+      ) {
+        delete next.reportPolicy
+      } else {
+        next.reportPolicy = changes.reportPolicy
+      }
+    }
     if (changes.timeLimitMinutes !== undefined) next.timeLimitMinutes = changes.timeLimitMinutes
     if (changes.keptRunSessions !== undefined) next.keptRunSessions = changes.keptRunSessions
     const turnedOn = changes.enabled === true && !routine.enabled
@@ -658,6 +699,51 @@ export class RoutinesManager {
     this.deps.events.changed(view)
     this.scheduler.refresh()
     return view
+  }
+
+  /**
+   * Turns off every routine bound to `botId`, refreshes the scheduler so its timers stop,
+   * cancels any queued or pre-session starting runs for those routines before they can hit a
+   * missing Bot, and flushes the disabled state to disk.
+   */
+  async disableForBot(botId: string): Promise<void> {
+    if (!this.loaded) await this.load()
+    const now = this.now()
+    const disabledIds: string[] = []
+    const boundIds = new Set<string>()
+    for (const routine of this.routines.values()) {
+      if (routine.botId !== botId || this.deleting.has(routine.id)) continue
+      boundIds.add(routine.id)
+      if (!routine.enabled) continue
+      const next: Routine = { ...routine, enabled: false, updatedAt: now }
+      this.routines.set(routine.id, next)
+      disabledIds.push(routine.id)
+    }
+    if (disabledIds.length > 0) {
+      this.save()
+      this.scheduler.refresh()
+    }
+    // Synchronously dequeue queued runs and abort pre-session starting runs for this Bot
+    // before settling any of them, so `startNext()` cannot launch another run of the same Bot.
+    const queuedToCancel: LiveRun[] = []
+    for (const [runId, live] of [...this.runs]) {
+      if (!boundIds.has(live.run.routineId)) continue
+      if (live.run.status === 'queued') {
+        this.dequeue(runId)
+        queuedToCancel.push(live)
+      } else if (live.run.status === 'starting' && !live.run.sessionId) {
+        live.intent = 'cancelled'
+        live.abort?.abort()
+        this.stopClock(live)
+      }
+    }
+    for (const live of queuedToCancel) {
+      this.finish(live, 'cancelled', {})
+    }
+    if (disabledIds.length > 0) {
+      await this.deps.file.flush()
+      await Promise.allSettled(disabledIds.map((id) => this.publish(id)))
+    }
   }
 
   async delete(routineId: string): Promise<void> {

@@ -15,6 +15,7 @@ import {
   CloudUploadIcon,
   CommandLineIcon,
   Copy01Icon,
+  DashboardSpeed02Icon,
   Download01Icon,
   FlashIcon,
   Link01Icon,
@@ -60,6 +61,7 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { setUsageView } from '@renderer/stores/usage'
 import {
   openBotEditor,
   openBotManage,
@@ -67,6 +69,7 @@ import {
   openPluginPane,
   openSession,
   openSettingsRow,
+  openUsage,
   setMarketplaceTab,
   useViewStore,
   type MarketplaceTab,
@@ -115,6 +118,7 @@ const WHERE_ICON = {
   tools: AiBrain01Icon,
   bots: Message01Icon,
   sync: CloudUploadIcon,
+  quota: DashboardSpeed02Icon,
 } as const satisfies Record<string, IconSvgElement>
 
 /** One place the plugin shows up: where, what it adds there, and a way to it. */
@@ -163,7 +167,9 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const locale = currentLocale()
   const { contents } = plugin
   const syncBackend = CLOUD_SYNC ? contents.syncBackend : null
-  if (!contents.script && !contents.memoryBackend && !syncBackend) return null
+  if (!contents.script && !contents.memoryBackend && !syncBackend && !contents.quotaSource) {
+    return null
+  }
   const rows: ReactNode[] = []
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
@@ -280,6 +286,32 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
               {t('plugin.where.openSync')}
             </button>
           )
+        }
+      />,
+    )
+  }
+  if (contents.quotaSource) {
+    const qs = contents.quotaSource
+    const qsTitle = languageText(qs.title, locale) || qs.id
+    const qsDesc = qs.description ? languageText(qs.description, locale) : null
+    rows.push(
+      <WhereRow
+        key="quotaSource"
+        icon={WHERE_ICON.quota}
+        place={t('plugin.where.quota')}
+        title={t('plugin.where.quotaSource')}
+        note={qsDesc ? `${qsTitle} · ${qsDesc}` : qsTitle}
+        end={
+          <button
+            type="button"
+            className="k-plug-go"
+            onClick={() => {
+              setUsageView('quota')
+              openUsage()
+            }}
+          >
+            {t('plugin.where.openQuota')}
+          </button>
         }
       />,
     )
@@ -1064,7 +1096,11 @@ export function PluginHome({
   const { focus, flash } = useLanding(plugin, hostId)
   if (!plugin) {
     return (
-      <ListingFrame back={back} label={backLabel}>
+      <ListingFrame
+        back={back}
+        label={backLabel ?? backLabelForTab(tab, t)}
+        preserveLabel={Boolean(backLabel)}
+      >
         {plugins === null && !error ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
@@ -1075,18 +1111,12 @@ export function PluginHome({
   const description = cleanItemCopy(pluginDescription(contents, locale))
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
-  const pluginsCrumb = t('page.tabs.plugins')
-  const openPluginsCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'plugins',
-      ...(tab === 'installed' ? { subtab: 'plugins' as const } : {}),
-    })
   return (
     <ListingFrame
       back={back}
       label={backLabel ?? backLabelForTab(tab, t)}
-      crumb={pluginsCrumb}
-      onCrumb={openPluginsCrumb}
+      crumb={title}
+      preserveLabel={Boolean(backLabel)}
       rise
     >
       <header className="k-mkt-head">

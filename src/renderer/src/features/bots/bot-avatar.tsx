@@ -2,7 +2,8 @@
 // (a geometric monster or a plush blob), a monogram in one of eight palettes, or an uploaded
 // square image in a squircle (26% corner radius).
 
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { parseStoredAvatarRig, type AvatarRig } from '@shared/avatar-rig'
 import {
   botAvatarOutfit,
   botAvatarPreset,
@@ -19,6 +20,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
+import { BotRig } from './bot-rig'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -156,39 +158,100 @@ export function BotAvatar({
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
   const name = typeof rawName === 'string' ? rawName : ''
-  const imageKey =
-    botId && avatar.kind === 'image' && typeof avatar.file === 'string'
-      ? `${botId}:${avatar.file}`
-      : null
-  const cachedUrl = useBotsStore((s) => (imageKey ? s.avatars[imageKey] : undefined))
-  const ensureAvatarLoaded = useBotsStore((s) => s.ensureAvatarLoaded)
-
-  useEffect(() => {
-    if (
-      botId &&
-      avatar.kind === 'image' &&
-      typeof avatar.file === 'string' &&
-      !imageDataUrl &&
-      !cachedUrl
-    ) {
-      void ensureAvatarLoaded(botId, avatar.file)
-    }
-  }, [botId, avatar, imageDataUrl, cachedUrl, ensureAvatarLoaded])
-
   const hasUnread = useBotsStore(
     (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
   )
   const figureState = useFigureState(botId, status, hasUnread)
+  const packState = figureState === 'unread' ? 'idle' : figureState
+  const animate = size >= 32
+  const packStateFile =
+    avatar.kind === 'pack' ? (avatar.stateFiles?.[packState] ?? avatar.file) : null
+  const primaryFile = avatar.kind === 'image' || avatar.kind === 'pack' ? avatar.file : null
+  const rigFile = avatar.kind === 'pack' && avatar.rigFile ? avatar.rigFile : null
+  const rigAssetFiles = avatar.kind === 'pack' ? (avatar.rigAssets ?? undefined) : undefined
+  const imageKey =
+    botId && packStateFile
+      ? `${botId}:${packStateFile}`
+      : botId && primaryFile && typeof primaryFile === 'string'
+        ? `${botId}:${primaryFile}`
+        : null
+  const fallbackKey =
+    botId && avatar.kind === 'pack' && primaryFile && packStateFile !== primaryFile
+      ? `${botId}:${primaryFile}`
+      : null
+  const rigKey = botId && rigFile ? `${botId}:${rigFile}` : null
+  const cachedUrl = useBotsStore((s) => (imageKey ? s.avatars[imageKey] : undefined))
+  const fallbackUrl = useBotsStore((s) => (fallbackKey ? s.avatars[fallbackKey] : undefined))
+  const cachedRigRaw = useBotsStore((s) => (rigKey ? s.avatars[rigKey] : undefined))
+  const allAvatars = useBotsStore((s) =>
+    rigAssetFiles && rigAssetFiles.length > 0 ? s.avatars : null,
+  )
+  const ensureAvatarLoaded = useBotsStore((s) => s.ensureAvatarLoaded)
+
+  useEffect(() => {
+    if (!botId || imageDataUrl) return
+    const targetFile = packStateFile ?? primaryFile
+    if (targetFile && !cachedUrl) {
+      void ensureAvatarLoaded(botId, targetFile)
+    }
+    if (fallbackKey && primaryFile && !fallbackUrl) {
+      void ensureAvatarLoaded(botId, primaryFile)
+    }
+    if (rigFile && !cachedRigRaw) {
+      void ensureAvatarLoaded(botId, rigFile)
+    }
+    if (rigAssetFiles) {
+      for (const file of rigAssetFiles) {
+        if (!allAvatars?.[`${botId}:${file}`]) {
+          void ensureAvatarLoaded(botId, file)
+        }
+      }
+    }
+  }, [
+    botId,
+    packStateFile,
+    primaryFile,
+    rigFile,
+    rigAssetFiles,
+    imageDataUrl,
+    cachedUrl,
+    fallbackKey,
+    fallbackUrl,
+    cachedRigRaw,
+    allAvatars,
+    ensureAvatarLoaded,
+  ])
+
+  const parsedRig: AvatarRig | null = useMemo(
+    () => (cachedRigRaw ? parseStoredAvatarRig(cachedRigRaw) : null),
+    [cachedRigRaw],
+  )
+  const rigAssetUrls = useMemo(() => {
+    if (!botId || !rigAssetFiles || rigAssetFiles.length === 0 || !allAvatars) return undefined
+    const map: Record<string, string> = {}
+    for (const file of rigAssetFiles) {
+      const url = allAvatars[`${botId}:${file}`]
+      if (url) map[file] = url
+    }
+    return map
+  }, [botId, rigAssetFiles, allAvatars])
+  const rigReady =
+    parsedRig !== null && (!rigAssetFiles || rigAssetFiles.every((f) => Boolean(rigAssetUrls?.[f])))
+
   const { fontSize } = boxGeometry(size)
-  const resolvedImage = imageDataUrl ?? cachedUrl ?? null
+  const resolvedImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
   // Older hosts still send the ids from before these presets.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
   const paletteStyle =
     avatar.kind === 'image'
       ? PALETTE_STYLE.slate
-      : preset
-        ? figureStyle(avatar.palette)
-        : (PALETTE_STYLE[avatar.palette] ?? PALETTE_STYLE.fox)
+      : avatar.kind === 'pack'
+        ? avatar.mode === 'tinted'
+          ? figureStyle(avatar.palette ?? 'fox')
+          : PALETTE_STYLE.slate
+        : preset
+          ? figureStyle(avatar.palette)
+          : (PALETTE_STYLE[avatar.palette] ?? PALETTE_STYLE.fox)
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
@@ -236,20 +299,42 @@ export function BotAvatar({
         )}
         style={{ ...paletteStyle, borderRadius: radius }}
       >
-        {avatar.kind === 'image' && resolvedImage ? (
-          <img
-            src={resolvedImage}
-            alt={name}
-            draggable={false}
-            className="h-full w-full object-cover"
-            style={
-              avatar.crop
-                ? {
-                    transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
-                  }
-                : undefined
-            }
-          />
+        {avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+          <span role="img" aria-label={name} className="relative block h-full w-full">
+            <BotRig
+              rig={parsedRig}
+              state={packState}
+              animate={animate}
+              assets={rigAssetUrls}
+              className={cn(paused && marks && 'opacity-65')}
+            />
+          </span>
+        ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
+          <span
+            className={cn(
+              'relative block h-full w-full',
+              avatar.kind === 'pack' && 'kba-pack-live',
+            )}
+            data-state={avatar.kind === 'pack' ? figureState : undefined}
+            data-live={avatar.kind === 'pack' && animate ? '' : undefined}
+          >
+            <img
+              src={resolvedImage}
+              alt={name}
+              draggable={false}
+              className={cn(
+                avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
+                paused && marks && 'opacity-65',
+              )}
+              style={
+                avatar.kind === 'image' && avatar.crop
+                  ? {
+                      transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
+                    }
+                  : undefined
+              }
+            />
+          </span>
         ) : preset ? (
           <span role="img" aria-label={name} className="relative block h-full w-full">
             <BotFigure

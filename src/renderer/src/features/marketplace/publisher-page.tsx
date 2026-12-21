@@ -1,3 +1,4 @@
+import { MARKETPLACE_PUBLISHER } from '@shared/yuyu/brand'
 // Public publisher profile page: avatar, name + verified badge, stats,
 // kind filter chips, and the unified 3-column card grid backed by market.community({ publisher }).
 
@@ -27,7 +28,7 @@ function filterMatchesKind(filter: PublisherKindFilter, kind: PublishKind): bool
   if (filter === 'plugins') return kind === 'agent-plugin'
   if (filter === 'skills') return kind === 'skill'
   if (filter === 'mcp') return kind === 'mcp-server'
-  if (filter === 'themes') return kind === 'theme'
+  if (filter === 'themes') return kind === 'theme' || kind === 'avatar-pack'
   return kind === 'workflow'
 }
 
@@ -81,7 +82,7 @@ export function PublisherPage({
       else if (item.kind === 'skill') out.skills++
       else if (item.kind === 'mcp-server') out.mcp++
       else if (item.kind === 'workflow') out.workflow++
-      else if (item.kind === 'theme') out.themes++
+      else if (item.kind === 'theme' || item.kind === 'avatar-pack') out.themes++
     }
     return out
   }, [items])
@@ -109,9 +110,9 @@ export function PublisherPage({
     (visibleItems.length > 0 && visibleItems.every((entry) => entry.kind === 'theme'))
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={displayName} rise>
       <header className="mx-profile">
-        {isOfficial ? (
+        {isOfficial && displayName === MARKETPLACE_PUBLISHER ? (
           <span className="mx-av" data-size="lg" data-tone="kettu" aria-hidden="true">
             <BrandIcon icon="kettu" size={38} />
           </span>
@@ -127,7 +128,7 @@ export function PublisherPage({
           </h1>
           <p>
             <span className="mx-mono">@{handle}</span>
-            {isOfficial && ` · ${t('redesign.publisher.kettuOfficialTagline')}`}
+            {isOfficial && ` · ${t('itemPage.verifiedPublisher')}`}
           </p>
         </div>
       </header>

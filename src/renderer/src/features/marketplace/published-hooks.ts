@@ -57,7 +57,7 @@ export function useCanPublishNow(): boolean {
   const hostAccount = store((s) => s.account)
   const isLocalHost = hostId === null
   const localSignedIn = isLocalHost && accountStatus?.state === 'signed-in' && !cloudOff
-  return localSignedIn || Boolean(hostAccount)
+  return useShowsPublished() && !cloudOff && (localSignedIn || Boolean(hostAccount))
 }
 
 /** The folder to check in the folder dialog, and the draft it publishes, if any. */
@@ -163,6 +163,7 @@ export function listingMenu(
   t: TFunction<'marketplace'>,
   open: (dialog: ListingDialog) => void,
   relist: () => void,
+  unlist: () => void,
 ): MenuItem[] {
   const unlisted = listing.visibility === 'unlisted'
   return [
@@ -211,7 +212,7 @@ export function listingMenu(
               description: t('published.menu.unlistLine'),
               icon: ViewOffSlashIcon,
               divider: true,
-              onSelect: () => open({ kind: 'unlist', listing }),
+              onSelect: unlist,
             },
           ]
         : []),
@@ -237,6 +238,37 @@ export function useRelist(): (listing: MineListing) => void {
         () => {
           toast(t('published.toast.listed', { name: listing.name }), undefined, {
             tone: 'success',
+          })
+          return store.getState().load()
+        },
+        (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+      )
+  }
+}
+
+/** Unlists at once and offers an Undo toast to list the entry publicly again. */
+export function useUnlist(): (listing: MineListing) => void {
+  const { t } = useTranslation(['marketplace', 'common'])
+  const scope = useHostScope()
+  const store = usePublishedStore()
+  return (listing) => {
+    void scope
+      .request('market.updateListing', { id: listing.id, change: { visibility: 'unlisted' } })
+      .then(
+        () => {
+          toast(t('published.toast.unlisted', { name: listing.name }), {
+            label: t('common:actions.undo'),
+            onClick: () => {
+              void scope
+                .request('market.updateListing', {
+                  id: listing.id,
+                  change: { visibility: 'public' },
+                })
+                .then(
+                  () => store.getState().load(),
+                  (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+                )
+            },
           })
           return store.getState().load()
         },

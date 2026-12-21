@@ -64,7 +64,7 @@ export function showAvatar(picks: Picks, shown: BotAvatar): Picks {
 export function presetBase(avatar: BotAvatar, kept: Look) {
   return {
     preset: (avatar.kind === 'preset' && botAvatarPreset(avatar.preset)) || 'fox',
-    palette: avatar.kind === 'image' ? 'fox' : avatar.palette,
+    palette: avatar.kind === 'image' ? 'fox' : (avatar.palette ?? 'fox'),
     look: avatar.kind === 'preset' ? { set: avatar.set, outfit: avatar.outfit } : kept,
   } satisfies { preset: BotAvatarPreset; palette: BotAvatarPalette; look: Look }
 }

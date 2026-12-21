@@ -21,6 +21,7 @@ import {
   shouldMountFleetSidebarSurface,
 } from '@shared/fleet-harness-updates'
 import { DAEMON_UPDATE_COMMAND } from '@shared/fleet-updates'
+import { resolveFleetTargetReleaseNotesTarget } from '@shared/updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -451,7 +452,8 @@ function FleetReviewPopover({
   onClose: () => void
 }) {
   const { t } = useTranslation('updates')
-  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
+  const updateStatus = useUpdatesStore((s) => s.status)
+  const currentVersion = updateStatus?.current ?? null
   const pendingActions = useFleetUpdatesStore((s) => s.pendingActions)
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({})
   const kettuProgram = view.programs.find((p) => p.id === 'kettu') ?? null
@@ -547,14 +549,13 @@ function FleetReviewPopover({
               type="button"
               onClick={() => {
                 onClose()
-                openReleaseNotes({
-                  version: highestTargetVersion,
-                  fromVersion:
-                    currentVersion && currentVersion !== highestTargetVersion
-                      ? currentVersion
-                      : null,
-                  context: 'about',
-                })
+                openReleaseNotes(
+                  resolveFleetTargetReleaseNotesTarget({
+                    targetVersion: highestTargetVersion,
+                    currentVersion,
+                    localState: updateStatus?.state ?? null,
+                  }),
+                )
               }}
               className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
             >

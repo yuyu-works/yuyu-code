@@ -197,4 +197,45 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     const fallback = new WebSettings(storage, 10)
     expect(fallback.current().appearance.sidebarActivityTime).toBe(true)
   })
+
+  it('persists and falls back appearance.codeBlockExpand in browser storage', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.codeBlockExpand).toBe(false)
+
+    const enabled = await first.update({ appearance: { codeBlockExpand: true } })
+    expect(enabled.appearance.codeBlockExpand).toBe(true)
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.codeBlockExpand).toBe(true)
+
+    const disabled = await reloaded.update({ appearance: { codeBlockExpand: false } })
+    expect(disabled.appearance.codeBlockExpand).toBe(false)
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({ appearance: { codeBlockExpand: 'invalid' } }),
+    )
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().appearance.codeBlockExpand).toBe(false)
+  })
+
+  it('persists and falls back appearance.sidebarStyle in browser storage (#8173)', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.sidebarStyle).toBe('classic')
+
+    const switched = await first.update({ appearance: { sidebarStyle: 'activity' } })
+    expect(switched.appearance.sidebarStyle).toBe('activity')
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.sidebarStyle).toBe('activity')
+
+    const back = await reloaded.update({ appearance: { sidebarStyle: 'classic' } })
+    expect(back.appearance.sidebarStyle).toBe('classic')
+
+    storage.setItem('kettu.settings', JSON.stringify({ appearance: { sidebarStyle: 'bogus' } }))
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().appearance.sidebarStyle).toBe('classic')
+  })
 })

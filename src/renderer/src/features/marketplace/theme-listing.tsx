@@ -28,23 +28,20 @@ import {
 } from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
 import { cleanItemCopy } from '@shared/marketplace-item'
-import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@shared/themes'
+import {
+  parseStandaloneThemeFile,
+  THEME_MODES,
+  themeNeedsPackageExport,
+  themeVariant,
+  type ThemeColors,
+  type ThemeMode,
+} from '@shared/themes'
 import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { BrandIcon } from '@renderer/components/brand'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -52,31 +49,33 @@ import {
   themeFile,
 } from '@renderer/features/settings/theme-colors'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { useReason } from '@renderer/features/settings/theme-reason'
 import { useDark } from '@renderer/hooks/use-dark'
 import { basename, dirname, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { receiveThemes } from '@renderer/stores/themes'
-import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { formatPublisherLabel } from './discover-model'
 import { useInstallsLabel } from './hooks'
-import { itemKey } from './model'
 import type { NeedItem } from './item-page-model'
 import {
   BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
-  ItemHostsSection,
   PublisherBox,
   type FactItem,
 } from './item-page-parts'
-import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostThemeStatus } from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
-import { summaryContrastTotal, themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
+import { SaveThemeDialog } from './save-theme-dialog'
+import {
+  summaryContrastTotal,
+  themePartsOf,
+  uninstallMarketplaceTheme,
+  useMarketplaceThemeAction,
+} from './theme-hooks'
 
 const formatRatio = (ratio: number) => (Math.floor(ratio * 100) / 100).toFixed(2)
 
@@ -95,16 +94,13 @@ export function ThemeListingPage({
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const formatReason = useReason()
   const locale = i18n.language
   const appDark = useDark()
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
-  const [removeOpen, setRemoveOpen] = useState(false)
+  const [savePackageOpen, setSavePackageOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
-  const [batchBusy, setBatchBusy] = useState(false)
-  const showMultiHost = !preview && isMultiHost
-  const multi = useMultiHostThemeStatus(listing.id, showMultiHost)
 
   const localizedName = communityName(listing, locale)
   const localizedDescription = communityDescription(listing, locale)
@@ -259,10 +255,26 @@ export function ThemeListingPage({
       : []),
   ]
 
+  const localInstalled = scope.hostId === null ? installed : undefined
+  const needsPackageExport = useMemo(
+    () => (localInstalled ? themeNeedsPackageExport(localInstalled) : false),
+    [localInstalled],
+  )
+
   const exportInstalled = async () => {
-    if (!installed) return
+    if (!localInstalled) return
+    if (needsPackageExport) {
+      setSavePackageOpen(true)
+      return
+    }
+    const text = themeFile(localInstalled.theme)
+    const checked = parseStandaloneThemeFile(text)
+    if (!checked.ok && checked.error.code === 'missing-asset') {
+      setSavePackageOpen(true)
+      return
+    }
     try {
-      const saved = await window.kettu.themes.export(themeFile(installed.theme))
+      const saved = await window.kettu.themes.export(text)
       if (saved) {
         toast(
           t('settings:appearance.theme.exported', {
@@ -277,9 +289,9 @@ export function ThemeListingPage({
   }
 
   const revealInstalled = async () => {
-    if (!installed) return
+    if (!localInstalled) return
     try {
-      await window.kettu.themes.reveal(installed.id)
+      await window.kettu.themes.reveal(localInstalled.id)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -301,8 +313,6 @@ export function ThemeListingPage({
     }
   }
 
-  const localInstalled = !showMultiHost && scope.hostId === null ? installed : undefined
-
   const overflowItems: MenuItem[] = [
     ...(localInstalled
       ? [
@@ -315,7 +325,9 @@ export function ThemeListingPage({
             onSelect: () => void handleCheckUpdates(),
           },
           {
-            label: t('settings:appearance.theme.export'),
+            label: needsPackageExport
+              ? t('marketplace:themes.home.export.savePackage')
+              : t('settings:appearance.theme.export'),
             icon: FileExportIcon,
             onSelect: () => void exportInstalled(),
           },
@@ -327,11 +339,23 @@ export function ThemeListingPage({
             onSelect: () => void revealInstalled(),
           },
           {
-            label: t('settings:appearance.theme.remove'),
+            label: t('settings:appearance.theme.removeImmediate'),
             icon: Delete02Icon,
             danger: true,
             divider: true,
-            onSelect: () => setRemoveOpen(true),
+            onSelect: () => {
+              if (!localInstalled) return
+              void uninstallMarketplaceTheme({
+                id: localInstalled.id,
+                name: localInstalled.theme.name,
+                listingId: listing.id,
+                formatReason,
+                onRemoved: () => {
+                  setSavePackageOpen(false)
+                  if (tab === 'installed') back()
+                },
+              })
+            },
           },
         ]
       : []),
@@ -347,21 +371,6 @@ export function ThemeListingPage({
         ]
       : []),
   ]
-
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    if (batchBusy) return
-    setBatchBusy(true)
-    void runBatchHostInstall(localizedName, targetHosts, hostIds, async (targetScope) => {
-      const res = await installMarketplaceThemeOnHost(targetScope.hostId, listing.id, {
-        use: false,
-      })
-      if (res.status === 'installed') {
-        void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-        return true
-      }
-      return false
-    }).finally(() => setBatchBusy(false))
-  }
 
   return (
     <>
@@ -384,20 +393,6 @@ export function ThemeListingPage({
           <>
             {preview ? (
               <Button disabled>{t('marketplace:row.install')}</Button>
-            ) : showMultiHost ? (
-              <MultiHostInstallAction
-                itemName={localizedName}
-                hosts={targetHosts}
-                summary={multi.summary}
-                busy={batchBusy || action.busy !== null}
-                size="md"
-                heroPrimary
-                allowInstallAllOnline={!action.cloudOff}
-                onInstallHost={(targetHostId) =>
-                  void action.installOnHost(targetHostId, { use: false })
-                }
-                onInstallAllOnline={handleMultiInstallAll}
-              />
             ) : installed ? (
               scope.hostId === null ? (
                 <>
@@ -464,37 +459,6 @@ export function ThemeListingPage({
           </>
         }
       />
-
-      {showMultiHost && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multi.isHostInstalled}
-          isHostBusy={() => batchBusy || action.busy !== null}
-          installedSubtitle={(hostId) =>
-            hostId === null && multi.localInUse
-              ? t('marketplace:multiHost.detail.installedInUse')
-              : t('marketplace:multiHost.detail.installedSimple')
-          }
-          onInstallHost={(targetHostId) => void action.installOnHost(targetHostId, { use: false })}
-          onManageHost={(targetHostId) => {
-            const themeId = multi.themeIdForHost(targetHostId)
-            if (targetHostId === null && themeId) {
-              openMarketplace({
-                item: itemKey({ kind: 'theme', id: themeId }),
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: null,
-              })
-            } else {
-              openMarketplace({
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: targetHostId,
-              })
-            }
-          }}
-        />
-      )}
 
       <ItemFactsStrip facts={facts} />
 
@@ -677,9 +641,15 @@ export function ThemeListingPage({
           <PublisherBox
             name={publisherName}
             verified={listing.official}
+            avatar={
+              listing.official &&
+              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
+                <BrandIcon icon="kettu" size={32} />
+              ) : undefined
+            }
             subtitle={
               listing.official
-                ? `@${listing.handle} · ${t('marketplace:itemPage.officialPublisher')}`
+                ? `@${listing.handle} · ${t('marketplace:itemPage.verifiedPublisher')}`
                 : `@${listing.handle}`
             }
             onOpenPublisher={() =>
@@ -696,41 +666,15 @@ export function ThemeListingPage({
 
       {action.conflictDialog}
 
-      <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-        <AlertDialogContent className={CONFIRM}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('settings:appearance.theme.removeTitle', { name: installed?.theme.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('settings:appearance.theme.removeDescription')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setRemoveOpen(false)
-                if (!installed) return
-                const { id, theme } = installed
-                void window.kettu.themes
-                  .remove(id)
-                  .then(async () => {
-                    receiveThemes(await window.kettu.themes.get())
-                    toast(t('settings:appearance.theme.removed', { name: theme.name }))
-                    if (tab === 'installed') back()
-                  })
-                  .catch((error: unknown) => {
-                    toast(errorMessage(error), undefined, { tone: 'warning' })
-                  })
-              }}
-            >
-              {t('settings:appearance.theme.removeConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {localInstalled && (
+        <SaveThemeDialog
+          key={localInstalled.id}
+          open={savePackageOpen}
+          onOpenChange={setSavePackageOpen}
+          themeId={localInstalled.id}
+          baseTheme={localInstalled.theme}
+        />
+      )}
 
       <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />
     </>

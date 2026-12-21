@@ -1,34 +1,58 @@
 // The parts every listing shares: its frame with Back/breadcrumb, links, and loading/missing states.
 
 import type { ReactNode } from 'react'
-import { ArrowLeft01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowLeft01Icon,
+  LinkSquare02Icon,
+  WifiDisconnected01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { HostAwayAction } from '@renderer/features/shell/host-away-action'
+import { mediumAgo } from '@renderer/lib/format'
+import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostAway } from '@renderer/stores/window-host'
+import { MarketRailToggleButton } from './market-rail'
 
 /**
- * What the page shows of its host, greyed and out of reach while that host is offline, under the
- * notice that says whether it is what was last read.
+ * Notice shown at the top of a Marketplace page when the chosen computer is offline. The computer
+ * stays chosen and pages remain readable while install and write actions are disabled.
  */
 export function MarketAway({ children }: { children: ReactNode }) {
-  const { hostId, useMarketplaceStore } = useHostScope()
-  const away = useHostAway(hostId) !== null
-  const read = useMarketplaceStore(
-    (s) => s.catalog !== null || s.skills !== null || s.plugins !== null,
-  )
+  const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
+  const host = useHostAway(hostId)
+  const now = useNow()
   return (
     <>
-      <WindowHostAway hostId={hostId} read={read} className="mb-4" />
-      <AwayContent away={away}>{children}</AwayContent>
+      {host && (
+        <div role="status" className="mk4-offline-bar">
+          <Icon icon={WifiDisconnected01Icon} size={15} />
+          <span className="mk4-offline-bar__text">
+            {host.lastOnlineAt !== null
+              ? t('computers.offline.barSince', {
+                  name: host.name,
+                  time: mediumAgo(host.lastOnlineAt, now),
+                })
+              : t('computers.offline.bar', { name: host.name })}
+          </span>
+          <HostAwayAction
+            connection={host.connection}
+            hostId={host.id}
+            isWsl={host.wsl !== undefined}
+            className="shrink-0"
+          />
+        </div>
+      )}
+      {children}
     </>
   )
 }
 
-/** A listing's frame: the column and breadcrumb (< Discover / MCP servers), or a custom banner. */
+/** A listing's frame: the column and breadcrumb (< Plugins / Telegram Bot), or a custom banner. */
 export function ListingFrame({
   back,
   label,
@@ -36,20 +60,28 @@ export function ListingFrame({
   onCrumb,
   rise,
   banner,
+  preserveLabel = false,
   children,
 }: {
   back: () => void
   label?: string
-  /** Optional kind segment shown after `/` in the breadcrumb (e.g. "MCP servers", "Skills"). */
+  /** Optional item name segment shown after `/` in the breadcrumb (e.g. "Telegram Bot", "GitHub"). */
   crumb?: string | null
-  /** Clicking the kind segment jumps directly to that kind tab when provided. */
+  /** Clicking the trailing segment when navigable. */
   onCrumb?: () => void
   rise?: boolean
   /** Shown in place of the breadcrumb, with its own way out. */
   banner?: ReactNode
+  /** Keep explicit `label` even if a search query is active in the rail. */
+  preserveLabel?: boolean
   children: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const searching = useMarketplaceStore((s) => s.query.trim().length > 0)
+  const resolvedLabel =
+    searching && !preserveLabel ? t('rail.searchPlaceholder') : (label ?? t('listing.back'))
+
   return (
     <div
       className={
@@ -59,26 +91,29 @@ export function ListingFrame({
       }
     >
       {banner ?? (
-        <nav className="mx-crumb" aria-label={t('listing.breadcrumb')}>
-          <button type="button" className="mx-crumb__btn mx-crumb__btn--back" onClick={back}>
-            <Icon icon={ArrowLeft01Icon} size={14} />
-            <span>{label ?? t('listing.back')}</span>
-          </button>
-          {crumb && (
-            <>
-              <span className="mx-crumb__sep" aria-hidden="true">
-                /
-              </span>
-              {onCrumb ? (
-                <button type="button" className="mx-crumb__btn" onClick={onCrumb}>
-                  {crumb}
-                </button>
-              ) : (
-                <span className="mx-crumb__label">{crumb}</span>
-              )}
-            </>
-          )}
-        </nav>
+        <div className="mx-crumb-row">
+          <MarketRailToggleButton />
+          <nav className="mx-crumb" aria-label={t('listing.breadcrumb')}>
+            <button type="button" className="mx-crumb__btn mx-crumb__btn--back" onClick={back}>
+              <Icon icon={ArrowLeft01Icon} size={14} />
+              <span>{resolvedLabel}</span>
+            </button>
+            {crumb && (
+              <>
+                <span className="mx-crumb__sep" aria-hidden="true">
+                  /
+                </span>
+                {onCrumb ? (
+                  <button type="button" className="mx-crumb__btn" onClick={onCrumb}>
+                    {crumb}
+                  </button>
+                ) : (
+                  <span className="mx-crumb__label">{crumb}</span>
+                )}
+              </>
+            )}
+          </nav>
+        </div>
       )}
       <MarketAway>{children}</MarketAway>
     </div>

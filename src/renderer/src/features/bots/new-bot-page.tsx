@@ -2,7 +2,7 @@
 // and webhooks are added in its settings once the Bot exists.
 
 import { CLOUD_SYNC } from '@shared/yuyu/features'
-import { useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Edit02Icon,
@@ -17,9 +17,9 @@ import {
   type BotAvatarUploadPayload,
   type BotCreateFlowState,
 } from '@shared/bot-create-flow'
+import { normalizeBotHandle, sanitizeBotHandleInput, validateBotHandle } from '@shared/bot-handle'
 import {
   BOT_EXAMPLES,
-  BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   DEFAULT_BOT_LIMITS,
@@ -44,7 +44,11 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { GroupNote } from '@renderer/features/settings/rows'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { back } from '@renderer/app/history'
-import { DEFAULT_BOT_AVATAR, resolveExampleIdentity } from '@renderer/lib/bot-ui-state'
+import {
+  DEFAULT_BOT_AVATAR,
+  formatBotHostError,
+  resolveExampleIdentity,
+} from '@renderer/lib/bot-ui-state'
 import { errorMessage, hasBotOnHost, hostAt, learnBotHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useAgentsStore } from '@renderer/stores/agents'
@@ -59,7 +63,11 @@ import {
   type BotPrefillDraft,
 } from '@renderer/stores/view'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
-import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
+import {
+  AvatarPicker,
+  type PendingAvatarUpload,
+  type PendingPackAvatarSelection,
+} from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotSettingsStyles } from './bot-settings-styles'
 import {
@@ -155,6 +163,9 @@ export default function NewBotPage({
   const { t } = useTranslation('bots')
   const createBot = useBotsStore((s) => s.create)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
+  const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
+  const botsById = useBotsStore((s) => s.byId)
+  const botHomes = useBotsStore((s) => s.homes)
   const targets = useBotTargets(home)
   const servers = useSshServers(home)
   const agents = useBotAgentChoices(home)
@@ -166,13 +177,16 @@ export default function NewBotPage({
     prefill ? prefill.name : start ? t(`examples.${start.id}.name`) : '',
   )
   const [nameTouched, setNameTouched] = useState(Boolean(prefill))
-  const [handle, setHandle] = useState(prefill ? prefill.handle : (start?.defaultHandle ?? ''))
+  const [handle, setHandle] = useState(
+    prefill ? sanitizeBotHandleInput(prefill.handle) : (start?.defaultHandle ?? ''),
+  )
   const [handleTouched, setHandleTouched] = useState(Boolean(prefill))
   const [avatar, setAvatar] = useState<BotAvatarSpec>(
     prefill?.avatar ?? start?.avatar ?? DEFAULT_AVATAR,
   )
   const [avatarTouched, setAvatarTouched] = useState(Boolean(prefill?.avatar))
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
+  const [pendingPack, setPendingPack] = useState<PendingPackAvatarSelection | null>(null)
   const [role, setRole] = useState(
     prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
   )
@@ -184,6 +198,13 @@ export default function NewBotPage({
   const [newLevel, setNewLevel] = useState<BotGrantLevel>(() => exampleLevel(start?.id))
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [serverHandleError, setServerHandleError] = useState<{
+    hostId: string | null
+    handle: string
+    message: string
+  } | null>(null)
+  const handleHintId = useId()
+  const handleInputRef = useRef<HTMLInputElement>(null)
   const savingRef = useRef(false)
   const createFlowRef = useRef<BotCreateFlowState>(INITIAL_BOT_CREATE_FLOW_STATE)
   // New session's default agent on the home host, on its own model, until the user picks another.
@@ -196,8 +217,26 @@ export default function NewBotPage({
   const choice: AgentChoice | null =
     picked ?? (startAgent ? { agentId: startAgent.id, model: null, effort: null } : null)
 
-  const shownHandle = (handle.trim() || slugifyBotHandle(name)).toLowerCase()
-  const handleOk = BOT_HANDLE_RE.test(shownHandle)
+  const rawHandleInput = handleTouched ? handle : handle || slugifyBotHandle(name)
+  const shownHandle = normalizeBotHandle(rawHandleInput)
+  const handleValidation = validateBotHandle(shownHandle, botsById, {
+    hostId: home,
+    homes: botHomes,
+  })
+  const hasActiveHandleCandidate =
+    handleTouched || name.trim().length > 0 || handle.trim().length > 0
+  const activeServerHandleError =
+    serverHandleError &&
+    serverHandleError.hostId === home &&
+    serverHandleError.handle === shownHandle
+      ? serverHandleError.message
+      : null
+  const handleError =
+    handleValidation.status === 'invalid'
+      ? t('errors.invalidHandle')
+      : hasActiveHandleCandidate && handleValidation.status === 'taken'
+        ? t('errors.handleTaken', { handle: shownHandle })
+        : activeServerHandleError
   const homeName = chosenHome.name || t('thisComputer')
   const displayName = name.trim() || t('create.namePlaceholder')
   const places = grants.flatMap((grant, index) =>
@@ -208,8 +247,8 @@ export default function NewBotPage({
   )
   const problem = !name.trim()
     ? t('create.missingName')
-    : !handleOk
-      ? t('create.badHandle')
+    : handleError
+      ? handleError
       : !choice
         ? t('create.noAgent')
         : null
@@ -237,6 +276,7 @@ export default function NewBotPage({
     )
     setName(nextIdentity.name)
     setHandle(nextIdentity.handle)
+    setServerHandleError(null)
     setAvatar(nextIdentity.avatar)
     setRole(spec ? t(`examples.${spec.id}.role`) : '')
     setLimits(spec?.limits ?? DEFAULT_BOT_LIMITS)
@@ -288,8 +328,8 @@ export default function NewBotPage({
               name: name.trim(),
               handle: shownHandle,
               description: summaryOf(role),
-              // An uploaded image is sent once the Bot exists; it starts on the default preset.
-              avatar: avatar.kind === 'image' ? DEFAULT_AVATAR : avatar,
+              // An uploaded or pack avatar is copied once the Bot exists; it starts on the default preset.
+              avatar: avatar.kind === 'image' || avatar.kind === 'pack' ? DEFAULT_AVATAR : avatar,
               agentId: choice.agentId,
               model: choice.model,
               effort: choice.effort,
@@ -306,8 +346,22 @@ export default function NewBotPage({
       })
       createFlowRef.current = outcome.state
       if (outcome.kind === 'create_failed') {
-        toast(errorMessage(outcome.error), undefined, { tone: 'warning' })
+        const { message, descriptor } = formatBotHostError(outcome.error, shownHandle)
+        if (descriptor?.field === 'handle') {
+          setServerHandleError({ hostId: home, handle: shownHandle, message })
+          handleInputRef.current?.focus()
+          handleInputRef.current?.select()
+        }
+        toast(message, undefined, { tone: 'warning' })
         return
+      }
+      if (pendingPack && avatar.kind === 'pack') {
+        await applyPackAvatar(
+          outcome.bot.id,
+          pendingPack.packId,
+          pendingPack.avatarId,
+          pendingPack.palette,
+        ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
       openBot(outcome.bot.id, { replace: true })
       if (outcome.kind === 'avatar_failed' && pendingAvatar) {
@@ -346,7 +400,7 @@ export default function NewBotPage({
                 <BotAvatar
                   avatar={avatar}
                   name={displayName}
-                  imageDataUrl={upload?.previewUrl ?? null}
+                  imageDataUrl={upload?.previewUrl ?? pendingPack?.previewUrl ?? null}
                   size={56}
                 />
                 <span className="kbn-ident__edit" aria-hidden>
@@ -362,14 +416,23 @@ export default function NewBotPage({
                   <AvatarPicker
                     value={avatar}
                     name={name}
+                    hostId={home}
                     pendingUpload={upload}
                     onChange={(next) => {
+                      if (next.kind !== 'pack') setPendingPack(null)
                       setAvatar(next)
+                      setAvatarTouched(true)
+                    }}
+                    onPackSelect={(sel) => {
+                      setPendingPack(sel)
                       setAvatarTouched(true)
                     }}
                     onUploadReady={(next) => {
                       setUpload(next)
-                      if (next) setAvatarTouched(true)
+                      if (next) {
+                        setPendingPack(null)
+                        setAvatarTouched(true)
+                      }
                     }}
                   />
                 </div>
@@ -388,21 +451,32 @@ export default function NewBotPage({
                   const next = e.target.value
                   setName(next)
                   setNameTouched(next.trim().length > 0)
-                  if (!handleTouched) setHandle(slugifyBotHandle(next))
+                  if (!handleTouched) {
+                    setHandle(slugifyBotHandle(next))
+                    setServerHandleError(null)
+                  }
                 }}
               />
               <div className="kbn-ident__meta">
-                <label className="kbn-ident__handle" data-bad={!handleOk || undefined}>
+                <label
+                  className="kbn-ident__handle"
+                  data-bad={handleError !== null || undefined}
+                  title={t('create.handleHint')}
+                >
                   @
                   <input
-                    value={handleTouched ? handle : handle || shownHandle}
+                    ref={handleInputRef}
+                    value={rawHandleInput}
                     maxLength={32}
                     spellCheck={false}
                     autoComplete="off"
                     aria-label={t('create.handleLabel')}
+                    aria-invalid={handleError !== null || undefined}
+                    aria-describedby={handleHintId}
                     onChange={(e) => {
-                      setHandle(e.target.value.toLowerCase())
+                      setHandle(sanitizeBotHandleInput(e.target.value))
                       setHandleTouched(true)
+                      setServerHandleError(null)
                     }}
                   />
                 </label>
@@ -491,6 +565,14 @@ export default function NewBotPage({
                   </>
                 )}
               </div>
+              <p
+                id={handleHintId}
+                className="kbn-ident__hint"
+                data-bad={handleError !== null || undefined}
+                role={handleError ? 'alert' : undefined}
+              >
+                {handleError ?? t('create.handleHint')}
+              </p>
             </div>
           </div>
 
@@ -593,7 +675,12 @@ export default function NewBotPage({
           </div>
 
           <footer className="kbn__foot">
-            <span className="kbn__note">{problem ?? t('create.footNote')}</span>
+            <span
+              className="kbn__note"
+              data-bad={handleError !== null && problem === handleError ? '' : undefined}
+            >
+              {problem ?? t('create.footNote')}
+            </span>
             <Button type="button" variant="secondary" onClick={leave}>
               {t('create.cancel')}
             </Button>

@@ -31,9 +31,11 @@ import {
   antigravityTierMultiple,
   antigravityTierSignIn,
   classifyAntigravityTier,
+  isAntigravityAdminManagedUsage,
   parseAntigravityAcpResetTime,
   parseAntigravityAcpUsage,
   parseAntigravityUsage,
+  pruneFabricatedAntigravityLimits,
   type AntigravityTierCategory,
 } from './vendor-usage/antigravity'
 import { windowParts } from '@shared/plan-limits'
@@ -1123,46 +1125,51 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
     ).toBeNull()
   })
 
-  it('parses Workspace Team quota and Workspace AI Credits JSON replies without 5h/weekly windows', () => {
+  it('omits fabricated 0% limits for bucketless Workspace Team / PAYG summaries while keeping real numeric buckets and balances', () => {
     const now = Date.UTC(2026, 11, 18, 12, 0, 0)
 
-    const teamSummary = parseAntigravityUsage(
-      {
-        status: 'SUCCESS',
-        command: {
-          name: 'usage',
-          data: {
-            groups: [
-              {
-                name: 'Gemini Teams Quota',
-                description: "Your usage draws from your organization's shared quota pool.",
-                buckets: [],
-              },
-            ],
-          },
+    const liveTeamReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description:
+                'Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+              buckets: [],
+            },
+            {
+              name: 'Third-Party Models',
+              description:
+                'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
         },
       },
-      now,
-    )
-    expect(teamSummary).toEqual({
-      limits: [
-        {
-          window: 'gemini_teams_quota_usage',
-          label: 'Usage · Gemini Teams Quota',
-          usedPercent: 0,
-          resetsAt: null,
-          state: 'ok',
-          observedAt: now,
+    }
+    expect(parseAntigravityUsage(liveTeamReply, now)).toEqual({ limits: [], balances: [] })
+    expect(isAntigravityAdminManagedUsage(liveTeamReply)).toBe(true)
+
+    const teamSummaryReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Teams Quota',
+              description: "Your usage draws from your organization's shared quota pool.",
+              buckets: [],
+            },
+          ],
         },
-      ],
-      balances: [],
-    })
-    expect(windowParts(teamSummary!.limits[0]!)).toEqual({
-      provider: null,
-      kind: 'usage',
-      count: null,
-      scope: 'Gemini Teams Quota',
-    })
+      },
+    }
+    expect(parseAntigravityUsage(teamSummaryReply, now)).toEqual({ limits: [], balances: [] })
+    expect(isAntigravityAdminManagedUsage(teamSummaryReply)).toBe(true)
 
     const teamUntimedFraction = parseAntigravityUsage(
       {
@@ -1196,131 +1203,153 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
       ],
       balances: [],
     })
+    expect(windowParts(teamUntimedFraction!.limits[0]!)).toEqual({
+      provider: null,
+      kind: 'usage',
+      count: null,
+      scope: 'Gemini Teams Quota',
+    })
 
-    const workspaceCreditsInfo = parseAntigravityUsage(
-      {
-        status: 'SUCCESS',
-        command: {
-          name: 'usage',
-          data: {
-            groups: [
-              {
-                name: 'Workspace AI Credits',
-                description:
-                  "Usage is billed through your organization's pay-as-you-go AI credits.",
-                buckets: [],
-              },
-            ],
-          },
+    const workspaceCreditsInfoReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Workspace AI Credits',
+              description: "Usage is billed through your organization's pay-as-you-go AI credits.",
+              buckets: [],
+            },
+          ],
         },
       },
-      now,
-    )
-    expect(workspaceCreditsInfo).toEqual({
+    }
+    expect(parseAntigravityUsage(workspaceCreditsInfoReply, now)).toEqual({
+      limits: [],
+      balances: [],
+    })
+    expect(isAntigravityAdminManagedUsage(workspaceCreditsInfoReply)).toBe(true)
+
+    const workspaceCreditsAmountReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Workspace AI Credits',
+              buckets: [{ name: 'Remaining', remaining_amount: 500 }],
+            },
+          ],
+        },
+      },
+    }
+    expect(parseAntigravityUsage(workspaceCreditsAmountReply, now)).toEqual({
+      limits: [],
+      balances: [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
+    })
+    expect(isAntigravityAdminManagedUsage(workspaceCreditsAmountReply)).toBe(false)
+
+    // Top-level administrator-managed description yields no fake 0% limit but flags adminManaged.
+    const topDescriptionReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          description: 'Gemini Teams Quota is managed by your workspace administrator.',
+          groups: [],
+        },
+      },
+    }
+    expect(parseAntigravityUsage(topDescriptionReply, now)).toEqual({ limits: [], balances: [] })
+    expect(isAntigravityAdminManagedUsage(topDescriptionReply)).toBe(true)
+
+    // Bare Third-Party access notice or personal models-only empty group does not match adminManaged.
+    const thirdPartyOnlyReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Third-Party Models',
+              description:
+                'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    }
+    expect(parseAntigravityUsage(thirdPartyOnlyReply, now)).toEqual({ limits: [], balances: [] })
+    expect(isAntigravityAdminManagedUsage(thirdPartyOnlyReply)).toBe(false)
+
+    // Unenabled Third-Party Models with a disabled placeholder bucket is also omitted, while a
+    // sibling Gemini group with real timed buckets stays intact (#7411).
+    const mixedWithUnenabledThirdParty = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Models within this group: Gemini 4 Neon',
+              buckets: [
+                {
+                  window: '5h',
+                  remaining_fraction: 0.9,
+                  reset_time: '2026-12-18T16:00:00Z',
+                },
+              ],
+            },
+            {
+              name: 'Third-Party Models',
+              description:
+                'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [{ name: 'Access', disabled: true }],
+            },
+          ],
+        },
+      },
+    }
+    expect(parseAntigravityUsage(mixedWithUnenabledThirdParty, now)).toEqual({
       limits: [
         {
-          window: 'workspace_ai_credits_usage',
-          label: 'Usage · Workspace AI Credits',
-          usedPercent: 0,
-          resetsAt: null,
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 10,
+          resetsAt: Date.UTC(2026, 11, 18, 16, 0, 0),
           state: 'ok',
           observedAt: now,
+          models: ['Gemini 4 Neon'],
         },
       ],
       balances: [],
     })
+    expect(isAntigravityAdminManagedUsage(mixedWithUnenabledThirdParty)).toBe(false)
 
-    const workspaceCreditsExhausted = parseAntigravityUsage(
-      {
-        status: 'SUCCESS',
-        command: {
-          name: 'usage',
-          data: {
-            groups: [
-              {
-                name: 'Workspace AI Credits',
-                description: 'Your organization is out of prepaid AI credits.',
-                buckets: [],
-              },
-            ],
-          },
+    const emptyPersonalGroupReply = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Models within this group: Gemini 4 Neon',
+              buckets: [],
+            },
+          ],
         },
       },
-      now,
-    )
-    expect(workspaceCreditsExhausted?.limits[0]).toMatchObject({
-      window: 'workspace_ai_credits_usage',
-      usedPercent: 100,
-      resetsAt: null,
-      state: 'reached',
-    })
-
-    const workspaceCreditsAmount = parseAntigravityUsage(
-      {
-        status: 'SUCCESS',
-        command: {
-          name: 'usage',
-          data: {
-            groups: [
-              {
-                name: 'Workspace AI Credits',
-                buckets: [{ name: 'Remaining', remaining_amount: 500 }],
-              },
-            ],
-          },
-        },
-      },
-      now,
-    )
-    expect(workspaceCreditsAmount).toEqual({
+    }
+    expect(parseAntigravityUsage(emptyPersonalGroupReply, now)).toEqual({
       limits: [],
-      balances: [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
+      balances: [],
     })
-
-    // Top-level quota description fallback when groups is empty, and unavailable text stays empty.
-    const topDescription = parseAntigravityUsage(
-      {
-        status: 'SUCCESS',
-        command: {
-          name: 'usage',
-          data: {
-            description: 'Gemini Teams Quota is managed by your workspace administrator.',
-            groups: [],
-          },
-        },
-      },
-      now,
-    )
-    expect(topDescription?.limits).toEqual([
-      {
-        window: 'gemini_teams_quota_usage',
-        label: 'Usage · Gemini Teams Quota',
-        usedPercent: 0,
-        resetsAt: null,
-        state: 'ok',
-        observedAt: now,
-      },
-    ])
-
-    const emptyPersonalGroup = parseAntigravityUsage(
-      {
-        status: 'SUCCESS',
-        command: {
-          name: 'usage',
-          data: {
-            groups: [
-              {
-                name: 'Gemini Models',
-                description: 'Models within this group: Gemini 4 Neon',
-                buckets: [],
-              },
-            ],
-          },
-        },
-      },
-      now,
-    )
-    expect(emptyPersonalGroup).toEqual({ limits: [], balances: [] })
+    expect(isAntigravityAdminManagedUsage(emptyPersonalGroupReply)).toBe(false)
 
     // Personal and Enterprise timed replies remain unchanged.
     const timed = parseAntigravityUsage(
@@ -1377,7 +1406,7 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
     })
   })
 
-  it('parses Workspace Team quota and Workspace AI Credits from agy acp /usage markdown', () => {
+  it('omits fabricated 0% limits for prose-only Workspace ACP /usage markdown while keeping balances and percentages', () => {
     const now = Date.UTC(2026, 11, 18, 12, 0, 0)
 
     const teamMarkdown = [
@@ -1390,22 +1419,11 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
     ].join('\n')
     const teamParsed = parseAntigravityAcpUsage(teamMarkdown, now)
     expect(teamParsed).toEqual({
-      usage: {
-        limits: [
-          {
-            window: 'gemini_teams_quota_usage',
-            label: 'Usage · Gemini Teams Quota',
-            usedPercent: 0,
-            resetsAt: null,
-            state: 'ok',
-            observedAt: now,
-          },
-        ],
-        balances: [],
-      },
+      usage: { limits: [], balances: [] },
       context: { used: 1200, size: 1048576 },
       totalTokens: 1200,
       hasQuotaSection: true,
+      adminManaged: true,
     })
 
     const creditsMarkdown = [
@@ -1413,18 +1431,12 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
       "- **Workspace AI Credits**: Usage is billed through your organization's pay-as-you-go AI credits.",
     ].join('\n')
     const creditsParsed = parseAntigravityAcpUsage(creditsMarkdown, now)
-    expect(creditsParsed?.usage).toEqual({
-      limits: [
-        {
-          window: 'workspace_ai_credits_usage',
-          label: 'Usage · Workspace AI Credits',
-          usedPercent: 0,
-          resetsAt: null,
-          state: 'ok',
-          observedAt: now,
-        },
-      ],
-      balances: [],
+    expect(creditsParsed).toEqual({
+      usage: { limits: [], balances: [] },
+      context: null,
+      totalTokens: null,
+      hasQuotaSection: true,
+      adminManaged: true,
     })
 
     const creditsAmountMarkdown = [
@@ -1469,6 +1481,109 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
         now,
       )
       expect(errParsed?.usage).toEqual({ limits: [], balances: [] })
+      expect(errParsed?.adminManaged).toBeUndefined()
     }
+
+    // Live Workspace Team Standard ACP /usage markdown with both Gemini Models (admin-managed) and
+    // unenabled Third-Party Models never fabricates 0% or 100% limits (#7411).
+    const liveWorkspaceInline = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '- Total tokens: 2,048',
+      '',
+      '### Quota',
+      '- **Gemini Models**: Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+      '- **Third-Party Models**: Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+    ].join('\n')
+    expect(parseAntigravityAcpUsage(liveWorkspaceInline, now)).toEqual({
+      usage: { limits: [], balances: [] },
+      context: { used: 2048, size: 1048576 },
+      totalTokens: 2048,
+      hasQuotaSection: true,
+      adminManaged: true,
+    })
+
+    // Indented prose bullets and key-value notices under group headings preserve adminManaged and
+    // ignore not-included Third-Party Models even if they mention "disabled" or percentages (#7411).
+    const liveWorkspaceIndented = [
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+      '- **Third-Party Models**',
+      '  - Access: Not included in base quota. Disabled by administrator. Contact your administrator for access.',
+    ].join('\n')
+    expect(parseAntigravityAcpUsage(liveWorkspaceIndented, now)).toEqual({
+      usage: { limits: [], balances: [] },
+      context: null,
+      totalTokens: null,
+      hasQuotaSection: true,
+      adminManaged: true,
+    })
+
+    const unenabledThirdPartyOnly = [
+      '### Quota',
+      '- **Third-Party Models**: Not included in base quota (0% included). Usage is billed pay-as-you-go. Contact your administrator for access.',
+    ].join('\n')
+    expect(parseAntigravityAcpUsage(unenabledThirdPartyOnly, now)).toBeNull()
+  })
+
+  it('prunes legacy persisted fabricated 0% Workspace Team limits while keeping real timed and numeric buckets (#7411)', () => {
+    const now = Date.UTC(2026, 11, 18, 12, 0, 0)
+    const kept = pruneFabricatedAntigravityLimits([
+      {
+        window: 'gemini_models_usage',
+        label: 'Usage · Gemini Models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'third_party_models_usage',
+        label: 'Usage · Third-Party Models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'gemini_teams_quota_usage',
+        label: 'Usage · Gemini Teams Quota',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 15,
+        resetsAt: now + 3 * 24 * 3600_000,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'gemini_teams_quota_usage',
+        label: 'Usage · Gemini Teams Quota',
+        usedPercent: 25,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+        models: ['Gemini 4 Neon'],
+      },
+    ])
+    expect(kept.map((limit) => `${limit.window}:${limit.usedPercent}`)).toEqual([
+      'five_hour_gemini_models:0',
+      'seven_day_gemini_models:15',
+      'gemini_teams_quota_usage:25',
+    ])
   })
 })

@@ -151,7 +151,7 @@ function linkRow(
           name={text.name}
           onOpen={() => openSettingsItem(page, target.id)}
         >
-          {text.description && <ItemLine>{text.description}</ItemLine>}
+          {text.description && <ItemLine wrap>{text.description}</ItemLine>}
         </ItemRow>
       )
     },
@@ -389,7 +389,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(cloudOff ? [] : without(account, ['storage'])),
         ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
         ...(cloudOff ? [] : edge(account, 'footer')),
-        ...take(general, ['cloud', 'other-connections']),
+        ...take(general, ['cloud', 'marketplace-catalog', 'other-connections']),
         ...(showSync
           ? [
               linkRow(

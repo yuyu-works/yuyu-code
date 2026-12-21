@@ -3,13 +3,14 @@
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
 import { CLOUD_SYNC } from '@shared/yuyu/features'
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
   AtIcon,
   Cancel01Icon,
   CloudUploadIcon,
+  DashboardSpeed02Icon,
   InformationCircleIcon,
   LayoutLeftIcon,
   Link01Icon,
@@ -22,6 +23,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
+import {
+  shouldLandAfterPluginInstall,
+  type PluginInstallMeta,
+  type PluginInstallStay,
+} from '@shared/marketplace-computers'
 import {
   settingTitle,
   type InstalledYuyuPlugin,
@@ -50,7 +56,16 @@ import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
-import { applyHeldUpdate, declineHeldUpdate, discardPlan, installPlan } from './plugin-actions'
+import { useInstallFailures } from './computer-failures'
+import { pluginKeyOf } from './computer-things'
+import {
+  applyHeldUpdate,
+  declineHeldUpdate,
+  discardPlan,
+  installPlan,
+  uninstallPlugin,
+} from './plugin-actions'
+import { useMarketplaceScopeInfo } from './multi-host'
 import { DeclarationChanges, Group, Line, PermissionLine, PluginAccess } from './plugin-consent'
 import { pluginSourceLabel } from './plugin-consent-model'
 import { landOnPlugin } from './plugin-landing'
@@ -68,11 +83,7 @@ import { ItemTile } from './tiles'
 export { Group, Line, PermissionLine } from './plugin-consent'
 
 /** What a caller knows of a plugin that its package does not say. */
-export interface PluginMeta {
-  /** The listing's publisher, for a plugin from the Kettu Marketplace. */
-  publisher?: string
-  official?: boolean
-}
+export type PluginMeta = PluginInstallMeta
 
 /** The install in progress that the consent card draws, and what it asks of its owner. */
 export interface PluginInstall {
@@ -81,7 +92,10 @@ export interface PluginInstall {
     options?: {
       scope?: HostScope
       meta?: PluginMeta
+      /** Keeps the current page open instead of opening the plugin's page after installing. */
+      stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledYuyuPlugin) => void
+      onClose?: () => void
     },
   ) => Promise<boolean>
   dialogs: ReactNode
@@ -225,6 +239,19 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
+  if (contents.quotaSource) {
+    const locale = currentLocale()
+    const qs = contents.quotaSource
+    const title = languageText(qs.title, locale) || qs.id
+    lines.push(
+      <Line
+        key="quotaSource"
+        icon={DashboardSpeed02Icon}
+        title={t('plugin.holds.quotaSource', { title })}
+        note={t('plugin.holds.quotaSourceNote')}
+      />,
+    )
+  }
   if (contents.memoryBackend) {
     const locale = currentLocale()
     const mb = contents.memoryBackend
@@ -272,7 +299,7 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
 }
 
 /** The words the card's header gives under the plugin's name. */
-function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null): string {
+function useByline(plan: PluginPlan, meta: PluginMeta, where: string | null): string {
   const { t } = useTranslation('marketplace')
   const { source, contents } = plan
   return [
@@ -280,7 +307,7 @@ function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null
     pluginSourceLabel(source),
     contents.version ?? t('pluginConsent.unknownVersion'),
     source.kind === 'local' ? t('plugin.install.dev') : null,
-    remoteHost,
+    where,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -333,16 +360,26 @@ function ConsentHeader({
 export function PluginConsent({
   plan,
   meta,
+  stay,
   onInstalled,
+  onSettled,
+  onInFlightChange,
   onClose,
 }: {
   plan: PluginPlan
   meta: PluginMeta
+  /** Keeps the current page open instead of opening the plugin's page after installing. */
+  stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledYuyuPlugin) => void
+  /** Called once the initial inspected plan token is consumed or discarded. */
+  onSettled?: () => void
+  /** Reports whether an install request on this consent card is currently in flight. */
+  onInFlightChange?: (inFlight: boolean) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const { contents } = plan
   const name = pluginTitle(contents, currentLocale())
   const [busy, setBusy] = useState(false)
@@ -351,33 +388,67 @@ export function PluginConsent({
   const needsUpgrade = !!plan.platformIssues?.length
   // Past the plugin's newest supported version, updating Kettu cannot help: the plugin must update.
   const tooNew = needsUpgrade && plan.hostTooNew === true
-  const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
-  const byline = useByline(plan, meta, remoteHost)
+  const mountedRef = useRef(true)
+  const stayRef = useRef(stay)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useEffect(() => {
+    stayRef.current = stay
+  }, [stay])
+  const targetHostLabel =
+    hasMultipleComputers || scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+  const byline = useByline(plan, meta, targetHostLabel)
+
+  const releaseInitialPlan = () => {
+    if (done.current) return
+    done.current = true
+    onSettled?.()
+    discardPlan(scope, plan.token)
+  }
 
   const close = () => {
     // A card closed without installing gives the held package back.
-    if (!done.current) discardPlan(scope, plan.token)
+    releaseInitialPlan()
     onClose()
   }
   const install = async () => {
     if (busy || needsUpgrade || plan.blocked !== null) return
     setBusy(true)
+    onInFlightChange?.(true)
     setError(null)
     try {
       const plugin = await installPlan(scope, plan)
       done.current = true
+      onSettled?.()
+      useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))
+      const land = shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
-      if (remoteHost) {
-        toast(t('multiHost.toast.pluginInstalledOn', { name, host: remoteHost }), undefined, {
+      const undoAction = {
+        label: t('redesign.toast.undo'),
+        onClick: () => void uninstallPlugin(scope, plugin).catch(() => {}),
+      }
+      if (targetHostLabel) {
+        toast(t('multiHost.toast.pluginInstalledOn', { name, host: targetHostLabel }), undoAction, {
           tone: 'success',
         })
+      } else if (!land) {
+        toast(t('plugin.toast.installed', { name }), undoAction, { tone: 'success' })
       }
-      landOnPlugin(plugin, scope.hostId)
+      if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
-      setError(errorMessage(e))
+      if (!mountedRef.current) {
+        releaseInitialPlan()
+      } else {
+        setError(errorMessage(e))
+      }
     } finally {
-      setBusy(false)
+      onInFlightChange?.(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
   return (

@@ -23,7 +23,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import {
   collectBotWorkflowTasks,
   countVisibleRunningBotChats,
@@ -70,11 +69,9 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
-import { botsOn, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useConfigSyncStore } from '@renderer/stores/config-sync'
+import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
-  activeBotSessionsByBotId,
   botWorkTrees,
   sessionTitle,
   useSessionsStore,
@@ -95,11 +92,8 @@ import {
   useViewStore,
   type BotSidebarDensity,
 } from '@renderer/stores/view'
-import {
-  countBotRunningSessions,
-  countHostRunningBots,
-  shouldShowBotsSectionRunningBadge,
-} from './bot-group-model'
+import { countBotRunningSessions, shouldShowBotsSectionRunningBadge } from './bot-group-model'
+import { useHostBots, useHostBotsRunningCount } from './bot-group-hooks'
 import { BotMenuItems, BotSizeMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
 
@@ -137,22 +131,6 @@ const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
   detailed: 44,
 }
 
-/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), ordered by local drag order. */
-function useHostBots(hostId: string | null, away = false): BotView[] {
-  const byId = useBotsStore((s) => s.byId)
-  const homes = useBotsStore((s) => s.homes)
-  const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
-  const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
-  return useMemo(() => {
-    const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
-    const place = (id: string) => {
-      const at = order?.indexOf(id) ?? -1
-      return at < 0 ? Number.MAX_SAFE_INTEGER : at
-    }
-    return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-  }, [byId, homes, hostId, remoteBotBackups, away, order])
-}
-
 /** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
 function moveBot(hostId: string | null, bots: readonly BotView[], from: number, to: number): void {
   const order = bots.map((bot) => bot.id)
@@ -169,39 +147,6 @@ function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boole
     useBotsStore.getState().showChat(botId, unreadState.latestUnreadChatId)
   }
   openBot(botId)
-}
-
-/**
- * 订阅指定主机下所有 Bot 的实时运行会话总数：返回原始数值，仅在运行数真正变化时触发重渲染。
- */
-function useHostBotsRunningCount(hostId: string | null, away: boolean): number {
-  const bots = useBotsStore(useShallow((s) => botsOn(s.byId, s.homes, hostId)))
-  const requestsById = useBotsStore((s) => s.requestsById)
-  const pendingCount = useBotsStore((s) => {
-    if (away) return 0
-    let count = 0
-    for (const bot of bots) {
-      if (bot.paused) continue
-      if (
-        Boolean(s.pendingMain?.[bot.id]) ||
-        botChats(bot).some((chat) => !chat.archived && Boolean(s.pendingChat?.[chat.id]))
-      ) {
-        count++
-      }
-    }
-    return count
-  })
-  const sessionRunning = useSessionsStore(
-    (s) =>
-      countHostRunningBots({
-        bots,
-        sessionsById: s.byId,
-        requestsById,
-        away,
-        activeBotSessionsByBot: activeBotSessionsByBotId(s.byId),
-      }).runningSessions,
-  )
-  return Math.max(sessionRunning, pendingCount)
 }
 
 /**
@@ -380,7 +325,7 @@ export const HostBots = memo(function HostBots({
 })
 
 /** 单台电脑下的 Bot 列表，支持拖拽排序。 */
-function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
+export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
   const density = useViewStore((s) => s.botDensity)
   const movable = !away && bots.length > 1
@@ -527,8 +472,8 @@ const BotRow = memo(function BotRow({
   )
 
   const line = useMemo(
-    () => botRowLine(bot, requests, undefined, liveState),
-    [bot, liveState, requests],
+    () => botRowLine(bot, requests, undefined, liveState, home),
+    [bot, home, liveState, requests],
   )
   const idleSummary = useMemo(
     () => botIdleSummary(bot, openChats, chatSummaries, requests),
@@ -731,7 +676,6 @@ const BotRow = memo(function BotRow({
           </span>
         </span>
         <BotRowSub
-          home={home}
           line={line}
           idleSummary={idleSummary}
           away={away}
@@ -869,7 +813,6 @@ const BotRow = memo(function BotRow({
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
-  home,
   line,
   idleSummary,
   away,
@@ -877,7 +820,6 @@ function BotRowSub({
   unread,
   onOpenNeedsYou,
 }: {
-  home: string | null
   line: BotLine
   idleSummary: BotIdleSummary
   away: boolean
@@ -888,7 +830,9 @@ function BotRowSub({
   const { t } = useTranslation('bots')
   const lineHost =
     line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
-  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
+  // `lineHost.hostId` comes from renderer-stored `BotRequest.targetHostId` (`seenFrom`-translated),
+  // where `null` always means this computer rather than the Bot's remote home host.
+  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
   if (away && homeName) {

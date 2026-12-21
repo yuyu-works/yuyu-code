@@ -456,7 +456,13 @@ export type SyncPutResult =
   | { ok: false; reason: 'etag_mismatch'; currentEtag?: string | null }
   | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
   | { ok: false; reason: 'pro_required' }
-  | { ok: false; reason: 'quota_exceeded'; usedBytes?: number; quotaBytes?: number | null }
+  | {
+      ok: false
+      reason: 'quota_exceeded'
+      usedBytes?: number
+      quotaBytes?: number | null
+      message?: string
+    }
   | { ok: false; reason: 'key_mismatch'; serverKeyId: string | null }
   | { ok: false; reason: 'item_too_large' | 'item_limit' | 'store_full' | 'invalid_request' }
 
@@ -813,6 +819,9 @@ export interface ConfigSyncApi {
   leavePendingReset(pendingResetId: string): Promise<ConfigSyncState>
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
+
+/** Placeholder sync account ID used in local (unauthenticated / cloud-off) mode with self-hosted or plugin backends. */
+export const LOCAL_SYNC_ACCOUNT_ID = '__local__'
 
 /** 官方默认云端密文存储后端 ID。 */
 export const OFFICIAL_SYNC_BACKEND_ID = 'kettu-cloud'

@@ -12,7 +12,7 @@ export type { FigureMood, FigureState } from './paint'
 const TALL: View = { x: -56, y: -100, s: 624 }
 
 /** The state's mark in the tile's top-left corner, for 28 and 30 px avatars, which draw no props. */
-function Mark({ state }: { state: FigureState }) {
+export function Mark({ state }: { state: FigureState }) {
   if (state === 'working') {
     return (
       <span className="kbf-mark kbf-mark--run">

@@ -7,6 +7,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import type {
+  AvatarPackState,
+  MarketAvatarPackAsset,
+  MarketAvatarPackSummary,
+} from '@shared/avatar-packs'
 import {
   mergeCommunityLocales,
   workflowLocalesToMarket,
@@ -58,7 +63,13 @@ const SHA256 = /^[0-9a-f]{64}$/
 const PARTIAL = '.partial-'
 
 type WorkflowSummary = Pick<Workflow, 'name' | 'description' | 'when' | 'locales'> & {
-  steps: Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>[]
+  steps: (Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'> &
+    Partial<
+      Pick<
+        WorkflowStep,
+        'mode' | 'output' | 'role' | 'permission' | 'allowedPaths' | 'host' | 'project'
+      >
+    >)[]
 }
 
 export type WorkflowCatalog = {
@@ -173,6 +184,8 @@ export interface CommunityDeps {
   log: LogFn
   /** The host's Kettu account, while it is signed in with Kettu's services on. */
   account(): MarketAccount | null
+  /** Whether the public Kettu Marketplace catalog may be queried (defaults to true). */
+  catalogEnabled?(): boolean
   /** Makes an API call through main or the daemon; throws `MarketCallError`. */
   call<K extends MarketCall['kind']>(
     call: Extract<MarketCall, { kind: K }>,
@@ -193,6 +206,8 @@ export interface CommunityDeps {
   icon?(icon: MarketIcon | null | undefined): Promise<string | null>
   /** A theme listing's preview image as a data URL, checked; rectangular dimensions allowed. */
   themeImage?(image: MarketIcon | null | undefined): Promise<string | null>
+  /** A Bot avatar pack sample asset (PNG, WebP, or sanitized SVG) as a checked data URL. */
+  avatarAsset?(asset: MarketAvatarPackAsset | null | undefined): Promise<string | null>
   now?: () => number
 }
 
@@ -251,6 +266,9 @@ function itemOf(listing: MarketListing): CommunityItem {
     ...(listing.kind === 'workflow' ? flowOf(listing) : {}),
     ...(listing.kind === 'agent-plugin' && listing.adds ? { adds: listing.adds } : {}),
     ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
+    ...(listing.kind === 'avatar-pack' && listing.avatarPack
+      ? { avatarPack: listing.avatarPack }
+      : {}),
   }
 }
 
@@ -268,6 +286,10 @@ function mineItem(listing: MineListing): CommunityItem {
     version: listing.current,
     installs: null,
     updatedAt: listing.updatedAt,
+    ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
+    ...(listing.kind === 'avatar-pack' && listing.avatarPack
+      ? { avatarPack: listing.avatarPack }
+      : {}),
   }
 }
 
@@ -344,6 +366,18 @@ export class MarketCommunityService {
     this.now = deps.now ?? Date.now
   }
 
+  private isCatalogEnabled(): boolean {
+    return this.deps.catalogEnabled ? this.deps.catalogEnabled() : true
+  }
+
+  /** Drops cached catalog pages, workflow summaries, and standings (e.g. when the catalog toggle changes). */
+  clearCache(): void {
+    this.directories.clear()
+    this.workflowCatalog = null
+    this.workflowSummaries.clear()
+    this.standings.clear()
+  }
+
   /**
    * A page of the public listings, and on the first one the account's own Only me listings, each
    * matching `q` and of `kind` when given; read again after five minutes or on `refresh`.
@@ -360,6 +394,9 @@ export class MarketCommunityService {
     },
     refresh = false,
   ): Promise<CommunityDirectory> {
+    if (!this.isCatalogEnabled()) {
+      return { signedIn: false, items: [], next: null, yours: [], error: null }
+    }
     const account = this.deps.account()
     const signedIn = account !== null
     // Legacy harness plugins (`plugin`) are never listed or installable.
@@ -410,12 +447,12 @@ export class MarketCommunityService {
     ) {
       return { signedIn: false, items: [], next: null, yours: [], error: null }
     }
-    // Services that have not added kind=theme yet answer 400; show the normal empty state.
-    const unsupportedThemeKind =
-      query.kind === 'theme' &&
+    // Services that have not added kind=theme or kind=avatar-pack yet answer 400; show empty state.
+    const unsupportedOptionalKind =
+      (query.kind === 'theme' || query.kind === 'avatar-pack') &&
       pageFailure instanceof MarketCallError &&
       (pageFailure.failure.status === 400 || pageFailure.failure.code === 'invalid')
-    const reason = unsupportedThemeKind ? mineFailure : (pageFailure ?? mineFailure)
+    const reason = unsupportedOptionalKind ? mineFailure : (pageFailure ?? mineFailure)
     const items =
       page.status === 'fulfilled'
         ? await this.withIcons(
@@ -435,15 +472,23 @@ export class MarketCommunityService {
                   listing.current !== null &&
                   listing.takenDown === null,
               )
-              .map((listing) => [mineItem(listing), listing.icon, null] as const)
+              .map((listing) => [mineItem(listing), listing.icon, listing.theme?.image] as const)
               .filter(([item]) => (query.kind ? item.kind === query.kind : true))
               .filter(([item]) => matchesQuery(item, query.q ?? '')),
           )
         : []
+    const total =
+      page.status === 'fulfilled' &&
+      typeof page.value.total === 'number' &&
+      Number.isInteger(page.value.total) &&
+      page.value.total >= 0
+        ? page.value.total
+        : null
     const result: CommunityDirectory = {
       signedIn,
       items,
       next: page.status === 'fulfilled' ? page.value.next : null,
+      ...(total !== null ? { total } : {}),
       yours,
       error: reason ? (reason as Error).message : null,
     }
@@ -475,6 +520,10 @@ export class MarketCommunityService {
         if (item.kind === 'theme') {
           const themeImage = await this.themeImageOf(themeImg)
           return themeImage !== null ? { ...item, themeImage } : item
+        }
+        if (item.kind === 'avatar-pack') {
+          const avatarPackPreviews = await this.avatarPackPreviewsOf(item.avatarPack)
+          return avatarPackPreviews ? { ...item, avatarPackPreviews } : item
         }
         return item
       }),
@@ -528,8 +577,31 @@ export class MarketCommunityService {
     return image && this.deps.themeImage ? this.deps.themeImage(image) : null
   }
 
+  private async avatarPackPreviewsOf(
+    summary: MarketAvatarPackSummary | undefined,
+  ): Promise<Record<string, Partial<Record<AvatarPackState, string>>> | undefined> {
+    const loadAsset = this.deps.avatarAsset
+    if (!summary || !loadAsset || summary.sample.length === 0) return undefined
+    const entries = await Promise.all(
+      summary.sample.slice(0, 4).map(async (sample) => {
+        const idle = sample.states.idle
+        if (!idle) return null
+        const dataUrl = await loadAsset(idle)
+        return dataUrl ? ([sample.id, { idle: dataUrl }] as const) : null
+      }),
+    )
+    const out: Record<string, Partial<Record<AvatarPackState, string>>> = {}
+    for (const entry of entries) {
+      if (entry) out[entry[0]] = entry[1]
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+  }
+
   /** The whole public workflow catalog, with no search text or private listings. */
   async publicWorkflows(): Promise<WorkflowCatalog> {
+    if (!this.isCatalogEnabled()) {
+      return { status: 'signed_out', items: [] }
+    }
     const email = this.deps.account()?.email ?? ''
     let cached = this.workflowCatalog
     if (!cached || cached.email !== email || cached.expires <= this.now()) {
@@ -616,7 +688,35 @@ export class MarketCommunityService {
           description,
           when,
           locales,
-          steps: steps.map(({ id, name, by, youReview }) => ({ id, name, by, youReview })),
+          steps: steps.map(
+            ({
+              id,
+              name,
+              by,
+              youReview,
+              mode,
+              output,
+              role,
+              permission,
+              allowedPaths,
+              host,
+              project,
+            }) => ({
+              id,
+              name,
+              by,
+              youReview,
+              ...(mode !== undefined ? { mode } : {}),
+              ...(output !== undefined ? { output } : {}),
+              ...(role !== undefined ? { role } : {}),
+              ...(permission !== undefined ? { permission } : {}),
+              ...(allowedPaths && allowedPaths.length > 0
+                ? { allowedPaths: [...allowedPaths] }
+                : {}),
+              ...(host !== undefined ? { host } : {}),
+              ...(project !== undefined ? { project } : {}),
+            }),
+          ),
         }
       })
       .catch((error: unknown) => {
@@ -657,6 +757,10 @@ export class MarketCommunityService {
     const icon = listing.kind === 'agent-plugin' ? await this.iconOf(listing.icon) : null
     const themeImage =
       listing.kind === 'theme' ? await this.themeImageOf(listing.theme?.image) : null
+    const avatarPackPreviews =
+      listing.kind === 'avatar-pack'
+        ? await this.avatarPackPreviewsOf(listing.avatarPack)
+        : undefined
     return {
       state: 'listed',
       listing,
@@ -664,6 +768,7 @@ export class MarketCommunityService {
       bundle,
       icon,
       ...(themeImage !== null ? { themeImage } : {}),
+      ...(avatarPackPreviews ? { avatarPackPreviews } : {}),
     }
   }
 
@@ -687,6 +792,9 @@ export class MarketCommunityService {
     version: string,
     options?: { anonymousNotFoundAsAuth?: boolean },
   ): Promise<string | null> {
+    if (!this.isCatalogEnabled()) {
+      throw new HostError('auth_required', t('marketCommunity.signedOut'))
+    }
     if (!LISTING_ID.test(id) || !VERSION.test(version)) {
       throw refuse(t('marketCommunity.notListing'))
     }
@@ -823,6 +931,7 @@ export class MarketCommunityService {
   /** Where each item installed from the Kettu Marketplace stands with its listing. */
   async installed(refresh = false): Promise<CommunityInstalled> {
     const standings: Record<string, CommunityStanding> = {}
+    if (!this.isCatalogEnabled()) return { plugins: [], standings }
     const themeIds = await readThemeMarketplaceIds(this.deps.userDataPath)
     const ids = [...new Set([...this.deps.kept(), ...themeIds])]
     if (ids.length === 0) return { plugins: [], standings }
@@ -930,6 +1039,9 @@ export class MarketCommunityService {
     id: string,
     anonymousPrivateOrMissingAsAuth = false,
   ): Promise<{ state: 'listed'; listing: MarketListing } | { state: 'taken-down' | 'gone' }> {
+    if (!this.isCatalogEnabled()) {
+      throw new HostError('auth_required', t('marketCommunity.signedOut'))
+    }
     if (!LISTING_ID.test(id)) throw refuse(t('marketCommunity.notListing'))
     let listing: MarketListing
     try {

@@ -26,6 +26,7 @@ import {
   type PluginStatus,
 } from '@shared/plugin-host'
 import { hasPermission } from '@shared/plugins'
+import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
 import { missingPermission, optionalPermission, type PluginApiCall } from './call'
@@ -571,9 +572,10 @@ export class PluginHostClient {
     const fail = (error: PluginCallFailure): void =>
       port.send({ type: 'function-result', callId, error })
     const functions = this.options.functions
+    const plugin = this.plugins.get(pluginId)
     if (
       !isPluginId(pluginId) ||
-      !this.plugins.has(pluginId) ||
+      !plugin ||
       typeof name !== 'string' ||
       !Array.isArray(args) ||
       !Object.hasOwn(functions, name)
@@ -610,6 +612,7 @@ export class PluginHostClient {
         })
       return
     }
+    const syncBackend = hasSyncBackendActivation(plugin.activation)
     const missing = missingPermission(call.permission, permissions)
     if (missing !== null) {
       const denied = `"${name}" needs the permission "${missing}", which this plugin does not have`
@@ -623,7 +626,9 @@ export class PluginHostClient {
     let timer: ReturnType<typeof setTimeout> | undefined
     const waitMs = pluginCallWaitMs(name, args)
     Promise.race([
-      Promise.resolve().then(() => call.run({ pluginId, permissions }, args)),
+      Promise.resolve().then(() =>
+        call.run({ pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) }, args),
+      ),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new PluginCallError('timeout', `timed out after ${waitMs}ms`)),

@@ -28,16 +28,20 @@ import {
 } from '@shared/remote/discovery'
 import {
   isHostRelayRoute,
+  isWslStartupMode,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
   type AddConfirmation,
+  parseWslDistroName,
   type HostPairStart,
   type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
+  type WslManageAction,
+  type WslManageResult,
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import {
@@ -60,6 +64,7 @@ import { isTwoWayTarget } from '@shared/remote/two-way'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
+  BROWSER_DIALOG_LIMITS,
   BROWSER_FIND_TEXT_MAX_CHARS,
   DRAFT_BROWSER_SESSION_MAX_CHARS,
   isBrowserDevToolsMode,
@@ -79,7 +84,7 @@ import {
   normalizeExtensionVersion,
   type BrowserExtensionDownloadTarget,
 } from '@shared/browser-extension-updates'
-import { isAgentId } from '@shared/agents'
+import { isAgentId, isRetiredHarness } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
   isNotificationSoundPreset,
@@ -136,7 +141,9 @@ import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
 import type { SignIns } from './browser/signins/service'
 import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/signins/validate'
+import { flushAppIconSync, getMacBundleIconStatus } from './app-icon'
 import { defaultBrowser } from './default-browser'
+import { readMacDockIconStatus } from './mac-dock-status'
 import { debugStatus, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
@@ -148,7 +155,7 @@ import {
   type AdminStorage,
 } from './host-admin'
 import { t } from './i18n'
-import { loginItemStatus } from './login-item'
+import { applyLoginItemChange, loginItemStatus } from './login-item'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
@@ -159,11 +166,15 @@ import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
-import { openLocalFile } from './open-file'
+import { openLocalFile, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
-import { assertSafeScratchRootOnDisk } from './settings-schema'
+import {
+  assertSafeScratchRootOnDisk,
+  mergeSettings,
+  validateSettingsPatch,
+} from './settings-schema'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
@@ -173,6 +184,7 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import { listWslDistros } from './wsl-distros'
 import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
@@ -444,7 +456,8 @@ function on<C extends keyof IpcSendContract>(
 }
 
 function harnessId(value: unknown): HarnessId {
-  if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
+  if (!isHarnessId(value) || isRetiredHarness(value))
+    throw new Error(`Unknown harness "${String(value)}"`)
   return value
 }
 
@@ -742,6 +755,33 @@ function originDecision(value: unknown): BrowserOriginDecision {
   return value
 }
 
+/** Positive integer dialog id issued by main for a pending JavaScript dialog. */
+export function browserDialogId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser dialog id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Positive integer id issued by main for a pending TLS certificate error. */
+export function browserCertErrorId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser certificate error id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Optional prompt text submitted by the user for a `window.prompt()` dialog. */
+export function browserDialogPromptText(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > BROWSER_DIALOG_LIMITS.promptText) {
+    throw new Error(
+      `A browser dialog prompt must be a string of at most ${BROWSER_DIALOG_LIMITS.promptText} characters`,
+    )
+  }
+  return value
+}
+
 /** A path to reveal in the file manager: untrusted input from the renderer. */
 export function absolutePath(
   value: unknown,
@@ -983,6 +1023,11 @@ export function registerIpcHandlers({
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
+  handle('app:dock-icon-status', 0, () => readMacDockIconStatus())
+  handle('app:bundle-icon-status', 0, async () => {
+    await flushAppIconSync()
+    return getMacBundleIconStatus()
+  })
   handle('app:capture-rect', 1, async ({ window, event }, value) => {
     const rect = pageRect(value)
     if (!window) return null
@@ -1018,17 +1063,13 @@ export function registerIpcHandlers({
     ),
   )
   handle('settings:update', 1, async (_, patch) => {
-    const scratchRoot =
-      typeof patch === 'object' &&
-      patch !== null &&
-      !Array.isArray(patch) &&
-      typeof (patch as Record<string, unknown>).general === 'object' &&
-      (patch as Record<string, unknown>).general !== null &&
-      !Array.isArray((patch as Record<string, unknown>).general)
-        ? ((patch as Record<string, unknown>).general as Record<string, unknown>).scratchRoot
-        : undefined
-    if (typeof scratchRoot === 'string') {
-      await assertSafeScratchRootOnDisk(scratchRoot)
+    const validated = validateSettingsPatch(patch)
+    mergeSettings(settings.get(), validated)
+    if (typeof validated.general?.scratchRoot === 'string') {
+      await assertSafeScratchRootOnDisk(validated.general.scratchRoot)
+    }
+    if (validated.general?.openAtLogin !== undefined) {
+      await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
     actionLog.info('settings.update', { patch })
@@ -1048,6 +1089,7 @@ export function registerIpcHandlers({
   handle('login-item:status', 0, () => loginItemStatus())
 
   handle('themes:get', 0, () => themes.refresh())
+  handle('themes:refresh', 0, () => themes.refresh({ force: true }))
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
   handle('themes:install-folder', 0, ({ window }) => installThemeFolder(themes, window))
   handle('themes:replace', 1, (_, token) => themes.replace(token))
@@ -1377,11 +1419,14 @@ export function registerIpcHandlers({
   })
 
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
-  handle('shell:show-item', 1, (_, target) => {
+  handle('shell:show-item', 2, (_, target, withinRoot) => {
+    if (withinRoot !== undefined) return showLocalItem(target, { withinRoot })
     shell.showItemInFolder(absolutePath(target))
   })
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
-  handle('shell:open-file', 1, (_, target) => openLocalFile(target))
+  handle('shell:open-file', 2, (_, target, withinRoot) =>
+    openLocalFile(target, withinRoot !== undefined ? { withinRoot } : undefined),
+  )
 
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
   handle('editors:list', 0, () => editors.list())
@@ -1501,11 +1546,12 @@ export function registerIpcHandlers({
   handle('sharing:refresh', 0, () => sharing.refresh())
   handle('sharing:connect', 2, (_, token, accountId) => sharing.connect(token, accountId))
   handle('sharing:remove', 0, () => sharing.remove())
-  handle('sharing:publish', 4, (_, id, version, target, access) =>
-    sharing.publish(id, version, target, access),
+  handle('sharing:publish', 5, (_, id, version, target, access, code) =>
+    sharing.publish(id, version, target, access, code),
   )
   handle('sharing:update', 2, (_, id, version) => sharing.update(id, version))
-  handle('sharing:set-access', 2, (_, id, access) => sharing.setAccess(id, access))
+  handle('sharing:set-access', 3, (_, id, access, code) => sharing.setAccess(id, access, code))
+  handle('sharing:set-code', 2, (_, id, code) => sharing.setCode(id, code))
   handle('sharing:new-code', 1, (_, id) => sharing.newCode(id))
   handle('sharing:open-link', 1, (_, id) => sharing.openLink(id))
   handle('sharing:visitors', 1, (_, id) => sharing.visitors(id))
@@ -2186,6 +2232,33 @@ export function registerIpcHandlers({
     if (typeof data !== 'boolean') throw new Error('"hosts:uninstall" takes whether to delete data')
     return manageSsh(id, { kind: 'uninstall', data })
   })
+  handle('hosts:wsl-distros', 0, () => listWslDistros({ known: remoteHost.hosts ?? [] }))
+  handle('hosts:add-wsl', 2, async (caller, distroValue, startupValue): Promise<HostPairStart> => {
+    const distro = parseWslDistroName(distroValue)
+    if (!distro) return { kind: 'invalid' }
+    const startup = isWslStartupMode(startupValue) ? startupValue : 'on_launch'
+    const add = beginAdd(caller, 'hosts:add-wsl')
+    if (!(await add.confirm('ssh', distro)) || !add.active()) return { kind: 'unavailable' }
+    const model = await computerModel()
+    return pairFor(add, (listener) => remoteHost.addWslHost(distro, startup, model, listener))
+  })
+  const manageWsl = (id: unknown, action: WslManageAction): Promise<WslManageResult> =>
+    remoteHost.manageWslHost(hostIdArg(id), action)
+  handle('hosts:update-wsl', 1, (_, id) => manageWsl(id, { kind: 'update' }))
+  handle('hosts:wake-wsl', 1, (_, id) => manageWsl(id, { kind: 'wake' }))
+  handle('hosts:disconnect-wsl', 1, (_, id) => manageWsl(id, { kind: 'disconnect' }))
+  handle('hosts:set-wsl-startup', 2, (_, id, startup) => {
+    if (!isWslStartupMode(startup)) {
+      throw new Error('"hosts:set-wsl-startup" takes a WSL startup mode')
+    }
+    return manageWsl(id, { kind: 'startup', startup })
+  })
+  handle('hosts:uninstall-wsl', 2, (_, id, data) => {
+    if (typeof data !== 'boolean') {
+      throw new Error('"hosts:uninstall-wsl" takes whether to delete data')
+    }
+    return manageWsl(id, { kind: 'uninstall', data })
+  })
 
   handle('browser:show', 3, (_, id, agent, readOnly) => {
     if (typeof readOnly !== 'boolean')
@@ -2314,6 +2387,28 @@ export function registerIpcHandlers({
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return
     browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
+  })
+  handle('browser:answer-dialog', 4, (_, id, dialogId, accept, promptText) => {
+    const page = sessionId(id)
+    if (typeof accept !== 'boolean') {
+      throw new Error('"browser:answer-dialog" takes whether the dialog was accepted')
+    }
+    const idNum = browserDialogId(dialogId)
+    const text = browserDialogPromptText(promptText)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerDialog(page, idNum, accept, text)
+  })
+  handle('browser:accept-cert-error', 2, (_, id, certErrorId) => {
+    const page = sessionId(id)
+    const errorId = browserCertErrorId(certErrorId)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.acceptCertError(page, errorId)
+  })
+  handle('browser:revoke-cert-exception', 2, (_, id, origin) => {
+    const page = sessionId(id)
+    const target = browserOrigin(origin)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.revokeCertException(page, target)
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('shortcuts:global-status', 0, () => globalShortcut.status())

@@ -3459,8 +3459,13 @@ export class ConfigSyncManager {
     for (const outcome of result?.deletes ?? []) {
       const key = itemKey(outcome.domain, outcome.itemId)
       const previous = incoming.touched.get(key)
-      if (outcome.status === 'applied' || !previous) continue
-      if (outcome.reason !== 'single_host_local_owner') continue
+      if (outcome.status === 'applied') continue
+      if (outcome.reason !== 'single_host_local_owner') {
+        const entry = state.items[key]
+        if (entry?.record.deleted) this.postpone(round, incoming, key, entry)
+        continue
+      }
+      if (!previous) continue
       state.lamport += 1
       state.items[key] = {
         ...previous,
@@ -5177,6 +5182,10 @@ export class ConfigSyncManager {
         case 'key_mismatch':
           return this.keyMismatch(round)
         case 'quota_exceeded':
+          if (typeof result.usedBytes === 'number' && result.usedBytes >= 0)
+            state.usedBytes = result.usedBytes
+          if (typeof result.quotaBytes === 'number' && result.quotaBytes >= 0)
+            state.quotaBytes = result.quotaBytes
           limits.all = 'quota'
           break
         case 'store_full':

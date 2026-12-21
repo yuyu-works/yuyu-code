@@ -39,6 +39,7 @@ import {
   parseLocales,
   parseMemoryBackend,
   parseMentions,
+  parseQuotaSource,
   parseSyncBackend,
   parseTags,
   parseViews,
@@ -86,7 +87,12 @@ export interface PluginRecord {
   skipped: PluginSkippedSkill[]
   /** The skills and servers that were on when the plugin was turned off, turned on again with it. */
   wasOn: string[]
-  previous: { dir: string; version: string | null; revision: string | null } | null
+  previous: {
+    dir: string
+    version: string | null
+    revision: string | null
+    automatic?: boolean
+  } | null
   held: PluginHeldUpdate | null
   availableUpdate?: PluginAvailableUpdate | null
   /** The revision the user declined or rolled back from, which no check installs again. */
@@ -290,6 +296,16 @@ function memoryBackendOf(value: unknown): PluginContents['memoryBackend'] {
   }
 }
 
+/** Deserializes a stored external quota source declaration; falls back to null on invalid data. */
+function quotaSourceOf(value: unknown): PluginContents['quotaSource'] {
+  if (value === undefined || value === null) return null
+  try {
+    return parseQuotaSource(value, 'quotaSource', [])
+  } catch {
+    return null
+  }
+}
+
 function tagsOf(value: unknown): string[] {
   try {
     return parseTags(value ?? undefined, 'tags')
@@ -403,6 +419,7 @@ function contentsOf(value: unknown): PluginContents | null {
     botChannels: botChannelsOf(value.botChannels, permissions),
     syncBackend: syncBackendOf(value.syncBackend),
     memoryBackend: memoryBackendOf(value.memoryBackend),
+    quotaSource: quotaSourceOf(value.quotaSource),
     hooks: value.hooks === true,
     warnings: Array.isArray(value.warnings)
       ? value.warnings.filter((item): item is string => text(item)).slice(0, MAX_ITEMS)
@@ -589,6 +606,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             dir: raw.previous.dir,
             version: nullableText(raw.previous.version),
             revision: nullableText(raw.previous.revision),
+            ...(raw.previous.automatic === true ? { automatic: true } : {}),
           }
         : null
     plugins[id] = {

@@ -32,6 +32,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/app/host-sessions.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
+  'src/renderer/src/features/session/composer/use-pick.test.ts',
+  'src/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/renderer/src/lib/host.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/renderer/src/lib/protected-surface-core.test.ts',
@@ -41,8 +43,11 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
+  'src/agent-host/model-requests/acp-messages.test.ts',
+  'src/agent-host/model-requests/antigravity.test.ts',
   'src/agent-host/model-requests/pages.test.ts',
   'src/agent-host/vendor-usage/kilo.test.ts',
+  'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
 ])
 

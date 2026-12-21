@@ -22,12 +22,23 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type {
-  ArchivedSessionItem,
-  ArchivedSessionsPage,
-  Project,
-  SessionSummary,
-} from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
+import {
+  createArchivedActionGuard,
+  createConfirmOnceGuard,
+  createKeyedSingleFlight,
+  runArchivedRestore,
+  type ArchivedAsyncAction,
+} from '@shared/archived-actions'
+import {
+  reconcileArchivedSectionFilter,
+  resolveInitialArchivedFilter,
+} from '@shared/archived-filter'
+import {
+  buildArchivedProjectDesiredKey,
+  createArchivedProjectPagination,
+  type ArchivedProjectLoadedState,
+} from '@shared/archived-project-pages'
 import {
   canDeleteBotRequest,
   canUserDeleteBotWorkSession,
@@ -87,7 +98,13 @@ import {
   projectGroupSummaries,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { openBot, openSearch, openSession } from '@renderer/stores/view'
+import {
+  clearArchivedFilter,
+  openBot,
+  openSearch,
+  openSession,
+  useViewStore,
+} from '@renderer/stores/view'
 import {
   agentFacets,
   buildArchivedEntries,
@@ -112,7 +129,8 @@ import {
   type ArchivedProjectEntry,
   type FacetOption,
 } from './archived-model'
-import { CONFIRM, ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
+import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
+import { ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
 import { EmptyCard } from './rows'
 
 /** Rows drawn in full on first paint; the rest upgrade as they near the viewport or when idle. */
@@ -123,49 +141,9 @@ const IDLE_WAIT_MS = 50
 const DELETE_LIST_CAP = 8
 /** Page size for cursor-paginated `sessions.listArchived` calls on capable hosts. */
 const ARCHIVED_PAGE_SIZE = 50
-/** Page size when expanding an archived project card on capable hosts. */
-const ARCHIVED_PROJECT_PAGE_SIZE = 200
-/** Maximum pages loaded for a single expanded archived project card. */
-const ARCHIVED_PROJECT_MAX_PAGES = 10
 /** Debounce delay before issuing a server-side search query on capable hosts. */
 const ARCHIVED_QUERY_DEBOUNCE_MS = 150
-
-type ArchivedProjectLoadResult =
-  | { status: 'loaded'; items: ArchivedSessionItem[] }
-  | { status: 'error'; error: string }
-  | { status: 'cancelled' }
-
-async function loadArchivedProjectItems(
-  hostId: string | null,
-  projectPath: string,
-  cancelled: () => boolean,
-): Promise<ArchivedProjectLoadResult> {
-  try {
-    const collected: ArchivedSessionItem[] = []
-    const seen = new Set<string>()
-    let cursor: string | undefined = undefined
-    for (let pageIndex = 0; pageIndex < ARCHIVED_PROJECT_MAX_PAGES; pageIndex++) {
-      const page: ArchivedSessionsPage = await hostAt(hostId, 'sessions.listArchived', {
-        projectPath,
-        limit: ARCHIVED_PROJECT_PAGE_SIZE,
-        ...(cursor ? { cursor } : {}),
-      })
-      if (cancelled()) return { status: 'cancelled' }
-      for (const item of page.items) {
-        if (!seen.has(item.summary.id)) {
-          seen.add(item.summary.id)
-          collected.push(item)
-        }
-      }
-      if (!page.nextCursor) break
-      cursor = page.nextCursor
-    }
-    return cancelled() ? { status: 'cancelled' } : { status: 'loaded', items: collected }
-  } catch (error) {
-    if (cancelled()) return { status: 'cancelled' }
-    return { status: 'error', error: errorMessage(error) }
-  }
-}
+const EMPTY_LOADED_PROJECTS: ReadonlyMap<string, ArchivedProjectLoadedState> = new Map()
 
 const toDraw = new Set<() => void>()
 let drawing = false
@@ -210,11 +188,13 @@ function Highlight({ text, query }: { text: string; query: string }) {
 /**
  * Settings > Archived sessions: toolbar (search, Project and Agent filter menus, By date / By
  * project switch), grouped single-line rows, read-only open on click, and multi-select restore and
- * delete. Grouping is remembered per computer; search and filters clear each time the page opens.
+ * delete. Grouping is remembered per computer; search and filters clear each time the page opens
+ * directly, while opening from a project's sidebar menu pre-filters to that project.
  */
 export function ArchivedSection() {
   const { t } = useTranslation(['settings', 'sidebar', 'common'])
   const { hostId } = useHostScope()
+  const archivedFilterNav = useViewStore((s) => s.archivedFilter)
   const otherHost = useOtherHost(hostId)
   const away = isAway(otherHost?.connection ?? null)
   const connecting = otherHost?.connection.state === 'connecting'
@@ -227,31 +207,35 @@ export function ArchivedSection() {
   const projects = useProjectsStore((s) => s.projects)
   const requestsById = useBotsStore((s) => s.requestsById)
 
+  const [initialFilter] = useState(() => resolveInitialArchivedFilter(archivedFilterNav, hostId))
   const [groupBy, setGroupBy] = useState<ArchivedGroupBy>(readArchivedGroupBy)
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [projectFilter, setProjectFilter] = useState<string | null>(null)
+  const [projectFilter, setProjectFilter] = useState<string | null>(initialFilter.projectFilter)
+  const [appliedFilterSeq, setAppliedFilterSeq] = useState(initialFilter.appliedSeq)
   const [agentFilter, setAgentFilter] = useState<AgentId | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set())
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
-  const [busyRestore, setBusyRestore] = useState(false)
+  const [bulkRestoreAction] = useState(createArchivedActionGuard)
+  const busyRestore = useSyncExternalStore(bulkRestoreAction.subscribe, bulkRestoreAction.isPending)
+  const [sessionUnarchiveFlight] = useState(() => createKeyedSingleFlight<string>())
+  const [sessionRestoreFlight] = useState(() => createKeyedSingleFlight<string>())
+  const [projectRestoreFlight] = useState(() => createKeyedSingleFlight<string>())
   const [lazyPagination] = useState(() => createLazyArchivedPagination(hostId))
   const lazyState = useSyncExternalStore(lazyPagination.subscribe, lazyPagination.getState)
-  const [loadedProjectItems, setLoadedProjectItems] = useState<
-    ReadonlyMap<string, ArchivedSessionItem[]>
-  >(() => new Map())
-  const [projectLoadErrors, setProjectLoadErrors] = useState<ReadonlyMap<string, string>>(
-    () => new Map(),
+  const [projectPagination] = useState(() =>
+    createArchivedProjectPagination({
+      initialHostId: hostId,
+      fetchPage: (targetHostId, params) => hostAt(targetHostId, 'sessions.listArchived', params),
+      formatError: errorMessage,
+    }),
   )
-  const [projectRetryCounts, setProjectRetryCounts] = useState<ReadonlyMap<string, number>>(
-    () => new Map(),
-  )
-  const [projectSettledKeys, setProjectSettledKeys] = useState<ReadonlyMap<string, string>>(
-    () => new Map(),
-  )
-  const projectInFlightRef = useRef(new Map<string, { key: string; token: number }>())
-  const projectLoadTokenRef = useRef(1)
+  const projectState = useSyncExternalStore(projectPagination.subscribe, projectPagination.getState)
+  const sameHostProjects = projectState.hostId === hostId
+  const loadedProjectStates = sameHostProjects
+    ? projectState.loadedByProject
+    : EMPTY_LOADED_PROJECTS
 
   const archivedProjectList = useMemo(() => archivedProjects(projects, hostId), [projects, hostId])
   const byId = useSessionsStore(
@@ -274,8 +258,8 @@ export function ArchivedSection() {
           addWithAncestors(summary)
         }
       }
-      for (const items of loadedProjectItems.values()) {
-        for (const item of items) {
+      for (const state of loadedProjectStates.values()) {
+        for (const item of state.items) {
           const live = s.byId[item.summary.id]
           if (live) addWithAncestors(live)
         }
@@ -312,38 +296,33 @@ export function ArchivedSection() {
 
   const noProjectLabel = t('sidebar:project.noProject')
 
-  // Reset host-scoped filters, selection, and paginated caches when switching hosts.
+  // Apply fresh project-menu / direct Archived navigations while mounted, and reset host-scoped
+  // filters, selection, and paginated caches when switching hosts.
   const [prevHostId, setPrevHostId] = useState(hostId)
-  if (prevHostId !== hostId) {
-    setPrevHostId(hostId)
-    setQuery('')
-    setDebouncedQuery('')
-    setProjectFilter(null)
-    setAgentFilter(null)
-    setCollapsed(new Set())
-    setExpandedProjects(new Set())
-    setSelected(new Set())
-    setLoadedProjectItems(new Map())
-    setProjectLoadErrors(new Map())
-    setProjectRetryCounts(new Map())
-    setProjectSettledKeys(new Map())
-  }
-
-  // Clear stale project detail errors once an offline host reconnects so expanded cards retry.
-  const [prevAway, setPrevAway] = useState(away)
-  if (prevAway !== away) {
-    setPrevAway(away)
-    if (!away && projectLoadErrors.size > 0) {
-      const failedPaths = new Set(projectLoadErrors.keys())
-      setProjectLoadErrors(new Map())
-      setProjectSettledKeys((prev) => {
-        let changed = false
-        const next = new Map(prev)
-        for (const path of failedPaths) {
-          if (next.delete(path)) changed = true
-        }
-        return changed ? next : prev
-      })
+  const filterSync = reconcileArchivedSectionFilter({
+    prevHostId,
+    hostId,
+    appliedSeq: appliedFilterSeq,
+    navigation: archivedFilterNav,
+    currentProjectFilter: projectFilter,
+  })
+  if (filterSync.hostChanged || filterSync.navigationApplied) {
+    if (filterSync.hostChanged) {
+      setPrevHostId(hostId)
+      setCollapsed(new Set())
+      setExpandedProjects(new Set())
+    }
+    if (filterSync.nextAppliedSeq !== appliedFilterSeq) {
+      setAppliedFilterSeq(filterSync.nextAppliedSeq)
+    }
+    if (filterSync.nextProjectFilter !== projectFilter) {
+      setProjectFilter(filterSync.nextProjectFilter)
+    }
+    if (filterSync.resetAuxFilters) {
+      setQuery('')
+      setDebouncedQuery('')
+      setAgentFilter(null)
+      setSelected(new Set())
     }
   }
 
@@ -421,96 +400,29 @@ export function ArchivedSection() {
 
   // Load or refresh expanded archived project cards without clobbering sibling cards or prior data.
   useEffect(() => {
-    const inFlight = projectInFlightRef.current
-    if (!supportsLazy || away) {
-      inFlight.clear()
-      return
-    }
-    for (const [path, active] of inFlight) {
-      const retryCount = projectRetryCounts.get(path) ?? 0
-      const desiredKey = `${hostKey}\0${statsVersion}\0${retryCount}`
-      if (!expandedProjects.has(path) || active.key !== desiredKey) {
-        inFlight.delete(path)
-      }
-    }
-    for (const path of expandedProjects) {
-      const retryCount = projectRetryCounts.get(path) ?? 0
-      const desiredKey = `${hostKey}\0${statsVersion}\0${retryCount}`
-      if (projectSettledKeys.get(path) === desiredKey) continue
-      if (inFlight.get(path)?.key === desiredKey) continue
-      const token = projectLoadTokenRef.current++
-      inFlight.set(path, { key: desiredKey, token })
-      const isStale = () => {
-        const current = inFlight.get(path)
-        return !current || current.token !== token
-      }
-      void loadArchivedProjectItems(hostId, path, isStale).then((result) => {
-        if (isStale()) return
-        inFlight.delete(path)
-        if (result.status === 'cancelled') return
-        setProjectSettledKeys((prev) => {
-          if (prev.get(path) === desiredKey) return prev
-          const next = new Map(prev)
-          next.set(path, desiredKey)
-          return next
-        })
-        if (result.status === 'loaded') {
-          setLoadedProjectItems((prev) => {
-            const next = new Map(prev)
-            next.set(path, result.items)
-            return next
-          })
-          setProjectLoadErrors((prev) => {
-            if (!prev.has(path)) return prev
-            const next = new Map(prev)
-            next.delete(path)
-            return next
-          })
-        } else {
-          setProjectLoadErrors((prev) => {
-            const next = new Map(prev)
-            next.set(path, result.error)
-            return next
-          })
-        }
-      })
-    }
-  }, [
-    supportsLazy,
-    away,
-    hostId,
-    hostKey,
-    statsVersion,
-    expandedProjects,
-    projectRetryCounts,
-    projectSettledKeys,
-  ])
+    projectPagination.sync({
+      hostId,
+      hostKey,
+      supportsLazy,
+      away,
+      statsVersion,
+      expandedProjects,
+    })
+  }, [projectPagination, hostId, hostKey, supportsLazy, away, statsVersion, expandedProjects])
 
   useEffect(() => {
-    const inFlight = projectInFlightRef.current
     return () => {
-      inFlight.clear()
+      projectPagination.cancel()
     }
-  }, [])
+  }, [projectPagination])
 
   const pruneLazyIds = useCallback(
     (removedIds: readonly string[]) => {
       if (removedIds.length === 0) return
       lazyPagination.pruneIds(removedIds)
-      const drop = new Set(removedIds)
-      setLoadedProjectItems((prev) => {
-        if (prev.size === 0) return prev
-        let changed = false
-        const next = new Map<string, ArchivedSessionItem[]>()
-        for (const [path, items] of prev) {
-          const kept = items.filter((item) => !drop.has(item.summary.id))
-          if (kept.length !== items.length) changed = true
-          next.set(path, kept)
-        }
-        return changed ? next : prev
-      })
+      projectPagination.pruneIds(removedIds)
     },
-    [lazyPagination],
+    [lazyPagination, projectPagination],
   )
 
   const openArchivedEntry = useCallback(
@@ -526,16 +438,16 @@ export function ArchivedSection() {
     [supportsLazy, hostId],
   )
 
-  const useLazyProjectData = supportsLazy || archivedStats !== null || loadedProjectItems.size > 0
+  const useLazyProjectData = supportsLazy || archivedStats !== null || loadedProjectStates.size > 0
   const archivedProjectEntries = useMemo(
     () =>
       buildArchivedProjects(
         projects,
         byId,
         hostId,
-        useLazyProjectData ? { archivedStats, loadedByProject: loadedProjectItems } : undefined,
+        useLazyProjectData ? { archivedStats, loadedByProject: loadedProjectStates } : undefined,
       ),
-    [projects, byId, hostId, useLazyProjectData, archivedStats, loadedProjectItems],
+    [projects, byId, hostId, useLazyProjectData, archivedStats, loadedProjectStates],
   )
   const entries = useMemo(
     () =>
@@ -704,7 +616,13 @@ export function ArchivedSection() {
     saveArchivedGroupBy(next)
   }
 
+  const handleProjectFilterChange = (next: string | null) => {
+    clearArchivedFilter()
+    setProjectFilter(next)
+  }
+
   const clearFilters = () => {
+    clearArchivedFilter()
     setQuery('')
     setProjectFilter(null)
     setAgentFilter(null)
@@ -740,64 +658,76 @@ export function ArchivedSection() {
     })
   }
 
-  const restoreOne = async (entry: ArchivedEntry) => {
-    try {
-      await unarchiveSession(entry.summary.id)
-      if (supportsLazy) {
-        pruneLazyIds([entry.summary.id])
-        void refreshArchivedStats(hostId)
-      }
-      toast(
-        entry.parentTitle === null
-          ? t('archived.restored', { project: entry.projectLabel })
-          : t('archived.restoredUnder', { title: entry.parentTitle }),
-      )
-    } catch (error) {
-      toast(errorMessage(error))
-    }
-  }
-
-  const restoreSelected = async () => {
-    const ids = [...activeSelected]
-    if (ids.length === 0 || busyRestore) return
-    setBusyRestore(true)
-    const restoredIds: string[] = []
-    const failed = new Set<string>()
-    let firstError: string | null = null
-    for (const id of ids) {
-      try {
-        await unarchiveSession(id)
-        restoredIds.push(id)
-      } catch (error) {
-        failed.add(id)
-        if (firstError === null) firstError = errorMessage(error)
-      }
-    }
-    const done = restoredIds.length
-    if (supportsLazy && done > 0) {
-      pruneLazyIds(restoredIds)
-      void refreshArchivedStats(hostId)
-    }
-    setBusyRestore(false)
-    setSelected(failed)
-    if (firstError !== null) {
-      toast(
-        done > 0
-          ? t('archived.restoredSome', { done, total: ids.length, error: firstError })
-          : firstError,
-      )
-    } else if (done === 1) {
-      const entry = entryById.get(ids[0]!)
-      if (entry) {
+  const restoreOne = (entry: ArchivedEntry): Promise<void> =>
+    runArchivedRestore({
+      key: entry.summary.id,
+      restoreFlight: sessionRestoreFlight,
+      rpcFlight: sessionUnarchiveFlight,
+      run: () => unarchiveSession(entry.summary.id),
+      onRestored: () => {
+        if (supportsLazy) {
+          pruneLazyIds([entry.summary.id])
+          void refreshArchivedStats(hostId)
+        }
         toast(
           entry.parentTitle === null
             ? t('archived.restored', { project: entry.projectLabel })
             : t('archived.restoredUnder', { title: entry.parentTitle }),
         )
-      }
-    } else if (done > 1) {
-      toast(t('archived.restoredCount', { count: done }))
-    }
+      },
+      onError: (error) => {
+        toast(errorMessage(error))
+      },
+    })
+
+  const restoreSelected = (): Promise<boolean> => {
+    const ids = [...activeSelected]
+    if (ids.length === 0) return Promise.resolve(false)
+    return bulkRestoreAction.run(
+      async () => {
+        const restoredIds: string[] = []
+        const failed = new Set<string>()
+        let firstError: string | null = null
+        for (const id of ids) {
+          try {
+            await sessionUnarchiveFlight.run(id, () => unarchiveSession(id))
+            restoredIds.push(id)
+          } catch (error) {
+            failed.add(id)
+            if (firstError === null) firstError = errorMessage(error)
+          }
+        }
+        const done = restoredIds.length
+        if (supportsLazy && done > 0) {
+          pruneLazyIds(restoredIds)
+          void refreshArchivedStats(hostId)
+        }
+        setSelected(failed)
+        if (firstError !== null) {
+          toast(
+            done > 0
+              ? t('archived.restoredSome', { done, total: ids.length, error: firstError })
+              : firstError,
+          )
+        } else if (done === 1) {
+          const entry = entryById.get(ids[0]!)
+          if (entry) {
+            toast(
+              entry.parentTitle === null
+                ? t('archived.restored', { project: entry.projectLabel })
+                : t('archived.restoredUnder', { title: entry.parentTitle }),
+            )
+          }
+        } else if (done > 1) {
+          toast(t('archived.restoredCount', { count: done }))
+        }
+      },
+      {
+        onError: (error) => {
+          toast(errorMessage(error))
+        },
+      },
+    )
   }
 
   const openConversationsSearch = () => {
@@ -827,52 +757,40 @@ export function ArchivedSection() {
   }
 
   const toggleProjectExpand = (path: string) => {
-    const collapsing = expandedProjects.has(path)
     setExpandedProjects((prev) => {
       const next = new Set(prev)
       if (next.has(path)) next.delete(path)
       else next.add(path)
       return next
     })
-    if (collapsing && projectLoadErrors.has(path)) {
-      setProjectLoadErrors((prev) => {
-        if (!prev.has(path)) return prev
-        const next = new Map(prev)
-        next.delete(path)
-        return next
-      })
-      setProjectSettledKeys((prev) => {
-        if (!prev.has(path)) return prev
-        const next = new Map(prev)
-        next.delete(path)
-        return next
-      })
-    }
   }
 
-  const retryProjectLoad = (path: string) => {
-    if (!supportsLazy || away) return
-    setProjectLoadErrors((prev) => {
-      if (!prev.has(path)) return prev
-      const next = new Map(prev)
-      next.delete(path)
-      return next
-    })
-    setProjectRetryCounts((prev) => {
-      const next = new Map(prev)
-      next.set(path, (prev.get(path) ?? 0) + 1)
-      return next
-    })
-  }
+  const retryProjectLoad = useCallback(
+    (path: string) => {
+      projectPagination.retry(path)
+    },
+    [projectPagination],
+  )
 
-  const restoreProject = async (project: Project) => {
-    try {
-      await unarchiveProject(project.path)
-      toast(t('archived.projectRestored', { name: project.name }))
-    } catch (error) {
-      toast(errorMessage(error))
-    }
-  }
+  const loadMoreProject = useCallback(
+    (path: string) => {
+      projectPagination.loadMore(path)
+    },
+    [projectPagination],
+  )
+
+  const restoreProject = (project: Project): Promise<void> =>
+    runArchivedRestore({
+      key: project.path,
+      restoreFlight: projectRestoreFlight,
+      run: () => unarchiveProject(project.path),
+      onRestored: () => {
+        toast(t('archived.projectRestored', { name: project.name }))
+      },
+      onError: (error) => {
+        toast(errorMessage(error))
+      },
+    })
 
   const hostItemsCount = sameHostLazy ? lazyState.items.length : 0
   const hostLoaded = sameHostLazy && lazyState.loaded
@@ -880,7 +798,7 @@ export function ArchivedSection() {
     supportsLazy && !away && loadingPage && hostItemsCount === 0 && (!hostLoaded || retryingPage)
   const showSessionsSection = supportsLazy
     ? totalArchivedCount > 0 || hasFilters || initialLoading || loadError !== null
-    : entries.length > 0
+    : entries.length > 0 || hasFilters
 
   if (archivedProjectEntries.length === 0 && !showSessionsSection) {
     return <EmptyCard title={t('archived.emptyTitle')} hint={t('archived.emptyHint')} />
@@ -909,21 +827,37 @@ export function ArchivedSection() {
             {archivedProjectEntries.map((entry) => {
               const path = entry.project.path
               const expanded = expandedProjects.has(path)
-              const hasLoaded = loadedProjectItems.has(path)
-              const retryCount = projectRetryCounts.get(path) ?? 0
-              const desiredKey = `${hostKey}\0${statsVersion}\0${retryCount}`
-              const settled = projectSettledKeys.get(path) === desiredKey
+              const hasLoaded = loadedProjectStates.has(path)
+              const retryCount = sameHostProjects ? (projectState.retryCounts.get(path) ?? 0) : 0
+              const desiredKey = buildArchivedProjectDesiredKey(hostKey, statsVersion, retryCount)
+              const settled = sameHostProjects && projectState.settledKeys.get(path) === desiredKey
               const projectLoading =
                 expanded &&
                 ((supportsLazy && !away && !settled) ||
                   (connecting && !hasLoaded && archivedStatsEntry !== null))
               const projectRetrying = projectLoading && retryCount > 0
+              const rawError = sameHostProjects ? (projectState.errors.get(path) ?? null) : null
               const projectError =
                 away && !hasLoaded && archivedStatsEntry !== null
                   ? t('common:errors.hostOffline')
                   : projectLoading
                     ? null
-                    : (projectLoadErrors.get(path) ?? null)
+                    : rawError?.kind === 'initial'
+                      ? rawError.message
+                      : null
+              const projectLoadingMore =
+                expanded &&
+                supportsLazy &&
+                !away &&
+                !projectLoading &&
+                sameHostProjects &&
+                projectState.loadingMore.has(path)
+              const projectLoadMoreError =
+                projectLoading || projectLoadingMore
+                  ? null
+                  : rawError?.kind === 'more'
+                    ? rawError.message
+                    : null
               return (
                 <ArchivedProjectCard
                   key={path}
@@ -936,8 +870,11 @@ export function ArchivedSection() {
                   loading={projectLoading}
                   retrying={projectRetrying}
                   loadError={projectError}
+                  loadingMore={projectLoadingMore}
+                  loadMoreError={projectLoadMoreError}
                   onToggle={() => toggleProjectExpand(path)}
                   onRetry={() => retryProjectLoad(path)}
+                  onLoadMore={() => loadMoreProject(path)}
                   onOpenSession={openArchivedEntry}
                   onRestore={() => restoreProject(entry.project)}
                   onRemove={() => setRemovingProject({ project: entry.project, open: true })}
@@ -995,7 +932,7 @@ export function ArchivedSection() {
               selectedLabel={activeProjectLabel}
               total={projectMenu.total}
               options={projectMenu.options}
-              onChange={setProjectFilter}
+              onChange={handleProjectFilterChange}
             />
 
             <AgentFilterMenu
@@ -1151,7 +1088,7 @@ export function ArchivedSection() {
                               onOpen={() =>
                                 openArchivedEntry(entry.summary, entry.subSessionCount > 0)
                               }
-                              onRestore={() => void restoreOne(entry)}
+                              onRestore={() => restoreOne(entry)}
                               deletable={canDeleteEntry(entry)}
                               onDelete={() => {
                                 if (!canDeleteEntry(entry)) {
@@ -1243,6 +1180,7 @@ export function ArchivedSection() {
             icon={<Icon icon={Delete02Icon} size={14} />}
             disabled={busyRestore}
             onClick={() => {
+              if (bulkRestoreAction.isPending()) return
               const items = [...activeSelected]
                 .map((id) => entryById.get(id))
                 .filter((e): e is ArchivedEntry => !!e)
@@ -1308,8 +1246,11 @@ function ArchivedProjectCard({
   loading,
   retrying,
   loadError,
+  loadingMore,
+  loadMoreError,
   onToggle,
   onRetry,
+  onLoadMore,
   onOpenSession,
   onRestore,
   onRemove,
@@ -1323,26 +1264,53 @@ function ArchivedProjectCard({
   loading: boolean
   retrying: boolean
   loadError: string | null
+  loadingMore: boolean
+  loadMoreError: string | null
   onToggle: () => void
   onRetry: () => void
+  onLoadMore: () => void
   onOpenSession: (summary: SessionSummary, hasSubSessions: boolean) => void
-  onRestore: () => Promise<void>
+  onRestore: ArchivedAsyncAction
   onRemove: () => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
-  const [restoring, setRestoring] = useState(false)
+  const [restoreAction] = useState(createArchivedActionGuard)
+  const restoring = useSyncExternalStore(restoreAction.subscribe, restoreAction.isPending)
   const { project, sessions } = entry
   const folderTitle = entry.folders.map(hostPath).join('\n')
 
-  const handleRestore = async () => {
-    if (restoring || away) return
-    setRestoring(true)
-    try {
-      await onRestore()
-    } finally {
-      setRestoring(false)
-    }
-  }
+  const moreFooter = entry.hasMore ? (
+    <div className="k-ar-proj__more" data-archived-project-more={project.path}>
+      <span className="k-ar-proj__more-info">
+        <span className="k-num">
+          {entry.sessionCount > sessions.length
+            ? t('archived.projectShowingOf', {
+                shown: sessions.length,
+                total: entry.sessionCount,
+              })
+            : t('archived.projectShowingMore', { count: sessions.length })}
+        </span>
+        {loadMoreError !== null && !loadingMore && <ControlError error={loadMoreError} wrap />}
+      </span>
+      {loadMoreError !== null && !loadingMore ? (
+        !away && (
+          <SetButton size="sm" disabled={loading} onClick={onLoadMore}>
+            {t('common:actions.retry')}
+          </SetButton>
+        )
+      ) : (
+        <SetButton size="sm" disabled={away || loading} loading={loadingMore} onClick={onLoadMore}>
+          {t('archived.projectLoadMore')}
+        </SetButton>
+      )}
+    </div>
+  ) : null
+
+  const handleRestore = () =>
+    restoreAction.run(onRestore, {
+      canRun: () => !away,
+      onError: (error) => toast(errorMessage(error)),
+    })
 
   return (
     <div className="k-ar-proj" data-archived-project={project.path}>
@@ -1395,8 +1363,11 @@ function ArchivedProjectCard({
             label={t('archived.removeProject')}
             icon={FolderMinusIcon}
             danger
-            disabled={away}
-            onClick={onRemove}
+            disabled={away || restoring}
+            onClick={() => {
+              if (away || restoreAction.isPending()) return
+              onRemove()
+            }}
           />
         </span>
       </div>
@@ -1458,7 +1429,9 @@ function ArchivedProjectCard({
                     </SetButton>
                   )}
                 </div>
-              ) : null}
+              ) : (
+                moreFooter
+              )}
             </>
           ) : loading ? (
             <div className="k-ar-proj__empty">
@@ -1473,6 +1446,8 @@ function ArchivedProjectCard({
                 </SetButton>
               )}
             </div>
+          ) : moreFooter ? (
+            moreFooter
           ) : (
             <div className="k-ar-proj__empty">{t('archived.projectNoSessions')}</div>
           )}
@@ -1752,7 +1727,7 @@ function ArchivedRow({
   checked: boolean
   onToggle: () => void
   onOpen: () => void
-  onRestore: () => void
+  onRestore: ArchivedAsyncAction
   deletable: boolean
   onDelete: () => void
 }) {
@@ -1820,23 +1795,19 @@ function FullArchivedRow({
   checked: boolean
   onToggle: () => void
   onOpen: () => void
-  onRestore: () => void
+  onRestore: ArchivedAsyncAction
   deletable: boolean
   onDelete: () => void
 }) {
   const { t } = useTranslation('settings')
-  const [restoring, setRestoring] = useState(false)
+  const [restoreAction] = useState(createArchivedActionGuard)
+  const restoring = useSyncExternalStore(restoreAction.subscribe, restoreAction.isPending)
   const when = formatArchivedWhen(entry.archivedAt, mode, bucket, now)
 
-  const handleRestore = async () => {
-    if (restoring) return
-    setRestoring(true)
-    try {
-      await onRestore()
-    } finally {
-      setRestoring(false)
-    }
-  }
+  const handleRestore = () =>
+    restoreAction.run(onRestore, {
+      onError: (error) => toast(errorMessage(error)),
+    })
 
   return (
     <div
@@ -1926,8 +1897,11 @@ function FullArchivedRow({
             label={deletable ? t('archived.delete') : t('archived.deleteBotWorkRunning')}
             icon={Delete02Icon}
             danger
-            disabled={!deletable}
-            onClick={onDelete}
+            disabled={!deletable || restoring}
+            onClick={() => {
+              if (!deletable || restoreAction.isPending()) return
+              onDelete()
+            }}
           />
         </span>
       )}
@@ -2007,6 +1981,9 @@ function DeleteArchivedDialog({
     (item): item is { botId: string; name: string; live: BotView } => Boolean(item.live),
   )
 
+  const singleBotWork = !several && first !== null && isBotWorkSession(first.summary)
+  const singleBotName = owningBots[0]?.name ?? 'Bot'
+
   const description = (() => {
     if (several) {
       if (botWorkEntries.length === 0) return t('archived.deleteManyBody')
@@ -2019,11 +1996,8 @@ function DeleteArchivedDialog({
         bots: botsText,
       })
     }
-    if (first && isBotWorkSession(first.summary)) {
-      const botName = owningBots[0]?.name ?? 'Bot'
-      return subTotal > 0
-        ? t('archived.deleteOneBotWorkBodyWithSubs', { bot: botName, count: subTotal })
-        : t('archived.deleteOneBotWorkBody', { bot: botName })
+    if (singleBotWork) {
+      return t('archived.deleteOneBotWorkBody', { bot: singleBotName })
     }
     return subTotal > 0
       ? t('archived.deleteOneBodyWithSubs', { count: subTotal })
@@ -2036,8 +2010,14 @@ function DeleteArchivedDialog({
     setBotRecord(botId, true)
   }
 
+  const [confirmGuard] = useState(() => createConfirmOnceGuard<ArchivedEntry[]>())
+  useEffect(() => {
+    if (targets === null) confirmGuard.reset()
+  }, [targets, confirmGuard])
+
   const confirmDelete = async () => {
-    const list = shown
+    if (!confirmGuard.claim(targets)) return
+    const list = targets
     onOpenChange(false)
     if (list.length === 0) return
     await offerWorktreeRemoval(
@@ -2103,22 +2083,32 @@ function DeleteArchivedDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={cn('gap-3.5 px-5.5', CONFIRM)}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('archived.deleteManyTitle', { count: shown.length })
               : t('archived.deleteOneTitle', { title: first?.title ?? '' })}
           </AlertDialogTitle>
-          <AlertDialogDescription className="text-small text-secondary">
-            {description}
-          </AlertDialogDescription>
-          {shownSkipped > 0 && (
-            <p className="min-w-0 max-w-full text-small wrap-anywhere text-secondary">
-              {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
-            </p>
-          )}
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
+        {singleBotWork && (
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.goes'),
+                tone: 'gone',
+                items: [
+                  t('archived.deleteOneBotWorkGoesChat'),
+                  ...(subTotal > 0
+                    ? [t('archived.deleteOneBotWorkGoesSubs', { count: subTotal })]
+                    : []),
+                  t('archived.deleteOneBotWorkGoesRecord', { bot: singleBotName }),
+                ],
+              },
+            ]}
+          />
+        )}
         {several && (
           <div
             className="k-ar-dlg-list"
@@ -2153,6 +2143,11 @@ function DeleteArchivedDialog({
             })}
           </div>
         )}
+        {shownSkipped > 0 && (
+          <DialogNote tone="info">
+            {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
+          </DialogNote>
+        )}
         {liveOwningBots.length > 0 && (
           <div className="k-ar-dlg-bots">
             {liveOwningBots.map((item) => (
@@ -2180,7 +2175,7 @@ function DeleteArchivedDialog({
             ))}
           </div>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void confirmDelete()}>
             {several

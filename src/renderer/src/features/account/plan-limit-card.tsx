@@ -3,9 +3,10 @@ import { useSortable } from '@dnd-kit/react/sortable'
 import { ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PlanLimit } from '@shared/agent-host'
-import { resolvePlanCardFaceLayout } from '@shared/plan-limits'
+import { formatPlanCardAmountRows, resolvePlanCardFaceLayout } from '@shared/plan-limits'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
@@ -15,6 +16,7 @@ import { ringStroke } from '@renderer/features/usage/plan-cards'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
   balanceLabel,
+  calendarDate,
   monthDayTime,
   planAmount,
   planBalance,
@@ -23,6 +25,7 @@ import {
 } from '@renderer/lib/format'
 import { LIMIT_TEXT, shownPercent } from '@renderer/lib/plan-limit'
 import type { CardResets } from '@renderer/lib/plan-readings'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useHostName, useWindowHost } from '@renderer/stores/window-host'
@@ -107,7 +110,11 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
       <div className={cn('flex flex-col gap-0.5', hasLimits && 'mb-2.5')}>
         <div className="flex min-w-0 items-center justify-between gap-2">
           <span className="flex min-w-0 items-center gap-1.5">
-            <AgentTile agent={card.agentId} hostId={card.hostId} size={18} />
+            {card.externalSourceTitle ? (
+              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={18} />
+            ) : (
+              <AgentTile agent={card.agentId} hostId={card.hostId} size={18} />
+            )}
             <span className="min-w-0 truncate text-small font-semibold text-primary">
               {card.agentName}
             </span>
@@ -311,17 +318,20 @@ function AccountCardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boole
   const groups = hasModelGroups(card)
   const poolGroups = fullWidth ? planCardModelGroups(card) : null
   const headerResets = poolGroups ? card.resets : null
-  const amounts = card.windows.flatMap((window) => {
-    if (!window.amount) return []
-    const unit =
-      window.amount.unit === 'credits'
-        ? t('usage:limits.units.credits')
-        : window.amount.unit === 'requests'
-          ? t('usage:limits.units.premiumRequests')
-          : window.amount.unit
-    const amount = planAmount(window.amount.used, window.amount.total, window.amount.unit, unit)
-    return [{ id: window.id, amount }]
-  })
+  const amounts = formatPlanCardAmountRows(
+    card.windows.flatMap((window) => {
+      if (!window.amount) return []
+      const unit =
+        window.amount.unit === 'credits'
+          ? t('usage:limits.units.credits')
+          : window.amount.unit === 'requests'
+            ? t('usage:limits.units.premiumRequests')
+            : window.amount.unit
+      const amount = planAmount(window.amount.used, window.amount.total, window.amount.unit, unit)
+      const prefix = windowShort({ kind: window.window, count: null, scope: window.model })
+      return [{ id: window.id, prefix, amount }]
+    }),
+  )
   const { hasFooterRows, centerBody } = resolvePlanCardFaceLayout({
     amountCount: amounts.length,
     balanceCount: card.balances.length,
@@ -329,7 +339,11 @@ function AccountCardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boole
   return (
     <>
       <span className="flex h-4 min-w-0 shrink-0 items-center gap-1.25">
-        <AgentMark agent={card.agentId} hostId={card.hostId} size={14} />
+        {card.externalSourceTitle ? (
+          <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={14} />
+        ) : (
+          <AgentMark agent={card.agentId} hostId={card.hostId} size={14} />
+        )}
         <span className="min-w-0 truncate text-small font-medium text-primary">{card.name}</span>
         {(headerResets || card.tier) && (
           <span className="ml-auto flex shrink-0 items-center gap-1.25">
@@ -516,24 +530,35 @@ function HoverFooter({
   resets: CardResets | null
 }) {
   const { t } = useTranslation('usage')
+  const now = useNow()
   return (
     <div className="kettu-plan-hover__foot">
-      {balances.map((balance) => (
-        <div key={`${balance.label}/${balance.currency}`} className="kettu-plan-hover__foot-row">
-          <span className="min-w-0 truncate">{balanceLabel(balance.label)}</span>
-          <span className="kettu-plan-hover__foot-val tabular">
-            {planBalance(
-              balance.amount,
-              balance.currency,
-              balance.currency === 'credits'
-                ? t('limits.units.credits')
-                : balance.currency === 'requests'
-                  ? t('limits.units.premiumRequests')
-                  : balance.currency,
-            )}
-          </span>
-        </div>
-      ))}
+      {balances.map((balance) => {
+        const expiry =
+          balance.expiresAt != null && balance.expiresAt > 0
+            ? t(balance.expiresAt <= now ? 'limits.expiredOn' : 'limits.expiresOn', {
+                date: calendarDate(balance.expiresAt),
+              })
+            : null
+        const amount = planBalance(
+          balance.amount,
+          balance.currency,
+          balance.currency === 'credits'
+            ? t('limits.units.credits')
+            : balance.currency === 'requests'
+              ? t('limits.units.premiumRequests')
+              : balance.currency,
+        )
+        return (
+          <div key={`${balance.label}/${balance.currency}`} className="flex flex-col gap-0.5">
+            <div className="kettu-plan-hover__foot-row">
+              <span className="min-w-0 truncate">{balanceLabel(balance.label)}</span>
+              <span className="kettu-plan-hover__foot-val tabular">{amount}</span>
+            </div>
+            {expiry && <div className="truncate text-right text-secondary tabular">{expiry}</div>}
+          </div>
+        )
+      })}
       {resets &&
         (resets.each && resets.each.length === 1 ? (
           <div className="kettu-plan-hover__foot-row">

@@ -52,6 +52,12 @@ import {
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
+import {
+  stripSuggestionMarker,
+  SuggestionMarkerStripper,
+  type MarkerOutcome,
+  type MarkerSuggestStatus,
+} from '../next-message-marker'
 import { planMarkdown } from '../plan-revision'
 import { isFinalRefusal, MAX_TURN_RETRIES, retryDelay } from '../providers/turn-retry'
 import {
@@ -96,6 +102,8 @@ import {
   buildConfig,
   buildModelLevels,
   buildModelSpeeds,
+  clampCodexMode,
+  codexModeForWorkflowPermission,
   COLLABORATION_ID,
   ConfigValueError,
   DEFAULT_MODE,
@@ -105,10 +113,12 @@ import {
   initialServiceTier,
   isStandardTier,
   MODE_ID,
+  modeFromCodexConfig,
   modeFromPolicy,
   modeOf,
   resolveServiceTier,
   sandboxPolicyFor,
+  sandboxPolicyWithAdditionalDirs,
   SERVICE_TIER_ID,
   serviceTierParam,
   sideQuestionSettings,
@@ -148,6 +158,7 @@ import {
   type StartupResult,
 } from './mcp-status'
 import type {
+  ApprovalsReviewer,
   AskForApproval,
   CollaborationMode,
   ConfigReadResponse,
@@ -180,6 +191,7 @@ import type {
   ThreadReadResponse,
   ThreadResponse,
   ThreadRevertResponse,
+  ThreadSettings,
   ThreadStatus,
   ThreadTokenUsage,
   ThreadTurnsListResponse,
@@ -189,8 +201,13 @@ import type {
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
+import { readCodexDefaultMode } from './originator'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
-import { unwrapSubagentNotification, wrapSubagentNotification } from './subagent-notification'
+import {
+  shouldWrapSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
@@ -389,7 +406,7 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
       }
     }
   })
-  if (!options?.interSession) return inputs
+  if (!shouldWrapSubagentNotification(options)) return inputs
   return inputs.map((input) =>
     input.type === 'text' && input.text !== ''
       ? { ...input, text: wrapSubagentNotification(input.text) }
@@ -552,12 +569,75 @@ function extractConfiguredServiceTier(
 }
 
 /**
+ * Extracts effective permission keys (`sandbox_mode`, `approval_policy`, `approvals_reviewer`)
+ * from `config/read`, honoring `projectTrusted` so untrusted project layers can never escalate
+ * the resolved mode.
+ */
+function extractConfiguredPermissionConfig(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+): Record<string, unknown> {
+  const readKey = (
+    value: unknown,
+    snake: string,
+    camel: string,
+  ): { present: boolean; value: unknown } => {
+    if (!isRecord(value)) return { present: false, value: undefined }
+    const raw =
+      value[snake] !== undefined && value[snake] !== null
+        ? value[snake]
+        : value[camel] !== undefined && value[camel] !== null
+          ? value[camel]
+          : undefined
+    return raw === undefined ? { present: false, value: undefined } : { present: true, value: raw }
+  }
+  const fields: ReadonlyArray<readonly [string, string]> = [
+    ['sandbox_mode', 'sandboxMode'],
+    ['approval_policy', 'approvalPolicy'],
+    ['approvals_reviewer', 'approvalsReviewer'],
+  ]
+  const resolved: Record<string, unknown> = {}
+  if (Array.isArray(response.layers) && response.layers.length > 0) {
+    for (const [snake, camel] of fields) {
+      let current: unknown = undefined
+      let hasCurrent = false
+      let ignoredProject = false
+      for (const layer of [...response.layers].reverse()) {
+        const entry = readKey(layer.config, snake, camel)
+        if (!entry.present) continue
+        const active = projectTrusted || layer.name?.type !== 'project'
+        if (!active) {
+          ignoredProject = true
+          continue
+        }
+        current = entry.value
+        hasCurrent = true
+      }
+      if (hasCurrent) {
+        resolved[snake] = current
+      } else if (!ignoredProject) {
+        const fallback = readKey(response.config, snake, camel)
+        if (fallback.present) resolved[snake] = fallback.value
+      }
+    }
+    return resolved
+  }
+  for (const [snake, camel] of fields) {
+    const entry = readKey(response.config, snake, camel)
+    if (entry.present) resolved[snake] = entry.value
+  }
+  return resolved
+}
+
+/**
  * Per-session config Codex takes at start: the folder trusted only once the user let its own
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
  * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
  * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode, where Codex otherwise asks in plain text; `mcp_tool_list_changed` so Codex
- * refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
+ * Default mode for interactive user sessions (including manually created sub-sessions; turned off
+ * via `disableDefaultModeRequestUserInput` on delegated child sessions and automated runs so they
+ * report blockers back to their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
+ * Codex refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
  * memory Codex's own off, so it neither reads its memories nor makes them from it.
  */
 interface BuiltSessionConfig {
@@ -576,7 +656,7 @@ function sessionConfig(
 ): BuiltSessionConfig {
   const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
   const features: Record<string, JsonValue> = {
-    default_mode_request_user_input: true,
+    default_mode_request_user_input: !options.disableDefaultModeRequestUserInput,
     // Codex gates `notifications/tools/list_changed` catalog refreshes behind this flag
     // (off by default since 0.165.0; Kettu requires >= 0.166.0).
     mcp_tool_list_changed: true,
@@ -704,12 +784,21 @@ function developerInstructions(
     ...(options.mcpServers ?? []).flatMap((server) =>
       server.type === 'stdio' ? [] : (server.prompt ?? []),
     ),
+    ...(options.suggestMarkerPrompt ? [options.suggestMarkerPrompt] : []),
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
     ...(options.workspace ? [options.workspace] : []),
     ...(options.botContext ? [options.botContext] : []),
   ]
   return prompts.length > 0 ? { developerInstructions: prompts.join('\n\n') } : {}
+}
+
+/** Per-thread streaming marker stripper and turn tracking for Codex next-message suggestions. */
+interface CodexSuggestionState {
+  stripper: SuggestionMarkerStripper
+  itemId: string | null
+  pendingMarker: MarkerOutcome | null
+  hadReplyText: boolean
 }
 
 interface Prompting {
@@ -817,6 +906,14 @@ interface ThreadRecord {
   sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
+  /**
+   * True while this thread follows Codex's own resolved config (`~/.codex/config.toml`) instead of
+   * an explicit Kettu mode override. While true, turns omit hardcoded permission overrides so
+   * Codex's local config stays in effect.
+   */
+  followConfigPolicy: boolean
+  /** Latest resolved permission policy reported by Codex for this thread. */
+  nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -868,6 +965,8 @@ function threadRecord(
     customProvider: false,
     modelProvider: null,
     sampling: 0,
+    followConfigPolicy: false,
+    nativePolicy: null,
   }
 }
 
@@ -1012,6 +1111,7 @@ export class CodexConnection implements AgentConnection {
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
   private accountReadSeq = 0
   private readonly startup = new McpStartup()
+  private readonly suggestions = new Map<string, CodexSuggestionState>()
 
   constructor(
     transport: AgentTransport,
@@ -1020,15 +1120,22 @@ export class CodexConnection implements AgentConnection {
   ) {
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
-    this.rpc = new RpcPeer(stream, {
-      notification: (method, params) => this.onNotification(method, params),
-      request: (method, params, id, signal) => this.onRequest(method, params, id, signal),
-      traffic: (direction, message) => hooks.traffic(direction, message),
-      log: (level, message) => hooks.log(level, message),
-    })
+    this.rpc = new RpcPeer(
+      stream,
+      {
+        notification: (method, params) => this.onNotification(method, params),
+        request: (method, params, id, signal) => this.onRequest(method, params, id, signal),
+        traffic: (direction, message) => hooks.traffic(direction, message),
+        log: (level, message) => hooks.log(level, message),
+      },
+      () => this.closeTransport(),
+    )
     void this.rpc.closed.then(() => {
       const closedError = new AgentRequestError('closed', 'The agent connection closed')
       for (const record of this.threads.values()) {
+        if (record.prompting !== null || record.agentTurnId !== null || record.running !== null) {
+          this.finishCodexSuggestion(record, this.targets.get(record.id), 'abort')
+        }
         if (record.agentTurnId === null) continue
         record.agentTurnId = null
         record.running = null
@@ -1041,6 +1148,7 @@ export class CodexConnection implements AgentConnection {
           })
         }
       }
+      this.suggestions.clear()
       this.pending.clear()
       this.startup.close()
     })
@@ -1088,6 +1196,12 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async call<T>(method: string, params?: unknown): Promise<T> {
+    if (this.isClosed) {
+      throw new AgentRequestError('closed', 'The agent connection closed')
+    }
+    if (!this.initialized && method !== 'initialize') {
+      throw new AgentRequestError('closed', 'The agent connection is not initialized')
+    }
     try {
       return await this.rpc.request<T>(method, params)
     } catch (error) {
@@ -1118,11 +1232,15 @@ export class CodexConnection implements AgentConnection {
         optOutNotificationMethods: OPTED_OUT,
       },
     })
+    if (signal) void answer.catch(() => {})
     const response = await (signal
       ? Promise.race([
           answer,
           new Promise<never>((_, reject) => {
-            if (signal.aborted) reject(signal.reason as Error)
+            if (signal.aborted) {
+              reject(signal.reason as Error)
+              return
+            }
             signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
           }),
         ])
@@ -1391,7 +1509,7 @@ export class CodexConnection implements AgentConnection {
       if (seq !== this.accountReadSeq) return this.account
       return this.applyAccountResponse(response)
     } catch (error) {
-      if (!this.isClosed) {
+      if (!this.isClosed && !(error instanceof AgentRequestError && error.kind === 'closed')) {
         this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
       }
       return null
@@ -1649,6 +1767,11 @@ export class CodexConnection implements AgentConnection {
       seen?.modelProvider ||
       null
     record.customEffortLevels = resolvedCustomEffortLevels
+    record.nativePolicy = {
+      approvalPolicy: response.approvalPolicy,
+      approvalsReviewer: response.approvalsReviewer,
+      sandbox: response.sandbox,
+    }
     if (seen) {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
@@ -1678,6 +1801,53 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /**
+   * Resolves the permission mode a new Codex session in `cwd` opens with from Codex's local
+   * configuration (ignoring untrusted project layers) without starting a thread.
+   */
+  async defaultMode(cwd: string): Promise<ModeId> {
+    const response = await this.readConfigForSession(cwd)
+    if (response) {
+      return modeFromCodexConfig(extractConfiguredPermissionConfig(response, false))
+    }
+    if (this.launch) {
+      return readCodexDefaultMode(this.launch.env, {
+        platform: this.launch.platform,
+        specEnv: this.launch.spec.env,
+      })
+    }
+    return DEFAULT_MODE
+  }
+
+  /**
+   * Resolves Kettu's explicit permission mode override for `options`, or `null` when Kettu should
+   * omit permission overrides so Codex follows its own local `~/.codex/config.toml`.
+   */
+  private explicitInitialMode(options: SessionOptions): ModeId | null {
+    const hidden = options.hidden !== undefined
+    if (hidden) {
+      // `hidden: 'options'` probes Codex's own local config defaults and never runs a turn.
+      // Other hidden tasks (`titles`, `limits`, `context`, `sample`, `side`, `suggest`) must
+      // never inherit `danger-full-access` from `~/.codex/config.toml`.
+      return options.hidden === 'options' ? null : DEFAULT_MODE
+    }
+    const explicit =
+      options.initialMode !== undefined ? (modeOf(options.initialMode)?.id ?? null) : null
+    if (options.enforcePermissions === true) {
+      if (options.enforcedPermissionMode !== undefined) {
+        const ceiling = codexModeForWorkflowPermission(options.enforcedPermissionMode)
+        const wanted = explicit ?? (options.fullAccess === true ? 'agent-full-access' : ceiling)
+        return clampCodexMode(wanted, ceiling)
+      }
+      // Scope-gated sessions (`routineScope` without an explicit tier) allow only asking modes
+      // (`read-only` or `workspace-write`), failing closed to `read-only`.
+      return explicit !== null ? clampCodexMode(explicit, 'workspace-write') : 'read-only'
+    }
+    if (explicit !== null) return explicit
+    if (options.fullAccess === true) return 'agent-full-access'
+    return null
+  }
+
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
@@ -1688,19 +1858,21 @@ export class CodexConnection implements AgentConnection {
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels({ force: true })
     const hidden = options.hidden !== undefined
-    // Start Full access threads directly in `danger-full-access` so Codex initializes its MCP
-    // runtime and turn environment permissions unrestricted from frame 1 instead of racing a
-    // `workspace-write` startup against a follow-up `thread/settings/update`.
-    const initialMode: ModeId =
-      options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE
-    const mode = modeOf(initialMode)!
+    // Pass explicit permission overrides only when Kettu overrides or constrains the mode; when
+    // set to "Follow Codex", omit them so Codex resolves `~/.codex/config.toml` directly.
+    const explicitModeId = this.explicitInitialMode(options)
+    const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.call<ThreadResponse>('thread/start', {
       cwd,
-      approvalPolicy: mode.approvalPolicy,
-      approvalsReviewer: mode.approvalsReviewer,
-      sandbox: sandboxMode(mode.sandbox),
+      ...(explicitMode
+        ? {
+            approvalPolicy: explicitMode.approvalPolicy,
+            approvalsReviewer: explicitMode.approvalsReviewer,
+            sandbox: sandboxMode(explicitMode.sandbox),
+          }
+        : {}),
       config: builtConfig.config,
       ...(codexProvider
         ? {
@@ -1743,7 +1915,12 @@ export class CodexConnection implements AgentConnection {
         record.settings = { ...record.settings, serviceTier: configuredTier }
       }
     }
-    record.settings = { ...record.settings, mode: initialMode }
+    if (explicitModeId !== null) {
+      record.followConfigPolicy = false
+      record.settings = { ...record.settings, mode: explicitModeId }
+    } else {
+      record.followConfigPolicy = true
+    }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     if (!hidden && this.startupConfigWarnings.size > 0) {
       for (const warning of this.startupConfigWarnings.values()) {
@@ -1770,8 +1947,11 @@ export class CodexConnection implements AgentConnection {
     const seen = this.threads.get(threadId)
     const known = seen?.known ? seen.settings : undefined
     const hidden = options.hidden !== undefined
-    const initialFullAccess = !known && options.fullAccess === true && !hidden
-    const mode = known ? modeOf(known.mode) : initialFullAccess ? modeOf('agent-full-access') : null
+    const explicitModeId = this.explicitInitialMode(options)
+    const followSeen = seen?.known === true && seen.followConfigPolicy && explicitModeId === null
+    const resolvedModeId: ModeId | null =
+      explicitModeId ?? (known && !followSeen ? known.mode : null)
+    const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.resumeThread({
@@ -1797,16 +1977,17 @@ export class CodexConnection implements AgentConnection {
       ...developerInstructions(options),
       excludeTurns: true,
     })
+    const resumedKnown = known && followSeen ? { ...known, mode: modeFromPolicy(response) } : known
     const baseSettings: Settings | undefined =
-      known && codexProvider
+      resumedKnown && codexProvider
         ? {
-            ...known,
+            ...resumedKnown,
             model: codexProvider.model || response.model,
             serviceTier: null,
           }
-        : known && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
-          ? { ...known, model: response.model }
-          : known
+        : resumedKnown && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
+          ? { ...resumedKnown, model: response.model }
+          : resumedKnown
     const effectiveResponse = codexProvider?.model
       ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
       : response
@@ -1840,8 +2021,11 @@ export class CodexConnection implements AgentConnection {
         record.settings = { ...record.settings, serviceTier: configuredTier }
       }
     }
-    if (initialFullAccess) {
-      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    if (resolvedModeId !== null) {
+      record.followConfigPolicy = false
+      record.settings = { ...record.settings, mode: resolvedModeId }
+    } else {
+      record.followConfigPolicy = true
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
@@ -2146,6 +2330,75 @@ export class CodexConnection implements AgentConnection {
     return data !== null ? { ...item, result: data } : item
   }
 
+  private async resolveForkProviderState(
+    from: ThreadRecord | undefined,
+    response: ThreadResponse,
+    options: SessionOptions,
+    overrideModel?: string | null,
+    models?: readonly Model[] | null,
+  ): Promise<{
+    baseSettings: Settings | undefined
+    effectiveResponse: ThreadResponse
+    isCustom: boolean
+    customEffortLevels: readonly string[] | undefined
+  }> {
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
+    const reportedProvider =
+      response.modelProvider?.trim() || response.thread.modelProvider?.trim() || explicitProvider
+    const isCustom = Boolean(codexProvider) || isCustomModelProvider(reportedProvider)
+    const source = from?.known ? from.settings : undefined
+    const sameCustomProvider =
+      Boolean(from?.customProvider) &&
+      (!from?.modelProvider ||
+        !reportedProvider ||
+        from.modelProvider.toLowerCase() === reportedProvider.toLowerCase())
+    let baseSettings: Settings | undefined
+    if (source && codexProvider) {
+      baseSettings = {
+        ...source,
+        model: codexProvider.model || response.model,
+        serviceTier: null,
+      }
+    } else if (source && isCustom) {
+      baseSettings = {
+        ...source,
+        model: sameCustomProvider ? source.model : response.model,
+        serviceTier: null,
+      }
+    } else if (source && from?.customProvider && !isCustom) {
+      const catalog = models ?? (await this.listModels())
+      baseSettings = {
+        ...source,
+        model: response.model,
+        serviceTier: initialServiceTier(response.serviceTier, findModel(catalog, response.model)),
+      }
+    } else {
+      baseSettings = source
+    }
+    const effectiveResponse = codexProvider
+      ? {
+          ...response,
+          model: codexProvider.model || response.model,
+          serviceTier: STANDARD_SERVICE_TIER,
+        }
+      : isCustom
+        ? { ...response, serviceTier: STANDARD_SERVICE_TIER }
+        : response
+    const targetModel = overrideModel ?? baseSettings?.model ?? effectiveResponse.model
+    const customEffortLevels =
+      options.providerLaunch?.effortLevels !== undefined
+        ? options.providerLaunch.effortLevels
+        : !codexProvider &&
+            isCustom &&
+            sameCustomProvider &&
+            from?.customEffortLevels !== undefined &&
+            targetModel === from.settings.model
+          ? from.customEffortLevels
+          : undefined
+    return { baseSettings, effectiveResponse, isCustom, customEffortLevels }
+  }
+
   async forkSession(
     sessionId: string,
     cwd: string,
@@ -2154,23 +2407,35 @@ export class CodexConnection implements AgentConnection {
   ): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
-    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
+    const explicitCustomProvider = isCustomModelProvider(explicitProvider)
+    if (!codexProvider && !explicitCustomProvider) await this.requireSignIn()
     const from = this.threads.get(sessionId)
     const source = from?.known ? from.settings : undefined
     const lastTurnId = point ? await this.turnOf(sessionId, point) : null
     const hidden = options.hidden !== undefined
-    const initialMode: ModeId =
-      source?.mode ?? (options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE)
-    const mode = modeOf(initialMode)!
+    const explicitModeId = this.explicitInitialMode(options)
+    const followSource = from?.known === true && from.followConfigPolicy && explicitModeId === null
+    const resolvedModeId: ModeId | null =
+      explicitModeId ?? (source && !followSource ? source.mode : null)
+    const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
+    const switchingProviderKind =
+      !codexProvider &&
+      explicitProvider !== null &&
+      from !== undefined &&
+      from.customProvider !== explicitCustomProvider
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
       ...(lastTurnId ? { lastTurnId } : {}),
       cwd,
-      approvalPolicy: mode.approvalPolicy,
-      approvalsReviewer: mode.approvalsReviewer,
-      sandbox: sandboxMode(mode.sandbox),
+      ...(mode
+        ? {
+            approvalPolicy: mode.approvalPolicy,
+            approvalsReviewer: mode.approvalsReviewer,
+            sandbox: sandboxMode(mode.sandbox),
+          }
+        : {}),
       // A fork takes the model and effort of the configuration, not of its source.
       ...(codexProvider
         ? {
@@ -2179,30 +2444,34 @@ export class CodexConnection implements AgentConnection {
             serviceTier: STANDARD_SERVICE_TIER,
           }
         : {
-            ...(source ? { model: source.model } : {}),
+            ...(source && !switchingProviderKind ? { model: source.model } : {}),
             ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+            ...(explicitCustomProvider ? { serviceTier: STANDARD_SERVICE_TIER } : {}),
           }),
       config: builtConfig.config,
       ...developerInstructions(options),
       ephemeral: hidden,
       excludeTurns: true,
     })
+    const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
+      await this.resolveForkProviderState(from, response, options)
     const record = await this.record(
       response.thread.id,
       cwd,
-      response,
+      effectiveResponse,
       hidden,
-      source,
+      baseSettings,
       options.additionalDirectories ?? [],
-      Boolean(options.providerLaunch?.codexThreadConfig) ||
-        isCustomModelProvider(
-          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
-        ) ||
-        (from?.customProvider ?? false),
+      isCustom,
+      customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
-    if (!source && initialMode === 'agent-full-access') {
-      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    if (resolvedModeId !== null) {
+      record.followConfigPolicy = false
+      record.settings = { ...record.settings, mode: resolvedModeId }
+    } else {
+      record.followConfigPolicy = true
+      record.settings = { ...record.settings, mode: modeFromPolicy(response) }
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
@@ -2221,7 +2490,10 @@ export class CodexConnection implements AgentConnection {
     const byId = entries.find((entry) => entry.item.id === point.messageId)
     if (byId) return byId.turnId
     const same = entries.filter(
-      (entry) => entry.item.type === 'agentMessage' && entry.item.text === point.text,
+      (entry) =>
+        entry.item.type === 'agentMessage' &&
+        (entry.item.text === point.text ||
+          stripSuggestionMarker(entry.item.text).text === point.text),
     )
     const byText = same[point.occurrence - 1]
     if (byText) return byText.turnId
@@ -2394,7 +2666,8 @@ export class CodexConnection implements AgentConnection {
     const options = ask.options ?? {}
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
-    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
+    const explicitCustomProvider = isCustomModelProvider(explicitProvider)
+    if (!codexProvider && !explicitCustomProvider) await this.requireSignIn()
     const parent = this.threads.get(sessionId)
     if (!parent?.cwd) {
       throw new AgentRequestError('agent_error', t('agentRun.notOpen', { id: sessionId }))
@@ -2414,10 +2687,25 @@ export class CodexConnection implements AgentConnection {
           : await this.listModels()
         : null
     signal.throwIfAborted()
-    const forkModel = wantedModel ?? codexProvider?.model ?? source?.model
+    const switchingProviderKind =
+      !codexProvider &&
+      explicitProvider !== null &&
+      parent.customProvider !== explicitCustomProvider
+    const forkModel =
+      wantedModel ?? codexProvider?.model ?? (switchingProviderKind ? undefined : source?.model)
     const targetModel = models && forkModel ? findModel(models, forkModel) : undefined
+    const targetCustomProvider =
+      Boolean(codexProvider) ||
+      explicitCustomProvider ||
+      (parent.customProvider && !wantedModel && explicitProvider === null)
     let forkServiceTier: string | undefined
-    if (ask.lightweight) {
+    if (codexProvider || explicitCustomProvider) {
+      forkServiceTier = STANDARD_SERVICE_TIER
+    } else if (targetCustomProvider) {
+      if (ask.lightweight || ask.fast === false || source?.serviceTier) {
+        forkServiceTier = STANDARD_SERVICE_TIER
+      }
+    } else if (ask.lightweight) {
       forkServiceTier =
         serviceTierParam({ serviceTier: null }, targetModel) ??
         (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
@@ -2454,24 +2742,24 @@ export class CodexConnection implements AgentConnection {
       ephemeral: true,
       excludeTurns: true,
     })
+    const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
+      await this.resolveForkProviderState(parent, response, options, wantedModel, models)
     const record = await this.record(
       response.thread.id,
       cwd,
-      response,
+      effectiveResponse,
       true,
-      source,
+      baseSettings,
       [],
-      Boolean(codexProvider) ||
-        isCustomModelProvider(
-          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
-        ) ||
-        parent.customProvider,
+      isCustom,
+      customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (ask.lightweight) {
       record.settings = suggestionSettings(
         record.settings,
         models ?? (await this.listModels().catch(() => [])),
+        record.customEffortLevels,
       )
     } else if (hasOverrides) {
       record.settings = sideQuestionSettings(
@@ -2480,14 +2768,16 @@ export class CodexConnection implements AgentConnection {
         {
           model: wantedModel,
           effort: wantedEffort,
-          fast: ask.fast ?? null,
+          fast: record.customProvider ? false : (ask.fast ?? null),
         },
+        record.customEffortLevels,
       )
     }
     record.prompted = true
     const threadId = record.id
     const done: string[] = []
     let current = ''
+    const sideStripper = new SuggestionMarkerStripper()
     let activeTurnId: string | null = null
     let closed = false
     const answer = (): string => [...done, ...(current ? [current] : [])].join('\n\n')
@@ -2523,11 +2813,16 @@ export class CodexConnection implements AgentConnection {
     this.collectors.set(threadId, ({ method, params }) => {
       const p = params as { item?: ThreadItem; delta?: unknown }
       if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
-        current += p.delta
-        events.text(answer())
+        const clean = sideStripper.push(p.delta)
+        if (clean !== '') {
+          current += clean
+          events.text(answer())
+        }
       } else if (method === 'item/completed' && p.item?.type === 'agentMessage') {
+        sideStripper.reset()
         current = ''
-        if (p.item.text !== '') done.push(p.item.text)
+        const cleaned = stripSuggestionMarker(p.item.text).text
+        if (cleaned !== '') done.push(cleaned)
         events.text(answer())
       } else if (method === 'item/started' && p.item) {
         const step = sideStep(p.item)
@@ -2551,6 +2846,11 @@ export class CodexConnection implements AgentConnection {
           if (!closed && !signal.aborted) events.steerHandle?.(steerHandle)
         },
       )
+      const tail = sideStripper.finish(result.stopReason === 'end_turn' ? 'end' : 'abort')
+      if (tail.text !== '') {
+        current += tail.text
+        events.text(answer())
+      }
       return {
         text: answer(),
         synthetic: false,
@@ -2829,6 +3129,7 @@ export class CodexConnection implements AgentConnection {
     this.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
+    this.suggestions.delete(sessionId)
     const record = this.threads.get(sessionId)
     if (record) {
       record.commands = null
@@ -2919,6 +3220,8 @@ export class CodexConnection implements AgentConnection {
       record.dynamicMcpServers = from.dynamicMcpServers
       record.customProvider = from.customProvider
       record.modelProvider = from.modelProvider
+      record.followConfigPolicy = from.followConfigPolicy
+      record.nativePolicy = from.nativePolicy
     }
     this.threads.set(id, record)
     return record
@@ -3034,7 +3337,10 @@ export class CodexConnection implements AgentConnection {
     }
     for (const childId of this.descendantsOf(record.id)) {
       const child = this.threads.get(childId)
-      if (child) child.settings = { ...child.settings, mode: record.settings.mode }
+      if (child) {
+        child.followConfigPolicy = false
+        child.settings = { ...child.settings, mode: record.settings.mode }
+      }
       if (this.isClosed) break
       await this.call('thread/settings/update', {
         threadId: childId,
@@ -3070,8 +3376,207 @@ export class CodexConnection implements AgentConnection {
     return created
   }
 
+  private codexSuggestionOf(threadId: string): CodexSuggestionState {
+    let state = this.suggestions.get(threadId)
+    if (!state) {
+      state = {
+        stripper: new SuggestionMarkerStripper(),
+        itemId: null,
+        pendingMarker: null,
+        hadReplyText: false,
+      }
+      this.suggestions.set(threadId, state)
+    }
+    return state
+  }
+
+  private resetCodexSuggestion(threadId: string): void {
+    const state = this.suggestions.get(threadId)
+    if (!state) return
+    state.stripper.reset()
+    state.itemId = null
+    state.pendingMarker = null
+    state.hadReplyText = false
+  }
+
+  private emitStrippedAgentDelta(
+    threadId: string,
+    target: SessionTarget,
+    itemId: string,
+    text: string,
+  ): void {
+    if (text === '') return
+    const record = this.thread(threadId)
+    const mapped = record.mapper.notification(
+      'item/agentMessage/delta',
+      { threadId, itemId, delta: text },
+      target.context(),
+    )
+    if (mapped) target.apply(mapped)
+  }
+
+  /** Flushes held text before a non-text item or turn boundary without leaking markers. */
+  private flushCodexSuggestionBoundary(
+    threadId: string,
+    target: SessionTarget | undefined,
+    keepPending: boolean,
+  ): void {
+    const state = this.suggestions.get(threadId)
+    if (!state) return
+    const itemId = state.itemId
+    const { text, marker } = state.stripper.flushBoundary()
+    state.itemId = null
+    if (text !== '' && target && itemId !== null) {
+      this.emitStrippedAgentDelta(threadId, target, itemId, text)
+    }
+    if (!keepPending) {
+      state.pendingMarker = null
+    } else if (marker !== null && !target?.context().replaying) {
+      state.pendingMarker = marker
+    }
+  }
+
+  /** Finalizes held text at turn end, cancellation/error, or replay/subagent completion. */
+  private finishCodexSuggestion(
+    record: ThreadRecord,
+    target: SessionTarget | undefined,
+    mode: 'end' | 'abort' | 'replay',
+  ): { text: string | null; status: MarkerSuggestStatus } | undefined {
+    const state = this.suggestions.get(record.id)
+    if (!state) return undefined
+    const itemId = state.itemId
+    const result = state.stripper.finish(mode)
+    state.itemId = null
+    if (result.text !== '' && target && itemId !== null) {
+      this.emitStrippedAgentDelta(record.id, target, itemId, result.text)
+    }
+    const pending = state.pendingMarker
+    const hadReplyText = state.hadReplyText
+    state.pendingMarker = null
+    state.hadReplyText = false
+    if (mode !== 'end' || record.hidden || this.parents.has(record.id)) return undefined
+    if (!hadReplyText) return undefined
+    if (result.status === 'hit') return { text: result.suggestion, status: 'hit' }
+    if (result.status === 'malformed') return { text: null, status: 'malformed' }
+    if (pending !== null) return { text: pending.suggestion, status: pending.status }
+    return { text: null, status: 'miss' }
+  }
+
   private toTarget(threadId: string, target: SessionTarget, { method, params }: Delivery): void {
     const record = this.thread(threadId)
+    const p = (params ?? {}) as Record<string, unknown>
+    if (method === 'item/agentMessage/delta') {
+      const itemId = typeof p.itemId === 'string' ? p.itemId : null
+      const delta = typeof p.delta === 'string' ? p.delta : ''
+      if (itemId !== null) {
+        const replaying = target.context().replaying
+        const state = this.codexSuggestionOf(threadId)
+        if (state.itemId !== null && state.itemId !== itemId) {
+          this.flushCodexSuggestionBoundary(threadId, target, !replaying)
+        }
+        state.itemId = itemId
+        if (!replaying && delta !== '') state.hadReplyText = true
+        const clean = state.stripper.push(delta)
+        if (clean === '') return
+        if (!replaying && clean.trim() !== '') state.pendingMarker = null
+        const mapped = record.mapper.notification(method, { ...p, delta: clean }, target.context())
+        if (mapped) target.apply(mapped)
+        return
+      }
+    }
+    if (method === 'item/started') {
+      const item = p.item as ThreadItem | undefined
+      if (item?.type === 'agentMessage' && !isAsyncQuestion(item)) {
+        const replaying = target.context().replaying
+        const state = this.codexSuggestionOf(threadId)
+        if (state.itemId !== null && state.itemId !== item.id) {
+          this.flushCodexSuggestionBoundary(threadId, target, !replaying)
+        }
+        state.itemId = item.id
+        if (item.text !== '') {
+          if (!replaying) state.hadReplyText = true
+          const clean = state.stripper.push(item.text)
+          if (!replaying && clean.trim() !== '') state.pendingMarker = null
+          const mapped = record.mapper.notification(
+            method,
+            { ...p, item: { ...item, text: clean } },
+            target.context(),
+          )
+          if (mapped) target.apply(mapped)
+          return
+        }
+      } else if (item && item.type !== 'reasoning') {
+        this.flushCodexSuggestionBoundary(threadId, target, !target.context().replaying)
+      }
+    } else if (method === 'item/completed') {
+      const item = p.item as ThreadItem | undefined
+      if (item?.type === 'agentMessage' && !isAsyncQuestion(item)) {
+        const replaying = target.context().replaying
+        const cancelling =
+          !replaying &&
+          (record.prompting?.cancel === true || record.prompting?.interruptedTurnId !== null)
+        const state = this.codexSuggestionOf(threadId)
+        let streamedMarker: MarkerOutcome | null = null
+        if (state.itemId !== null && state.itemId !== item.id) {
+          this.flushCodexSuggestionBoundary(threadId, target, !replaying)
+        }
+        if (state.itemId === item.id) {
+          if (cancelling) {
+            const aborted = state.stripper.finish('abort')
+            state.itemId = null
+            if (aborted.text !== '') {
+              this.emitStrippedAgentDelta(threadId, target, item.id, aborted.text)
+            }
+          } else {
+            const flushed = state.stripper.flushBoundary()
+            state.itemId = null
+            streamedMarker = flushed.marker
+            if (flushed.text !== '') {
+              this.emitStrippedAgentDelta(threadId, target, item.id, flushed.text)
+              if (!replaying && flushed.text.trim() !== '') state.pendingMarker = null
+            }
+          }
+        }
+        let cleanText = ''
+        let strippedOutcome: MarkerOutcome | null = null
+        if (item.text !== '') {
+          if (cancelling) {
+            const abortStripper = new SuggestionMarkerStripper()
+            cleanText = abortStripper.push(item.text) + abortStripper.finish('abort').text
+          } else {
+            const stripped = stripSuggestionMarker(item.text)
+            cleanText = stripped.text
+            if (
+              stripped.status === 'hit' ||
+              stripped.status === 'malformed' ||
+              stripped.text !== item.text
+            ) {
+              strippedOutcome = { status: stripped.status, suggestion: stripped.suggestion }
+            }
+          }
+        }
+        if (!replaying && !cancelling) {
+          if (item.text !== '') state.hadReplyText = true
+          if (cleanText.trim() !== '' && streamedMarker === null) {
+            state.pendingMarker = null
+          }
+          const completedMarker = streamedMarker ?? strippedOutcome
+          if (completedMarker !== null) state.pendingMarker = completedMarker
+        }
+        const mapped = record.mapper.notification(
+          method,
+          { ...p, item: { ...item, text: cleanText } },
+          target.context(),
+        )
+        if (mapped) target.apply(mapped)
+        return
+      }
+      if (item && item.type !== 'reasoning') {
+        this.flushCodexSuggestionBoundary(threadId, target, !target.context().replaying)
+      }
+    } else if (method === 'item/plan/delta' || method === 'turn/plan/updated') {
+      this.flushCodexSuggestionBoundary(threadId, target, !target.context().replaying)
+    }
     const mapped = record.mapper.notification(method, params, target.context())
     if (mapped) target.apply(mapped)
     else this.hooks.ignored(threadId, `notification ${method}`)
@@ -3219,10 +3724,18 @@ export class CodexConnection implements AgentConnection {
       case 'thread/settings/updated': {
         const settings = (p.threadSettings ?? null) as {
           approvalPolicy?: AskForApproval | null
+          approvalsReviewer?: ApprovalsReviewer | null
           sandboxPolicy?: SandboxPolicy | null
         } | null
         const rec = this.threads.get(threadId)
         if (rec && settings) {
+          if (rec.nativePolicy) {
+            rec.nativePolicy = {
+              approvalPolicy: settings.approvalPolicy ?? rec.nativePolicy.approvalPolicy,
+              approvalsReviewer: settings.approvalsReviewer ?? rec.nativePolicy.approvalsReviewer,
+              sandbox: settings.sandboxPolicy ?? rec.nativePolicy.sandbox,
+            }
+          }
           this.reconcileConstrainedSandbox(rec, settings.approvalPolicy, settings.sandboxPolicy)
         }
         break
@@ -3381,6 +3894,9 @@ export class CodexConnection implements AgentConnection {
     const parentId = thread ? subagentParentId(thread) : null
     if (!thread || !parentId || parentId === thread.id) return
     this.learnChild(thread.id, parentId)
+    if (thread.model?.trim()) {
+      this.thread(thread.id).settings.model = thread.model.trim()
+    }
     const title = subagentTitle(thread)
     if (title) this.noteFormalSubagentTitle(thread.id, title, parentId)
     this.toParent(thread.id, [
@@ -3397,6 +3913,9 @@ export class CodexConnection implements AgentConnection {
     const record = this.thread(threadId)
     const rootTurnId = turn.rootTurnId ?? turn.id
     if (record.abandonedTurnIds.has(rootTurnId) || record.abandonedTurnIds.has(turn.id)) return
+    if (record.running === null && (turn.rootTurnId === undefined || turn.rootTurnId === turn.id)) {
+      this.resetCodexSuggestion(threadId)
+    }
     record.running = {
       id: turn.id,
       usage: null,
@@ -3672,7 +4191,11 @@ export class CodexConnection implements AgentConnection {
     const usage = running?.usage ? addUsage(before, running.usage) : before
     const tokens = usage ? totals(usage) : null
     if (this.parents.has(threadId)) {
-      this.toParent(threadId, [childTurnEffect(threadId, turn, tokens)])
+      const childModel =
+        record.settings.model ||
+        this.threads.get(this.parents.get(threadId)!)?.settings.model ||
+        null
+      this.toParent(threadId, [childTurnEffect(threadId, turn, tokens, childModel)])
     }
     const plan = record.plan
     record.plan = null
@@ -3681,12 +4204,24 @@ export class CodexConnection implements AgentConnection {
       prompting !== null && (prompting.turnId === null || prompting.turnId === turn.id)
     const matchesAgentTurn =
       !matchesPrompt && record.agentTurnId !== null && record.agentTurnId === turn.id
-    if (!matchesPrompt && !matchesAgentTurn) return
+    const finishMode: 'end' | 'abort' = turn.status === 'completed' ? 'end' : 'abort'
+    if (!matchesPrompt && !matchesAgentTurn) {
+      if (this.parents.has(threadId)) {
+        this.finishCodexSuggestion(record, this.targets.get(threadId), finishMode)
+      }
+      return
+    }
+    const markerSuggestion = this.finishCodexSuggestion(
+      record,
+      this.targets.get(threadId),
+      finishMode,
+    )
     const result: PromptResult = {
       stopReason: turn.status === 'interrupted' ? 'cancelled' : 'end_turn',
       tokens,
       models: tokens && record.settings.model ? [{ model: record.settings.model, tokens }] : [],
       ...(turn.id ? { turnId: turn.id } : {}),
+      ...(markerSuggestion ? { markerSuggestion } : {}),
     }
     if (matchesPrompt) {
       const failure = turn.error ?? running?.error ?? null
@@ -3984,11 +4519,24 @@ export class CodexConnection implements AgentConnection {
       : null
     const model = findModel(this.knownModels, settings.model)
     const serviceTier = serviceTierParam(settings, model)
+    const permissionOverrides: Record<string, unknown> = record.followConfigPolicy
+      ? (() => {
+          const extraSandbox = record.nativePolicy
+            ? sandboxPolicyWithAdditionalDirs(
+                record.nativePolicy.sandbox,
+                record.additionalDirectories,
+              )
+            : null
+          return extraSandbox ? { sandboxPolicy: extraSandbox } : {}
+        })()
+      : {
+          approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
+          approvalsReviewer: mode.approvalsReviewer,
+          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+        }
     return {
       threadId: record.id,
-      approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
-      approvalsReviewer: mode.approvalsReviewer,
-      sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+      ...permissionOverrides,
       summary: 'auto',
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),
@@ -4017,6 +4565,12 @@ export class CodexConnection implements AgentConnection {
     return this.runTurn(record, async (prompting) => {
       await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
+      const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+      const turnSandbox = record.followConfigPolicy
+        ? (record.nativePolicy?.sandbox.type ?? mode.sandbox.type)
+        : mode.sandbox.type
+      record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
+      record.deferredModeSync = false
       const turnId = await this.startTurn(record, userInputs(prompt, options))
       sent?.(turnId)
       return turnId
@@ -4056,6 +4610,7 @@ export class CodexConnection implements AgentConnection {
         `Codex deferred turn/interrupt failed for ${record.id}/${turnId}: ${detail}`,
       )
       if (record.prompting === prompting) {
+        this.finishCodexSuggestion(record, this.targets.get(record.id), 'abort')
         record.abandonedTurnIds.add(turnId)
         record.prompting = null
         record.activeTurnSandbox = null
@@ -4075,6 +4630,7 @@ export class CodexConnection implements AgentConnection {
   ): Promise<PromptResult> {
     record.lastCompletedTurnId = null
     record.retries = 0 // yuyu
+    if (record.running === null) this.resetCodexSuggestion(record.id)
     const done = new Promise<PromptResult>((resolve, reject) => {
       record.prompting = {
         turnId: null,
@@ -4208,6 +4764,7 @@ export class CodexConnection implements AgentConnection {
         input: userInputs(prompt, options),
         expectedTurnId: turnId,
       })
+      this.flushCodexSuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       return 'injected'
     } catch (error) {
       if (
@@ -4295,6 +4852,7 @@ export class CodexConnection implements AgentConnection {
       else if (record.skillsSeq === 0) void this.publishCommands(sessionId)
     }
     if (optionId === MODE_ID) {
+      record.followConfigPolicy = false
       // 同步新权限模式给 Codex app-server 及已存在的原生子代理线程；若当前正卡在审批回调上，
       // 异步发送以避免 app-server 等待审批回复而与 setConfigOption 互相阻塞。
       const syncing = this.syncModeSettings(record)
@@ -4615,12 +5173,18 @@ export class CodexConnection implements AgentConnection {
     })
     const account = this.account ?? (await this.refreshAccount())
     const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const rawApproval = record.followConfigPolicy
+      ? (record.nativePolicy?.approvalPolicy ?? mode.approvalPolicy)
+      : mode.approvalPolicy
+    const rawSandbox = record.followConfigPolicy
+      ? (record.nativePolicy?.sandbox ?? mode.sandbox)
+      : mode.sandbox
     return statusMessage({
       model: record.settings.model,
       effort: record.settings.effort,
       cwd: record.cwd ?? '',
-      approval: String(mode.approvalPolicy),
-      sandbox: sandboxMode(mode.sandbox),
+      approval: typeof rawApproval === 'string' ? rawApproval : 'granular',
+      sandbox: rawSandbox.type === 'externalSandbox' ? 'external-sandbox' : sandboxMode(rawSandbox),
       account,
       sessionId: record.id,
       usage: record.usage,

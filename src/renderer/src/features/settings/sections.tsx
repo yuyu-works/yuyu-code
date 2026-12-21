@@ -36,7 +36,6 @@ import {
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
-  normalizeSessionTitleConstraints,
   RUNNING_SENDS,
   SIDEBAR_PINS_MODES,
   THOUGHT_EXPAND_MODES,
@@ -50,7 +49,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
-import type { ProxyTestResult } from '@shared/ipc'
+import type { LoginItemStatus, ProxyTestResult } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -121,7 +120,6 @@ import { browserDevice } from '@renderer/web/device-name'
 import { browserNotifications, notificationsProblem } from '@renderer/web/notifications'
 import { pushProblem } from '@renderer/web/push'
 import {
-  CONFIRM,
   ControlError,
   CopyAction,
   DangerButton,
@@ -144,8 +142,14 @@ import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent
 import type { ModelProvider } from '@shared/providers'
 import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
+import {
+  parseAutoFixMaxFailures,
+  resolveAutoFixMaxFailuresCommit,
+  resolveSessionTitleConstraintsCommit,
+} from '@shared/settings-draft-input'
 import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
 const useSettings = () => useHostScope().useSettingsStore((s) => s.settings)
@@ -603,47 +607,25 @@ export function SessionTitleConstraintsField({ text, label }: { text: ReactNode;
   const stored =
     useSettings().general.sessionTitleConstraints ??
     DEFAULT_SETTINGS.general.sessionTitleConstraints
-  const [draft, setDraft] = useState<string | null>(null)
-  const cancelled = useRef(false)
   const [apply, error] = useApply()
-  const commit = (): void => {
-    if (cancelled.current) {
-      cancelled.current = false
-      setDraft(null)
-      return
-    }
-    if (draft === null) return
-    const next = normalizeSessionTitleConstraints(draft)
-    setDraft(null)
-    if (next !== stored) apply({ general: { sessionTitleConstraints: next } })
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      cancelled.current = true
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: stored,
+    onCommit: (currentDraft) => {
+      const resolved = resolveSessionTitleConstraintsCommit(currentDraft, stored)
+      if (resolved.changed) apply({ general: { sessionTitleConstraints: resolved.value } })
+      return resolved.outcome
+    },
+  })
   return (
     <>
       <BlockLine text={text}>{error && <ControlError error={error} />}</BlockLine>
       <SetInput
         aria-label={label}
-        value={draft ?? stored}
         placeholder={t('general.sessionTitleConstraints.placeholder')}
         maxLength={MAX_SESSION_TITLE_CONSTRAINTS_CHARS}
         autoComplete="off"
         className="k-input--full"
-        onFocus={() => {
-          cancelled.current = false
-          setDraft(stored)
-        }}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -932,18 +914,55 @@ export function AutoCollapseAfterTurn({ label }: { label: string }) {
   )
 }
 
-export function OpenAtLogin({ label, disabled }: { label: string; disabled: boolean }) {
-  const checked = useSettings().general.openAtLogin
-  const [apply, error] = useApply()
+export function OpenAtLogin({
+  text,
+  label,
+  status,
+  onRefresh,
+}: {
+  text: ReactNode
+  label: string
+  status: LoginItemStatus | null
+  onRefresh: () => Promise<LoginItemStatus | null>
+}) {
+  const { useSettingsStore } = useHostScope()
+  const saved = useSettings().general.openAtLogin
+  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+
+  // Reflect the real operating-system state whenever it is readable.
+  const checked = status?.available && status.enabled !== null ? status.enabled : saved
+  const shownError = status?.error ?? error
+
+  const toggle = async (next: boolean) => {
+    setPending(true)
+    setError(null)
+    try {
+      await useSettingsStore.getState().update({ general: { openAtLogin: next } })
+      await onRefresh()
+    } catch (e: unknown) {
+      const refreshed = await onRefresh()
+      setError(refreshed?.error ? null : errorMessage(e))
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        disabled={disabled}
-        onChange={(v) => apply({ general: { openAtLogin: v } })}
-      />
+      <RowLine text={text}>
+        <SettingSwitch
+          label={label}
+          checked={checked}
+          disabled={!status?.available || pending}
+          onChange={(v) => void toggle(v)}
+        />
+      </RowLine>
+      {shownError && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {shownError}
+        </p>
+      )}
     </>
   )
 }
@@ -1716,43 +1735,21 @@ export function WorktreeLocation() {
   )
 }
 
-function parseAutoFixMaxFailures(text: string): number | null {
-  const trimmed = text.trim()
-  if (!/^\d+$/.test(trimmed)) return null
-  const value = Number(trimmed)
-  return Number.isInteger(value) && value >= AUTOFIX_FAILURES_MIN && value <= AUTOFIX_FAILURES_MAX
-    ? value
-    : null
-}
-
 /** Default consecutive PR AutoFix failure threshold before halting. */
 export function AutoFixMaxFailures() {
   const { t } = useTranslation('settings')
   const value = useSettings().git.autoFixMaxFailures
-  const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
   const shown = String(value)
+  const { draft, inputProps } = useBlurCommitDraft({
+    value: shown,
+    onCommit: (currentDraft) => {
+      const resolved = resolveAutoFixMaxFailuresCommit(currentDraft, value)
+      if (resolved.changed) apply({ git: { autoFixMaxFailures: resolved.value } })
+      return resolved.outcome
+    },
+  })
   const invalid = draft !== null && draft.trim() !== '' && parseAutoFixMaxFailures(draft) === null
-
-  const commit = (): void => {
-    if (draft === null) return
-    const next = parseAutoFixMaxFailures(draft)
-    if (draft.trim() !== '' && next === null) return
-    setDraft(null)
-    if (next !== null && next !== value) {
-      apply({ git: { autoFixMaxFailures: next } })
-    }
-  }
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
 
   return (
     <>
@@ -1769,16 +1766,12 @@ export function AutoFixMaxFailures() {
       <SetInput
         aria-label={t('git.autoFixMaxFailures.name')}
         aria-invalid={invalid || undefined}
-        value={draft ?? shown}
         inputMode="numeric"
         maxLength={2}
         spellCheck={false}
         autoComplete="off"
         className="k-input--short"
-        onFocus={() => setDraft((current) => current ?? shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -2486,7 +2479,7 @@ export function ClearBrowsingData() {
         {t('browser.clearData.button')}
       </SetButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('browser.clearData.dialogTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -2680,7 +2673,7 @@ export function RemoveAll() {
         {t('advanced.removeSessions.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('advanced.removeSessions.dialogTitle', { count: dialogCount })}
@@ -2698,7 +2691,7 @@ export function RemoveAll() {
                 setOpen(false)
               }}
             >
-              {t('advanced.removeSessions.confirm')}
+              {t('advanced.removeSessions.confirm', { count: dialogCount })}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

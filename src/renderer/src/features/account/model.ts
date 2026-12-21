@@ -2,15 +2,19 @@ import type { AccountProfile, AccountStatus } from '@shared/account'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import { NO_BALANCE_ENDPOINT_ERROR, type ModelProvider } from '@shared/providers'
+import type { ReconciledExternalCard } from '@shared/external-quotas'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
 import {
   formatPlanPoolTitle,
   groupPlanCardModelPools,
+  RING_OF,
+  RING_WINDOWS,
   summarizeAgentPlanLimits,
   windowParts,
   type PlanCardModelGroup,
+  type RingWindow,
   type SecondaryPoolExhaustion,
 } from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
@@ -21,7 +25,7 @@ import { planTier } from '@renderer/lib/plan-tier'
 import { ONLINE_HOSTS, THIS_COMPUTER } from '@renderer/stores/view'
 
 export { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
-export { formatPlanPoolTitle, type PlanCardModelGroup }
+export { formatPlanPoolTitle, type PlanCardModelGroup, type RingWindow }
 
 /** Who the account row and its menu name. */
 export interface Identity {
@@ -47,31 +51,6 @@ export function identityOf(status: AccountStatus | null): Identity {
     initial: name.trim().charAt(0).toUpperCase() || null,
     account,
   }
-}
-
-/** The windows a card draws as rings, ordered from shortest to longest. */
-const RING_WINDOWS = [
-  'five_hour',
-  'seven_day',
-  'monthly',
-  'annual',
-  'budget',
-  'usage',
-  'unlimited',
-] as const
-export type RingWindow = (typeof RING_WINDOWS)[number]
-
-/** OpenCode Go's rolling window is its 5-hour one. */
-const RING_OF: Readonly<Record<string, RingWindow>> = {
-  five_hour: 'five_hour',
-  rolling: 'five_hour',
-  seven_day: 'seven_day',
-  weekly: 'seven_day',
-  monthly: 'monthly',
-  annual: 'annual',
-  budget: 'budget',
-  usage: 'usage',
-  unlimited: 'unlimited',
 }
 
 export interface CardWindow {
@@ -121,6 +100,10 @@ export interface PlanCard {
    * because an unidentified card appears alongside another host's card for the same harness.
    */
   hostScoped: boolean
+  /** Set on external quota cards so compact UI renders ProviderMark instead of AgentMark. */
+  externalBrand?: string | null
+  /** External source display title when this card originates from a plugin or HTTP provider. */
+  externalSourceTitle?: string | null
   /** Set on the card of the custom API a session runs on, which has no plan windows. */
   api?: { providerId: string; reading: ApiReading }
 }
@@ -218,6 +201,56 @@ export function apiCard({
     resets: null,
     hostScoped: false,
     api: { providerId, reading: apiReading(provider) },
+  }
+}
+
+/** Rebuilds a native `PlanCard` after applying newer limits/balances from a merged external source. */
+export function applyLimitsToPlanCard(
+  card: PlanCard,
+  limits: PlanLimit[],
+  balances: ProviderBalance[],
+  now: number,
+): PlanCard {
+  const windows = cardWindows(limits, now)
+  const { ringWindows, exhaustedSecondary } = ringSummaryFor(card.harnessId, limits, windows, now)
+  return {
+    ...card,
+    windows,
+    ringWindows,
+    exhaustedSecondary,
+    limits,
+    balances,
+  }
+}
+
+/** Converts one reconciled external quota card into a compact `PlanCard` for PlanRing & Popover. */
+export function externalPlanCard(entry: ReconciledExternalCard, now: number): PlanCard | null {
+  const { hostId, card } = entry
+  if (card.state === 'error' && card.limits.length === 0 && card.balances.length === 0) return null
+  const windows = cardWindows(card.limits, now)
+  const balances = card.balances
+  if (windows.length === 0 && balances.length === 0) return null
+  const harnessId = (card.brand ?? 'custom') as HarnessId
+  const { ringWindows, exhaustedSecondary } = ringSummaryFor(harnessId, card.limits, windows, now)
+  return {
+    key: `${hostId ?? ''}\0${card.key}`,
+    hostId,
+    hostIds: [hostId],
+    agentId: (card.brand ?? 'custom') as AgentId,
+    harnessId,
+    agentName: card.title,
+    name: card.title,
+    tier: card.tier,
+    windows,
+    ringWindows,
+    exhaustedSecondary,
+    limits: card.limits,
+    balances,
+    account: { kind: 'external', label: card.sourceTitle, email: null },
+    resets: null,
+    hostScoped: false,
+    externalBrand: card.brand,
+    externalSourceTitle: card.sourceTitle,
   }
 }
 

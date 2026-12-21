@@ -5,6 +5,8 @@ import {
   isLoopbackUrl,
   maskKeyLast4,
   modelProtocols,
+  normalizeProtocolEndpointUrl,
+  normalizeProviderEndpoints,
   presetBaseAddress,
   providerProtocols,
   rewritePresetEndpointsBaseUrl,
@@ -141,5 +143,89 @@ describe('provider shared helpers', () => {
       anthropic: 'http://127.0.0.1:8080/anthropic',
       chat: 'http://127.0.0.1:8080/v1',
     })
+  })
+  it('normalizes per-protocol endpoint URLs by stripping pasted trailing operation paths', () => {
+    expect(normalizeProtocolEndpointUrl('https://example.com/v1/responses', 'responses')).toBe(
+      'https://example.com/v1',
+    )
+    expect(normalizeProtocolEndpointUrl('https://example.com/responses/', 'responses')).toBe(
+      'https://example.com',
+    )
+    expect(
+      normalizeProtocolEndpointUrl(
+        'https://example.com/proxy/v1/responses?api-version=2025-01-01',
+        'responses',
+      ),
+    ).toBe('https://example.com/proxy/v1?api-version=2025-01-01')
+
+    expect(normalizeProtocolEndpointUrl('https://example.com/v1/chat/completions', 'chat')).toBe(
+      'https://example.com/v1',
+    )
+    expect(
+      normalizeProtocolEndpointUrl('https://example.com/v3/openai/chat/completions/', 'chat'),
+    ).toBe('https://example.com/v3/openai')
+    expect(normalizeProtocolEndpointUrl('https://example.com/chat/completions', 'chat')).toBe(
+      'https://example.com',
+    )
+    expect(normalizeProtocolEndpointUrl('https://example.com/v1/models', 'chat')).toBe(
+      'https://example.com/v1',
+    )
+    expect(normalizeProtocolEndpointUrl('https://example.com/custom-chat', 'chat')).toBe(
+      'https://example.com/custom-chat',
+    )
+
+    expect(normalizeProtocolEndpointUrl('https://api.anthropic.com/v1/messages', 'anthropic')).toBe(
+      'https://api.anthropic.com',
+    )
+    expect(
+      normalizeProtocolEndpointUrl('https://api.deepseek.com/anthropic/v1/messages/', 'anthropic'),
+    ).toBe('https://api.deepseek.com/anthropic')
+    expect(
+      normalizeProtocolEndpointUrl('https://api.deepseek.com/anthropic/messages', 'anthropic'),
+    ).toBe('https://api.deepseek.com/anthropic')
+    expect(normalizeProtocolEndpointUrl('https://api.anthropic.com/v1/models', 'anthropic')).toBe(
+      'https://api.anthropic.com',
+    )
+    expect(normalizeProtocolEndpointUrl('https://api.siliconflow.cn/v1', 'anthropic')).toBe(
+      'https://api.siliconflow.cn/v1',
+    )
+
+    expect(
+      normalizeProtocolEndpointUrl(
+        'https://generativelanguage.googleapis.com/v1beta/models',
+        'gemini',
+      ),
+    ).toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(
+      normalizeProtocolEndpointUrl(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent',
+        'gemini',
+      ),
+    ).toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(
+      normalizeProtocolEndpointUrl(
+        'https://generativelanguage.googleapis.com/v1/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+        'gemini',
+      ),
+    ).toBe('https://generativelanguage.googleapis.com/v1?alt=sse')
+
+    expect(
+      normalizeProviderEndpoints({
+        anthropic: 'https://gw.example.com/v1/messages',
+        chat: 'https://gw.example.com/v1/chat/completions',
+        responses: 'https://gw.example.com/v1/responses',
+        gemini: 'https://gw.example.com/v1beta/models',
+      }),
+    ).toEqual({
+      anthropic: 'https://gw.example.com',
+      chat: 'https://gw.example.com/v1',
+      responses: 'https://gw.example.com/v1',
+      gemini: 'https://gw.example.com/v1beta',
+    })
+
+    expect(normalizeProtocolEndpointUrl('not-a-url', 'chat')).toBe('not-a-url')
+    expect(normalizeProtocolEndpointUrl('ftp://example.com/v1/responses', 'responses')).toBe(
+      'ftp://example.com/v1/responses',
+    )
   })
 })

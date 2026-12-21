@@ -11,8 +11,11 @@ import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-upd
 import {
   deriveFleetCardGroups,
   FLEET_UPDATE_ROW,
+  fleetHarnessNowTargetOf,
   fleetNodeRowId,
+  resolveActiveWaitingHarnessTarget,
   type FleetHarnessItem,
+  type FleetHarnessNowTarget,
 } from '@shared/fleet-harness-updates'
 import {
   DAEMON_UPDATE_COMMAND,
@@ -22,7 +25,7 @@ import {
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
 import { marketplaceSummaryNames } from '@shared/marketplace-updates'
-import { shouldShowUpdatesHeroActions } from '@shared/updates'
+import { resolveSelfFleetReleaseNotesTarget, shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -39,13 +42,12 @@ import {
   skipFailedFleetHarness,
   skipFleetHarnessUpdates,
   stopFleetHarnessUpdate,
-  updateFleetHarnessNow,
 } from '@renderer/features/updates/harness-updates'
 import {
   BetaChannelPill,
   BetaVerificationWell,
 } from '@renderer/features/updates/beta-verification-well'
-import { UpdateMark } from '@renderer/features/updates/update-parts'
+import { UpdateMark, UpdateNowDialog } from '@renderer/features/updates/update-parts'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
@@ -656,7 +658,7 @@ function MarketplaceExtensionsGroup() {
                 variant="secondary"
                 size="sm"
                 iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
-                onClick={() => openMarketplace({ tab: 'installed', focusUpdates: true })}
+                onClick={() => openMarketplace({ tab: 'updates', focusUpdates: true })}
               >
                 {t('extensions.viewInMarketplace')}
               </SetButton>
@@ -672,7 +674,9 @@ function MarketplaceExtensionsGroup() {
 function HarnessUpdatesGroup({
   items,
   canUpdateAll,
+  onConfirmNow,
 }: {
+  onConfirmNow: (target: FleetHarnessNowTarget) => void
   items: readonly FleetHarnessItem[]
   canUpdateAll: boolean
 }) {
@@ -794,7 +798,7 @@ function HarnessUpdatesGroup({
                       <SetButton
                         variant="secondary"
                         size="sm"
-                        onClick={() => void updateFleetHarnessNow(item.hostId, item.agentId)}
+                        onClick={() => onConfirmNow(fleetHarnessNowTargetOf(item))}
                       >
                         {t('harness.now')}
                       </SetButton>
@@ -842,6 +846,8 @@ export function UpdatesOverview() {
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({})
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({})
   const [lastFlash, setLastFlash] = useState<string | null>(null)
+  const [confirmNow, setConfirmNow] = useState<FleetHarnessNowTarget | null>(null)
+  const [shownConfirmNow, setShownConfirmNow] = useState<FleetHarnessNowTarget | null>(null)
 
   useEffect(() => {
     if (!isWeb && !updatesDisabledByBuild) void refreshBetaStatus(true)
@@ -853,6 +859,12 @@ export function UpdatesOverview() {
     cardState: view.state,
     canUpdateAll: view.canUpdateAll,
   })
+  const activeConfirmNow = resolveActiveWaitingHarnessTarget(groups.harnessItems, confirmNow)
+  if (confirmNow && !activeConfirmNow) {
+    setConfirmNow(null)
+  } else if (activeConfirmNow && activeConfirmNow !== shownConfirmNow) {
+    setShownConfirmNow(activeConfirmNow)
+  }
 
   // Auto-expand the focused task or manual-command computer row when jumped from the sidebar card
   // or Settings › Remote access.
@@ -902,12 +914,25 @@ export function UpdatesOverview() {
         </section>
         {!isWeb && groups.harnessItems.length > 0 && (
           <HarnessUpdatesGroup
+            onConfirmNow={setConfirmNow}
             items={groups.harnessItems}
             canUpdateAll={groups.harnessTriggerableItems.length > 0}
           />
         )}
         <BrowserExtensionUpdatesGroup />
         <MarketplaceExtensionsGroup />
+        {shownConfirmNow && (
+          <UpdateNowDialog
+            agentId={shownConfirmNow.agentId}
+            name={shownConfirmNow.name}
+            hostId={shownConfirmNow.hostId}
+            hostName={shownConfirmNow.hostName}
+            open={activeConfirmNow !== null}
+            onOpenChange={(open) => {
+              if (!open) setConfirmNow(null)
+            }}
+          />
+        )}
       </div>
     )
   }
@@ -1169,12 +1194,12 @@ export function UpdatesOverview() {
                           size="sm"
                           onClick={() =>
                             openReleaseNotes({
-                              version: node.targetVersion ?? status.current,
-                              fromVersion:
-                                node.targetVersion && node.targetVersion !== status.current
-                                  ? status.current
-                                  : null,
-                              context: node.phase === 'ready' ? 'pending' : 'about',
+                              ...resolveSelfFleetReleaseNotesTarget({
+                                currentVersion: status.current,
+                                targetVersion: node.targetVersion,
+                                phase: node.phase,
+                                localState: status.state,
+                              }),
                               overDialog: true,
                             })
                           }
@@ -1402,6 +1427,7 @@ export function UpdatesOverview() {
 
       {/* 3. Agent harnesses across all online computers */}
       <HarnessUpdatesGroup
+        onConfirmNow={setConfirmNow}
         items={groups.harnessItems}
         canUpdateAll={groups.harnessTriggerableItems.length > 0}
       />
@@ -1409,6 +1435,18 @@ export function UpdatesOverview() {
       {/* 4. Offline browser extension & Marketplace extensions summary */}
       <BrowserExtensionUpdatesGroup />
       <MarketplaceExtensionsGroup />
+      {shownConfirmNow && (
+        <UpdateNowDialog
+          agentId={shownConfirmNow.agentId}
+          name={shownConfirmNow.name}
+          hostId={shownConfirmNow.hostId}
+          hostName={shownConfirmNow.hostName}
+          open={activeConfirmNow !== null}
+          onOpenChange={(open) => {
+            if (!open) setConfirmNow(null)
+          }}
+        />
+      )}
     </div>
   )
 }

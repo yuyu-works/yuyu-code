@@ -37,9 +37,13 @@ import { filterProjectPaths, projectTurnPaths } from '@shared/file-location'
 import {
   initialFilesNarrowDrawerOpen,
   nextFilesDrawerOpenOnWidthChange,
-  type FileSearch,
+  resolveFileSearchTruncationNotice,
+  resolveFileSearchView,
+  resolveSettledFileSearch,
+  type RootFileSearchState,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { resolveMultiRootOpenFile } from '@shared/multi-root-tree'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -75,7 +79,7 @@ import {
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
-import { useFileReviews } from '@renderer/stores/file-reviews'
+import { fileReviewTabId, useFileReviews } from '@renderer/stores/file-reviews'
 import {
   openDiff,
   openFile,
@@ -112,7 +116,7 @@ import {
   mergeFileSearchResults,
   rankMultiRootPaths,
   resolveWorkspaceRoots,
-  type MergedFileSearch,
+  rootFileTabId,
   type MultiRootPathMatch,
   type WorkspaceRoot,
 } from './multi-root'
@@ -234,7 +238,10 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const item of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    for (const item of reviews) {
+      const key = fileReviewTabId(item)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
     return counts
   }, [reviews])
 
@@ -1069,6 +1076,10 @@ function MultiRootFilteredList({
   const byProject = useFilesStore((s) => s.byProject)
   const typed = useDeferredValue(query)
   const hover = useAnchoredFileHover()
+  const openTarget = useMemo(
+    () => resolveMultiRootOpenFile(projectPath, openPath, roots),
+    [projectPath, openPath, roots],
+  )
   const { matches, total } = useMemo(
     () =>
       rankMultiRootPaths(
@@ -1128,15 +1139,19 @@ function MultiRootFilteredList({
         <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
           {(i, tabIndex) => {
             const match = matches[i]!
-            const isCurrentRoot = match.root.path === projectPath
-            const tabId = isCurrentRoot ? match.path : `${match.root.path}\0${match.path}`
+            const isCurrentRoot = sameRepoPath(match.root.path, projectPath)
+            const tabId = rootFileTabId(projectPath, match.root.path, match.path)
+            const isSelected =
+              openTarget !== null
+                ? openTarget.rootPath === match.root.path && openTarget.relativePath === match.path
+                : tabId === openPath
             return (
               <FileRow
                 key={`${match.root.path}\0${match.path}`}
                 projectPath={projectPath}
                 root={match.root}
                 match={match}
-                selected={tabId === openPath}
+                selected={isSelected}
                 change={isCurrentRoot ? changes.get(match.path) : undefined}
                 reviewCount={reviewCounts.get(tabId) ?? 0}
                 tabIndex={tabIndex}
@@ -1300,7 +1315,8 @@ function FileRow({
 }) {
   const { path, positions } = match
   const targetRoot = root?.path
-  const displayPath = root && root.path !== projectPath ? `${root.label}/${path}` : undefined
+  const displayPath =
+    root && !sameRepoPath(root.path, projectPath) ? `${root.label}/${path}` : undefined
   const { ref: dragRef } = useDraggable({
     id: `filtered:${targetRoot ?? ''}\0${path}`,
     data: { path, rootPath: targetRoot, displayPath },
@@ -1346,11 +1362,7 @@ function FileRow({
   )
 }
 
-type SearchState =
-  | { status: 'idle' }
-  | { status: 'searching'; query: string }
-  | { status: 'done'; query: string; result: MergedFileSearch; partialError?: boolean }
-  | { status: 'failed'; query: string; error: string }
+type SearchState = RootFileSearchState<WorkspaceRoot>
 
 function SearchResults({
   projectPath,
@@ -1367,12 +1379,13 @@ function SearchResults({
   const [state, setState] = useState<SearchState>({ status: 'idle' })
   const multiRoot = roots.length > 1
   const rootsKey = roots.map((r) => r.path).join('\0')
+  const scopeKey = `${projectPath}\0${rootsKey}`
 
   useEffect(() => {
     if (!query) return
     let current = true
     const timer = setTimeout(() => {
-      setState({ status: 'searching', query })
+      setState({ status: 'searching', query, scopeKey })
       if (!multiRoot) {
         const primary = roots[0]!
         host('files.search', { projectPath, query })
@@ -1381,11 +1394,15 @@ function SearchResults({
             setState({
               status: 'done',
               query,
+              scopeKey,
               result: mergeFileSearchResults([{ root: primary, result }]),
+              partialError: false,
             })
           })
           .catch((error: unknown) => {
-            if (current) setState({ status: 'failed', query, error: errorMessage(error) })
+            if (current) {
+              setState({ status: 'failed', query, scopeKey, error: errorMessage(error) })
+            }
           })
         return
       }
@@ -1396,22 +1413,7 @@ function SearchResults({
         })),
       ).then((settled) => {
         if (!current) return
-        const succeeded: { root: WorkspaceRoot; result: FileSearch }[] = []
-        let firstError: unknown = null
-        for (const outcome of settled) {
-          if (outcome.status === 'fulfilled') succeeded.push(outcome.value)
-          else firstError ??= outcome.reason
-        }
-        if (succeeded.length === 0) {
-          setState({ status: 'failed', query, error: errorMessage(firstError) })
-          return
-        }
-        setState({
-          status: 'done',
-          query,
-          result: mergeFileSearchResults(succeeded),
-          partialError: firstError !== null,
-        })
+        setState(resolveSettledFileSearch(query, settled, errorMessage, scopeKey))
       })
     }, SEARCH_DELAY_MS)
     return () => {
@@ -1421,25 +1423,31 @@ function SearchResults({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectPath, rootsKey, query])
 
+  const view = useMemo(
+    () => resolveFileSearchView(query, state, scopeKey),
+    [query, state, scopeKey],
+  )
+  const truncationNotice = useMemo(() => resolveFileSearchTruncationNotice(view), [view])
+
   const rows = useMemo(() => {
-    if (state.status !== 'done') return []
+    if (view.kind !== 'results') return []
     const out: (
       | { kind: 'file'; root: WorkspaceRoot; path: string }
       | { kind: 'line'; root: WorkspaceRoot; path: string; line: number; text: string }
     )[] = []
     let last = ''
-    for (const match of state.result.matches) {
+    for (const match of view.matches) {
       const fileKey = `${match.root.path}\0${match.path}`
       if (fileKey !== last) out.push({ kind: 'file', root: match.root, path: match.path })
       last = fileKey
       out.push({ kind: 'line', ...match })
     }
     return out
-  }, [state])
+  }, [view])
 
-  if (!query) return <Message>{t('browser.searchHint')}</Message>
-  if (state.status === 'failed') return <Message tone="error">{state.error}</Message>
-  if (state.status !== 'done' || state.query !== query) {
+  if (view.kind === 'hint') return <Message>{t('browser.searchHint')}</Message>
+  if (view.kind === 'failed') return <Message tone="error">{view.error}</Message>
+  if (view.kind === 'searching') {
     return (
       <Message>
         <PaneSpinner />
@@ -1447,7 +1455,20 @@ function SearchResults({
       </Message>
     )
   }
-  if (rows.length === 0) return <Message>{t('browser.noLine', { query })}</Message>
+  if (view.kind === 'empty') {
+    if (truncationNotice === null && !view.partialError) {
+      return <Message>{t('browser.noLine', { query })}</Message>
+    }
+    return (
+      <div className="kp-tree">
+        <Message>{t('browser.noLine', { query })}</Message>
+        {truncationNotice !== null && (
+          <p className="kp-tree__more">{t('browser.searchIncomplete')}</p>
+        )}
+        {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
+      </div>
+    )
+  }
   return (
     <div className="kp-tree">
       <VirtualRows count={rows.length} className="flex-1">
@@ -1488,12 +1509,13 @@ function SearchResults({
           )
         }}
       </VirtualRows>
-      {state.result.truncated && (
-        <p className="kp-tree__more">
-          {t('browser.truncated', { count: state.result.matches.length })}
-        </p>
+      {truncationNotice === 'limit' && (
+        <p className="kp-tree__more">{t('browser.truncated', { count: view.matches.length })}</p>
       )}
-      {state.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
+      {truncationNotice === 'incomplete' && (
+        <p className="kp-tree__more">{t('browser.searchIncomplete')}</p>
+      )}
+      {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
     </div>
   )
 }

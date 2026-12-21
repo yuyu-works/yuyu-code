@@ -16,6 +16,7 @@ import type {
   ConfigOption,
   DeclaredHook,
   FormValues,
+  InterSessionKind,
   PendingElicitation,
   PendingPermission,
   PendingQuestion,
@@ -28,7 +29,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import type { Shell } from './command-safety'
-import type { AgySuggestMode } from './next-message'
+import type { AgySuggestMode, CodexSuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
@@ -181,6 +182,8 @@ export interface ConnectionHooks {
   isBusy?(): boolean
   /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
   limitsObserved?(limits: PlanLimit[], now: number): void
+  /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
+  limitsAdminManaged?(now: number): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -641,10 +644,20 @@ export interface LatestTurnReply {
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
-   * True for inter-session messages and child completion reports so harnesses that treat ordinary
-   * user prompts as turn boundaries can keep them inside the active user turn.
+   * True for inter-session messages and child completion reports so harnesses skip local slash
+   * command interception and apply inter-session wire handling.
    */
   interSession?: boolean
+  /**
+   * Delivery semantics when `interSession` is true:
+   * - `'notification'` (default when omitted): passive child completion reports and non-directive
+   *   notifications; Codex wraps text inputs in `<subagent_notification>` so they stay contextual
+   *   fragments inside the active user turn.
+   * - `'directive'`: active follow-up task instructions (e.g. `send_message`), sent unwrapped on
+   *   Codex as authoritative user-turn boundaries so context compaction preserves them instead of
+   *   subordinating them to round 1.
+   */
+  interSessionKind?: InterSessionKind
   /**
    * Original structured user content (carrying sent attachment/blob references) for steered
    * messages so a driver that returns unconsumed items from its own queue can restore them
@@ -712,10 +725,24 @@ export interface SessionOptions {
    * agy's flag, which would otherwise cost a restart right after `session/new`.
    */
   fullAccess?: boolean
+  /**
+   * Explicit permission mode override chosen by Kettu (for example from Settings > Agents,
+   * an explicit user/session pick, or a restricted routine/Bot/sub-session ceiling). When
+   * omitted on a non-enforced session, harnesses such as Codex follow their own local
+   * configuration instead of overriding it with a hardcoded default.
+   */
+  initialMode?: string
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
   agySuggestRoute?: AgySuggestMode
+  /** Codex next-message suggestion route chosen for this attach, persisted on `session/new`. */
+  codexSuggestRoute?: CodexSuggestMode
+  /**
+   * Standalone hidden-marker prompt instruction for agents that take developer instructions
+   * directly (e.g. Codex) when Kettu's own MCP server guide is not attached.
+   */
+  suggestMarkerPrompt?: string
   /** The session already has a fixed title, so the agent does not need to generate one. */
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
@@ -740,6 +767,12 @@ export interface SessionOptions {
    * (such as delegated Pi user sub-sessions). Omitted for `routine` and `bot_work` sessions.
    */
   enforcedSessionGrants?: boolean
+  /**
+   * Active workflow step `options.allowed_paths` allowlist (normalized relative paths). When
+   * non-empty, adapters must not short-circuit file-mutating tool calls via native auto-allow
+   * modes and must route out-of-scope or unverifiable mutations through `target.requestPermission`.
+   */
+  stepAllowedPaths?: readonly string[]
   /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
@@ -769,6 +802,12 @@ export interface SessionOptions {
    * `computer_*` MCP tools.
    */
   disableNativeComputerUse?: boolean
+  /**
+   * Disables Codex's `features.default_mode_request_user_input` for delegated child sessions and
+   * automated runs (subagents and routines) so workers cannot emit out-of-band async user-input
+   * cards directly to the user instead of reporting back to their parent session.
+   */
+  disableDefaultModeRequestUserInput?: boolean
   /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.
@@ -826,6 +865,11 @@ export interface AgentConnection {
   readonly systemPromptAppend?: boolean
   /** Whether the agent starts a turn of its own to report once its background work ends. */
   readonly reportsBack?: boolean
+  /**
+   * Explicitly reports whether this live connection supports native `/compact` (false overrides
+   * version-based assumptions when a runtime rejects the underlying RPC method).
+   */
+  readonly supportsCompact?: boolean
   readonly isClosed: boolean
   close(): void
 

@@ -14,6 +14,7 @@ import {
   InformationCircleIcon,
   Key01Icon,
   Link01Icon,
+  SecurityCheckIcon,
   Shield01Icon,
   SquareLock02Icon,
   Tick02Icon,
@@ -81,12 +82,15 @@ import {
   balanceSpecToDraft,
   catalogGroupOf,
   draftToBalanceSpec,
+  draftToQuotaSpec,
   emptyBalanceSpecDraft,
+  emptyQuotaSpecDraft,
   enabledModelsCount,
   formatCurrencyAmount,
   headersToRecord,
   hostOfEndpoints,
   isBalanceSpecDraftValid,
+  isQuotaSpecDraftValid,
   openExternalUrl,
   presetConsoleName,
   presetDescription,
@@ -96,9 +100,10 @@ import {
   resolveActivePresetRoute,
   searchCatalogPresets,
   type BalanceSpecDraft,
+  type QuotaSpecDraft,
 } from './helpers'
 import { balanceSpecAfterTest } from './balance-after-test'
-import { BalanceSpecFields } from './balance-fields'
+import { BalanceSpecFields, QuotaSpecFields } from './balance-fields'
 import { useUnknownPresetText } from './yuyu-sponsored' // yuyu: sponsored presets may be off
 import { ModelFamilyPicker } from './model-family-picker'
 import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
@@ -124,7 +129,10 @@ type ScreenState =
   { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
 
 interface ImportNoticeState {
+  verifiedPreset: boolean
+  isPartner: boolean
   hasKey: boolean
+  hasCustomHeaders: boolean
   alreadyAdded: boolean
   customName: string | null
   currency: string | null
@@ -316,6 +324,7 @@ export function AddProviderDialog({
   const [balanceDraft, setBalanceDraft] = useState<BalanceSpecDraft>(() =>
     defaultBalanceDraftForScreen(start.kind === 'import' ? { kind: 'pick' } : start),
   )
+  const [quotaDraft, setQuotaDraft] = useState<QuotaSpecDraft>(() => emptyQuotaSpecDraft())
   const [advOpen, setAdvOpen] = useState(false)
 
   const [testing, setTesting] = useState(false)
@@ -413,7 +422,10 @@ export function AddProviderDialog({
       setAdvOpen(headerRows.length > 0)
       setModels(buildInitialModelsFromPreset(resolved.preset))
       setImportNotice({
+        verifiedPreset: true,
+        isPartner: resolved.preset.category === 'partner',
         hasKey: Boolean(resolved.apiKey),
+        hasCustomHeaders: headerRows.length > 0,
         alreadyAdded: addedPresetIds.has(resolved.preset.id),
         customName: resolved.name ?? null,
         currency: resolved.currency ?? null,
@@ -460,7 +472,10 @@ export function AddProviderDialog({
       })),
     )
     setImportNotice({
+      verifiedPreset: false,
+      isPartner: false,
       hasKey: Boolean(resolved.apiKey),
+      hasCustomHeaders: headerRows.length > 0,
       alreadyAdded: duplicateName,
       customName: null,
       currency: resolved.currency ?? null,
@@ -600,6 +615,7 @@ export function AddProviderDialog({
         !isLocalTarget && isBalanceSpecDraftValid(balanceDraft)
           ? draftToBalanceSpec(balanceDraft)
           : null
+      const testQuotaSpec = isQuotaSpecDraftValid(quotaDraft) ? draftToQuotaSpec(quotaDraft) : null
       let input: ProviderTestInput
       if (screen.kind === 'custom') {
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
@@ -617,6 +633,7 @@ export function AddProviderDialog({
           ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
           apiKey: keyVal || null,
           balanceSpec: testBalanceSpec,
+          quotaSpec: testQuotaSpec,
         }
       } else {
         input = {
@@ -632,6 +649,7 @@ export function AddProviderDialog({
           ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
           apiKey: keyVal || null,
           balanceSpec: testBalanceSpec,
+          quotaSpec: testQuotaSpec,
         }
       }
       const res = await onTest(input)
@@ -727,11 +745,12 @@ export function AddProviderDialog({
 
   const canSaveAfterTest = testPassed || errorKind === 'insufficient_balance'
   const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
+  const quotaValid = isQuotaSpecDraftValid(quotaDraft)
 
   const canSubmit = (() => {
     if (saving || testing || screen.kind === 'pick') return false
     if (pendingBind) return true
-    if (!balanceValid) return false
+    if (!balanceValid || !quotaValid) return false
     if (screen.kind === 'preset') {
       if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
       if (isLocalTarget) {
@@ -768,6 +787,7 @@ export function AddProviderDialog({
       const finalBalanceSpec = isLocalTarget
         ? null
         : balanceSpecAfterTest(draftToBalanceSpec(balanceDraft), testResult)
+      const finalQuotaSpec = draftToQuotaSpec(quotaDraft)
       const input: ProviderCreateInput =
         screen.kind === 'preset'
           ? {
@@ -781,6 +801,7 @@ export function AddProviderDialog({
               apiKey: trimmedKey,
               currency: importNotice?.currency ?? screen.preset.currency ?? null,
               balanceSpec: finalBalanceSpec,
+              quotaSpec: finalQuotaSpec,
               models: models.length > 0 ? models : buildInitialModelsFromPreset(screen.preset),
             }
           : {
@@ -792,6 +813,7 @@ export function AddProviderDialog({
               apiKey: trimmedKey,
               ...(importNotice?.currency ? { currency: importNotice.currency } : {}),
               balanceSpec: finalBalanceSpec,
+              quotaSpec: finalQuotaSpec,
               models,
             }
       const shouldDisableOfficial =
@@ -1215,12 +1237,20 @@ export function AddProviderDialog({
                       ? presetDisplayName(screen.preset)
                       : t('providers.catalog.customAddress')}
                   </b>
-                  <small className={screen.kind === 'preset' ? 'k-mono' : undefined}>
-                    {screen.kind === 'preset'
-                      ? hostOfEndpoints(effectiveEndpoints) ||
+                  {screen.kind === 'preset' ? (
+                    (() => {
+                      const hostText =
+                        hostOfEndpoints(effectiveEndpoints) ||
                         hostOfEndpoints(screen.preset.endpoints)
-                      : t('providers.catalog.customAddressHint')}
-                  </small>
+                      return (
+                        <small className="kmp-host-line">
+                          <span className="k-mono kmp-host-line__text">{hostText}</span>
+                        </small>
+                      )
+                    })()
+                  ) : (
+                    <small>{t('providers.catalog.customAddressHint')}</small>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1232,13 +1262,27 @@ export function AddProviderDialog({
                 </button>
               </div>
 
-              {/* External deep-link verification banner */}
+              {/* External deep-link import status / verification banner */}
               {importNotice && (
-                <div className="kmp-m5-import" role="status">
-                  <Icon icon={Shield01Icon} size={15} />
+                <div
+                  className={
+                    importNotice.verifiedPreset ? 'kmp-m5-import is-verified' : 'kmp-m5-import'
+                  }
+                  role="status"
+                >
+                  <Icon
+                    icon={importNotice.verifiedPreset ? SecurityCheckIcon : Shield01Icon}
+                    size={15}
+                  />
                   <div className="kmp-m5-import__body">
                     <div className="kmp-m5-import__head">
-                      <b>{t('providers.add.importLink.bannerTitle')}</b>
+                      <b>
+                        {importNotice.verifiedPreset
+                          ? importNotice.isPartner
+                            ? t('providers.add.importLink.bannerTitlePartner')
+                            : t('providers.add.importLink.bannerTitlePreset')
+                          : t('providers.add.importLink.bannerTitle')}
+                      </b>
                       {importNotice.hasKey && (
                         <span className="kmp-m5-import__tag">
                           {t('providers.add.importLink.bannerKeyPrefilled')}
@@ -1255,6 +1299,11 @@ export function AddProviderDialog({
                         <span>{t('providers.add.importLink.bannerTargetHost')}</span>
                         <code className="k-mono">{targetHosts.join(', ')}</code>
                       </div>
+                    )}
+                    {importNotice.verifiedPreset && importNotice.hasCustomHeaders && (
+                      <p className="kmp-m5-import__meta">
+                        {t('providers.add.importLink.bannerCustomHeadersHint')}
+                      </p>
                     )}
                     {importNotice.unknownPresetFallback && (
                       <p className="kmp-m5-import__meta">
@@ -1698,6 +1747,30 @@ export function AddProviderDialog({
                           if (testResult) setTestResult(null)
                         }}
                       />
+                    )}
+
+                    <QuotaSpecFields
+                      draft={quotaDraft}
+                      endpoints={effectiveEndpoints}
+                      baseUrl={screen.kind === 'custom' ? customAddress : undefined}
+                      onChange={(next) => {
+                        if (creationLocked) return
+                        setQuotaDraft(next)
+                        if (testResult) setTestResult(null)
+                      }}
+                    />
+
+                    {testResult?.quotaProbe && (
+                      <p className="kmp-m5-next">
+                        <Icon icon={InformationCircleIcon} size={13} />
+                        {testResult.quotaProbe.ok
+                          ? t('providers.add.quotaProbeOk', {
+                              count: testResult.quotaProbe.cardCount,
+                            })
+                          : t('providers.add.quotaProbeError', {
+                              error: testResult.quotaProbe.error ?? t('providers.test.failedShort'),
+                            })}
+                      </p>
                     )}
                   </div>
                 </CollapsibleContent>
