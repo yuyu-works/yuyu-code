@@ -1,10 +1,12 @@
 // Build unsigned artifacts from committed sources. Never import local signing settings.
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { constants, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const releases = 'https://github.com/yuyu-works/yuyu-code/releases'
@@ -95,7 +97,36 @@ const signingOptions = ['tool', 'keystore', 'alias', 'cert', 'profile']
 const usage = 'Use sideload <target> <unsigned.hap> <SHA256-or-file> --tool <hap-sign-tool.jar> ' +
   '--keystore <store> --alias <alias> --cert <debug.cer> --profile <debug.p7b>'
 
-export function sideload(args, run = execFileSync, interactive = process.stdin.isTTY && process.stdout.isTTY) {
+const capture = promisify(execFile)
+const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+
+// Keep the event loop free to forward interruptions. Wait for the tool to exit
+// before removing its working directory, even when it handles the signal itself.
+async function runSideloadTool(command, args, options) {
+  const result = options.stdio === 'inherit' ? null : capture(command, args, options)
+  const child = result ? result.child : spawn(command, args, options)
+  let interrupted
+  function interrupt(signal) {
+    if (interrupted) return
+    interrupted = signal
+    process.exitCode = 128 + constants.signals[signal]
+    child.kill(signal)
+  }
+  for (const signal of signals) process.on(signal, interrupt)
+  try {
+    if (result) {
+      const { stdout, stderr } = await result
+      if (interrupted) throw new Error('Interrupted')
+      return command === 'hdc' ? [stdout, stderr].filter(Boolean).join('\n') : stdout
+    }
+    const [code, signal] = await once(child, 'close')
+    if (interrupted || code !== 0) throw new Error('Signing stopped: ' + (signal ?? code))
+  } finally {
+    for (const signal of signals) process.off(signal, interrupt)
+  }
+}
+
+export async function sideload(args, run = runSideloadTool, interactive = process.stdin.isTTY && process.stdout.isTTY) {
   const [target, hap, checksum, ...flags] = args
   if (!hap?.endsWith('.hap') || !checksum || flags.length !== signingOptions.length * 2) throw new Error(usage)
   checkTarget(target)
@@ -115,13 +146,13 @@ export function sideload(args, run = execFileSync, interactive = process.stdin.i
     const input = join(dir, 'entry-unsigned.hap')
     const signed = join(dir, 'entry-signed.hap')
     writeFileSync(input, bytes, { mode: 0o600 })
-    const { app } = JSON.parse(run('unzip', ['-p', input, 'module.json'], { encoding: 'utf8' }))
+    const { app } = JSON.parse(await run('unzip', ['-p', input, 'module.json'], { encoding: 'utf8' }))
     if (app?.bundleName !== 'com.anzhiyu.yuyucode.harmonyos' ||
         !Number.isSafeInteger(app.minAPIVersion) || app.minAPIVersion <= 0) {
       throw new Error('Unexpected HarmonyOS bundle or minimum API version')
     }
     // Leave both passwords to Huawei's console prompts. Never collect them in Node.
-    run('java', [
+    await run('java', [
       '-jar', options.get('tool'), 'sign-app', '-mode', 'localSign', '-pwdInputMode', '1',
       '-keystoreFile', options.get('keystore'), '-keyAlias', options.get('alias'),
       '-appCertFile', options.get('cert'), '-profileFile', options.get('profile'),
@@ -129,9 +160,10 @@ export function sideload(args, run = execFileSync, interactive = process.stdin.i
       '-signCode', '1', '-inFile', input, '-outFile', signed,
     ], { stdio: 'inherit', cwd: dir })
     if (!statSync(signed).size) throw new Error('Missing signed HAP')
-    const result = run('hdc', ['-t', target, 'install', '-r', signed], { encoding: 'utf8', timeout: 120000 })
+    const result = await run('hdc', ['-t', target, 'install', '-r', signed], { encoding: 'utf8', timeout: 120000 })
     if (!/(?:^|msg:\s*)install bundle successfully\.?\s*$/im.test(result) || /\[Fail(?:ure)?\]/i.test(result)) {
-      throw new Error('hdc did not confirm the installation')
+      const reason = result.trim()
+      throw new Error('hdc did not confirm the installation' + (reason ? '\n' + reason : ''))
     }
     console.log('Installed Yuyu Code on ' + target)
   } finally {
@@ -143,7 +175,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [command, ...args] = process.argv.slice(2)
   const commands = new Map([['build', build], ['verify', verify], ['install', install]])
   if (command === 'sideload') {
-    sideload(args)
+    try {
+      await sideload(args)
+    } catch (error) {
+      process.exitCode ||= 1
+      console.error(process.exitCode === 1 ? error.message : 'Sideload interrupted')
+    }
   } else if (commands.has(command) && args.length === 2 && args.every(Boolean)) {
     commands.get(command)(...args)
   } else {

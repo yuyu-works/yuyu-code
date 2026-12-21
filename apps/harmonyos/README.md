@@ -35,6 +35,8 @@ Keep the original bundle name `com.anzhiyu.yuyucode.harmonyos`. The debug profil
 
 [Huawei's debug certificates](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/) last **14 days** without identity verification or **one year** with it. Check the profile's own expiry date too. An invalid certificate also invalidates its profiles. When the certificate expires, get a new certificate and profile, sign again and reinstall.
 
+We used the SDK in DevEco Studio 26.0.1.450 to sign the HAP automatically, verified its signature with `hap-sign-tool.jar` 1.0.0 and installed it with `hdc` 3.2.0f on a HarmonyOS 7.0.0.130 emulator (API 26). HapSign 0.3.0 installed the already signed HAP over the existing app on the same emulator and preserved the language setting. We tested the command-line signing prompts only with a mock signer and did not test manual signing, physical devices or account authorization through a third-party tool.
+
 ## Based on Kettu for HarmonyOS
 
 This app is a modified version of [Kettu for HarmonyOS](https://github.com/KettuAI/harmonyos) by
