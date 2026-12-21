@@ -602,6 +602,7 @@ import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { exitReason, type AgentExitDetail } from './exit-reason'
 import {
+  MAX_THREAD_NOTICE_ITEMS,
   PROTOCOL_BRIDGE_REASONS,
   type ProtocolBridgeReasonCode,
   type ThreadNoticeCopy,
@@ -22862,7 +22863,7 @@ export class SessionManager {
           severity: notice.severity,
           title: notice.title,
           description: notice.description,
-          noticeCopy: notice.noticeCopy,
+          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -27478,7 +27479,9 @@ export class SessionManager {
           severity: 'info',
           title: t('commands.added.title', { command }),
           description: listOf(items),
-          noticeCopy: { kind: 'command_added', command, items: structuredItems },
+          ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
+            ? { noticeCopy: { kind: 'command_added' as const, command, items: structuredItems } }
+            : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -27537,11 +27540,15 @@ export class SessionManager {
           severity: 'info',
           title: t('roles.started', { role: title }),
           ...(items.length > 0 ? { description: listOf(items) } : {}),
-          noticeCopy: {
-            kind: 'role_started',
-            role: title,
-            ...(structuredItems.length > 0 ? { items: structuredItems } : {}),
-          },
+          ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
+            ? {
+                noticeCopy: {
+                  kind: 'role_started' as const,
+                  role: title,
+                  ...(structuredItems.length > 0 ? { items: structuredItems } : {}),
+                },
+              }
+            : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -42711,17 +42718,7 @@ export class SessionManager {
         entry: {
           kind: 'notice',
           id: this.nextId(live),
-          severity: 'info',
-          titleTemplate: template('notice.notArchivedByAgent.title', { agent: byAgent }),
-          title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
-          descriptionTemplate: template('notice.notArchivedByAgent.description', { work }),
-          description: t('notice.notArchivedByAgent.description', { work }),
-          noticeCopy: {
-            kind: 'not_archived_by_agent',
-            agent: byAgent,
-            reason: 'busy',
-            ...(workItems && workItems.length > 0 ? { work: workItems } : {}),
-          },
+          ...notArchivedBusyNotice(byAgent, work, workItems),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -49239,6 +49236,39 @@ function stoppedNotice(
       agent: name,
       ...(reason?.exit ? { exit: reason.exit } : {}),
     },
+  }
+}
+
+/**
+ * Builds the `not_archived_by_agent` busy notice payload, omitting `noticeCopy` when the work list
+ * exceeds `MAX_THREAD_NOTICE_ITEMS` so persisted thread pages stay readable with full text intact.
+ */
+export function notArchivedBusyNotice(
+  byAgent: string,
+  work: string,
+  workItems?: readonly ThreadNoticeWorkItem[],
+): NoticeTemplates & {
+  severity: 'info'
+  title: string
+  description: string
+  noticeCopy?: Extract<ThreadNoticeCopy, { kind: 'not_archived_by_agent' }>
+} {
+  return {
+    severity: 'info',
+    titleTemplate: template('notice.notArchivedByAgent.title', { agent: byAgent }),
+    title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
+    descriptionTemplate: template('notice.notArchivedByAgent.description', { work }),
+    description: t('notice.notArchivedByAgent.description', { work }),
+    ...(!workItems || workItems.length <= MAX_THREAD_NOTICE_ITEMS
+      ? {
+          noticeCopy: {
+            kind: 'not_archived_by_agent' as const,
+            agent: byAgent,
+            reason: 'busy' as const,
+            ...(workItems && workItems.length > 0 ? { work: workItems } : {}),
+          },
+        }
+      : {}),
   }
 }
 

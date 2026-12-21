@@ -3056,6 +3056,15 @@ describe('persisted noticeCopy validation and patch updates', () => {
           actual: false,
         })),
       },
+      {
+        kind: 'not_archived_by_agent',
+        agent: 'Claude Code',
+        reason: 'busy',
+        work: Array.from({ length: 65 }, (_, index) => ({
+          kind: 'text',
+          text: `job-${index + 1}`,
+        })),
+      },
     ]
 
     for (const bad of invalidCopies) {

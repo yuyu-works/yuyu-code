@@ -2,7 +2,7 @@
 // whose agent refused its source's mode, or a session whose agent would not take its own back.
 
 import type { ConfigOption } from '@shared/thread'
-import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
+import { MAX_THREAD_NOTICE_ITEMS, type ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { isValueOf } from './agent-options'
 import { isStandardTier, SERVICE_TIER_ID } from './codex/config'
 import { t } from './i18n'
@@ -140,7 +140,7 @@ export function lostValuesNotice(
   severity: 'warning'
   title: string
   description: string
-  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'lost_values' }>
+  noticeCopy?: Extract<ThreadNoticeCopy, { kind: 'lost_values' }>
 } | null {
   const shown: LostValue[] = []
   const lines: string[] = []
@@ -160,11 +160,15 @@ export function lostValuesNotice(
       t('notice.lostValues.next'),
       ...(held ? [t('notice.lostValues.held')] : []),
     ].join('\n'),
-    noticeCopy: {
-      kind: 'lost_values',
-      subject,
-      held,
-      items: shown,
-    },
+    ...(shown.length <= MAX_THREAD_NOTICE_ITEMS
+      ? {
+          noticeCopy: {
+            kind: 'lost_values' as const,
+            subject,
+            held,
+            items: shown,
+          },
+        }
+      : {}),
   }
 }

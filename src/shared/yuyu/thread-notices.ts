@@ -142,7 +142,7 @@ const PROVIDER_FAILURE_SET: ReadonlySet<string> = new Set(PROVIDER_FAILURE_KINDS
 const PROTOCOL_BRIDGE_REASON_SET: ReadonlySet<string> = new Set(PROTOCOL_BRIDGE_REASONS)
 const UPDATE_RESUME_BLOCKED_REASON_SET: ReadonlySet<string> = new Set(UPDATE_RESUME_BLOCKED_REASONS)
 
-const MAX_ITEMS = 64
+export const MAX_THREAD_NOTICE_ITEMS = 64
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -227,7 +227,7 @@ function isWorkItem(value: unknown): value is ThreadNoticeWorkItem {
 }
 
 function isBoundedList<T>(value: unknown, check: (item: unknown) => item is T): value is T[] {
-  return Array.isArray(value) && value.length <= MAX_ITEMS && value.every(check)
+  return Array.isArray(value) && value.length <= MAX_THREAD_NOTICE_ITEMS && value.every(check)
 }
 
 /** Validates untrusted structured thread-notice metadata before storing or displaying it. */
