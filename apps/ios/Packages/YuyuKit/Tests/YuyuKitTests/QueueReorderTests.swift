@@ -274,6 +274,98 @@ import Testing
     #expect(reconciledNoOp.startIndex == 0 && reconciledNoOp.targetIndex == 0)
     #expect(reconciledNoOp.commitPlan(in: alreadyAtFront, features: supported) == nil)
   }
+
+  @Test func protectsLockedSendingOrEditingItemFromMovingOrBeingCrossed() {
+    let ids = ["q1", "q2", "q3", "q4"]
+
+    // Locked middle item q2: q2 itself cannot move, and neither q1 nor q3/q4 can cross q2.
+    let midLocked: Set<String> = ["q2"]
+    #expect(!QueueReorder.canReorderItem("q2", in: ids, features: supported, lockedItemIds: midLocked))
+    #expect(!QueueReorder.canReorderItem("q1", in: ids, features: supported, lockedItemIds: midLocked))
+    #expect(QueueReorder.canReorderItem("q3", in: ids, features: supported, lockedItemIds: midLocked))
+    #expect(QueueReorder.canReorderItem("q4", in: ids, features: supported, lockedItemIds: midLocked))
+    #expect(QueueReorder.plan(.moveUp, for: "q2", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+    #expect(QueueReorder.plan(.moveDown, for: "q2", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+    #expect(QueueReorder.plan(.moveDown, for: "q1", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+    #expect(QueueReorder.plan(.moveUp, for: "q3", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+    #expect(QueueReorder.plan(.moveToFront, for: "q3", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+    #expect(QueueReorder.plan(.moveToIndex(0), for: "q4", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+
+    // Siblings on the unlocked side of q2 can still reorder without crossing q2.
+    let unlockedMove = QueueReorder.plan(.moveUp, for: "q4", in: ids, features: supported, lockedItemIds: midLocked)
+    #expect(unlockedMove == QueueMovePlan(itemId: "q4", beforeItemId: "q3", destinationIndex: 2))
+
+    // In [q1, q2(locked), q3], no legal move exists at all.
+    #expect(!QueueReorder.canReorder(itemIds: ["q1", "q2", "q3"], features: supported, lockedItemIds: ["q2"]))
+    #expect(!QueueReorder.canReorder(itemIds: ["q1", "q2"], features: supported, lockedItemIds: ["q1"]))
+
+    // Locked head item q1 in [q1, q2, q3]: drag on q3 clamps to slot 1 (never crosses q1).
+    let headLocked: Set<String> = ["q1"]
+    #expect(QueueDragSession.begin(itemId: "q1", in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked) == nil)
+    let dragQ3 = QueueDragSession.begin(itemId: "q3", in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked)!
+    let draggedPastHead = dragQ3.updated(translationY: 120, in: ["q1", "q2", "q3"], lockedItemIds: headLocked)!.session
+    #expect(draggedPastHead.targetIndex == 1)
+    #expect(
+      draggedPastHead.commitPlan(in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked)
+        == QueueMovePlan(itemId: "q3", beforeItemId: "q2", destinationIndex: 1)
+    )
+
+    // If the dragged item itself becomes locked mid-drag, reconciliation cancels immediately.
+    #expect(draggedPastHead.reconciled(with: ["q1", "q2", "q3"], features: supported, lockedItemIds: ["q3"]) == nil)
+    #expect(draggedPastHead.commitPlan(in: ["q1", "q2", "q3"], features: supported, lockedItemIds: ["q3"]) == nil)
+  }
+
+  @Test func reorderedIdsDoesNotMoveToEndWhenNonNilBeforeItemIdIsMissing() {
+    let liveIds = ["q1", "q2", "q4"]
+    let stalePlan = QueueMovePlan(itemId: "q1", beforeItemId: "q3", destinationIndex: 1)
+    // Missing non-nil beforeItemId must leave order unchanged rather than appending q1 at the end.
+    #expect(QueueReorder.reorderedIds(applying: stalePlan, to: liveIds) == liveIds)
+  }
+
+  @Test func visualPreviewOrderPinsMidQueueOptimisticPendingItems() {
+    let pendingId = "\(PendingQueuedPrompt.idPrefix)1"
+    let ids = ["q1", "q2", pendingId, "auto-report"]
+    // Moving confirmed auto-report (movable index 2) to movable index 0 leaves pendingId at slot 2.
+    let preview = QueueReorder.visualPreviewOrder(in: ids, draggingItemId: "auto-report", targetMovableIndex: 0)
+    #expect(preview == ["auto-report", "q1", pendingId, "q2"])
+  }
+
+  @Test func stackGestureLatchPreventsCollapseOrScrollHijackDuringAndAfterReorderDrag() {
+    // 1. Downward reorder drop: handle claims touch, stack gesture starts simultaneously, handle
+    // ends first (setting reorderActive = false), then stack onEnded fires on the same touch.
+    var latch = QueueStackGestureLatch()
+    let gen1 = latch.claimForReorder()
+    let stackMid = latch.beginOrContinueStackDrag(reorderActive: true)
+    #expect(!stackMid)
+    let stackOnDrop = latch.finishStackDrag(reorderActive: false)
+    #expect(!stackOnDrop)
+    latch.releaseReorderClaimIfIdle(generation: gen1, reorderActive: false)
+
+    // 2. Subsequent normal stack swipe without reorder succeeds.
+    let normalStart = latch.beginOrContinueStackDrag(reorderActive: false)
+    #expect(normalStart)
+    let normalEnd = latch.finishStackDrag(reorderActive: false)
+    #expect(normalEnd)
+
+    // 3. Mid-drag cancellation while finger stays down: reorderActive flips false mid-touch,
+    // stack gesture must still be blocked for the rest of that touch.
+    _ = latch.claimForReorder()
+    let blockedWhileDragging = latch.beginOrContinueStackDrag(reorderActive: true)
+    #expect(!blockedWhileDragging)
+    let stillBlockedAfterCancel = latch.beginOrContinueStackDrag(reorderActive: false)
+    #expect(!stillBlockedAfterCancel)
+    let blockedOnTouchUp = latch.finishStackDrag(reorderActive: false)
+    #expect(!blockedOnTouchUp)
+
+    // 4. Short handle drag (<10pt so stack gesture never runs): deferred release clears claim so
+    // the next normal swipe still works.
+    let shortGen = latch.claimForReorder()
+    latch.releaseReorderClaimIfIdle(generation: shortGen, reorderActive: false)
+    let nextSwipeStart = latch.beginOrContinueStackDrag(reorderActive: false)
+    #expect(nextSwipeStart)
+    let nextSwipeEnd = latch.finishStackDrag(reorderActive: false)
+    #expect(nextSwipeEnd)
+  }
 }
 
 @Suite struct QueueReorderRequestTests {

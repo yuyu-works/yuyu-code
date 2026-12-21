@@ -29,7 +29,9 @@ struct ComposerQueue: View {
   @State private var scrollOffset: Double = 0
   @State private var dragStartOffset: Double?
   @State private var isDraggingStack = false
+  @State private var stackGestureLatch = QueueStackGestureLatch()
   @State private var dragSession: QueueDragSession?
+  @State private var activeDragGeneration: UInt64 = 0
   @State private var recentlyMovedId: String?
   @State private var recentlyMovedTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -39,7 +41,8 @@ struct ComposerQueue: View {
 
   private var isSingle: Bool { queue.count == 1 }
   private var effectiveOpen: Bool { !isSingle && open }
-  private var canReorder: Bool { QueueReorder.canReorder(queue: queue, features: model.host.features) }
+  private var isLiveConnected: Bool { model.host.state.isConnected && model.cachedAt == nil }
+  private var lockedIds: Set<String> { model.lockedQueueItemIds }
 
   private var capacity: Int {
     ComposerQueueStackLayout.visibleCapacity(
@@ -143,9 +146,7 @@ struct ComposerQueue: View {
       } else {
         scrollOffset = ComposerQueueStackLayout.clampedOffset(
           scrollOffset, count: ids.count, capacity: capacity)
-        if let active = dragSession {
-          dragSession = active.reconciled(with: ids, features: model.host.features)
-        }
+        reconcileActiveDrag(ids: ids)
       }
       if let selected, !ids.contains(selected) {
         self.selected = nil
@@ -154,9 +155,15 @@ struct ComposerQueue: View {
         clearRecentlyMoved()
       }
     }
-    .onChange(of: model.host.features) { _, features in
-      if let active = dragSession {
-        dragSession = active.reconciled(with: queue.map(\.id), features: features)
+    .onChange(of: model.host.features) { _, _ in
+      reconcileActiveDrag(ids: queue.map(\.id))
+    }
+    .onChange(of: lockedIds) { _, _ in
+      reconcileActiveDrag(ids: queue.map(\.id))
+    }
+    .onChange(of: isLiveConnected) { _, live in
+      if !live {
+        cancelReorderDrag()
       }
     }
     .onChange(of: capacity) { _, newCapacity in
@@ -268,11 +275,20 @@ struct ComposerQueue: View {
     let focusedId = effectiveFocusedId
     let activeOffset = effectiveOpen ? scrollOffset : 0
     let activeDrag = effectiveOpen ? dragSession : nil
+    let itemIds = queue.map(\.id)
+    let visualPreviewIds: [String]? = activeDrag.map {
+      QueueReorder.visualPreviewOrder(in: itemIds, draggingItemId: $0.itemId, targetMovableIndex: $0.targetIndex)
+    }
+    let visualSlotById: [String: Int] =
+      visualPreviewIds.map { ids in
+        Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+      } ?? [:]
+    let targetVisualIndex: Int? = activeDrag.flatMap { visualSlotById[$0.itemId] }
 
     return ZStack(alignment: .top) {
-      if let activeDrag {
+      if let targetVisualIndex {
         let targetPlacement = ComposerQueueStackLayout.placement(
-          for: activeDrag.targetIndex,
+          for: targetVisualIndex,
           count: queue.count,
           open: effectiveOpen,
           offset: activeOffset,
@@ -301,18 +317,15 @@ struct ComposerQueue: View {
             .offset(y: baseTopY + CGFloat(targetPlacement.offsetY))
             .zIndex(targetPlacement.zIndex - 0.5)
             .allowsHitTesting(false)
-            .animation(reorderAnimation, value: activeDrag.targetIndex)
+            .animation(reorderAnimation, value: targetVisualIndex)
         }
       }
 
       ForEach(Array(queue.enumerated()), id: \.element.id) { index, item in
         let isDraggingThis = activeDrag?.itemId == item.id
-        let displayIndex =
-          activeDrag.map {
-            QueueReorder.previewIndex(for: index, draggingIndex: $0.startIndex, targetIndex: $0.targetIndex)
-          } ?? index
+        let displayIndex = visualSlotById[item.id] ?? index
         let basePlacement = ComposerQueueStackLayout.placement(
-          for: isDraggingThis ? (activeDrag?.startIndex ?? index) : displayIndex,
+          for: isDraggingThis ? index : displayIndex,
           count: queue.count,
           open: effectiveOpen,
           offset: activeOffset,
@@ -342,14 +355,19 @@ struct ComposerQueue: View {
           let showFoldedCount = !isSingle && !effectiveOpen && index == 0
 
           let isPendingConfirmation = item.isOptimisticPending
-          let canReorderCard = effectiveOpen && canReorder && !isPendingConfirmation
+          let isItemLocked = lockedIds.contains(item.id)
+          let canReorderCard =
+            effectiveOpen && isLiveConnected && !isPendingConfirmation && !isItemLocked
+            && QueueReorder.canReorderItem(
+              item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+            )
           let cardOffsetY: CGFloat =
             isDraggingThis
             ? baseTopY + clampedDragOffsetY(startOffsetY: basePlacement.offsetY, translationY: activeDrag?.translationY ?? 0)
             : baseTopY + CGFloat(placement.offsetY)
 
           QueueStackCard(
-            number: (isDraggingThis ? (activeDrag?.targetIndex ?? index) : displayIndex) + 1,
+            number: (isDraggingThis ? (targetVisualIndex ?? index) : displayIndex) + 1,
             item: item,
             host: model.host,
             totalCount: queue.count,
@@ -364,13 +382,20 @@ struct ComposerQueue: View {
             editingQueued: model.isEditingQueued || model.rewinding || model.puttingBack,
             canReorder: canReorderCard,
             canMoveUp: canReorderCard
-              && QueueReorder.plan(.moveUp, for: item.id, in: queue, features: model.host.features) != nil,
+              && QueueReorder.plan(
+                .moveUp, for: item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+              ) != nil,
             canMoveDown: canReorderCard
-              && QueueReorder.plan(.moveDown, for: item.id, in: queue, features: model.host.features) != nil,
+              && QueueReorder.plan(
+                .moveDown, for: item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+              ) != nil,
             canMoveToFront: canReorderCard
-              && QueueReorder.plan(.moveToFront, for: item.id, in: queue, features: model.host.features) != nil,
+              && QueueReorder.plan(
+                .moveToFront, for: item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+              ) != nil,
             isDraggingReorder: isDraggingThis,
             isRecentlyMoved: !isDraggingThis && recentlyMovedId == item.id,
+            activeDragGeneration: activeDragGeneration,
             deckCoordinateSpace: Self.deckCoordinateSpace,
             onTap: {
               if !effectiveOpen && !isSingle {
@@ -391,10 +416,8 @@ struct ComposerQueue: View {
             onReorderDragEnded: {
               handleReorderDragEnded()
             },
-            onReorderDragCancelled: {
-              withAnimation(settleAnimation) {
-                cancelReorderDrag()
-              }
+            onReorderDragDeactivated: { generation in
+              handleReorderDragDeactivated(itemId: item.id, generation: generation)
             }
           )
           .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin + placement.horizontalInset))
@@ -416,7 +439,8 @@ struct ComposerQueue: View {
   private var verticalStackDragGesture: some Gesture {
     DragGesture(minimumDistance: 10)
       .onChanged { drag in
-        guard !isSingle, dragSession == nil else { return }
+        guard !isSingle else { return }
+        guard stackGestureLatch.beginOrContinueStackDrag(reorderActive: dragSession != nil) else { return }
         let dx = drag.translation.width
         let dy = drag.translation.height
         // Yield horizontal drags to per-card swipe-to-remove.
@@ -433,11 +457,13 @@ struct ComposerQueue: View {
         }
       }
       .onEnded { drag in
+        let wasDraggingStack = isDraggingStack
+        let ownsTouch = stackGestureLatch.finishStackDrag(reorderActive: dragSession != nil)
         defer {
           dragStartOffset = nil
           isDraggingStack = false
         }
-        guard !isSingle, dragSession == nil else { return }
+        guard !isSingle, ownsTouch else { return }
         let dx = drag.translation.width
         let dy = drag.translation.height
         guard abs(dy) > abs(dx) * 1.25 else { return }
@@ -455,6 +481,8 @@ struct ComposerQueue: View {
           }
           return
         }
+
+        guard wasDraggingStack else { return }
 
         let predictedExtra =
           Double(drag.predictedEndTranslation.height - dy) / ComposerQueueStackLayout.dragTravelPerRow
@@ -507,10 +535,41 @@ struct ComposerQueue: View {
     dragSession = nil
   }
 
-  private func clearRecentlyMoved() {
+  private func reconcileActiveDrag(ids: [String]) {
+    guard let active = dragSession else { return }
+    let generation = activeDragGeneration
+    guard isLiveConnected else {
+      cancelReorderDrag()
+      releaseReorderClaimAfterMidDragCancel(generation: generation)
+      return
+    }
+    let next = active.reconciled(with: ids, features: model.host.features, lockedItemIds: lockedIds)
+    dragSession = next
+    if next == nil {
+      releaseReorderClaimAfterMidDragCancel(generation: generation)
+    }
+  }
+
+  private func releaseReorderClaimAfterMidDragCancel(generation: UInt64) {
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(400))
+      stackGestureLatch.releaseReorderClaimIfIdle(generation: generation, reorderActive: dragSession != nil)
+    }
+  }
+
+  private func releaseReorderClaimDeferred(generation: UInt64) {
+    Task { @MainActor in
+      stackGestureLatch.releaseReorderClaimIfIdle(generation: generation, reorderActive: dragSession != nil)
+    }
+  }
+
+  private func clearRecentlyMoved(ifMatching itemId: String? = nil) {
+    if let itemId, recentlyMovedId != itemId { return }
     recentlyMovedTask?.cancel()
     recentlyMovedTask = nil
-    recentlyMovedId = nil
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+      recentlyMovedId = nil
+    }
   }
 
   private func flashMovedHighlight(for itemId: String) {
@@ -530,18 +589,21 @@ struct ComposerQueue: View {
   }
 
   private func handleReorderDragChanged(itemId: String, translationY: CGFloat) {
-    guard effectiveOpen else { return }
+    guard effectiveOpen, isLiveConnected else { return }
     let ids = queue.map(\.id)
     if dragSession == nil {
-      guard let started = QueueDragSession.begin(itemId: itemId, in: ids, features: model.host.features) else {
+      guard let started = QueueDragSession.begin(
+        itemId: itemId, in: ids, features: model.host.features, lockedItemIds: lockedIds
+      ) else {
         return
       }
+      activeDragGeneration = stackGestureLatch.claimForReorder()
       dragSession = started
       selected = itemId
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
     guard let active = dragSession, active.itemId == itemId else { return }
-    guard let result = active.updated(translationY: Double(translationY), in: ids) else {
+    guard let result = active.updated(translationY: Double(translationY), in: ids, lockedItemIds: lockedIds) else {
       withAnimation(reorderAnimation) {
         cancelReorderDrag()
       }
@@ -554,27 +616,39 @@ struct ComposerQueue: View {
   }
 
   private func handleReorderDragEnded() {
-    guard let active = dragSession else { return }
-    let liveIds = queue.map(\.id)
-    let plan = active.commitPlan(in: liveIds, features: model.host.features)
+    let generation = activeDragGeneration
+    guard let active = dragSession else {
+      releaseReorderClaimDeferred(generation: generation)
+      return
+    }
     withAnimation(reorderAnimation) {
       cancelReorderDrag()
     }
-    if let plan {
-      commitMovePlan(plan)
+    releaseReorderClaimDeferred(generation: generation)
+    if let committed = model.moveQueued(from: active, onRevert: {
+      clearRecentlyMoved(ifMatching: active.itemId)
+    }) {
+      announceMoved(committed)
     } else {
       UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
     }
   }
 
-  private func performReorder(_ action: QueueReorderAction, itemId: String) {
-    guard let plan = model.moveQueued(itemId, action: action) else { return }
-    announceMoved(plan)
+  private func handleReorderDragDeactivated(itemId: String, generation: UInt64) {
+    if dragSession?.itemId == itemId && activeDragGeneration == generation {
+      withAnimation(reorderAnimation) {
+        cancelReorderDrag()
+      }
+    }
+    releaseReorderClaimDeferred(generation: generation)
   }
 
-  private func commitMovePlan(_ plan: QueueMovePlan) {
-    guard let committed = model.moveQueued(plan: plan) else { return }
-    announceMoved(committed)
+  private func performReorder(_ action: QueueReorderAction, itemId: String) {
+    guard isLiveConnected else { return }
+    guard let plan = model.moveQueued(itemId, action: action, onRevert: {
+      clearRecentlyMoved(ifMatching: itemId)
+    }) else { return }
+    announceMoved(plan)
   }
 
   private func announceMoved(_ plan: QueueMovePlan) {
@@ -584,9 +658,7 @@ struct ComposerQueue: View {
     flashMovedHighlight(for: plan.itemId)
     let announcement = String(
       localized: "Moved to position \(plan.position)",
-      table: "Yuyu",
-      bundle: ShownLanguage.resources(of: .main),
-      locale: ShownLanguage.locale
+      table: "Yuyu"
     )
     AccessibilityNotification.Announcement(announcement).post()
   }
@@ -651,6 +723,7 @@ private struct QueueStackCard: View {
   let canMoveToFront: Bool
   let isDraggingReorder: Bool
   let isRecentlyMoved: Bool
+  let activeDragGeneration: UInt64
   let deckCoordinateSpace: String
   let onTap: () -> Void
   let sendNow: () -> Void
@@ -659,7 +732,7 @@ private struct QueueStackCard: View {
   let onReorder: (QueueReorderAction) -> Void
   let onReorderDragChanged: (CGFloat) -> Void
   let onReorderDragEnded: () -> Void
-  let onReorderDragCancelled: () -> Void
+  let onReorderDragDeactivated: (UInt64) -> Void
 
   @State private var dragX: CGFloat = 0
   @GestureState private var dragHandleActive = false
@@ -727,8 +800,9 @@ private struct QueueStackCard: View {
           )
           .onChange(of: dragHandleActive) { wasActive, isActive in
             if wasActive && !isActive {
+              let generation = activeDragGeneration
               Task { @MainActor in
-                if isDraggingReorder { onReorderDragCancelled() }
+                onReorderDragDeactivated(generation)
               }
             }
           }

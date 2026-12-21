@@ -17,7 +17,7 @@ public enum QueueReorderAction: Equatable, Sendable {
   case moveDown
   /// Moves the item to the front of the queue (index 0).
   case moveToFront
-  /// Moves the item to a zero-based target index in the resulting queue order.
+  /// Moves the item to a zero-based target index in the resulting host-confirmed queue order.
   case moveToIndex(Int)
 }
 
@@ -27,7 +27,7 @@ public struct QueueMovePlan: Equatable, Sendable {
   public let itemId: String
   /// The host item ID to insert `itemId` before, or `nil` to move `itemId` to the end.
   public let beforeItemId: String?
-  /// Zero-based index where `itemId` lands in the reordered queue.
+  /// Zero-based index where `itemId` lands in the reordered host-confirmed queue.
   public let destinationIndex: Int
 
   /// One-based queue position for screen-reader announcements ("Moved to position N").
@@ -41,8 +41,8 @@ public struct QueueMovePlan: Equatable, Sendable {
 }
 
 /// Pure queue reordering logic translating drag gestures and row menu actions into
-/// `sessions.moveQueued` parameters (`beforeItemId`), local optimistic ordering, and periscope
-/// drag preview geometry.
+/// `sessions.moveQueued` parameters (`beforeItemId`), local optimistic ordering, locked-item
+/// protection, and periscope drag preview geometry.
 public enum QueueReorder {
   /// Welcome feature name advertised by hosts that implement `sessions.moveQueued`.
   public static let feature = queueReorderFeature
@@ -53,29 +53,95 @@ public enum QueueReorder {
   }
 
   /// Whether reordering controls should be offered for `itemIds` on a host with `features`.
-  /// Requires the `queue-reorder` capability and at least two host-confirmed queued items.
-  public static func canReorder(itemIds: [String], features: Set<String>) -> Bool {
+  /// Requires the `queue-reorder` capability, at least two host-confirmed items, and at least one
+  /// adjacent unlocked pair so a legal move exists without displacing a locked (sending/editing)
+  /// item.
+  public static func canReorder(
+    itemIds: [String],
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
+  ) -> Bool {
     guard isSupported(features: features) else { return false }
-    return hostConfirmedIds(in: itemIds).count > 1
+    let movable = hostConfirmedIds(in: itemIds)
+    guard movable.count > 1 else { return false }
+    if lockedItemIds.isEmpty { return true }
+    return zip(movable, movable.dropFirst()).contains {
+      !lockedItemIds.contains($0.0) && !lockedItemIds.contains($0.1)
+    }
   }
 
   /// Whether reordering controls should be offered for `queue` on a host with `features`.
-  public static func canReorder(queue: [QueuedPrompt], features: Set<String>) -> Bool {
-    canReorder(itemIds: queue.map(\.id), features: features)
+  public static func canReorder(
+    queue: [QueuedPrompt],
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
+  ) -> Bool {
+    canReorder(itemIds: queue.map(\.id), features: features, lockedItemIds: lockedItemIds)
+  }
+
+  /// Whether `itemId` itself has at least one legal move destination (not optimistic-pending, not
+  /// locked, and not boxed in on both sides by locked items or queue boundaries).
+  public static func canReorderItem(
+    _ itemId: String,
+    in itemIds: [String],
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
+  ) -> Bool {
+    guard isSupported(features: features),
+      !PendingQueuedPrompt.isOptimistic(id: itemId),
+      !lockedItemIds.contains(itemId)
+    else { return false }
+    let movable = hostConfirmedIds(in: itemIds)
+    guard movable.count > 1,
+      let index = movable.firstIndex(of: itemId),
+      let bounds = unlockedBounds(around: index, in: movable, lockedItemIds: lockedItemIds)
+    else { return false }
+    return bounds.lowerBound < bounds.upperBound
+  }
+
+  /// Convenience overload accepting `[QueuedPrompt]`.
+  public static func canReorderItem(
+    _ itemId: String,
+    in queue: [QueuedPrompt],
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
+  ) -> Bool {
+    canReorderItem(itemId, in: queue.map(\.id), features: features, lockedItemIds: lockedItemIds)
+  }
+
+  /// Returns the contiguous range of movable indices around `index` that does not include or cross
+  /// any item in `lockedItemIds`, or `nil` if `index` is out of bounds or itself locked.
+  public static func unlockedBounds(
+    around index: Int,
+    in movable: [String],
+    lockedItemIds: Set<String>
+  ) -> ClosedRange<Int>? {
+    guard movable.indices.contains(index), !lockedItemIds.contains(movable[index]) else { return nil }
+    var lo = index
+    while lo > 0 && !lockedItemIds.contains(movable[lo - 1]) {
+      lo -= 1
+    }
+    var hi = index
+    while hi + 1 < movable.count && !lockedItemIds.contains(movable[hi + 1]) {
+      hi += 1
+    }
+    return lo...hi
   }
 
   /// Computes the `beforeItemId` wire parameter and destination index for applying `action` to
   /// `itemId` within `itemIds`. Returns `nil` when the host lacks `queue-reorder`, the queue has
-  /// fewer than two confirmed items, `itemId` is absent or still optimistic-pending, or the move
-  /// would leave the order unchanged.
+  /// fewer than two confirmed items, `itemId` is absent/pending/locked, the move crosses any item
+  /// in `lockedItemIds` (mirroring the host's in-flight delivery range guard), or the move would
+  /// leave the order unchanged.
   public static func plan(
     _ action: QueueReorderAction,
     for itemId: String,
     in itemIds: [String],
-    features: Set<String>
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
   ) -> QueueMovePlan? {
     guard isSupported(features: features) else { return nil }
-    guard !PendingQueuedPrompt.isOptimistic(id: itemId) else { return nil }
+    guard !PendingQueuedPrompt.isOptimistic(id: itemId), !lockedItemIds.contains(itemId) else { return nil }
 
     let movable = hostConfirmedIds(in: itemIds)
     guard movable.count > 1, let currentIndex = movable.firstIndex(of: itemId) else { return nil }
@@ -97,6 +163,14 @@ public enum QueueReorder {
       targetIndex = clamped
     }
 
+    let lo = min(currentIndex, targetIndex)
+    let hi = max(currentIndex, targetIndex)
+    if !lockedItemIds.isEmpty {
+      for idx in lo...hi where lockedItemIds.contains(movable[idx]) {
+        return nil
+      }
+    }
+
     var remaining = movable
     remaining.remove(at: currentIndex)
     let beforeItemId: String? = targetIndex < remaining.count ? remaining[targetIndex] : nil
@@ -112,19 +186,22 @@ public enum QueueReorder {
     _ action: QueueReorderAction,
     for itemId: String,
     in queue: [QueuedPrompt],
-    features: Set<String>
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
   ) -> QueueMovePlan? {
-    plan(action, for: itemId, in: queue.map(\.id), features: features)
+    plan(action, for: itemId, in: queue.map(\.id), features: features, lockedItemIds: lockedItemIds)
   }
 
   /// Returns `itemIds` with `plan` applied locally for optimistic UI updates.
-  /// Any trailing optimistic-pending IDs remain after host-confirmed items.
+  /// If `plan.beforeItemId` is non-nil but missing from `itemIds`, returns `itemIds` unchanged
+  /// rather than moving the item to the end.
   public static func reorderedIds(applying plan: QueueMovePlan, to itemIds: [String]) -> [String] {
     var result = itemIds
     guard let fromIndex = result.firstIndex(of: plan.itemId) else { return itemIds }
     result.remove(at: fromIndex)
 
-    if let beforeId = plan.beforeItemId, let insertIndex = result.firstIndex(of: beforeId) {
+    if let beforeId = plan.beforeItemId {
+      guard let insertIndex = result.firstIndex(of: beforeId) else { return itemIds }
       result.insert(plan.itemId, at: insertIndex)
     } else if let firstPending = result.firstIndex(where: { PendingQueuedPrompt.isOptimistic(id: $0) }) {
       result.insert(plan.itemId, at: firstPending)
@@ -191,6 +268,31 @@ public enum QueueReorder {
       if index >= targetIndex && index < draggingIndex { return index + 1 }
     }
     return index
+  }
+
+  /// Computes the visual ID order of the full rendered `itemIds` array (including any optimistic
+  /// pending items that sit ahead of trailing auto-report items) while dragging `draggingItemId`
+  /// to `targetMovableIndex` among host-confirmed items. Optimistic pending items stay pinned at
+  /// their visual slots so confirmed indices never diverge from rendered indices.
+  public static func visualPreviewOrder(
+    in itemIds: [String],
+    draggingItemId: String,
+    targetMovableIndex: Int
+  ) -> [String] {
+    var movable = hostConfirmedIds(in: itemIds)
+    guard let from = movable.firstIndex(of: draggingItemId) else { return itemIds }
+    let clampedTarget = min(max(0, targetMovableIndex), movable.count - 1)
+    let moved = movable.remove(at: from)
+    movable.insert(moved, at: clampedTarget)
+
+    var cursor = 0
+    return itemIds.map { id in
+      if PendingQueuedPrompt.isOptimistic(id: id) {
+        return id
+      }
+      defer { cursor += 1 }
+      return movable[cursor]
+    }
   }
 
   private static func hostConfirmedIds(in itemIds: [String]) -> [String] {
@@ -290,8 +392,8 @@ public struct OptimisticQueueReorder: Equatable, Sendable {
 }
 
 /// Pure state machine for an active vertical drag-to-reorder gesture in `ComposerQueue`.
-/// Reconciles live queue mutations during drag and re-validates against the live queue before
-/// submitting `sessions.moveQueued`.
+/// Reconciles live queue mutations and locked (in-flight sending/editing) items during drag, and
+/// re-validates against the live queue before submitting `sessions.moveQueued`.
 public struct QueueDragSession: Equatable, Sendable {
   /// The queued prompt currently being dragged.
   public let itemId: String
@@ -310,17 +412,18 @@ public struct QueueDragSession: Equatable, Sendable {
   }
 
   /// Begins a drag session for `itemId` in `itemIds` when `features` supports `queue-reorder`,
-  /// at least two host-confirmed items exist, and `itemId` is host-confirmed.
+  /// `itemId` is host-confirmed and not locked, and it has at least one legal move destination.
   public static func begin(
     itemId: String,
     in itemIds: [String],
-    features: Set<String>
+    features: Set<String>,
+    lockedItemIds: Set<String> = []
   ) -> QueueDragSession? {
-    guard QueueReorder.canReorder(itemIds: itemIds, features: features),
-      !PendingQueuedPrompt.isOptimistic(id: itemId)
-    else { return nil }
+    guard QueueReorder.canReorderItem(itemId, in: itemIds, features: features, lockedItemIds: lockedItemIds) else {
+      return nil
+    }
     let movable = itemIds.filter { !PendingQueuedPrompt.isOptimistic(id: $0) }
-    guard movable.count > 1, let startIndex = movable.firstIndex(of: itemId) else { return nil }
+    guard let startIndex = movable.firstIndex(of: itemId) else { return nil }
     return QueueDragSession(
       itemId: itemId,
       startIndex: startIndex,
@@ -329,21 +432,29 @@ public struct QueueDragSession: Equatable, Sendable {
     )
   }
 
-  /// Updates `translationY` and recomputes `targetIndex` against the live `itemIds`.
-  /// Returns `nil` when `itemId` is no longer present or fewer than two confirmed items remain.
+  /// Updates `translationY` and recomputes `targetIndex` against the live `itemIds`, clamped to
+  /// the contiguous unlocked segment containing `itemId` so the drop preview never crosses a
+  /// sending or editing prompt. Returns `nil` when `itemId` disappeared, became locked, or has no
+  /// legal move destinations left.
   public func updated(
     translationY: Double,
     in itemIds: [String],
-    rowStep: Double = ComposerQueueStackLayout.rowStep
+    rowStep: Double = ComposerQueueStackLayout.rowStep,
+    lockedItemIds: Set<String> = []
   ) -> (session: QueueDragSession, targetChanged: Bool)? {
     let movable = itemIds.filter { !PendingQueuedPrompt.isOptimistic(id: $0) }
-    guard movable.count > 1, let liveStart = movable.firstIndex(of: itemId) else { return nil }
-    let nextTarget = QueueReorder.dragTargetIndex(
+    guard movable.count > 1,
+      let liveStart = movable.firstIndex(of: itemId),
+      let bounds = QueueReorder.unlockedBounds(around: liveStart, in: movable, lockedItemIds: lockedItemIds),
+      bounds.lowerBound < bounds.upperBound
+    else { return nil }
+    let unclampedTarget = QueueReorder.dragTargetIndex(
       from: liveStart,
       translationY: translationY,
       rowStep: rowStep,
       count: movable.count
     )
+    let nextTarget = min(max(bounds.lowerBound, unclampedTarget), bounds.upperBound)
     let next = QueueDragSession(
       itemId: itemId,
       startIndex: liveStart,
@@ -353,29 +464,96 @@ public struct QueueDragSession: Equatable, Sendable {
     return (next, nextTarget != targetIndex)
   }
 
-  /// Reconciles an active drag when the live queue or capabilities change while the pointer stays
-  /// stationary. Ends the drag (`nil`) if `itemId` was sent/removed or reordering is unavailable;
-  /// otherwise recomputes `startIndex` and `targetIndex` from the latest `translationY`.
+  /// Reconciles an active drag when the live queue, capabilities, or locked items change while
+  /// the pointer stays stationary. Ends the drag (`nil`) if `itemId` disappeared, became locked,
+  /// or reordering is unavailable; otherwise recomputes `startIndex` and `targetIndex` from the
+  /// latest `translationY`.
   public func reconciled(
     with itemIds: [String],
     features: Set<String>,
+    lockedItemIds: Set<String> = [],
     rowStep: Double = ComposerQueueStackLayout.rowStep
   ) -> QueueDragSession? {
-    guard QueueReorder.canReorder(itemIds: itemIds, features: features) else { return nil }
-    return updated(translationY: translationY, in: itemIds, rowStep: rowStep)?.session
+    guard QueueReorder.canReorderItem(itemId, in: itemIds, features: features, lockedItemIds: lockedItemIds) else {
+      return nil
+    }
+    return updated(translationY: translationY, in: itemIds, rowStep: rowStep, lockedItemIds: lockedItemIds)?.session
   }
 
-  /// Re-validates the drop against the live `itemIds` and `features` right before committing,
-  /// returning a freshly resolved `QueueMovePlan` (with current `beforeItemId`) or `nil` when the
-  /// dragged item disappeared, reordering is unavailable, or the drop is now a no-op.
+  /// Re-validates the drop against the live `itemIds`, `features`, and `lockedItemIds` right
+  /// before committing, returning a freshly resolved `QueueMovePlan` (with current `beforeItemId`)
+  /// or `nil` when the dragged item disappeared, became locked, reordering is unavailable, or the
+  /// drop is now a no-op.
   public func commitPlan(
     in itemIds: [String],
     features: Set<String>,
+    lockedItemIds: Set<String> = [],
     rowStep: Double = ComposerQueueStackLayout.rowStep
   ) -> QueueMovePlan? {
-    guard let live = reconciled(with: itemIds, features: features, rowStep: rowStep),
+    guard let live = reconciled(with: itemIds, features: features, lockedItemIds: lockedItemIds, rowStep: rowStep),
       live.targetIndex != live.startIndex
     else { return nil }
-    return QueueReorder.plan(.moveToIndex(live.targetIndex), for: live.itemId, in: itemIds, features: features)
+    return QueueReorder.plan(
+      .moveToIndex(live.targetIndex),
+      for: live.itemId,
+      in: itemIds,
+      features: features,
+      lockedItemIds: lockedItemIds
+    )
+  }
+}
+
+/// Latches per-touch ownership between the queue deck's vertical scroll/collapse gesture and a
+/// card's reorder drag handle so a downward reorder drop or mid-drag cancellation can never
+/// collapse or scroll the stack on the same touch.
+public struct QueueStackGestureLatch: Equatable, Sendable {
+  public private(set) var touchActive = false
+  public private(set) var stackOwnsTouch = false
+  public private(set) var reorderClaimedTouch = false
+  public private(set) var reorderGeneration: UInt64 = 0
+
+  public init() {}
+
+  /// Marks that a card's reorder handle claimed the current touch, revoking any stack ownership
+  /// for the remainder of the touch and returning the claim generation token.
+  @discardableResult
+  public mutating func claimForReorder() -> UInt64 {
+    reorderGeneration &+= 1
+    reorderClaimedTouch = true
+    stackOwnsTouch = false
+    return reorderGeneration
+  }
+
+  /// Clears a reorder claim when the handle drag ended short of the deck gesture's threshold (so
+  /// `finishStackDrag` never fired) and neither a reorder nor a stack touch is active.
+  public mutating func releaseReorderClaimIfIdle(generation: UInt64, reorderActive: Bool) {
+    guard !reorderActive, !touchActive, reorderGeneration == generation else { return }
+    reorderClaimedTouch = false
+  }
+
+  /// Evaluates `verticalStackDragGesture.onChanged`. Returns `true` only when the stack gesture
+  /// legitimately owns this touch and no reorder drag is active or previously claimed this touch.
+  public mutating func beginOrContinueStackDrag(reorderActive: Bool) -> Bool {
+    if reorderActive || reorderClaimedTouch {
+      touchActive = true
+      stackOwnsTouch = false
+      return false
+    }
+    if !touchActive {
+      touchActive = true
+      stackOwnsTouch = true
+    }
+    return stackOwnsTouch
+  }
+
+  /// Evaluates `verticalStackDragGesture.onEnded`, returning `true` only if the stack gesture
+  /// owned this touch from start to finish without reorder interference, then resets per-touch
+  /// state.
+  public mutating func finishStackDrag(reorderActive: Bool) -> Bool {
+    let allowed = touchActive && stackOwnsTouch && !reorderActive && !reorderClaimedTouch
+    touchActive = false
+    stackOwnsTouch = false
+    reorderClaimedTouch = false
+    return allowed
   }
 }

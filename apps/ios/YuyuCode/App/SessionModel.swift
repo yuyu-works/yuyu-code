@@ -1190,6 +1190,15 @@ final class SessionModel {
   /// Whether a queued prompt edit (`sessions.unqueue`) is currently in flight.
   var isEditingQueued: Bool { queueEdit.isEditing }
 
+  /// Queued prompt IDs currently locked by an in-flight `sessions.sendNow` or `sessions.unqueue`
+  /// edit request and therefore neither movable nor crossable by sibling reorders.
+  var lockedQueueItemIds: Set<String> {
+    var locked: Set<String> = []
+    if let sendingId = queueSend.inFlightItemId { locked.insert(sendingId) }
+    if let editingId = queueEdit.inFlightItemId { locked.insert(editingId) }
+    return locked
+  }
+
   /// Whether a two-step Summarize-first (`/compact` + queued draft) send is currently in flight.
   var isSummarizingBeforeSend: Bool { summarizeSend.isInFlight }
 
@@ -2505,41 +2514,66 @@ final class SessionModel {
 
   /// Reorders a queued prompt locally and sends `sessions.moveQueued` to the host.
   /// Returns the resolved move plan when a request is started so callers can announce the new
-  /// position, or `nil` when reordering is unsupported or leaves the order unchanged.
+  /// position, or `nil` when reordering is unsupported, locked, or leaves the order unchanged.
   @discardableResult
-  func moveQueued(_ itemId: String, action: QueueReorderAction) -> QueueMovePlan? {
+  func moveQueued(
+    _ itemId: String,
+    action: QueueReorderAction,
+    onRevert: (@MainActor () -> Void)? = nil
+  ) -> QueueMovePlan? {
     let merged = optimisticQueue.merged(with: session?.queue ?? [])
     let displayed = optimisticQueueReorder.applying(to: merged, sessionId: id)
-    guard let plan = QueueReorder.plan(action, for: itemId, in: displayed, features: host.features) else {
+    guard let plan = QueueReorder.plan(
+      action,
+      for: itemId,
+      in: displayed,
+      features: host.features,
+      lockedItemIds: lockedQueueItemIds
+    ) else {
       return nil
     }
-    return commitMoveQueued(plan, merged: merged, displayed: displayed)
+    return commitMoveQueued(plan, merged: merged, displayed: displayed, onRevert: onRevert)
   }
 
-  /// Sends a pre-validated `QueueMovePlan` (such as one produced by `QueueDragSession.commitPlan`)
-  /// and applies an immediate optimistic order that clears as soon as the host queue updates.
+  /// Re-validates a finishing drag session against the live queue, features, and locked items on
+  /// `@MainActor`, then applies an immediate optimistic order and sends `sessions.moveQueued`.
   @discardableResult
-  func moveQueued(plan: QueueMovePlan) -> QueueMovePlan? {
+  func moveQueued(
+    from dragSession: QueueDragSession,
+    onRevert: (@MainActor () -> Void)? = nil
+  ) -> QueueMovePlan? {
     let merged = optimisticQueue.merged(with: session?.queue ?? [])
     let displayed = optimisticQueueReorder.applying(to: merged, sessionId: id)
-    guard QueueReorder.canReorder(queue: displayed, features: host.features) else { return nil }
-    return commitMoveQueued(plan, merged: merged, displayed: displayed)
+    guard let plan = dragSession.commitPlan(
+      in: displayed.map(\.id),
+      features: host.features,
+      lockedItemIds: lockedQueueItemIds
+    ) else {
+      return nil
+    }
+    return commitMoveQueued(plan, merged: merged, displayed: displayed, onRevert: onRevert)
   }
 
   private func commitMoveQueued(
     _ plan: QueueMovePlan,
     merged: [QueuedPrompt],
-    displayed: [QueuedPrompt]
+    displayed: [QueuedPrompt],
+    onRevert: (@MainActor () -> Void)?
   ) -> QueueMovePlan? {
-    guard host.state.isConnected else {
+    guard host.state.isConnected, cachedAt == nil else {
       fail(host.words(for: HostRequestError(code: "offline", message: "")))
       return nil
     }
+    let displayedIds = displayed.map(\.id)
+    // Verify the target still produces a changed order on the live displayed queue before mutating.
+    let nextIds = QueueReorder.reorderedIds(applying: plan, to: displayedIds)
+    guard nextIds != displayedIds else { return nil }
+
     actionFailure = nil
     let token = optimisticQueueReorder.begin(
       sessionId: id,
       hostQueueIds: merged.map(\.id),
-      displayedIds: displayed.map(\.id),
+      displayedIds: displayedIds,
       plan: plan
     )
 
@@ -2556,7 +2590,11 @@ final class SessionModel {
           sessionId: self.id,
           currentHostQueueIds: currentMergedIds
         )
-        if !result.moved || cleared {
+        if !result.moved {
+          onRevert?()
+          return
+        }
+        if cleared {
           return
         }
         // Hold the optimistic order briefly until the host's `session.patches` arrives, then clear
@@ -2565,6 +2603,7 @@ final class SessionModel {
         self.optimisticQueueReorder.clearIfMatching(token: token)
       } catch {
         self.optimisticQueueReorder.clearIfMatching(token: token)
+        onRevert?()
         if let hostError = error as? HostRequestError,
           hostError.code == "not_found" || hostError.unknownMethod
         {
@@ -2573,7 +2612,14 @@ final class SessionModel {
           }
           return
         }
-        self.fail(error)
+        if let words = self.host.words(for: error) {
+          let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+          self.fail(
+            trimmed.isEmpty
+              ? String(localized: "Couldn't reorder queued messages. Try again.", table: "Yuyu")
+              : trimmed
+          )
+        }
       }
     }
     return plan

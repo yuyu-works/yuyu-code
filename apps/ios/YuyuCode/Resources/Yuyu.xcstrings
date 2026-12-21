@@ -4461,6 +4461,23 @@
           }
         }
       }
+    },
+    "Couldn't reorder queued messages. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't reorder queued messages. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能调整排队顺序，请重试。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
