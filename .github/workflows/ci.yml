@@ -39,6 +39,9 @@ jobs:
           if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
             echo 'go=true' >> "$GITHUB_OUTPUT"
           fi
+          if grep -qE '^(packages/plugin-api/|tools/yuyu/plugin-kit/|src/(agent-host/plugin-kit|plugin-host/testing)/)' <<< "$changed"; then
+            echo 'plugin_kit=true' >> "$GITHUB_OUTPUT"
+          fi
           if grep -q '^services/relay/' <<< "$changed"; then
             echo 'relay=true' >> "$GITHUB_OUTPUT"
           fi
@@ -97,6 +100,18 @@ jobs:
         run: pnpm typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=8192
+      - name: Exercise the offline plugin kit outside the checkout
+        if: steps.changes.outputs.plugin_kit == 'true'
+        run: |
+          pnpm plugin:kit
+          kit=$(mktemp -d)
+          cp -R out/plugin-kit/. "$kit/"
+          cd "$kit"
+          node plugin.cjs create renamed-studio --lang ts
+          node plugin.cjs check renamed-studio
+          node plugin.cjs test renamed-studio --host
+          node plugin.cjs dev renamed-studio --legacy
+          node plugin.cjs pack renamed-studio
       - name: Type-check the HarmonyOS kit
         if: steps.changes.outputs.code == 'true'
         run: pnpm exec tsc -p apps/harmonyos/yuyu_kit

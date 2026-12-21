@@ -239,6 +239,62 @@ reviewed package and host again. A client that cannot display the full platform 
 cannot approve it. API 1 scripts keep their existing permissions. Platform 2 also supports
 first-use approval for optional access.
 
+### Marketplace review (trial)
+
+Builds without a built-in Marketplace public key retain API 1 installs, updates, sync restore
+and manual rollback. They reject platform 2 packages, even if a response includes a review.
+Both generations can declare script API 1. The normalized platform declaration distinguishes them.
+
+The first build with the key activates `marketplace.review` for every Marketplace plugin
+version, including API 1, official packages, compatibility candidates and sync restores. A
+missing or invalid signed review blocks installation or update and leaves the installed version
+in place. Runtime settings and downloaded data cannot turn verification off. Ship the key with
+the signed index and per-version review service. Platform 2 submissions remain blocked until
+then. The separate Tier 3 native channel keeps its existing checks.
+
+The version response supplies `pluginReview` alongside `files`. Its fields are `indexVersion`
+(a positive safe integer shared across the index), `current` (the current version of this listing),
+`status` (only `approved` installs), `packageSha256`, `manifestSha256` and `signature`. The
+signature uses Ed25519 and padded standard Base64. Sign the UTF-8 bytes of this compact JSON
+array, with the listing's version list sorted by UTF-16 code unit.
+
+```js
+JSON.stringify([
+  'yuyu.market.plugin.v1',
+  indexVersion,
+  listing.id,
+  listing.handle,
+  listing.slug,
+  listing.official,
+  current,
+  [...listing.versions].sort(),
+  selectedVersion,
+  packageSha256,
+  manifestSha256,
+  status,
+])
+```
+
+- Digests use lowercase SHA-256 hex. Hash the compact JSON array of all
+  `[path, byteLength, fileSha256]` rows sorted by path in the same order. Use package-relative
+  paths with forward slashes. The host derives file modes from the bytes.
+- Hash the installing parser's normalized manifest without top-level `warnings`. Use UTF-8,
+  JSON string and number encoding, recursively sorted object keys in the same order, no
+  whitespace and unchanged array order. Omit undefined properties. The offline kit produces
+  both digests. The installer recomputes them from the download.
+- With the key built in, the host remembers the highest authenticated index and current version.
+  It pins the source and installed version's bytes across restarts and removal. It rejects
+  rollback, including manual rollback of a Marketplace plugin. A fresh install may select a
+  compatible older release from the same signed index if it meets the saved minimum.
+
+For each version, submit replayable examples for first use, populated data, loading, failure,
+denied access and full storage. Review tool descriptions for instructions to the model. Check
+operations against the provider documentation, every download domain against observed traffic,
+charges and data removal against the disclosure, and pages for imitation of system UI. Exercise
+light, dark and custom themes, narrow and wide windows, English and Chinese, keyboard and screen
+reader access, contrast, disabled controls and reduced motion. Switching themes must keep input
+and send no requests. Apply the same checks to official packages.
+
 ### Complete Permission Table
 
 | Permission                          | Risk    | Grants                                                                                                                                                                                                                                 |
@@ -471,6 +527,29 @@ Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for exa
 2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) into your project or reference it via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
 3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
 4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
+
+### Offline development kit (trial)
+
+From a client checkout with dependencies installed, run `pnpm plugin:kit`. Copy the entire
+`out/plugin-kit` directory to use the matching compiler, types, schema, test host and template
+offline. With Node.js on the path, run these commands from the copied directory.
+
+```sh
+node plugin.cjs create my-studio --template image-studio --lang ts
+node plugin.cjs check my-studio
+node plugin.cjs test my-studio
+node plugin.cjs test my-studio --host
+node plugin.cjs dev my-studio --watch
+# Stop the watcher before packing.
+node plugin.cjs pack my-studio
+```
+
+The `development.reload` policy requires review and reinstallation when a local folder adds a
+script, requests more access or changes a privileged server or native component. The watcher
+accepts only unchanged declarations and uses disposable storage, fake services and QuickJS.
+Review changes with `check --against` and restart the watcher. Optional grants expire with each
+script instance. See the [kit guide](../packages/plugin-api/kit.md) for the replay format and
+the limits of this trial. Packing creates a local bundle and inventory and never publishes it.
 
 ## 11. Events
 

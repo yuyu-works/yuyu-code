@@ -81,6 +81,7 @@ interface Fake {
   listings: Record<string, MarketListing | MarketCallError>
   files: Record<string, string>
   /** What the version lists, by path, when it differs from the files. */
+  pluginReview?: unknown
   listed?: VersionFile[]
   /** What the file answer's X-Content-SHA256 says, by path. */
   sent?: Record<string, string>
@@ -133,6 +134,7 @@ function service(
         }
         case 'version':
           return {
+            pluginReview: f.pluginReview,
             files:
               f.listed ??
               Object.entries(f.files).map(([file, data]) => ({
@@ -414,7 +416,9 @@ steps:
     const skill = await skills(community).add({ kind: 'kettu', id: 'pubskill23' })
     expect(skill.id).toBe('kettu:pubskill23')
 
+    f.pluginReview = { indexVersion: 42, signature: 'detached' }
     const plugin = await community.download('pubplugi23', 'agent-plugin')
+    expect(plugin.pluginReview).toEqual(f.pluginReview)
     expect(plugin.listing.id).toBe('pubplugi23')
     expect(plugin.files).toHaveLength(2)
 

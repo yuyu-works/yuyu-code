@@ -50,6 +50,8 @@ import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import {
   checkFolder,
+  pluginAdds,
+  publicationPermissions,
   publishLimitsFor,
   type CheckedFile,
   type FolderCheck,
@@ -120,9 +122,8 @@ export const MARKET_TOOLS: Tool[] = [
       'plugin with plugin.json), its name, description and version, the files that would ' +
       'upload and their size, what an install adds and runs (for a workflow, its steps, those ' +
       'that wait for the user and the MCP servers and Skills they name; for a plugin, its ' +
-      'skills, servers, commands, roles and workflows, and the permissions of its script (private ' +
-      'packages go live for the user right away once safety checks pass, while public script or ' +
-      'high-risk plugins go to manual review), and whether the Marketplace shows its icon, ' +
+      'skills, servers, commands, roles and workflows, and required and optional permissions ' +
+      '(platform 2 publishing requires per-version review), and whether the Marketplace shows its icon, ' +
       'assets/icon.png, .webp or .jpg, square, 256 to 1024 px and at most 512 KB, which never ' +
       'keeps it from being published), whether the user published it before, and ' +
       'every problem that keeps it from being published, such as a missing field, a ' +
@@ -976,7 +977,7 @@ export class MarketTools {
         ...(check.plugin
           ? {
               script: check.plugin.script,
-              permissions: check.plugin.permissions,
+              permissions: publicationPermissions(check.plugin),
               leftOut: check.plugin.warnings,
             }
           : {}),
@@ -1208,7 +1209,7 @@ export class MarketTools {
       installs: listing?.installs.total ?? 0,
       visibility: listing?.visibility ?? visibility ?? 'public',
       notes,
-      adds: check.adds,
+      adds: check.plugin?.platform ? pluginAdds(check.plugin, 'review') : check.adds,
       runs: check.runs,
       manifest: check.manifest,
       folder: plan.folder,
@@ -1230,7 +1231,7 @@ export class MarketTools {
     return {
       plugin: {
         script: contents.script,
-        permissions: contents.permissions,
+        permissions: publicationPermissions(contents),
         notes: contents.warnings,
       },
       ...(converted ? { converted } : {}),
@@ -1848,13 +1849,20 @@ function iconLine(icon: IconNote): string {
 function pluginLines(plugin: NonNullable<FolderCheck['plugin']>): string[] {
   const lines: string[] = []
   if (plugin.script) {
+    const required = publicationPermissions(plugin)
     lines.push(
       `Runs a script, ${plugin.script.entry}, with ${
-        plugin.permissions.length > 0
-          ? `the permissions ${plugin.permissions.join(', ')}`
-          : 'no permissions'
-      }. Private listings go live right away; public script plugins require manual review.`,
+        required.length > 0 ? `the permissions ${required.join(', ')}` : 'no permissions'
+      }.`,
     )
+    if (!plugin.platform) {
+      lines.push(
+        'Private listings go live right away. Public script plugins require manual review.',
+      )
+    }
+  }
+  if (plugin.platform?.optionalPermissions.length) {
+    lines.push(`Optional permissions requested: ${plugin.platform.optionalPermissions.join(', ')}.`)
   }
   if (plugin.warnings.length > 0) {
     lines.push('An install leaves out:', ...plugin.warnings.map((warning) => `- ${warning}`))
