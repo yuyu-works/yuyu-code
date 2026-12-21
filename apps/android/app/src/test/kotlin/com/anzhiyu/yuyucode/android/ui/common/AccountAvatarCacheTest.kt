@@ -464,13 +464,19 @@ class AccountAvatarCacheTest {
 
             controller.syncForAccount(accountId = "acc-1", rawUrl = url)
             assertEquals(1, fetches)
+            assertEquals(0L, controller.trimEpoch)
             assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url, accountId = "acc-1"))
 
             controller.trimMemory()
             assertTrue(controller.bitmaps.isEmpty())
+            assertEquals(1L, controller.trimEpoch)
             assertEquals(AccountAvatarDisplayState.Loading, controller.resolve(url, accountId = "acc-1"))
 
-            // Reloading hydrates from durable disk without any second network fetch.
+            // Trimming again when already empty must not spuriously bump trimEpoch.
+            controller.trimMemory()
+            assertEquals(1L, controller.trimEpoch)
+
+            // Reloading (driven by trimEpoch) hydrates from durable disk without any second network fetch.
             controller.load(url, accountId = "acc-1")
             assertEquals(1, fetches)
             assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url, accountId = "acc-1"))

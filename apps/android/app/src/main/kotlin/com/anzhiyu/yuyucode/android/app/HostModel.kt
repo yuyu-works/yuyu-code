@@ -4193,10 +4193,10 @@ class HostModel(
         val uploadedKey = botAvatarSnapshotKey(updated)
         var shouldRevalidate = false
         if (uploadedKey != null) {
+            locallySyncedBotAvatarVersions[botId] = uploadedKey
             val seeded = BotAvatarRegistry.seedBase64(id, botId, uploadedKey, dataBase64)
-            if (seeded) {
-                locallySyncedBotAvatarVersions[botId] = uploadedKey
-            } else {
+            if (!seeded) {
+                locallySyncedBotAvatarVersions.remove(botId, uploadedKey)
                 evictCachedBotAvatar(botId)
                 shouldRevalidate = true
             }

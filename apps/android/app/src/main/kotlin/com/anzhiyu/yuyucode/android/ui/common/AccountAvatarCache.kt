@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,6 +126,10 @@ internal class AccountAvatarController(
 
     /** Compose-observable map from normalized avatar URL to decoded [ImageBitmap]. */
     val bitmaps = mutableStateMapOf<String, ImageBitmap>()
+
+    /** Monotonically increasing signal bumped when [trimMemory] clears decoded bitmaps. */
+    var trimEpoch by mutableLongStateOf(0L)
+        private set
 
     private val failedUrls = mutableStateMapOf<String, Boolean>()
     private var activeAccountId by mutableStateOf<String?>(null)
@@ -330,9 +335,13 @@ internal class AccountAvatarController(
     fun trimMemory() {
         fingerprints.clear()
         scope.launch(mainDispatcher) {
+            val hadEntries = bitmaps.isNotEmpty() || retainedBitmap != null
             bitmaps.clear()
             retainedAccountId = null
             retainedBitmap = null
+            if (hadEntries) {
+                trimEpoch += 1L
+            }
         }
     }
 
@@ -463,6 +472,9 @@ object AccountAvatarRegistry {
     internal val bitmaps
         get() = controller.bitmaps
 
+    internal val trimEpoch: Long
+        get() = controller.trimEpoch
+
     fun isAttached(): Boolean = controller.isAttached()
 
     fun attach(avatarStore: AccountAvatarStore) = controller.attach(avatarStore)
@@ -509,8 +521,9 @@ internal fun AccountAvatarPhoto(
 ) {
     val normalizedUrl = remember(avatarUrl) { AccountAvatarStore.normalizeUrl(avatarUrl) }
     if (normalizedUrl == null) return
+    val trimEpoch = AccountAvatarRegistry.trimEpoch
     val state = AccountAvatarRegistry.resolve(rawUrl = normalizedUrl, accountId = accountId)
-    LaunchedEffect(accountId, normalizedUrl) {
+    LaunchedEffect(accountId, normalizedUrl, trimEpoch) {
         AccountAvatarRegistry.load(rawUrl = normalizedUrl, accountId = accountId)
     }
     if (state is AccountAvatarDisplayState.Ready) {

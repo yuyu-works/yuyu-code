@@ -27,10 +27,13 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -564,16 +567,201 @@ class BotAvatarImageStoreTest {
             assertEquals(2, store.retainedOwnerCount(), "evicted LRU entry must also be pruned from latestByOwner")
             assertEquals(BotAvatarLoadState.Loading, store.resolve("bot:h1:b1", "avatar.jpg@1"))
 
-            // Memory pressure trim clears in-memory bitmaps without deleting disk files.
+            // Memory pressure trim clears in-memory bitmaps without deleting disk files,
+            // and advances retryEpoch + version so mounted composables re-hydrate from disk on resume.
+            val versionBeforeTrim = store.version.value
+            val retryBeforeTrim = store.retryEpoch.value
             store.trimMemory()
             assertEquals(0, store.memoryEntryCount())
             assertEquals(0, store.retainedOwnerCount())
             assertEquals(3, diskDir.listFiles()?.size ?: 0)
+            assertEquals(versionBeforeTrim + 1L, store.version.value)
+            assertEquals(retryBeforeTrim + 1L, store.retryEpoch.value)
 
-            // Subsequent warmFromDisk hydrates from disk without hitting the host.
-            assertEquals(FakeImage("b2"), store.warmFromDisk("bot:h1:b2", "avatar.jpg@1"))
+            // Calling trimMemory again when memory is already empty must not spuriously bump epochs.
+            store.trimMemory()
+            assertEquals(versionBeforeTrim + 1L, store.version.value)
+            assertEquals(retryBeforeTrim + 1L, store.retryEpoch.value)
+
+            // Subsequent load (triggered by retryEpoch) hydrates straight from disk with zero host RPCs.
+            val rpcCalls = AtomicInteger(0)
+            assertEquals(
+                FakeImage("b2"),
+                store.load("bot:h1:b2", "avatar.jpg@1") {
+                    rpcCalls.incrementAndGet()
+                    BotAvatarFetchResult.Unreachable
+                },
+            )
+            advanceUntilIdle()
+            assertEquals(0, rpcCalls.get())
             assertEquals(BotAvatarLoadState.Ready(FakeImage("b2"), "avatar.jpg@1"), store.resolve("bot:h1:b2", "avatar.jpg@1"))
         } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun evictOwnerPrefixThenClearSerializesDiskWipeAheadOfIncomingWarmLoadAndSeed(
+        @TempDir tempDir: Path,
+    ) = runBlocking {
+        // Adversarial manual dispatcher that runs queued disk tasks in LIFO order to reproduce
+        // Dispatchers.IO non-FIFO scheduling between clear() and incoming host warmFromDisk/load.
+        val lifoQueue = ArrayDeque<Runnable>()
+        val adversarialIo = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                synchronized(lifoQueue) { lifoQueue.addLast(block) }
+            }
+        }
+        fun drainLifo() {
+            while (true) {
+                val next = synchronized(lifoQueue) {
+                    if (lifoQueue.isEmpty()) null else lifoQueue.removeLast()
+                } ?: break
+                next.run()
+            }
+        }
+
+        val diskDir = tempDir.resolve("bot_avatars").toFile()
+        val storeScope = CoroutineScope(SupervisorJob() + adversarialIo)
+        try {
+            val store = BotAvatarImageStore(
+                ioDispatcher = adversarialIo,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = storeScope,
+                decode = ::decodeFake,
+                initialDiskDir = diskDir,
+            )
+            val outgoingOwner = "bot:host-a:bot-1"
+            val sharedOwner = "bot:shared-host:bot-shared"
+            val incomingLoadOwner = "bot:host-b:bot-in"
+            val incomingSeedOwner = "bot:host-b:bot-seed"
+
+            // Populate outgoing Account A files on disk.
+            val init1 = async(Dispatchers.Unconfined) {
+                store.load(outgoingOwner, "avatar.jpg@100") { BotAvatarFetchResult.Bytes(fakeBytes("acct-a-1")) }
+            }
+            val init2 = async(Dispatchers.Unconfined) {
+                store.load(sharedOwner, "avatar.jpg@100") { BotAvatarFetchResult.Bytes(fakeBytes("acct-a-shared")) }
+            }
+            drainLifo()
+            assertEquals(FakeImage("acct-a-1"), init1.await())
+            assertEquals(FakeImage("acct-a-shared"), init2.await())
+            assertEquals(2, diskDir.listFiles()?.size ?: 0)
+
+            // Account switch: evictOwnerPrefix followed immediately by clear(), then immediate
+            // incoming warmFromDisk (same hostId/botId/key), load, and seed before clear()'s IO runs.
+            store.evictOwnerPrefix("bot:host-a:")
+            store.clear()
+
+            val warmJob = async(Dispatchers.Unconfined) {
+                store.warmFromDisk(sharedOwner, "avatar.jpg@100")
+            }
+            val loadFetches = AtomicInteger(0)
+            val incomingLoadJob = async(Dispatchers.Unconfined) {
+                store.load(incomingLoadOwner, "avatar.jpg@100") {
+                    loadFetches.incrementAndGet()
+                    BotAvatarFetchResult.Bytes(fakeBytes("acct-b-loaded"))
+                }
+            }
+            // seed() populates memory synchronously before clear()'s IO runs; clear() must still wipe disk.
+            val seedJob = async(Dispatchers.Unconfined) {
+                store.seed(incomingSeedOwner, "avatar.jpg@100", fakeBytes("acct-b-seeded"))
+            }
+
+            // Drain all queued IO tasks in adversarial LIFO order (incoming tasks start before clear()).
+            drainLifo()
+
+            assertEquals(FakeImage("acct-b-seeded"), seedJob.await())
+
+            assertNull(
+                warmJob.await(),
+                "incoming warmFromDisk must wait for pending clear() and never read outgoing account bytes",
+            )
+            assertEquals(FakeImage("acct-b-loaded"), incomingLoadJob.await())
+            assertEquals(1, loadFetches.get())
+
+            val remaining = diskDir.listFiles()?.map(File::getName)?.sorted().orEmpty()
+            val expected = listOf(
+                BotAvatarImageStore.diskFileName(incomingLoadOwner, "avatar.jpg@100"),
+                BotAvatarImageStore.diskFileName(incomingSeedOwner, "avatar.jpg@100"),
+            ).sorted()
+            assertEquals(expected, remaining, "all outgoing account files must be deleted while post-clear files persist")
+        } finally {
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun uploadBotAvatarEchoArrivingDuringDecodeDoesNotTriggerRedundantReadAvatarRpc(
+        @TempDir tempDir: Path,
+    ) = runBlocking {
+        val diskDir = tempDir.resolve("bot_avatars").toFile()
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val decodeStarted = CompletableDeferred<Unit>()
+        val decodeGate = CompletableDeferred<Unit>()
+        val testStore = BotAvatarImageStore<ImageBitmap>(
+            ioDispatcher = Dispatchers.Unconfined,
+            decodeDispatcher = Dispatchers.Default,
+            scope = storeScope,
+            decode = { bytes ->
+                if (bytes.toString(Charsets.UTF_8) == "IMG:new-upload") {
+                    decodeStarted.complete(Unit)
+                    runBlocking { decodeGate.await() }
+                }
+                decodeFakeBitmap(bytes)
+            },
+            initialDiskDir = diskDir,
+        )
+        BotAvatarRegistry.installForTest(testStore)
+
+        val readCalls = AtomicInteger(0)
+        val initialBot = imageBot("bot-1", file = "avatar.jpg", updatedAt = 1_000.0)
+        val uploadedBot = imageBot("bot-1", file = "avatar.jpg", updatedAt = 2_000.0)
+        val channel = FixtureChannel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(initialBot))) }
+            .handle("bots.readAvatar") {
+                readCalls.incrementAndGet()
+                JsonObject(mapOf("dataUrl" to JsonPrimitive(fakeDataUrl("old-photo"))))
+            }
+            .handle("bots.uploadAvatar") { YuyuJson.encodeToJsonElement(uploadedBot) }
+            .respond("sessions.list", JsonArray(emptyList()))
+            .respond("projects.list", JsonArray(emptyList()))
+            .respond("agents.list", JsonArray(emptyList()))
+            .respond("agents.options", JsonArray(emptyList()))
+            .respond("tasks.list", JsonArray(emptyList()))
+
+        val host = HostModel(
+            knownHost = KnownHost(name = "Host Echo", publicKey = ByteArray(32) { 9 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            assertTrue(host.refreshBots().isSuccess)
+            BotAvatarRegistry.load(host, "bot-1", host.botAvatarVersionKey("bot-1", "avatar.jpg"))
+            assertEquals(1, readCalls.get())
+
+            val uploadJob = async(Dispatchers.Default) {
+                host.uploadBotAvatar("bot-1", "image/jpeg", fakeBase64("new-upload"))
+            }
+            decodeStarted.await()
+
+            // Host echoes bot.changed while uploadBotAvatar is still suspended inside seedBase64 decode.
+            channel.emitEvent(
+                "bot.changed",
+                JsonObject(mapOf("bot" to YuyuJson.encodeToJsonElement(uploadedBot))),
+            )
+
+            decodeGate.complete(Unit)
+            assertTrue(uploadJob.await().isSuccess)
+            assertEquals(1, readCalls.get(), "echoed BotChanged during upload decode must not trigger bots.readAvatar")
+            assertEquals(
+                BotAvatarLoadState.Ready(FakeComposeBitmap("new-upload"), "avatar.jpg@2000"),
+                BotAvatarRegistry.resolve(host.id, "bot-1", host.botAvatarVersionKey("bot-1", "avatar.jpg")),
+            )
+        } finally {
+            host.stop()
+            BotAvatarRegistry.resetForTest()
             storeScope.cancel()
         }
     }

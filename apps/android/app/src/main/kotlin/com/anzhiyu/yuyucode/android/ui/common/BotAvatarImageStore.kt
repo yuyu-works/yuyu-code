@@ -10,8 +10,10 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
@@ -152,6 +154,7 @@ internal class BotAvatarImageStore<Image : Any>(
     private val ownerGenerations = HashMap<String, Long>()
     private val prefixGenerations = HashMap<String, Long>()
     private var globalGeneration: Long = 0L
+    private var pendingDiskClear: Job? = null
 
     private val versionCounter = AtomicLong(0L)
     private val _version = MutableStateFlow(0L)
@@ -378,7 +381,11 @@ internal class BotAvatarImageStore<Image : Any>(
         }
         if (!stored) return null
         bumpVersion()
-        writeDiskAndPruneOlderFiles(owner, file, rawBytes, stamp)
+        if (diskDir != null) {
+            scope.launch(ioDispatcher) {
+                writeDiskAndPruneOlderFiles(owner, file, rawBytes, stamp)
+            }
+        }
         return decoded
     }
 
@@ -454,6 +461,7 @@ internal class BotAvatarImageStore<Image : Any>(
         val dir = diskDir
         if (dir != null) {
             scope.launch(ioDispatcher) {
+                awaitPendingDiskClear()
                 diskMutex.withLock {
                     deleteDiskFilesMatching(dir) { name ->
                         name.startsWith(diskPrefix) && synchronized(lock) {
@@ -497,6 +505,7 @@ internal class BotAvatarImageStore<Image : Any>(
         val dir = diskDir
         if (dir != null) {
             scope.launch(ioDispatcher) {
+                awaitPendingDiskClear()
                 diskMutex.withLock {
                     deleteDiskFilesMatching(dir) { name ->
                         name.startsWith(diskPrefix) && synchronized(lock) {
@@ -518,13 +527,18 @@ internal class BotAvatarImageStore<Image : Any>(
             latestByOwner.clear()
             hadEntries
         }
-        if (mutated) bumpVersion()
+        if (mutated) {
+            bumpVersion()
+            _retryEpoch.value = retryCounter.incrementAndGet()
+        }
     }
 
     fun clear() {
         val toCancel: List<Deferred<Image?>>
         val mutated: Boolean
         val expectedGlobalGen: Long
+        val dir = diskDir
+        val clearJob: Job?
         synchronized(lock) {
             globalGeneration += 1L
             expectedGlobalGen = globalGeneration
@@ -536,19 +550,32 @@ internal class BotAvatarImageStore<Image : Any>(
             failures.clear()
             toCancel = inFlight.values.map { it.deferred }
             inFlight.clear()
-        }
-        toCancel.forEach { it.cancel() }
-        if (mutated) bumpVersion()
-        val dir = diskDir
-        if (dir != null) {
-            scope.launch(ioDispatcher) {
-                diskMutex.withLock {
-                    deleteDiskFilesMatching(dir) {
-                        synchronized(lock) { globalGeneration == expectedGlobalGen && memory.isEmpty() }
+            clearJob = if (dir != null) {
+                val previousClear = pendingDiskClear
+                scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+                    previousClear?.join()
+                    diskMutex.withLock {
+                        val shouldWipe = synchronized(lock) { globalGeneration == expectedGlobalGen }
+                        if (!shouldWipe) return@withLock
+                        deleteDiskFilesMatching(dir) { true }
+                    }
+                }.also { job ->
+                    pendingDiskClear = job
+                    job.invokeOnCompletion {
+                        synchronized(lock) {
+                            if (pendingDiskClear === job) {
+                                pendingDiskClear = null
+                            }
+                        }
                     }
                 }
+            } else {
+                null
             }
         }
+        toCancel.forEach { it.cancel() }
+        clearJob?.start()
+        if (mutated) bumpVersion()
     }
 
     private suspend fun loadInternal(
@@ -658,6 +685,7 @@ internal class BotAvatarImageStore<Image : Any>(
             if (dir != null) {
                 val diskPrefix = ownerDiskPrefix(key.ownerKey)
                 withContext(ioDispatcher) {
+                    awaitPendingDiskClear()
                     diskMutex.withLock {
                         deleteDiskFilesMatching(dir) { name ->
                             name.startsWith(diskPrefix) && synchronized(lock) {
@@ -727,10 +755,18 @@ internal class BotAvatarImageStore<Image : Any>(
         _version.value = versionCounter.incrementAndGet()
     }
 
+    private suspend fun awaitPendingDiskClear() {
+        while (true) {
+            val pending = synchronized(lock) { pendingDiskClear } ?: return
+            pending.join()
+        }
+    }
+
     private suspend fun readDiskBytes(ownerKey: String, fileKey: String): ByteArray? {
         val dir = diskDir ?: return null
         val file = File(dir, diskFileName(ownerKey, fileKey))
         return withContext(ioDispatcher) {
+            awaitPendingDiskClear()
             diskMutex.withLock {
                 if (!file.isFile) return@withLock null
                 val modified = file.lastModified()
@@ -752,6 +788,7 @@ internal class BotAvatarImageStore<Image : Any>(
         val ownerPrefix = ownerDiskPrefix(ownerKey)
         val writtenAt = nowMs()
         withContext(ioDispatcher) {
+            awaitPendingDiskClear()
             diskMutex.withLock {
                 if (!synchronized(lock) { isCurrentLocked(ownerKey, stamp) }) {
                     return@withLock
@@ -791,6 +828,7 @@ internal class BotAvatarImageStore<Image : Any>(
         if (oldName == newName) return
         val ownerPrefix = ownerDiskPrefix(ownerKey)
         val writtenAt = nowMs()
+        awaitPendingDiskClear()
         diskMutex.withLock {
             if (!synchronized(lock) { isCurrentLocked(ownerKey, stamp) }) return@withLock
             runCatching {

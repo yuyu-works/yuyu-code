@@ -2548,6 +2548,16 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch {
+                val current = account.status.value as? AccountStatus.SignedIn
+                val currentUrl = current?.account?.profile?.avatarUrl
+                if (!currentUrl.isNullOrBlank()) {
+                    AccountAvatarRegistry.load(
+                        rawUrl = currentUrl,
+                        accountId = current.account.profile.id,
+                    )
+                }
+            }
+            scope.launch {
                 account.check()
                 refreshAccountAvatar(force = false, resetRetry = true)
             }
