@@ -1,6 +1,6 @@
 import type { Namespace } from 'i18next'
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { ThreadEntry } from '@shared/thread'
@@ -10,8 +10,19 @@ import {
   localizeAutoFailedInboxTitle,
   localizeTurnFailureNoticeTitle,
 } from '@renderer/lib/turn-failure'
-import { HomeAgentMessageBody, HomeFacts } from './home-agent-message'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { HomeAgentMessageBody, HomeFacts, HomeSentView } from './home-agent-message'
+import OverviewPage from './overview-page'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
+import { useOverviewUiStore } from './use-overview'
+
+const hookStates: unknown[] = []
+let hookCursor = 0
+
+function resetHooks(): void {
+  hookStates.length = 0
+  hookCursor = 0
+}
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla')
@@ -24,6 +35,24 @@ vi.mock('zustand', async () => {
 vi.mock('zustand/react/shallow', () => ({ useShallow: <T>(selector: T) => selector }))
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
+  useState: <T>(initial: T | (() => T)) => {
+    const index = hookCursor++
+    if (!(index in hookStates)) {
+      hookStates[index] = typeof initial === 'function' ? (initial as () => T)() : initial
+    }
+    const setState = (next: T | ((prev: T) => T)) => {
+      hookStates[index] =
+        typeof next === 'function' ? (next as (prev: T) => T)(hookStates[index] as T) : next
+    }
+    return [hookStates[index] as T, setState] as const
+  },
+  useRef: <T>(initial: T) => {
+    const index = hookCursor++
+    if (!(index in hookStates)) hookStates[index] = { current: initial }
+    return hookStates[index] as { current: T }
+  },
+  useEffect: () => {},
+  useLayoutEffect: () => {},
   useMemo: <T>(read: () => T) => read(),
   useCallback: <T>(fn: T) => fn,
 }))
@@ -49,12 +78,31 @@ vi.mock('@renderer/lib/platform', () => ({
   windowFrame: 'mac',
   hasBand: false,
   modLabel: '⌘',
+  isMod: () => false,
   hostPlatform: () => 'darwin',
   formatShortcut: (shortcut: string) => shortcut,
 }))
+vi.mock('@renderer/components/refresh', () => ({
+  useRefresh: () => ({
+    phase: 'idle',
+    run: async <T>(fn: () => Promise<T>) => fn(),
+    setBusy: () => {},
+  }),
+}))
+vi.mock('@renderer/features/shell/corner', () => ({ useCornered: () => false }))
 vi.mock('@renderer/features/session/markdown', () => ({ Markdown: () => null }))
 vi.mock('@renderer/features/session/turn-dots', () => ({ TurnDots: () => null }))
 vi.mock('@renderer/lib/use-now', () => ({ useNow: () => 1_700_000_000_000 }))
+vi.mock('./use-context-drawer', () => ({
+  useReviewContextChips: () => ({
+    diffFileCount: 0,
+    diffAdded: 0,
+    diffRemoved: 0,
+    artifacts: [],
+    hasThread: false,
+  }),
+}))
+vi.mock('./use-inbox-requests', () => ({ useInboxRequests: () => [] }))
 
 function inboxItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
   return {
@@ -130,7 +178,21 @@ describe('Overview auto-generated failure localization', () => {
   const enBranch = i18n.t('yuyu:turnFailure.inbox.branchLabel', { lng: 'en' })
   const zhBranch = i18n.t('yuyu:turnFailure.inbox.branchLabel', { lng: 'zh-CN' })
 
+  beforeEach(() => {
+    resetHooks()
+  })
+
   afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+    resetHooks()
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: false })
+    useOverviewUiStore.setState({
+      tab: 'review',
+      tabLocked: false,
+      pickedOpen: null,
+      enlargedKey: null,
+    })
     applyLanguage(initialLocale)
   })
 
@@ -310,5 +372,175 @@ describe('Overview auto-generated failure localization', () => {
 
     const reportItem = inboxItem({ kind: 'report', title: enTitle })
     expect(localizeAutoFailedInboxItem(reportItem, 'zh-CN')).toBe(reportItem)
+  })
+
+  it('keeps hand-typed replies untouched even when the text matches the built-in retry label', () => {
+    const typedEnglish = inboxItem({
+      id: 'inbox-typed-en',
+      renderKind: 'question',
+      status: 'done',
+      title: enTitle,
+      options: undefined,
+      done: { at: 1_700_000_000_000, answer: { text: enRetry }, label: enRetry },
+    })
+    const typedChinese = inboxItem({
+      id: 'inbox-typed-zh',
+      renderKind: 'question',
+      status: 'done',
+      title: zhTitle,
+      options: undefined,
+      done: { at: 1_700_000_000_000, answer: { text: zhRetry }, label: zhRetry },
+    })
+    const otherOption = inboxItem({
+      id: 'inbox-other-option',
+      status: 'done',
+      title: enTitle,
+      done: { at: 1_700_000_000_000, answer: { option: 'custom' }, label: enRetry },
+    })
+    const retryOption = inboxItem({
+      id: 'inbox-retry-option',
+      status: 'done',
+      title: enTitle,
+      done: { at: 1_700_000_000_000, answer: { option: 'retry' }, label: enRetry },
+    })
+
+    expect(localizeAutoFailedInboxItem(typedEnglish, 'zh-CN').done?.label).toBe(enRetry)
+    expect(localizeAutoFailedInboxItem(typedChinese, 'en').done?.label).toBe(zhRetry)
+    expect(localizeAutoFailedInboxItem(otherOption, 'zh-CN').done?.label).toBe(enRetry)
+    expect(localizeAutoFailedInboxItem(retryOption, 'zh-CN').done?.label).toBe(zhRetry)
+
+    applyLanguage('zh-CN')
+    const resolvedTree = ResolvedView({
+      items: [
+        {
+          kind: 'message',
+          key: `message:${typedEnglish.id}`,
+          item: typedEnglish,
+          hostId: null,
+          at: typedEnglish.updatedAt,
+        },
+      ],
+      busyId: null,
+      onReopenMessage: vi.fn(),
+      onOpenEntrySession: vi.fn(),
+    })
+    expect(collectText(resolvedTree)).toContain(enRetry)
+    expect(collectText(resolvedTree)).not.toContain(zhRetry)
+  })
+
+  it('localizes the Overview sent confirmation detail after retrying and on live language switches', async () => {
+    vi.useFakeTimers()
+
+    const renderOverview = () => {
+      hookCursor = 0
+      return OverviewPage()
+    }
+
+    const storedEnglish = inboxItem({
+      id: 'inbox-send-en',
+      title: enTitle,
+      options: [{ id: 'retry', title: enRetry, summary: enRetrySummary, recommended: true }],
+    })
+    const hostUpdatedEnglish: AgentInboxItem = {
+      ...storedEnglish,
+      status: 'done',
+      unread: false,
+      done: {
+        at: 1_700_000_001_000,
+        answer: { option: 'retry' },
+        label: enRetry,
+      },
+    }
+
+    const answerSpy = vi
+      .spyOn(useAgentInboxStore.getState(), 'answer')
+      .mockImplementation(async () => {
+        useAgentInboxStore.setState((state) => ({
+          byId: { ...state.byId, [hostUpdatedEnglish.id]: hostUpdatedEnglish },
+        }))
+        return hostUpdatedEnglish
+      })
+
+    useAgentInboxStore.setState({
+      loaded: true,
+      byId: { [storedEnglish.id]: storedEnglish },
+      hosts: { [storedEnglish.id]: null },
+    })
+    useOverviewUiStore.setState({ tab: 'review', tabLocked: true, pickedOpen: null })
+
+    applyLanguage('zh-CN')
+    const initialTree = renderOverview()
+    const bodyEl = findElements(initialTree, (el) => el.type === HomeAgentMessageBody)[0]
+    expect(bodyEl).toBeDefined()
+    ;(bodyEl!.props.onSend as () => void)()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(answerSpy).toHaveBeenCalledWith(storedEnglish.id, { option: 'retry' })
+
+    const zhSentTree = renderOverview()
+    const zhSentTitleEl = findElements(
+      zhSentTree,
+      (el) => el.type === 'h2' && el.props.className === 'k-ov-detail-title',
+    )[0]
+    const zhSentViewEl = findElements(zhSentTree, (el) => el.type === HomeSentView)[0]
+    expect(collectText(zhSentTitleEl).join('')).toBe(zhTitle)
+    expect(zhSentViewEl?.props.title).toBe(i18n.t('overview:home.sentTitle', { lng: 'zh-CN' }))
+    expect(zhSentViewEl?.props.detail).toBe(zhRetry)
+
+    // Switching language while the confirmation card is held should update heading, title, and detail.
+    applyLanguage('en')
+    const enHeldTree = renderOverview()
+    const enHeldTitleEl = findElements(
+      enHeldTree,
+      (el) => el.type === 'h2' && el.props.className === 'k-ov-detail-title',
+    )[0]
+    const enHeldViewEl = findElements(enHeldTree, (el) => el.type === HomeSentView)[0]
+    expect(collectText(enHeldTitleEl).join('')).toBe(enTitle)
+    expect(enHeldViewEl?.props.title).toBe(i18n.t('overview:home.sentTitle', { lng: 'en' }))
+    expect(enHeldViewEl?.props.detail).toBe(enRetry)
+
+    // Reverse direction: Chinese-stored item retried in an English UI.
+    vi.clearAllTimers()
+    resetHooks()
+    const storedChinese = inboxItem({
+      id: 'inbox-send-zh',
+      title: zhTitle,
+      options: [{ id: 'retry', title: zhRetry, summary: zhRetrySummary, recommended: true }],
+    })
+    const hostUpdatedChinese: AgentInboxItem = {
+      ...storedChinese,
+      status: 'done',
+      unread: false,
+      done: {
+        at: 1_700_000_002_000,
+        answer: { option: 'retry' },
+        label: zhRetry,
+      },
+    }
+    answerSpy.mockImplementation(async () => {
+      useAgentInboxStore.setState((state) => ({
+        byId: { ...state.byId, [hostUpdatedChinese.id]: hostUpdatedChinese },
+      }))
+      return hostUpdatedChinese
+    })
+    useAgentInboxStore.setState({
+      loaded: true,
+      byId: { [storedChinese.id]: storedChinese },
+      hosts: { [storedChinese.id]: null },
+    })
+
+    applyLanguage('en')
+    const enInitialTree = renderOverview()
+    const enBodyEl = findElements(enInitialTree, (el) => el.type === HomeAgentMessageBody)[0]
+    expect(enBodyEl).toBeDefined()
+    ;(enBodyEl!.props.onSend as () => void)()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const enSentTree = renderOverview()
+    const enSentViewEl = findElements(enSentTree, (el) => el.type === HomeSentView)[0]
+    expect(enSentViewEl?.props.detail).toBe(enRetry)
+    vi.clearAllTimers()
   })
 })

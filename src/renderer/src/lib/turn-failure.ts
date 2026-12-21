@@ -1,6 +1,11 @@
 // Shared display-time localization for built-in turn-failure copy stored by the host.
 
-import type { AgentInboxFact, AgentInboxItem, AgentInboxOption } from '@shared/agent-inbox'
+import type {
+  AgentInboxAnswer,
+  AgentInboxFact,
+  AgentInboxItem,
+  AgentInboxOption,
+} from '@shared/agent-inbox'
 import { LOCALES, type Locale } from '@shared/locale'
 import { localizeTurnFailedTitle, type ThreadEntry } from '@shared/thread'
 import { i18n } from './i18n'
@@ -96,6 +101,10 @@ function localizeAutoFailureOption(option: AgentInboxOption, lng?: string): Agen
   }
 }
 
+function isAutoFailureRetryAnswer(answer: AgentInboxAnswer | undefined): boolean {
+  return typeof answer === 'object' && answer !== null && answer.option === 'retry'
+}
+
 /**
  * Localizes built-in copy on an auto-generated unattended failure inbox item at display time
  * without mutating the stored record or altering custom/provider-specific text.
@@ -120,7 +129,11 @@ export function localizeAutoFailedInboxItem(item: AgentInboxItem, lng?: string):
   })
 
   let done = item.done
-  if (done?.label && AUTO_FAILURE_RETRY_TITLES.includes(done.label)) {
+  if (
+    done?.label &&
+    isAutoFailureRetryAnswer(done.answer) &&
+    AUTO_FAILURE_RETRY_TITLES.includes(done.label)
+  ) {
     const label = i18n.t('yuyu:turnFailure.inbox.retryTitle', opts)
     if (label !== done.label) done = { ...done, label }
   }
