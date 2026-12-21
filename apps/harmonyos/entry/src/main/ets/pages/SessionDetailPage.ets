@@ -45,6 +45,7 @@ import {
   needsRewindConfirmation,
   rawSessionIdOf,
   resolveSessionProviderModelLabel,
+  sanitizeOutlineEntries,
   sessionContinuesAtOf,
   waitingOpenRequests,
 } from '@yuyu/kit';
@@ -574,7 +575,17 @@ export struct SessionDetailPage {
     if (promise === undefined) return;
     const entries = await promise;
     if (this.sessionId === targetSession) {
-      this.outlineEntries = entries;
+      const thread = this.store.activeThread;
+      const summary = this.store.activeSummary;
+      this.outlineEntries = sanitizeOutlineEntries(
+        entries,
+        thread.entries.length > 0 ? thread.entries[0] : undefined,
+        {
+          origin: thread.origin ?? summary?.origin,
+          bot: thread.bot ?? summary?.bot,
+          hasOlder: thread.older !== undefined,
+        },
+      );
     }
   }
 
@@ -2527,6 +2538,9 @@ export struct SessionDetailPage {
         hostId: this.resolvedHostId(),
         fullSessionId: this.sessionId,
         entries: this.store.activeThread.entries,
+        origin: this.store.activeThread.origin ?? this.store.activeSummary?.origin,
+        bot: this.store.activeThread.bot ?? this.store.activeSummary?.bot,
+        hasOlder: this.store.activeThread.older !== undefined,
         online: this.store.isLive(this.sessionId),
         palette: this.palette,
         lang: this.strings.language,

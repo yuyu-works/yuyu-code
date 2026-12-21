@@ -10,6 +10,7 @@ import {
   mediaCarriedSourceKey,
   stepCheckDataOf,
   stepTime,
+  stripLegacyBotContext,
   swarmReceiptOf,
   unknownEntryKindOf,
 } from '@yuyu/kit';
@@ -177,7 +178,9 @@ export struct ThreadEntryView {
   }
 
   private copyUserText(): void {
-    const raw = this.row.entries[0]?.text ?? '';
+    const raw = this.row.botPromptText !== undefined
+      ? this.row.botPromptText
+      : stripLegacyBotContext(this.row.entries[0]?.text ?? '');
     if (raw.length === 0) return;
     try {
       const board = pasteboard.getSystemPasteboard();
@@ -321,11 +324,13 @@ export struct ThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'session_message' ||
         (this.row.entries[0].kind === 'user' &&
-          (this.row.entries[0].fromSessionId !== undefined || this.row.entries[0].fromSessionEnded !== undefined ||
+          (this.row.botPromptTitle !== undefined ||
+            this.row.entries[0].fromSessionId !== undefined || this.row.entries[0].fromSessionEnded !== undefined ||
             this.row.entries[0].kettu === true || this.isSubagentSession))) {
         ThreadSessionMessageCard({
           entry: this.row.entries[0],
           markdown: this.row.markdown ?? [],
+          botPromptTitle: this.row.botPromptTitle ?? '',
           isSubagentSession: this.isSubagentSession,
           parentAgentName: this.parentAgentName,
           hostId: this.hostId,
