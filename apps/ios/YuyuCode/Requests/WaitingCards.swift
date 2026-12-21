@@ -124,7 +124,7 @@ struct SurfaceAccessCard: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                   Spacer(minLength: 6)
-                  Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                  Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
                     .threadFont(12, relativeTo: .caption)
                     .foregroundStyle(Palette.ink3)
                     .monospacedDigit()

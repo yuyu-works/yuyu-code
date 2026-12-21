@@ -307,7 +307,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
-  @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
+  @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
   @StorageLink(THEME_PINNED_MODE_KEY) @Watch('syncStatusBar') themePinnedMode: string = '';
   @StorageLink(TOP_INSET_KEY) topInset: number = 0;
@@ -1406,6 +1406,10 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+  }
+
+  syncSystemLanguage(): void {
+    this.store.onSystemLanguageChanged();
   }
 
   onSecurityChange(): void {

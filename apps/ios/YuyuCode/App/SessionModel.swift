@@ -1414,7 +1414,8 @@ final class SessionModel {
       isSwitchingAgent: switchingTo != nil,
       isActivelyRunning: session.isActivelyRunning,
       hasCompactCommand: hasCompactCommand,
-      draftText: rawText
+      draftText: rawText,
+      instructionPrefix: ComposerSummarizeFirst.localizedInstructionPrefix
     )
 
     if case .compactThenQueue = summarizeAction {
