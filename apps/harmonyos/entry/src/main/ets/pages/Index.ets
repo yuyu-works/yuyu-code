@@ -35,6 +35,7 @@ import type {
   RoutineExample,
   SessionSummary,
   SwarmPendingApproval,
+  TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
@@ -182,6 +183,7 @@ import { SettingsPage, YouSubPage } from './SettingsPage';
 import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
 import { TaskScreen } from './TaskScreen';
+import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
 import { SearchMarketplace } from './SearchMarketplace';
@@ -352,6 +354,7 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
+  @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
@@ -695,6 +698,10 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (this.teamUnsupportedTarget !== null) {
+      this.teamUnsupportedTarget = null;
+      return true;
+    }
     if (this.showingShortcuts) {
       this.showingShortcuts = false;
       return true;
@@ -1595,6 +1602,10 @@ struct Index {
       this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       return;
     }
+    if (route === 'team_unsupported') {
+      this.teamUnsupportedTarget = 'team';
+      return;
+    }
   }
 
   consumePairingLink(): void {
@@ -1643,6 +1654,10 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (link.kind === 'team_unsupported') {
+      this.teamUnsupportedTarget = link.teamTarget ?? 'team';
+      return;
+    }
     if (link.kind === 'session') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
       if (fullId.length > 0) {
@@ -2913,6 +2928,21 @@ struct Index {
 
       if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
         this.PairingRequestOverlay(this.store.frontPairingRequest);
+      }
+
+      if (this.teamUnsupportedTarget !== null) {
+        TeamUnsupportedPage({
+          target: this.teamUnsupportedTarget,
+          palette: this.store.showsOnboarding ? this.protectedPalette() : this.palette(),
+          isDark: this.isDark(),
+          language: this.strings().language,
+          textScaleIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          onDismiss: (): void => {
+            this.teamUnsupportedTarget = null;
+          },
+        });
       }
 
       // Multitasking privacy blur veil while inactive/backgrounded (protected surface)
