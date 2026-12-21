@@ -586,12 +586,14 @@ export interface SessionRecord {
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
   /** Verified at dispatch, before the starter's turn or the child's startup mode can change. */
   ownerDelegatedFullAccess?: true
-  /** A non-transferable TRAE edit grant, bound to both ends of the original dispatch. */
+  /** TRAE dispatch identity. Inherited access must be checked at the source on each edit. */
   ownerDelegatedTraeEdits?: {
     targetId: string
     agentId: AgentId
     starterId: string
     hostId: string | null
+    /** Only a mode selected by the user on this target can override inheritance. */
+    targetFullAccess?: boolean
   }
   /** 跨主机派生来源标识；存在时表示该会话是远端主机派生的叶子节点，禁止再跨机套娃。 */
   remoteStartedBy?: RemoteStarterRef
@@ -1857,12 +1859,21 @@ function traeEditGrantOf(
     grant.agentId !== item.agentId ||
     !isString(grant.starterId) ||
     !grant.starterId ||
+    (grant.targetFullAccess !== undefined && typeof grant.targetFullAccess !== 'boolean') ||
     !(grant.hostId === null || (isString(grant.hostId) && grant.hostId))
   ) {
     return {}
   }
-  const { targetId, agentId, starterId, hostId } = grant
-  return { ownerDelegatedTraeEdits: { targetId, agentId, starterId, hostId } }
+  const { targetId, agentId, starterId, hostId, targetFullAccess } = grant
+  return {
+    ownerDelegatedTraeEdits: {
+      targetId,
+      agentId,
+      starterId,
+      hostId,
+      ...(targetFullAccess !== undefined ? { targetFullAccess } : {}),
+    },
+  }
 }
 
 function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {

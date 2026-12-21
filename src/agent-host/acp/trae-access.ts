@@ -5,7 +5,7 @@ export function isTraeEdit(agentId: AgentId | undefined, kind: string | null | u
   return kind === 'edit' && !!agentId && harnessOf(agentId) === 'trae'
 }
 
-function hasLiveAccess(target: SessionTarget, direct: boolean): boolean {
+export function hasLiveTraeEditAccess(target: SessionTarget, direct: boolean): boolean {
   const { thread, replaying, cancelling } = target.context()
   const { config, origin } = thread.session
   // effectiveModeOf also accepts a pending upgrade. TRAE must already be in Allow all.
@@ -44,7 +44,7 @@ export async function requestTraeEdit(
       signal,
     )
   if (signal.aborted) return 'cancelled'
-  if (!allow || !hasLiveAccess(target, direct)) return ask()
+  if (!allow || !hasLiveTraeEditAccess(target, direct)) return ask()
   if (plugins) {
     if (!target.checkPermissionPlugin || !request.options.some((o) => o.kind === 'reject_once')) {
       return ask()
@@ -52,7 +52,7 @@ export async function requestTraeEdit(
     const denied = await target.checkPermissionPlugin(request, signal)
     if (denied !== null) return denied
     if (signal.aborted || !stillRegistered() || target.context().scope !== scope) return 'cancelled'
-    if (!hasLiveAccess(target, direct)) return ask(true)
+    if (!hasLiveTraeEditAccess(target, direct)) return ask(true)
   }
   target.apply({
     effects: request.output.effects,

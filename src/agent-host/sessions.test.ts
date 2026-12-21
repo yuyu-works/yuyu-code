@@ -17502,7 +17502,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
     }
   }
 
-  async function traeAgent(mode = 'bypass_permissions') {
+  async function traeAgent(mode = 'bypass_permissions', permissions = 'always_allow') {
     let nextId = 0
     const answers = new Map<string, unknown>()
     const setup = () => ({
@@ -17518,8 +17518,11 @@ describe('Antigravity full-access switching under prompts, background work, and 
           id: '_permissions',
           name: 'Permissions',
           type: 'select' as const,
-          currentValue: 'always_allow',
-          options: [{ value: 'always_allow', name: 'Allow all' }],
+          currentValue: permissions,
+          options: [
+            { value: 'ask', name: 'Ask' },
+            { value: 'always_allow', name: 'Allow all' },
+          ],
         },
       ],
     })
@@ -17640,6 +17643,33 @@ describe('Antigravity full-access switching under prompts, background work, and 
     },
   )
 
+  it.each(['ask', 'always_allow'])(
+    'rechecks Permissions on a pending TRAE Write when Mode changes (%s)',
+    async (permissions) => {
+      const trae = await traeAgent('default', permissions)
+      const fx = await setupAgyFixture({ trae })
+      const { sessions, repo } = fx
+      try {
+        const { id } = await sessions.create({
+          projectPath: repo,
+          agentId: 'trae',
+          prompt: [{ type: 'text', text: 'Write' }],
+        })
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('awaiting_permission'))
+        await sessions.setConfigOption(id, '__mode', 'bypass_permissions')
+        expect((await sessions.open(id)).session.config).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: '__mode', value: 'bypass_permissions' }),
+            expect.objectContaining({ id: '_permissions', value: permissions }),
+          ]),
+        )
+        await checkTraeWrite(sessions, trae, id, permissions === 'ask' ? 'ask' : 'allow')
+      } finally {
+        await fx.cleanup()
+      }
+    },
+  )
+
   it('records delegated TRAE Write approvals in the stored thread', async () => {
     const trae = await traeAgent()
     const fx = await setupAgyFixture({ trae })
@@ -17654,6 +17684,14 @@ describe('Antigravity full-access switching under prompts, background work, and 
       await checkTraeWrite(fx.sessions, trae, id, 'allow')
       await vi.waitFor(() => expect(fx.sessions.summary(id).status).toBe('ready'))
       await fx.sessions.flush()
+      const saved = (await index())!.sessions.find((item) => item.id === id)!
+      expect(saved.ownerDelegatedTraeEdits).toEqual({
+        starterId: fx.sessionId,
+        targetId: id,
+        agentId: 'trae',
+        hostId: null,
+      })
+      expect(saved.permissionPolicy).toBeUndefined()
       expect(fx.db.load(id)?.entries.filter(({ entry }) => entry.kind === 'tool')).toMatchObject([
         {
           entry: { permission: null, permissionResult: { optionId: 'allow', kind: 'allow_once' } },
@@ -17698,6 +17736,11 @@ describe('Antigravity full-access switching under prompts, background work, and 
   it.each([
     'reconnect',
     'restart',
+    'revoked live',
+    'revoked before restart',
+    'revoked with saved tier',
+    'target opted in',
+    'missing parent',
     'remote',
     'missing',
     'wrong starter',
@@ -17731,14 +17774,32 @@ describe('Antigravity full-access switching under prompts, background work, and 
             options: {},
             report: false,
           })
-      await checkTraeWrite(sessions, trae, id, 'allow')
+      await checkTraeWrite(sessions, trae, id, remote ? 'ask' : 'allow')
       await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      if (kind === 'target opted in' || remote) {
+        await sessions.setConfigOption(id, '__mode', 'default')
+        await sessions.setConfigOption(id, '__mode', 'bypass_permissions')
+      }
+      if (kind.startsWith('revoked') || kind === 'target opted in') {
+        await sessions.setConfigOption(sessionId, 'mode', 'default')
+      }
+      if (kind === 'revoked live') {
+        await sessions.prompt(id, [{ type: 'text', text: 'Write again' }])
+        await checkTraeWrite(sessions, trae, id, 'ask')
+        return
+      }
       await sessions.close(id)
       await sessions.flush()
       if (kind !== 'reconnect') {
         const restart = manager({}, { agents: fx.agents, threads: fx.threads })
         const saved = (await index())!
         const record = saved.sessions.find((item) => item.id === id)!
+        if (kind === 'revoked with saved tier') {
+          record.permissionPolicy = { source: 'inherited', level: 'full-access' }
+        }
+        if (kind === 'missing parent') {
+          saved.sessions = saved.sessions.filter((item) => item.id !== sessionId)
+        }
         if (kind === 'missing') delete record.ownerDelegatedTraeEdits
         if (kind === 'wrong starter') record.startedBy = 'someone-else'
         if (kind === 'wrong host') record.remoteStartedBy!.hostId = 'other'
@@ -17754,7 +17815,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         await resumed.load()
       }
       await resumed.prompt(id, [{ type: 'text', text: 'Write again' }])
-      const valid = kind === 'restart' || kind === 'remote' || kind === 'reconnect'
+      const valid = ['restart', 'remote', 'reconnect', 'target opted in'].includes(kind)
       await checkTraeWrite(resumed, trae, id, valid ? 'allow' : 'ask')
       expect(resumed.isOwnerDelegationSource(id)).toBe(false)
       expect(resumed.isSessionFullAccess(id)).toBe(false)
@@ -17883,7 +17944,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
           options: {},
           ...(kind !== 'unpaired' ? { device: { id: 'paired', name: 'Desktop' } } : {}),
         })
-        await checkTraeWrite(fx.sessions, trae, write.id, kind === 'owner' ? 'allow' : 'ask')
+        // A remote dispatch cannot confirm that the parent still has Full access.
+        await checkTraeWrite(fx.sessions, trae, write.id, 'ask')
       } finally {
         await fx.cleanup()
       }
