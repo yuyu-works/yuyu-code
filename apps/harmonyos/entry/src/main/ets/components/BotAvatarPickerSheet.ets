@@ -8,7 +8,6 @@ import { util } from '@kit.ArkTS';
 import {
   BOT_AVATAR_OUTFITS,
   BOT_AVATAR_PALETTES,
-  BOT_AVATAR_PRESETS,
   BOT_AVATAR_SETS,
   YUYU_AVATAR_NO_OUTFIT,
   YUYU_AVATAR_OUTFIT_LABEL,
@@ -21,6 +20,7 @@ import {
   botAvatarSetLabel,
   botAvatarSwatchColor,
   defaultBotPalette,
+  resolveBotAvatarPreset,
   yuyuText,
 } from '@yuyu/kit';
 import type {
@@ -95,7 +95,7 @@ export struct BotAvatarPickerSheet {
       }
     } else {
       this.activeTab = 'animal';
-      const p = BOT_AVATAR_PRESETS.find((x: BotAvatarPreset): boolean => x === init.preset) ?? 'fox';
+      const p = resolveBotAvatarPreset(init.preset);
       this.selectedPreset = p;
       this.selectedPalette = init.palette ?? defaultBotPalette(p);
       this.selectedSet = init.set ?? 'geo';
