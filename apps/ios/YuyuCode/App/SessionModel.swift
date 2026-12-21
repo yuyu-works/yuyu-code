@@ -173,8 +173,9 @@ final class SessionModel {
   /// Active drain task for `sendHeld`, cancelled when the session is forgotten.
   @ObservationIgnored private var drainHeldTask: Task<Void, Never>?
 
-  /// Those of `held` to say over the box: the others are in the thread, or only just went.
-  var heldCards: [HeldMessage] { held.filter { $0.bubble == nil && ($0.isWaiting || $0.isLate) } }
+  /// Those of `held` to say over the box: the others are in the thread, in the optimistic queue,
+  /// or only just went.
+  var heldCards: [HeldMessage] { held.filter(\.showsInHeldCards) }
 
   /// The message that hands the session to `switchingTo`, until the computer answers it. The
   /// switch cannot be changed meanwhile.
@@ -1460,33 +1461,36 @@ final class SessionModel {
     forceQueue: Bool = false,
     onFailure: (() -> Void)? = nil
   ) -> Task<Bool, Never> {
-    var message = message
     let afterEntryId = thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
     // Behind one still on its way it joins the queue.
     let isNext =
       !forceQueue && session?.isActivelyRunning != true && optimisticSends.isEmpty
       && !held.contains(where: \.isSending)
+    let bubble: String?
     let pendingQueueId: String?
     if isNext || follow != .wait {
-      message.bubble = appendOptimistic(content: message.content, steered: follow != .wait)
+      bubble = appendOptimistic(content: message.content, steered: follow != .wait)
       pendingQueueId = nil
     } else if message.switchTo == nil {
-      pendingQueueId = optimisticQueue.enqueue(content: message.content, comments: message.marker, in: thread).localId
+      bubble = nil
+      pendingQueueId =
+        optimisticQueue.enqueue(content: message.content, comments: message.marker, in: thread).localId
     } else {
+      bubble = nil
       pendingQueueId = nil
     }
-    let going = track(message)
+    let going = track(message, bubble: bubble, pendingQueueId: pendingQueueId)
     let hold = suggestionState.beginSend(current: session?.suggestion)
     return Task {
       do {
-        let queued = try await deliver(going, then: follow, pendingQueueId: pendingQueueId, afterEntryId: afterEntryId)
+        let queued = try await deliver(going, then: follow, afterEntryId: afterEntryId)
         suggestionState.endSend(hold, failed: false)
         if queued { rollbackOptimistic(going.bubble) }
         arrived(going)
         return true
       } catch {
         suggestionState.endSend(hold, failed: true)
-        if let pendingQueueId { optimisticQueue.rollback(localId: pendingQueueId) }
+        if let pendingQueueId = going.pendingQueueId { optimisticQueue.rollback(localId: pendingQueueId) }
         return refused(going, because: error, onFailure: onFailure)
       }
     }
@@ -1496,7 +1500,6 @@ final class SessionModel {
   private func deliver(
     _ message: HeldMessage,
     then follow: Follow,
-    pendingQueueId: String?,
     afterEntryId: String?
   ) async throws -> Bool {
     if let switchTo = message.switchTo, !has(switchTo) {
@@ -1507,21 +1510,21 @@ final class SessionModel {
     }
     // Through the queue, which sends at once when no turn runs and keeps their order.
     guard let itemId = try await host.client.queue(id, content: message.content, comments: message.marker) else {
-      if let pendingQueueId { optimisticQueue.rollback(localId: pendingQueueId) }
+      if let pendingQueueId = message.pendingQueueId { optimisticQueue.rollback(localId: pendingQueueId) }
       return false
     }
     recordQueued(itemId, message: message)
     do {
       switch follow {
       case .wait:
-        if let pendingQueueId {
+        if let pendingQueueId = message.pendingQueueId {
           optimisticQueue.confirm(
             localId: pendingQueueId,
             itemId: itemId,
             currentHostQueue: session?.queue ?? []
           )
         } else {
-          let wasUnsettled = rollbackOptimistic(message.bubble)
+          let wasUnsettled = message.bubble == nil ? true : rollbackOptimistic(message.bubble)
           if wasUnsettled {
             optimisticQueue.insertConfirmed(
               hostId: itemId,
@@ -1561,19 +1564,23 @@ final class SessionModel {
   }
 
   /// Keeps a message that goes now in `held`, with where the thread was.
-  private func track(_ message: HeldMessage) -> HeldMessage {
+  private func track(
+    _ message: HeldMessage,
+    bubble: String? = nil,
+    pendingQueueId: String? = nil
+  ) -> HeldMessage {
     var message = message
     message.sent = thread.map { SentMark(in: $0) }
-    message.isSending = true
     if let at = held.firstIndex(where: { $0.id == message.id }) {
-      message.isLate = true
+      message.delivery.beginSending(bubble: bubble, pendingQueueId: pendingQueueId, wasAlreadyHeld: true)
       held[at] = message
       return message
     }
+    message.delivery.beginSending(bubble: bubble, pendingQueueId: pendingQueueId, wasAlreadyHeld: false)
     held.append(message)
     Task { [id = message.id] in
       try? await Task.sleep(for: .milliseconds(400))
-      if let at = held.firstIndex(where: { $0.id == id }) { held[at].isLate = true }
+      if let at = held.firstIndex(where: { $0.id == id }) { held[at].delivery.isLate = true }
     }
     return message
   }
@@ -1596,9 +1603,9 @@ final class SessionModel {
     case "offline", "host_restarted":
       // It waits for the computer to be back. One the computer may have taken keeps where the
       // thread was, so that `sendHeld` looks for it first.
-      held[at].isSending = false
-      held[at].bubble = nil
+      held[at].delivery.returnToWaiting()
       if (error as? HostRequestError)?.code == "offline" { held[at].sent = nil }
+      keepDraft(immediate: true)
     default:
       // What waits behind it was written to follow it.
       let back = held.filter { $0.id == message.id || $0.isWaiting }
@@ -2495,14 +2502,15 @@ struct HeldMessage: Identifiable {
   /// Where the thread was when it went. One that has it and waits lost its answer, and may have
   /// arrived.
   var sent: SentMark?
-  /// Its answer is awaited.
-  var isSending = false
-  /// It has been on its way long enough to say so.
-  var isLate = false
-  /// Its bubble in the thread.
-  var bubble: String?
+  /// Active presentation and delivery tracking for this held message.
+  var delivery = HeldMessageDeliveryState()
 
-  var isWaiting: Bool { !isSending }
+  var isSending: Bool { delivery.isSending }
+  var isLate: Bool { delivery.isLate }
+  var bubble: String? { delivery.bubble }
+  var pendingQueueId: String? { delivery.pendingQueueId }
+  var isWaiting: Bool { delivery.isWaiting }
+  var showsInHeldCards: Bool { delivery.showsInHeldCards }
 
   init(
     text: String, taken: DraftAttachments.Taken = .empty, comments: [PassageComment] = [],

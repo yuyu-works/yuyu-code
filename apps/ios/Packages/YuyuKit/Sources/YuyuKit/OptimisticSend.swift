@@ -103,6 +103,61 @@ public struct SentMark: Codable, Hashable, Sendable {
   private var earliest: Double { at - PendingOptimisticSend.echoSkewMs }
 }
 
+/// Tracks how an offline-held or in-flight message is currently represented in the UI so it never
+/// appears in both `HeldMessages` and either the thread or `ComposerQueue`.
+public struct HeldMessageDeliveryState: Hashable, Sendable {
+  /// Optimistic bubble id while shown in the thread.
+  public var bubble: String?
+  /// Optimistic queue local id while shown in `ComposerQueue`.
+  public var pendingQueueId: String?
+  /// Whether the host's answer is currently awaited.
+  public var isSending: Bool
+  /// Whether the send has been in flight long enough (or retried while draining) to show a
+  /// "Sending…" card when neither the thread nor `ComposerQueue` displays it.
+  public var isLate: Bool
+
+  public init(
+    bubble: String? = nil,
+    pendingQueueId: String? = nil,
+    isSending: Bool = false,
+    isLate: Bool = false
+  ) {
+    self.bubble = bubble
+    self.pendingQueueId = pendingQueueId
+    self.isSending = isSending
+    self.isLate = isLate
+  }
+
+  public var isWaiting: Bool { !isSending }
+
+  /// Whether this message should appear in `HeldMessages` above the composer.
+  public var showsInHeldCards: Bool {
+    bubble == nil && pendingQueueId == nil && (isWaiting || isLate)
+  }
+
+  /// Marks this message as in flight with its active thread bubble or optimistic queue card.
+  public mutating func beginSending(
+    bubble: String? = nil,
+    pendingQueueId: String? = nil,
+    wasAlreadyHeld: Bool
+  ) {
+    self.bubble = bubble
+    self.pendingQueueId = pendingQueueId
+    isSending = true
+    if wasAlreadyHeld { isLate = true }
+  }
+
+  /// Returns this message to the waiting state after a transient failure (`offline` /
+  /// `host_restarted`), clearing optimistic thread/queue representations so it reappears in
+  /// `HeldMessages`.
+  public mutating func returnToWaiting() {
+    isSending = false
+    isLate = false
+    bubble = nil
+    pendingQueueId = nil
+  }
+}
+
 /// 乐观发送气泡的指纹比较、回声匹配与回滚管理（1:1 对齐桌面端 `threads.ts`）。
 public struct OptimisticSendQueue: Sendable {
   /// 按发送先后顺序保存挂起中的乐观发送条目。
