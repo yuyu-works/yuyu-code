@@ -1,4 +1,5 @@
-import type { ProxyConfig, WebContents } from 'electron'
+import { EventEmitter } from 'node:events'
+import type { ClientRequest, ProxyConfig, Session, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import {
   appliesCustomProxyToBrowser,
@@ -19,7 +20,131 @@ import {
   parseBrowserProxyAuth,
   parseCustomProxyAuth,
   sessionProxy,
+  testProxyConnection,
 } from './proxy'
+
+describe('testProxyConnection', () => {
+  const draft = 'http://alice:p%40ss@proxy.example:8080/private?token=secret'
+  const challenge = { isProxy: true, host: 'proxy.example', port: 8080 }
+  const response = (statusCode: number) => Object.assign(new EventEmitter(), { statusCode })
+
+  function fixture(route = 'PROXY proxy.example:8080') {
+    const session = {
+      setProxy: vi.fn(async () => {}),
+      clearAuthCache: vi.fn(async () => {}),
+      closeAllConnections: vi.fn(async () => {}),
+      resolveProxy: vi.fn(async () => route),
+    } as unknown as Session
+    const request = Object.assign(new EventEmitter(), { end: vi.fn(), abort: vi.fn() })
+    const start = vi.fn(() => request as unknown as ClientRequest)
+    return { session, request, start }
+  }
+
+  it('refuses invalid drafts and direct or unrelated routes before sending a request', async () => {
+    for (const url of [null, '', 'file:///tmp', 'socks5://user:pass@proxy', 'http://host:0']) {
+      const { session, start } = fixture()
+      expect(await testProxyConnection(url, session, start)).toBe('invalid')
+      expect(session.setProxy).not.toHaveBeenCalled()
+      expect(start).not.toHaveBeenCalled()
+    }
+    for (const route of ['DIRECT', 'PROXY other:8080', 'PROXY proxy.example:8080; DIRECT']) {
+      const { session, start, request } = fixture(route)
+      request.end.mockImplementation(() => request.emit('response', response(200)))
+      expect(await testProxyConnection(draft, session, start)).toBe('unreachable')
+      expect(start).not.toHaveBeenCalled()
+    }
+  })
+
+  it('sends credentials only to the draft proxy and stops on a repeated challenge', async () => {
+    const { session, start, request } = fixture()
+    const answer = vi.fn()
+    request.end.mockImplementation(() => {
+      request.emit('login', challenge, answer)
+      request.emit('login', challenge, answer)
+    })
+    expect(await testProxyConnection(draft, session, start)).toBe('auth')
+    expect(session.setProxy).toHaveBeenCalledWith({
+      mode: 'fixed_servers',
+      proxyRules: 'http://proxy.example:8080',
+    })
+    expect(answer.mock.calls).toEqual([['alice', 'p@ss'], []])
+    expect(request.abort).toHaveBeenCalledOnce()
+    expect(session.clearAuthCache).toHaveBeenCalled()
+    expect(session.closeAllConnections).toHaveBeenCalled()
+  })
+
+  it('never answers an origin or a different proxy with draft credentials', async () => {
+    for (const other of [{ isProxy: false }, { host: 'other' }, { port: 9090 }]) {
+      const { session, start, request } = fixture()
+      const answer = vi.fn()
+      request.end.mockImplementation(() =>
+        request.emit('login', { ...challenge, ...other }, answer),
+      )
+      await testProxyConnection(draft, session, start)
+      expect(answer.mock.calls).toEqual([[]])
+    }
+  })
+
+  it.each([
+    ['https://proxy.example', 'HTTPS proxy.example:443'],
+    ['socks://proxy.example', 'SOCKS5 proxy.example:1080'],
+    ['socks4://proxy.example:9000', 'SOCKS proxy.example:9000'],
+    ['socks5://[::1]', 'SOCKS5 [::1]:1080'],
+  ])('keeps the selected route for %s', async (url, route) => {
+    const { session, request, start } = fixture(route)
+    request.end.mockImplementation(() => request.emit('response', response(204)))
+    expect(await testProxyConnection(url, session, start)).toBe('reachable')
+  })
+
+  it('keeps a concurrent draft from replacing the active route', async () => {
+    const { session, start, request } = fixture()
+    request.end.mockImplementation(() => request.emit('response', response(200)))
+    const pending = testProxyConnection(draft, session, start)
+    await testProxyConnection('http://other:8080', session, start)
+    expect(await pending).toBe('reachable')
+    expect(session.setProxy).toHaveBeenCalledOnce()
+    expect(start).toHaveBeenCalledOnce()
+  })
+
+  it('aborts a stalled request without reporting a direct connection', async () => {
+    const { session, start, request } = fixture()
+    expect(await testProxyConnection(draft, session, start, 10)).toBe('timeout')
+    expect(request.abort).toHaveBeenCalledOnce()
+    expect(start).toHaveBeenCalledOnce()
+  })
+
+  it('returns only the outcome of the proxied request, never the error text', async () => {
+    for (const [status, result] of [
+      [200, 'reachable'],
+      [407, 'auth'],
+      [502, 'unreachable'],
+      [0, 'unreachable'],
+    ] as const) {
+      const { session, start, request } = fixture()
+      request.end.mockImplementation(() => {
+        if (status) request.emit('response', response(status))
+        else request.emit('error', new Error(draft))
+      })
+      expect(await testProxyConnection(draft, session, start)).toBe(result)
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          session,
+          method: 'HEAD',
+          redirect: 'error',
+          url: 'https://example.com/',
+        }),
+      )
+    }
+  })
+
+  it('handles a late tunnel error after the response headers', async () => {
+    const { session, start, request } = fixture()
+    const res = response(407)
+    request.end.mockImplementation(() => request.emit('response', res))
+    expect(await testProxyConnection(draft, session, start)).toBe('auth')
+    res.emit('error', new Error('net::ERR_TUNNEL_CONNECTION_FAILED'))
+  })
+})
 
 describe('sessionProxy', () => {
   it('falls back to system mode when proxy mode is environment and no proxy env vars are set', () => {

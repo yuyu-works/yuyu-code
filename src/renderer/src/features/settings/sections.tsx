@@ -24,6 +24,7 @@ import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
   appliesCustomProxyToBrowser,
+  canTestProxyUrl,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
@@ -48,6 +49,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
+import type { ProxyTestResult } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -1917,7 +1919,7 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 export function Proxy({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
-  const showBrowserToggle = !isWeb && hostId === null
+  const localDesktop = !isWeb && hostId === null
   const settings = useSettings()
   const proxy = settings.proxy
   const browserProxy = settings.browser?.proxy ?? DEFAULT_BROWSER_PROXY
@@ -1949,6 +1951,22 @@ export function Proxy({ label }: { label: ReactNode }) {
   const custom = proxy.mode === 'custom' || choosing
   const inUse = proxy.mode === 'custom'
   const urlInput = useRef<HTMLInputElement>(null)
+  const urlId = useId()
+  const [testing, setTesting] = useState(false)
+  const [test, setTest] = useState<{ url: string; result?: ProxyTestResult } | null>(null)
+  if (test && (!custom || test.url !== url)) setTest(null)
+  const runTest = async () => {
+    if (testing || !canTestProxyUrl(url)) return
+    urlInput.current?.focus()
+    const current = { url }
+    setTest(current)
+    setTesting(true)
+    const result = await window.kettu.settings
+      .testProxy(url.trim())
+      .catch(() => 'unreachable' as const)
+    setTest((pending) => (pending === current ? { url, result } : pending))
+    setTesting(false)
+  }
   const noteId = useId()
 
   const save = (nextApplyToBrowser = applyToBrowser): boolean => {
@@ -2028,29 +2046,57 @@ export function Proxy({ label }: { label: ReactNode }) {
       </BlockLine>
       {custom && (
         <div className="k-subrows ui-ss-rise">
-          <label className="k-subrow">
-            <span className="ui-sg-label">
+          <div className="k-subrow">
+            <label className="ui-sg-label shrink-0" htmlFor={urlId}>
               <b>{t('advanced.proxy.url')}</b>
-            </span>
-            <SetInput
-              ref={urlInput}
-              value={url}
-              placeholder="http://proxy.example.com:8080"
-              spellCheck={false}
-              aria-invalid={invalid || undefined}
-              aria-describedby={note ? noteId : undefined}
-              onChange={(e) => {
-                const next = e.target.value
-                setUrl(next)
-                const nextIssue = checkCustomProxyUrl(next)
-                if (nextIssue === 'socks-credentials') setUrlIssue('socks-credentials')
-                else if (urlIssue) setUrlIssue(null)
+            </label>
+            <div
+              className="flex min-w-0 items-center gap-2"
+              onBlur={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget)) return
+                if (url.trim() || proxy.mode === 'custom') save()
               }}
-              onBlur={() => (url.trim() || proxy.mode === 'custom') && save()}
-              onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && save()}
-              className="k-input--wide"
-            />
-          </label>
+            >
+              <SetInput
+                id={urlId}
+                ref={urlInput}
+                value={url}
+                placeholder="http://proxy.example.com:8080"
+                spellCheck={false}
+                aria-invalid={invalid || undefined}
+                aria-describedby={note ? noteId : undefined}
+                onChange={(e) => {
+                  const next = e.target.value
+                  setUrl(next)
+                  const nextIssue = checkCustomProxyUrl(next)
+                  if (nextIssue === 'socks-credentials') setUrlIssue('socks-credentials')
+                  else if (urlIssue) setUrlIssue(null)
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && save()}
+                className="k-input--wide min-w-0"
+              />
+              {localDesktop && (
+                <SetButton
+                  className="shrink-0"
+                  loading={testing}
+                  disabled={!canTestProxyUrl(url)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void runTest()}
+                >
+                  {t('advanced.proxy.test.button')}
+                </SetButton>
+              )}
+            </div>
+          </div>
+          {localDesktop && (
+            <p
+              role="status"
+              className="k-subnote"
+              data-invalid={(test?.result && test.result !== 'reachable') || undefined}
+            >
+              {test && t(`advanced.proxy.test.${test.result ?? 'testing'}`)}
+            </p>
+          )}
           <label className="k-subrow">
             <span className="ui-sg-label">
               <b>{t('advanced.proxy.noProxyFor')}</b>
@@ -2065,7 +2111,7 @@ export function Proxy({ label }: { label: ReactNode }) {
               className="k-input--wide"
             />
           </label>
-          {showBrowserToggle && (
+          {localDesktop && (
             <div className="k-subrow">
               <span className="ui-sg-label">
                 <b>{t('advanced.proxy.applyToBrowser.name')}</b>
@@ -2117,7 +2163,7 @@ export function Proxy({ label }: { label: ReactNode }) {
           </p>
         </div>
       )}
-      {!custom && showBrowserToggle && (
+      {!custom && localDesktop && (
         <p className="k-block-note">
           {browserLinkage.kind === 'overridden-direct' ? (
             <Trans

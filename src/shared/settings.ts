@@ -944,6 +944,13 @@ export const SOCKS_PROXY_PROTOCOLS = [
 /** 自定义代理地址校验失败原因：`invalid` 表示 URL 格式无效，`socks-credentials` 表示 SOCKS 地址携带了不受支持的用户名或密码。 */
 export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials'
 
+/** A test must name exactly one server, never a Chromium proxy rule list. */
+export function canTestProxyUrl(raw: string): boolean {
+  if (raw.length > 2048 || checkCustomProxyUrl(raw)) return false
+  const url = new URL(raw)
+  return url.port !== '0' && !/[,;=%]/.test(url.hostname)
+}
+
 /**
  * 校验自定义代理 URL：
  * - 拦截带用户名或密码的 `socks://` / `socks4://` / `socks4a://` / `socks5://` / `socks5h://` 地址（Electron/Chromium 不支持 SOCKS 账密认证）；

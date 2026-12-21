@@ -2,11 +2,16 @@ import { createHash } from 'node:crypto'
 import type {
   AuthInfo,
   AuthenticationResponseDetails,
+  ClientRequest,
+  ClientRequestConstructorOptions,
   Event as ElectronEvent,
   ProxyConfig,
+  Session,
   WebContents,
 } from 'electron'
+import type { ProxyTestResult } from '@shared/ipc'
 import {
+  canTestProxyUrl,
   DEFAULT_BROWSER_PROXY,
   resolveEffectiveBrowserProxy,
   type BrowserProxySettings,
@@ -383,6 +388,88 @@ export function normalizeProxyHost(rawHost: string): string {
 function formatSafeProxyEndpoint(protocol: string, host: string, port: number): string {
   const formattedHost = host.includes(':') ? `[${host}]` : host
   return `${protocol}//${formattedHost}:${port}`
+}
+
+const PROXY_TEST_URL = 'https://example.com/'
+const PROXY_TEST_TIMEOUT_MS = 8_000
+let testingProxy = false
+
+/** Use only the dedicated in-memory partition. Never race two configurations on it. */
+export async function testProxyConnection(
+  raw: unknown,
+  session: Session,
+  request: (options: ClientRequestConstructorOptions) => ClientRequest,
+  timeoutMs = PROXY_TEST_TIMEOUT_MS,
+): Promise<ProxyTestResult> {
+  if (typeof raw !== 'string' || !canTestProxyUrl(raw)) return 'invalid'
+  if (testingProxy) return 'unreachable'
+  testingProxy = true
+  try {
+    const url = new URL(raw)
+    const protocol = ENV_PROXY_PROTOCOL_MAP[url.protocol]!
+    const port = url.port || HTTP_PROXY_DEFAULT_PORTS[protocol] || 1080
+    const endpoint = `${url.hostname}:${port}`
+    await session.setProxy({ mode: 'fixed_servers', proxyRules: `${protocol}//${endpoint}` })
+    // Chromium can resolve a rejected proxy rule to DIRECT. Fail closed before sending anything.
+    const route = await session.resolveProxy(PROXY_TEST_URL)
+    const kind = { 'http:': 'PROXY', 'https:': 'HTTPS', 'socks4:': 'SOCKS', 'socks5:': 'SOCKS5' }[
+      protocol
+    ]
+    if (route.toLowerCase() !== `${kind} ${endpoint}`.toLowerCase()) return 'unreachable'
+
+    const auth = parseHttpProxyAuthFromUrl(url)
+    return await new Promise<ProxyTestResult>((resolve) => {
+      const req = request({ session, method: 'HEAD', url: PROXY_TEST_URL, redirect: 'error' })
+      const timer = setTimeout(() => {
+        resolve('timeout')
+        req.abort()
+      }, timeoutMs)
+      const finish = (result: ProxyTestResult) => {
+        clearTimeout(timer)
+        resolve(result)
+      }
+      let sent = false
+      req.on('login', (info, answer) => {
+        if (auth && !sent && matchesCustomProxyAuth(auth, info)) {
+          sent = true
+          answer(auth.username, auth.password)
+        } else {
+          finish(info.isProxy ? 'auth' : 'unreachable')
+          answer()
+          req.abort()
+        }
+      })
+      req.on('response', (response) => {
+        // Electron can still emit a tunnel error while the session closes.
+        response.on('error', () => finish('unreachable'))
+        const { statusCode } = response
+        finish(
+          statusCode === 407
+            ? 'auth'
+            : statusCode >= 200 && statusCode < 300
+              ? 'reachable'
+              : 'unreachable',
+        )
+      })
+      req.on('error', (error) => {
+        finish(
+          /ERR_(?:PROXY_AUTH_REQUESTED|INVALID_AUTH_CREDENTIALS|PROXY_AUTH_UNSUPPORTED)/.test(
+            error.message,
+          )
+            ? 'auth'
+            : /TIMED_OUT/.test(error.message)
+              ? 'timeout'
+              : 'unreachable',
+        )
+      })
+      req.end()
+    })
+  } catch {
+    return 'unreachable'
+  } finally {
+    await Promise.allSettled([session.closeAllConnections(), session.clearAuthCache()])
+    testingProxy = false
+  }
 }
 
 export interface CustomProxyAuth {

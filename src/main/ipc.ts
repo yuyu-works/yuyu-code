@@ -9,6 +9,8 @@ import {
   ipcMain,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
+  net,
+  session,
   shell,
   type WebContents,
 } from 'electron'
@@ -86,6 +88,7 @@ import {
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
+import { testProxyConnection } from './proxy'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
   AppInfo,
@@ -1009,6 +1012,11 @@ export function registerIpcHandlers({
   })
 
   handle('settings:get', 0, () => settings.get())
+  handle('settings:test-proxy', 1, (_, url) =>
+    testProxyConnection(url, session.fromPartition('proxy-test', { cache: false }), (options) =>
+      net.request(options),
+    ),
+  )
   handle('settings:update', 1, async (_, patch) => {
     const scratchRoot =
       typeof patch === 'object' &&
