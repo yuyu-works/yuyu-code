@@ -1158,6 +1158,9 @@ class HostModel(
     val lastLiveSyncTimestampMs: Long
         get() = maxOf(lastListsSyncAtMs, lastLiveSignalAtMs)
 
+    private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val locallySyncedBotAvatarVersions = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     init {
         loadFromOfflineCache()
         observeHostEvents()
@@ -3733,9 +3736,6 @@ class HostModel(
             )
         }
     }
-
-    private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val locallySyncedBotAvatarVersions = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Returns the versioned cache key (`file@updatedAt`) for a Bot's custom photo avatar. */
     internal fun botAvatarVersionKey(botId: String, file: String): String {
