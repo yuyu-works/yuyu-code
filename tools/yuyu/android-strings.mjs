@@ -114,7 +114,7 @@ const FORMATTER = [
 
 /** YuyuStrings.kt with a formatter that closes those gaps. */
 function closeHanGaps(text) {
-  if (text.includes('HAN_GAP_REGEX')) return text
+  if (text.includes('private val HAN_GAP_REGEX')) return text
   return FORMATTER.reduce((code, [from, to]) => {
     if (code.split(from).length !== 2) throw new Error(`${TABLE} has another formatter`)
     return code.replace(from, () => to)

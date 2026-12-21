@@ -201,12 +201,16 @@ class YuyuStringsFormatTest {
         YuyuStrings.currentLocale = "zh-CN"
         assertEquals("这台设备", YuyuStrings.t("This iPhone"))
         assertEquals("当前设备正在使用", YuyuStrings.t("Active on this iPhone"))
-        assertFalse(
+        assertEquals(
+            "应用于这台设备的首页与电脑切换器。离线的电脑同样可以调整顺序。",
             YuyuStrings.t(
                 "Applies to Home and the computer switcher on this iPhone. Offline computers can still be reordered.",
-            ).contains("iPhone"),
+            ),
         )
-        assertFalse(YuyuStrings.t("How does this iPhone connect to my computer?").contains("iPhone"))
+        assertEquals(
+            "这台设备是如何连接到电脑的？",
+            YuyuStrings.t("How does this iPhone connect to my computer?"),
+        )
 
         YuyuStrings.currentLocale = "en"
         assertEquals("This device", YuyuStrings.t("This iPhone"))

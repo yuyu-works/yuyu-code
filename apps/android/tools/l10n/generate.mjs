@@ -176,13 +176,15 @@ object YuyuStrings {
     /** Translates a static string, resolving context-disambiguated keys and device-neutral wording. */
     fun t(en: String): String {
         val raw = if (isChinese()) zh[en] ?: enOverrides[en] ?: en else enOverrides[en] ?: en
-        return raw
+        if (!raw.contains("iPhone")) return raw
+        val normalized = raw
             .replace("This iPhone", "This device")
             .replace("this iPhone", "this device")
             .replace("这台 iPhone", "这台设备")
             .replace("此 iPhone", "这台设备")
             .replace("当前 iPhone", "当前设备")
             .replace("这部 iPhone", "这台设备")
+        return if (isChinese()) HAN_GAP_REGEX.replace(normalized, "") else normalized
     }
 
     /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
@@ -240,7 +242,7 @@ object YuyuStrings {
         val pattern = APPLE_INT_REGEX.replace(
             APPLE_STR_REGEX.replace(inflected) { "%\${it.groupValues[1]}s" },
         ) { "%\${it.groupValues[1]}d" }
-        return try {
+        val formatted = try {
             String.format(locale, pattern, *args)
         } catch (_: Throwable) {
             // Fall back to sequential substitution so raw format specifiers never leak to users.
@@ -256,7 +258,11 @@ object YuyuStrings {
             }
             withSeq.replace("%%", "%")
         }
+        return if (locale.language == "zh") HAN_GAP_REGEX.replace(formatted, "") else formatted
     }
+
+    /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
 
     /** Applies lightweight English pluralization for Swift ^[...](inflect: true) phrases. */
     private fun inflectEnglishPhrase(phrase: String, args: Array<out Any?>, argIdx: Int?): String {

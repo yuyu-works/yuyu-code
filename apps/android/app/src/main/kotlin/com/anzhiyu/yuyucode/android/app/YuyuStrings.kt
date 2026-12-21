@@ -21,13 +21,15 @@ object YuyuStrings {
     /** Translates a static string, resolving context-disambiguated keys and device-neutral wording. */
     fun t(en: String): String {
         val raw = if (isChinese()) zh[en] ?: enOverrides[en] ?: en else enOverrides[en] ?: en
-        return raw
+        if (!raw.contains("iPhone")) return raw
+        val normalized = raw
             .replace("This iPhone", "This device")
             .replace("this iPhone", "this device")
             .replace("这台 iPhone", "这台设备")
             .replace("此 iPhone", "这台设备")
             .replace("当前 iPhone", "当前设备")
             .replace("这部 iPhone", "这台设备")
+        return if (isChinese()) HAN_GAP_REGEX.replace(normalized, "") else normalized
     }
 
     /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
