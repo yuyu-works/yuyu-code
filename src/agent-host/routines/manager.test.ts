@@ -12,6 +12,7 @@ import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
 import { nextRuns, validateSchedule } from '@shared/schedule'
 import type { AgentManager } from '../agents'
 import { BotManager, type BotSessionBridge } from '../bots/manager'
+import { BotStorage } from '../bots/storage'
 import type { AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { setLocale } from '../i18n'
@@ -391,6 +392,7 @@ describe('RoutinesManager', () => {
       ['stop on restart in project', 'commands', true, 'full', 'full', true],
       ['stop on reconnect', 'commands', true, 'full', 'full', false],
       ['stop on launch', 'commands', true, 'full', 'full', false],
+      ['stop on revocation during remote role lookup', 'commands', true, 'full', 'full', false],
       ['stop on failure in project', 'commands', true, 'full', 'full', true],
       ['stop on failure in workspace', 'commands', true, 'full', 'full', false],
     ] as const)(
@@ -528,6 +530,33 @@ describe('RoutinesManager', () => {
             if (directProject) {
               expect(h.createdRuns[0]?.permissionMode).toBe('full-access')
             } else {
+              if (scenario === 'stop on revocation during remote role lookup') {
+                const statRole = BotStorage.prototype.statRole
+                const lookup = vi
+                  .spyOn(BotStorage.prototype, 'statRole')
+                  .mockImplementationOnce(async function (this: BotStorage, id) {
+                    await h.manager.update(routine.id, { botFullAccess: false })
+                    return statRole.call(this, id)
+                  })
+                try {
+                  const cancelled = await bots.dispatch({
+                    ...dispatch,
+                    targetHostId: 'remote',
+                    projectPath: '/srv/p',
+                  })
+                  expect(lookup).toHaveBeenCalledWith(bot.id)
+                  expect(remote.map((call) => call.kind)).toEqual([])
+                  const summary = 'Full access was revoked. No work was sent to the other computer.'
+                  expect(cancelled).toMatchObject({ status: 'cancelled', sessionId: null, summary })
+                  expect(addNotice).toHaveBeenCalledWith('s-1', {
+                    severity: 'warning',
+                    title: summary,
+                  })
+                } finally {
+                  lookup.mockRestore()
+                }
+                return
+              }
               if (action === 'launch') {
                 createWorkSession.mockImplementationOnce(async () => {
                   await h.manager.update(routine.id, { botFullAccess: false })

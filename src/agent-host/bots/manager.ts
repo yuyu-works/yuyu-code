@@ -259,7 +259,7 @@ import type { RenderedTurn } from '../carried-context'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
 import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, notFound } from '../errors'
-import { t } from '../i18n'
+import { t, tYuyu } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
@@ -11844,6 +11844,22 @@ export class BotManager {
           ...workFrom,
           ...(localHostName ? { hostName: localHostName } : {}),
         }
+        const context = useWorktree
+          ? deliveryContext({
+              botName: bot.name,
+              botHandle: bot.handle,
+              branch: null,
+              role: (await this.refreshRole(bot.id)).markdown.trim(),
+            })
+          : undefined
+        // Keep the final permission check and the send in the same turn.
+        if (
+          level === 'full' &&
+          request.source.kind === 'routine' &&
+          !this.canSendFullRoutineWork(request)
+        ) {
+          return this.cancelWork(request, 'unsent')
+        }
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
           hostId: request.targetHostId,
@@ -11865,16 +11881,7 @@ export class BotManager {
           ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
           from: remoteFrom,
-          ...(useWorktree
-            ? {
-                context: deliveryContext({
-                  botName: bot.name,
-                  botHandle: bot.handle,
-                  branch: null,
-                  role: (await this.refreshRole(bot.id)).markdown.trim(),
-                }),
-              }
-            : {}),
+          ...(context ? { context } : {}),
         })
         if (!remoteRes.ok) {
           if (remoteRes.code === 'offline') {
@@ -11908,15 +11915,16 @@ export class BotManager {
       request.status = 'failed'
       request.error = error instanceof Error ? error.message : String(error)
       request.endedAt = this.now()
-    }
-    if (writer) {
-      this.launchingWriters.delete(request.id)
-      this.noteFolderKind(request)
+    } finally {
+      if (writer) {
+        this.launchingWriters.delete(request.id)
+        this.noteFolderKind(request)
+      }
     }
     if (this.disposed) return request
     // A revocation during session creation could not stop a session without an ID yet.
     if (request.status === 'running' && level === 'full' && this.routineAccessRevoked(request)) {
-      return this.cancelWork(request, true)
+      return this.cancelWork(request, 'revoked')
     }
     request.updatedAt = this.now()
     await this.persistRequests()
@@ -12202,6 +12210,29 @@ export class BotManager {
     )
   }
 
+  private canSendFullRoutineWork(request: BotRequest): boolean {
+    const bot = this.bots.get(request.botId)
+    if (
+      !bot ||
+      effectiveBotRequestLevel(request) !== 'full' ||
+      this.routineAccessRevoked(request)
+    ) {
+      return false
+    }
+    return (
+      grantLevelForTarget(
+        bot.grants,
+        this.requestTemporaryGrants(bot, request),
+        {
+          hostId: request.targetHostId,
+          path: request.projectPath,
+          source: request.extraFolder ? 'extra_folder' : 'project',
+        },
+        request.targetPlatform,
+      ) === 'full'
+    )
+  }
+
   /** Check the persisted ledger before recovery too. The routine manager stops its own live turn. */
   async stopRevokedRoutineWork(routineId?: string, directSessionId?: string): Promise<void> {
     if (this.disposed) return
@@ -12219,7 +12250,7 @@ export class BotManager {
         continue
       const stop = request.pendingRoutineStop
         ? this.retryRoutineStop(request)
-        : this.cancelWork(request, true)
+        : this.cancelWork(request, 'revoked')
       // Cancellation takes the request out of recovery synchronously. Never block host startup on a peer.
       if (!routineId && request.targetHostId) {
         void stop.catch((error: unknown) =>
@@ -12251,10 +12282,15 @@ export class BotManager {
     await this.load()
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
-    return this.cancelWork(request, false)
+    return this.cancelWork(request, 'user')
   }
 
-  private async cancelWork(request: BotRequest, revoked: boolean): Promise<BotRequest> {
+  private async cancelWork(
+    request: BotRequest,
+    reason: 'user' | 'revoked' | 'unsent',
+  ): Promise<BotRequest> {
+    const revoked = reason === 'revoked'
+    const unsent = reason === 'unsent'
     const bot = this.bots.get(request.botId)
     const now = this.now()
     // Establish the terminal cancelled state and drop pending reports before stopping the session
@@ -12264,7 +12300,7 @@ export class BotManager {
     request.waitingTitle = null
     request.escalatedEntryId = null
     request.escalatedSessionId = null
-    request.summary = null
+    request.summary = unsent ? tYuyu('routineDispatchCancelled') : null
     request.error = null
     this.heldAnswers.delete(request.id)
     this.pendingRework.delete(request.id)
@@ -12279,7 +12315,8 @@ export class BotManager {
     this.syncClock(request)
     this.dropPendingReport(request.botId, request.id)
     const chatSessionId = bot ? this.chatSessionOfRequest(bot, request) : null
-    if (request.sessionId) {
+    // An unsent retry may still reference its previous session.
+    if (!unsent && request.sessionId) {
       if (bot && chatSessionId) {
         this.dropQueuedMainReports(bot.id, chatSessionId, [request.sessionId], request.targetHostId)
       }
@@ -12304,7 +12341,13 @@ export class BotManager {
       }
     }
     await this.persistRequests()
-    if (request.worktree && !request.delivery && !request.pendingRoutineStop) {
+    if (unsent && request.source.sessionId && request.summary) {
+      await this.deps.sessions.addNotice?.(request.source.sessionId, {
+        severity: 'warning',
+        title: request.summary,
+      })
+    }
+    if (!unsent && request.worktree && !request.delivery && !request.pendingRoutineStop) {
       void this.cleanUpUndelivered(request, 'request-cancelled')
     }
     if (bot) {
