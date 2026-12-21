@@ -1293,7 +1293,6 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.uploadBotAvatar(
       botId: botId, mimeType: mimeType, dataBase64: dataBase64, crop: crop)
-    AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     if case .image(let file, _) = updated.avatar, !file.isEmpty,
       let raw = Data(base64Encoded: dataBase64, options: .ignoreUnknownCharacters)
     {
@@ -1301,8 +1300,12 @@ final class HostModel: Identifiable {
       let maxPixelSize =
         crop == nil ? AvatarImageDecoder.defaultMaxPixelSize : AvatarImageDecoder.maxZoomedPixelSize
       await AvatarImageStore.shared.store(
-        raw, for: .bot(hostId: id, botId: botId, file: file, version: version),
-        maxPixelSize: maxPixelSize)
+        raw,
+        for: .bot(hostId: id, botId: botId, file: file, version: version),
+        maxPixelSize: maxPixelSize,
+        pruneSiblingBotVersions: true)
+    } else {
+      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     }
     cache.apply(.botChanged(updated))
     saveLists()
@@ -1780,11 +1783,21 @@ final class HostModel: Identifiable {
   }
 
   /// Keeps cached custom Bot photos synchronized with `.botChanged`, `.botRemoved`, and full
-  /// `bots.list` refreshes, including when desktop overwrites the same `avatar.<ext>` filename.
+  /// `bots.list` refreshes, including format switches (`avatar.png` -> `avatar.jpg`), fixed-name
+  /// overwrites (`avatar.<ext>`), and initial `version: nil` -> `updatedAt` transitions.
   private func syncBotAvatarCache(botId: String, before: BotView?, after: BotView?) {
-    guard let before else { return }
     guard let after else {
       AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+      return
+    }
+    guard let before else {
+      if case .image(let newFile, _) = after.avatar, !newFile.isEmpty {
+        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
+          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
+        }
+      }
       return
     }
     switch (before.avatar, after.avatar) {
@@ -1793,9 +1806,7 @@ final class HostModel: Identifiable {
         AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
         return
       }
-      if oldFile != newFile {
-        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-      } else if before.updatedAt != after.updatedAt {
+      if oldFile != newFile || before.updatedAt != after.updatedAt {
         let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
         let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
         if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
@@ -1805,6 +1816,7 @@ final class HostModel: Identifiable {
     case (.image, _):
       AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     case (_, .image(let newFile, _)):
+      guard !newFile.isEmpty else { return }
       let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
       let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
       if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {

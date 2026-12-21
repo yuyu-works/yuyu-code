@@ -171,16 +171,21 @@ public enum AvatarPhase<Image: Sendable>: Sendable {
 extension AvatarPhase: Equatable where Image: Equatable {}
 
 /// Memory- and disk-backed avatar cache with pure in-memory synchronous reads for first-frame
-/// rendering, background disk hydration and thumbnail decoding, asynchronous serial disk writes,
-/// stale-while-revalidate background refreshes, request deduplication, failure backoff, memory
-/// warning eviction, and per-account / per-Bot invalidation.
+/// rendering, background disk hydration and thumbnail decoding, lock-ordered asynchronous serial
+/// disk writes, stale-while-revalidate refreshes, single-flight request deduplication with
+/// max-size tracking, bounded failure/disk budgets, memory-warning eviction, and per-account /
+/// per-Bot invalidation.
 public final class AvatarCache<Image: Sendable>: Sendable {
-  /// Maximum image payload kept in memory or on disk.
+  /// Maximum single image payload kept in memory or on disk.
   public static var maxBytes: Int { 2 * 1024 * 1024 }
   /// Maximum decoded thumbnails kept in memory at once.
   public static var maxMemoryEntries: Int { 64 }
   /// Maximum cached files kept on disk at once.
   public static var maxDiskEntries: Int { 256 }
+  /// Maximum total bytes kept in the disk cache folder across all cached files.
+  public static var maxDiskBytes: Int { 32 * 1024 * 1024 }
+  /// Maximum failure backoff and disk-miss entries tracked in memory.
+  public static var maxFailureEntries: Int { 256 }
   /// Soft freshness window before a cached picture silently revalidates in the background.
   public static var refreshInterval: TimeInterval { 10 * 60 }
   /// Maximum age a disk-cached picture is served before expiring.
@@ -199,10 +204,27 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     case awaitTask(Task<Image?, Never>)
   }
 
-  private enum DiskOp {
-    case none
-    case write(Data, String, Date)
-    case remove(String)
+  private enum HydrateStep {
+    case skip(needsNetwork: Bool, existing: Image?)
+    case decode(Int)
+    case abort
+  }
+
+  private enum HydrateCommit {
+    case redoDecode(Int)
+    case finished(Image, callbacks: [@Sendable () -> Void])
+    case continueToFetch(callbacks: [@Sendable () -> Void])
+    case abort
+  }
+
+  private enum FetchSetup {
+    case run(Fetcher)
+    case stop(Image?)
+  }
+
+  private enum FinishCommit {
+    case redoDecode(Int)
+    case done(Image?)
   }
 
   private struct MemoryEntry {
@@ -217,7 +239,7 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     let isMissing: Bool
   }
 
-  private struct GenerationToken: Equatable {
+  private struct GenerationToken: Equatable, Sendable {
     let global: UInt64
     let key: UInt64
     let account: UInt64
@@ -227,17 +249,25 @@ public final class AvatarCache<Image: Sendable>: Sendable {
 
   private struct InFlightEntry {
     let id: UInt64
-    let maxPixelSize: Int
-    let task: Task<Image?, Never>
+    var requestedMaxPixelSize: Int
+    var canFetch: Bool
+    var fetch: Fetcher?
+    var onUpdates: [@Sendable () -> Void]
+    var task: Task<Image?, Never>?
   }
 
   private struct State: @unchecked Sendable {
     var memory: [AvatarKey: MemoryEntry] = [:]
     var order: [AvatarKey] = []
     var failures: [AvatarKey: FailureEntry] = [:]
+    var failureOrder: [AvatarKey] = []
+    var diskMisses: Set<AvatarKey> = []
+    var diskMissOrder: [AvatarKey] = []
     var inFlight: [AvatarKey: InFlightEntry] = [:]
+    var pendingStores: [AvatarKey: Int] = [:]
     var nextLoadId: UInt64 = 0
     var inFlightJoinCount = 0
+    var skippedStaleDiskOpsCount = 0
     var globalGeneration: UInt64 = 0
     var keyGeneration: [AvatarKey: UInt64] = [:]
     var accountGeneration: [String: UInt64] = [:]
@@ -249,6 +279,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
   private let maxBytes: Int
   private let maxMemoryEntries: Int
   private let maxDiskEntries: Int
+  private let maxDiskBytes: Int
+  private let maxFailureEntries: Int
   private let refreshInterval: TimeInterval
   private let diskRetention: TimeInterval
   private let missBackoff: TimeInterval
@@ -257,7 +289,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
   private let decode: Decoder
   private let state = Mutex(State())
   /// Serial background queue ordering all disk reads, atomic writes, trimming, and deletions off
-  /// the main thread without write-after-delete races.
+  /// the main thread. All mutating disk ops are enqueued while holding `state.withLock` so queue
+  /// FIFO order strictly matches in-memory state transitions.
   private let diskQueue = DispatchQueue(label: "com.anzhiyu.yuyucode.avatar-cache.disk", qos: .utility)
 
   // Explicit nonisolated deinit avoids the synthesized back-deployed MainActor isolated deinit
@@ -269,6 +302,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     maxBytes: Int = AvatarCache.maxBytes,
     maxMemoryEntries: Int = AvatarCache.maxMemoryEntries,
     maxDiskEntries: Int = AvatarCache.maxDiskEntries,
+    maxDiskBytes: Int = AvatarCache.maxDiskBytes,
+    maxFailureEntries: Int = AvatarCache.maxFailureEntries,
     refreshInterval: TimeInterval = AvatarCache.refreshInterval,
     diskRetention: TimeInterval = AvatarCache.diskRetention,
     missBackoff: TimeInterval = AvatarCache.missBackoff,
@@ -280,6 +315,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     self.maxBytes = maxBytes
     self.maxMemoryEntries = maxMemoryEntries
     self.maxDiskEntries = maxDiskEntries
+    self.maxDiskBytes = maxDiskBytes
+    self.maxFailureEntries = maxFailureEntries
     self.refreshInterval = refreshInterval
     self.diskRetention = diskRetention
     self.missBackoff = missBackoff
@@ -293,6 +330,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     maxBytes: Int = AvatarCache.maxBytes,
     maxMemoryEntries: Int = AvatarCache.maxMemoryEntries,
     maxDiskEntries: Int = AvatarCache.maxDiskEntries,
+    maxDiskBytes: Int = AvatarCache.maxDiskBytes,
+    maxFailureEntries: Int = AvatarCache.maxFailureEntries,
     refreshInterval: TimeInterval = AvatarCache.refreshInterval,
     diskRetention: TimeInterval = AvatarCache.diskRetention,
     missBackoff: TimeInterval = AvatarCache.missBackoff,
@@ -305,6 +344,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
       maxBytes: maxBytes,
       maxMemoryEntries: maxMemoryEntries,
       maxDiskEntries: maxDiskEntries,
+      maxDiskBytes: maxDiskBytes,
+      maxFailureEntries: maxFailureEntries,
       refreshInterval: refreshInterval,
       diskRetention: diskRetention,
       missBackoff: missBackoff,
@@ -331,57 +372,128 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     }
   }
 
-  /// Decodes raw bytes off the calling thread, stores the thumbnail in memory, and writes the
-  /// original bytes to disk asynchronously on the background disk queue.
+  /// Whether a disk-only hydration for `key` already checked disk and found no cached file.
+  /// Pure in-memory check used by offline views to fall back to initials only after disk hydration
+  /// settles with a miss.
+  public func isKnownDiskMiss(for key: AvatarKey) -> Bool {
+    state.withLock { $0.diskMisses.contains(key) }
+  }
+
+  /// Decodes raw bytes off the calling thread, stores the thumbnail in memory, optionally prunes
+  /// older sibling versions of the same Bot, and enqueues the disk write inside `state.withLock`
+  /// with generation-token verification.
   @discardableResult
   public func store(
     _ data: Data,
     for key: AvatarKey,
-    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    pruneSiblingBotVersions: Bool = false
   ) async -> Image? {
     guard !data.isEmpty, data.count <= maxBytes else { return nil }
-    let token = state.withLock { Self.generationToken(for: key, in: $0) }
+    let token = state.withLock { s -> GenerationToken in
+      s.pendingStores[key, default: 0] += 1
+      return Self.generationToken(for: key, in: s)
+    }
     let decode = self.decode
     let image = await Task.detached(priority: .utility) {
       decode(data, maxPixelSize)
     }.value
-    guard let image else { return nil }
+
     let timestamp = now()
-    let committed = state.withLock { s -> Bool in
-      guard Self.generationToken(for: key, in: s) == token else { return false }
+    let (stored, cancelled) = state.withLock { s -> (Image?, [Task<Image?, Never>]) in
+      if let count = s.pendingStores[key] {
+        if count <= 1 {
+          s.pendingStores.removeValue(forKey: key)
+        } else {
+          s.pendingStores[key] = count - 1
+        }
+      }
+      guard let image else { return (nil, []) }
+      guard Self.generationToken(for: key, in: s) == token else { return (nil, []) }
+
+      // Advance keyGeneration so any earlier in-flight load or stale 404 disk removal for `key`
+      // is rejected before mutating memory or disk.
+      s.keyGeneration[key, default: 0] &+= 1
+      var tasks: [Task<Image?, Never>] = []
+      if let prior = s.inFlight.removeValue(forKey: key)?.task {
+        tasks.append(prior)
+      }
+
+      if pruneSiblingBotVersions, case .bot(let hostId, let botId, _, _) = key {
+        let scope = "\(hostId)\0\(botId)"
+        let siblingKeys = Self.botKeys(in: s, scope: scope).filter { $0 != key }
+        for sibling in siblingKeys {
+          s.keyGeneration[sibling, default: 0] &+= 1
+          s.memory.removeValue(forKey: sibling)
+          Self.removeFailure(&s, key: sibling)
+          Self.removeDiskMiss(&s, key: sibling)
+          if let entry = s.inFlight.removeValue(forKey: sibling), let task = entry.task {
+            tasks.append(task)
+          }
+        }
+        s.order.removeAll { $0.botScope == scope && $0 != key }
+      }
+
       let entry = MemoryEntry(
         image: image,
         cachedAt: timestamp,
         refreshAt: timestamp.addingTimeInterval(refreshInterval),
         maxPixelSize: maxPixelSize)
       Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
-      s.failures.removeValue(forKey: key)
-      return true
+      Self.removeFailure(&s, key: key)
+      Self.removeDiskMiss(&s, key: key)
+
+      let writeToken = Self.generationToken(for: key, in: s)
+      if let folder = self.folder {
+        if pruneSiblingBotVersions, case .bot(let hostId, let botId, _, _) = key {
+          let prefix = AvatarKey.botDiskPrefix(hostId: hostId, botId: botId)
+          let keepName = key.diskFileName
+          enqueueDiskRemovalLocked(in: folder) { name in
+            name.hasPrefix(prefix) && name != keepName
+          }
+        }
+        enqueueDiskWriteLocked(
+          data: data, key: key, token: writeToken, folder: folder, modifiedAt: timestamp)
+      }
+      return (image, tasks)
     }
-    guard committed else { return nil }
-    if let folder = self.folder {
-      enqueueDiskWrite(data: data, name: key.diskFileName, folder: folder, modifiedAt: timestamp)
-    }
-    return image
+    for task in cancelled { task.cancel() }
+    return stored
   }
 
   /// Whether a background disk hydration, initial fetch, size upgrade, or stale revalidation
   /// should run for `key`. Pure in-memory check (never performs disk I/O).
-  public func needsLoad(for key: AvatarKey, maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize) -> Bool {
+  public func needsLoad(
+    for key: AvatarKey,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    canFetch: Bool = true
+  ) -> Bool {
     let current = now()
     return state.withLock { s in
-      if let existing = s.inFlight[key], existing.maxPixelSize >= maxPixelSize {
+      if let existing = s.inFlight[key],
+        existing.requestedMaxPixelSize >= maxPixelSize,
+        existing.canFetch || !canFetch
+      {
         return false
       }
       if let entry = s.memory[key] {
-        if current < entry.refreshAt && entry.maxPixelSize >= maxPixelSize {
+        if entry.maxPixelSize < maxPixelSize {
+          return true
+        }
+        if !canFetch || current < entry.refreshAt {
           return false
         }
       }
-      if let failure = s.failures[key], current < failure.until {
-        if let entry = s.memory[key], entry.maxPixelSize < maxPixelSize {
-          return true
+      if !canFetch {
+        if s.diskMisses.contains(key) {
+          return false
         }
+        if let failure = s.failures[key], current < failure.until {
+          return false
+        }
+        return true
+      }
+      if let failure = s.failures[key], current < failure.until {
         return false
       }
       return true
@@ -403,26 +515,42 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     state.withLock { $0.inFlightJoinCount }
   }
 
+  /// Current failure backoff dictionary count (for deterministic tests).
+  var failureCount: Int {
+    state.withLock { $0.failures.count }
+  }
+
+  /// Number of queued disk writes or removals skipped after their generation token became stale.
+  var skippedStaleDiskOpsCount: Int {
+    state.withLock { $0.skippedStaleDiskOpsCount }
+  }
+
+  /// Enqueues an arbitrary block onto `diskQueue` (for deterministic ordering tests).
+  func enqueueDiskBarrierForTesting(_ block: @escaping @Sendable () -> Void) {
+    diskQueue.async(execute: block)
+  }
+
   /// Hydrates `key` from disk off the main thread when present, and fetches/revalidates over the
-  /// network if missing or stale, deduplicating concurrent requests for the same key.
+  /// network when `canFetch` is true and the entry is missing or stale.
   ///
-  /// - Parameters:
-  ///   - maxPixelSize: target maximum edge length in pixels passed to `decode`.
-  ///   - onUpdate: optional hook called if a disk-cached picture is hydrated into memory before a
-  ///     stale background network revalidation finishes.
+  /// Concurrent requests for the same `key` attach to the single in-flight task and raise its
+  /// `requestedMaxPixelSize` / `canFetch` flags instead of cancelling and duplicating fetches.
   @discardableResult
   public func load(
     for key: AvatarKey,
     maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    canFetch: Bool = true,
     onUpdate: (@Sendable () -> Void)? = nil,
     fetch: @escaping Fetcher
   ) async -> AvatarPhase<Image> {
     let current = now()
 
     let action = state.withLock { s -> LoadAction in
-      if let entry = s.memory[key], current < entry.refreshAt, entry.maxPixelSize >= maxPixelSize {
-        Self.touchOrder(&s.order, key: key)
-        return .settled(.ready(entry.image))
+      if let entry = s.memory[key], entry.maxPixelSize >= maxPixelSize {
+        if !canFetch || current < entry.refreshAt {
+          Self.touchOrder(&s.order, key: key)
+          return .settled(.ready(entry.image))
+        }
       }
       if let failure = s.failures[key], current < failure.until {
         if let entry = s.memory[key], entry.maxPixelSize >= maxPixelSize {
@@ -432,41 +560,46 @@ public final class AvatarCache<Image: Sendable>: Sendable {
           return .settled(.empty)
         }
       }
-      if let existing = s.inFlight[key], existing.maxPixelSize >= maxPixelSize {
-        s.inFlightJoinCount += 1
-        return .awaitTask(existing.task)
+      if !canFetch, s.memory[key] == nil, s.diskMisses.contains(key) {
+        return .settled(.loading)
       }
+
+      if var existing = s.inFlight[key], let task = existing.task {
+        if maxPixelSize > existing.requestedMaxPixelSize {
+          existing.requestedMaxPixelSize = maxPixelSize
+        }
+        if canFetch && !existing.canFetch {
+          existing.canFetch = true
+          existing.fetch = fetch
+        } else if canFetch && existing.fetch == nil {
+          existing.fetch = fetch
+        }
+        if let onUpdate {
+          existing.onUpdates.append(onUpdate)
+        }
+        s.inFlight[key] = existing
+        s.inFlightJoinCount += 1
+        return .awaitTask(task)
+      }
+
       let effectiveMaxPixelSize = max(maxPixelSize, s.memory[key]?.maxPixelSize ?? 0)
       let token = Self.generationToken(for: key, in: s)
       s.nextLoadId &+= 1
       let loadId = s.nextLoadId
-      let priorTask = s.inFlight[key]?.task
+      var entry = InFlightEntry(
+        id: loadId,
+        requestedMaxPixelSize: effectiveMaxPixelSize,
+        canFetch: canFetch,
+        fetch: canFetch ? fetch : nil,
+        onUpdates: onUpdate.map { [$0] } ?? [],
+        task: nil)
       // Detached so a disappearing view does not abort a fetch shared by another screen;
       // explicit invalidation (`forget*` / `clear`) cancels it directly.
       let task = Task.detached(priority: .utility) { [self] () -> Image? in
-        priorTask?.cancel()
-        if let hydrated = self.hydrateFromDisk(
-          key: key, maxPixelSize: effectiveMaxPixelSize, token: token)
-        {
-          onUpdate?()
-          if !hydrated.needsRefresh {
-            self.clearInFlight(for: key, loadId: loadId)
-            return hydrated.image
-          }
-        }
-        if Task.isCancelled {
-          self.clearInFlight(for: key, loadId: loadId)
-          return nil
-        }
-        let result = await fetch()
-        if Task.isCancelled {
-          self.clearInFlight(for: key, loadId: loadId)
-          return nil
-        }
-        return self.finishLoad(
-          key: key, loadId: loadId, token: token, maxPixelSize: effectiveMaxPixelSize, result: result)
+        await self.runLoad(key: key, loadId: loadId, token: token)
       }
-      s.inFlight[key] = InFlightEntry(id: loadId, maxPixelSize: effectiveMaxPixelSize, task: task)
+      entry.task = task
+      s.inFlight[key] = entry
       return .awaitTask(task)
     }
 
@@ -485,6 +618,8 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     state.withLock { s in
       s.memory.removeAll()
       s.order.removeAll()
+      s.diskMisses.removeAll()
+      s.diskMissOrder.removeAll()
     }
   }
 
@@ -494,16 +629,18 @@ public final class AvatarCache<Image: Sendable>: Sendable {
       s.keyGeneration[key, default: 0] &+= 1
       s.memory.removeValue(forKey: key)
       s.order.removeAll { $0 == key }
-      s.failures.removeValue(forKey: key)
-      return s.inFlight.removeValue(forKey: key)?.task
+      Self.removeFailure(&s, key: key)
+      Self.removeDiskMiss(&s, key: key)
+      let inFlightTask = s.inFlight.removeValue(forKey: key)?.task
+      if let folder = self.folder {
+        let name = key.diskFileName
+        diskQueue.async {
+          try? FileManager.default.removeItem(at: folder.appending(path: name))
+        }
+      }
+      return inFlightTask
     }
     task?.cancel()
-    if let folder {
-      let name = key.diskFileName
-      diskQueue.async {
-        try? FileManager.default.removeItem(at: folder.appending(path: name))
-      }
-    }
   }
 
   /// Evicts all memory and disk entries for `accountId` AND all shared `.remote` (`r-*`) entries,
@@ -519,24 +656,26 @@ public final class AvatarCache<Image: Sendable>: Sendable {
       var affected = Set<AvatarKey>()
       for key in s.memory.keys where key.accountId == accountId || key.isRemote { affected.insert(key) }
       for key in s.failures.keys where key.accountId == accountId || key.isRemote { affected.insert(key) }
+      for key in s.diskMisses where key.accountId == accountId || key.isRemote { affected.insert(key) }
       for key in s.inFlight.keys where key.accountId == accountId || key.isRemote { affected.insert(key) }
       var cancelled: [Task<Image?, Never>] = []
       for key in affected {
         s.memory.removeValue(forKey: key)
-        s.failures.removeValue(forKey: key)
-        if let entry = s.inFlight.removeValue(forKey: key) { cancelled.append(entry.task) }
+        Self.removeFailure(&s, key: key)
+        Self.removeDiskMiss(&s, key: key)
+        if let entry = s.inFlight.removeValue(forKey: key), let task = entry.task {
+          cancelled.append(task)
+        }
       }
       s.order.removeAll { $0.accountId == accountId || $0.isRemote }
-      return (Array(affected), cancelled)
-    }
-    for task in tasks { task.cancel() }
-    if let folder {
-      diskQueue.async {
-        Self.removeDiskFiles(in: folder) { name in
+      if let folder = self.folder {
+        enqueueDiskRemovalLocked(in: folder) { name in
           name.hasPrefix(accountPrefix) || name.hasPrefix(remotePrefix)
         }
       }
+      return (Array(affected), cancelled)
     }
+    for task in tasks { task.cancel() }
     return keys
   }
 
@@ -547,54 +686,62 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     let prefix = AvatarKey.botDiskPrefix(hostId: hostId, botId: botId)
     let (keys, tasks) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>]) in
       s.botGeneration[scope, default: 0] &+= 1
-      var affected = Set<AvatarKey>()
-      for key in s.memory.keys where key.botScope == scope { affected.insert(key) }
-      for key in s.failures.keys where key.botScope == scope { affected.insert(key) }
-      for key in s.inFlight.keys where key.botScope == scope { affected.insert(key) }
+      let affected = Self.botKeys(in: s, scope: scope)
       var cancelled: [Task<Image?, Never>] = []
       for key in affected {
         s.memory.removeValue(forKey: key)
-        s.failures.removeValue(forKey: key)
-        if let entry = s.inFlight.removeValue(forKey: key) { cancelled.append(entry.task) }
+        Self.removeFailure(&s, key: key)
+        Self.removeDiskMiss(&s, key: key)
+        if let entry = s.inFlight.removeValue(forKey: key), let task = entry.task {
+          cancelled.append(task)
+        }
       }
       s.order.removeAll { $0.botScope == scope }
+      if let folder = self.folder {
+        enqueueDiskRemovalLocked(in: folder) { $0.hasPrefix(prefix) }
+      }
       return (Array(affected), cancelled)
     }
     for task in tasks { task.cancel() }
-    if let folder {
-      diskQueue.async {
-        Self.removeDiskFiles(in: folder) { $0.hasPrefix(prefix) }
-      }
-    }
     return keys
   }
 
   /// Invalidates stale versions of a Bot's photo (deleting old disk files and cancelling stale
-  /// loads) while optionally carrying over the currently displayed in-memory image under `nextKey`
-  /// with an expired `refreshAt` so non-avatar `updatedAt` ticks revalidate without flashing a
-  /// placeholder and real photo replacements swap seamlessly once fetched.
+  /// loads) while carrying over any currently displayed in-memory image under `nextKey` with an
+  /// expired `refreshAt` so updates revalidate without flashing a placeholder.
+  ///
+  /// Preserves any concurrent in-flight `store` targeting the exact `nextKey` (such as a local
+  /// `uploadBotAvatar` decoding concurrently with the host's `bot.changed` event), while rejecting
+  /// older sibling keys.
   @discardableResult
   public func refreshBot(hostId: String, botId: String, nextKey: AvatarKey) -> [AvatarKey] {
     let scope = "\(hostId)\0\(botId)"
     let prefix = AvatarKey.botDiskPrefix(hostId: hostId, botId: botId)
     let keepName = nextKey.diskFileName
     let (keys, tasks) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>]) in
-      s.botGeneration[scope, default: 0] &+= 1
-      var affected = Set<AvatarKey>()
+      var affected = Self.botKeys(in: s, scope: scope)
       var carried: MemoryEntry?
       for (key, entry) in s.memory where key.botScope == scope {
-        affected.insert(key)
         if carried == nil || entry.cachedAt > (carried?.cachedAt ?? .distantPast) {
           carried = entry
         }
       }
-      for key in s.failures.keys where key.botScope == scope { affected.insert(key) }
-      for key in s.inFlight.keys where key.botScope == scope { affected.insert(key) }
       var cancelled: [Task<Image?, Never>] = []
       for key in affected {
+        if key != nextKey {
+          s.keyGeneration[key, default: 0] &+= 1
+        }
         s.memory.removeValue(forKey: key)
-        s.failures.removeValue(forKey: key)
-        if let entry = s.inFlight.removeValue(forKey: key) { cancelled.append(entry.task) }
+        Self.removeFailure(&s, key: key)
+        Self.removeDiskMiss(&s, key: key)
+        if let entry = s.inFlight.removeValue(forKey: key), let task = entry.task {
+          cancelled.append(task)
+        }
+      }
+      // If no store for `nextKey` is currently decoding, bump `keyGeneration[nextKey]` as well so
+      // any queued stale write for `nextKey` cannot race past this refresh.
+      if s.pendingStores[nextKey] == nil {
+        s.keyGeneration[nextKey, default: 0] &+= 1
       }
       s.order.removeAll { $0.botScope == scope }
       if let carried {
@@ -606,16 +753,14 @@ public final class AvatarCache<Image: Sendable>: Sendable {
         Self.storeMemory(&s, key: nextKey, entry: stale, limit: maxMemoryEntries)
       }
       affected.insert(nextKey)
-      return (Array(affected), cancelled)
-    }
-    for task in tasks { task.cancel() }
-    if let folder {
-      diskQueue.async {
-        Self.removeDiskFiles(in: folder) { name in
+      if let folder = self.folder {
+        enqueueDiskRemovalLocked(in: folder) { name in
           name.hasPrefix(prefix) && name != keepName
         }
       }
+      return (Array(affected), cancelled)
     }
+    for task in tasks { task.cancel() }
     return keys
   }
 
@@ -623,19 +768,20 @@ public final class AvatarCache<Image: Sendable>: Sendable {
   public func clear() {
     let tasks = state.withLock { s -> [Task<Image?, Never>] in
       s.globalGeneration &+= 1
-      let tasks = s.inFlight.values.map(\.task)
+      let tasks = s.inFlight.values.compactMap(\.task)
       s.inFlight.removeAll()
       s.memory.removeAll()
       s.order.removeAll()
       s.failures.removeAll()
+      s.failureOrder.removeAll()
+      s.diskMisses.removeAll()
+      s.diskMissOrder.removeAll()
+      if let folder = self.folder {
+        enqueueDiskRemovalLocked(in: folder) { _ in true }
+      }
       return tasks
     }
     for task in tasks { task.cancel() }
-    if let folder {
-      diskQueue.async {
-        Self.removeDiskFiles(in: folder) { _ in true }
-      }
-    }
   }
 
   /// Waits for all previously enqueued background disk operations to finish.
@@ -708,128 +854,263 @@ public final class AvatarCache<Image: Sendable>: Sendable {
 
   // MARK: Private implementation
 
+  private func runLoad(key: AvatarKey, loadId: UInt64, token: GenerationToken) async -> Image? {
+    defer { clearInFlight(for: key, loadId: loadId) }
+
+    if let hydrated = await hydrateFromDisk(key: key, loadId: loadId, token: token) {
+      if hydrated.done {
+        return hydrated.image
+      }
+    }
+
+    if Task.isCancelled { return nil }
+
+    let setup = state.withLock { s -> FetchSetup in
+      guard let entry = s.inFlight[key], entry.id == loadId,
+        Self.generationToken(for: key, in: s) == token,
+        !Task.isCancelled
+      else {
+        return .stop(nil)
+      }
+      let current = now()
+      if let mem = s.memory[key], mem.maxPixelSize >= entry.requestedMaxPixelSize, current < mem.refreshAt {
+        s.inFlight.removeValue(forKey: key)
+        return .stop(mem.image)
+      }
+      if !entry.canFetch {
+        if s.memory[key] == nil {
+          Self.recordDiskMiss(&s, key: key, limit: maxFailureEntries)
+        }
+        s.inFlight.removeValue(forKey: key)
+        return .stop(s.memory[key]?.image)
+      }
+      if let failure = s.failures[key], current < failure.until {
+        s.inFlight.removeValue(forKey: key)
+        return .stop(s.memory[key]?.image)
+      }
+      guard let fetch = entry.fetch else {
+        s.inFlight.removeValue(forKey: key)
+        return .stop(s.memory[key]?.image)
+      }
+      return .run(fetch)
+    }
+
+    let fetch: Fetcher
+    switch setup {
+    case .stop(let image):
+      return image
+    case .run(let fn):
+      fetch = fn
+    }
+
+    let result = await fetch()
+    if Task.isCancelled { return nil }
+    return finishLoad(key: key, loadId: loadId, token: token, result: result)
+  }
+
   private func hydrateFromDisk(
     key: AvatarKey,
-    maxPixelSize: Int,
+    loadId: UInt64,
     token: GenerationToken
-  ) -> (image: Image, needsRefresh: Bool)? {
+  ) async -> (image: Image, done: Bool)? {
     guard let folder else { return nil }
-    let existingFresh = state.withLock { s -> Bool in
-      guard let entry = s.memory[key] else { return false }
-      return entry.maxPixelSize >= maxPixelSize
+
+    let step = state.withLock { s -> HydrateStep in
+      guard let entry = s.inFlight[key], entry.id == loadId,
+        Self.generationToken(for: key, in: s) == token,
+        !Task.isCancelled
+      else {
+        return .abort
+      }
+      if let existing = s.memory[key], existing.maxPixelSize >= entry.requestedMaxPixelSize {
+        return .skip(needsNetwork: true, existing: existing.image)
+      }
+      return .decode(entry.requestedMaxPixelSize)
     }
-    guard !existingFresh else { return nil }
+
+    var targetPixelSize: Int
+    switch step {
+    case .abort:
+      return nil
+    case .skip:
+      return nil
+    case .decode(let size):
+      targetPixelSize = size
+    }
 
     let file = folder.appending(path: key.diskFileName)
-    let current = now()
-    let diskPayload: (data: Data, modifiedAt: Date)? = diskQueue.sync {
-      Self.readDiskBytes(file, now: current, maxBytes: maxBytes, diskRetention: diskRetention)
+    let readAt = now()
+    guard
+      let diskPayload = await readDiskBytesAsync(
+        file, now: readAt, maxBytes: maxBytes, diskRetention: diskRetention)
+    else { return nil }
+
+    while true {
+      if Task.isCancelled { return nil }
+      guard let image = decode(diskPayload.data, targetPixelSize) else {
+        state.withLock { s in
+          guard s.inFlight[key]?.id == loadId, Self.generationToken(for: key, in: s) == token else { return }
+          enqueueDiskFileRemovalLocked(key: key, token: token, folder: folder)
+        }
+        return nil
+      }
+
+      let current = now()
+      let effectiveCachedAt = min(diskPayload.modifiedAt, current)
+      let refreshAt = effectiveCachedAt.addingTimeInterval(refreshInterval)
+      let commit = state.withLock { s -> HydrateCommit in
+        guard let inFlight = s.inFlight[key], inFlight.id == loadId,
+          Self.generationToken(for: key, in: s) == token,
+          !Task.isCancelled
+        else {
+          return .abort
+        }
+        if inFlight.requestedMaxPixelSize > targetPixelSize {
+          return .redoDecode(inFlight.requestedMaxPixelSize)
+        }
+        let committedImage: Image
+        if let existing = s.memory[key], existing.maxPixelSize > targetPixelSize {
+          committedImage = existing.image
+        } else {
+          committedImage = image
+          let memEntry = MemoryEntry(
+            image: image,
+            cachedAt: effectiveCachedAt,
+            refreshAt: refreshAt,
+            maxPixelSize: targetPixelSize)
+          Self.storeMemory(&s, key: key, entry: memEntry, limit: maxMemoryEntries)
+        }
+        Self.removeDiskMiss(&s, key: key)
+
+        let inFailureBackoff = s.failures[key].map { current < $0.until } ?? false
+        let needsRefresh = current >= refreshAt
+        let callbacks = inFlight.onUpdates
+        if !inFlight.canFetch || !needsRefresh || inFailureBackoff {
+          if !inFailureBackoff {
+            Self.removeFailure(&s, key: key)
+          }
+          s.inFlight.removeValue(forKey: key)
+          return .finished(committedImage, callbacks: callbacks)
+        }
+        return .continueToFetch(callbacks: callbacks)
+      }
+
+      switch commit {
+      case .abort:
+        return nil
+      case .redoDecode(let largerSize):
+        targetPixelSize = largerSize
+        continue
+      case .finished(let finalImage, let callbacks):
+        for cb in callbacks { cb() }
+        return (finalImage, true)
+      case .continueToFetch(let callbacks):
+        for cb in callbacks { cb() }
+        return (image, false)
+      }
     }
-    guard let diskPayload else { return nil }
-    guard let image = decode(diskPayload.data, maxPixelSize) else {
-      diskQueue.async { try? FileManager.default.removeItem(at: file) }
-      return nil
-    }
-    let effectiveCachedAt = min(diskPayload.modifiedAt, current)
-    let refreshAt = effectiveCachedAt.addingTimeInterval(refreshInterval)
-    let committed = state.withLock { s -> Bool in
-      guard Self.generationToken(for: key, in: s) == token else { return false }
-      let entry = MemoryEntry(
-        image: image,
-        cachedAt: effectiveCachedAt,
-        refreshAt: refreshAt,
-        maxPixelSize: maxPixelSize)
-      Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
-      s.failures.removeValue(forKey: key)
-      return true
-    }
-    guard committed else { return nil }
-    return (image, current >= refreshAt)
   }
 
   private func finishLoad(
     key: AvatarKey,
     loadId: UInt64,
     token: GenerationToken,
-    maxPixelSize: Int,
     result: AvatarFetchResult
   ) -> Image? {
-    let decodedImage: Image?
-    let validBytes: Data?
-    let normalizedResult: AvatarFetchResult
     switch result {
     case .image(let data) where !data.isEmpty && data.count <= maxBytes:
-      if let image = decode(data, maxPixelSize) {
-        decodedImage = image
-        validBytes = data
-        normalizedResult = .image(data)
-      } else {
-        decodedImage = nil
-        validBytes = nil
-        normalizedResult = .missing
+      var targetPixelSize: Int? = state.withLock { s in
+        guard let inFlight = s.inFlight[key], inFlight.id == loadId,
+          Self.generationToken(for: key, in: s) == token,
+          !Task.isCancelled
+        else { return nil }
+        return max(inFlight.requestedMaxPixelSize, s.memory[key]?.maxPixelSize ?? 0)
       }
-    case .image:
-      decodedImage = nil
-      validBytes = nil
-      normalizedResult = .missing
-    case .missing:
-      decodedImage = nil
-      validBytes = nil
-      normalizedResult = .missing
-    case .failure:
-      decodedImage = nil
-      validBytes = nil
-      normalizedResult = .failure
-    }
 
-    let done = now()
-
-    let (returned, diskOp) = state.withLock { s -> (Image?, DiskOp) in
-      if s.inFlight[key]?.id == loadId {
-        s.inFlight.removeValue(forKey: key)
-      }
-      guard Self.generationToken(for: key, in: s) == token else {
-        return (nil, .none)
-      }
-      switch normalizedResult {
-      case .image:
-        guard let image = decodedImage, let bytes = validBytes else { return (nil, .none) }
-        let entry = MemoryEntry(
-          image: image,
-          cachedAt: done,
-          refreshAt: done.addingTimeInterval(refreshInterval),
-          maxPixelSize: maxPixelSize)
-        Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
-        s.failures.removeValue(forKey: key)
-        if self.folder != nil {
-          return (image, .write(bytes, key.diskFileName, done))
+      while let pixelSize = targetPixelSize {
+        if Task.isCancelled { return nil }
+        guard let image = decode(data, pixelSize) else {
+          return commitNonImageResult(key: key, loadId: loadId, token: token, isMissing: true)
         }
-        return (image, .none)
-      case .missing:
-        s.failures[key] = FailureEntry(until: done.addingTimeInterval(missBackoff), isMissing: true)
+        let done = now()
+        let commit = state.withLock { s -> FinishCommit in
+          guard let inFlight = s.inFlight[key], inFlight.id == loadId,
+            Self.generationToken(for: key, in: s) == token,
+            !Task.isCancelled
+          else {
+            return .done(nil)
+          }
+          let latestTarget = max(inFlight.requestedMaxPixelSize, s.memory[key]?.maxPixelSize ?? 0)
+          if latestTarget > pixelSize {
+            return .redoDecode(latestTarget)
+          }
+          s.inFlight.removeValue(forKey: key)
+          let entry = MemoryEntry(
+            image: image,
+            cachedAt: done,
+            refreshAt: done.addingTimeInterval(refreshInterval),
+            maxPixelSize: pixelSize)
+          Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
+          Self.removeFailure(&s, key: key)
+          Self.removeDiskMiss(&s, key: key)
+          if let folder = self.folder {
+            enqueueDiskWriteLocked(data: data, key: key, token: token, folder: folder, modifiedAt: done)
+          }
+          return .done(image)
+        }
+        switch commit {
+        case .redoDecode(let largerSize):
+          targetPixelSize = largerSize
+        case .done(let image):
+          return image
+        }
+      }
+      return nil
+
+    case .image, .missing:
+      return commitNonImageResult(key: key, loadId: loadId, token: token, isMissing: true)
+
+    case .failure:
+      return commitNonImageResult(key: key, loadId: loadId, token: token, isMissing: false)
+    }
+  }
+
+  private func commitNonImageResult(
+    key: AvatarKey,
+    loadId: UInt64,
+    token: GenerationToken,
+    isMissing: Bool
+  ) -> Image? {
+    let done = now()
+    return state.withLock { s -> Image? in
+      guard s.inFlight[key]?.id == loadId,
+        Self.generationToken(for: key, in: s) == token,
+        !Task.isCancelled
+      else {
+        return nil
+      }
+      s.inFlight.removeValue(forKey: key)
+      if isMissing {
+        Self.recordFailure(
+          &s, key: key,
+          entry: FailureEntry(until: done.addingTimeInterval(missBackoff), isMissing: true),
+          limit: maxFailureEntries)
+        Self.removeDiskMiss(&s, key: key)
         s.memory.removeValue(forKey: key)
         s.order.removeAll { $0 == key }
-        return (nil, self.folder != nil ? .remove(key.diskFileName) : .none)
-      case .failure:
-        s.failures[key] = FailureEntry(until: done.addingTimeInterval(failureBackoff), isMissing: false)
-        // Retain any previously cached picture when a background revalidation fails offline.
-        return (s.memory[key]?.image, .none)
-      }
-    }
-
-    if let folder {
-      switch diskOp {
-      case .none:
-        break
-      case .write(let bytes, let name, let modifiedAt):
-        enqueueDiskWrite(data: bytes, name: name, folder: folder, modifiedAt: modifiedAt)
-      case .remove(let name):
-        diskQueue.async {
-          try? FileManager.default.removeItem(at: folder.appending(path: name))
+        if let folder = self.folder {
+          enqueueDiskFileRemovalLocked(key: key, token: token, folder: folder)
         }
+        return nil
+      } else {
+        Self.recordFailure(
+          &s, key: key,
+          entry: FailureEntry(until: done.addingTimeInterval(failureBackoff), isMissing: false),
+          limit: maxFailureEntries)
+        // Retain any previously cached picture when a background revalidation fails offline.
+        return s.memory[key]?.image
       }
     }
-    return returned
   }
 
   private func clearInFlight(for key: AvatarKey, loadId: UInt64) {
@@ -840,30 +1121,102 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     }
   }
 
-  private func enqueueDiskWrite(data: Data, name: String, folder: URL, modifiedAt: Date) {
-    let limit = maxDiskEntries
-    diskQueue.async {
-      Self.writeDiskFile(data: data, name: name, folder: folder, modifiedAt: modifiedAt)
-      Self.trimDiskCache(in: folder, limit: limit)
+  private func readDiskBytesAsync(
+    _ file: URL,
+    now: Date,
+    maxBytes: Int,
+    diskRetention: TimeInterval
+  ) async -> (data: Data, modifiedAt: Date)? {
+    await withCheckedContinuation { continuation in
+      diskQueue.async {
+        continuation.resume(
+          returning: Self.readDiskBytes(
+            file, now: now, maxBytes: maxBytes, diskRetention: diskRetention))
+      }
     }
   }
 
-  private static func trimDiskCache(in folder: URL, limit: Int) {
+  /// Must be called while holding `state.withLock` so `diskQueue` FIFO order matches lock order.
+  private func enqueueDiskWriteLocked(
+    data: Data,
+    key: AvatarKey,
+    token: GenerationToken,
+    folder: URL,
+    modifiedAt: Date
+  ) {
+    let name = key.diskFileName
+    let maxEntries = maxDiskEntries
+    let maxBytes = maxDiskBytes
+    diskQueue.async { [self] in
+      let stillValid = self.state.withLock { s -> Bool in
+        if Self.generationToken(for: key, in: s) == token {
+          return true
+        }
+        s.skippedStaleDiskOpsCount += 1
+        return false
+      }
+      guard stillValid else { return }
+      Self.writeDiskFile(data: data, name: name, folder: folder, modifiedAt: modifiedAt)
+      Self.trimDiskCache(in: folder, maxEntries: maxEntries, maxTotalBytes: maxBytes)
+    }
+  }
+
+  /// Must be called while holding `state.withLock` so stale removals never delete a newer store.
+  private func enqueueDiskFileRemovalLocked(
+    key: AvatarKey,
+    token: GenerationToken,
+    folder: URL
+  ) {
+    let name = key.diskFileName
+    diskQueue.async { [self] in
+      let stillValid = self.state.withLock { s -> Bool in
+        if Self.generationToken(for: key, in: s) == token {
+          return true
+        }
+        s.skippedStaleDiskOpsCount += 1
+        return false
+      }
+      guard stillValid else { return }
+      try? FileManager.default.removeItem(at: folder.appending(path: name))
+    }
+  }
+
+  /// Must be called while holding `state.withLock` so deletions execute strictly in lock order.
+  private func enqueueDiskRemovalLocked(
+    in folder: URL,
+    matching predicate: @escaping @Sendable (String) -> Bool
+  ) {
+    diskQueue.async {
+      Self.removeDiskFiles(in: folder, matching: predicate)
+    }
+  }
+
+  private static func trimDiskCache(in folder: URL, maxEntries: Int, maxTotalBytes: Int) {
     let fm = FileManager.default
     guard
       let urls = try? fm.contentsOfDirectory(
-        at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]),
-      urls.count > limit
+        at: folder,
+        includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+        options: [.skipsHiddenFiles])
     else { return }
-    let sorted = urls.sorted { lhs, rhs in
-      let lDate =
-        (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-      let rDate =
-        (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-      return lDate < rDate
+    var items: [(url: URL, date: Date, size: Int)] = []
+    var totalBytes = 0
+    items.reserveCapacity(urls.count)
+    for url in urls {
+      let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+      let date = values?.contentModificationDate ?? .distantPast
+      let size = max(0, values?.fileSize ?? 0)
+      totalBytes += size
+      items.append((url, date, size))
     }
-    for url in sorted.prefix(sorted.count - limit) {
-      try? fm.removeItem(at: url)
+    guard items.count > maxEntries || totalBytes > maxTotalBytes else { return }
+    items.sort { $0.date < $1.date }
+    var remaining = items.count
+    for item in items {
+      guard remaining > maxEntries || totalBytes > maxTotalBytes else { break }
+      try? fm.removeItem(at: item.url)
+      remaining -= 1
+      totalBytes = max(0, totalBytes - item.size)
     }
   }
 
@@ -873,6 +1226,16 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     for name in names where !name.hasPrefix(".") && predicate(name) {
       try? fm.removeItem(at: folder.appending(path: name))
     }
+  }
+
+  private static func botKeys(in s: State, scope: String) -> Set<AvatarKey> {
+    var result = Set<AvatarKey>()
+    for key in s.memory.keys where key.botScope == scope { result.insert(key) }
+    for key in s.failures.keys where key.botScope == scope { result.insert(key) }
+    for key in s.diskMisses where key.botScope == scope { result.insert(key) }
+    for key in s.inFlight.keys where key.botScope == scope { result.insert(key) }
+    for key in s.pendingStores.keys where key.botScope == scope { result.insert(key) }
+    return result
   }
 
   private static func generationToken(for key: AvatarKey, in s: State) -> GenerationToken {
@@ -890,6 +1253,36 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     while s.order.count > limit {
       let oldest = s.order.removeFirst()
       s.memory.removeValue(forKey: oldest)
+    }
+  }
+
+  private static func recordFailure(_ s: inout State, key: AvatarKey, entry: FailureEntry, limit: Int) {
+    s.failures[key] = entry
+    touchOrder(&s.failureOrder, key: key)
+    while s.failureOrder.count > limit {
+      let oldest = s.failureOrder.removeFirst()
+      s.failures.removeValue(forKey: oldest)
+    }
+  }
+
+  private static func removeFailure(_ s: inout State, key: AvatarKey) {
+    if s.failures.removeValue(forKey: key) != nil {
+      s.failureOrder.removeAll { $0 == key }
+    }
+  }
+
+  private static func recordDiskMiss(_ s: inout State, key: AvatarKey, limit: Int) {
+    s.diskMisses.insert(key)
+    touchOrder(&s.diskMissOrder, key: key)
+    while s.diskMissOrder.count > limit {
+      let oldest = s.diskMissOrder.removeFirst()
+      s.diskMisses.remove(oldest)
+    }
+  }
+
+  private static func removeDiskMiss(_ s: inout State, key: AvatarKey) {
+    if s.diskMisses.remove(key) != nil {
+      s.diskMissOrder.removeAll { $0 == key }
     }
   }
 

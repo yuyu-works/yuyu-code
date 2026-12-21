@@ -48,6 +48,12 @@ final class AvatarImageStore {
     return cache.phase(for: key)
   }
 
+  /// Whether a disk-only hydration for `key` has already completed without finding a cached file.
+  func isKnownDiskMiss(for key: AvatarKey) -> Bool {
+    _ = revisions[key]
+    return cache.isKnownDiskMiss(for: key)
+  }
+
   /// Monotonic token observed by `AvatarPicture`'s `.task(id:)` so explicit invalidations or a
   /// memory-warning purge trigger re-hydration even when `key` stays unchanged.
   func reloadToken(for key: AvatarKey) -> Int {
@@ -66,7 +72,12 @@ final class AvatarImageStore {
   }
 
   /// Loads or revalidates a remote avatar URL (`.account` or `.remote`) off the main thread.
-  func loadRemote(for key: AvatarKey, maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize) async {
+  /// When `canFetch` is false, hydrates only from disk without issuing a network request.
+  func loadRemote(
+    for key: AvatarKey,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    canFetch: Bool = true
+  ) async {
     let url: URL
     switch key {
     case .account(_, let remoteURL), .remote(let remoteURL):
@@ -74,11 +85,12 @@ final class AvatarImageStore {
     case .bot:
       return
     }
-    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize) else { return }
+    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize, canFetch: canFetch) else { return }
     let session = self.session
     _ = await cache.load(
       for: key,
       maxPixelSize: maxPixelSize,
+      canFetch: canFetch,
       onUpdate: { [weak self] in
         Task { @MainActor in self?.bump(key) }
       }
@@ -89,19 +101,27 @@ final class AvatarImageStore {
   }
 
   /// Loads or revalidates a custom Bot photo via its host RPC loader off the main thread.
+  /// When `canFetch` is false (such as while connecting or when a host is offline), hydrates any
+  /// previously cached file from disk without calling `fetch` or recording a failure backoff.
   func loadCustom(
     for key: AvatarKey,
     maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
-    fetch: @escaping @Sendable () async -> AvatarFetchResult
+    canFetch: Bool = true,
+    fetch: (@Sendable () async -> AvatarFetchResult)?
   ) async {
-    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize) else { return }
+    let allowNetwork = canFetch && fetch != nil
+    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize, canFetch: allowNetwork) else { return }
     _ = await cache.load(
       for: key,
       maxPixelSize: maxPixelSize,
+      canFetch: allowNetwork,
       onUpdate: { [weak self] in
         Task { @MainActor in self?.bump(key) }
-      },
-      fetch: fetch)
+      }
+    ) {
+      guard let fetch else { return .failure }
+      return await fetch()
+    }
     bump(key)
   }
 
@@ -113,14 +133,19 @@ final class AvatarImageStore {
     Task { await loadRemote(for: key) }
   }
 
-  /// Decodes raw bytes off the main thread, stores the thumbnail in memory, writes original bytes
-  /// to disk asynchronously, and notifies observers of `key`.
+  /// Decodes raw bytes off the main thread, stores the thumbnail in memory, optionally prunes
+  /// older sibling versions of the same Bot, writes original bytes to disk asynchronously, and
+  /// notifies observers of `key`.
   func store(
     _ data: Data,
     for key: AvatarKey,
-    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    pruneSiblingBotVersions: Bool = false
   ) async {
-    if await cache.store(data, for: key, maxPixelSize: maxPixelSize) != nil {
+    if await cache.store(
+      data, for: key, maxPixelSize: maxPixelSize, pruneSiblingBotVersions: pruneSiblingBotVersions)
+      != nil
+    {
       bump(key)
     }
   }
@@ -217,9 +242,10 @@ struct AvatarPlaceholder<ClipShape: Shape>: View {
 
 /// Shared avatar picture view backed by `AvatarImageStore`.
 ///
-/// Draws a cached thumbnail synchronously on frame 1 from memory, shows a neutral same-size
-/// placeholder while background disk hydration or first-time network loading is pending, and
-/// renders `fallback` only when no source exists or loading settled without a picture.
+/// Draws a cached thumbnail synchronously on frame 1 from memory, hydrates from disk off the main
+/// thread even when `canLoad` is false (e.g. while a host is connecting or offline), shows a
+/// neutral same-size placeholder while loading or connecting, and renders `fallback` only when no
+/// source exists or loading/offline disk hydration settled without a picture.
 struct AvatarPicture<ClipShape: Shape, ImageContent: View, Fallback: View>: View {
   private struct LoadTrigger: Equatable {
     let key: AvatarKey?
@@ -245,7 +271,7 @@ struct AvatarPicture<ClipShape: Shape, ImageContent: View, Fallback: View>: View
         case .ready(let uiImage):
           image(uiImage)
         case .loading:
-          if canLoad {
+          if canLoad || pending || !AvatarImageStore.shared.isKnownDiskMiss(for: key) {
             AvatarPlaceholder(shape: shape)
           } else {
             fallback()
@@ -264,11 +290,16 @@ struct AvatarPicture<ClipShape: Shape, ImageContent: View, Fallback: View>: View
       id: LoadTrigger(
         key: key, canLoad: canLoad, reloadToken: reloadToken, maxPixelSize: maxPixelSize)
     ) {
-      guard canLoad, let key else { return }
-      if let loader {
-        await AvatarImageStore.shared.loadCustom(for: key, maxPixelSize: maxPixelSize, fetch: loader)
+      guard let key else { return }
+      if case .bot = key {
+        await AvatarImageStore.shared.loadCustom(
+          for: key, maxPixelSize: maxPixelSize, canFetch: canLoad, fetch: loader)
+      } else if let loader {
+        await AvatarImageStore.shared.loadCustom(
+          for: key, maxPixelSize: maxPixelSize, canFetch: canLoad, fetch: loader)
       } else {
-        await AvatarImageStore.shared.loadRemote(for: key, maxPixelSize: maxPixelSize)
+        await AvatarImageStore.shared.loadRemote(
+          for: key, maxPixelSize: maxPixelSize, canFetch: canLoad)
       }
     }
   }

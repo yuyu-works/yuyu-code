@@ -665,4 +665,357 @@ private func makeSolidPNG(width: Int, height: Int) throws -> Data {
     #expect(urlCache.state(for: key) == .loading)
     #expect(urlCache.state(for: missingKey) == .loading)
   }
+
+  @Test func offlineDiskHydrationWorksWithoutFetchOrFailureBackoff() async throws {
+    let dir = try makeTempFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let clock = MutableClock()
+    let cachedKey = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.png", version: "100")
+    let missingKey = AvatarKey.bot(hostId: "h1", botId: "b2", file: "avatar.png", version: "100")
+    let bytes = Data("cached-bot-photo".utf8)
+    let fetchedBytes = Data("fetched-after-connect".utf8)
+
+    let firstSession = AvatarCache<Data>(folder: dir, refreshInterval: 60, now: clock.read, decode: { $0 })
+    #expect(await firstSession.store(bytes, for: cachedKey) == bytes)
+    await firstSession.flushDiskOperations()
+
+    // Even after refreshInterval expires (stale disk file), an offline cold launch (canFetch: false)
+    // must still hydrate the cached Bot photo from disk without calling fetch or recording failures.
+    clock.advance(by: 120)
+    let offlineSession = AvatarCache<Data>(folder: dir, refreshInterval: 60, now: clock.read, decode: { $0 })
+    let fetches = Counter()
+    #expect(offlineSession.phase(for: cachedKey) == .loading)
+    #expect(!offlineSession.isKnownDiskMiss(for: cachedKey))
+    #expect(offlineSession.needsLoad(for: cachedKey, canFetch: false))
+
+    let hydrated = await offlineSession.load(for: cachedKey, canFetch: false) {
+      fetches.increment()
+      return .failure
+    }
+    #expect(hydrated == .ready(bytes))
+    #expect(offlineSession.phase(for: cachedKey) == .ready(bytes))
+    #expect(fetches.value == 0)
+    #expect(offlineSession.failureCount == 0)
+    #expect(!offlineSession.isKnownDiskMiss(for: cachedKey))
+
+    // For a Bot photo absent from disk, canFetch: false settles as a known disk miss without
+    // calling fetch or writing a 30 s failure backoff.
+    let miss = await offlineSession.load(for: missingKey, canFetch: false) {
+      fetches.increment()
+      return .failure
+    }
+    #expect(miss == .loading)
+    #expect(fetches.value == 0)
+    #expect(offlineSession.failureCount == 0)
+    #expect(offlineSession.isKnownDiskMiss(for: missingKey))
+    #expect(!offlineSession.needsLoad(for: missingKey, canFetch: false))
+
+    // Once the host connects (canFetch: true), the previously missed key fetches immediately.
+    #expect(offlineSession.needsLoad(for: missingKey, canFetch: true))
+    let loaded = await offlineSession.load(for: missingKey, canFetch: true) {
+      fetches.increment()
+      return .image(fetchedBytes)
+    }
+    #expect(loaded == .ready(fetchedBytes))
+    #expect(fetches.value == 1)
+    #expect(!offlineSession.isKnownDiskMiss(for: missingKey))
+  }
+
+  @Test func lockOrderedDiskQueuePreventsWriteAfterDeleteAndStaleRemovalAfterStore() async throws {
+    let dir = try makeTempFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let clock = MutableClock()
+    let cache = AvatarCache<Data>(folder: dir, now: clock.read, decode: { $0 })
+    let botKey = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.png", version: "100")
+    let acctKey = AvatarKey.account(id: "acct_race", url: try #require(URL(string: "https://example.com/a.png")))
+    let staleKey = AvatarKey.bot(hostId: "h1", botId: "b2", file: "avatar.png", version: "200")
+    let bytes = Data("payload-v1".utf8)
+    let newerBytes = Data("payload-v2".utf8)
+
+    // 1. Start acctKey's load so disk hydration finishes before pausing diskQueue, then pause
+    //    diskQueue while store + finishLoad enqueue writes and forgetBot / forgetAccount run:
+    //    stale writes must be skipped on token mismatch and neither file may appear on disk.
+    let fetchStarted = AsyncStream<Void>.makeStream()
+    let fetchRelease = AsyncStream<Void>.makeStream()
+    let loadAcct = Task {
+      await cache.load(for: acctKey) {
+        fetchStarted.continuation.yield()
+        for await _ in fetchRelease.stream { break }
+        return .image(bytes)
+      }
+    }
+    for await _ in fetchStarted.stream { break }
+
+    let gate1 = DispatchSemaphore(value: 0)
+    let entered1 = AsyncStream<Void>.makeStream()
+    defer { gate1.signal() }
+    cache.enqueueDiskBarrierForTesting {
+      entered1.continuation.yield()
+      gate1.wait()
+    }
+    for await _ in entered1.stream { break }
+
+    fetchRelease.continuation.yield()
+    fetchRelease.continuation.finish()
+    #expect(await loadAcct.value == .ready(bytes))
+    #expect(await cache.store(bytes, for: botKey) == bytes)
+    cache.forgetBot(hostId: "h1", botId: "b1")
+    cache.forgetAccount("acct_race")
+    gate1.signal()
+    await cache.flushDiskOperations()
+
+    let afterDeleteNames = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+    #expect(!afterDeleteNames.contains(botKey.diskFileName))
+    #expect(!afterDeleteNames.contains(acctKey.diskFileName))
+    #expect(cache.skippedStaleDiskOpsCount >= 2)
+
+    // 2. Stale 404 removal queued before a newer store must skip on token mismatch and leave the
+    //    newer store's file intact on disk.
+    #expect(await cache.store(bytes, for: staleKey) == bytes)
+    await cache.flushDiskOperations()
+    clock.advance(by: 700)
+    let skippedBefore = cache.skippedStaleDiskOpsCount
+
+    let gate2 = DispatchSemaphore(value: 0)
+    let entered2 = AsyncStream<Void>.makeStream()
+    defer { gate2.signal() }
+    cache.enqueueDiskBarrierForTesting {
+      entered2.continuation.yield()
+      gate2.wait()
+    }
+    for await _ in entered2.stream { break }
+
+    // 404 enqueues a guarded disk removal with the older token, then store commits newerBytes.
+    #expect(await cache.load(for: staleKey) { .missing } == .empty)
+    #expect(await cache.store(newerBytes, for: staleKey) == newerBytes)
+    gate2.signal()
+    await cache.flushDiskOperations()
+
+    let onDisk = try Data(contentsOf: dir.appending(path: staleKey.diskFileName))
+    #expect(onDisk == newerBytes)
+    #expect(cache.skippedStaleDiskOpsCount == skippedBefore + 1)
+  }
+
+  @Test func concurrentLargerLoadUpgradesSingleInFlightWithoutDuplicateFetchOrDowngrade() async throws {
+    let dir = try makeTempFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let fetches = Counter()
+    let decodedSizes = Mutex<[Int]>([])
+    let cache = AvatarCache<Int>(
+      folder: dir,
+      decode: { _, maxPixelSize in
+        decodedSizes.withLock { $0.append(maxPixelSize) }
+        return maxPixelSize
+      })
+    let url = try #require(URL(string: "https://example.com/avatars/upgrade-inflight.png"))
+    let key = AvatarKey.account(id: "acct_u", url: url)
+    let raw = Data("shared-avatar-bytes".utf8)
+    let started = AsyncStream<Void>.makeStream()
+    let release = AsyncStream<Void>.makeStream()
+
+    let smallTask = Task {
+      await cache.load(for: key, maxPixelSize: 64) {
+        fetches.increment()
+        started.continuation.yield()
+        for await _ in release.stream { break }
+        return .image(raw)
+      }
+    }
+    for await _ in started.stream { break }
+
+    let largeTask = Task {
+      await cache.load(for: key, maxPixelSize: 256) {
+        fetches.increment()
+        return .failure
+      }
+    }
+    while cache.inFlightJoinCount == 0 {
+      await Task.yield()
+    }
+    release.continuation.yield()
+    release.continuation.finish()
+
+    let smallPhase = await smallTask.value
+    let largePhase = await largeTask.value
+    #expect(fetches.value == 1)
+    #expect(smallPhase == .ready(256))
+    #expect(largePhase == .ready(256))
+    #expect(cache.phase(for: key) == .ready(256))
+    #expect(cache.failureCount == 0)
+    #expect(decodedSizes.withLock { $0 } == [256])
+  }
+
+  @Test func storeBotPrunesOlderSiblingFilesAndSurvivesConcurrentRefreshButYieldsToForgetBot() async throws {
+    let dir = try makeTempFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let v1Key = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.png", version: "1000")
+    let v2Key = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.jpg", version: "2000")
+    let v3Key = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.jpg", version: "3000")
+    let v4Key = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.jpg", version: "4000")
+    let v1 = Data("v1-png".utf8)
+    let v2 = Data("v2-jpg".utf8)
+    let v3 = Data("v3-jpg".utf8)
+    let v4 = Data("v4-jpg".utf8)
+
+    let decodeGate = Mutex<(entered: AsyncStream<Void>.Continuation, release: DispatchSemaphore)?>(nil)
+    let cache = AvatarCache<Data>(
+      folder: dir,
+      decode: { data, _ in
+        if let gate = decodeGate.withLock({ $0 }) {
+          gate.entered.yield()
+          gate.release.wait()
+        }
+        return data
+      })
+
+    #expect(await cache.store(v1, for: v1Key) == v1)
+    await cache.flushDiskOperations()
+    #expect(FileManager.default.fileExists(atPath: dir.appending(path: v1Key.diskFileName).path))
+
+    // Storing v2 with pruneSiblingBotVersions removes older sibling v1 memory + disk file cleanly.
+    #expect(await cache.store(v2, for: v2Key, pruneSiblingBotVersions: true) == v2)
+    await cache.flushDiskOperations()
+    #expect(cache.phase(for: v1Key) == .loading)
+    #expect(cache.phase(for: v2Key) == .ready(v2))
+    #expect(!FileManager.default.fileExists(atPath: dir.appending(path: v1Key.diskFileName).path))
+    #expect(FileManager.default.fileExists(atPath: dir.appending(path: v2Key.diskFileName).path))
+
+    // Concurrent WebSocket bot.changed -> refreshBot(nextKey: v3Key) arriving mid-decode must NOT
+    // discard uploadBotAvatar's decoded v3 upload, and v2 stays visible until v3 commits.
+    let entered3 = AsyncStream<Void>.makeStream()
+    let release3 = DispatchSemaphore(value: 0)
+    defer { release3.signal() }
+    decodeGate.withLock { $0 = (entered3.continuation, release3) }
+    let storeV3 = Task {
+      await cache.store(v3, for: v3Key, pruneSiblingBotVersions: true)
+    }
+    for await _ in entered3.stream { break }
+    cache.refreshBot(hostId: "h1", botId: "b1", nextKey: v3Key)
+    #expect(cache.phase(for: v3Key) == .ready(v2))
+    decodeGate.withLock { $0 = nil }
+    release3.signal()
+
+    #expect(await storeV3.value == v3)
+    #expect(cache.phase(for: v3Key) == .ready(v3))
+    #expect(cache.hasFreshMemoryImage(for: v3Key))
+    await cache.flushDiskOperations()
+    #expect(!FileManager.default.fileExists(atPath: dir.appending(path: v2Key.diskFileName).path))
+    #expect(FileManager.default.fileExists(atPath: dir.appending(path: v3Key.diskFileName).path))
+
+    // Concurrent bot.removed -> forgetBot arriving mid-decode MUST reject the upload completely.
+    let entered4 = AsyncStream<Void>.makeStream()
+    let release4 = DispatchSemaphore(value: 0)
+    defer { release4.signal() }
+    decodeGate.withLock { $0 = (entered4.continuation, release4) }
+    let storeV4 = Task {
+      await cache.store(v4, for: v4Key, pruneSiblingBotVersions: true)
+    }
+    for await _ in entered4.stream { break }
+    cache.forgetBot(hostId: "h1", botId: "b1")
+    decodeGate.withLock { $0 = nil }
+    release4.signal()
+
+    #expect(await storeV4.value == nil)
+    #expect(cache.phase(for: v4Key) == .loading)
+    await cache.flushDiskOperations()
+    let remaining = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+    #expect(remaining.isEmpty)
+  }
+
+  @Test func sizeUpgradeFromDiskRespectsOfflineFailureBackoff() async throws {
+    let dir = try makeTempFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let clock = MutableClock()
+    let fetches = Counter()
+    let cache = AvatarCache<Int>(
+      folder: dir,
+      refreshInterval: 60,
+      failureBackoff: 30,
+      now: clock.read,
+      decode: { _, size in size })
+    let key = AvatarKey.bot(hostId: "h1", botId: "b1", file: "avatar.png", version: "1")
+    let raw = Data("photo-bytes".utf8)
+
+    #expect(
+      await cache.load(for: key, maxPixelSize: 128) {
+        fetches.increment()
+        return .image(raw)
+      } == .ready(128))
+    await cache.flushDiskOperations()
+    #expect(fetches.value == 1)
+
+    // Become stale and enter 30 s offline failure backoff while retaining 128 px in memory.
+    clock.advance(by: 61)
+    #expect(
+      await cache.load(for: key, maxPixelSize: 128) {
+        fetches.increment()
+        return .failure
+      } == .ready(128))
+    #expect(fetches.value == 2)
+
+    // Requesting a larger 256 px thumbnail during failure backoff upgrades from disk with zero fetch.
+    clock.advance(by: 5)
+    #expect(cache.needsLoad(for: key, maxPixelSize: 256))
+    #expect(
+      await cache.load(for: key, maxPixelSize: 256) {
+        fetches.increment()
+        return .failure
+      } == .ready(256))
+    #expect(fetches.value == 2)
+  }
+
+  @Test func memoryDiskByteAndFailureBudgetsEvictOldestEntries() async throws {
+    let dir = try makeTempFolder()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let clock = MutableClock()
+    let cache = AvatarCache<Data>(
+      folder: dir,
+      maxMemoryEntries: 2,
+      maxDiskEntries: 4,
+      maxDiskBytes: 25,
+      maxFailureEntries: 2,
+      now: clock.read,
+      decode: { $0 })
+
+    let k1 = AvatarKey.remote(try #require(URL(string: "https://example.com/1.png")))
+    let k2 = AvatarKey.remote(try #require(URL(string: "https://example.com/2.png")))
+    let k3 = AvatarKey.remote(try #require(URL(string: "https://example.com/3.png")))
+    let tenBytes = Data("0123456789".utf8)
+
+    #expect(await cache.store(tenBytes, for: k1) == tenBytes)
+    clock.advance(by: 1)
+    #expect(await cache.store(tenBytes, for: k2) == tenBytes)
+    clock.advance(by: 1)
+    #expect(await cache.store(tenBytes, for: k3) == tenBytes)
+    await cache.flushDiskOperations()
+
+    // maxMemoryEntries = 2 evicts oldest k1 from memory while keeping k2 and k3.
+    #expect(cache.phase(for: k1) == .loading)
+    #expect(cache.phase(for: k2) == .ready(tenBytes))
+    #expect(cache.phase(for: k3) == .ready(tenBytes))
+
+    // maxDiskBytes = 25 evicts oldest k1 (10 bytes) so remaining disk files total 20 <= 25 bytes.
+    let diskNames = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+    #expect(!diskNames.contains(k1.diskFileName))
+    #expect(diskNames.contains(k2.diskFileName))
+    #expect(diskNames.contains(k3.diskFileName))
+
+    // maxFailureEntries = 2 bounds failure backoff table.
+    let f1 = AvatarKey.remote(try #require(URL(string: "https://example.com/f1.png")))
+    let f2 = AvatarKey.remote(try #require(URL(string: "https://example.com/f2.png")))
+    let f3 = AvatarKey.remote(try #require(URL(string: "https://example.com/f3.png")))
+    #expect(await cache.load(for: f1) { .missing } == .empty)
+    #expect(await cache.load(for: f2) { .missing } == .empty)
+    #expect(await cache.load(for: f3) { .missing } == .empty)
+    #expect(cache.failureCount == 2)
+    #expect(cache.phase(for: f1) == .loading)
+    #expect(cache.phase(for: f2) == .empty)
+    #expect(cache.phase(for: f3) == .empty)
+  }
 }

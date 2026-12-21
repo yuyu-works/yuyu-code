@@ -79,8 +79,10 @@ struct BotAvatarView: View {
       let cropScale = max(1.0, min(4.0, crop?.scale ?? 1.0))
       let maxPixelSize = AvatarImageDecoder.targetPixelSize(
         displayPoints: size, displayScale: displayScale, cropScale: cropScale)
+      let isConnecting = host?.state == .connecting || host?.state == .reconnecting
       AvatarPicture(
         key: imageKey,
+        pending: isConnecting,
         canLoad: host?.state.isConnected ?? false,
         maxPixelSize: maxPixelSize,
         shape: shape,
