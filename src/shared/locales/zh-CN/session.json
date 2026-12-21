@@ -1062,6 +1062,7 @@
   },
   "workspace": {
     "title": "工作区",
+    "worktreeTag": "工作树",
     "chip_other": "{{name}} + {{count}} 个目录",
     "foldersTitle": "授权目录",
     "writable": "可写",
@@ -1112,6 +1113,18 @@
         "wrench": "工具",
         "bug": "调试",
         "spark": "快捷"
+      },
+      "errors": {
+        "limitExceeded": "单个项目最多支持 {{max}} 个项目脚本。",
+        "nameEmpty": "请输入脚本名称。",
+        "nameTooLong": "脚本名称最多 {{max}} 个字符。",
+        "nameInvalidChars": "脚本名称必须为单行，且不能包含控制字符或不可见字符。",
+        "commandEmpty": "请输入 Shell 命令。",
+        "commandTooLong": "Shell 命令最多 {{max}} 个字符。",
+        "commandControlChars": "Shell 命令不能包含控制字符。",
+        "commandInvisibleChars": "Shell 命令不能包含不可见字符。",
+        "iconInvalid": "请选择支持的脚本图标。",
+        "invalid": "项目脚本配置无效。"
       }
     }
   },
@@ -1311,6 +1324,7 @@
       "addProviderAction": "配置厂商…",
       "modelsOnStart": "{{agent}} 启动后，这里会列出它的模型。",
       "useAgent": "使用 {{agent}}",
+      "useCustomModel": "使用自定义模型“{{model}}”",
       "moreModels": "更多模型 ({{number}})",
       "noMatch": "没有匹配的智能体或模型",
       "checking": "正在检查 {{agent}} 的模型…",
@@ -1921,6 +1935,8 @@
     "download": "下载",
     "diagram": "图表",
     "diagramFailed": "无法绘制这个图表。",
+    "diagramNoSvg": "渲染结果中缺少 SVG。",
+    "diagramNoViewBox": "SVG 缺少可用的 viewBox 尺寸。",
     "drawingDiagram": "正在绘制流程图…",
     "drawingSvg": "正在绘制 SVG…",
     "showSource": "查看源码",
@@ -2832,7 +2848,9 @@
     "copyFailed": "复制失败",
     "promoteArtifact": "升格为 Artifact",
     "promotingArtifact": "保存中…",
-    "openArtifact": "打开 Artifact"
+    "openArtifact": "打开 Artifact",
+    "decrease": "减少 {{label}}",
+    "increase": "增加 {{label}}"
   },
   "decision": {
     "waitingLabel": "等你选一个方案",
@@ -3161,7 +3179,9 @@
     },
     "targets": {
       "showMore_other": "展开其余 {{count}} 台服务器",
-      "collapse": "收起列表"
+      "collapse": "收起列表",
+      "prodBadge": "生产",
+      "via": "经 {{jump}}"
     },
     "approvedFrom": "批准设备：{{device}}",
     "access": {

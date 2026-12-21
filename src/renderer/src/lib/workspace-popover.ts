@@ -4,8 +4,11 @@ import type { EditorApp } from '@shared/editors'
 import {
   createProjectScriptId,
   MAX_PROJECT_SCRIPTS,
+  PROJECT_SCRIPT_COMMAND_MAX,
+  PROJECT_SCRIPT_NAME_MAX,
   validateProjectScript,
   type ProjectScript,
+  type ProjectScriptErrorCode,
   type ProjectScriptIcon,
 } from '@shared/project-scripts'
 
@@ -106,7 +109,62 @@ export interface ProjectScriptDraft {
 }
 
 export type ProjectScriptMutationResult =
-  { ok: true; scripts: ProjectScript[]; saved: ProjectScript } | { ok: false; reason: string }
+  | { ok: true; scripts: ProjectScript[]; saved: ProjectScript }
+  | { ok: false; code: ProjectScriptErrorCode }
+
+export type ProjectScriptErrorKey =
+  | 'workspace.scripts.errors.limitExceeded'
+  | 'workspace.scripts.errors.nameEmpty'
+  | 'workspace.scripts.errors.nameTooLong'
+  | 'workspace.scripts.errors.nameInvalidChars'
+  | 'workspace.scripts.errors.commandEmpty'
+  | 'workspace.scripts.errors.commandTooLong'
+  | 'workspace.scripts.errors.commandControlChars'
+  | 'workspace.scripts.errors.commandInvisibleChars'
+  | 'workspace.scripts.errors.iconInvalid'
+  | 'workspace.scripts.errors.invalid'
+
+export interface ProjectScriptErrorDescriptor {
+  key: ProjectScriptErrorKey
+  params?: { max: number }
+}
+
+/** Maps a project script validation error code to its session locale key and interpolation params. */
+export function projectScriptErrorDescriptor(
+  code: ProjectScriptErrorCode,
+): ProjectScriptErrorDescriptor {
+  switch (code) {
+    case 'limit_exceeded':
+      return {
+        key: 'workspace.scripts.errors.limitExceeded',
+        params: { max: MAX_PROJECT_SCRIPTS },
+      }
+    case 'name_empty':
+      return { key: 'workspace.scripts.errors.nameEmpty' }
+    case 'name_too_long':
+      return {
+        key: 'workspace.scripts.errors.nameTooLong',
+        params: { max: PROJECT_SCRIPT_NAME_MAX },
+      }
+    case 'name_invalid_chars':
+      return { key: 'workspace.scripts.errors.nameInvalidChars' }
+    case 'command_empty':
+      return { key: 'workspace.scripts.errors.commandEmpty' }
+    case 'command_too_long':
+      return {
+        key: 'workspace.scripts.errors.commandTooLong',
+        params: { max: PROJECT_SCRIPT_COMMAND_MAX },
+      }
+    case 'command_control_chars':
+      return { key: 'workspace.scripts.errors.commandControlChars' }
+    case 'command_invisible_chars':
+      return { key: 'workspace.scripts.errors.commandInvisibleChars' }
+    case 'icon_invalid':
+      return { key: 'workspace.scripts.errors.iconInvalid' }
+    default:
+      return { key: 'workspace.scripts.errors.invalid' }
+  }
+}
 
 /** 新增或编辑单条项目脚本（纯函数）：自动校验合法性、去重 ID 并守住最大数量上限。 */
 export function upsertProjectScript(
@@ -116,7 +174,7 @@ export function upsertProjectScript(
 ): ProjectScriptMutationResult {
   const editingExisting = draft.id !== undefined && current.some((item) => item.id === draft.id)
   if (!editingExisting && current.length >= MAX_PROJECT_SCRIPTS) {
-    return { ok: false, reason: `At most ${MAX_PROJECT_SCRIPTS} project scripts are supported` }
+    return { ok: false, code: 'limit_exceeded' }
   }
 
   let id = draft.id
@@ -133,7 +191,7 @@ export function upsertProjectScript(
     command: draft.command,
     ...(draft.icon ? { icon: draft.icon } : {}),
   })
-  if (!checked.ok) return checked
+  if (!checked.ok) return { ok: false, code: checked.code }
 
   const saved = checked.script
   const next = editingExisting

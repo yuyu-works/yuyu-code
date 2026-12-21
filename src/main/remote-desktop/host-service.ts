@@ -1815,6 +1815,7 @@ export class RemoteDesktopHostService {
         throw new PortRequestError({
           code: 'forbidden',
           message: 'Viewer belongs to another device or connection',
+          data: { errorReason: 'viewer_not_owned' },
         })
       }
     } else {
@@ -2039,6 +2040,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unsupported',
         message: 'Remote Desktop is not supported on this host',
+        data: { errorReason: 'host_unsupported' },
       })
     }
     const plugin = this.deps.getInstalledBinary()
@@ -2046,6 +2048,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Install the Remote Desktop plugin first',
+        data: { errorReason: 'plugin_not_installed' },
       })
     }
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
@@ -2074,6 +2077,7 @@ export class RemoteDesktopHostService {
         code: 'forbidden',
         message:
           'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+        data: { errorReason: 'permissions_missing' },
       })
     }
 
@@ -2087,6 +2091,7 @@ export class RemoteDesktopHostService {
           code: 'forbidden',
           message:
             'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+          data: { errorReason: 'permissions_missing' },
         })
       }
     }
@@ -2254,7 +2259,11 @@ export class RemoteDesktopHostService {
   ): Promise<{ mode: 'control'; activeController: RemoteDesktopControllerInfo }> {
     this.assertDesktopControlPermission()
     if (this.windowController) {
-      throw new PortRequestError({ code: 'busy', message: 'A window viewer holds control.' })
+      throw new PortRequestError({
+        code: 'busy',
+        message: 'A window viewer holds control.',
+        data: { errorReason: 'window_viewer_busy' },
+      })
     }
     const previousId = this.activeControllerId
     if (previousId !== viewer.viewerId) {
@@ -2774,6 +2783,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
+        data: { errorReason: 'control_permission_missing' },
       })
     }
   }
@@ -2783,6 +2793,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'External bot sessions may not access Remote Desktop',
+        data: { errorReason: 'bot_forbidden' },
       })
     }
   }
@@ -2797,6 +2808,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop is not supported on this host',
+        data: { errorReason: 'host_unsupported' },
       })
     }
     const plugin = this.deps.getInstalledBinary()
@@ -2804,12 +2816,14 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop plugin is not installed on this computer',
+        data: { errorReason: 'plugin_not_installed' },
       })
     }
     if (!plugin.enabled || !this.deps.getSettings().enabled) {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Remote Desktop is disabled on this computer; enable it locally first',
+        data: { errorReason: 'host_disabled' },
       })
     }
     return plugin
@@ -2821,6 +2835,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'not_found',
         message: `Remote Desktop viewer "${viewerId}" is not active`,
+        data: { errorReason: 'viewer_not_active' },
       })
     }
     if (
@@ -2831,6 +2846,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'You may only control your own Remote Desktop viewer session',
+        data: { errorReason: 'viewer_not_owned' },
       })
     }
     return viewer
