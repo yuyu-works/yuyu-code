@@ -1,7 +1,8 @@
 // Build unsigned artifacts from committed sources. Never import local signing settings.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -65,26 +66,87 @@ function build(version, notesFile) {
   }
 }
 
-function verify(hap, checksumFile) {
-  const expected = sha256(readFileSync(hap)) + '  ' + basename(hap)
-  if (!readFileSync(checksumFile, 'utf8').split(/\r?\n/).includes(expected)) {
-    throw new Error('Checksum mismatch or missing filename')
-  }
+function verifiedBytes(hap, checksum) {
+  const bytes = readFileSync(hap)
+  const digest = sha256(bytes)
+  const matches = /^[a-f0-9]{64}$/i.test(checksum)
+    ? digest === checksum.toLowerCase()
+    : readFileSync(checksum, 'utf8').split(/\r?\n/).includes(digest + '  ' + basename(hap))
+  if (!matches || !bytes.length) throw new Error('Checksum mismatch or missing filename')
+  return bytes
+}
+
+function verify(hap, checksum) {
+  verifiedBytes(hap, checksum)
   console.log('Checksum matches ' + basename(hap))
 }
 
+function checkTarget(target) {
+  if (!target || /^-|\s|^any$|\*/i.test(target)) throw new Error('Specify one device from hdc list targets')
+}
+
 function install(target, hap) {
-  if (!target.trim() || target.startsWith('-') || !hap.endsWith('-signed.hap')) {
-    throw new Error('Specify a device from hdc list targets and a local *-signed.hap')
-  }
+  checkTarget(target)
+  if (!hap.endsWith('-signed.hap')) throw new Error('Specify a local *-signed.hap')
   execFileSync('hdc', ['-t', target, 'install', resolve(hap)], { stdio: 'inherit' })
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [command, a, b, ...extra] = process.argv.slice(2)
-  const commands = new Map([['build', build], ['verify', verify], ['install', install]])
-  if (!commands.has(command) || !a || !b || extra.length) {
-    throw new Error('Use build <version> <notes.md>, verify <hap> <SHA256SUMS> or install <target> <signed.hap>')
+const signingOptions = ['tool', 'keystore', 'alias', 'cert', 'profile']
+const usage = 'Use sideload <target> <unsigned.hap> <SHA256-or-file> --tool <hap-sign-tool.jar> ' +
+  '--keystore <store> --alias <alias> --cert <debug.cer> --profile <debug.p7b>'
+
+export function sideload(args, run = execFileSync, interactive = process.stdin.isTTY && process.stdout.isTTY) {
+  const [target, hap, checksum, ...flags] = args
+  if (!hap?.endsWith('.hap') || !checksum || flags.length !== signingOptions.length * 2) throw new Error(usage)
+  checkTarget(target)
+  const options = new Map()
+  for (let i = 0; i < flags.length; i += 2) {
+    const name = flags[i].slice(2)
+    const value = flags[i + 1]
+    if (!flags[i].startsWith('--') || !signingOptions.includes(name) || options.has(name) ||
+        !value.trim() || /^-|[\r\n]/.test(value)) throw new Error(usage)
+    options.set(name, name === 'alias' ? value : resolve(value))
   }
-  commands.get(command)(a, b)
+  if (!interactive) throw new Error('Run sideload in an interactive terminal for the signing prompts')
+  const bytes = verifiedBytes(hap, checksum)
+  const dir = mkdtempSync(join(tmpdir(), 'yuyu-hap-'))
+  try {
+    // Sign the same bytes we checked, even if the original download changes.
+    const input = join(dir, 'entry-unsigned.hap')
+    const signed = join(dir, 'entry-signed.hap')
+    writeFileSync(input, bytes, { mode: 0o600 })
+    const { app } = JSON.parse(run('unzip', ['-p', input, 'module.json'], { encoding: 'utf8' }))
+    if (app?.bundleName !== 'com.anzhiyu.yuyucode.harmonyos' ||
+        !Number.isSafeInteger(app.minAPIVersion) || app.minAPIVersion <= 0) {
+      throw new Error('Unexpected HarmonyOS bundle or minimum API version')
+    }
+    // Leave both passwords to Huawei's console prompts. Never collect them in Node.
+    run('java', [
+      '-jar', options.get('tool'), 'sign-app', '-mode', 'localSign', '-pwdInputMode', '1',
+      '-keystoreFile', options.get('keystore'), '-keyAlias', options.get('alias'),
+      '-appCertFile', options.get('cert'), '-profileFile', options.get('profile'),
+      '-signAlg', 'SHA256withECDSA', '-compatibleVersion', String(app.minAPIVersion),
+      '-signCode', '1', '-inFile', input, '-outFile', signed,
+    ], { stdio: 'inherit', cwd: dir })
+    if (!statSync(signed).size) throw new Error('Missing signed HAP')
+    const result = run('hdc', ['-t', target, 'install', '-r', signed], { encoding: 'utf8', timeout: 120000 })
+    if (!/(?:^|msg:\s*)install bundle successfully\.?\s*$/im.test(result) || /\[Fail(?:ure)?\]/i.test(result)) {
+      throw new Error('hdc did not confirm the installation')
+    }
+    console.log('Installed Yuyu Code on ' + target)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const [command, ...args] = process.argv.slice(2)
+  const commands = new Map([['build', build], ['verify', verify], ['install', install]])
+  if (command === 'sideload') {
+    sideload(args)
+  } else if (commands.has(command) && args.length === 2 && args.every(Boolean)) {
+    commands.get(command)(...args)
+  } else {
+    throw new Error('Use build <version> <notes.md>, verify <hap> <SHA256-or-file> or install <target> <signed.hap>. ' + usage)
+  }
 }

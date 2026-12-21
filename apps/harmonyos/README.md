@@ -25,13 +25,15 @@
 
 ## Install on a device
 
-1. On the phone or tablet, open Settings and select the device name or About. Tap **Software version** seven times and confirm. Restart if prompted. Under System, open **Developer options**, enable USB debugging, connect by USB and authorize your computer. Check for the device with `hdc list targets`. See [Huawei's device setup](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/).
-2. Choose one of these two paths. The project does not sign packages for individual devices.
-   - **From source**. Open `apps/harmonyos` in DevEco Studio with SDK API 23 or later. Select your device. In **File → Project Structure → Project → Signing Configs**, select **Automatically generate signature**, sign in with your own Huawei account when prompted and apply. Run `entry`. See [automatic signing](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/).
-   - **From an unsigned HAP**. Download `Yuyu-Code-<version>-harmonyos-unsigned.hap` and `SHA256SUMS` from the same [release](https://github.com/yuyu-works/yuyu-code/releases) when available. Verify the file before signing. Follow [Huawei's command-line guide](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-command-line-building-app/) to run `hap-sign-tool.jar sign-app` in local signing mode. Use your own keystore and matching debug certificate and profile for `com.anzhiyu.yuyucode.harmonyos` and your device's UDID. Set the unsigned HAP as input and write a separate `entry-signed.hap`. With one device connected, run `hdc install entry-signed.hap`. With several devices, specify the target as in the [hdc guide](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/hdc/).
-3. An expired debug certificate can prevent launch. Generate a new debug certificate and matching profile, sign again and reinstall. For automatic signing, repeat the IDE step. Check the device and signing identity before replacing an installation. Back up data before uninstalling. See [Huawei's certificate FAQ](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/).
+Enable [developer mode](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/) and USB debugging on your phone or tablet. Connect it by USB and authorize your computer. On a Mac, choose one of these methods.
 
-The [preview script](./docs/development.md#preview-packages) can verify the download and install your locally signed copy. Keep all signing material on your computer.
+- **Community tool**. When an unsigned HAP is available, check its SHA-256 against the [download page](https://code.anzhiyu.com/en/download/) before signing. In Terminal, type `shasum -a 256` followed by a space, drag in the HAP and press Return. Stop if the hashes differ. Review the risks of third-party tools. If you trust the open-source [HapSign](https://github.com/guantw/HapSign), drag in the HAP, choose **Sign and install** and authorize your Huawei account yourself. Never share your password or verification codes.
+- **From source**. Open `apps/harmonyos` in DevEco Studio with SDK API 23 or later. Select your device, enable [automatic signing](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/) with your own Huawei account and run `entry`.
+- **Command line**. Use the [local signing and installation guide](./docs/development.md#sideload-an-unsigned-hap).
+
+Keep the original bundle name `com.anzhiyu.yuyucode.harmonyos`. The debug profile must include your device's UDID. Back up your data and update in place with the same signing identity. Keep the existing app installed.
+
+[Huawei's debug certificates](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/) last **14 days** without identity verification or **one year** with it. Check the profile's own expiry date too. An invalid certificate also invalidates its profiles. When the certificate expires, get a new certificate and profile, sign again and reinstall.
 
 ## Based on Kettu for HarmonyOS
 

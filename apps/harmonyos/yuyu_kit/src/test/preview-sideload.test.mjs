@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import test from 'node:test';
+import { previewFiles, sideload } from '../../../tools/preview.mjs';
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'preview test '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from('unsigned fixture');
+  const release = previewFiles('0.2.5', bytes, 'preview');
+  const hap = join(dir, release.name);
+  const sums = join(dir, 'SHA256SUMS');
+  writeFileSync(hap, bytes);
+  writeFileSync(sums, release.sums);
+  const files = ['tool.jar', 'local.p12', 'debug.cer', 'debug.p7b'].map(name => join(dir, name));
+  for (const file of files) writeFileSync(file, 'fixture');
+  const target = '127.0.0.1:12345';
+  const args = [target, hap, release.manifest.sha256, '--tool', files[0], '--keystore', files[1],
+    '--alias', 'local signing', '--cert', files[2], '--profile', files[3]];
+  const f = { args, hap, sums, calls: [], bundle: 'com.anzhiyu.yuyucode.harmonyos', answer: '[Info]App install path:/tmp/entry-signed.hap msg:install bundle successfully. \nAppMod finish' };
+  const run = (command, argv, options) => {
+    f.calls.push(command);
+    if (command === 'unzip') {
+      assert.equal(argv.at(-1), 'module.json');
+      assert.notEqual(argv[1], hap);
+      assert.deepEqual(readFileSync(argv[1]), bytes);
+      f.copy = argv[1];
+      // A changed download must not replace the checked input between steps.
+      writeFileSync(hap, 'changed');
+      return JSON.stringify({ app: { bundleName: f.bundle, minAPIVersion: 60100023 } });
+    }
+    if (command === 'java') {
+      assert.deepEqual(argv.slice(0, 3), ['-jar', files[0], 'sign-app']);
+      const flags = argv.slice(3);
+      const option = key => flags[flags.indexOf(key) + 1];
+      assert.equal(option('-mode'), 'localSign');
+      assert.equal(option('-pwdInputMode'), '1');
+      assert.equal(option('-compatibleVersion'), '60100023');
+      assert.equal(option('-keyAlias'), 'local signing');
+      assert.equal(option('-appCertFile'), files[2]);
+      assert.equal(option('-profileFile'), files[3]);
+      assert.equal(option('-keystoreFile'), files[1]);
+      assert.equal(option('-signAlg'), 'SHA256withECDSA');
+      assert.equal(option('-signCode'), '1');
+      assert.ok(flags.every(value => !/^-.*(password|pwd)$/i.test(value)));
+      assert.equal(options.stdio, 'inherit');
+      assert.equal(option('-inFile'), f.copy);
+      assert.deepEqual(readFileSync(f.copy), bytes);
+      f.signed = option('-outFile');
+      if (f.fail) throw new Error('Signing failed');
+      if (!f.missing) writeFileSync(f.signed, 'signed fixture');
+      return;
+    }
+    assert.equal(command, 'hdc');
+    assert.deepEqual(argv, ['-t', target, 'install', '-r', f.signed]);
+    assert.equal(readFileSync(f.signed, 'utf8'), 'signed fixture');
+    assert.deepEqual(readdirSync(dirname(f.signed)).sort(), [f.copy, f.signed].map(s => basename(s)).sort());
+    return f.answer;
+  };
+  f.start = (tty = true) => sideload(f.args, run, tty);
+  return f;
+}
+
+test('sideload signs the checked bytes with an interactive prompt and updates just the selected device', t => {
+  for (const file of [false, true]) {
+    const f = fixture(t);
+    if (file) f.args[2] = f.sums;
+    f.start();
+    assert.deepEqual(f.calls, ['unzip', 'java', 'hdc']);
+    assert.equal(existsSync(dirname(f.signed)), false);
+  }
+});
+
+test('sideload refuses a bad digest, another filename, implicit device, password flags or noninteractive input', t => {
+  for (const problem of ['digest', 'filename', 'target', 'wildcard', 'alias', 'password', 'tty']) {
+    const f = fixture(t);
+    if (problem === 'digest') f.args[2] = '0'.repeat(64);
+    if (problem === 'filename') {
+      writeFileSync(f.sums, f.args[2] + '  other.hap\n');
+      f.args[2] = f.sums;
+    }
+    if (problem === 'target') f.args[0] = '-a';
+    if (problem === 'wildcard') f.args[0] = 'any';
+    if (problem === 'alias') f.args[8] = '-keyPwd';
+    if (problem === 'password') f.args.push('--keyPwd', 'dummy');
+    assert.throws(() => f.start(problem !== 'tty'));
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('sideload stops on a foreign bundle, signer failure, missing output or a failed hdc result and removes temporary files', t => {
+  const deviceErrors = ['device', 'ambiguous', 'unconfirmed'];
+  for (const problem of ['bundle', 'fail', 'missing', ...deviceErrors]) {
+    const f = fixture(t);
+    if (problem === 'bundle') f.bundle = 'other.app';
+    if (problem === 'fail') f.fail = true;
+    if (problem === 'missing') f.missing = true;
+    if (problem === 'device') f.answer = '[Failure] install failed.\nAppMod finish';
+    if (problem === 'unconfirmed') f.answer = 'AppMod finish';
+    if (problem === 'ambiguous') f.answer += '\n[Fail] install failed';
+    assert.throws(() => f.start());
+    assert.deepEqual(f.calls, problem === 'bundle' ? ['unzip'] :
+      deviceErrors.includes(problem) ? ['unzip', 'java', 'hdc'] : ['unzip', 'java']);
+    assert.equal(existsSync(dirname(f.copy)), false);
+  }
+});

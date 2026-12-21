@@ -22,13 +22,15 @@
 
 ## 在设备上安装
 
-1. 打开手机或平板的「设置」，点设备名称或「关于本机」，连续点 7 次「软件版本」后确认，按提示重启。在「系统 → 开发者选项」中打开 USB 调试，连接电脑并允许调试。运行 `hdc list targets` 确认设备已连接。参见[华为开发者选项说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/)。
-2. 以下两种方式任选其一。请用自己的华为账号和本地签名材料，项目不代签。
-   - **从源码运行**。用 DevEco Studio 和 API 23 或更高版本的 SDK 打开 `apps/harmonyos`，选中设备。进入 **File → Project Structure → Project → Signing Configs**，勾选 **Automatically generate signature**，按提示自行登录并确认，运行 `entry`。参见[自动签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)。
-   - **安装下载的 HAP**。有预览包后，从[同一版发布页](https://github.com/yuyu-works/yuyu-code/releases)下载 `Yuyu-Code-<版本号>-harmonyos-unsigned.hap` 和 `SHA256SUMS`，先校验。未签名包不能直接安装。按华为[命令行签名指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-command-line-building-app/)使用 `hap-sign-tool.jar sign-app` 本地签名。密钥库和调试证书需配套，调试 Profile 需匹配包名 `com.anzhiyu.yuyucode.harmonyos` 并包含本机 UDID。输入未签名包，另存为 `entry-signed.hap`。只连一台设备时运行 `hdc install entry-signed.hap`，多台设备请按 [hdc 指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/hdc/)指定目标。
-3. 调试证书过期可能导致应用无法启动。证书不能续期，请重新生成调试证书和配套 Profile，重新签名安装。使用自动签名时重做上述工程签名步骤。覆盖安装前请确认设备和签名身份匹配，若需卸载请先备份数据。参见[华为证书常见问题](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)。
+在手机或平板上开启[开发者模式](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/)和 USB 调试，用数据线连接电脑并允许调试。以 Mac 为例，以下三种方式任选一种。
 
-可用[预览版脚本](./docs/development.md#preview-packages)校验下载文件、指定设备安装签名后的副本。请把签名材料只保存在自己电脑上。
+- **用社区工具安装**。下载未签名 HAP 后，在终端输入 `shasum -a 256` 和一个空格，拖入 HAP，按回车。结果与[下载页](https://code.anzhiyu.com/download/)上的 SHA-256 一致再继续。请自行评估第三方工具的风险。如果你信任开源的 [HapSign](https://github.com/guantw/HapSign)，把 HAP 拖进去，选「签名并安装」，本人完成华为账号授权。别把密码或验证码交给别人。
+- **从源码运行**。用 DevEco Studio 和 API 23 或更高版本的 SDK 打开 `apps/harmonyos`，选中设备，用自己的华为账号开启[自动签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，运行 `entry`。
+- **用命令行**。按[本地签名安装指南](./docs/development.md#sideload-an-unsigned-hap)操作。
+
+保留原包名 `com.anzhiyu.yuyucode.harmonyos`，调试 Profile 要包含这台真机的 UDID。升级先备份数据，沿用原签名身份覆盖安装，不要先卸载。
+
+[华为调试证书](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)的有效期取决于账号是否实名。未实名 **14 天**，已实名 **1 年**。Profile 以实际有效期为准，关联证书失效时也会失效。证书到期后需重新申请证书和 Profile，再签名安装。
 
 ## 基于 Kettu 鸿蒙版
 
