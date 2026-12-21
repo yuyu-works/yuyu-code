@@ -167,8 +167,23 @@ function parseProbeStatus(v: unknown): SshProbeStatus {
   if (s === 'matched' || s === 'ok' || s === 'verified') return 'matched';
   if (s === 'unverified' || s === 'new' || s === 'unknown') return 'unverified';
   if (s === 'mismatch' || s === 'changed') return 'mismatch';
+  if (s === 'git_only') return 'git_only';
   if (s === 'unreachable' || s === 'timeout') return 'unreachable';
   return 'error';
+}
+
+function probeEndpoint(o: WireObject): string {
+  const explicit = str(o.endpoint);
+  if (explicit.length > 0) return explicit;
+  const host = str(o.host).trim();
+  if (host.length === 0) return '';
+  const user = str(o.username).trim();
+  const port = optNum(o.port);
+  const userPrefix = user.length > 0 ? `${user}@` : '';
+  const portSuffix = port !== undefined && port > 0 && Math.round(port) !== 22
+    ? `:${Math.round(port)}`
+    : '';
+  return `${userPrefix}${host}${portSuffix}`;
 }
 
 export function parseSshProbeResults(raw: unknown): SshProbeResult[] {
@@ -183,7 +198,7 @@ export function parseSshProbeResults(raw: unknown): SshProbeResult[] {
     out.push({
       serverId,
       alias: str(o.alias) || serverId,
-      endpoint: str(o.endpoint),
+      endpoint: probeEndpoint(o),
       status: parseProbeStatus(o.status),
       expectedAlgorithm: optStr(o.expectedAlgorithm),
       expectedFingerprint: optStr(o.expectedFingerprint),
