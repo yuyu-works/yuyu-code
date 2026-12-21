@@ -2126,8 +2126,8 @@ interface Live {
   lastCompletedRequest: SessionLastRequest | null
   /** The agent that asked for this session to be archived once its running turn ends. */
   archiveAfterTurn: string | null
-  /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
-  sendNext: boolean
+  /** Send now reserves this prompt through turn cleanup, compaction and deferred dispatch. */
+  sendNext: string | null
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
@@ -13187,6 +13187,10 @@ export class SessionManager {
   }
 
   private update(live: Live, changes: Partial<SessionView>): void {
+    const selected = live.sendNext
+    if (selected && changes.queue && !changes.queue.some((item) => item.id === selected)) {
+      live.sendNext = null
+    }
     const prevStatus = live.thread.session.status
     if (changes.error) live.errorSeen = this.inFront(live.id)
     // 轮次执行期间若出现报错或进入等待审批，立即取消本轮结束保持已读的预约。
@@ -15276,7 +15280,7 @@ export class SessionManager {
       lastBreakdown: null,
       lastCompletedRequest: null,
       archiveAfterTurn: null,
-      sendNext: false,
+      sendNext: null,
       sendNextInterSession: false,
       pendingInterSession: record.pendingInterSession ? [...record.pendingInterSession] : [],
       interSessionTimer: null,
@@ -23390,7 +23394,7 @@ export class SessionManager {
       if (turn && !cut) {
         // The user had stopped it, so it ends stopped rather than cut short. The session closes
         // with its agent, so a prompt Send now chose waits first in the paused queue.
-        live.sendNext = false
+        live.sendNext = null
         live.sendNextInterSession = false
         this.endTurn(live, turn, 'cancelled', null)
       } else if (turn) {
@@ -29898,14 +29902,13 @@ export class SessionManager {
       beforeItemId === null ? queue.length : queue.findIndex((item) => item.id === beforeItemId)
     if (from < 0 || before < 0 || before === from || before === from + 1) return { moved: false }
 
-    // Send now reserves the head until cancellation or compaction finishes. A steer can
-    // also be delivering a non-head prompt. Neither may be displaced by another move.
+    // A send or steer can reserve a prompt until it leaves the queue, even between turns.
     const to = before > from ? before - 1 : before
     const start = Math.min(from, to)
-    if (start === 0 && (live.sendNext || live.turn?.autoCompact?.chosen)) return { moved: false }
     const steering = this.steeringInFlightOf(live)
     for (let i = start; i <= Math.max(from, to); i++) {
-      if (steering.has(queue[i]!.id)) return { moved: false }
+      const id = queue[i]!.id
+      if (id === live.sendNext || steering.has(id)) return { moved: false }
     }
 
     const next = [...queue]
@@ -29918,17 +29921,17 @@ export class SessionManager {
     try {
       if (await live.queueMoveWrite) return { moved: true }
 
-      // Undo only our move. A prompt may have been sent, added or withdrawn during the write.
+      // Both neighbors may have disappeared, and undo creates a fresh object with the same ID.
+      // Restore surviving prompts in their original order, leaving new arrivals in their slots.
       const current = live.thread.session.queue
-      const item = queue[from]!
-      if (this.isLiveCurrent(sessionId, live) && current.includes(item)) {
-        const restored = current.filter((entry) => entry !== item)
-        const index = restoreQueueIndex(restored, {
-          index: from,
-          beforeId: queue[from + 1]?.id ?? null,
-          afterId: queue[from - 1]?.id ?? null,
-        })
-        restored.splice(index, 0, item)
+      if (this.isLiveCurrent(sessionId, live)) {
+        const byId = new Map(current.map((item) => [item.id, item]))
+        const surviving = queue.filter((item) => byId.has(item.id))
+        const originalIds = new Set(surviving.map((item) => item.id))
+        let index = 0
+        const restored = current.map((item) =>
+          originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
+        )
         this.update(live, { queue: restored })
         this.persist(live)
         this.touch(live.id)
@@ -30318,11 +30321,11 @@ export class SessionManager {
       ) {
         return 'queued'
       }
-      live.sendNext = true
+      live.sendNext = itemId
       try {
         await this.cancel(live.id)
       } catch (error) {
-        live.sendNext = false
+        if (live.sendNext === itemId) live.sendNext = null
         throw error
       }
       return 'interrupted'
@@ -30333,12 +30336,12 @@ export class SessionManager {
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
     this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
     this.persist(live)
-    live.sendNext = true
+    live.sendNext = itemId
     try {
       await this.cancel(live.id)
     } catch (error) {
       // The stop did not go out, so the turn's end pauses the queue as before.
-      live.sendNext = false
+      if (live.sendNext === itemId) live.sendNext = null
       throw error
     }
     return 'interrupted'
@@ -30395,15 +30398,26 @@ export class SessionManager {
     ) {
       return
     }
-    const { status, queue, queuePaused } = live.thread.session
+    const { status, queue: waiting, queuePaused } = live.thread.session
     if (
-      queue.length === 0 ||
+      waiting.length === 0 ||
       (queuePaused && !chosen) ||
       !canSend(status) ||
       this.waitsForWorktree(live)
     ) {
       return
     }
+    // A withdrawal cancels Send now. Never let a deferred callback select a replacement.
+    if (chosen && !live.sendNext) {
+      this.pauseQueue(live)
+      this.touch(live.id)
+      return
+    }
+    const selected = live.sendNext && waiting.find((item) => item.id === live.sendNext)
+    const queue =
+      selected && waiting[0] !== selected
+        ? [selected, ...waiting.filter((item) => item !== selected)]
+        : waiting
     // Kettu's own messages that are no longer due, such as a reminder for a step that reported
     // meanwhile, are dropped as their turn comes.
     const start = queue.findIndex((item) => live.kettuQueued.get(item.id)?.due?.() !== false)
@@ -30458,6 +30472,7 @@ export class SessionManager {
   }
 
   private pauseQueue(live: Live): void {
+    live.sendNext = null
     if (live.thread.session.queue.length > 0) this.update(live, { queuePaused: true })
   }
 
@@ -33879,7 +33894,7 @@ export class SessionManager {
     this.disarmModelWait(turn)
     if (live.turn === turn) live.turn = null
     this.releaseUpdateAutoResumeSlot(live.id)
-    live.sendNext = false
+    if (stopReason !== 'cancelled' && stopReason !== 'end_turn') live.sendNext = null
     live.sendNextInterSession = false
     if (turn.attachments.length > 0) void this.deps.attachments?.release(turn.attachments)
     turn.attachments = []
@@ -34471,7 +34486,8 @@ export class SessionManager {
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
-    const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
+    const chosen =
+      live.sendNext !== null && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
       live.sendNextInterSession && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const now = this.now()
@@ -35204,7 +35220,7 @@ export class SessionManager {
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
       this.syncIdleRelease()
-      live.sendNext = false
+      live.sendNext = null
       live.sendNextInterSession = false
       this.endTurn(live, turn, 'cancelled', null)
       this.convergeSubagentsOnProcessExit(live)
@@ -44428,7 +44444,7 @@ export class SessionManager {
     const interCount = live.pendingInterSession.length
     const heldCount = live.heldFirst ? 1 : 0
     const cleared = queueCount + interCount + heldCount
-    live.sendNext = false
+    live.sendNext = null
     live.sendNextInterSession = false
     live.heldFirst = null
     if (live.interSessionTimer) {
