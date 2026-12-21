@@ -1369,6 +1369,15 @@
   },
   "advanced": {
     "proxy": {
+      "test": {
+        "button": "测试",
+        "testing": "正在测试代理连接…",
+        "reachable": "代理连接成功。",
+        "auth": "代理认证失败，请检查用户名和密码。",
+        "unreachable": "无法连接，请检查代理能否访问 example.com。",
+        "timeout": "代理连接超时，请重试。",
+        "invalid": "请输入有效的代理地址。"
+      },
       "name": "代理",
       "description": "用于智能体、npx 和更新。",
       "keywords": "代理 网络 浏览器 内置浏览器 环境变量 系统代理 proxy http https network browser system environment",

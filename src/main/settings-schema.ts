@@ -837,9 +837,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function checkProxy(
   value: unknown,
   path: string,
-  options: { rejectSocksCredentials?: boolean } = {},
+  options: { fromDisk?: boolean } = {},
 ): string | null {
-  const { rejectSocksCredentials = true } = options
+  const { fromDisk = false } = options
   if (!isRecord(value)) return `"${path}" must be an object`
   if (value.mode === 'environment' || value.mode === 'off') {
     const extra = Object.keys(value).find((key) => key !== 'mode')
@@ -855,9 +855,9 @@ function checkProxy(
   if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
     return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
   }
-  const urlIssue = checkCustomProxyUrl(value.url)
+  const urlIssue = checkCustomProxyUrl(value.url, options)
   if (urlIssue === 'socks-credentials') {
-    if (rejectSocksCredentials) {
+    if (!fromDisk) {
       return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, environment/system proxy, or a local unauthenticated SOCKS bridge.`
     }
   } else if (urlIssue === 'invalid') {
@@ -876,9 +876,9 @@ function checkProxy(
 function checkBrowserProxy(
   value: unknown,
   path: string,
-  options: { rejectSocksCredentials?: boolean } = {},
+  options: { fromDisk?: boolean } = {},
 ): string | null {
-  const { rejectSocksCredentials = true } = options
+  const { fromDisk = false } = options
   if (!isRecord(value)) return `"${path}" must be an object`
   if (value.mode === 'follow' || value.mode === 'direct') {
     const extra = Object.keys(value).find((key) => key !== 'mode')
@@ -892,9 +892,9 @@ function checkBrowserProxy(
   if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
     return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
   }
-  const urlIssue = checkCustomProxyUrl(value.url)
+  const urlIssue = checkCustomProxyUrl(value.url, options)
   if (urlIssue === 'socks-credentials') {
-    if (rejectSocksCredentials) {
+    if (!fromDisk) {
       return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge.`
     }
   } else if (urlIssue === 'invalid') {
@@ -910,7 +910,7 @@ function checkBrowserProxy(
 function checkAgentProxy(
   value: unknown,
   path: string,
-  options: { rejectSocksCredentials?: boolean } = {},
+  options: { fromDisk?: boolean } = {},
 ): string | null {
   return checkBrowserProxy(value, path, options)
 }
@@ -3046,7 +3046,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       if (section === 'browser' && key === 'proxy') {
         // 与顶层代理一致，宽容读取磁盘上历史/手工写入的带账密 SOCKS 配置以便界面提示引导修复。
         const problem = checkBrowserProxy(value[key], 'browser.proxy', {
-          rejectSocksCredentials: false,
+          fromDisk: true,
         })
         if (problem) problems.push(problem)
         else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings)
@@ -3161,7 +3161,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   }
   if (raw.proxy !== undefined) {
     // 兼容历史已写入磁盘的带账密 SOCKS 代理，避免静默清空掩盖问题，由界面与主进程清晰提示引导修复。
-    const problem = checkProxy(raw.proxy, 'proxy', { rejectSocksCredentials: false })
+    const problem = checkProxy(raw.proxy, 'proxy', { fromDisk: true })
     if (problem) problems.push(problem)
     else settings.proxy = normalizeProxy(raw.proxy as ProxySettings)
   }
@@ -3640,7 +3640,7 @@ function readAgentProxies(raw: unknown, problems: string[]): SettingsFile['agent
       problems.push(`"agentProxies.${id}" is not an agent id`)
       continue
     }
-    const problem = checkAgentProxy(entry, `agentProxies.${id}`, { rejectSocksCredentials: false })
+    const problem = checkAgentProxy(entry, `agentProxies.${id}`, { fromDisk: true })
     if (problem) {
       problems.push(problem)
       continue

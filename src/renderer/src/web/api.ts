@@ -821,6 +821,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     settings: {
       get: () => settings.get(),
+      testProxy: () => unsupported('test a desktop proxy'),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
       addAgent: (harnessId, name, folder, options) =>
