@@ -2095,3 +2095,50 @@ test('Own relay pairing preserves the self-hosted route without cloud URLs', asy
     assert.equal(isOwnRelay(added.host.relay, MAIN), true);
   }
 });
+
+test('desktop token exchange is separate from ordinary relay credentials and never persisted', async () => {
+  const f = sessionFixture();
+  await f.login();
+  const ordinary = await f.session.relayToken();
+  const before = f.vault.value;
+  const expiresAt = f.now + 50000;
+  f.respond = async () => ({ status: 200, body: JSON.stringify({
+    token: 'kr1.main', expiresAt, nodeTokens: {
+      good: { token: 'kr2.for-good', expiresAt },
+      main: { token: 'kr2.not-main', expiresAt },
+      leaked: { token: 'kr1.wrong-kind', expiresAt },
+      expired: { token: 'kr2.old', expiresAt: f.now },
+      malformed: { token: 'kr2.bad', expiresAt: String(expiresAt) },
+    },
+  }) });
+  const batch = await f.session.rdRelayToken();
+  const request = f.requests.at(-1);
+  assert.equal(request.path, '/api/v1/relay/token?rd=1');
+  assert.equal(request.method, 'POST');
+  assert.match(request.headers.Authorization, /^Bearer access-/);
+  assert.equal(batch.token, 'kr1.main');
+  assert.equal(batch.expiresAtMs, expiresAt);
+  assert.deepEqual([...batch.nodeTokens], [['good', { token: 'kr2.for-good', expiresAtMs: expiresAt }]]);
+  assert.equal(await f.session.relayToken(), ordinary);
+  assert.equal(f.vault.value, before);
+  f.respond = async () => ({ status: 200, body: JSON.stringify({ token: 'access-not-main', expiresAt }) });
+  assert.equal(await f.session.rdRelayToken(), null);
+});
+
+test('a pending desktop token exchange cannot outlive a sign-out', async () => {
+  const f = sessionFixture();
+  await f.login();
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  f.respond = async path => {
+    if (!path.endsWith('?rd=1')) return { status: 200, body: '{}' };
+    started.resolve();
+    return gate.promise;
+  };
+  const pending = f.session.rdRelayToken();
+  await started.promise;
+  await f.session.signOut();
+  gate.resolve({ status: 200, body: JSON.stringify({ token: 'kr1.stale', expiresAt: f.now + 50000 }) });
+  assert.equal(await pending, null);
+  assert.equal(await f.session.rdRelayToken(), null);
+});

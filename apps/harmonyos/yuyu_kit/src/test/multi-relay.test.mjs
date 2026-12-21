@@ -543,27 +543,22 @@ test('HostLink stays on fallback tier during 60s anti-flap cooldown and auto-fai
 });
 
 // ---------------------------------------------------------------------------
-// 6. Remote Desktop QoS Relay Filtering (strictly excludes community & main)
+// 6. Ordinary relay filtering for desktop traffic
 // ---------------------------------------------------------------------------
 
-test('Remote Desktop QoS policy allows only own & official relays and strictly excludes community & main', () => {
+test('RD node policy blocks every ordinary cloud endpoint and requires an explicit owner', () => {
   assert.equal(isRemoteDesktopRelayAllowed(true, 'community'), true);
-  assert.equal(isRemoteDesktopRelayAllowed(false, 'official'), true);
+  assert.equal(isRemoteDesktopRelayAllowed(false, 'official'), false);
   assert.equal(isRemoteDesktopRelayAllowed(false, 'community'), false);
   assert.equal(isRemoteDesktopRelayAllowed(false, 'main'), false);
-
-  const cloudGroupOf = (origin) => {
-    if (origin === RELAY_URL) return 'main';
-    if (origin === 'https://hk.yuyu-code-relay.anzhiyu.com') return 'official';
-    return 'community';
-  };
+  const own = { origin: 'https://nas.example:7443', sendsToken: false, own: true };
   const filtered = filterRemoteDesktopRelays([
-    { origin: 'https://nas.example:7443', sendsToken: false },
-    { origin: 'https://sg.yuyu-code-relay.anzhiyu.com', sendsToken: true },
-    { origin: 'https://hk.yuyu-code-relay.anzhiyu.com', sendsToken: true },
+    own, { origin: 'https://unknown.invalid', sendsToken: false },
+    { origin: 'https://sponsor.invalid', sendsToken: true },
+    { origin: 'https://official.invalid', sendsToken: true },
     { origin: RELAY_URL, sendsToken: true },
-  ], cloudGroupOf);
-  assert.deepEqual(filtered.map((e) => e.origin), ['https://nas.example:7443', 'https://hk.yuyu-code-relay.anzhiyu.com']);
+  ], origin => origin === RELAY_URL ? 'main' : origin === 'https://official.invalid' ? 'official' : 'community');
+  assert.deepEqual(filtered, [own]);
 });
 
 // ---------------------------------------------------------------------------
@@ -677,7 +672,7 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
   });
   assert.deepEqual(proEntries.map((e) => [e.slot, e.rank, e.supportsRemoteDesktop]), [
     ['own:nas', 1, true],
-    ['official', 2, true],
+    ['official', 2, false],
     ['community', 3, false],
   ]);
 
@@ -697,10 +692,10 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
   assert.equal(freeEntries[0].enabled, false);
   assert.equal(freeEntries[1].rank, 1);
 
-  // Route preview skips community for Remote Desktop
+  // Dedicated nodes are not ordinary cloud slots, even for paid accounts.
   const preview = buildRoutePreview(proEntries, 'priority');
   assert.deepEqual(preview.normal.map((s) => s.slot), ['own:nas', 'official', 'community']);
-  assert.deepEqual(preview.remoteDesktop.map((s) => s.slot), ['own:nas', 'official']);
+  assert.deepEqual(preview.remoteDesktop.map((s) => s.slot), ['own:nas']);
   assert.equal(preview.skippedCommunityForRd, true);
 
   // Reorder & offline warning
@@ -760,7 +755,7 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
   assert.equal(activeRoute.primarySlot.slot, 'own:https://nas.example:7443');
 
   const rdPath = hostRemoteDesktopPath(hostSummary, hostRelay, cloudRows, ownRows);
-  assert.deepEqual(rdPath.relayFallbacks.map((r) => r.slot), ['own:https://nas.example:7443', 'official']);
+  assert.deepEqual(rdPath.relayFallbacks.map((r) => r.slot), ['own:https://nas.example:7443']);
   assert.equal(rdPath.skipsCommunity, true);
   assert.equal(rdPath.directOrP2pOnly, false);
 

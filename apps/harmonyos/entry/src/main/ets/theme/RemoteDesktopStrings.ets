@@ -1,4 +1,25 @@
 export interface DesktopStrings {
+  rdAsk: string;
+  rdPrivacy: string;
+  rdAllow: string;
+  rdDecline: string;
+  rdVia: string;
+  rdBusy: string;
+  rdLimit: string;
+  rdSignIn: string;
+  rdHostSignIn: string;
+  rdMismatch: string;
+  rdUpdate: string;
+  rdPolicy: string;
+  rdHostPolicy: string;
+  rdUnavailable: string;
+  rdFailed: string;
+  rdDeclined: string;
+  rdOfficialOnly: string;
+  rdDisable: string;
+  rdBadge: string;
+  rdHint: string;
+  rdNode: string;
   title: string;
   entry: string;
   offline: string;
@@ -57,6 +78,27 @@ export interface DesktopStrings {
 }
 
 const EN_DESKTOP: DesktopStrings = {
+  rdAsk: 'Use %s for Remote Desktop?',
+  rdPrivacy: 'This sponsor node can see your network address, connection time and traffic volume. It cannot read your end-to-end encrypted desktop. Turn on “Official nodes only” in Connection settings to disable this route.',
+  rdAllow: 'Allow this time',
+  rdDecline: 'Cancel',
+  rdVia: 'Video via %s',
+  rdBusy: '%s has no video bandwidth available. Try again later.',
+  rdLimit: 'This account is already watching %s desktops on this node. Close one and try again.',
+  rdSignIn: 'Sign in on this device. Free accounts can use desktop nodes.',
+  rdHostSignIn: 'Sign in to the same account on the computer.',
+  rdMismatch: 'Check that both devices use the same account and still have access.',
+  rdUpdate: 'Update the computer app to use desktop nodes.',
+  rdPolicy: 'Check cloud relay, “Official nodes only” and the relay policy for this computer.',
+  rdHostPolicy: 'This computer does not allow sponsor nodes. Check its relay settings.',
+  rdUnavailable: 'No desktop node is currently available.',
+  rdFailed: 'Could not connect to %s. Try again later.',
+  rdDeclined: 'You declined the sponsor route for this session.',
+  rdOfficialOnly: 'Official nodes only',
+  rdDisable: 'Do not use sponsor nodes for Remote Desktop. This ends active sponsor routes.',
+  rdBadge: 'Sponsor · Remote Desktop',
+  rdHint: 'Available to signed-in users when direct and P2P connections fail.',
+  rdNode: 'Eligible desktop node',
   title: 'Remote Desktop',
   entry: 'View and control this computer',
   offline: 'Reconnect to this computer before opening its desktop.',
@@ -115,6 +157,27 @@ const EN_DESKTOP: DesktopStrings = {
 };
 
 const ZH_DESKTOP: DesktopStrings = {
+  rdAsk: '经「%s」转发画面？',
+  rdPrivacy: '赞助节点能看到连接地址、时间和流量，看不到端到端加密的画面。可在连接设置中打开「只用官方节点」停用这条路线。',
+  rdAllow: '仅本次允许',
+  rdDecline: '取消',
+  rdVia: '画面经 %s',
+  rdBusy: '%s 的画面带宽已满，请稍后重试。',
+  rdLimit: '这个账号在此节点已同时观看 %s 路远程桌面。请先关闭一路再试。',
+  rdSignIn: '请先在这台设备上登录。免费账号也能使用画面节点。',
+  rdHostSignIn: '请在被控电脑上登录同一个账号。',
+  rdMismatch: '请核对两端是否使用同一账号，且仍有访问权限。',
+  rdUpdate: '请更新电脑端，才能通过节点看画面。',
+  rdPolicy: '请检查云中继、「只用官方节点」和这台电脑的中继设置。',
+  rdHostPolicy: '被控电脑未允许赞助节点，请在电脑上检查中继设置。',
+  rdUnavailable: '当前没有可传画面的节点。',
+  rdFailed: '连接 %s 失败，请稍后重试。',
+  rdDeclined: '本次未允许经赞助节点转发画面。',
+  rdOfficialOnly: '只用官方节点',
+  rdDisable: '不经赞助节点传画面。开启后会断开正在使用赞助节点的远程桌面。',
+  rdBadge: '赞助 · 可传远程桌面',
+  rdHint: '直连和 P2P 失败后使用，登录即可。',
+  rdNode: '获批画面节点',
   title: '远程桌面',
   entry: '查看和控制这台电脑',
   offline: '请先重新连接这台电脑，再打开远程桌面。',

@@ -139,6 +139,21 @@ export interface AccountRelayToken {
   relayGroups?: RelayGroup[];
 }
 
+export interface RdCredential {
+  token: string;
+  expiresAtMs: number;
+}
+
+export interface RdCredentialSet extends RdCredential {
+  nodeTokens: Map<string, RdCredential>;
+}
+
+interface RdTokenResponse {
+  token: string;
+  expiresAt: number;
+  nodeTokens?: Record<string, AccountRelayToken>;
+}
+
 interface RelayTokenResponse {
   token: string;
   expiresAt: number;
@@ -499,6 +514,27 @@ export class AccountService {
       normalized.relayGroups = reading.relayGroups;
     }
     return normalized;
+  }
+
+  // A dedicated exchange never populates the ordinary relay credential cache.
+  async rdRelayToken(accessToken: string): Promise<RdCredentialSet> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
+    const raw = JSON.parse(await this.send('/api/v1/relay/token?rd=1', 'POST', headers, '')) as RdTokenResponse;
+    const now = this.now();
+    if (!raw || !nonempty(raw.token) || !raw.token.startsWith('kr1.') || raw.token.length > 4096 ||
+      !count(raw.expiresAt) || raw.expiresAt <= now) throw new AccountError('service');
+    const nodes = new Map<string, RdCredential>();
+    if (raw.nodeTokens && typeof raw.nodeTokens === 'object' && !Array.isArray(raw.nodeTokens)) {
+      for (const id of Object.keys(raw.nodeTokens)) {
+        if (nodes.size >= 48) break;
+        const item = raw.nodeTokens[id];
+        if (id !== 'main' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && item && nonempty(item.token) &&
+          item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt) && item.expiresAt > now) {
+          nodes.set(id, { token: item.token, expiresAtMs: item.expiresAt });
+        }
+      }
+    }
+    return { token: raw.token, expiresAtMs: raw.expiresAt, nodeTokens: nodes };
   }
 
   async relayToken(accessToken: string): Promise<AccountRelayToken> {
@@ -979,6 +1015,10 @@ export class AccountSession {
         refused = access;
       }
     }
+  }
+
+  async rdRelayToken(): Promise<RdCredentialSet | null> {
+    return this.authorized((token: string): Promise<RdCredentialSet> => this.service.rdRelayToken(token));
   }
 
   get hasRelayToken(): boolean {

@@ -7,6 +7,8 @@
 
 import {
   AccountViewState,
+  localizedRegionName,
+  RdNode,
   groupClientCloudRelays,
   GroupedCloudRelayNodes,
   initialAccountState,
@@ -20,6 +22,7 @@ import {
   sanitizeOfficialRegionLabel,
 } from '@yuyu/kit';
 import type { HostSummary } from '@yuyu/kit';
+import { desktopStrings } from '../theme/RemoteDesktopStrings';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import {
   emptyRelaySnapshot,
@@ -227,6 +230,34 @@ export struct ConnectionSettings {
     return row.rtt !== null ? `${base} · ${row.rtt} ms` : base;
   }
 
+  @Builder
+  private DesktopNodes() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        Column({ space: 4 }) {
+          Text(desktopStrings(this.strings.language).rdOfficialOnly)
+            .fontSize(scaledFont(15.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          Text(desktopStrings(this.strings.language).rdDisable)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+        Toggle({ type: ToggleType.Switch, isOn: this.regions.officialOnly })
+          .selectedColor(this.palette.switchOn)
+          .onChange((value: boolean): void => relayRegions.setOfficialOnly(value));
+      }.width('100%');
+      if (!this.regions.officialOnly && this.regions.rdNodes.length > 0) {
+        ForEach(this.regions.rdNodes, (node: RdNode) => {
+          Row({ space: 8 }) {
+            Text(localizedRegionName(node.name, node.names, this.strings.language))
+              .fontSize(14).fontColor(this.palette.ink).layoutWeight(1)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.control);
+          }.width('100%');
+        }, (node: RdNode): string => node.id + JSON.stringify(node.names) + node.name);
+        Text(desktopStrings(this.strings.language).rdHint).fontSize(13).fontColor(this.palette.ink2);
+      }
+    }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 }).alignItems(HorizontalAlign.Start);
+  }
+
   private isOfficialEnabled(): boolean {
     return this.account.status === 'signedIn' && this.regions.relayOn;
   }
@@ -277,6 +308,10 @@ export struct ConnectionSettings {
               .strokeWidth(0.5)
               .margin({ left: 50 });
 
+            if (this.regions.relayOn) {
+              this.DesktopNodes();
+              Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+            }
             // Compact summary row for official relay region preference (taps into pure-official modal).
             Row({ space: 12 }) {
               Stack() {

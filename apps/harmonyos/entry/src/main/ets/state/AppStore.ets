@@ -8609,6 +8609,10 @@ export class AppStore {
           }
           return;
         }
+        if (value['type'] === 'relay.sponsors') {
+          if (this.connections.get(id) === link) void relayRegions.adoptHostSponsors(value);
+          return;
+        }
         if (value['type'] === 'relay.regions') {
           const relayHostId = this.savedHosts.get(id)?.relay?.id;
           if (relayHostId !== undefined) {

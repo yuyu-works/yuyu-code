@@ -1,3 +1,4 @@
+import { desktopStrings } from '../theme/RemoteDesktopStrings';
 // Paired computers (hosts) management page modeled after Kettu for iOS (HostsView.swift):
 // Online and Offline grouped hairline cards, OS system tiles, live connection route & session
 // activity, optional load bars, subtle per-host actions & detail sheet, and Add a computer.
@@ -736,7 +737,8 @@ export struct HostsView {
     const live = typeof relayRegions.hostRelayStatus === 'function'
       ? relayRegions.hostRelayStatus(host.id)
       : null;
-    return hostRemoteDesktopPath(host, relay, this.regions.rows, this.regions.ownRows, live);
+    const eligible = !!relay && this.regions.rdNodes.length > 0 && relayRegions.allowsRdRelay(host.id, relay);
+    return hostRemoteDesktopPath(host, relay, this.regions.rows, this.regions.ownRows, live, eligible);
   }
 
   private hostRouteUiFor(host: HostSummary): HostRelayPreferenceUi {
@@ -774,6 +776,7 @@ export struct HostsView {
     for (let i = 0; i < rd.relayFallbacks.length; i++) {
       labels.push(this.chainItemShortLabel(rd.relayFallbacks[i]));
     }
+    if (rd.desktopNode) labels.push(desktopStrings(this.strings.language).rdNode);
     return c.routeRdViaRelays.replace('%s', labels.join(' → '));
   }
 

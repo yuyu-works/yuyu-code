@@ -7,6 +7,7 @@ on:
     branches: [dev, main]
     paths:
       - apps/harmonyos/**
+      - src/shared/remote/rd-relay-vectors.json
       - .github/workflows/harmonyos.yml
       - tools/yuyu/harmonyos-strings.mjs
       - tools/yuyu/ios-strings.mjs
@@ -21,6 +22,7 @@ on:
     branches: [dev]
     paths:
       - apps/harmonyos/**
+      - src/shared/remote/rd-relay-vectors.json
       - .github/workflows/harmonyos.yml
       - tools/yuyu/harmonyos-strings.mjs
       - tools/yuyu/ios-strings.mjs

@@ -1,3 +1,4 @@
+import { desktopStrings } from '../theme/RemoteDesktopStrings';
 // Full Computer / Host hub page (1:1 port of Kettu/Hosts/HostView.swift):
 // - OS mark + connection status + host rename sheet
 // - Live Diagnostics banners (recording timer + debug mode)
@@ -342,7 +343,8 @@ export struct HostViewPage {
     const live = typeof relayRegions.hostRelayStatus === 'function'
       ? relayRegions.hostRelayStatus(h.id)
       : null;
-    return hostRemoteDesktopPath(h, relay, this.regions.rows, this.regions.ownRows, live);
+    const eligible = !!relay && this.regions.rdNodes.length > 0 && relayRegions.allowsRdRelay(h.id, relay);
+    return hostRemoteDesktopPath(h, relay, this.regions.rows, this.regions.ownRows, live, eligible);
   }
 
   private routeUi(): HostRelayPreferenceUi {
@@ -376,6 +378,7 @@ export struct HostViewPage {
     for (let i = 0; i < rd.relayFallbacks.length; i++) {
       labels.push(this.chainItemLabel(rd.relayFallbacks[i]));
     }
+    if (rd.desktopNode) labels.push(desktopStrings(this.strings.language).rdNode);
     return c.routeRdViaRelays.replace('%s', labels.join(' → '));
   }
 

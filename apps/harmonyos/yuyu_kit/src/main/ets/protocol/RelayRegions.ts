@@ -846,41 +846,25 @@ export function relaySlotTierIndex(
   return idx >= 0 ? idx : order.length;
 }
 
-/**
- * Remote Desktop cross-network QoS policy:
- * Direct / SSH -> P2P NAT Traversal -> allowed relays in effective chain order
- * (self-hosted own relays and paid official relays ONLY; strictly excludes community and main).
- */
-export function isRemoteDesktopRelayAllowed(isOwn: boolean, cloudGroup: RelayGroup | 'main'): boolean {
-  if (isOwn) {
-    return true;
-  }
-  return cloudGroup === 'official';
+// A desktop node uses a separate authenticated socket, never an ordinary cloud endpoint.
+export function isRemoteDesktopRelayAllowed(isOwn: boolean, _cloudGroup: RelayGroup | 'main'): boolean {
+  return isOwn;
 }
 
 export interface RemoteDesktopCandidateLike {
   origin: string;
   sendsToken: boolean;
+  own?: boolean;
 }
 
-/** Filters an ordered relay candidate list down to Remote Desktop allowed relays only (own & official). */
+/** Only explicitly self-hosted routes may carry desktop frames on the ordinary path. */
 export function filterRemoteDesktopRelays<T extends RemoteDesktopCandidateLike>(
   endpoints: ReadonlyArray<T>,
-  cloudGroupOf: (origin: string) => RelayGroup | 'main',
+  _cloudGroupOf: (origin: string) => RelayGroup | 'main',
 ): T[] {
-  const out: T[] = [];
-  for (let i = 0; i < endpoints.length; i++) {
-    const ep = endpoints[i];
-    const isOwn = !ep.sendsToken;
-    const group = isOwn ? 'community' : cloudGroupOf(ep.origin);
-    if (isRemoteDesktopRelayAllowed(isOwn, group)) {
-      out.push(ep);
-    }
-  }
-  return out;
+  return endpoints.filter(ep => ep.own === true && ep.sendsToken === false);
 }
 
-/** Everything `rankedEndpoints` combines for one host. */
 export interface RankedEndpointsInput {
   /** The host's regions with the host's leg, in the host's order; null before the host said. */
   hostRegions: HostLegRegion[] | null;
