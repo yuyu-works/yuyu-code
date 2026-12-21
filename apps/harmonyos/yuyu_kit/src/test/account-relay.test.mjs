@@ -931,7 +931,7 @@ function transportPair() {
 
 const HOST_RELAY_ID = 'eh7ddx5bksrgcytl7bkai36se4';
 
-async function discoveryHostFixture({ closeReason = null } = {}) {
+async function discoveryHostFixture({ closeReason = null, bareCloseOnCommit = false } = {}) {
   const crypto = currentCryptoPrimitives();
   const hostKey = await crypto.generateX25519KeyPair();
   const deviceKey = await crypto.generateX25519KeyPair();
@@ -963,6 +963,10 @@ async function discoveryHostFixture({ closeReason = null } = {}) {
     if (value.type === 'pair-commit') {
       if (closeReason !== null) {
         await hostChannel.send({ kind: 'json', value: { type: 'closing', reason: closeReason } });
+        pair.host.close();
+        return;
+      }
+      if (bareCloseOnCommit) {
         pair.host.close();
         return;
       }
@@ -1080,6 +1084,51 @@ test('a closing reason before the nonce fails pairing with its mapped failure', 
   assert.equal(accountClosingFailure('cooling_down'), 'cooling_down');
   assert.equal(accountClosingFailure('rejected'), 'rejected');
   assert.equal(accountClosingFailure('stopping'), 'host_offline');
+});
+
+test('a bare close during account confirmation reports incomplete pairing', async () => {
+  const fixture = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  fixture.deviceTransport.peer.close();
+  await running;
+  assert.deepEqual(steps.at(-1), { kind: 'failed', failure: 'confirmation_incomplete' });
+});
+
+test('a bare close before account confirmation reports void', async () => {
+  const fixture = await discoveryHostFixture({ bareCloseOnCommit: true });
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  await pairing.run();
+  assert.equal(steps.some((step) => step.kind === 'compare'), false);
+  assert.deepEqual(steps.at(-1), { kind: 'failed', failure: 'void' });
+});
+
+test('confirming on a disconnected transport reports incomplete pairing', async () => {
+  const fixture = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  fixture.deviceTransport.send = () => Promise.reject(new Error('Transport closed'));
+  await pairing.confirm(true);
+  await running;
+  assert.equal(steps.some((step) => step.kind === 'compare' && step.matched), false);
+  assert.deepEqual(steps.at(-1), { kind: 'failed', failure: 'confirmation_incomplete' });
 });
 
 test('rejecting the comparison or cancelling ends the pairing without a host', async () => {

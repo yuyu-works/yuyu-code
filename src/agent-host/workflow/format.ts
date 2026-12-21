@@ -3,6 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { isAlias, parseDocument, visit } from 'yaml'
+import en from '@shared/locales/en/host.json'
 import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
@@ -43,26 +44,32 @@ import {
   type WorkflowProblem,
   type WorkflowStep,
 } from '@shared/workflow'
-import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
+import { translate, translateEnglish, type HostMessage } from '../i18n'
 
-// The words to translate for a problem, kept apart so its `message` stays English and plain data.
-const words = new WeakMap<WorkflowProblem, HostMessage>()
+type ProblemKey = NonNullable<WorkflowProblem['code']>
 
 export function fileProblem(
   at: string,
-  key: HostKey,
+  key: ProblemKey,
   params?: HostMessage['params'],
 ): WorkflowProblem {
   const text: HostMessage = params ? { key, params } : { key }
-  const problem = { at, message: translateEnglish(text) }
-  words.set(problem, text)
-  return problem
+  return { at, message: translateEnglish(text), code: key, ...(params ? { params } : {}) }
 }
 
 /** A problem's message in the user's language. */
 export function problemText(problem: WorkflowProblem): string {
-  const text = words.get(problem)
-  return text ? translate(text) : problem.message
+  const { code, params, message } = problem
+  if (typeof code !== 'string' || !code.startsWith('workflowFile.')) return message
+  const name = code.slice('workflowFile.'.length) as keyof typeof en.workflowFile
+  if (!Object.hasOwn(en.workflowFile, name)) return message
+  // Check the catalog before interpolation. A step name can itself contain literal braces.
+  for (const [, key] of en.workflowFile[name].matchAll(/{{\s*([^},\s]+).*?}}/g)) {
+    if (!params || !Object.hasOwn(params, key)) return message
+    const value = params[key]
+    if (typeof value !== 'string' && !Number.isFinite(value)) return message
+  }
+  return translate({ key: code, params })
 }
 
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
@@ -80,7 +87,7 @@ type Data = Record<string, unknown>
 /** Gathers problems while the reader goes on, so one file lists all of them at once. */
 class Problems {
   readonly list: WorkflowProblem[] = []
-  add(at: string, key: HostKey, params?: HostMessage['params']): void {
+  add(at: string, key: ProblemKey, params?: HostMessage['params']): void {
     if (this.list.length < 50) this.list.push(fileProblem(at, key, params))
   }
 }

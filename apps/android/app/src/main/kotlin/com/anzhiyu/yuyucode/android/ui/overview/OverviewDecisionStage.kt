@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
@@ -259,7 +260,8 @@ internal fun OverviewDecisionStage(
         )
     }
 
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates) {
+    val langVersion = LocalLanguageVersion.current
+    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, langVersion) {
         when (item) {
             is OverviewReviewItem.Blocking -> {
                 val route = item.entry.needItem.openRoute(allHostStates)

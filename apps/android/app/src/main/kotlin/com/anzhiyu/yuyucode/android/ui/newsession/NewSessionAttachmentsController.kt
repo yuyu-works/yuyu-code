@@ -18,8 +18,10 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.share.discard
 import com.anzhiyu.yuyucode.android.share.read
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
 import com.anzhiyu.yuyucode.android.ui.composer.EMBED_TEXT_MAX_BYTES
 import com.anzhiyu.yuyucode.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.isTextAttachmentMimeType
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
@@ -54,6 +56,8 @@ internal data class NewSessionPendingAttachment(
 internal data class NewSessionAttachmentsState(
     val items: List<NewSessionPendingAttachment> = emptyList(),
     val processing: Int = 0,
+    val uploadingItems: List<PendingComposerUpload> = emptyList(),
+    val previewUris: Map<String, String> = emptyMap(),
     val errors: List<String> = emptyList(),
 ) {
     val previewAttachments: List<Attachment>
@@ -157,6 +161,19 @@ internal class NewSessionAttachmentsController(
 
     private val importedSharedPaths = LinkedHashSet<String>()
     private val inFlightJobs = LinkedHashSet<Job>()
+    private val completedUploadsLock = Any()
+    private val completedUploads = LinkedHashMap<String, Attachment>()
+
+    /** Returns the staged [Attachment] for an in-flight upload that finished while the viewer was open. */
+    fun completedAttachmentForUpload(localId: String): Attachment? =
+        synchronized(completedUploadsLock) { completedUploads[localId] }
+
+    /** Reads full bytes for a staged attachment on demand from its managed cache file. */
+    suspend fun readPreviewBytes(attachmentId: String): ByteArray {
+        val item = _state.value.items.firstOrNull { it.id == attachmentId }
+            ?: throw IllegalStateException(YuyuStrings.t("This picture can't be read."))
+        return withContext(ioDispatcher) { readSource(item.source).first }
+    }
 
     @Volatile
     private var disposed: Boolean = false
@@ -243,14 +260,32 @@ internal class NewSessionAttachmentsController(
         loads: List<suspend () -> Triple<ByteArray, String, String>>,
         onAdded: () -> Unit = {},
     ) {
-        if (disposed || loads.isEmpty()) return
+        addPickedRequests(
+            requests = loads.map { load -> ComposerAttachmentUploadRequest(load = load) },
+            onAdded = onAdded,
+        )
+    }
+
+    /**
+     * Stages picked attachment requests sequentially while exposing lightweight preview metadata
+     * so images can be opened in the full-screen viewer while still preparing.
+     */
+    fun addPickedRequests(
+        requests: List<ComposerAttachmentUploadRequest>,
+        onAdded: () -> Unit = {},
+    ) {
+        if (disposed || requests.isEmpty()) {
+            requests.forEach { runCatching { it.onFinished() } }
+            return
+        }
         val cur = _state.value
         val plan = planAttachmentBatch(
-            picked = loads,
+            picked = requests,
             existingCount = cur.items.size,
             uploadingCount = cur.processing,
             maxCount = maxCount,
         )
+        requests.drop(plan.accepted.size).forEach { runCatching { it.onFinished() } }
         val initialErrors = listOfNotNull(plan.limitMessage)
         if (plan.accepted.isEmpty()) {
             if (initialErrors.isNotEmpty()) {
@@ -259,9 +294,14 @@ internal class NewSessionAttachmentsController(
             return
         }
 
+        val trackedPending = plan.accepted.mapNotNull { req ->
+            if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
+        }
+        val batchLocalIds = plan.accepted.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
                 processing = it.processing + plan.accepted.size,
+                uploadingItems = it.uploadingItems + trackedPending,
                 errors = initialErrors,
             )
         }
@@ -270,19 +310,29 @@ internal class NewSessionAttachmentsController(
             var addedCount = 0
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = stageSingleLoad(load)
+                for (request in plan.accepted) {
+                    val failure = stageSingleRequest(request)
                     if (failure == null) {
                         addedCount += 1
                     } else {
                         errors += failure
                     }
                     remaining -= 1
-                    _state.update { it.copy(processing = (it.processing - 1).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            processing = (state.processing - 1).coerceAtLeast(0),
+                            uploadingItems = state.uploadingItems.filterNot { it.localId == request.localId },
+                        )
+                    }
                 }
             } finally {
                 if (remaining > 0) {
-                    _state.update { it.copy(processing = (it.processing - remaining).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            processing = (state.processing - remaining).coerceAtLeast(0),
+                            uploadingItems = state.uploadingItems.filterNot { it.localId in batchLocalIds },
+                        )
+                    }
                 }
             }
             if (!disposed) {
@@ -297,7 +347,14 @@ internal class NewSessionAttachmentsController(
         var removed: NewSessionPendingAttachment? = null
         _state.update { cur ->
             removed = cur.items.firstOrNull { it.id == id }
-            if (removed == null) cur else cur.copy(items = cur.items.filterNot { it.id == id })
+            if (removed == null) {
+                cur
+            } else {
+                cur.copy(
+                    items = cur.items.filterNot { it.id == id },
+                    previewUris = cur.previewUris - id,
+                )
+            }
         }
         val item = removed ?: return
         CoroutineScope(SupervisorJob() + ioDispatcher).launch {
@@ -352,7 +409,11 @@ internal class NewSessionAttachmentsController(
         _state.update { cur ->
             val (matched, kept) = cur.items.partition { it.id in sentIds }
             sentItems += matched
-            cur.copy(items = kept, errors = emptyList())
+            cur.copy(
+                items = kept,
+                previewUris = cur.previewUris.filterKeys { it !in sentIds },
+                errors = emptyList(),
+            )
         }
         if (sentItems.isNotEmpty()) {
             withContext(ioDispatcher + NonCancellable) {
@@ -379,11 +440,11 @@ internal class NewSessionAttachmentsController(
         }
     }
 
-    private suspend fun stageSingleLoad(
-        load: suspend () -> Triple<ByteArray, String, String>,
+    private suspend fun stageSingleRequest(
+        request: ComposerAttachmentUploadRequest,
     ): String? {
         return try {
-            val (bytes, mimeType, name) = load()
+            val (bytes, mimeType, name) = request.load()
             val (tempSource, thumb) = withContext(ioDispatcher) {
                 val saved = storage.saveTemp(bytes = bytes, mimeType = mimeType, name = name)
                 val previewThumb = storage.createThumbnail(bytes, mimeType)
@@ -400,12 +461,37 @@ internal class NewSessionAttachmentsController(
                 thumb = thumb,
                 source = tempSource,
             )
-            _state.update { it.copy(items = it.items + staged) }
+            synchronized(completedUploadsLock) {
+                completedUploads[request.localId] = staged.preview
+                while (completedUploads.size > 32) {
+                    val eldest = completedUploads.entries.iterator().next().key
+                    completedUploads.remove(eldest)
+                }
+            }
+            val savedUri = request.previewUri?.takeIf { request.persistPreviewUri && it.isNotBlank() }
+            _state.update { state ->
+                val nextUris = if (savedUri != null) {
+                    state.previewUris + (staged.id to savedUri)
+                } else {
+                    state.previewUris
+                }
+                state.copy(
+                    items = state.items + staged,
+                    previewUris = nextUris,
+                )
+            }
             null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
+        } finally {
+            _state.update { state ->
+                state.copy(
+                    uploadingItems = state.uploadingItems.filterNot { it.localId == request.localId },
+                )
+            }
+            runCatching { request.onFinished() }
         }
     }
 

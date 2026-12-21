@@ -1631,21 +1631,21 @@ private fun AddModelProviderSheet(
                                     onSelect = { authKind = it },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                Text(text = "OpenAI Chat URL", style = YuyuType.facts, color = colors.ink3)
+                                Text(text = YuyuStrings.t("OpenAI Chat base URL"), style = YuyuType.facts, color = colors.ink3)
                                 HostTextField(
                                     value = chatUrl,
                                     onValueChange = { chatUrl = it },
                                     placeholder = "https://api.example.com/v1",
                                     mono = true,
                                 )
-                                Text(text = "Anthropic URL", style = YuyuType.facts, color = colors.ink3)
+                                Text(text = YuyuStrings.t("Anthropic base URL"), style = YuyuType.facts, color = colors.ink3)
                                 HostTextField(
                                     value = anthropicUrl,
                                     onValueChange = { anthropicUrl = it },
                                     placeholder = "https://api.example.com/anthropic",
                                     mono = true,
                                 )
-                                Text(text = "OpenAI Responses URL", style = YuyuType.facts, color = colors.ink3)
+                                Text(text = YuyuStrings.t("OpenAI Responses base URL"), style = YuyuType.facts, color = colors.ink3)
                                 HostTextField(
                                     value = responsesUrl,
                                     onValueChange = { responsesUrl = it },

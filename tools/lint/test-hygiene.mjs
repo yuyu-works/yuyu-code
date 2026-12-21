@@ -66,6 +66,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/overview/auto-failure-localization.test.ts',
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
+  'src/renderer/src/features/session/new-session/start-options.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',

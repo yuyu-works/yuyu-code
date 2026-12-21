@@ -211,7 +211,7 @@ export class RemoteDesktopViewer {
         this.id = session.viewerId;
         // Older hosts can exhaust the encoder window before rd/video opens. Resume clears
         // stale in-flight frames and requests a new picture without extending the deadline.
-        if (!this.streaming()) {
+        if (!this.streaming() && this.frames === 0) {
           this.startupRecovery = setTimeout(() => {
             if (!this.closed && !this.streaming()) this.send(session.pause(false));
           }, 2000);
@@ -360,6 +360,11 @@ export class RemoteDesktopViewer {
     if (this.selecting !== undefined || packet.displayIndex !== this.state.screen) return;
     this.output.video(packet);
     if (this.closed || packet.kind === 'config') return;
+    // The encoder is running even if the decoder has not presented the picture yet.
+    if (this.startupRecovery !== undefined) {
+      clearTimeout(this.startupRecovery);
+      this.startupRecovery = undefined;
+    }
     const codec = packet.kind === 'jpeg' ? 'JPEG' : 'H.264';
     const changed = this.state.codec !== codec || this.state.cursorIncluded !== packet.cursorIncluded;
     this.state.codec = codec;

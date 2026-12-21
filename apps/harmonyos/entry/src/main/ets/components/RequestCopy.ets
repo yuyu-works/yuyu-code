@@ -20,6 +20,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings';
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeadline, extensionChangeInboxKindLabel } from '../yuyu/YuyuExtensionChangeText';
@@ -216,7 +217,8 @@ export function openRequestHeadline(
       return card?.title ?? card?.workflowName ?? (lang === 'zh-CN' ? '工作流建议' : 'Workflow suggestion');
     }
     case 'genui': {
-      return req.entry?.genUi?.title ?? (lang === 'zh-CN' ? '等待你的操作' : 'Needs your input');
+      const title = req.entry?.genUi?.title ?? '';
+      return title.length > 0 ? title : yuyuUiCopy(lang).genUiFallbackTitle;
     }
     case 'decision': {
       const d = decisionEntryOf(req.entry);

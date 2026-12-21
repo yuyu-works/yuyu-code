@@ -698,6 +698,10 @@ export interface ThreadEntry {
   durationMs?: number;
   turnUsed?: number;
   severity?: 'info' | 'warning' | 'error';
+  noticeTitle?: string;
+  noticeDescription?: string;
+  noticeCause?: string;
+  noticeAfter?: string;
   images?: string[];
   imageBlobs?: ImageBlobRef[];
   attachments?: AttachmentRecord[];

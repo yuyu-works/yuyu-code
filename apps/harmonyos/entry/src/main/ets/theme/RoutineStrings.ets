@@ -360,7 +360,7 @@ const ZH_ROUTINE: RoutineCopy = {
   fieldComputer: '电脑',
   fieldProject: '项目',
   fieldNoProject: '不绑定项目',
-  fieldAgent: 'Agent',
+  fieldAgent: '智能体',
   fieldModel: '模型',
   fieldEffort: '思考强度',
   fieldDefault: '默认',

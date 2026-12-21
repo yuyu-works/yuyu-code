@@ -2422,6 +2422,7 @@ fun ImageViewerDialog(
     startIndex: Int = 0,
     title: String? = null,
     onShare: ((bytes: ByteArray, mimeType: String?) -> Unit)? = null,
+    onCurrentImageChange: ((String?) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     if (images.isEmpty()) return
@@ -2434,19 +2435,23 @@ fun ImageViewerDialog(
     val currentImageId = current?.id
     var currentPageZoomed by remember { mutableStateOf(false) }
     var dismissProgress by remember { mutableFloatStateOf(0f) }
+    val latestOnCurrentImageChange by rememberUpdatedState(onCurrentImageChange)
 
     // Keep the pager anchored to the same stable image ID when background thread updates alter the list.
     val imageIds = remember(images) { images.map { it.id } }
+    var syncedImageIds by remember { mutableStateOf(imageIds) }
     LaunchedEffect(imageIds) {
         val targetIndex = resolveStableViewerPage(images, anchoredImageId, pager.currentPage)
         if (targetIndex != pager.currentPage && targetIndex in images.indices) {
             pager.scrollToPage(targetIndex)
         }
+        syncedImageIds = imageIds
     }
 
     // Reset zoom/dismiss UI chrome only when switching to a genuinely different image, never when
     // background thread updates change `images.size` while the user is zoomed in on the same image.
-    LaunchedEffect(currentImageId) {
+    LaunchedEffect(currentImageId, syncedImageIds) {
+        if (syncedImageIds != imageIds) return@LaunchedEffect
         if (shouldResetViewerPageState(previousImageId, currentImageId)) {
             currentPageZoomed = false
             dismissProgress = 0f
@@ -2454,6 +2459,7 @@ fun ImageViewerDialog(
         previousImageId = currentImageId
         if (currentImageId != null) {
             anchoredImageId = currentImageId
+            latestOnCurrentImageChange?.invoke(currentImageId)
         }
     }
 

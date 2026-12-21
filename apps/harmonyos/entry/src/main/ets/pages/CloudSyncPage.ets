@@ -37,6 +37,7 @@ import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct CloudSyncPage {
@@ -366,7 +367,7 @@ export struct CloudSyncPage {
           .width('100%')
 
         Text(providersThemesStrings(this.lang).syncSasBody
-          .replace('{device}', (syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName))
+          .replace('{device}', (syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName || yuyuUiCopy(this.lang).syncAnotherDevice))
           .fontSize(scaledFont(14, this.textScaleIndex))
           .fontColor(this.palette.ink2)
           .width('100%')
@@ -585,7 +586,7 @@ export struct CloudSyncPage {
                         .fontSize(scaledFont(14.5, this.textScaleIndex))
                         .fontWeight(600)
                         .fontColor(this.palette.ink)
-                      Text((syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName)
+                      Text((syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName || yuyuUiCopy(this.lang).syncAnotherDevice)
                         .fontSize(scaledFont(12.5, this.textScaleIndex))
                         .fontColor(this.palette.ink2)
                     }

@@ -4303,7 +4303,8 @@ private fun CommentThreadRow(
     ) {
         CommentPinBadge(number = number, resolved = thread.isResolved)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val anchorText = remember(thread.anchor) {
+            val langVersion = LocalLanguageVersion.current
+            val anchorText = remember(thread.anchor, langVersion) {
                 val p = thread.anchor.page?.let { it.name ?: YuyuStrings.tf("Page %lld", it.number) }
                 val snippet = thread.anchor.text.takeIf { it.isNotBlank() }?.let { ArtifactComments.snippet(it) }
                 listOfNotNull(p, snippet).joinToString(" › ")
@@ -4857,14 +4858,27 @@ fun sharingFailureText(error: Throwable): String {
         return error.message ?: YuyuStrings.t("Something went wrong. Try again.")
     }
     val text = when (error.reason) {
+        "network" -> "The sharing service could not be reached. Check your connection and try again."
+        "signed_out" -> "Sign in to Kettu to publish."
+        "other_account" -> "This page was published with another account."
         "storage_full" -> "Your Kettu cloud storage is full. Unpublish a page to free space, then try again."
+        "page_too_large" -> "This page is too large to publish to Kettu."
         "taken_down" -> "Kettu took this page down, so it can no longer be updated. Unpublish it to free its space."
         "sharing_suspended" ->
             "Sharing was stopped for this account, so it cannot publish and its pages cannot be opened. If this is a mistake, write to yu@anzhiyu.com."
         "sharing_disabled" -> "Page sharing is closed for now. Try again later."
         "unsupported_file" ->
             "This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again."
-        else -> return error.detailMessage ?: error.reason
+        "rate_limited" -> "Too many publishes in a short time. Try again in a few minutes."
+        "not_found" -> "The page is no longer online. Publish it again."
+        "invalid_token" -> "Cloudflare refused the API token. Check it in Settings › Sharing."
+        "no_subdomain" -> "The account has no workers.dev subdomain. Choose one in Cloudflare's dashboard."
+        "worker_limit" -> "The account already has 100 Workers, the most its plan allows. Unpublish one first."
+        "no_account" -> "Connect a Cloudflare account in Settings › Sharing."
+        "encryption" -> "The system cannot encrypt the API token, so it was not saved."
+        "unavailable" -> "The host did not answer. Try again in a moment."
+        else -> return error.detailMessage?.takeIf { it.isNotBlank() }
+            ?: error.reason.ifBlank { YuyuStrings.t("Something went wrong. Try again.") }
     }
     return YuyuStrings.t(text)
 }

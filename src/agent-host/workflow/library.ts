@@ -1017,7 +1017,7 @@ export class WorkflowLibrary {
       source,
       workflow: read.workflow,
       name: read.workflow?.name ?? read.id,
-      problems: problems.map((problem) => ({ at: problem.at, message: problemText(problem) })),
+      problems: problems.map((problem) => ({ ...problem, message: problemText(problem) })),
       approval,
       hash: read.hash,
       origin: record?.origin ?? null,
