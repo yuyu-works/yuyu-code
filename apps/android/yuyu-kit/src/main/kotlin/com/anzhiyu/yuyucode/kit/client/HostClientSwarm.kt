@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.kit.client
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
@@ -15,9 +14,10 @@ import com.anzhiyu.yuyucode.kit.model.SessionSwarmState
 import com.anzhiyu.yuyucode.kit.model.SwarmBadgeSummary
 import com.anzhiyu.yuyucode.kit.model.SwarmMemberInfo
 import com.anzhiyu.yuyucode.kit.model.SwarmSnapshot
+import com.anzhiyu.yuyucode.kit.model.UserContent
 
 /**
- * Swarm RPC helpers reading from `sessions.snapshot`, `sessions.list`, and `sessions.send`
+ * Swarm RPC helpers built on `sessions.snapshot`, `sessions.list`, and `sessions.queue`
  * (1:1 parity with iOS `HostClient+Swarm.swift`).
  */
 
@@ -109,29 +109,19 @@ suspend fun HostClient.sessionSwarmBadges(): Map<String, SwarmBadgeSummary> {
     return badges
 }
 
-/** Sends a direct message into a swarm member's own session via `sessions.send`. */
+/**
+ * Sends a direct message into a swarm member's own session via `sessions.queue`
+ * (sends immediately when idle, or queues safely behind a running turn without busy conflicts).
+ */
 suspend fun HostClient.sendSwarmDirectMessage(
     memberSessionId: String,
     text: String,
 ) {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
-    send(
-        "sessions.send",
-        buildJsonObject {
-            put("sessionId", memberSessionId)
-            put(
-                "content",
-                JsonArray(
-                    listOf(
-                        buildJsonObject {
-                            put("type", "text")
-                            put("text", trimmed)
-                        },
-                    ),
-                ),
-            )
-        },
+    queue(
+        sessionId = memberSessionId,
+        content = listOf(UserContent.Text(trimmed)),
     )
 }
 

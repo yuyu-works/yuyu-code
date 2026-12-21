@@ -172,6 +172,14 @@ enum class SignInFailure(val rawValue: String) {
 /** `GET /api/v1/me` 解析结果。 */
 data class AccountReading(
     val account: SignedInAccount,
+    /**
+     * True when the response explicitly provided `avatarUrl` and either cleared it (`null` / blank)
+     * or resolved it to a valid HTTP(S) URL. False when `avatarUrl` was omitted or contained an
+     * unparseable/non-HTTP string so profile refresh does not clobber a previously stored avatar.
+     */
+    val avatarUrlAuthoritative: Boolean = true,
+    /** True when the response explicitly included `name` (`null`, empty, or string). */
+    val nameAuthoritative: Boolean = true,
 ) {
     companion object {
         /** 从 `/api/v1/me` JSON 解析账号档案，并将相对头像路径基于 [baseUrl] 转为绝对 URL。 */
@@ -181,6 +189,8 @@ data class AccountReading(
             val email = accountObj.str("email")?.takeIf { it.isNotEmpty() } ?: return null
             val subscription = json.obj("subscription")?.str("status")?.takeIf { it.isNotEmpty() } ?: return null
 
+            val hasNameField = "name" in accountObj
+            val hasAvatarField = "avatarUrl" in accountObj
             val nameElem = accountObj["name"]
             val avatarElem = accountObj["avatarUrl"]
             val nameValid = nameElem == null || nameElem is JsonNull || (nameElem.primOrNull()?.isString == true)
@@ -188,8 +198,9 @@ data class AccountReading(
             if (!nameValid || !avatarValid) return null
 
             val name = accountObj.str("name")?.takeIf { it.isNotEmpty() }
-            val avatarRaw = accountObj.str("avatarUrl")?.takeIf { it.isNotEmpty() }
+            val avatarRaw = accountObj.str("avatarUrl")?.trim()?.takeIf { it.isNotEmpty() }
             val avatarUrl = avatarRaw?.let { resolveUrl(baseUrl, it) }
+            val avatarUrlAuthoritative = hasAvatarField && (avatarRaw == null || avatarUrl != null)
             val relayGroups = parseRelayGroups(json)
 
             return AccountReading(
@@ -200,6 +211,8 @@ data class AccountReading(
                     usage = parseUsage(json.obj("usage")),
                     relayGroups = relayGroups,
                 ),
+                avatarUrlAuthoritative = avatarUrlAuthoritative,
+                nameAuthoritative = hasNameField,
             )
         }
 
@@ -215,7 +228,13 @@ data class AccountReading(
         }
 
         private fun resolveUrl(baseUrl: String, relative: String): String? = try {
-            URI(baseUrl.trimEnd('/') + "/").resolve(relative).toString()
+            val resolved = URI(baseUrl.trimEnd('/') + "/").resolve(relative)
+            val scheme = resolved.scheme?.lowercase()
+            if ((scheme == "https" || scheme == "http") && !resolved.host.isNullOrEmpty() && resolved.rawUserInfo == null) {
+                resolved.toString()
+            } else {
+                null
+            }
         } catch (_: Exception) {
             null
         }

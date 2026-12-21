@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class DataLaneAndRemoteDesktopBinaryTest {
 
@@ -655,9 +656,508 @@ class DataLaneAndRemoteDesktopBinaryTest {
         hostJob.cancel()
         hostScope.cancel()
     }
+
+    // ==================== Control Decoder Bounds, Fail-Closed Session & Start/Stop Races ====================
+
+    @Test
+    fun `RemoteDesktopControlDecoder advances past malformed payloads, resets on bad length, and caps buffer size`() {
+        val decoder = RemoteDesktopControlDecoder()
+
+        // 1. Invalid UTF-8 payload throws INVALID_CONTROL_JSON, advances readOffset, and compacts.
+        val badUtf8Frame = byteArrayOf(0, 0, 0, 2, 0xFF.toByte(), 0xFE.toByte())
+        val utf8Err = assertThrows(RemoteDesktopBinaryException::class.java) {
+            decoder.push(badUtf8Frame)
+        }
+        assertEquals(RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON, utf8Err.reason)
+        assertEquals(0, decoder.bufferedBytes)
+
+        // Subsequent valid frame decodes cleanly instead of wedging on the prior malformed bytes.
+        val validPing = RemoteDesktopBinaryCodec.encodeControlMessage(
+            RemoteDesktopViewerToHostControl.SessionPing(id = 9, sentAtMs = 123L).toJson(),
+        )
+        val afterUtf8 = decoder.push(validPing)
+        assertEquals(1, afterUtf8.size)
+        assertEquals("session.ping", afterUtf8[0].str("type"))
+        assertEquals(9, afterUtf8[0].int("id"))
+
+        // 2. Invalid JSON payload (valid UTF-8, not a JSON object) throws and does not wedge readOffset.
+        val arrayBytes = "[1,2,3]".toByteArray(Charsets.UTF_8)
+        val badJsonFrame = ByteArray(4 + arrayBytes.size).also {
+            it[3] = arrayBytes.size.toByte()
+            arrayBytes.copyInto(it, destinationOffset = 4)
+        }
+        val jsonErr = assertThrows(RemoteDesktopBinaryException::class.java) {
+            decoder.push(badJsonFrame)
+        }
+        assertEquals(RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON, jsonErr.reason)
+        assertEquals(0, decoder.bufferedBytes)
+        assertEquals(1, decoder.push(validPing).size)
+
+        // 3. Invalid frame length resets buffer so repeated pushes cannot accumulate memory.
+        val lengthErr = assertThrows(RemoteDesktopBinaryException::class.java) {
+            decoder.push(byteArrayOf(0, 0, 0, 0, 1, 2, 3, 4))
+        }
+        assertEquals(RemoteDesktopBinaryException.Reason.INVALID_CONTROL_LENGTH, lengthErr.reason)
+        assertEquals(0, decoder.bufferedBytes)
+        assertEquals(0, decoder.bufferCapacity)
+
+        // 4. Hard buffer cap rejects oversized input with PAYLOAD_TOO_LARGE and resets buffer.
+        val capped = RemoteDesktopControlDecoder(maxBufferBytes = 1024)
+        // Declare a valid 600-byte frame, feed partial 500 bytes, then push 600 more (> 1024 cap).
+        val partialHeaderAndBody = ByteArray(500).also {
+            it[2] = 0x02 // 0x0258 = 600
+            it[3] = 0x58
+        }
+        assertTrue(capped.push(partialHeaderAndBody).isEmpty())
+        assertEquals(500, capped.bufferedBytes)
+        val capErr = assertThrows(RemoteDesktopBinaryException::class.java) {
+            capped.push(ByteArray(600))
+        }
+        assertEquals(RemoteDesktopBinaryException.Reason.PAYLOAD_TOO_LARGE, capErr.reason)
+        assertEquals(0, capped.bufferedBytes)
+        assertEquals(0, capped.bufferCapacity)
+
+        // 5. Video stream decoder enforces its hard buffer cap and resets on overflow.
+        val cappedVideo = RemoteDesktopVideoStreamDecoder(maxBufferBytes = 1024)
+        val videoCapErr = assertThrows(RemoteDesktopBinaryException::class.java) {
+            cappedVideo.push(ByteArray(1025))
+        }
+        assertEquals(RemoteDesktopBinaryException.Reason.PAYLOAD_TOO_LARGE, videoCapErr.reason)
+    }
+
+    @Test
+    fun `readControlLoop fails closed on invalid UTF-8 and invalid frame length without leaking memory`() = runBlocking {
+        for (badPayload in listOf(
+            // Invalid UTF-8 bytes with valid frame length 2
+            byteArrayOf(0, 0, 0, 2, 0xFF.toByte(), 0xFE.toByte()),
+            // Invalid control frame length (0)
+            byteArrayOf(0, 0, 0, 0),
+            // Invalid control frame length (65537 > MAX_CONTROL_MESSAGE_BYTES)
+            byteArrayOf(0, 1, 0, 1),
+            // Invalid JSON object (valid UTF-8)
+            byteArrayOf(0, 0, 0, 7) + "notjson".toByteArray(Charsets.UTF_8),
+        )) {
+            val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val controlStreamDeferred = CompletableDeferred<MuxStream>()
+            val videoStreamDeferred = CompletableDeferred<MuxStream>()
+            val harness = createInMemoryDataLaneHarness(
+                scope = hostScope,
+                onIncoming = { req ->
+                    val plugin = req.target as LaneTarget.Plugin
+                    val stream = req.accept(initWindow = req.initWindow)
+                    when (plugin.channel) {
+                        RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> controlStreamDeferred.complete(stream)
+                        RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> videoStreamDeferred.complete(stream)
+                    }
+                },
+            )
+
+            val session = RemoteDesktopBinarySession.attach(harness.lane, ownsLane = true)
+            val hostControl = withTimeout(2_000L) { controlStreamDeferred.await() }
+            val hostVideo = withTimeout(2_000L) { videoStreamDeferred.await() }
+
+            // Wait for LIVE phase so both loops are active.
+            withTimeout(2_000L) {
+                for (ev in session.events) {
+                    if (ev is RemoteDesktopBinaryInbound.PhaseChanged && ev.phase == RemoteDesktopBinaryInbound.Phase.LIVE) {
+                        break
+                    }
+                }
+            }
+
+            // Inject malformed bytes on rd/control.
+            hostControl.write(badPayload)
+
+            // Session must immediately emit Error("internal") and close (never swallow and hang).
+            val terminalEvents = ArrayList<RemoteDesktopBinaryInbound>()
+            withTimeout(2_000L) {
+                for (ev in session.events) {
+                    terminalEvents.add(ev)
+                }
+            }
+
+            val errEvent = terminalEvents.filterIsInstance<RemoteDesktopBinaryInbound.Error>().singleOrNull()
+            assertNotNull(errEvent, "Expected a single Error event for malformed rd/control payload")
+            assertEquals("internal", errEvent!!.error.code)
+            assertTrue(session.isClosed)
+
+            // Owned lane and both host streams must tear down promptly.
+            withTimeout(2_000L) {
+                while (!harness.lane.isClosed || !hostControl.isClosed || !hostVideo.isClosed || harness.hostMux.activeCount != 0) {
+                    delay(10L)
+                }
+            }
+            assertTrue(harness.lane.isClosed)
+            assertEquals(0, harness.hostMux.activeCount)
+
+            harness.close()
+            hostScope.cancel()
+        }
+    }
+
+    @Test
+    fun `readVideoLoop emits Closed and tears down session when rd-video closes independently`() = runBlocking {
+        val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controlStreamDeferred = CompletableDeferred<MuxStream>()
+        val videoStreamDeferred = CompletableDeferred<MuxStream>()
+        val harness = createInMemoryDataLaneHarness(
+            scope = hostScope,
+            onIncoming = { req ->
+                val plugin = req.target as LaneTarget.Plugin
+                val stream = req.accept(initWindow = req.initWindow)
+                when (plugin.channel) {
+                    RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> controlStreamDeferred.complete(stream)
+                    RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> videoStreamDeferred.complete(stream)
+                }
+            },
+        )
+
+        val session = RemoteDesktopBinarySession.attach(harness.lane, ownsLane = false)
+        val hostControl = withTimeout(2_000L) { controlStreamDeferred.await() }
+        val hostVideo = withTimeout(2_000L) { videoStreamDeferred.await() }
+
+        withTimeout(2_000L) {
+            for (ev in session.events) {
+                if (ev is RemoteDesktopBinaryInbound.PhaseChanged && ev.phase == RemoteDesktopBinaryInbound.Phase.LIVE) {
+                    break
+                }
+            }
+        }
+
+        // Cancel rd/video independently while rd/control remains open.
+        hostVideo.cancel()
+
+        val remaining = ArrayList<RemoteDesktopBinaryInbound>()
+        withTimeout(2_000L) {
+            for (ev in session.events) {
+                remaining.add(ev)
+            }
+        }
+
+        val closedEvent = remaining.filterIsInstance<RemoteDesktopBinaryInbound.Closed>().singleOrNull()
+        assertNotNull(closedEvent, "Expected Closed event when rd/video drops independently")
+        assertTrue(closedEvent!!.transportDropped)
+        assertEquals(RemoteDesktopRouteKind.P2P, closedEvent.routeKind)
+        assertTrue(session.isClosed)
+
+        withTimeout(2_000L) {
+            while (!hostControl.isClosed || harness.lane.activeStreams != 0 || harness.hostMux.activeCount != 0) {
+                delay(10L)
+            }
+        }
+        assertFalse(harness.lane.isClosed)
+        assertEquals(0, harness.lane.activeStreams)
+        assertEquals(0, harness.hostMux.activeCount)
+
+        harness.close()
+        hostScope.cancel()
+    }
+
+    @Test
+    fun `readVideoLoop does not emit duplicate Closed after server session-closed on rd-control`() = runBlocking {
+        val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controlStreamDeferred = CompletableDeferred<MuxStream>()
+        val videoStreamDeferred = CompletableDeferred<MuxStream>()
+        val harness = createInMemoryDataLaneHarness(
+            scope = hostScope,
+            onIncoming = { req ->
+                val plugin = req.target as LaneTarget.Plugin
+                val stream = req.accept(initWindow = req.initWindow)
+                when (plugin.channel) {
+                    RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> controlStreamDeferred.complete(stream)
+                    RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> videoStreamDeferred.complete(stream)
+                }
+            },
+        )
+
+        val session = RemoteDesktopBinarySession.attach(harness.lane, ownsLane = false)
+        val hostControl = withTimeout(2_000L) { controlStreamDeferred.await() }
+        val hostVideo = withTimeout(2_000L) { videoStreamDeferred.await() }
+
+        withTimeout(2_000L) {
+            for (ev in session.events) {
+                if (ev is RemoteDesktopBinaryInbound.PhaseChanged && ev.phase == RemoteDesktopBinaryInbound.Phase.LIVE) {
+                    break
+                }
+            }
+        }
+
+        // Send graceful session.closed on rd/control, wait until viewer observes it, then cancel rd/video.
+        val closedJson = jsonObj(
+            "type" to "session.closed",
+            "viewerId" to session.viewerId,
+            "reason" to "host_stopped",
+        )
+        hostControl.write(RemoteDesktopBinaryCodec.encodeControlMessage(closedJson))
+
+        var sawServerClosed = false
+        val postServerEvents = ArrayList<RemoteDesktopBinaryInbound>()
+        withTimeout(2_000L) {
+            for (ev in session.events) {
+                if (!sawServerClosed) {
+                    if (ev is RemoteDesktopBinaryInbound.Control &&
+                        ev.message is RemoteDesktopHostToViewerControl.SessionClosed
+                    ) {
+                        sawServerClosed = true
+                        hostVideo.cancel()
+                        hostControl.cancel()
+                    }
+                } else {
+                    postServerEvents.add(ev)
+                }
+            }
+        }
+        assertTrue(sawServerClosed)
+        assertTrue(
+            postServerEvents.filterIsInstance<RemoteDesktopBinaryInbound.Closed>().isEmpty(),
+            "Should not emit transport-dropped Closed after server session.closed",
+        )
+        assertTrue(session.isClosed)
+
+        harness.close()
+        hostScope.cancel()
+    }
+
+    @Test
+    fun `concurrent attach and close never leaks owned lane or streams on shared lane`() = runBlocking {
+        // Part 1: ownsLane = true — immediate close and raced close during control/video open must always close the lane.
+        repeat(20) { iteration ->
+            val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val gateControl = CompletableDeferred<Unit>()
+            val sawControlOpen = CompletableDeferred<Unit>()
+            val gateVideo = CompletableDeferred<Unit>()
+            val sawVideoOpen = CompletableDeferred<Unit>()
+
+            val harness = createInMemoryDataLaneHarness(
+                scope = hostScope,
+                onIncoming = { req ->
+                    val plugin = req.target as LaneTarget.Plugin
+                    when (plugin.channel) {
+                        RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> {
+                            sawControlOpen.complete(Unit)
+                            hostScope.launch {
+                                gateControl.await()
+                                runCatching { req.accept(initWindow = req.initWindow) }
+                            }
+                        }
+                        RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> {
+                            sawVideoOpen.complete(Unit)
+                            hostScope.launch {
+                                gateVideo.await()
+                                runCatching { req.accept(initWindow = req.initWindow) }
+                            }
+                        }
+                    }
+                },
+            )
+
+            val session = RemoteDesktopBinarySession.attach(harness.lane, ownsLane = true)
+            when (iteration % 3) {
+                0 -> {
+                    // Close immediately before runAttached may even start.
+                    session.close()
+                    gateControl.complete(Unit)
+                    gateVideo.complete(Unit)
+                }
+                1 -> {
+                    // Close concurrently as rd/control lane.ack is sent.
+                    withTimeout(2_000L) { sawControlOpen.await() }
+                    gateControl.complete(Unit)
+                    session.close()
+                    gateVideo.complete(Unit)
+                }
+                else -> {
+                    // Allow rd/control, then close concurrently as rd/video lane.ack is sent.
+                    gateControl.complete(Unit)
+                    withTimeout(2_000L) { sawVideoOpen.await() }
+                    gateVideo.complete(Unit)
+                    session.close()
+                }
+            }
+
+            withTimeout(2_000L) {
+                while (!harness.lane.isClosed || harness.hostMux.activeCount != 0) {
+                    delay(5L)
+                }
+            }
+            assertTrue(session.isClosed)
+            assertTrue(harness.lane.isClosed, "Owned lane leaked on iteration $iteration")
+            assertEquals(0, harness.hostMux.activeCount)
+
+            harness.close()
+            hostScope.cancel()
+        }
+
+        // Part 2: ownsLane = false (shared lane) — racing close during rd/control and rd/video open must leak zero streams.
+        val sharedHostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val currentControlSaw = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val currentControlGate = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val currentVideoSaw = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val currentVideoGate = AtomicReference<CompletableDeferred<Unit>?>(null)
+
+        val sharedHarness = createInMemoryDataLaneHarness(
+            scope = sharedHostScope,
+            onIncoming = { req ->
+                val plugin = req.target as LaneTarget.Plugin
+                when (plugin.channel) {
+                    RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> {
+                        val saw = currentControlSaw.get()
+                        val gate = currentControlGate.get()
+                        saw?.complete(Unit)
+                        sharedHostScope.launch {
+                            gate?.await()
+                            runCatching { req.accept(initWindow = req.initWindow) }
+                        }
+                    }
+                    RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> {
+                        val saw = currentVideoSaw.get()
+                        val gate = currentVideoGate.get()
+                        saw?.complete(Unit)
+                        sharedHostScope.launch {
+                            gate?.await()
+                            runCatching { req.accept(initWindow = req.initWindow) }
+                        }
+                    }
+                }
+            },
+        )
+
+        repeat(20) { iteration ->
+            val sawCtrl = CompletableDeferred<Unit>()
+            val gateCtrl = CompletableDeferred<Unit>()
+            val sawVid = CompletableDeferred<Unit>()
+            val gateVid = CompletableDeferred<Unit>()
+            currentControlSaw.set(sawCtrl)
+            currentControlGate.set(gateCtrl)
+            currentVideoSaw.set(sawVid)
+            currentVideoGate.set(gateVid)
+
+            val session = RemoteDesktopBinarySession.attach(sharedHarness.lane, ownsLane = false)
+            when (iteration % 3) {
+                0 -> {
+                    session.close()
+                    gateCtrl.complete(Unit)
+                    gateVid.complete(Unit)
+                }
+                1 -> {
+                    withTimeout(2_000L) { sawCtrl.await() }
+                    gateCtrl.complete(Unit)
+                    session.close()
+                    gateVid.complete(Unit)
+                }
+                else -> {
+                    gateCtrl.complete(Unit)
+                    withTimeout(2_000L) { sawVid.await() }
+                    gateVid.complete(Unit)
+                    session.close()
+                }
+            }
+
+            withTimeout(2_000L) {
+                while (sharedHarness.lane.activeStreams != 0 || sharedHarness.hostMux.activeCount != 0) {
+                    delay(5L)
+                }
+            }
+            assertTrue(session.isClosed)
+            assertFalse(sharedHarness.lane.isClosed, "Shared lane must remain open when ownsLane=false")
+            assertEquals(0, sharedHarness.lane.activeStreams, "Client stream leaked on iteration $iteration")
+            assertEquals(0, sharedHarness.hostMux.activeCount, "Host stream leaked on iteration $iteration")
+        }
+
+        sharedHarness.close()
+        sharedHostScope.cancel()
+    }
 }
 
 // ==================== Test Helpers ====================
+
+private class InMemoryDataLaneHarness(
+    val lane: ClientDataLane,
+    val hostMux: StreamMux,
+    private val closeFn: () -> Unit,
+) {
+    fun close() = closeFn()
+}
+
+private suspend fun createInMemoryDataLaneHarness(
+    scope: CoroutineScope,
+    routeKind: DataLaneRouteKind = DataLaneRouteKind.P2P,
+    onIncoming: (MuxIncomingRequest) -> Unit,
+): InMemoryDataLaneHarness {
+    val hostKey = NoiseKeyPair.generate()
+    val deviceKey = NoiseKeyPair.generate()
+    val pipe = InMemoryTransportPair()
+    val hostMuxDeferred = CompletableDeferred<StreamMux>()
+
+    val hostJob = scope.launch {
+        try {
+            val hs = NoiseHandshake(
+                pattern = NoisePattern.IK,
+                role = NoiseHandshake.Role.Responder { true },
+                staticKey = hostKey,
+            )
+            hs.readMessage(pipe.right.receive())
+            pipe.right.send(hs.writeMessage())
+            val ciphers = hs.split()
+            val sendCh = NoiseChannel(ciphers)
+            val recvCh = NoiseChannel(ciphers)
+
+            recvCh.open(pipe.right.receive()) as NoiseChannel.Message.Json
+            val muxTransport = NoiseStreamMuxTransport(pipe.right, sendCh)
+            muxTransport.sendRawJson(
+                jsonObj(
+                    "type" to "welcome",
+                    "protocol" to PROTOCOL_VERSION,
+                    "host" to jsonObj("name" to "Test Host", "platform" to "darwin", "version" to "1.0.0"),
+                    "features" to JsonArray(listOf(JsonPrimitive(DATA_LANE_FEATURE))),
+                    "terminal" to false,
+                    "addresses" to JsonArray(emptyList()),
+                ),
+            )
+            val mux = StreamMux(
+                role = StreamMuxRole.RESPONDER,
+                transport = muxTransport,
+                onIncoming = onIncoming,
+            )
+            hostMuxDeferred.complete(mux)
+            try {
+                while (true) {
+                    val message = recvCh.open(pipe.right.receive()) ?: continue
+                    when (message) {
+                        is NoiseChannel.Message.Bytes -> mux.handleBytes(message.stream, message.data)
+                        is NoiseChannel.Message.Json -> mux.handleJson(message.value)
+                    }
+                }
+            } finally {
+                mux.close()
+            }
+        } catch (_: Throwable) {
+            if (!hostMuxDeferred.isCompleted) {
+                hostMuxDeferred.cancel()
+            }
+        }
+    }
+
+    val lane = ClientDataLane.handshake(
+        transport = pipe.left,
+        hostKey = hostKey.publicKey,
+        deviceKey = deviceKey,
+        client = ClientInfo(version = "0.0.36"),
+        routeKind = routeKind,
+    )
+    val hostMux = withTimeout(2_000L) { hostMuxDeferred.await() }
+    return InMemoryDataLaneHarness(
+        lane = lane,
+        hostMux = hostMux,
+        closeFn = {
+            lane.close()
+            pipe.left.close()
+            pipe.right.close()
+            hostMux.close()
+            hostJob.cancel()
+        },
+    )
+}
 
 private class InMemoryTransportPair {
     private val leftToRight = Channel<ByteArray>(Channel.UNLIMITED)

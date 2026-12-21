@@ -24,7 +24,10 @@ class InterruptedSummaryTest {
         })
         val sessions = client.sessionsDelta(since = 0).changed
         assertEquals(listOf("other", "paused"), sessions.map { it.id })
-        assertEquals(listOf(null, true), sessions.map { it.interrupted })
+        assertEquals(
+            listOf(null, SessionInterrupted(at = 2L, reason = "restart")),
+            sessions.map { it.interrupted },
+        )
     }
 
     @Test
@@ -32,14 +35,22 @@ class InterruptedSummaryTest {
         val paused = summary("paused", ""","interrupted":{"at":2,"reason":"crash","waitingForUser":true}""")
         val json = ModelJson.parseToJsonElement("""{"type":"session.summary","summary":$paused}""")
         val event = HostEventMessage.fromJson(json) as HostEventMessage.SessionSummaryUpdated
-        assertEquals(true, event.summary.interrupted)
+        assertEquals(
+            SessionInterrupted(at = 2L, reason = "crash", waitingForUser = true),
+            event.summary.interrupted,
+        )
     }
 
     @Test
     fun cachedFlagsAndClearedMarkers() {
-        for (flag in listOf(true, false, null)) {
+        val cases = listOf(
+            true to SessionInterrupted(),
+            false to null,
+            null to null,
+        )
+        for ((flag, expected) in cases) {
             val raw = summary("cached", ""","interrupted":$flag""")
-            assertEquals(flag, ModelJson.decodeFromString<SessionSummary>(raw).interrupted)
+            assertEquals(expected, ModelJson.decodeFromString<SessionSummary>(raw).interrupted)
         }
     }
 }

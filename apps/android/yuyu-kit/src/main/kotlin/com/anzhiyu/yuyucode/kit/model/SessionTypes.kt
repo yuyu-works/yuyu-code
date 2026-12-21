@@ -10,6 +10,7 @@ import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
@@ -987,10 +988,69 @@ data class BotWorkBackup(
     val options: Map<String, ConfigValue> = emptyMap(),
 )
 
-// Hosts send a SessionInterrupted object. Cached summaries store the derived flag.
-private object InterruptedFlagSerializer : JsonTransformingSerializer<Boolean>(Boolean.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement =
-        if (element is JsonObject) JsonPrimitive(true) else element
+/** Persisted metadata describing a running session interrupted by a host restart, update, or crash. */
+@Serializable
+data class SessionInterrupted(
+    /** Epoch ms when the interruption was recorded (shutdown time or last active heartbeat). */
+    @Serializable(with = FlexibleLongSerializer::class)
+    val at: Long? = null,
+    /** What interrupted the turn: `"update"`, `"restart"`, `"crash"`, or a future host reason. */
+    val reason: String? = null,
+    /** True when the turn was waiting for user approval or input when interrupted. */
+    val waitingForUser: Boolean? = null,
+    /** True when the session was waiting on background tasks, timers, or subagents when interrupted. */
+    val waitingBackground: Boolean? = null,
+    /** Previous host app version when interrupted by an update restart. */
+    val fromVersion: String? = null,
+)
+
+/**
+ * Backward- and forward-compatible serializer for `interrupted` fields on session models:
+ * - `JsonObject` -> decoded into [SessionInterrupted] while tolerating missing, malformed, or unknown future keys;
+ * - legacy cached `JsonPrimitive(true)` -> empty [SessionInterrupted];
+ * - `JsonPrimitive(false)`, `JsonNull`, or other unexpected elements -> `null`;
+ * - non-null values serialize cleanly as a JSON object for local cache round-trips.
+ */
+object SessionInterruptedSerializer : KSerializer<SessionInterrupted?> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("SessionInterrupted").nullable
+
+    override fun serialize(encoder: Encoder, value: SessionInterrupted?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("SessionInterrupted only supports JSON encoding")
+        if (value == null) {
+            jsonEncoder.encodeJsonElement(JsonNull)
+            return
+        }
+        val obj = buildJsonObject {
+            value.at?.let { put("at", it) }
+            value.reason?.let { put("reason", it) }
+            value.waitingForUser?.let { put("waitingForUser", it) }
+            value.waitingBackground?.let { put("waitingBackground", it) }
+            value.fromVersion?.let { put("fromVersion", it) }
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): SessionInterrupted? {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw SerializationException("SessionInterrupted only supports JSON decoding")
+        return when (val element = jsonDecoder.decodeJsonElement()) {
+            is JsonNull -> null
+            is JsonObject -> SessionInterrupted(
+                at = element.flexLong("at"),
+                reason = element.str("reason"),
+                waitingForUser = element.bool("waitingForUser"),
+                waitingBackground = element.bool("waitingBackground"),
+                fromVersion = element.str("fromVersion"),
+            )
+            is JsonPrimitive -> if (!element.isString && element.booleanOrNull == true) {
+                SessionInterrupted()
+            } else {
+                null
+            }
+            else -> null
+        }
+    }
 }
 
 /** 会话列表中的单条会话摘要。 */
@@ -1040,9 +1100,9 @@ data class SessionSummary(
     val cache: PromptCache? = null,
     /** Lightweight Swarm badge summary when this session coordinates a Swarm; null otherwise. */
     val swarm: SwarmBadgeSummary? = null,
-    /** Whether this session was interrupted by a host restart, update, or crash and can be resumed. */
-    @Serializable(with = InterruptedFlagSerializer::class)
-    val interrupted: Boolean? = null,
+    /** Persisted interruption metadata when a running turn was interrupted by a host restart, update, or crash. */
+    @Serializable(with = SessionInterruptedSerializer::class)
+    val interrupted: SessionInterrupted? = null,
     /** Older hosts ignore switchAgent on Bot retries. Require explicit support from this session's host. */
     val canRetryBotWorkWithAgent: Boolean = false,
     val botWorkBackup: BotWorkBackup? = null,
@@ -1055,6 +1115,9 @@ data class SessionSummary(
 
     /** 是否处于未读状态。 */
     val isUnread: Boolean get() = attention == SessionAttention.UNREAD
+
+    /** True when this session was interrupted by a host restart, update, or crash and can be resumed. */
+    val isInterrupted: Boolean get() = interrupted != null
 
     /** 上一轮结束原因便捷访问属性。 */
     val endedReason: LastTurn.Reason? get() = lastTurn?.reason
@@ -2908,7 +2971,13 @@ data class SessionView(
     val pendingProvider: PendingSessionProvider? = null,
     /** Full live Swarm snapshot when this session coordinates a Swarm. */
     val swarm: SwarmSnapshot? = null,
+    /** Persisted interruption metadata when a running turn was interrupted by a host restart, update, or crash. */
+    @Serializable(with = SessionInterruptedSerializer::class)
+    val interrupted: SessionInterrupted? = null,
 ) {
+    /** True when this session was interrupted by a host restart, update, or crash and can be resumed. */
+    val isInterrupted: Boolean get() = interrupted != null
+
     /** Waiting only on a background task rather than actively generating. */
     val isWaitingBackground: Boolean
         get() = status == SessionStatus.RUNNING && waitingBackground == true
@@ -2994,6 +3063,7 @@ private object SessionViewSerializer : KSerializer<SessionView> {
         value.provider?.let { map["provider"] = ModelJson.encodeToJsonElement(it) }
         value.pendingProvider?.let { map["pendingProvider"] = ModelJson.encodeToJsonElement(it) }
         value.swarm?.let { map["swarm"] = ModelJson.encodeToJsonElement(it) }
+        value.interrupted?.let { map["interrupted"] = ModelJson.encodeToJsonElement(SessionInterruptedSerializer, it) }
         jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 
@@ -3042,6 +3112,9 @@ private object SessionViewSerializer : KSerializer<SessionView> {
             provider = decodeOptional(obj, "provider"),
             pendingProvider = decodeOptional(obj, "pendingProvider"),
             swarm = decodeOptional(obj, "swarm"),
+            interrupted = obj["interrupted"]?.let { el ->
+                runCatching { ModelJson.decodeFromJsonElement(SessionInterruptedSerializer, el) }.getOrNull()
+            },
         )
     }
 }

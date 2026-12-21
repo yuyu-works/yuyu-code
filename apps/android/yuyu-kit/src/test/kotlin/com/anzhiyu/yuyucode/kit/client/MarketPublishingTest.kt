@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.model.ListingChange
 import com.anzhiyu.yuyucode.kit.model.ListingVisibility
 import com.anzhiyu.yuyucode.kit.model.MineListing
 import com.anzhiyu.yuyucode.kit.model.ModelJson
+import com.anzhiyu.yuyucode.kit.model.PublishVisibility
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MarketPublishingTest {
@@ -96,7 +97,11 @@ class MarketPublishingTest {
         val draft = page.drafts.first()
         val plan = client.checkFolder(draft.path, draft.id)
         assertTrue(plan.problems.isEmpty())
-        val result = client.publishFolder(draft.path, draft.id, visibility = plan.ask!!.visibility)
+        val result = client.publishFolder(
+            draft.path,
+            draft.id,
+            visibility = PublishVisibility.fromListingVisibility(plan.ask!!.visibility),
+        )
         assertEquals(draft.listingId, result.listing.id)
         assertEquals(plan.ask!!.version, result.held)
         val preview = client.communityListing(result.listing.id) as CommunityListing.Listed

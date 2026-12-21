@@ -3,8 +3,12 @@ package com.anzhiyu.yuyucode.kit.client
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -26,6 +30,9 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.HostFsEntry
 import com.anzhiyu.yuyucode.kit.model.HostFsRoot
 import com.anzhiyu.yuyucode.kit.model.HostFsRootsResult
+import com.anzhiyu.yuyucode.kit.model.HostFsWriteResult
+import com.anzhiyu.yuyucode.kit.model.ModelJson
+import com.anzhiyu.yuyucode.kit.remote.NoiseChannel
 import java.io.File
 import java.io.IOException
 import java.nio.file.Path
@@ -654,5 +661,295 @@ class HostRemoteFilesTest {
         assertEquals("file", sanitizeDownloadedFileName("   "))
         assertEquals("a_b_c.pdf", sanitizeDownloadedFileName("a/b\\c.pdf"))
         assertEquals("report (final).pdf", sanitizeDownloadedFileName("report (final).pdf"))
+    }
+
+    // ------------------------------------------------------------------------
+    // Issue #394: fs.delete RPC payload contract ({ paths, permanently })
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `fsDelete serializes paths array and permanently flag for trash and permanent deletion`() = runTest {
+        val channel = RecordingHostChannel { _, _ -> JsonObject(emptyMap()) }
+        val client = HostClient(channel)
+
+        client.fsDelete("~/example.txt")
+        client.fsDelete("/Users/alice/report.pdf", permanently = false)
+        client.fsDelete("/Users/alice/report.pdf", permanently = true)
+        client.fsDelete(listOf("/tmp/a.txt", "C:\\Users\\Alice\\b.log"), permanently = false)
+        client.fsDelete(listOf("/tmp/c.txt", "/tmp/d.txt"), permanently = true)
+
+        assertEquals(5, channel.requests.size)
+
+        val (defaultMethod, defaultParams) = channel.requests[0]
+        assertEquals("fs.delete", defaultMethod)
+        assertEquals(
+            buildJsonObject {
+                put("paths", JsonArray(listOf(JsonPrimitive("~/example.txt"))))
+                put("permanently", false)
+            },
+            defaultParams,
+        )
+        assertFalse("path" in defaultParams)
+        assertFalse("trash" in defaultParams)
+        assertEquals(
+            """{"paths":["~/example.txt"],"permanently":false}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), defaultParams),
+        )
+
+        val (trashMethod, trashParams) = channel.requests[1]
+        assertEquals("fs.delete", trashMethod)
+        assertEquals(
+            """{"paths":["/Users/alice/report.pdf"],"permanently":false}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), trashParams),
+        )
+
+        val (permanentMethod, permanentParams) = channel.requests[2]
+        assertEquals("fs.delete", permanentMethod)
+        assertEquals(
+            """{"paths":["/Users/alice/report.pdf"],"permanently":true}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), permanentParams),
+        )
+
+        val (multiTrashMethod, multiTrashParams) = channel.requests[3]
+        assertEquals("fs.delete", multiTrashMethod)
+        assertEquals(
+            buildJsonObject {
+                put(
+                    "paths",
+                    JsonArray(listOf(JsonPrimitive("/tmp/a.txt"), JsonPrimitive("C:\\Users\\Alice\\b.log"))),
+                )
+                put("permanently", false)
+            },
+            multiTrashParams,
+        )
+
+        val (multiPermanentMethod, multiPermanentParams) = channel.requests[4]
+        assertEquals("fs.delete", multiPermanentMethod)
+        assertEquals(
+            buildJsonObject {
+                put("paths", JsonArray(listOf(JsonPrimitive("/tmp/c.txt"), JsonPrimitive("/tmp/d.txt"))))
+                put("permanently", true)
+            },
+            multiPermanentParams,
+        )
+    }
+
+    @Test
+    fun `fsDelete rejects empty paths list before sending RPC`() = runTest {
+        val channel = RecordingHostChannel { _, _ -> JsonObject(emptyMap()) }
+        val client = HostClient(channel)
+
+        val error = runCatching { client.fsDelete(emptyList()) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(channel.requests.isEmpty())
+    }
+
+    // ------------------------------------------------------------------------
+    // Issue #402: Remote E2EE Cloud Sync RPC contract & host-local boundary
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `remote sync RPC helpers only invoke supported HOST_ADMIN_METHODS with exact payloads`() = runTest {
+        val statePayload = YuyuJson.parseToJsonElement(
+            """
+            {
+              "enabled": true,
+              "status": "synced",
+              "keyInitialized": true,
+              "backendId": "kettu-cloud",
+              "autoTrustPairedKeyHandoff": false,
+              "requireExecutableGate": true
+            }
+            """.trimIndent(),
+        )
+        val channel = RecordingHostChannel { _, _ -> statePayload }
+        val client = HostClient(channel)
+
+        val status = client.syncStatus()
+        client.syncNow()
+        client.setSyncEnabled(true)
+        client.setSyncDomain("memory", false)
+        client.setSyncAutoTrustHandoff(false)
+        client.setSyncRequireExecutableGate(true)
+        client.setSyncBackend("kettu-cloud")
+        client.requestSyncKeyHandoff()
+        client.requestSyncKeyHandoff("host-peer-2")
+
+        assertTrue(status.enabled)
+        assertTrue(status.keyInitialized)
+        assertEquals(9, channel.requests.size)
+
+        val expected = listOf(
+            "sync.status" to "{}",
+            "sync.now" to "{}",
+            "sync.setEnabled" to """{"enabled":true}""",
+            "sync.setDomain" to """{"domain":"memory","enabled":false}""",
+            "sync.setAutoTrustHandoff" to """{"enabled":false}""",
+            "sync.setRequireExecutableGate" to """{"enabled":true}""",
+            "sync.setBackend" to """{"backendId":"kettu-cloud"}""",
+            "sync.handoff" to "{}",
+            "sync.handoff" to """{"targetHostId":"host-peer-2"}""",
+        )
+
+        expected.forEachIndexed { index, (expectedMethod, expectedJson) ->
+            val (actualMethod, actualParams) = channel.requests[index]
+            assertEquals(expectedMethod, actualMethod)
+            assertTrue(
+                actualMethod in REMOTE_SYNC_ADMIN_METHODS,
+                "Unexpected sync RPC outside remote HOST_ADMIN_METHODS: $actualMethod",
+            )
+            assertEquals(
+                expectedJson,
+                YuyuJson.encodeToString(JsonObject.serializer(), actualParams),
+            )
+        }
+    }
+
+    @Test
+    fun `host-local sync approval and key handoff decision RPCs are excluded from remote client boundary`() {
+        val hostLocalOnlyMethods = setOf(
+            "sync.resolveGateItems",
+            "sync.approveKeyHandoff",
+            "sync.rejectKeyHandoff",
+        )
+        hostLocalOnlyMethods.forEach { method ->
+            assertFalse(
+                method in REMOTE_SYNC_ADMIN_METHODS,
+                "Host-local security boundary RPC must not be listed in REMOTE_SYNC_ADMIN_METHODS: $method",
+            )
+        }
+
+        val forbiddenClientFunctions = setOf(
+            "resolveSyncGateItems",
+            "approveSyncKeyHandoff",
+            "rejectSyncKeyHandoff",
+        )
+        val exposedNames = buildSet {
+            Class.forName("com.anzhiyu.yuyucode.kit.client.HostClientRemoteFilesKt").declaredMethods.forEach { add(it.name) }
+            HostClient::class.java.declaredMethods.forEach { add(it.name) }
+        }
+        forbiddenClientFunctions.forEach { fn ->
+            assertFalse(
+                fn in exposedNames,
+                "Unsupported remote sync wrapper must not be exposed on HostClient: $fn",
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Issue #428: fs.write RPC contract ({ path, text, version } -> FileWritten)
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `fsWrite serializes explicit version field and decodes desktop FileWritten response`() = runTest {
+        val channel = RecordingHostChannel { method, params ->
+            assertEquals("fs.write", method)
+            assertFalse("expectedVersion" in params, "fs.write must not send legacy expectedVersion key")
+            assertTrue("version" in params, "fs.write must explicitly send version key (string or null)")
+            val versionElem = params.getValue("version")
+            if (versionElem !is JsonNull) {
+                val prim = versionElem as? JsonPrimitive
+                assertTrue(prim != null && prim.isString && prim.content.isNotEmpty())
+                if (prim!!.content == "sha256-stale") {
+                    throw HostRpcException("conflict", "File changed since read")
+                }
+            }
+            val text = params.str("text") ?: ""
+            buildJsonObject {
+                put("version", "sha256-written-${text.toByteArray().size}")
+                put("size", text.toByteArray().size)
+            }
+        }
+        val client = HostClient(channel)
+
+        // Default expectedVersion = null must serialize explicit `"version":null`.
+        val defaultOverwrite = client.fsWrite("~/notes.md", "hello world")
+        assertEquals("sha256-written-11", defaultOverwrite.version)
+        assertEquals(11L, defaultOverwrite.size)
+        assertNull(defaultOverwrite.path)
+
+        // Explicit expectedVersion = null on empty file (0-byte write).
+        val emptyWrite = client.fsWrite("/Users/alice/empty.txt", "", expectedVersion = null)
+        assertEquals("sha256-written-0", emptyWrite.version)
+        assertEquals(0L, emptyWrite.size)
+        assertNull(emptyWrite.path)
+
+        // Optimistic-lock write with non-null expectedVersion.
+        val versionedWrite = client.fsWrite(
+            path = "C:\\Users\\Alice\\todo.txt",
+            text = "line 1\nline 2",
+            expectedVersion = "sha256-prev",
+        )
+        assertEquals("sha256-written-13", versionedWrite.version)
+        assertEquals(13L, versionedWrite.size)
+        assertNull(versionedWrite.path)
+
+        // Conflict error from stale version propagates cleanly.
+        val conflict = runCatching {
+            client.fsWrite("/tmp/race.txt", "updated", expectedVersion = "sha256-stale")
+        }.exceptionOrNull() as? HostRpcException
+        assertTrue(conflict != null && conflict.isFileConflict)
+
+        assertEquals(4, channel.requests.size)
+
+        val (defaultMethod, defaultParams) = channel.requests[0]
+        assertEquals("fs.write", defaultMethod)
+        assertEquals(JsonNull, defaultParams["version"])
+        assertEquals(
+            """{"path":"~/notes.md","text":"hello world","version":null}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), defaultParams),
+        )
+        assertEquals(
+            JsonNull,
+            (NoiseChannel.sortKeys(defaultParams) as JsonObject)["version"],
+        )
+
+        val (emptyMethod, emptyParams) = channel.requests[1]
+        assertEquals("fs.write", emptyMethod)
+        assertEquals(
+            """{"path":"/Users/alice/empty.txt","text":"","version":null}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), emptyParams),
+        )
+
+        val (versionedMethod, versionedParams) = channel.requests[2]
+        assertEquals("fs.write", versionedMethod)
+        assertEquals(
+            """{"path":"C:\\Users\\Alice\\todo.txt","text":"line 1\nline 2","version":"sha256-prev"}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), versionedParams),
+        )
+
+        val (conflictMethod, conflictParams) = channel.requests[3]
+        assertEquals("fs.write", conflictMethod)
+        assertEquals(
+            """{"path":"/tmp/race.txt","text":"updated","version":"sha256-stale"}""",
+            YuyuJson.encodeToString(JsonObject.serializer(), conflictParams),
+        )
+    }
+
+    @Test
+    fun `HostFsWriteResult aligns with desktop FileWritten required fields and optional path`() {
+        val desktopJson =
+            """{"version":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":0}"""
+        val fromKettuJson = YuyuJson.decodeFromString<HostFsWriteResult>(desktopJson)
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", fromKettuJson.version)
+        assertEquals(0L, fromKettuJson.size)
+        assertNull(fromKettuJson.path)
+
+        val fromModelJson = ModelJson.decodeFromString<HostFsWriteResult>(desktopJson)
+        assertEquals(fromKettuJson, fromModelJson)
+
+        val withOptionalPath = ModelJson.decodeFromString<HostFsWriteResult>(
+            """{"version":"abc123","size":42,"path":"/tmp/file.txt"}""",
+        )
+        assertEquals("abc123", withOptionalPath.version)
+        assertEquals(42L, withOptionalPath.size)
+        assertEquals("/tmp/file.txt", withOptionalPath.path)
+
+        assertThrows(SerializationException::class.java) {
+            ModelJson.decodeFromString<HostFsWriteResult>("""{"path":"/tmp/file.txt","size":42}""")
+        }
+        assertThrows(SerializationException::class.java) {
+            ModelJson.decodeFromString<HostFsWriteResult>("""{"version":"abc123"}""")
+        }
     }
 }
