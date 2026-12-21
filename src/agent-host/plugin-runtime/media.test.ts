@@ -1,9 +1,26 @@
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { HostToMain } from '@shared/host-control'
+import { electronNodeRuntime } from '@shared/node-runtime'
 import type { PluginCallError } from '@shared/plugin-host'
 import { MEDIA_LIMITS, type ProcessedImage } from '@shared/plugin-media'
+import type { PortDevice } from '@shared/remote/device'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { detectAgent } from '../catalog'
+import { AgentHost } from '../host'
+import {
+  FAKE_AGENT_MAIN,
+  SESSION_ROUTER,
+  TestPort,
+  inProcessLauncher,
+  loadFakeAgent,
+} from '../testing/harness'
+import { TestPluginHost } from '../testing/plugin-host'
+import { tempFolder } from '../testing/temp'
+import { inThreadWorker } from '../testing/thread-worker'
+import { inUsageWorker } from '../testing/usage-worker'
 import { MediaParser } from './media-parser'
 import { PluginMedia, type MediaOrigin } from './media'
 
@@ -315,4 +332,426 @@ describe('temporary plugin media', () => {
     })
     await expect(media.pick(local, [pixel])).rejects.toMatchObject(denied)
   })
+})
+
+describe('host plugin media integration', () => {
+  interface MediaHostHandle {
+    host: AgentHost
+    dir: string
+    sent: HostToMain[]
+    connect(device?: PortDevice): { port: TestPort; portId: string }
+    stop(): Promise<void>
+  }
+
+  const hosts: MediaHostHandle[] = []
+  const pairedDevice: PortDevice = {
+    id: '0123456789abcdef0123456789abcdef',
+    name: 'Test Phone',
+  }
+
+  afterEach(async () => {
+    for (const handle of hosts.splice(0)) await handle.stop()
+  })
+
+  async function startMediaHost(options: {
+    isDesktopApp: boolean
+    onParse?: (
+      message: Extract<HostToMain, { type: 'host:plugin-media-parse' }>,
+      host: AgentHost,
+    ) => void
+    onCancel?: (id: string, host: AgentHost) => void
+  }): Promise<MediaHostHandle> {
+    const dir = await tempFolder('kettu-plugin-media-host-')
+    const project = join(dir, 'project')
+    await mkdir(project, { recursive: true })
+    const module = await loadFakeAgent()
+    const launcher = inProcessLauncher(module)
+    const sent: HostToMain[] = []
+    let started: AgentHost | null = null
+    const plugins = new TestPluginHost((port) => started?.connectPluginHost(port))
+    const pluginSecrets: Record<string, Record<string, string>> = {}
+
+    const host = await AgentHost.start({
+      userDataPath: dir,
+      appVersion: '0.0.0-test',
+      platform: process.platform,
+      nodeRuntime: electronNodeRuntime(),
+      fakeAgentPath: FAKE_AGENT_MAIN,
+      settings: {
+        locale: 'en',
+        agents: { 'fake-agent': { enabled: true } },
+        addedAgents: DEFAULT_SETTINGS.addedAgents,
+        disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+        proxy: DEFAULT_SETTINGS.proxy,
+        git: DEFAULT_SETTINGS.git,
+        mcp: DEFAULT_SETTINGS.mcp,
+        marketplace: DEFAULT_SETTINGS.marketplace,
+        startModes: DEFAULT_SETTINGS.startModes,
+        idleSessions: DEFAULT_SETTINGS.idleSessions,
+        workflow: DEFAULT_SETTINGS.workflow,
+        startedSessions: DEFAULT_SETTINGS.startedSessions,
+        usage: { fromComputer: false },
+        sessionTitles: true,
+        promptSuggestions: true,
+        continueAfterLimit: true,
+        agentPasswords: false,
+        lightModel: { mode: 'small' },
+        localizeUpstreamTitles: true,
+        sessionTitleConstraints: '',
+        thinkingTranslationModel: { mode: 'follow' },
+        initialSetupDone: true,
+        defaultAgent: null,
+        computerUse: DEFAULT_SETTINGS.computerUse,
+        downloadService: false,
+      },
+      baseEnv: { ...process.env },
+      hasMainBrowser: options.isDesktopApp,
+      isDesktopApp: options.isDesktopApp,
+      send: (message) => {
+        sent.push(structuredClone(message))
+        if (message.type === 'host:plugin-host') plugins.want(message.run)
+        if (message.type === 'host:plugin-secret') {
+          const { callId, pluginId, key, value } = message
+          if (key === null) delete pluginSecrets[pluginId]
+          else if (value === null) delete pluginSecrets[pluginId]?.[key]
+          else (pluginSecrets[pluginId] ??= {})[key] = value
+          queueMicrotask(() => {
+            started?.setMarketKeys({}, {}, {}, structuredClone(pluginSecrets))
+            started?.pluginSecretResult(callId, null)
+          })
+        }
+        if (message.type === 'host:settings-call') {
+          const { callId } = message
+          queueMicrotask(() =>
+            started?.settingsResult(callId, {
+              result: { file: DEFAULT_SETTINGS, desktop: options.isDesktopApp, facts: {} },
+            }),
+          )
+        }
+        if (message.type === 'host:theme-call') {
+          const { callId, call } = message
+          queueMicrotask(() => {
+            if (call.kind === 'list') {
+              started?.themeResult(callId, {
+                result: {
+                  kind: 'list',
+                  chosen: 'kettu',
+                  themes: [{ id: 'kettu', name: 'Kettu', active: true, source: 'builtin' }],
+                },
+              })
+            } else {
+              started?.themeResult(callId, { error: 'No themes store in test harness.' })
+            }
+          })
+        }
+        if (message.type === 'host:plugin-media-parse' && started) {
+          options.onParse?.(message, started)
+        }
+        if (message.type === 'host:plugin-media-cancel' && started) {
+          options.onCancel?.(message.id, started)
+        }
+      },
+      git: null,
+      launcher,
+      resolveEnv: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      sessionRouterPath: SESSION_ROUTER,
+      probeNode: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      detect: async (def, ctx) =>
+        def.id === 'fake-agent'
+          ? detectAgent(def, ctx)
+          : {
+              state: 'not-installed',
+              detail: `${def.name} is not part of the tests`,
+              reason: { kind: 'not-installed' },
+            },
+      protocols: {},
+      agentTimings: {},
+      sessionTimings: {},
+      threadWorker: inThreadWorker,
+      usageWorker: (file) => inUsageWorker(file),
+      homeDir: dir,
+    })
+    started = host
+
+    let stopped = false
+    const handle: MediaHostHandle = {
+      host,
+      dir,
+      sent,
+      connect: (device) => {
+        const port = new TestPort()
+        const portId = host.connect(port, device ?? null)
+        return { port, portId }
+      },
+      stop: async () => {
+        if (stopped) return
+        stopped = true
+        await host.shutdown()
+        plugins.stop()
+        await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      },
+    }
+    hosts.push(handle)
+    return handle
+  }
+
+  async function installMediaPlugin(
+    handle: MediaHostHandle,
+    window: TestPort,
+    grantAccess: boolean,
+  ): Promise<string> {
+    const folder = join(handle.dir, 'photo-plugin')
+    await mkdir(join(folder, 'sh.kettu'), { recursive: true })
+    await writeFile(
+      join(folder, 'plugin.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'photo-import',
+        version: '1.0.0',
+        extensions: {
+          'sh.kettu': {
+            format: 1,
+            script: './sh.kettu/main.js',
+            api: 1,
+            actions: [{ id: 'wake', title: 'Wake' }],
+          },
+          'com.anzhiyu.yuyucode': {
+            platform: 2,
+            app: '>=0.0.0',
+            requires: ['yuyu.manifest@1'],
+            optional: ['yuyu.files@1'],
+            optionalPermissions: ['yuyu.files.pick'],
+          },
+        },
+      }),
+    )
+    await writeFile(
+      join(folder, 'sh.kettu', 'main.js'),
+      `kettu.on('action.run', () => ({ notice: 'ready' }))\n`,
+    )
+    const plan = await window.request('plugins.inspect', {
+      source: { kind: 'local', path: folder },
+      platform: 2,
+    })
+    expect(plan.blocked).toBeNull()
+    const installed = await window.request('plugins.install', { token: plan.token })
+    const run = await window.request('plugins.actionRun', {
+      pluginId: installed.id,
+      actionId: 'wake',
+    })
+    expect(run).toEqual({ ok: true, notice: 'ready' })
+    if (grantAccess) {
+      const access = handle.host.requestMediaAccess(installed.id)
+      await window.until(() =>
+        window.events.some((event) => event.type === 'plugins.permissionAsked'),
+      )
+      const askEvent = window.events.find((event) => event.type === 'plugins.permissionAsked')
+      expect(askEvent?.type).toBe('plugins.permissionAsked')
+      if (askEvent?.type === 'plugins.permissionAsked') {
+        await window.request('plugins.answerPermission', {
+          requestId: askEvent.ask.requestId,
+          allow: true,
+        })
+      }
+      await expect(access).resolves.toBe(true)
+    }
+    return installed.id
+  }
+
+  it('aborts an in-flight import and clears references when the plugin is disabled on the host', async () => {
+    let parseCount = 0
+    const activeStarted = Promise.withResolvers<string>()
+    const cancelled: string[] = []
+    const handle = await startMediaHost({
+      isDesktopApp: true,
+      onParse: (message, host) => {
+        parseCount++
+        if (parseCount === 1) {
+          queueMicrotask(() => host.mediaParser.finish(message.id, parsed))
+          return
+        }
+        activeStarted.resolve(message.id)
+      },
+      onCancel: (id) => {
+        cancelled.push(id)
+      },
+    })
+    const { port: window, portId } = handle.connect()
+    const pluginId = await installMediaPlugin(handle, window, true)
+    const origin: MediaOrigin = { pluginId, portId, instance: 'studio' }
+
+    const [prior] = await handle.host.pluginMedia.pick(origin, [pixel])
+    handle.host.pluginMedia.pin(origin, [prior!.ref], 'job-disable')
+
+    const inFlight = handle.host.pluginMedia.pick(origin, [pixel])
+    const inFlightOutcome = inFlight.then(
+      () => 'resolved',
+      (error: PluginCallError) => error.code,
+    )
+    const activeId = await activeStarted.promise
+
+    await window.request('plugins.setEnabled', { pluginId, enabled: false })
+
+    const outcome = await Promise.race([
+      inFlightOutcome,
+      new Promise<string>((resolve) => setImmediate(() => resolve('still_waiting'))),
+    ])
+    expect(outcome).toBe('permission_denied')
+    expect(cancelled).toContain(activeId)
+    expect(() => handle.host.pluginMedia.describe(origin, [prior!.ref])).toThrow()
+    expect(() => handle.host.pluginMedia.take(origin, 'job-disable')).toThrow()
+    await expect(handle.host.pluginMedia.pick(origin, [pixel])).rejects.toMatchObject(denied)
+    await expect(handle.host.requestMediaAccess(pluginId)).resolves.toBe(false)
+  }, 30_000)
+
+  it('aborts an in-flight import and clears grants and references when the plugin is uninstalled on the host', async () => {
+    let parseCount = 0
+    const activeStarted = Promise.withResolvers<string>()
+    const cancelled: string[] = []
+    const handle = await startMediaHost({
+      isDesktopApp: true,
+      onParse: (message, host) => {
+        parseCount++
+        if (parseCount === 1) {
+          queueMicrotask(() => host.mediaParser.finish(message.id, parsed))
+          return
+        }
+        activeStarted.resolve(message.id)
+      },
+      onCancel: (id) => {
+        cancelled.push(id)
+      },
+    })
+    const { port: window, portId } = handle.connect()
+    const { portId: pairedPortId } = handle.connect(pairedDevice)
+    const pluginId = await installMediaPlugin(handle, window, true)
+    const origin: MediaOrigin = { pluginId, portId, instance: 'studio' }
+    const pairedOrigin: MediaOrigin = { pluginId, portId: pairedPortId, instance: 'studio' }
+
+    const [prior] = await handle.host.pluginMedia.pick(origin, [pixel])
+    handle.host.pluginMedia.pin(origin, [prior!.ref], 'job-uninstall')
+    handle.host.pluginMedia.setImportGrant(pluginId, pairedDevice.id, true)
+    const { ticket } = handle.host.pluginMedia.issue(pairedOrigin, [pixel.byteLength])
+
+    const inFlight = handle.host.pluginMedia.pick(origin, [pixel])
+    const inFlightError = inFlight.then(
+      () => null,
+      (error: unknown) => error,
+    )
+    const activeId = await activeStarted.promise
+
+    await window.request('plugins.uninstall', { pluginId })
+
+    expect(await inFlightError).toMatchObject(denied)
+    expect(cancelled).toContain(activeId)
+    expect(() => handle.host.pluginMedia.describe(origin, [prior!.ref])).toThrow()
+    expect(() => handle.host.pluginMedia.take(origin, 'job-uninstall')).toThrow()
+    await expect(
+      handle.host.pluginMedia.receive(pairedOrigin, ticket, async () => pixel),
+    ).rejects.toMatchObject(denied)
+    await expect(handle.host.pluginMedia.pick(origin, [pixel])).rejects.toMatchObject(denied)
+    await expect(handle.host.requestMediaAccess(pluginId)).resolves.toBe(false)
+  }, 30_000)
+
+  it('declines local and paired imports on a headless host without invoking the decoder', async () => {
+    const parseCalls: string[] = []
+    const handle = await startMediaHost({
+      isDesktopApp: false,
+      onParse: (message) => {
+        parseCalls.push(message.id)
+      },
+    })
+    const { port: localPort, portId: localPortId } = handle.connect()
+    const { portId: pairedPortId } = handle.connect(pairedDevice)
+    const pluginId = await installMediaPlugin(handle, localPort, false)
+
+    await expect(handle.host.requestMediaAccess(pluginId)).resolves.toBe(false)
+    expect(localPort.events.some((event) => event.type === 'plugins.permissionAsked')).toBe(false)
+
+    await expect(
+      handle.host.pluginMedia.pick({ pluginId, portId: localPortId, instance: 'page' }, [pixel]),
+    ).rejects.toMatchObject(denied)
+
+    handle.host.pluginMedia.setImportGrant(pluginId, pairedDevice.id, true)
+    expect(() =>
+      handle.host.pluginMedia.issue({ pluginId, portId: pairedPortId, instance: 'page' }, [1]),
+    ).toThrowError(expect.objectContaining(denied))
+    expect(parseCalls).toEqual([])
+  }, 30_000)
+
+  it('cancels a queued import on the host without disturbing the active import and allows immediate retry', async () => {
+    const seenParses: string[] = []
+    const cancelled: string[] = []
+    const waiters: (() => void)[] = []
+    const waitForParses = (count: number) =>
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (seenParses.length >= count) resolve()
+          else waiters.push(check)
+        }
+        check()
+      })
+
+    const handle = await startMediaHost({
+      isDesktopApp: true,
+      onParse: (message) => {
+        seenParses.push(message.id)
+        for (const notify of waiters.splice(0)) notify()
+      },
+      onCancel: (id) => {
+        cancelled.push(id)
+      },
+    })
+    const { port: window, portId } = handle.connect()
+    const pluginId = await installMediaPlugin(handle, window, true)
+    const origin1: MediaOrigin = { pluginId, portId, instance: 'page-1' }
+    const origin2: MediaOrigin = { pluginId, portId, instance: 'page-2' }
+    const origin3: MediaOrigin = { pluginId, portId, instance: 'page-3' }
+
+    const first = handle.host.pluginMedia.pick(origin1, [pixel])
+    await waitForParses(1)
+    const firstId = seenParses[0]!
+
+    const queued = handle.host.pluginMedia.pick(origin2, [pixel])
+    await waitForParses(2)
+    const queuedId = seenParses[1]!
+
+    // Both transfer slots are busy while one import is active and one is queued.
+    await expect(handle.host.pluginMedia.pick(origin3, [pixel])).rejects.toMatchObject({
+      code: 'busy',
+    })
+
+    // Closing the queued page cancels only the queued import and releases its slot immediately.
+    const queuedResult = queued.then(
+      () => 'resolved',
+      (error: PluginCallError) => error.code,
+    )
+    handle.host.pluginMedia.close(origin2)
+    const queuedOutcome = await Promise.race([
+      queuedResult,
+      new Promise<string>((resolve) => setImmediate(() => resolve('still_waiting'))),
+    ])
+    expect(queuedOutcome).toBe('permission_denied')
+    expect(cancelled).toEqual([queuedId])
+
+    // Retrying immediately while the first import is still decoding succeeds.
+    const retry = handle.host.pluginMedia.pick(origin2, [pixel])
+    await waitForParses(3)
+    const retryId = seenParses[2]!
+    expect(retryId).not.toBe(queuedId)
+
+    handle.host.mediaParser.finish(firstId, parsed)
+    handle.host.mediaParser.finish(retryId, parsed)
+    const [firstRefs, retryRefs] = await Promise.all([first, retry])
+    expect(firstRefs).toHaveLength(1)
+    expect(retryRefs).toHaveLength(1)
+    expect(handle.host.pluginMedia.describe(origin1, [firstRefs[0]!.ref])).toEqual(firstRefs)
+    expect(handle.host.pluginMedia.describe(origin2, [retryRefs[0]!.ref])).toEqual(retryRefs)
+  }, 30_000)
 })

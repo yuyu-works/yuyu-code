@@ -24,6 +24,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/plugin-runtime/compat.test.ts',
   'src/agent-host/plugin-runtime/files.test.ts',
   'src/agent-host/plugin-runtime/hooks.test.ts',
+  'src/agent-host/plugin-runtime/media.test.ts',
   'src/agent-host/plugin-runtime/network.test.ts',
   'src/agent-host/plugin-runtime/remote-api.test.ts',
   'src/agent-host/ssh/ssh.test.ts',
@@ -43,6 +44,8 @@ export const INTEGRATION_TESTS = [
   // Rehearses a whole release, which signs and packages small apps too.
   'src/main/yuyu/release.test.ts',
   'src/plugin-host/plugins.test.ts',
+  // Bundles src/preload/plugin-image.ts with Vite and runs real codec decoding in headless Chromium.
+  'src/preload/plugin-image.test.ts',
   'src/remote-host/client-forwards.test.ts',
   'src/remote-host/data-lane.test.ts',
   'src/remote-host/direct.test.ts',
@@ -106,6 +109,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/notifications.test.ts',
   'src/main/open-file.test.ts',
   'src/main/own-relay.test.ts',
+  'src/main/plugin-media.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
   'src/main/sharing/index.test.ts',
