@@ -217,7 +217,7 @@ export struct BotAVProfileHeader {
       }
     }
     .width('100%')
-    .padding({ left: 2, right: 2, top: 4, bottom: 2 });
+    .padding({ left: 2, right: 2, top: this.compact ? 16 : 20, bottom: 2 });
   }
 }
 

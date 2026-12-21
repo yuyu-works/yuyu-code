@@ -10,7 +10,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HOST_FOREGROUND_KEY, SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import {
   AVATAR_CONFETTI_CURVE,
-  AVATAR_MAX_QUIET_PARTICLE_SIZE_VP,
+  AVATAR_DOUBLE_BLINK_MS,
+  AVATAR_GAZE_GLIDE_MS,
+  AVATAR_MIN_PARTICLE_SIZE_VP,
   AVATAR_PARTICLE_LIFETIME_MS,
   AVATAR_TOUCH_SLOP_VP,
   AvatarMotionController,
@@ -28,14 +30,20 @@ import {
   buildAvatarMovePlan,
   buildAvatarParticles,
   buildAvatarPetPulsePlan,
+  doubleBlinkEyeScaleY,
+  easeOutCubic,
   figureStateForMood,
+  geoDizzyMouthForPreset,
   geoEyesForPreset,
   isGeoOpenEyeLayer,
+  loopInitialDelayMs,
   resolveBotAvatarPreset,
+  shouldIgnoreAvatarTouchDown,
 } from '@yuyu/kit';
 import type {
   AvatarCubicCurve,
   AvatarLoopKind,
+  AvatarLoopRepeat,
   AvatarMotionCapabilities,
   AvatarMotionPolicyInput,
   AvatarMove,
@@ -51,6 +59,7 @@ import type {
   BotStatus,
   FigureMood,
   FigureState,
+  GeoDizzyMouthSpec,
   GeoEyeSpec,
   YuyuPathSegment,
 } from '@yuyu/kit';
@@ -256,6 +265,27 @@ function paintGeoDizzyEye(
   }
   ctx.strokeStyle = YUYU_MONSTER_INK;
   ctx.lineWidth = Math.max(9, eye.r * 0.13);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Draws a geometric monster's dizzy wavy mouth (matches desktop geo.tsx Mouth dizzy path). */
+function paintGeoDizzyMouth(ctx: CanvasRenderingContext2D, mouth: GeoDizzyMouthSpec): void {
+  const q = mouth.w * 0.2;
+  const h = mouth.w * 0.1;
+  const x0 = mouth.x - mouth.w * 0.4;
+  const y = mouth.y;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0, y);
+  ctx.quadraticCurveTo(x0 + h, y - 14, x0 + q, y);
+  ctx.quadraticCurveTo(x0 + q + h, y + 14, x0 + 2 * q, y);
+  ctx.quadraticCurveTo(x0 + 2 * q + h, y - 14, x0 + 3 * q, y);
+  ctx.quadraticCurveTo(x0 + 3 * q + h, y + 14, x0 + 4 * q, y);
+  ctx.strokeStyle = YUYU_MONSTER_INK;
+  ctx.lineWidth = 12;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.stroke();
@@ -524,19 +554,28 @@ export struct BotFigureCanvas {
   private lastStatus: BotStatus | '' = '';
   private currentState: FigureState = 'idle';
   private activeMood: FigureMood | null = null;
-  private blinking: boolean = false;
-  private gazeX: number = 0;
-  private gazeY: number = 0;
+  private blinkScaleY: number = 1;
+  private blinkAnimTimer: number = -1;
+  private renderGazeX: number = 0;
+  private renderGazeY: number = 0;
+  private gazeAnimTimer: number = -1;
   private doneTimer: number = -1;
   private askTimer: number = -1;
   private activeLoop: AvatarLoopKind = '';
+  private activeLoopRepeat: AvatarLoopRepeat = 'none';
   private loopGen: number = 0;
   private rxGen: number = 0;
   private controller: AvatarMotionController | null = null;
   private touchActiveId: number = -1;
   private touchStartX: number = 0;
   private touchStartY: number = 0;
+  private touchStartWindowX: number = 0;
+  private touchStartWindowY: number = 0;
   private touchMovedPastSlop: boolean = false;
+  private hasGlobalPos: boolean = false;
+  private lastGlobalX: number = 0;
+  private lastGlobalY: number = 0;
+  private lastAreaShiftAt: number = 0;
 
   aboutToAppear(): void {
     this.lastStatus = this.status;
@@ -560,13 +599,11 @@ export struct BotFigureCanvas {
           if (this.alive) this.onBurst(kind);
         },
         onGaze: (gx: number, gy: number): void => {
-          this.gazeX = gx;
-          this.gazeY = gy;
-          this.redraw();
+          this.animateGazeTo(gx, gy);
         },
-        onBlink: (closed: boolean): void => {
-          this.blinking = closed;
-          this.redraw();
+        onBlink: (active: boolean): void => {
+          if (active) this.startBlinkGlide();
+          else this.stopBlinkGlide();
         },
       },
       timers,
@@ -579,8 +616,88 @@ export struct BotFigureCanvas {
     this.rxGen++;
     this.stopDoneTimer();
     this.stopAskTimer();
+    this.stopGazeGlide(true);
+    this.stopBlinkGlide(true);
     this.controller?.dispose();
     this.controller = null;
+  }
+
+  private stopGazeGlide(silent: boolean = false): void {
+    if (this.gazeAnimTimer >= 0) {
+      clearInterval(this.gazeAnimTimer);
+      this.gazeAnimTimer = -1;
+    }
+    if (silent) {
+      this.renderGazeX = 0;
+      this.renderGazeY = 0;
+    }
+  }
+
+  private animateGazeTo(targetX: number, targetY: number): void {
+    this.stopGazeGlide();
+    if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) {
+      this.renderGazeX = 0;
+      this.renderGazeY = 0;
+      this.redraw();
+      return;
+    }
+    const startX = this.renderGazeX;
+    const startY = this.renderGazeY;
+    if (Math.abs(targetX - startX) < 0.001 && Math.abs(targetY - startY) < 0.001) {
+      this.renderGazeX = targetX;
+      this.renderGazeY = targetY;
+      this.redraw();
+      return;
+    }
+    const startedAt = Date.now();
+    this.gazeAnimTimer = setInterval((): void => {
+      if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) {
+        this.stopGazeGlide(true);
+        this.redraw();
+        return;
+      }
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= AVATAR_GAZE_GLIDE_MS) {
+        this.stopGazeGlide();
+        this.renderGazeX = targetX;
+        this.renderGazeY = targetY;
+        this.redraw();
+        return;
+      }
+      const k = easeOutCubic(elapsed / AVATAR_GAZE_GLIDE_MS);
+      this.renderGazeX = startX + (targetX - startX) * k;
+      this.renderGazeY = startY + (targetY - startY) * k;
+      this.redraw();
+    }, 16);
+  }
+
+  private stopBlinkGlide(silent: boolean = false): void {
+    if (this.blinkAnimTimer >= 0) {
+      clearInterval(this.blinkAnimTimer);
+      this.blinkAnimTimer = -1;
+    }
+    const changed = this.blinkScaleY !== 1;
+    this.blinkScaleY = 1;
+    if (!silent && changed) this.redraw();
+  }
+
+  private startBlinkGlide(): void {
+    this.stopBlinkGlide(true);
+    if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) return;
+    const startedAt = Date.now();
+    this.blinkAnimTimer = setInterval((): void => {
+      if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) {
+        this.stopBlinkGlide();
+        return;
+      }
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= AVATAR_DOUBLE_BLINK_MS) {
+        this.stopBlinkGlide();
+        return;
+      }
+      this.blinkScaleY = doubleBlinkEyeScaleY(elapsed);
+      this.redraw();
+    }, 16);
   }
 
   private effectiveReduceMotion(): boolean {
@@ -690,7 +807,13 @@ export struct BotFigureCanvas {
   private syncMotionPolicy(): void {
     if (!this.alive || this.controller === null) return;
     const caps: AvatarMotionCapabilities = this.controller.updatePolicy(this.buildPolicy());
-    this.updateLoop(caps.loop);
+    if (!caps.allowsIdleBehaviors) {
+      const hadEye = this.renderGazeX !== 0 || this.renderGazeY !== 0 || this.blinkScaleY !== 1;
+      this.stopGazeGlide(true);
+      this.stopBlinkGlide(true);
+      if (hadEye) this.redraw();
+    }
+    this.updateLoop(caps.loop, caps.loopRepeat);
   }
 
   private loopActive(gen: number): boolean {
@@ -725,9 +848,10 @@ export struct BotFigureCanvas {
     };
   }
 
-  private updateLoop(next: AvatarLoopKind): void {
-    if (!this.alive || next === this.activeLoop) return;
+  private updateLoop(next: AvatarLoopKind, repeat: AvatarLoopRepeat): void {
+    if (!this.alive || (next === this.activeLoop && repeat === this.activeLoopRepeat)) return;
     this.activeLoop = next;
+    this.activeLoopRepeat = repeat;
     this.loopGen++;
     this.stopAskTimer();
     this.getUIContext().animateTo({ duration: 0 }, (): void => {
@@ -735,34 +859,63 @@ export struct BotFigureCanvas {
       this.loopScaleX = 1;
       this.loopScaleY = 1;
     });
+    if (next.length === 0 || repeat === 'none') return;
     const gen = this.loopGen;
+    const delayMs = loopInitialDelayMs(next, Math.random());
+    const infinite = repeat === 'infinite';
     if (next === 'geo-breathe') {
-      this.startRepeatLoop(gen, 1900, Math.floor(Math.random() * 1200), 0, 1.014, 0.986);
+      this.startLoopCycle(gen, 1900, delayMs, 0, 1.014, 0.986, infinite);
     } else if (next === 'geo-bob') {
-      this.startRepeatLoop(gen, 340, 0, -0.016, 1, 1);
+      this.startLoopCycle(gen, 340, delayMs, -0.016, 1, 1, infinite);
     } else if (next === 'geo-ask') {
-      this.startAskLoop(gen, false);
+      this.startAskLoop(gen, false, delayMs, infinite);
     } else if (next === 'blob-breathe') {
-      this.startRepeatLoop(gen, 1700, Math.floor(Math.random() * 1200), 0, 1.032, 0.968);
+      this.startLoopCycle(gen, 1700, delayMs, 0, 1.032, 0.968, infinite);
     } else if (next === 'blob-bob') {
-      this.startRepeatLoop(gen, 450, 0, -0.013, 1.018, 0.982);
+      this.startLoopCycle(gen, 450, delayMs, -0.013, 1.018, 0.982, infinite);
     } else if (next === 'blob-ask') {
-      this.startAskLoop(gen, true);
+      this.startAskLoop(gen, true, delayMs, infinite);
     } else if (next === 'blob-sleep') {
-      this.startRepeatLoop(gen, 2400, Math.floor(Math.random() * 1200), 0, 1.028, 0.972);
+      this.startLoopCycle(gen, 2400, delayMs, 0, 1.028, 0.972, infinite);
     } else if (next === 'blob-float') {
-      this.startRepeatLoop(gen, 1200, 0, -0.01, 1, 1);
+      this.startLoopCycle(gen, 1200, delayMs, -0.01, 1, 1, infinite);
     }
   }
 
-  private startRepeatLoop(
+  private startLoopCycle(
     gen: number,
     halfDurationMs: number,
     delayMs: number,
     targetY: number,
     targetScaleX: number,
     targetScaleY: number,
+    infinite: boolean,
   ): void {
+    if (!infinite) {
+      // List / nav avatars play a single staggered cycle and settle cleanly at rest.
+      const frames: KeyframeState[] = [
+        {
+          duration: halfDurationMs,
+          curve: Curve.EaseInOut,
+          event: (): void => {
+            this.loopY = targetY;
+            this.loopScaleX = targetScaleX;
+            this.loopScaleY = targetScaleY;
+          },
+        },
+        {
+          duration: halfDurationMs,
+          curve: Curve.EaseInOut,
+          event: (): void => {
+            this.loopY = 0;
+            this.loopScaleX = 1;
+            this.loopScaleY = 1;
+          },
+        },
+      ];
+      this.getUIContext().keyframeAnimateTo({ delay: delayMs, iterations: 1 }, frames);
+      return;
+    }
     this.getUIContext().animateTo({
       duration: halfDurationMs,
       delay: delayMs,
@@ -778,8 +931,8 @@ export struct BotFigureCanvas {
   }
 
   // Periodic needs hop uses setTimeout between bursts so onFinish never loops synchronously when
-  // system transition animations are disabled.
-  private startAskLoop(gen: number, soft: boolean): void {
+  // system transition animations are disabled. In lists (infinite = false) it plays one burst only.
+  private startAskLoop(gen: number, soft: boolean, delayMs: number, infinite: boolean): void {
     if (!this.loopActive(gen)) return;
     const keyframes: KeyframeState[] = soft
       ? [
@@ -860,12 +1013,13 @@ export struct BotFigureCanvas {
         ];
     const restMs = soft ? 2460 : 2580;
     this.getUIContext().keyframeAnimateTo({
+      delay: delayMs,
       iterations: 1,
       onFinish: (): void => {
-        if (!this.loopActive(gen)) return;
+        if (!infinite || !this.loopActive(gen)) return;
         this.askTimer = setTimeout((): void => {
           this.askTimer = -1;
-          if (this.loopActive(gen)) this.startAskLoop(gen, soft);
+          if (this.loopActive(gen)) this.startAskLoop(gen, soft, 0, true);
         }, restMs);
       },
     }, keyframes);
@@ -935,6 +1089,15 @@ export struct BotFigureCanvas {
     }, keyframes);
   }
 
+  private exceededTouchSlop(touch: TouchObject): boolean {
+    const dx = touch.x - this.touchStartX;
+    const dy = touch.y - this.touchStartY;
+    const wdx = touch.windowX - this.touchStartWindowX;
+    const wdy = touch.windowY - this.touchStartWindowY;
+    const limitSq = AVATAR_TOUCH_SLOP_VP * AVATAR_TOUCH_SLOP_VP;
+    return dx * dx + dy * dy > limitSq || wdx * wdx + wdy * wdy > limitSq;
+  }
+
   /** Touch observer for hero avatars. Never stops propagation so parent scrolling/clicks remain intact. */
   private handleTouch(event: TouchEvent): void {
     const controller = this.controller;
@@ -948,19 +1111,24 @@ export struct BotFigureCanvas {
       this.touchActiveId = changed.id;
       this.touchStartX = changed.x;
       this.touchStartY = changed.y;
+      this.touchStartWindowX = changed.windowX;
+      this.touchStartWindowY = changed.windowY;
+      // Ignore a touch-down that arrests an active scroll fling.
+      if (shouldIgnoreAvatarTouchDown(Date.now(), this.lastAreaShiftAt)) {
+        this.touchMovedPastSlop = true;
+        return;
+      }
       this.touchMovedPastSlop = false;
       controller.pressDown();
     } else if (event.type === TouchType.Move) {
       if (changed.id !== this.touchActiveId || this.touchMovedPastSlop) return;
-      const dx = changed.x - this.touchStartX;
-      const dy = changed.y - this.touchStartY;
-      if (dx * dx + dy * dy > AVATAR_TOUCH_SLOP_VP * AVATAR_TOUCH_SLOP_VP) {
+      if (this.exceededTouchSlop(changed)) {
         this.touchMovedPastSlop = true;
         controller.pressCancel();
       }
     } else if (event.type === TouchType.Up) {
       if (changed.id !== this.touchActiveId) return;
-      const moved = this.touchMovedPastSlop;
+      const moved = this.touchMovedPastSlop || this.exceededTouchSlop(changed);
       this.touchActiveId = -1;
       this.touchMovedPastSlop = false;
       controller.pressUp(Date.now(), moved);
@@ -1064,13 +1232,31 @@ export struct BotFigureCanvas {
     const layers = figure.body;
     const isBlob = this.figureSet === 'blob';
     const geoEyes = isBlob ? [] : geoEyesForPreset(animal);
+    const dizzyMouth = (!isBlob && this.activeMood === 'dizzy') ? geoDizzyMouthForPreset(animal) : null;
     const blobFace = isBlob ? blobFaceForPreset(animal) : null;
+    let bodyLayerIdx = -1;
+    if (dizzyMouth !== null) {
+      for (let k = 1; k < layers.length; k++) {
+        if (isGeoOpenEyeLayer(layers[k])) {
+          bodyLayerIdx = k - 1;
+          break;
+        }
+      }
+    }
     let openEyeIndex = 0;
-    const hasGaze = this.activeMood === null && !this.blinking && (this.gazeX !== 0 || this.gazeY !== 0);
+    const isBlinking = this.activeMood === null && this.blinkScaleY < 0.999;
+    const hasGaze = this.activeMood === null &&
+      (Math.abs(this.renderGazeX) > 0.001 || Math.abs(this.renderGazeY) > 0.001);
     const blobDynamicEyes = this.currentState === 'idle' || this.currentState === 'working';
 
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i];
+      if (dizzyMouth !== null && i === bodyLayerIdx) {
+        const keep = Math.max(0, layer.length - dizzyMouth.dropIdleOps);
+        for (let j = 0; j < keep; j++) paintOp(ctx, paint, layer[j]);
+        paintGeoDizzyMouth(ctx, dizzyMouth);
+        continue;
+      }
       if (isBlob && blobFace !== null && i === 2) {
         if (this.activeMood === 'happy') {
           paintBlobHappyEyes(ctx, blobFace);
@@ -1080,19 +1266,17 @@ export struct BotFigureCanvas {
           paintBlobDizzyEyes(ctx, blobFace);
           continue;
         }
-        if (this.activeMood === null && blobDynamicEyes && this.blinking) {
+        if (this.activeMood === null && blobDynamicEyes && (isBlinking || hasGaze)) {
           ctx.save();
-          ctx.translate(blobFace.cx, blobFace.cy);
-          ctx.scale(1, 0.08);
-          ctx.translate(-blobFace.cx, -blobFace.cy);
-          for (let j = 0; j < layer.length; j++) paintOp(ctx, paint, layer[j]);
-          ctx.restore();
-          continue;
-        }
-        if (hasGaze && blobDynamicEyes) {
-          const pr = this.currentState === 'working' ? blobFace.gap * 0.08 : blobFace.gap * 0.13;
-          ctx.save();
-          ctx.translate(this.gazeX * pr, this.gazeY * pr);
+          if (isBlinking) {
+            ctx.translate(blobFace.cx, blobFace.cy);
+            ctx.scale(1, this.blinkScaleY);
+            ctx.translate(-blobFace.cx, -blobFace.cy);
+          }
+          if (hasGaze) {
+            const pr = this.currentState === 'working' ? blobFace.gap * 0.08 : blobFace.gap * 0.13;
+            ctx.translate(this.renderGazeX * pr, this.renderGazeY * pr);
+          }
           for (let j = 0; j < layer.length; j++) paintOp(ctx, paint, layer[j]);
           ctx.restore();
           continue;
@@ -1105,20 +1289,18 @@ export struct BotFigureCanvas {
             paintGeoDizzyEye(ctx, paint, layer[0], eye);
             continue;
           }
-          if (this.activeMood === null && this.blinking) {
+          if (isBlinking || hasGaze) {
             ctx.save();
-            ctx.translate(eye.x, eye.y);
-            ctx.scale(1, 0.08);
-            ctx.translate(-eye.x, -eye.y);
-            for (let j = 0; j < layer.length; j++) paintOp(ctx, paint, layer[j]);
-            ctx.restore();
-            continue;
-          }
-          if (hasGaze) {
+            if (isBlinking) {
+              ctx.translate(eye.x, eye.y);
+              ctx.scale(1, this.blinkScaleY);
+              ctx.translate(-eye.x, -eye.y);
+            }
             paintOp(ctx, paint, layer[0]);
-            const dx = this.gazeX * eye.r * 0.28;
-            const dy = this.gazeY * eye.r * 0.28;
+            const dx = hasGaze ? this.renderGazeX * eye.r * 0.28 : 0;
+            const dy = hasGaze ? this.renderGazeY * eye.r * 0.28 : 0;
             for (let j = 1; j < layer.length; j++) paintOpWithShift(ctx, paint, layer[j], dx, dy);
+            ctx.restore();
             continue;
           }
         }
@@ -1251,9 +1433,22 @@ export struct BotFigureCanvas {
     .height(this.avatarSize > 0 ? this.avatarSize : '100%')
     .backgroundColor(botAvatarTileBg(this.paletteKey, this.isDark))
     .onAreaChange((_oldArea: Area, newArea: Area): void => {
-      this.measured = Number(newArea.width);
-      this.redraw();
-      this.syncMotionPolicy();
+      const gx = Number(newArea.globalPosition.x);
+      const gy = Number(newArea.globalPosition.y);
+      if (Number.isFinite(gx) && Number.isFinite(gy)) {
+        if (this.hasGlobalPos && (Math.abs(gx - this.lastGlobalX) > 1 || Math.abs(gy - this.lastGlobalY) > 1)) {
+          this.lastAreaShiftAt = Date.now();
+        }
+        this.lastGlobalX = gx;
+        this.lastGlobalY = gy;
+        this.hasGlobalPos = true;
+      }
+      const nextWidth = Number(newArea.width);
+      if (nextWidth !== this.measured) {
+        this.measured = nextWidth;
+        this.redraw();
+        this.syncMotionPolicy();
+      }
     })
     .onVisibleAreaChange([0], (isExpanding: boolean, currentRatio: number): void => {
       this.setAreaVisible(currentRatio > 0 || isExpanding);
@@ -1308,7 +1503,7 @@ export struct BotAvatarView {
 
   private spawnBurst(kind: AvatarParticleKind): void {
     if (!this.viewAlive || this.quiet || this.listItem || this.reduceMotion || this.systemReduceMotion) return;
-    if (this.avatarSize <= AVATAR_MAX_QUIET_PARTICLE_SIZE_VP) return;
+    if (this.avatarSize < AVATAR_MIN_PARTICLE_SIZE_VP) return;
     const batch = buildAvatarParticles(kind, this.avatarSize, this.nextParticleId);
     if (batch.length === 0) return;
     this.nextParticleId += batch.length;

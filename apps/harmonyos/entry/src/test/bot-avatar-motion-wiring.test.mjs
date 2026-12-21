@@ -31,6 +31,11 @@ test('BotAvatarView wires AvatarMotionController, system reduce-motion, custom c
   assert.match(src, /curves\.cubicBezierCurve\(/);
   assert.match(src, /keyframeAnimateTo\(/);
   assert.match(src, /iterations:\s*-1,\s*\n\s*playMode:\s*PlayMode\.Alternate/);
+  assert.match(src, /loopInitialDelayMs\(/);
+  assert.match(src, /paintGeoDizzyMouth\(/);
+  assert.match(src, /doubleBlinkEyeScaleY\(/);
+  assert.match(src, /easeOutCubic\(/);
+  assert.match(src, /shouldIgnoreAvatarTouchDown\(/);
   // Touch overlay is conditional on interactive, passes events through, and never calls stopPropagation.
   assert.match(src, /if\s*\(this\.interactive\)\s*\{[\s\S]*?HitTestMode\.Transparent[\s\S]*?\.onTouch\(/);
   assert.doesNotMatch(src, /stopPropagation\s*\(/);
@@ -50,6 +55,12 @@ test('list avatars mark listItem without interactive so clicks stay intact and i
   }
   const strip = readEts('components/HomeBotsStrip.ets');
   assert.match(strip, /ownerTab:\s*0/, 'HomeBotsStrip should pause off-tab');
+  // 30 vp chat nav avatar plays one staggered cycle like a list rather than looping beside the title.
+  const chat = readEts('pages/BotChatPage.ets');
+  assert.match(chat, /avatarSize:\s*30,[\s\S]*?listItem:\s*true/);
+  // BotAVProfileHeader leaves top headroom inside BotPage's List so floating hearts are not clipped.
+  const header = readEts('components/BotAVComponents.ets');
+  assert.match(header, /top:\s*this\.compact\s*\?\s*16\s*:\s*20/);
 });
 
 test('hero Bot avatars enable interactive touch reactions', () => {

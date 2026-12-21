@@ -7,12 +7,14 @@ import { resolveBotAvatarPreset } from '../model/BotModels';
 import type { BotFigureOp, FigureState } from './YuyuMonsters';
 
 export const AVATAR_MIN_LOOP_SIZE_VP: number = 20;
-/** Avatars at or below 30 vp omit confetti and heart bursts (compact face-only threshold). */
-export const AVATAR_MAX_QUIET_PARTICLE_SIZE_VP: number = 30;
+/** Confetti and heart bursts start at 32 vp (matching desktop and iOS). */
+export const AVATAR_MIN_PARTICLE_SIZE_VP: number = 32;
 /** Idle antics (glance, look, double-blink, wiggle, stretch, hop) only run from 38 vp up. */
 export const AVATAR_MIN_IDLE_BEHAVIOR_SIZE_VP: number = 38;
-export const AVATAR_IDLE_MIN_MS: number = 3000;
-export const AVATAR_IDLE_MAX_MS: number = 7000;
+export const AVATAR_IDLE_MIN_MS: number = 2600;
+export const AVATAR_IDLE_MAX_MS: number = 7200;
+export const AVATAR_GAZE_GLIDE_MS: number = 160;
+export const AVATAR_DOUBLE_BLINK_MS: number = 600;
 export const AVATAR_TRIPLE_TAP_WINDOW_MS: number = 900;
 export const AVATAR_TRIPLE_TAP_COUNT: number = 3;
 export const AVATAR_HOLD_PET_MS: number = 480;
@@ -22,6 +24,7 @@ export const AVATAR_DIZZY_MOOD_MS: number = 1500;
 export const AVATAR_CONFETTI_DELAY_MS: number = 160;
 export const AVATAR_PARTICLE_LIFETIME_MS: number = 1800;
 export const AVATAR_TOUCH_SLOP_VP: number = 12;
+export const AVATAR_FLING_GUARD_MS: number = 120;
 
 export type BotAvatarSetId = 'geo' | 'blob';
 
@@ -53,6 +56,8 @@ export type AvatarLoopKind =
   | 'blob-ask'
   | 'blob-sleep'
   | 'blob-float';
+
+export type AvatarLoopRepeat = 'none' | 'once' | 'infinite';
 
 export type AvatarParticleKind = 'confetti' | 'heart';
 
@@ -86,6 +91,7 @@ export interface AvatarMotionPolicyInput {
 export interface AvatarMotionCapabilities {
   live: boolean;
   loop: AvatarLoopKind;
+  loopRepeat: AvatarLoopRepeat;
   allowsTransitions: boolean;
   allowsIdleBehaviors: boolean;
   allowsParticles: boolean;
@@ -138,6 +144,14 @@ export interface GeoEyeSpec {
   x: number;
   y: number;
   r: number;
+}
+
+export interface GeoDizzyMouthSpec {
+  x: number;
+  y: number;
+  w: number;
+  /** Number of trailing idle mouth/tooth ops in the body layer to skip when drawing the dizzy wavy mouth. */
+  dropIdleOps: number;
 }
 
 export interface BlobFaceSpec {
@@ -234,6 +248,20 @@ const GEO_EYES: Map<string, GeoEyeSpec[]> = new Map<string, GeoEyeSpec[]>([
   ['whale', [{ x: 185, y: 235.5, r: 67 }, { x: 331, y: 254, r: 67.5 }]],
 ]);
 
+const GEO_DIZZY_MOUTHS: Map<string, GeoDizzyMouthSpec> = new Map<string, GeoDizzyMouthSpec>([
+  ['fox', { x: 208.1, y: 353.5, w: 110.1, dropIdleOps: 1 }],
+  ['penguin', { x: 245.2, y: 337.3, w: 44.1, dropIdleOps: 1 }],
+  ['turtle', { x: 257.2, y: 355.7, w: 29.9, dropIdleOps: 1 }],
+  ['bear', { x: 254.8, y: 345.8, w: 178.9, dropIdleOps: 1 }],
+  ['bat', { x: 256.5, y: 386.8, w: 147.4, dropIdleOps: 2 }],
+  ['lamb', { x: 257.3, y: 392.7, w: 110, dropIdleOps: 0 }],
+  ['owl', { x: 256, y: 402.8, w: 110, dropIdleOps: 0 }],
+  ['snail', { x: 249.7, y: 293.7, w: 168.9, dropIdleOps: 1 }],
+  ['rabbit', { x: 260, y: 376.7, w: 102.6, dropIdleOps: 1 }],
+  ['lion', { x: 260.1, y: 326.9, w: 42.1, dropIdleOps: 1 }],
+  ['whale', { x: 241.4, y: 370.6, w: 147.3, dropIdleOps: 1 }],
+]);
+
 const BLOB_FACES: Map<string, BlobFaceSpec> = new Map<string, BlobFaceSpec>([
   ['bat', { cx: 256, cy: 240, gap: 70 }],
   ['lamb', { cx: 256, cy: 258, gap: 74 }],
@@ -262,6 +290,13 @@ export function geoEyesForPreset(preset: string): GeoEyeSpec[] {
   return GEO_EYES.get(key) ?? GEO_EYES.get('fox') ?? [];
 }
 
+/** Mouth spot for the geometric set's dizzy wavy line, or null for elephant (three-eyed, no mouth). */
+export function geoDizzyMouthForPreset(preset: string): GeoDizzyMouthSpec | null {
+  const key = resolveBotAvatarPreset(preset);
+  if (key === 'elephant') return null;
+  return GEO_DIZZY_MOUTHS.get(key) ?? null;
+}
+
 export function blobFaceForPreset(preset: string): BlobFaceSpec {
   const key = resolveBotAvatarPreset(preset);
   return BLOB_FACES.get(key) ?? { cx: 268, cy: 266, gap: 72 };
@@ -281,10 +316,10 @@ export function isGeoOpenEyeLayer(ops: BotFigureOp[]): boolean {
     catchlight.fill !== null && catchlight.fill.fixed === '#fffcf4';
 }
 
-/** Which figure state in bot-figures.json stands in for a temporary reaction mood. */
+/** Which figure state in bot-figures.json stands in for a temporary reaction mood (matches desktop MOOD_POSE). */
 export function figureStateForMood(state: FigureState, mood: FigureMood | null): FigureState {
   if (mood === 'surprised') return 'needs';
-  if (mood === 'happy') return 'unread';
+  if (mood === 'happy') return 'done';
   if (mood === 'dizzy') return 'idle';
   return state;
 }
@@ -359,33 +394,47 @@ export function transitionMoveForState(from: FigureState, to: FigureState): Avat
  * Resolves what motion layers an avatar may run.
  * - Reduced motion, off-screen/hidden state, or sizes under 20 vp keep the figure completely still.
  * - Quiet surfaces (picker grids, small badges) never animate.
- * - List rows/strips only animate while working or needing attention; idle/paused/done stay static.
+ * - List rows/strips play one staggered loop cycle when working/needing attention, play one-shot
+ *   state entrances (including done and idle without confetti), and stay still otherwise.
  * - Idle antics require >= 38 vp and exclude needs/paused states.
- * - Confetti and heart bursts require > 30 vp.
+ * - Confetti and heart bursts require >= 32 vp.
  */
 export function resolveAvatarMotionCapabilities(input: AvatarMotionPolicyInput): AvatarMotionCapabilities {
   const live = !input.reduceMotion && input.visible && input.sizeVp >= AVATAR_MIN_LOOP_SIZE_VP;
-  if (!live) {
+  if (!live || input.quiet) {
     return {
       live: false,
       loop: '',
+      loopRepeat: 'none',
       allowsTransitions: false,
       allowsIdleBehaviors: false,
       allowsParticles: false,
       allowsInteraction: false,
     };
   }
-  const activeListState = input.state === 'working' || input.state === 'needs';
-  const canAnimate = !input.quiet && (!input.listItem || activeListState);
+  if (input.listItem) {
+    const activeListState = input.state === 'working' || input.state === 'needs';
+    const loop: AvatarLoopKind = activeListState ? resolveAvatarLoopKind(input.set, input.state) : '';
+    return {
+      live: true,
+      loop,
+      loopRepeat: loop.length > 0 ? 'once' : 'none',
+      allowsTransitions: true,
+      allowsIdleBehaviors: false,
+      allowsParticles: false,
+      allowsInteraction: false,
+    };
+  }
+  const loop = resolveAvatarLoopKind(input.set, input.state);
   return {
     live: true,
-    loop: canAnimate ? resolveAvatarLoopKind(input.set, input.state) : '',
-    allowsTransitions: canAnimate,
-    allowsIdleBehaviors: !input.quiet && !input.listItem &&
-      input.sizeVp >= AVATAR_MIN_IDLE_BEHAVIOR_SIZE_VP &&
+    loop,
+    loopRepeat: loop.length > 0 ? 'infinite' : 'none',
+    allowsTransitions: true,
+    allowsIdleBehaviors: input.sizeVp >= AVATAR_MIN_IDLE_BEHAVIOR_SIZE_VP &&
       idleBehaviorsForState(input.state).length > 0,
-    allowsParticles: !input.quiet && !input.listItem && input.sizeVp > AVATAR_MAX_QUIET_PARTICLE_SIZE_VP,
-    allowsInteraction: input.interactive && !input.quiet && !input.listItem,
+    allowsParticles: input.sizeVp >= AVATAR_MIN_PARTICLE_SIZE_VP,
+    allowsInteraction: input.interactive,
   };
 }
 
@@ -393,6 +442,54 @@ function clampUnit(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
+}
+
+/** Staggered initial phase delay so avatars mounted together do not move in lockstep. */
+export function loopInitialDelayMs(loop: AvatarLoopKind, rand: number): number {
+  const u = clampUnit(rand);
+  switch (loop) {
+    case 'geo-bob':
+      return Math.floor(u * 680);
+    case 'blob-bob':
+      return Math.floor(u * 900);
+    case 'geo-ask':
+    case 'blob-ask':
+      return Math.floor(u * 1500);
+    case 'geo-breathe':
+    case 'blob-breathe':
+    case 'blob-sleep':
+    case 'blob-float':
+      return Math.floor(u * 1200);
+    default:
+      return 0;
+  }
+}
+
+/** Ease-out cubic curve matching CSS ease-out for the 160 ms gaze glide. */
+export function easeOutCubic(t: number): number {
+  const u = clampUnit(t);
+  const inv = 1 - u;
+  return 1 - inv * inv * inv;
+}
+
+/** Smooth vertical eye scale across the 600 ms double-blink (mirrors desktop ym-blink2). */
+export function doubleBlinkEyeScaleY(elapsedMs: number): number {
+  const p = clampUnit(elapsedMs / AVATAR_DOUBLE_BLINK_MS);
+  if (p <= 0 || p >= 0.8) return 1;
+  // Four 20% segments: close (0..0.2), open (0.2..0.4), close (0.4..0.6), open (0.6..0.8).
+  const seg = Math.floor(p / 0.2);
+  const local = (p - seg * 0.2) / 0.2;
+  // Smoothstep easing on each close/open leg.
+  const smooth = local * local * (3 - 2 * local);
+  const closing = seg === 0 || seg === 2;
+  return closing ? 1 - 0.92 * smooth : 0.08 + 0.92 * smooth;
+}
+
+/** Returns true when the avatar shifted on screen right before touch-down (scroll fling arrest). */
+export function shouldIgnoreAvatarTouchDown(nowMs: number, lastAreaShiftAtMs: number): boolean {
+  if (lastAreaShiftAtMs <= 0) return false;
+  const delta = nowMs - lastAreaShiftAtMs;
+  return delta >= 0 && delta < AVATAR_FLING_GUARD_MS;
 }
 
 export function nextIdleBehaviorDelayMs(rand: number): number {
@@ -546,14 +643,14 @@ export function buildAvatarPetPulsePlan(set: string): AvatarPetPulsePlan {
   };
 }
 
-/** Generates confetti or heart particle specs scaled to `sizeVp`, or empty when `sizeVp <= 30`. */
+/** Generates confetti or heart particle specs scaled to `sizeVp`, or empty below 32 vp. */
 export function buildAvatarParticles(
   kind: AvatarParticleKind,
   sizeVp: number,
   startId: number,
   rng: () => number = Math.random,
 ): AvatarParticleSpec[] {
-  if (sizeVp <= AVATAR_MAX_QUIET_PARTICLE_SIZE_VP) return [];
+  if (sizeVp < AVATAR_MIN_PARTICLE_SIZE_VP) return [];
   const u = sizeVp / 100;
   const out: AvatarParticleSpec[] = [];
   if (kind === 'heart') {
@@ -1016,11 +1113,9 @@ export class AvatarMotionController {
     } else if (behavior === 'blink') {
       this.blinking = true;
       this.callbacks.onBlink(true);
-      this.scheduleAux(120, (): void => this.callbacks.onBlink(false));
-      this.scheduleAux(240, (): void => this.callbacks.onBlink(true));
-      this.scheduleAux(360, (): void => this.callbacks.onBlink(false));
-      this.scheduleAux(600, (): void => {
+      this.scheduleAux(AVATAR_DOUBLE_BLINK_MS, (): void => {
         this.blinking = false;
+        this.callbacks.onBlink(false);
       });
     } else {
       this.startOneShotMove(behavior);

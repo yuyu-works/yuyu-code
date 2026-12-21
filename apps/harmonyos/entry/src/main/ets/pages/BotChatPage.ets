@@ -773,6 +773,7 @@ export struct BotChatPage {
             customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
+            listItem: true,
             reduceMotion: this.store.reduceMotion,
           });
         }

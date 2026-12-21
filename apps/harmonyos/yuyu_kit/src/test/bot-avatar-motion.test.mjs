@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import {
   AVATAR_CONFETTI_DELAY_MS,
   AVATAR_DIZZY_MOOD_MS,
+  AVATAR_DOUBLE_BLINK_MS,
+  AVATAR_FLING_GUARD_MS,
   AVATAR_HEART_BEAT_MS,
   AVATAR_HOLD_PET_MS,
   AVATAR_IDLE_MAX_MS,
@@ -17,12 +19,17 @@ import {
   buildAvatarParticles,
   buildAvatarPetPulsePlan,
   createAvatarPress,
+  doubleBlinkEyeScaleY,
+  easeOutCubic,
   figureStateForMood,
+  geoDizzyMouthForPreset,
   geoEyesForPreset,
   idleBehaviorsForState,
   isGeoOpenEyeLayer,
+  loopInitialDelayMs,
   nextIdleBehaviorDelayMs,
   resolveAvatarMotionCapabilities,
+  shouldIgnoreAvatarTouchDown,
   transitionMoveForState,
 } from '../main/ets/yuyu/BotAvatarMotion.ts';
 import { BotFigureLibrary } from '../main/ets/yuyu/YuyuMonsters.ts';
@@ -83,25 +90,27 @@ test('resolveAvatarMotionCapabilities enforces size thresholds, list restraint, 
     visible: true,
   };
 
-  // Hero avatar at 64 vp gets full motion, idle antics, particles, and interaction.
+  // Hero avatar at 64 vp gets full motion, infinite loop, idle antics, particles, and interaction.
   assert.deepEqual(resolveAvatarMotionCapabilities(base), {
     live: true,
     loop: 'geo-breathe',
+    loopRepeat: 'infinite',
     allowsTransitions: true,
     allowsIdleBehaviors: true,
     allowsParticles: true,
     allowsInteraction: true,
   });
 
-  // 38 vp enables idle antics; 37 vp disables idle antics while keeping particles.
+  // 38 vp enables idle antics; 37 vp disables idle antics while keeping particles from 32 vp up.
   assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 38 }).allowsIdleBehaviors, true);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 37 }).allowsIdleBehaviors, false);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 32 }).allowsParticles, true);
 
-  // 30 vp and below forbid confetti and hearts.
+  // Below 32 vp forbids confetti and hearts (matching desktop and iOS).
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 31 }).allowsParticles, false);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 30 }).allowsParticles, false);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, sizeVp: 28 }).allowsParticles, false);
-  assert.equal(buildAvatarParticles('confetti', 30, 1).length, 0);
+  assert.equal(buildAvatarParticles('confetti', 31, 1).length, 0);
   assert.equal(buildAvatarParticles('heart', 30, 1).length, 0);
   assert.equal(buildAvatarParticles('confetti', 32, 1).length, 16);
   assert.equal(buildAvatarParticles('heart', 32, 1).length, 3);
@@ -115,16 +124,25 @@ test('resolveAvatarMotionCapabilities enforces size thresholds, list restraint, 
   assert.deepEqual(idleBehaviorsForState('needs'), []);
   assert.deepEqual(idleBehaviorsForState('paused'), []);
 
-  // List avatars only animate when working or needing attention; idle/paused/done stay static.
+  // List avatars play one staggered loop cycle when working/needing attention, play one-shot
+  // state entrances (including done/idle without confetti), and disable idle antics and touches.
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'idle' }).loop, '');
-  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'idle' }).allowsTransitions, false);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'idle' }).loopRepeat, 'none');
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'idle' }).allowsTransitions, true);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'paused' }).loop, '');
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'done' }).loop, '');
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'done' }).allowsTransitions, true);
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'done' }).allowsParticles, false);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'working' }).loop, 'geo-bob');
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'working' }).loopRepeat, 'once');
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'needs' }).loop, 'geo-ask');
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'needs' }).loopRepeat, 'once');
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'working' }).allowsIdleBehaviors, false);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'working' }).allowsParticles, false);
   assert.equal(resolveAvatarMotionCapabilities({ ...base, listItem: true, state: 'working' }).allowsInteraction, false);
+
+  // Quiet surfaces disable every animation layer.
+  assert.equal(resolveAvatarMotionCapabilities({ ...base, quiet: true }).live, false);
 
   // Hidden/offscreen or reduced motion turns all motion off cleanly.
   assert.equal(resolveAvatarMotionCapabilities({ ...base, visible: false }).live, false);
@@ -162,9 +180,33 @@ test('personalities and move plans differentiate geometric springy vs plush soft
   assert.ok(blobPet.scaleX > geoPet.scaleX);
   assert.ok(blobPet.halfDurationMs > geoPet.halfDurationMs);
 
-  // Idle delay stays strictly within 3000..7000 ms.
+  // Idle delay stays strictly within 2600..7200 ms (matching desktop and iOS).
+  assert.equal(AVATAR_IDLE_MIN_MS, 2600);
+  assert.equal(AVATAR_IDLE_MAX_MS, 7200);
   assert.equal(nextIdleBehaviorDelayMs(0), AVATAR_IDLE_MIN_MS);
   assert.equal(nextIdleBehaviorDelayMs(1), AVATAR_IDLE_MAX_MS);
+
+  // Staggered phase delays desynchronize list loops launched together.
+  assert.ok(loopInitialDelayMs('geo-bob', 0.5) > 0);
+  assert.ok(loopInitialDelayMs('blob-bob', 0.5) > 0);
+  assert.ok(loopInitialDelayMs('geo-ask', 0.5) > 0);
+  assert.equal(loopInitialDelayMs('', 0.5), 0);
+
+  // Smooth eye interpolation curves: ease-out gaze glide and 600 ms double-blink curve.
+  assert.equal(easeOutCubic(0), 0);
+  assert.equal(easeOutCubic(1), 1);
+  assert.ok(easeOutCubic(0.5) > 0.5);
+  assert.equal(doubleBlinkEyeScaleY(0), 1);
+  assert.ok(Math.abs(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS * 0.2) - 0.08) < 1e-6);
+  assert.ok(Math.abs(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS * 0.4) - 1) < 1e-6);
+  assert.ok(Math.abs(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS * 0.6) - 0.08) < 1e-6);
+  assert.equal(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS * 0.8), 1);
+  assert.equal(doubleBlinkEyeScaleY(AVATAR_DOUBLE_BLINK_MS), 1);
+
+  // Scroll-fling guard suppresses touch-down immediately after the avatar shifts on screen.
+  assert.equal(shouldIgnoreAvatarTouchDown(1000, 0), false);
+  assert.equal(shouldIgnoreAvatarTouchDown(1050, 1000), true);
+  assert.equal(shouldIgnoreAvatarTouchDown(1000 + AVATAR_FLING_GUARD_MS, 1000), false);
 });
 
 test('createAvatarPress matches desktop press.ts multi-finger, quiet-cutoff, and early-release rules', () => {
@@ -340,11 +382,11 @@ test('AvatarMotionController handles tap, triple-tap within 900ms, long-press pe
   controller.dispose();
 });
 
-test('idle behaviors fire every 3-7s at >= 38 vp when idle and stop when hidden', () => {
+test('idle behaviors fire every 2.6-7.2s at >= 38 vp when idle and stop when hidden', () => {
   const clk = fakeClock();
   const blinks = [];
   let step = 0;
-  // rng 0 -> 3000 ms delay; 0.5 -> index 3 ('blink') out of 7 idle behaviors.
+  // rng 0 -> 2600 ms delay; 0.5 -> index 3 ('blink') out of 7 idle behaviors.
   const seq = [0.0, 0.5, 0.0, 0.5];
   const controller = new AvatarMotionController(
     {
@@ -363,7 +405,7 @@ test('idle behaviors fire every 3-7s at >= 38 vp when idle and stop when hidden'
       onMood: () => {},
       onBurst: () => {},
       onGaze: () => {},
-      onBlink: (closed) => blinks.push(closed),
+      onBlink: (active) => blinks.push(active),
     },
     clk.timers,
     () => seq[step++ % seq.length],
@@ -371,9 +413,9 @@ test('idle behaviors fire every 3-7s at >= 38 vp when idle and stop when hidden'
 
   clk.advance(AVATAR_IDLE_MIN_MS - 50);
   assert.equal(blinks.length, 0);
-  clk.advance(500);
-  // Double-blink: true -> false -> true -> false.
-  assert.deepEqual(blinks, [true, false, true, false]);
+  clk.advance(AVATAR_DOUBLE_BLINK_MS + 100);
+  // Smooth double-blink lifecycle starts (true) and finishes at 600 ms (false).
+  assert.deepEqual(blinks, [true, false]);
 
   // Hiding clears the idle timer completely.
   controller.updatePolicy({
@@ -390,7 +432,7 @@ test('idle behaviors fire every 3-7s at >= 38 vp when idle and stop when hidden'
   controller.dispose();
 });
 
-test('listItem transition to static state stops in-flight motion and shrinking below 38 vp clears idle eye aux', () => {
+test('listItem plays done and idle entrances without confetti, and shrinking below 38 vp clears idle eye aux', () => {
   const clk = fakeClock();
   const events = [];
   const listCtrl = new AvatarMotionController(
@@ -415,8 +457,8 @@ test('listItem transition to static state stops in-flight motion and shrinking b
     clk.timers,
     () => 0.5,
   );
-  // Entering working in a list plays enter-working.
-  listCtrl.updatePolicy({
+  // Entering working in a list plays enter-working and requests a single staggered loop cycle.
+  const workCaps = listCtrl.updatePolicy({
     sizeVp: 44,
     state: 'working',
     set: 'geo',
@@ -427,9 +469,28 @@ test('listItem transition to static state stops in-flight motion and shrinking b
     visible: true,
   });
   assert.equal(listCtrl.currentMove, 'enter-working');
-  // Returning to idle in a list immediately stops the in-flight transition and emits no confetti.
+  assert.equal(workCaps.loopRepeat, 'once');
+
+  // Finishing work in a list plays enter-done once with no confetti and no ongoing loop.
   events.length = 0;
-  listCtrl.updatePolicy({
+  const doneCaps = listCtrl.updatePolicy({
+    sizeVp: 44,
+    state: 'done',
+    set: 'geo',
+    quiet: false,
+    listItem: true,
+    interactive: false,
+    reduceMotion: false,
+    visible: true,
+  });
+  assert.equal(listCtrl.currentMove, 'enter-done');
+  assert.equal(doneCaps.loop, '');
+  assert.equal(doneCaps.loopRepeat, 'none');
+  clk.advance(AVATAR_CONFETTI_DELAY_MS + 100);
+  assert.equal(events.some((e) => e[0] === 'burst'), false);
+
+  // Settling from done back to idle in a list plays enter-idle once and rests.
+  const idleCaps = listCtrl.updatePolicy({
     sizeVp: 44,
     state: 'idle',
     set: 'geo',
@@ -439,10 +500,23 @@ test('listItem transition to static state stops in-flight motion and shrinking b
     reduceMotion: false,
     visible: true,
   });
+  assert.equal(listCtrl.currentMove, 'enter-idle');
+  assert.equal(idleCaps.loop, '');
+
+  // Switching to quiet immediately stops any in-flight move.
+  events.length = 0;
+  listCtrl.updatePolicy({
+    sizeVp: 44,
+    state: 'idle',
+    set: 'geo',
+    quiet: true,
+    listItem: true,
+    interactive: false,
+    reduceMotion: false,
+    visible: true,
+  });
   assert.equal(listCtrl.currentMove, null);
   assert.ok(events.some((e) => e[0] === 'stop'));
-  clk.advance(AVATAR_CONFETTI_DELAY_MS + 500);
-  assert.equal(events.some((e) => e[0] === 'burst'), false);
   listCtrl.dispose();
 
   // Shrinking an idle avatar below 38 vp clears any active glance immediately.
@@ -497,7 +571,7 @@ test('eye geometry and open-eye layer detection match shipped bot-figures.json f
   assert.ok(library);
 
   assert.equal(figureStateForMood('idle', 'surprised'), 'needs');
-  assert.equal(figureStateForMood('idle', 'happy'), 'unread');
+  assert.equal(figureStateForMood('idle', 'happy'), 'done');
   assert.equal(figureStateForMood('working', 'dizzy'), 'idle');
   assert.equal(figureStateForMood('working', null), 'working');
 
@@ -510,5 +584,14 @@ test('eye geometry and open-eye layer detection match shipped bot-figures.json f
     assert.ok(fig, preset);
     const detected = fig.body.filter((layer) => isGeoOpenEyeLayer(layer));
     assert.equal(detected.length, eyes.length, `geo open-eye layer count for ${preset}`);
+    const dizzyMouth = geoDizzyMouthForPreset(preset);
+    if (preset === 'elephant') {
+      assert.equal(dizzyMouth, null);
+    } else {
+      assert.ok(dizzyMouth !== null && dizzyMouth.w > 0, `dizzy mouth spec for ${preset}`);
+      const firstEyeIdx = fig.body.findIndex((layer) => isGeoOpenEyeLayer(layer));
+      assert.ok(firstEyeIdx >= 1, `body layer precedes open eye for ${preset}`);
+      assert.ok(fig.body[firstEyeIdx - 1].length >= dizzyMouth.dropIdleOps);
+    }
   }
 });
