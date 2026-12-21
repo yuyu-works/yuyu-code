@@ -1,11 +1,16 @@
 import type { MediaItem } from '@yuyu/kit';
 import { TOP_INSET_KEY } from '../entryability/EntryAbility';
 import type { DraftTile } from '../state/AttachmentDraft';
-import { buildDraftImageViewerSelection, isPreviewableDraftImage } from '../state/AttachmentPreview';
+import {
+  buildDraftImageViewerSelection,
+  isPreviewableDraftImage,
+  reconcileDraftImageViewer,
+} from '../state/AttachmentPreview';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
+import { yuyuMediaPreviewStrings } from '../yuyu/YuyuMediaPreviewText';
 import { MediaViewerSheet } from './MediaViewerSheet';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -25,21 +30,38 @@ function attachmentFailure(item: DraftTile, strings: YuyuStrings): string {
 @Component
 export struct AttachmentTray {
   @StorageProp(TOP_INSET_KEY) topInset: number = 0;
-  @Prop items: DraftTile[] = [];
+  @Prop @Watch('onItemsChanged') items: DraftTile[] = [];
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
   @State private viewerOpen: boolean = false;
   @State private viewerItems: MediaItem[] = [];
   @State private viewerInitialKey: string = '';
+  private viewerActiveKey: string = '';
   onRemoveAttachment: (key: string) => void = () => {};
   onPasteAsText: ((key: string) => void) | undefined = undefined;
+
+  aboutToDisappear(): void {
+    if (this.viewerOpen) this.closeImagePreview();
+  }
+
+  onItemsChanged(): void {
+    if (!this.viewerOpen) return;
+    const next = reconcileDraftImageViewer(this.items, this.viewerActiveKey || this.viewerInitialKey);
+    if (!next.open) {
+      this.closeImagePreview();
+      return;
+    }
+    this.viewerItems = next.items;
+    this.viewerActiveKey = next.activeSourceKey;
+  }
 
   private openImagePreview(key: string): void {
     const selection = buildDraftImageViewerSelection(this.items, key);
     if (selection === null) return;
     this.viewerItems = selection.items;
     this.viewerInitialKey = selection.initialSourceKey;
+    this.viewerActiveKey = selection.initialSourceKey;
     this.viewerOpen = true;
   }
 
@@ -47,6 +69,7 @@ export struct AttachmentTray {
     this.viewerOpen = false;
     this.viewerItems = [];
     this.viewerInitialKey = '';
+    this.viewerActiveKey = '';
   }
 
   @Builder
@@ -59,6 +82,7 @@ export struct AttachmentTray {
       topSafeInset: this.topInset,
       allowSave: false,
       onClose: (): void => this.closeImagePreview(),
+      onCurrentKeyChange: (key: string): void => { this.viewerActiveKey = key; },
     });
   }
 
@@ -120,7 +144,7 @@ struct AttachmentTile {
   }
 
   private previewHint(): string {
-    return isPreviewableDraftImage(this.item) ? sessionStrings(this.strings.language).openImagePreview : '';
+    return isPreviewableDraftImage(this.item) ? yuyuMediaPreviewStrings(this.strings.language).openImagePreview : '';
   }
 
   private lines(): string {

@@ -10,8 +10,12 @@ const viewerSource = readFileSync(
   new URL('../main/ets/components/MediaViewerSheet.ets', import.meta.url),
   'utf8',
 );
-const stringsSource = readFileSync(
+const sessionStringsSource = readFileSync(
   new URL('../main/ets/theme/SessionStrings.ets', import.meta.url),
+  'utf8',
+);
+const appStoreSource = readFileSync(
+  new URL('../main/ets/state/AppStore.ets', import.meta.url),
   'utf8',
 );
 
@@ -218,19 +222,72 @@ test('AttachmentDraft preserves localUri while held and releases it on remove, f
   assert.deepEqual(released, [okUri, failUri, sentUri]);
 });
 
-test('AttachmentTray reuses MediaViewerSheet without the old thumbnail overlay and wires bilingual accessibility copy', () => {
-  assert.doesNotMatch(traySource, /private ImagePreview\s*\(/);
-  assert.match(traySource, /MediaViewerSheet\s*\(/);
-  assert.match(traySource, /buildDraftImageViewerSelection\s*\(/);
-  assert.match(traySource, /isPreviewableDraftImage\s*\(/);
-  assert.match(traySource, /openImagePreview/);
+test('reconcileDraftImageViewer keeps open on upload completion, prunes invalid siblings, and closes when active disappears', async () => {
+  const { reconcileDraftImageViewer } = await import('../main/ets/state/AttachmentPreview.ts');
 
-  assert.match(viewerSource, /resolveMediaSwipeDelta/);
-  assert.match(viewerSource, /\.accessibilityText\(this\.copy\(\)\.closeLabel\)/);
-  assert.match(viewerSource, /\.accessibilityText\(this\.copy\(\)\.mediaPrevious\)/);
-  assert.match(viewerSource, /\.accessibilityText\(this\.copy\(\)\.mediaNext\)/);
-  assert.match(viewerSource, /\.accessibilityText\(this\.copy\(\)\.mediaZoomOut\)/);
-  assert.match(viewerSource, /\.accessibilityText\(this\.copy\(\)\.mediaZoomIn\)/);
+  const uploadingImg1 = { key: 'img-1', name: 'Image 1', localUri: 'file://temp/camera-1.jpg' };
+  const uploadingImg2 = { key: 'img-2', name: 'Image 2', localUri: 'file://temp/camera-2.jpg' };
+  const pdf = { key: 'pdf', name: 'spec.pdf' };
+
+  // Normal upload completion keeps the viewer open and updates item metadata.
+  const readyImg1 = {
+    key: 'img-1',
+    name: 'Image 1',
+    localUri: 'file://temp/camera-1.jpg',
+    thumb: SAMPLE_THUMB,
+    record: { id: 'rec-1', type: 'image', name: 'Image 1', mimeType: 'image/jpeg', size: 42000 },
+  };
+  const afterUpload = reconcileDraftImageViewer([pdf, readyImg1, uploadingImg2], 'draft:img-1');
+  assert.equal(afterUpload.open, true);
+  assert.equal(afterUpload.activeSourceKey, 'draft:img-1');
+  assert.deepEqual(afterUpload.items.map((item) => item.sourceKey), ['draft:img-1', 'draft:img-2']);
+  assert.equal(afterUpload.items[0].size, 42000);
+  assert.equal(afterUpload.items[0].mimeType, 'image/jpeg');
+
+  // Sibling upload failure prunes the failed tile while keeping the viewed image open.
+  const failedImg2 = { key: 'img-2', name: 'Image 2', error: 'upload_failed', localUri: undefined };
+  const afterSiblingFail = reconcileDraftImageViewer([pdf, readyImg1, failedImg2], 'draft:img-1');
+  assert.equal(afterSiblingFail.open, true);
+  assert.equal(afterSiblingFail.activeSourceKey, 'draft:img-1');
+  assert.deepEqual(afterSiblingFail.items.map((item) => item.sourceKey), ['draft:img-1']);
+
+  // Active image upload failure closes the viewer even when other tiles remain in the tray.
+  const failedImg1 = { key: 'img-1', name: 'Image 1', error: 'upload_failed', localUri: undefined };
+  const afterActiveFail = reconcileDraftImageViewer([pdf, failedImg1, uploadingImg2], 'draft:img-1');
+  assert.deepEqual(afterActiveFail, { open: false, items: [], activeSourceKey: '' });
+
+  // Active restored image expiring during confirm() closes the viewer.
+  const expiredImg1 = {
+    key: 'img-1',
+    name: 'Image 1',
+    thumb: SAMPLE_THUMB,
+    confirming: false,
+    error: 'attachment_expired',
+  };
+  const afterActiveExpire = reconcileDraftImageViewer([pdf, expiredImg1], 'draft:img-1');
+  assert.deepEqual(afterActiveExpire, { open: false, items: [], activeSourceKey: '' });
+
+  // Removing the active image while another item stays in the tray closes the viewer.
+  const afterActiveRemoved = reconcileDraftImageViewer([pdf, uploadingImg2], 'draft:img-1');
+  assert.deepEqual(afterActiveRemoved, { open: false, items: [], activeSourceKey: '' });
+
+  // Replacing draft records (e.g. rewind) closes the viewer when the active key is replaced.
+  const replaced = [{ key: 'rec-old', name: 'Old', thumb: SAMPLE_THUMB }];
+  const afterReplace = reconcileDraftImageViewer(replaced, 'draft:img-1');
+  assert.deepEqual(afterReplace, { open: false, items: [], activeSourceKey: '' });
+
+  // Empty tray closes the viewer.
+  assert.deepEqual(reconcileDraftImageViewer([], 'draft:img-1'), {
+    open: false,
+    items: [],
+    activeSourceKey: '',
+  });
+});
+
+test('yuyuMediaPreviewStrings provides bilingual copy outside upstream SessionStrings', async () => {
+  const { yuyuMediaPreviewStrings } = await import('../main/ets/yuyu/YuyuMediaPreviewText.ts');
+  const en = yuyuMediaPreviewStrings('en');
+  const zh = yuyuMediaPreviewStrings('zh-CN');
 
   for (const key of [
     'openImagePreview',
@@ -241,7 +298,36 @@ test('AttachmentTray reuses MediaViewerSheet without the old thumbnail overlay a
     'mediaZoomIn',
     'mediaPagePosition',
   ]) {
-    const matches = stringsSource.match(new RegExp(`\\b${key}:`, 'g')) ?? [];
-    assert.equal(matches.length, 3, `expected interface + EN + ZH entries for ${key}`);
+    assert.equal(typeof en[key], 'string');
+    assert.ok(en[key].length > 0, `expected non-empty EN copy for ${key}`);
+    assert.equal(typeof zh[key], 'string');
+    assert.ok(zh[key].length > 0, `expected non-empty ZH copy for ${key}`);
+    assert.doesNotMatch(sessionStringsSource, new RegExp(`\\b${key}:`), `${key} must not live in upstream SessionStrings.ets`);
   }
+  assert.doesNotMatch(sessionStringsSource, /^export interface SessionStrings\b/m);
+});
+
+test('AttachmentTray reuses MediaViewerSheet with item reconciliation, pinch-swipe guard, and Yuyu-owned copy', () => {
+  assert.doesNotMatch(traySource, /private ImagePreview\s*\(/);
+  assert.match(traySource, /MediaViewerSheet\s*\(/);
+  assert.match(traySource, /buildDraftImageViewerSelection\s*\(/);
+  assert.match(traySource, /reconcileDraftImageViewer\s*\(/);
+  assert.match(traySource, /@Prop\s+@Watch\(['"]onItemsChanged['"]\)\s+items:/);
+  assert.match(traySource, /onCurrentKeyChange:/);
+  assert.match(traySource, /isPreviewableDraftImage\s*\(/);
+  assert.match(traySource, /openImagePreview/);
+  assert.match(traySource, /yuyuMediaPreviewStrings/);
+
+  assert.match(viewerSource, /resolveMediaSwipeDelta/);
+  assert.match(viewerSource, /panSawPinch/);
+  assert.match(viewerSource, /yuyuMediaPreviewStrings/);
+  assert.match(viewerSource, /\.accessibilityText\(sessionStrings\(this\.lang\(\)\)\.closeLabel\)/);
+  assert.match(viewerSource, /\.accessibilityText\(this\.previewCopy\(\)\.mediaPrevious\)/);
+  assert.match(viewerSource, /\.accessibilityText\(this\.previewCopy\(\)\.mediaNext\)/);
+  assert.match(viewerSource, /\.accessibilityText\(this\.previewCopy\(\)\.mediaZoomOut\)/);
+  assert.match(viewerSource, /\.accessibilityText\(this\.previewCopy\(\)\.mediaZoomIn\)/);
+
+  // queueHeld returns false only after putting restoredTile records back, so tiles are always released.
+  assert.doesNotMatch(appStoreSource, /if \(saved\) box\?\.releaseTiles\(tiles\)/);
+  assert.doesNotMatch(appStoreSource, /if \(queued\) box\?\.releaseTiles\(tiles\)/);
 });

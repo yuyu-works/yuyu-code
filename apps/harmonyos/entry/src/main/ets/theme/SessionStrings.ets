@@ -1,7 +1,7 @@
 import type { ToolKind } from '@yuyu/kit';
 import type { AppLanguage } from './Strings';
 
-export interface SessionStrings {
+interface SessionStrings {
   reply: string;
   swipeSuggestion: string;
   queueDraft: string;
@@ -49,13 +49,6 @@ export interface SessionStrings {
   attachmentConfirming: string;
   removeAttachment: string;
   previewAttachment: string;
-  openImagePreview: string;
-  mediaPrevious: string;
-  mediaNext: string;
-  mediaZoomOut: string;
-  mediaZoomFit: string;
-  mediaZoomIn: string;
-  mediaPagePosition: string;
   pasteAsText: string;
   pastedLine: string;
   pastedLines: string;
@@ -430,11 +423,7 @@ const EN: SessionStrings = {
   attachmentBusy: 'The computer is busy. Try adding it again.',
   attachmentExpired: 'This attachment has expired. Add it again.',
   attachmentConfirming: '{name}, awaiting confirmation', removeAttachment: 'Remove {name}',
-  previewAttachment: 'Preview', openImagePreview: 'View full-size image',
-  mediaPrevious: 'Previous', mediaNext: 'Next',
-  mediaZoomOut: 'Zoom out', mediaZoomFit: 'Fit', mediaZoomIn: 'Zoom in',
-  mediaPagePosition: '{current} of {total}',
-  pasteAsText: 'Paste as text', pastedLine: '{count} line', pastedLines: '{count} lines',
+  previewAttachment: 'Preview', pasteAsText: 'Paste as text', pastedLine: '{count} line', pastedLines: '{count} lines',
   showMore: 'Show more', showLess: 'Show less', remove: 'Remove', edit: 'Edit',
   paused: 'Paused', resume: 'Resume', more: 'More', session: 'Session details', reload: 'Reload',
   bottom: 'Go to latest message', history: 'Load older messages', loading: 'Loading…',
@@ -726,11 +715,7 @@ const ZH: SessionStrings = {
   attachmentAdding: '{name}，正在添加', attachmentFailed: '未能添加“{name}”。{error}',
   attachmentBusy: '电脑正忙，请重新添加。', attachmentExpired: '此附件已过期，请重新添加。',
   attachmentConfirming: '{name}，等待确认', removeAttachment: '移除 {name}',
-  previewAttachment: '预览', openImagePreview: '查看大图',
-  mediaPrevious: '上一张', mediaNext: '下一张',
-  mediaZoomOut: '缩小', mediaZoomFit: '适应', mediaZoomIn: '放大',
-  mediaPagePosition: '第 {current} 张，共 {total} 张',
-  pasteAsText: '粘贴为文本', pastedLine: '{count} 行', pastedLines: '{count} 行',
+  previewAttachment: '预览', pasteAsText: '粘贴为文本', pastedLine: '{count} 行', pastedLines: '{count} 行',
   showMore: '显示更多', showLess: '收起', remove: '移除', edit: '编辑',
   paused: '已暂停', resume: '继续', more: '更多', session: '会话信息', reload: '重新加载',
   bottom: '回到底部', history: '加载更早的消息', loading: '正在加载…',

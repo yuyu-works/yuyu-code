@@ -6316,7 +6316,7 @@ export class AppStore {
     if (taken.trim() === trimmed) this.setDraft(sessionId, '');
     if (!this.isLive(sessionId) || this.loadDraft(sessionId).held.length > 0) {
       const saved = await this.queueHeld(sessionId, trimmed, attachments);
-      if (saved) box?.releaseTiles(tiles);
+      box?.releaseTiles(tiles);
       if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
       return saved;
     }
@@ -6361,11 +6361,13 @@ export class AppStore {
       if (!receipt.echoed && !accepted) {
         if ((error as Error).message === 'offline' && this.canSend(sessionId) && !this.isLive(sessionId)) {
           const queued = await this.queueHeld(sessionId, trimmed, attachments);
-          if (queued) box?.releaseTiles(tiles);
+          box?.releaseTiles(tiles);
           return queued;
         }
         box?.putBack(tiles);
         this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
+      } else {
+        box?.releaseTiles(tiles);
       }
       this.issue(sessionId, 'send');
       return false;
@@ -7812,7 +7814,10 @@ export class AppStore {
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (this.attachmentDrafts.get(NEW_SESSION_DRAFT) === box) box.putBack(taken);
-      else for (const record of attachments) this.discardAttachment(hostId, record.id);
+      else {
+        box.releaseTiles(taken);
+        for (const record of attachments) this.discardAttachment(hostId, record.id);
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }

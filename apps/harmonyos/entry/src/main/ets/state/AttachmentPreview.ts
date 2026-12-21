@@ -10,6 +10,12 @@ export interface DraftImageViewerSelection {
   initialSourceKey: string;
 }
 
+export interface DraftImageViewerSyncResult {
+  open: boolean;
+  items: MediaItem[];
+  activeSourceKey: string;
+}
+
 const SWIPE_STEP_THRESHOLD_VP: number = 48;
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -72,6 +78,30 @@ export function buildDraftImageViewerSelection(
     startIndex,
     initialSourceKey: items[startIndex].sourceKey,
   };
+}
+
+/**
+ * Reconciles an open composer image viewer against updated draft tiles.
+ * Keeps the viewer open when the currently viewed image is still previewable (for example when
+ * an uploading image finishes), pruning any removed or failed sibling tiles. Closes the viewer
+ * if the active image was removed, failed, expired, or replaced, or if no previewable images remain.
+ */
+export function reconcileDraftImageViewer(
+  tiles: DraftTile[],
+  activeSourceKey: string,
+): DraftImageViewerSyncResult {
+  const items: MediaItem[] = [];
+  let activeFound = false;
+  for (let i = 0; i < tiles.length; i++) {
+    const mediaItem = draftTileToMediaItem(tiles[i]);
+    if (mediaItem === undefined) continue;
+    if (mediaItem.sourceKey === activeSourceKey) activeFound = true;
+    items.push(mediaItem);
+  }
+  if (!activeFound || items.length === 0) {
+    return { open: false, items: [], activeSourceKey: '' };
+  }
+  return { open: true, items, activeSourceKey };
 }
 
 /**
