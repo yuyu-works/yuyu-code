@@ -1,0 +1,629 @@
+import { createElement, type ReactElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HOST_METHODS } from '@shared/agent-host'
+import { hostRequestLimit } from '@shared/host-request-limits'
+import { isOtherHostMethod } from '@shared/host-sessions'
+import type { HostConnection, HostStatus } from '@shared/remote/hosts'
+import { QUEUE_REORDER_FEATURE } from '@shared/remote/protocol'
+import type { QueuedPrompt, SessionView } from '@shared/thread'
+import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
+import { onHost } from '@renderer/lib/host-paths'
+import { useAgentsStore } from '@renderer/stores/agents'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import {
+  applyQueueMove,
+  computeQueueMenuMove,
+  computeQueueMoveBeforeId,
+  hostConnectionSupportsQueueReorder,
+  hostSupportsQueueReorder,
+  reconcileOptimisticQueue,
+  resolveQueueDropAtPoint,
+  resolveQueueDropPlan,
+  resolveQueueReorderShortcut,
+  runQueueMove,
+  type MoveQueuedRpc,
+} from './queue-reorder'
+import { QueueStack } from './queue-stack'
+
+const mockPlatform = vi.hoisted(() => ({ isWeb: false }))
+
+vi.mock('@renderer/lib/platform', () => ({
+  platform: 'darwin',
+  isMac: true,
+  isWindows: false,
+  get isWeb() {
+    return mockPlatform.isWeb
+  },
+  isHosted: false,
+  isRelayPage: false,
+  webMode: null,
+  webVersion: null,
+  windowFrame: 'mac',
+  hasBand: false,
+  menuCollisionPadding: { top: 40, right: 5, bottom: 5, left: 5 },
+  hostPlatform: () => 'darwin',
+  modLabel: '⌘',
+  shortcutKeys: (shortcut: string) => shortcut.split('+'),
+  formatShortcut: (shortcut: string) => shortcut,
+  isMod: () => false,
+  fileManagerName: () => 'Finder',
+}))
+
+vi.mock('@renderer/features/shell/narrow', () => ({
+  usePhoneWindow: () => false,
+}))
+
+const REMOTE_HOST_ID = '0123456789abcdef0123456789abcdef'
+const initialLocale = currentLocale()
+const initialHostsState = { ...useHostsStore.getInitialState() }
+const initialWebHostState = { ...useWebHostStore.getInitialState() }
+const initialAgentsState = { ...useAgentsStore.getInitialState() }
+
+function makePrompt(id: string, text: string): QueuedPrompt {
+  return {
+    id,
+    content: [{ type: 'text', text }],
+    at: 1000,
+  }
+}
+
+function makeHostStatus(id: string, connection: HostConnection): HostStatus {
+  return {
+    id,
+    publicKey: 'pk',
+    name: 'Remote Mac',
+    platform: 'darwin',
+    version: '0.2.5',
+    addresses: [],
+    deviceName: 'My Mac',
+    addedAt: 1,
+    lastOnlineAt: 1,
+    removed: false,
+    connection,
+  }
+}
+
+function makeSession(overrides: Partial<SessionView> = {}): SessionView {
+  return {
+    id: 'session-1',
+    agentId: 'fake-agent',
+    projectPath: '/tmp/project',
+    acpSessionId: 'acp-1',
+    status: 'running',
+    title: 'Queue test',
+    config: [],
+    commands: [],
+    usage: null,
+    error: null,
+    turnStartedAt: 1000,
+    turnStartUsed: null,
+    createdAt: 1000,
+    updatedAt: 1000,
+    parentId: null,
+    origin: 'user',
+    subagent: null,
+    routine: null,
+    queue: [makePrompt('q1', 'First'), makePrompt('q2', 'Second'), makePrompt('q3', 'Third')],
+    queuePaused: false,
+    ...overrides,
+  }
+}
+
+function render(element: ReactElement): string {
+  return renderToStaticMarkup(createElement(I18nextProvider, { i18n, children: element }))
+}
+
+beforeEach(() => {
+  mockPlatform.isWeb = false
+  applyLanguage('en')
+  Object.assign(useHostsStore.getInitialState(), initialHostsState, { status: null })
+  Object.assign(useWebHostStore.getInitialState(), initialWebHostState, { host: null })
+  Object.assign(useAgentsStore.getInitialState(), initialAgentsState, { byId: {}, byHost: {} })
+  useHostsStore.setState(useHostsStore.getInitialState(), true)
+  useWebHostStore.setState(useWebHostStore.getInitialState(), true)
+  useAgentsStore.setState(useAgentsStore.getInitialState(), true)
+})
+
+afterEach(() => {
+  mockPlatform.isWeb = false
+  applyLanguage(initialLocale)
+  Object.assign(useHostsStore.getInitialState(), initialHostsState)
+  Object.assign(useWebHostStore.getInitialState(), initialWebHostState)
+  Object.assign(useAgentsStore.getInitialState(), initialAgentsState)
+})
+
+describe('queue reorder protocol contract', () => {
+  it('registers sessions.moveQueued in HOST_METHODS, remote allowlist, limits, and feature bit', () => {
+    expect(QUEUE_REORDER_FEATURE).toBe('queue-reorder')
+    expect(HOST_METHODS).toContain('sessions.moveQueued')
+    expect(isOtherHostMethod('sessions.moveQueued')).toBe(true)
+    expect(hostRequestLimit('sessions.moveQueued')).toBe(hostRequestLimit('sessions.unqueue'))
+  })
+})
+
+describe('queue reorder drag beforeItemId calculation', () => {
+  const ids = ['q1', 'q2', 'q3', 'q4']
+
+  it('computes beforeItemId when dragging earlier in the queue', () => {
+    expect(resolveQueueDropPlan(ids, 'q3', 'q1', 'before')).toEqual({
+      itemId: 'q3',
+      beforeItemId: 'q1',
+      toIndex: 0,
+      targetItemId: 'q1',
+      position: 'before',
+    })
+    expect(resolveQueueDropPlan(ids, 'q4', 'q2', 'before')).toEqual({
+      itemId: 'q4',
+      beforeItemId: 'q2',
+      toIndex: 1,
+      targetItemId: 'q2',
+      position: 'before',
+    })
+    expect(resolveQueueDropPlan(ids, 'q4', 'q1', 'after')).toEqual({
+      itemId: 'q4',
+      beforeItemId: 'q2',
+      toIndex: 1,
+      targetItemId: 'q1',
+      position: 'after',
+    })
+  })
+
+  it('computes beforeItemId when dragging later in the queue', () => {
+    expect(resolveQueueDropPlan(ids, 'q1', 'q2', 'after')).toEqual({
+      itemId: 'q1',
+      beforeItemId: 'q3',
+      toIndex: 1,
+      targetItemId: 'q2',
+      position: 'after',
+    })
+    expect(resolveQueueDropPlan(ids, 'q1', 'q3', 'before')).toEqual({
+      itemId: 'q1',
+      beforeItemId: 'q3',
+      toIndex: 1,
+      targetItemId: 'q3',
+      position: 'before',
+    })
+    expect(resolveQueueDropPlan(ids, 'q1', 'q3', 'after')).toEqual({
+      itemId: 'q1',
+      beforeItemId: 'q4',
+      toIndex: 2,
+      targetItemId: 'q3',
+      position: 'after',
+    })
+  })
+
+  it('computes beforeItemId: null when dragging to the end of the queue', () => {
+    expect(resolveQueueDropPlan(ids, 'q1', 'q4', 'after')).toEqual({
+      itemId: 'q1',
+      beforeItemId: null,
+      toIndex: 3,
+      targetItemId: 'q4',
+      position: 'after',
+    })
+    expect(resolveQueueDropPlan(ids, 'q2', 'q4', 'after')).toEqual({
+      itemId: 'q2',
+      beforeItemId: null,
+      toIndex: 3,
+      targetItemId: 'q4',
+      position: 'after',
+    })
+    expect(computeQueueMoveBeforeId(ids, 'q1', 3)).toEqual({
+      itemId: 'q1',
+      beforeItemId: null,
+      toIndex: 3,
+    })
+  })
+
+  it('returns null for no-op drops adjacent to the dragged item', () => {
+    expect(resolveQueueDropPlan(ids, 'q2', 'q1', 'after')).toBeNull()
+    expect(resolveQueueDropPlan(ids, 'q2', 'q2', 'before')).toBeNull()
+    expect(resolveQueueDropPlan(ids, 'q2', 'q2', 'after')).toBeNull()
+    expect(resolveQueueDropPlan(ids, 'q2', 'q3', 'before')).toBeNull()
+  })
+
+  it('resolves pointer coordinates to insertion slots and cancels outside drop bounds', () => {
+    const listRect = { top: 100, bottom: 260, left: 20, right: 320, height: 160, width: 300 }
+    const rows = [
+      { id: 'q1', top: 100, bottom: 140, height: 40 },
+      { id: 'q2', top: 140, bottom: 180, height: 40 },
+      { id: 'q3', top: 180, bottom: 220, height: 40 },
+      { id: 'q4', top: 220, bottom: 260, height: 40 },
+    ]
+    // Drag q3 onto upper half of q1 -> before q1.
+    expect(
+      resolveQueueDropAtPoint({ ids, draggedId: 'q3', point: { x: 100, y: 110 }, listRect, rows }),
+    ).toMatchObject({ itemId: 'q3', beforeItemId: 'q1', toIndex: 0, position: 'before' })
+    // Drag q1 onto lower half of q4 -> after q4 (end, beforeItemId: null).
+    expect(
+      resolveQueueDropAtPoint({ ids, draggedId: 'q1', point: { x: 100, y: 250 }, listRect, rows }),
+    ).toMatchObject({ itemId: 'q1', beforeItemId: null, toIndex: 3, position: 'after' })
+    // Drag far outside horizontal bounds -> canceled (null).
+    expect(
+      resolveQueueDropAtPoint({ ids, draggedId: 'q1', point: { x: 500, y: 250 }, listRect, rows }),
+    ).toBeNull()
+  })
+})
+
+describe('queue reorder menu items and keyboard shortcuts', () => {
+  const ids = ['q1', 'q2', 'q3']
+
+  it('computes move up, move down, and move to front menu plans', () => {
+    expect(computeQueueMenuMove(ids, 'q1', 'up')).toBeNull()
+    expect(computeQueueMenuMove(ids, 'q2', 'up')).toEqual({
+      itemId: 'q2',
+      beforeItemId: 'q1',
+      toIndex: 0,
+    })
+    expect(computeQueueMenuMove(ids, 'q3', 'up')).toEqual({
+      itemId: 'q3',
+      beforeItemId: 'q2',
+      toIndex: 1,
+    })
+
+    expect(computeQueueMenuMove(ids, 'q1', 'down')).toEqual({
+      itemId: 'q1',
+      beforeItemId: 'q3',
+      toIndex: 1,
+    })
+    expect(computeQueueMenuMove(ids, 'q2', 'down')).toEqual({
+      itemId: 'q2',
+      beforeItemId: null,
+      toIndex: 2,
+    })
+    expect(computeQueueMenuMove(ids, 'q3', 'down')).toBeNull()
+
+    expect(computeQueueMenuMove(ids, 'q1', 'front')).toBeNull()
+    expect(computeQueueMenuMove(ids, 'q2', 'front')).toEqual({
+      itemId: 'q2',
+      beforeItemId: 'q1',
+      toIndex: 0,
+    })
+    expect(computeQueueMenuMove(ids, 'q3', 'front')).toEqual({
+      itemId: 'q3',
+      beforeItemId: 'q1',
+      toIndex: 0,
+    })
+    expect(computeQueueMenuMove(['q1'], 'q1', 'front')).toBeNull()
+  })
+
+  it('recognizes Option+Up/Down and Alt+Up/Down while ignoring plain arrows and IME', () => {
+    expect(
+      resolveQueueReorderShortcut({
+        key: 'ArrowUp',
+        altKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('up')
+    expect(
+      resolveQueueReorderShortcut({
+        key: 'ArrowDown',
+        altKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('down')
+    expect(
+      resolveQueueReorderShortcut({
+        key: 'ArrowUp',
+        altKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBeNull()
+    expect(
+      resolveQueueReorderShortcut({
+        key: 'ArrowUp',
+        altKey: true,
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      }),
+    ).toBeNull()
+    expect(
+      resolveQueueReorderShortcut({
+        key: 'ArrowDown',
+        altKey: true,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        isComposing: true,
+      }),
+    ).toBeNull()
+  })
+
+  it('produces localized screen-reader announcements in English and Simplified Chinese', () => {
+    expect(i18n.t('yuyu:queueReorder.movedTo', { lng: 'en', position: 2 })).toBe(
+      'Moved to position 2',
+    )
+    expect(i18n.t('yuyu:queueReorder.movedTo', { lng: 'zh-CN', position: 2 })).toBe('已移到第 2 条')
+  })
+})
+
+describe('queue reorder optimistic updates and fake host RPC', () => {
+  it('applies optimistic moves and reconciles with host queue updates', () => {
+    const queue = [makePrompt('q1', 'A'), makePrompt('q2', 'B'), makePrompt('q3', 'C')]
+    const moved = applyQueueMove(queue, 'q3', 'q1')
+    expect(moved?.queue.map((item) => item.id)).toEqual(['q3', 'q1', 'q2'])
+    expect(moved?.toIndex).toBe(0)
+
+    const toEnd = applyQueueMove(queue, 'q1', null)
+    expect(toEnd?.queue.map((item) => item.id)).toEqual(['q2', 'q3', 'q1'])
+    expect(toEnd?.toIndex).toBe(2)
+
+    expect(applyQueueMove(queue, 'q1', 'q1')).toBeNull()
+    expect(applyQueueMove(queue, 'q1', 'missing')).toBeNull()
+    expect(applyQueueMove(queue, 'q1', 'q2')).toBeNull()
+
+    // Reconciling drops an item already sent by the host and appends a newly queued item.
+    const nextServer = [makePrompt('q2', 'B'), makePrompt('q3', 'C'), makePrompt('q4', 'D')]
+    expect(reconcileOptimisticQueue(nextServer, ['q3', 'q1', 'q2']).map((i) => i.id)).toEqual([
+      'q3',
+      'q2',
+      'q4',
+    ])
+  })
+
+  it('keeps optimistic order on moved:true, silently reverts without error on moved:false, and surfaces real errors', async () => {
+    const calls: Array<{ sessionId: string; itemId: string; beforeItemId: string | null }> = []
+    let nextReply: { moved: boolean } | Error = { moved: true }
+    const fakeHost: MoveQueuedRpc = async (params) => {
+      calls.push(params)
+      if (nextReply instanceof Error) throw nextReply
+      return nextReply
+    }
+
+    const onRevertOk = vi.fn()
+    const onErrorOk = vi.fn()
+    const ok = await runQueueMove({
+      sessionId: 's1',
+      itemId: 'q3',
+      beforeItemId: 'q1',
+      moveQueued: fakeHost,
+      onRevert: onRevertOk,
+      onError: onErrorOk,
+    })
+    expect(ok).toBe(true)
+    expect(calls[0]).toEqual({ sessionId: 's1', itemId: 'q3', beforeItemId: 'q1' })
+    expect(onRevertOk).not.toHaveBeenCalled()
+    expect(onErrorOk).not.toHaveBeenCalled()
+
+    // Host returns moved: false (e.g. item already sent): revert silently, never show an error.
+    nextReply = { moved: false }
+    const onRevertNoop = vi.fn()
+    const onErrorNoop = vi.fn()
+    const noop = await runQueueMove({
+      sessionId: 's1',
+      itemId: 'q1',
+      beforeItemId: null,
+      moveQueued: fakeHost,
+      onRevert: onRevertNoop,
+      onError: onErrorNoop,
+    })
+    expect(noop).toBe(false)
+    expect(calls[1]).toEqual({ sessionId: 's1', itemId: 'q1', beforeItemId: null })
+    expect(onRevertNoop).toHaveBeenCalledTimes(1)
+    expect(onErrorNoop).not.toHaveBeenCalled()
+
+    // Real RPC error reverts and reports via onError.
+    nextReply = new Error('host disconnected')
+    const onRevertErr = vi.fn()
+    const onErrorErr = vi.fn()
+    const failed = await runQueueMove({
+      sessionId: 's1',
+      itemId: 'q2',
+      beforeItemId: 'q1',
+      moveQueued: fakeHost,
+      onRevert: onRevertErr,
+      onError: onErrorErr,
+    })
+    expect(failed).toBe(false)
+    expect(onRevertErr).toHaveBeenCalledTimes(1)
+    expect(onErrorErr).toHaveBeenCalledWith('host disconnected')
+  })
+})
+
+describe('queue reorder capability gating and QueueStack rendering', () => {
+  it('checks queue-reorder feature on remote host and web host connections', () => {
+    expect(
+      hostConnectionSupportsQueueReorder({
+        state: 'online',
+        relay: 'main',
+        features: [QUEUE_REORDER_FEATURE],
+      }),
+    ).toBe(true)
+    expect(
+      hostConnectionSupportsQueueReorder({
+        state: 'online',
+        relay: 'main',
+        features: [],
+      }),
+    ).toBe(false)
+    expect(hostConnectionSupportsQueueReorder({ state: 'offline' })).toBe(false)
+
+    const remoteWith = makeHostStatus(REMOTE_HOST_ID, {
+      state: 'online',
+      relay: 'main',
+      features: [QUEUE_REORDER_FEATURE],
+    })
+    const remoteWithout = makeHostStatus(REMOTE_HOST_ID, {
+      state: 'online',
+      relay: 'main',
+      features: ['load'],
+    })
+    expect(hostSupportsQueueReorder(REMOTE_HOST_ID, { isWeb: false, hosts: [remoteWith] })).toBe(
+      true,
+    )
+    expect(hostSupportsQueueReorder(REMOTE_HOST_ID, { isWeb: false, hosts: [remoteWithout] })).toBe(
+      false,
+    )
+    expect(hostSupportsQueueReorder(REMOTE_HOST_ID, { isWeb: false, hosts: [] })).toBe(false)
+
+    expect(
+      hostSupportsQueueReorder(null, {
+        isWeb: true,
+        webConnection: { state: 'online', relay: 'main', features: [QUEUE_REORDER_FEATURE] },
+      }),
+    ).toBe(true)
+    expect(
+      hostSupportsQueueReorder(null, {
+        isWeb: true,
+        webConnection: { state: 'online', relay: 'main', features: [] },
+      }),
+    ).toBe(false)
+    expect(hostSupportsQueueReorder(null, { isWeb: true, webConnection: null })).toBe(false)
+  })
+
+  it('hides drag handle and reorder menu when remote host lacks queue-reorder capability', () => {
+    Object.assign(useHostsStore.getInitialState(), {
+      status: {
+        self: { name: 'Local', platform: 'darwin', version: '0.2.5', model: 'Mac' },
+        hosts: [
+          makeHostStatus(REMOTE_HOST_ID, {
+            state: 'online',
+            relay: 'main',
+            features: ['load'],
+          }),
+        ],
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+    const html = render(
+      createElement(QueueStack, {
+        session: makeSession({ projectPath: onHost(REMOTE_HOST_ID, '/repo') }),
+        open: true,
+        onOpenChange: () => {},
+        error: null,
+        onError: () => {},
+      }),
+    )
+    expect(html).not.toContain('data-reorderable')
+    expect(html).not.toContain('ks-qi__drag')
+    expect(html).not.toContain('data-tray-menu-trigger')
+  })
+
+  it('shows drag handle and reorder menu when remote host advertises queue-reorder, including paused and Bot sessions', () => {
+    Object.assign(useHostsStore.getInitialState(), {
+      status: {
+        self: { name: 'Local', platform: 'darwin', version: '0.2.5', model: 'Mac' },
+        hosts: [
+          makeHostStatus(REMOTE_HOST_ID, {
+            state: 'online',
+            relay: 'main',
+            features: [QUEUE_REORDER_FEATURE],
+          }),
+        ],
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+    const pausedBotHtml = render(
+      createElement(QueueStack, {
+        session: makeSession({
+          projectPath: onHost(REMOTE_HOST_ID, '/repo'),
+          queuePaused: true,
+          origin: 'bot_main',
+        }),
+        open: true,
+        onOpenChange: () => {},
+        error: null,
+        onError: () => {},
+      }),
+    )
+    expect(pausedBotHtml).toContain('data-reorderable')
+    expect(pausedBotHtml).toContain('ks-qi__drag')
+    expect(pausedBotHtml).toContain('data-tray-menu-trigger')
+    expect(pausedBotHtml).toContain('aria-live="polite"')
+  })
+
+  it('hides drag handle and reorder menu when the queue has only one item', () => {
+    Object.assign(useHostsStore.getInitialState(), {
+      status: {
+        self: { name: 'Local', platform: 'darwin', version: '0.2.5', model: 'Mac' },
+        hosts: [
+          makeHostStatus(REMOTE_HOST_ID, {
+            state: 'online',
+            relay: 'main',
+            features: [QUEUE_REORDER_FEATURE],
+          }),
+        ],
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+    const singleHtml = render(
+      createElement(QueueStack, {
+        session: makeSession({
+          projectPath: onHost(REMOTE_HOST_ID, '/repo'),
+          queue: [makePrompt('q1', 'Only one')],
+        }),
+        open: true,
+        onOpenChange: () => {},
+        error: null,
+        onError: () => {},
+      }),
+    )
+    expect(singleHtml).not.toContain('data-reorderable')
+    expect(singleHtml).not.toContain('ks-qi__drag')
+    expect(singleHtml).not.toContain('data-tray-menu-trigger')
+  })
+
+  it('gates web client sessions on useWebHostStore connection features', () => {
+    mockPlatform.isWeb = true
+    Object.assign(useWebHostStore.getInitialState(), {
+      host: {
+        id: 'web-host',
+        name: 'Mac mini',
+        platform: 'darwin',
+        version: '0.2.5',
+        address: null,
+        connection: { state: 'online', relay: 'main', features: [] },
+        lastOnlineAt: 1,
+        device: { id: 'dev-1', name: 'Browser' },
+      },
+    })
+    const withoutFeature = render(
+      createElement(QueueStack, {
+        session: makeSession(),
+        open: true,
+        onOpenChange: () => {},
+        error: null,
+        onError: () => {},
+      }),
+    )
+    expect(withoutFeature).not.toContain('data-reorderable')
+    expect(withoutFeature).not.toContain('ks-qi__drag')
+
+    Object.assign(useWebHostStore.getInitialState(), {
+      host: {
+        id: 'web-host',
+        name: 'Mac mini',
+        platform: 'darwin',
+        version: '0.2.5',
+        address: null,
+        connection: { state: 'online', relay: 'main', features: [QUEUE_REORDER_FEATURE] },
+        lastOnlineAt: 1,
+        device: { id: 'dev-1', name: 'Browser' },
+      },
+    })
+    const withFeature = render(
+      createElement(QueueStack, {
+        session: makeSession(),
+        open: true,
+        onOpenChange: () => {},
+        error: null,
+        onError: () => {},
+      }),
+    )
+    expect(withFeature).toContain('data-reorderable')
+    expect(withFeature).toContain('ks-qi__drag')
+    expect(withFeature).toContain('data-tray-menu-trigger')
+  })
+})

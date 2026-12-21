@@ -1,5 +1,6 @@
 import { appName } from '@renderer/lib/yuyu-name'
 import {
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -8,14 +9,26 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  DragDropProvider,
+  DragOverlay,
+  PointerSensor,
+  useDraggable,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragStartEvent,
+} from '@dnd-kit/react'
+import {
   ArrowDown01Icon,
   ArrowUp01Icon,
+  ArrowUpDoubleIcon,
   ArrowUpRight01Icon,
   Attachment01Icon,
   Cancel01Icon,
   Comment01Icon,
+  DragDropVerticalIcon,
   LeftToRightListNumberIcon,
   LinkSquare02Icon,
+  MoreHorizontalIcon,
   PencilEdit02Icon,
   PlayIcon,
   SmartPhone01Icon,
@@ -31,6 +44,13 @@ import {
   type SessionView,
 } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -43,6 +63,17 @@ import { restoreAttachments } from './composer/attachments'
 import { composerRunState } from './composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
+import {
+  applyQueueMove,
+  computeQueueMenuMove,
+  reconcileOptimisticQueue,
+  resolveQueueDropAtPoint,
+  resolveQueueReorderShortcut,
+  runQueueMove,
+  useHostSupportsQueueReorder,
+  type QueueDropSlot,
+  type QueueReorderAction,
+} from './queue-reorder'
 import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
 import { commitPendingQueueUndo, queuedAttachments, removeQueuedWithUndo } from './queue-undo'
 
@@ -59,6 +90,34 @@ const ROOMY_MAX = 5
 const COMPACT_ROW = 32
 /** The most one-line rows in view at once. */
 const COMPACT_SHOWN = 8
+
+const pointerDefaults = PointerSensor.defaults.activationConstraints
+const queueDragSensors = [
+  PointerSensor.configure({
+    activationConstraints: (event, source) => {
+      const constraints =
+        typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults
+      // Keep distance-only activation on mouse so handle drags start crisply without a hold delay.
+      return event.pointerType === 'mouse' ? constraints?.slice(1) : constraints
+    },
+  }),
+]
+
+function pointerOf(event: DragStartEvent | DragMoveEvent | DragEndEvent): { x: number; y: number } {
+  const point = 'to' in event && event.to ? event.to : event.operation.position.current
+  return { x: point.x, y: point.y }
+}
+
+function sameDropSlot(a: QueueDropSlot | null, b: QueueDropSlot | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.itemId === b.itemId &&
+    a.beforeItemId === b.beforeItemId &&
+    a.targetItemId === b.targetItemId &&
+    a.position === b.position
+  )
+}
 
 interface QueueTag {
   key: string
@@ -94,12 +153,31 @@ export function QueueStack({
   maxListHeight?: number | null
 }) {
   const { t } = useTranslation('session')
+  const { t: tYuyu } = useTranslation('yuyu')
   const hostId = hostOfSession(session)
+  const supportsReorder = useHostSupportsQueueReorder(hostId)
   const steering = useAgentsStore(
     (s) => !!agentsOn(s, hostId).byId[session.agentId]?.capabilities.steering,
   )
   const phone = usePhoneWindow()
   const { queue, queuePaused, status } = session
+  const sessionId = session.id
+  const serverIds = queue.map((item) => item.id).join('\0')
+  const [optimistic, setOptimistic] = useState<{
+    sessionId: string
+    baseIds: string
+    order: string[]
+    token: number
+  } | null>(null)
+  const moveToken = useRef(0)
+  const [announcement, setAnnouncement] = useState<{ text: string; seq: number } | null>(null)
+  const activeOptimistic =
+    optimistic && optimistic.sessionId === sessionId && optimistic.baseIds === serverIds
+      ? optimistic
+      : null
+  const displayQueue = activeOptimistic
+    ? reconcileOptimisticQueue(queue, activeOptimistic.order)
+    : queue
   const running = status === 'running' || status === 'awaiting_permission'
   const canInterruptOrSteer = session.origin !== 'subagent' || session.turnStartedAt !== null
   const runState = composerRunState({
@@ -107,15 +185,15 @@ export function QueueStack({
     waitingBackground: session.waitingBackground,
     heldOutside: session.heldOutside === true,
   })
-  const firstSendable = firstSendableQueuedPrompt(queue)
+  const firstSendable = firstSendableQueuedPrompt(displayQueue)
   const canHintShortcut =
     !phone &&
     !session.heldOutside &&
     canInterruptOrSteer &&
     runState.activeRunning &&
     !runState.awaiting
-  const sessionId = session.id
-  const n = queue.length
+  const n = displayQueue.length
+  const canReorder = supportsReorder && n > 1
   const root = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
   if (confirming && (!open || n < 2)) setConfirming(false)
@@ -167,7 +245,7 @@ export function QueueStack({
   }
   const remove = (item: QueuedPrompt) => act(removeQueuedWithUndo(sessionId, item, hostId))
   const removeAll = () => {
-    const items = [...queue]
+    const items = [...displayQueue]
     setConfirming(false)
     commitPendingQueueUndo(sessionId)
     act(
@@ -177,8 +255,35 @@ export function QueueStack({
     )
   }
   const resume = () => act(host('sessions.resumeQueue', { sessionId }))
+  const moveItem = (itemId: string, beforeItemId: string | null): number | null => {
+    if (!canReorder) return null
+    const applied = applyQueueMove(displayQueue, itemId, beforeItemId)
+    if (!applied) return null
+    const token = ++moveToken.current
+    onError(null)
+    setOptimistic({
+      sessionId,
+      baseIds: serverIds,
+      order: applied.queue.map((entry) => entry.id),
+      token,
+    })
+    setAnnouncement((prev) => ({
+      text: tYuyu('queueReorder.movedTo', { position: applied.toIndex + 1 }),
+      seq: (prev?.seq ?? 0) + 1,
+    }))
+    void runQueueMove({
+      sessionId,
+      itemId,
+      beforeItemId,
+      onRevert: () => {
+        setOptimistic((prev) => (prev && prev.token === token ? null : prev))
+      },
+      onError,
+    })
+    return applied.toIndex
+  }
 
-  const actions = (item: QueuedPrompt) => {
+  const actions = (item: QueuedPrompt, rowMenu?: ReactNode) => {
     const report = sessionReportFrom(item)
     return (
       <span className="ks-acts">
@@ -197,6 +302,7 @@ export function QueueStack({
             <Glyph icon={PencilEdit02Icon} size={14} />
           </QueueAction>
         )}
+        {rowMenu}
         <QueueAction label={t('queue.remove')} onClick={() => remove(item)}>
           <Glyph icon={Cancel01Icon} size={14} />
         </QueueAction>
@@ -211,7 +317,7 @@ export function QueueStack({
   )
 
   if (!open) {
-    const first = queue[0]!
+    const first = displayQueue[0]!
     const depth = Math.min(n - 1, 2)
     const openFromCard = (event: MouseEvent) => {
       if ((event.target as Element).closest('button, a')) return
@@ -348,7 +454,16 @@ export function QueueStack({
           </>
         )}
       </div>
-      <QueueList queue={queue} maxHeight={maxListHeight} actions={actions} />
+      <QueueList
+        queue={displayQueue}
+        maxHeight={maxListHeight}
+        canReorder={canReorder}
+        actions={actions}
+        onMove={moveItem}
+      />
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement ? <span key={announcement.seq}>{announcement.text}</span> : null}
+      </span>
     </div>
   )
 }
@@ -360,16 +475,29 @@ export function QueueStack({
 function QueueList({
   queue,
   maxHeight,
+  canReorder,
   actions,
+  onMove,
 }: {
   queue: QueuedPrompt[]
   maxHeight: number | null
-  actions: (item: QueuedPrompt) => ReactNode
+  canReorder: boolean
+  actions: (item: QueuedPrompt, rowMenu?: ReactNode) => ReactNode
+  onMove: (itemId: string, beforeItemId: string | null) => number | null
 }) {
   const { t } = useTranslation('session')
   const scroller = useRef<HTMLDivElement>(null)
+  const pendingFocusId = useRef<string | null>(null)
   const [active, setActive] = useState(0)
   const [hidden, setHidden] = useState({ above: 0, below: 0 })
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<QueueDropSlot | null>(null)
+  const draggingIdRef = useRef<string | null>(null)
+  const dropTargetRef = useRef<QueueDropSlot | null>(null)
+  if (!canReorder && (draggingId !== null || dropTarget !== null)) {
+    setDraggingId(null)
+    setDropTarget(null)
+  }
   const n = queue.length
   const compact = n > ROOMY_MAX
   const limit = compact
@@ -395,6 +523,101 @@ function QueueList({
   useLayoutEffect(measure)
 
   const rows = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-qi') ?? [])
+
+  useLayoutEffect(() => {
+    if (!canReorder) {
+      draggingIdRef.current = null
+      dropTargetRef.current = null
+    }
+  }, [canReorder])
+
+  useLayoutEffect(() => {
+    const focusId = pendingFocusId.current
+    if (!focusId) return
+    pendingFocusId.current = null
+    const el = rows().find((node) => node.dataset.queueItemId === focusId)
+    el?.focus({ preventScroll: true })
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [queue])
+
+  const setDrop = useCallback((next: QueueDropSlot | null) => {
+    if (sameDropSlot(dropTargetRef.current, next)) return
+    dropTargetRef.current = next
+    setDropTarget(next)
+  }, [])
+
+  const resolveDropAt = useCallback(
+    (sourceId: string, point: { x: number; y: number }): QueueDropSlot | null => {
+      const box = scroller.current
+      if (!box) return null
+      const rowEls = Array.from(box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]'))
+      return resolveQueueDropAtPoint({
+        ids: queue.map((item) => item.id),
+        draggedId: sourceId,
+        point,
+        listRect: box.getBoundingClientRect(),
+        rows: rowEls.map((el) => {
+          const rect = el.getBoundingClientRect()
+          return {
+            id: el.dataset.queueItemId!,
+            top: rect.top,
+            bottom: rect.bottom,
+            height: rect.height,
+          }
+        }),
+      })
+    },
+    [queue],
+  )
+
+  const handleDragStart = useCallback(
+    (event: DragStartEvent) => {
+      const id = String(event.operation.source?.id ?? '')
+      if (!id) return
+      draggingIdRef.current = id
+      setDraggingId(id)
+      setDrop(resolveDropAt(id, pointerOf(event)))
+    },
+    [resolveDropAt, setDrop],
+  )
+
+  const handleDragMove = useCallback(
+    (event: DragMoveEvent) => {
+      const id = draggingIdRef.current
+      if (!id) return
+      setDrop(resolveDropAt(id, pointerOf(event)))
+    },
+    [resolveDropAt, setDrop],
+  )
+
+  const handleDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      const target = dropTargetRef.current
+      draggingIdRef.current = null
+      dropTargetRef.current = null
+      setDraggingId(null)
+      setDropTarget(null)
+      if (event.canceled || !target) return
+      const nextIndex = onMove(target.itemId, target.beforeItemId)
+      if (nextIndex !== null) setActive(nextIndex)
+    },
+    [onMove],
+  )
+
+  const moveByAction = (itemId: string, action: QueueReorderAction, keepFocus: boolean) => {
+    const plan = computeQueueMenuMove(
+      queue.map((entry) => entry.id),
+      itemId,
+      action,
+    )
+    if (!plan) return
+    const nextIndex = onMove(plan.itemId, plan.beforeItemId)
+    if (nextIndex !== null) {
+      if (keepFocus) pendingFocusId.current = plan.itemId
+      setActive(nextIndex)
+    }
+  }
+
   const moveTo = (index: number) => {
     const next = Math.max(0, Math.min(n - 1, index))
     setActive(next)
@@ -404,8 +627,21 @@ function QueueList({
   }
   const page = Math.max(1, Math.floor((limit ?? n * COMPACT_ROW) / COMPACT_ROW) - 1)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const row = (event.target as HTMLElement).closest<HTMLElement>('.ks-qi')
-    if (!row || row !== event.target) return
+    const target = event.target as HTMLElement
+    const row = target.closest<HTMLElement>('.ks-qi')
+    if (!row) return
+    const onRow = row === target || Boolean(target.closest('.ks-qi__drag'))
+    if (!onRow) return
+    const itemId = row.dataset.queueItemId
+    if (canReorder && itemId) {
+      const direction = resolveQueueReorderShortcut(event)
+      if (direction) {
+        event.preventDefault()
+        moveByAction(itemId, direction, true)
+        return
+      }
+    }
+    if (row !== target || event.altKey || event.metaKey || event.ctrlKey) return
     const at = rows().indexOf(row)
     const to =
       event.key === 'ArrowDown'
@@ -442,8 +678,16 @@ function QueueList({
           ? 'bottom'
           : undefined
 
-  return (
-    <div className="ks-qlist" data-compact={compact ? '' : undefined}>
+  const draggedIndex = draggingId ? queue.findIndex((entry) => entry.id === draggingId) : -1
+  const draggedItem = draggedIndex >= 0 ? queue[draggedIndex]! : null
+
+  const listBody = (
+    <div
+      className="ks-qlist"
+      data-compact={compact ? '' : undefined}
+      data-reorderable={canReorder ? '' : undefined}
+      data-queue-dragging={draggingId !== null ? '' : undefined}
+    >
       <div
         ref={scroller}
         className="ks-qlist__in"
@@ -458,10 +702,15 @@ function QueueList({
             key={item.id}
             item={item}
             index={i}
+            total={n}
             compact={compact}
+            canReorder={canReorder}
+            isDragging={draggingId === item.id}
+            dropPosition={dropTarget?.targetItemId === item.id ? dropTarget.position : null}
             tabbable={i === focused}
             onFocus={() => setActive(i)}
-            actions={actions(item)}
+            actions={actions}
+            onMenuAction={(action) => moveByAction(item.id, action, false)}
           />
         ))}
       </div>
@@ -491,38 +740,113 @@ function QueueList({
       )}
     </div>
   )
+
+  if (!canReorder) return listBody
+
+  return (
+    <DragDropProvider
+      sensors={queueDragSensors}
+      onDragStart={handleDragStart}
+      onDragMove={handleDragMove}
+      onDragEnd={handleDragEnd}
+    >
+      {listBody}
+      <DragOverlay dropAnimation={null}>
+        {draggedItem && (
+          <div data-overlay-layer="" className="ks-qi-overlay">
+            <span className="ks-qi__lead" aria-hidden>
+              <span className="ks-qi__drag ks-qi__drag--overlay">
+                <Glyph icon={DragDropVerticalIcon} size={14} />
+              </span>
+              <span className="ks-qi__n" data-next={draggedIndex === 0 ? '' : undefined}>
+                {draggedIndex + 1}
+              </span>
+            </span>
+            <span className="ks-qi-overlay__text">
+              {rowPreviewText(draggedItem, t) || t('queue.attachment')}
+            </span>
+          </div>
+        )}
+      </DragOverlay>
+    </DragDropProvider>
+  )
 }
 
-function QueueItem({
+interface QueueItemProps {
+  item: QueuedPrompt
+  index: number
+  total: number
+  compact: boolean
+  canReorder: boolean
+  isDragging: boolean
+  dropPosition: 'before' | 'after' | null
+  tabbable: boolean
+  onFocus: () => void
+  actions: (item: QueuedPrompt, rowMenu?: ReactNode) => ReactNode
+  onMenuAction: (action: QueueReorderAction) => void
+}
+
+function QueueItem(props: QueueItemProps) {
+  if (!props.canReorder) return <QueueItemView {...props} />
+  return <DraggableQueueItem {...props} />
+}
+
+function DraggableQueueItem(props: QueueItemProps) {
+  const { ref, handleRef } = useDraggable({ id: props.item.id })
+  return <QueueItemView {...props} rowRef={ref} handleRef={handleRef} />
+}
+
+function QueueItemView({
   item,
   index,
+  total,
   compact,
+  canReorder,
+  isDragging,
+  dropPosition,
   tabbable,
   onFocus,
   actions,
-}: {
-  item: QueuedPrompt
-  index: number
-  compact: boolean
-  tabbable: boolean
-  onFocus: () => void
-  actions: ReactNode
+  onMenuAction,
+  rowRef,
+  handleRef,
+}: QueueItemProps & {
+  rowRef?: (element: Element | null) => void
+  handleRef?: (element: Element | null) => void
 }) {
   const { t } = useTranslation('session')
+  const [menuOpen, setMenuOpen] = useState(false)
   const report = sessionReportFrom(item)
-  const decisionText = decisionEventText(item.from?.event, t)
   const tags = itemTags(item, t)
-  const text = decisionText ?? (item.comments ? item.comments.text : promptText(item))
+  const text = rowPreviewText(item, t)
+  const rowMenu = canReorder ? (
+    <QueueRowMenu
+      index={index}
+      total={total}
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+      onAction={onMenuAction}
+    />
+  ) : undefined
+
   return (
     <div
+      ref={rowRef}
       className="ks-qi"
       role="listitem"
       tabIndex={tabbable ? 0 : -1}
       onFocus={onFocus}
       data-queue-index={index}
+      data-queue-item-id={item.id}
+      data-dragging={isDragging ? '' : undefined}
+      data-menu-open={menuOpen ? '' : undefined}
     >
-      <span className="ks-qi__n" data-next={index === 0 ? '' : undefined} aria-hidden>
-        {index + 1}
+      {dropPosition && <span className="ks-qi__drop" data-at={dropPosition} aria-hidden />}
+      <span className="ks-qi__lead">
+        {canReorder && <QueueDragHandle handleRef={handleRef} />}
+        <span className="ks-qi__n" data-next={index === 0 ? '' : undefined} aria-hidden>
+          {index + 1}
+        </span>
       </span>
       <div className="ks-qi__body">
         <div className="ks-qi__text" title={compact ? itemTitle(item, t) : undefined}>
@@ -555,10 +879,88 @@ function QueueItem({
       )}
       <span className="ks-qi__end">
         {index === 0 && <span className="ks-qnext">{t('queue.next')}</span>}
-        {actions}
+        {actions(item, rowMenu)}
       </span>
     </div>
   )
+}
+
+function QueueDragHandle({ handleRef }: { handleRef?: (element: Element | null) => void }) {
+  const { t } = useTranslation('yuyu')
+  const label = t('queueReorder.drag')
+  return (
+    <button
+      ref={handleRef}
+      type="button"
+      className="ks-qi__drag"
+      tabIndex={-1}
+      aria-label={label}
+      title={label}
+    >
+      <Glyph icon={DragDropVerticalIcon} size={14} />
+    </button>
+  )
+}
+
+function QueueRowMenu({
+  index,
+  total,
+  open,
+  onOpenChange,
+  onAction,
+}: {
+  index: number
+  total: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onAction: (action: QueueReorderAction) => void
+}) {
+  const { t } = useTranslation('yuyu')
+  const label = t('queueReorder.moreActions')
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            className="ks-ibtn"
+            data-tray-menu-trigger=""
+            aria-label={label}
+            title={label}
+          />
+        }
+      >
+        <Glyph icon={MoreHorizontalIcon} size={14} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        data-tray-popover=""
+        side="top"
+        align="end"
+        sideOffset={4}
+        className="min-w-44"
+      >
+        <DropdownMenuItem disabled={index === 0} onClick={() => onAction('up')}>
+          <Glyph icon={ArrowUp01Icon} size={14} />
+          <span>{t('queueReorder.moveUp')}</span>
+          <DropdownMenuShortcut>{formatShortcut('Alt+Up')}</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={index >= total - 1} onClick={() => onAction('down')}>
+          <Glyph icon={ArrowDown01Icon} size={14} />
+          <span>{t('queueReorder.moveDown')}</span>
+          <DropdownMenuShortcut>{formatShortcut('Alt+Down')}</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={index === 0} onClick={() => onAction('front')}>
+          <Glyph icon={ArrowUpDoubleIcon} size={14} />
+          <span>{t('queueReorder.moveToFront')}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function rowPreviewText(item: QueuedPrompt, t: Translate): string {
+  const decisionText = decisionEventText(item.from?.event, t)
+  return decisionText ?? (item.comments ? item.comments.text : promptText(item))
 }
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']

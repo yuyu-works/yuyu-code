@@ -1,0 +1,276 @@
+import type { HostParams, HostResult } from '@shared/agent-host'
+import type { HostConnection, HostStatus } from '@shared/remote/hosts'
+import { QUEUE_REORDER_FEATURE } from '@shared/remote/protocol'
+import { isPointWithinSortableDropBounds, type SortableRect } from '@shared/sidebar-sortable'
+import { errorMessage, host } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
+
+export type QueueReorderAction = 'up' | 'down' | 'front'
+
+export interface QueueMovePlan {
+  itemId: string
+  beforeItemId: string | null
+  toIndex: number
+}
+
+export interface QueueDropSlot extends QueueMovePlan {
+  targetItemId: string
+  position: 'before' | 'after'
+}
+
+export interface QueueRowRect {
+  id: string
+  top: number
+  bottom: number
+  height: number
+}
+
+export interface QueueReorderKeyEvent {
+  key: string
+  altKey: boolean
+  metaKey: boolean
+  ctrlKey: boolean
+  shiftKey: boolean
+  isComposing?: boolean
+  keyCode?: number
+}
+
+export type MoveQueuedRpc = (
+  params: HostParams<'sessions.moveQueued'>,
+) => Promise<HostResult<'sessions.moveQueued'>>
+
+/** Whether a single host connection is online and advertises `QUEUE_REORDER_FEATURE`. */
+export function hostConnectionSupportsQueueReorder(
+  connection: HostConnection | null | undefined,
+): boolean {
+  return (
+    connection?.state === 'online' && connection.features?.includes(QUEUE_REORDER_FEATURE) === true
+  )
+}
+
+/**
+ * Whether `hostId` supports `sessions.moveQueued`.
+ * Remote hosts and the web client's host check `connection.features`; the desktop app's own local
+ * host currently assumes support until local host feature negotiation lands.
+ */
+export function hostSupportsQueueReorder(
+  hostId: string | null,
+  options?: {
+    isWeb?: boolean
+    webConnection?: HostConnection | null
+    hosts?: readonly HostStatus[] | null
+  },
+): boolean {
+  const webClient = options?.isWeb ?? isWeb
+  if (hostId === null) {
+    if (!webClient) return true
+    const conn =
+      options && 'webConnection' in options
+        ? options.webConnection
+        : useWebHostStore.getState().host?.connection
+    return hostConnectionSupportsQueueReorder(conn)
+  }
+  const hosts =
+    options && 'hosts' in options ? options.hosts : useHostsStore.getState().status?.hosts
+  const match = hosts?.find((entry) => entry.id === hostId)
+  return hostConnectionSupportsQueueReorder(match?.connection)
+}
+
+/** Reactive subscription to whether `hostId` supports reordering queued messages. */
+export function useHostSupportsQueueReorder(hostId: string | null): boolean {
+  const webSupports = useWebHostStore((state) => {
+    if (!isWeb || hostId !== null) return false
+    return hostConnectionSupportsQueueReorder(state.host?.connection)
+  })
+  const remoteSupports = useHostsStore((state) => {
+    if (hostId === null) return false
+    const match = state.status?.hosts?.find((entry) => entry.id === hostId)
+    return hostConnectionSupportsQueueReorder(match?.connection)
+  })
+  if (hostId === null) return isWeb ? webSupports : true
+  return remoteSupports
+}
+
+/**
+ * Translates moving `itemId` to 0-based `targetIndex` in `ids` into the `sessions.moveQueued`
+ * anchor (`beforeItemId`, or `null` for end of queue), or `null` when out of bounds or a no-op.
+ */
+export function computeQueueMoveBeforeId(
+  ids: readonly string[],
+  itemId: string,
+  targetIndex: number,
+): QueueMovePlan | null {
+  if (ids.length < 2 || !Number.isInteger(targetIndex)) return null
+  const fromIndex = ids.indexOf(itemId)
+  if (fromIndex < 0 || targetIndex < 0 || targetIndex >= ids.length || fromIndex === targetIndex) {
+    return null
+  }
+  const rest = ids.filter((id) => id !== itemId)
+  const beforeItemId = rest[targetIndex] ?? null
+  return { itemId, beforeItemId, toIndex: targetIndex }
+}
+
+/**
+ * Resolves dropping `draggedId` before or after `targetId` into a `sessions.moveQueued` anchor.
+ * Returns `null` when dropping onto a no-op slot adjacent to `draggedId`.
+ */
+export function resolveQueueDropPlan(
+  ids: readonly string[],
+  draggedId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): QueueDropSlot | null {
+  if (ids.length < 2) return null
+  const fromIndex = ids.indexOf(draggedId)
+  const targetIndex = ids.indexOf(targetId)
+  if (fromIndex < 0 || targetIndex < 0) return null
+  const insertSlot = position === 'before' ? targetIndex : targetIndex + 1
+  if (insertSlot === fromIndex || insertSlot === fromIndex + 1) return null
+  const beforeItemId = insertSlot < ids.length ? ids[insertSlot]! : null
+  const toIndex = insertSlot > fromIndex ? insertSlot - 1 : insertSlot
+  return {
+    itemId: draggedId,
+    beforeItemId,
+    toIndex,
+    targetItemId: targetId,
+    position,
+  }
+}
+
+/**
+ * Resolves the active insertion slot for a pointer position over the rendered queue rows, or
+ * `null` when the pointer is outside the drop bounds or over a no-op slot.
+ */
+export function resolveQueueDropAtPoint(params: {
+  ids: readonly string[]
+  draggedId: string
+  point: { x: number; y: number }
+  listRect: SortableRect | null
+  rows: readonly QueueRowRect[]
+}): QueueDropSlot | null {
+  const { ids, draggedId, point, listRect, rows } = params
+  if (rows.length < 2) return null
+  if (!isPointWithinSortableDropBounds({ point, listRect, isPointerEvent: true })) {
+    return null
+  }
+  let targetId = rows[rows.length - 1]!.id
+  let position: 'before' | 'after' = 'after'
+  for (const row of rows) {
+    const midY = row.top + row.height / 2
+    if (point.y < midY) {
+      targetId = row.id
+      position = 'before'
+      break
+    }
+    targetId = row.id
+    position = 'after'
+  }
+  return resolveQueueDropPlan(ids, draggedId, targetId, position)
+}
+
+/** Resolves a row menu reorder action (`up`, `down`, `front`) into a move plan, or `null`. */
+export function computeQueueMenuMove(
+  ids: readonly string[],
+  itemId: string,
+  action: QueueReorderAction,
+): QueueMovePlan | null {
+  const fromIndex = ids.indexOf(itemId)
+  if (fromIndex < 0 || ids.length < 2) return null
+  const targetIndex = action === 'up' ? fromIndex - 1 : action === 'down' ? fromIndex + 1 : 0
+  return computeQueueMoveBeforeId(ids, itemId, targetIndex)
+}
+
+/**
+ * Recognizes Option+Up/Down (macOS) and Alt+Up/Down (Windows/Linux) for reordering the focused
+ * queued row. Returns `null` for plain arrows or unrelated modifier combinations.
+ */
+export function resolveQueueReorderShortcut(event: QueueReorderKeyEvent): 'up' | 'down' | null {
+  if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return null
+  if (event.isComposing || event.keyCode === 229) return null
+  if (event.key === 'ArrowUp') return 'up'
+  if (event.key === 'ArrowDown') return 'down'
+  return null
+}
+
+/**
+ * Applies a `sessions.moveQueued` anchor optimistically to a queue snapshot using the same rules
+ * as the host: missing items, self-anchors, or unchanged order return `null`.
+ */
+export function applyQueueMove<T extends { id: string }>(
+  queue: readonly T[],
+  itemId: string,
+  beforeItemId: string | null,
+): { queue: T[]; toIndex: number } | null {
+  const fromIndex = queue.findIndex((item) => item.id === itemId)
+  if (fromIndex < 0 || beforeItemId === itemId) return null
+  if (beforeItemId !== null && !queue.some((item) => item.id === beforeItemId)) return null
+  const moved = queue[fromIndex]!
+  const rest = queue.filter((item) => item.id !== itemId)
+  const toIndex =
+    beforeItemId === null ? rest.length : rest.findIndex((item) => item.id === beforeItemId)
+  if (toIndex < 0) return null
+  const next = [...rest]
+  next.splice(toIndex, 0, moved)
+  if (next.every((item, index) => item.id === queue[index]?.id)) return null
+  return { queue: next, toIndex }
+}
+
+/**
+ * Projects an optimistic ID order over the latest server queue without resurrecting removed items
+ * or hiding newly enqueued ones.
+ */
+export function reconcileOptimisticQueue<T extends { id: string }>(
+  serverQueue: readonly T[],
+  optimisticOrder: readonly string[] | null,
+): T[] {
+  if (!optimisticOrder || optimisticOrder.length === 0) return [...serverQueue]
+  const byId = new Map<string, T>()
+  for (const item of serverQueue) byId.set(item.id, item)
+  const seen = new Set<string>()
+  const out: T[] = []
+  for (const id of optimisticOrder) {
+    const item = byId.get(id)
+    if (!item || seen.has(id)) continue
+    seen.add(id)
+    out.push(item)
+  }
+  for (const item of serverQueue) {
+    if (!seen.has(item.id)) out.push(item)
+  }
+  return out
+}
+
+/**
+ * Dispatches `sessions.moveQueued`. A `{ moved: false }` result silently clears the optimistic
+ * order without surfacing an error, letting the host's pushed queue win; transport/host errors
+ * revert and surface via `onError`.
+ */
+export async function runQueueMove(options: {
+  sessionId: string
+  itemId: string
+  beforeItemId: string | null
+  moveQueued?: MoveQueuedRpc
+  onRevert: () => void
+  onError: (message: string) => void
+}): Promise<boolean> {
+  const call: MoveQueuedRpc =
+    options.moveQueued ?? ((params) => host('sessions.moveQueued', params))
+  try {
+    const result = await call({
+      sessionId: options.sessionId,
+      itemId: options.itemId,
+      beforeItemId: options.beforeItemId,
+    })
+    if (!result.moved) {
+      options.onRevert()
+      return false
+    }
+    return true
+  } catch (error: unknown) {
+    options.onRevert()
+    options.onError(errorMessage(error))
+    return false
+  }
+}

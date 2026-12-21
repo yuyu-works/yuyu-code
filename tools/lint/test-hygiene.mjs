@@ -52,6 +52,7 @@ const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
   'src/renderer/src/features/session/i18n-regressions.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
+  'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([

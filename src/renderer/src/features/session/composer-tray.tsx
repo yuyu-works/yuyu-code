@@ -176,7 +176,7 @@ export function ComposerTray(props: TrayProps) {
       if (
         target &&
         (root.current?.contains(target) ||
-          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]'))
+          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"], [data-tray-popover]'))
       ) {
         return
       }
@@ -186,6 +186,14 @@ export function ComposerTray(props: TrayProps) {
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing) return
+      // Let an active queue drag or an open row menu consume Escape without collapsing the tray.
+      if (
+        stack.current?.querySelector('[data-queue-dragging]') ||
+        document.querySelector('[data-tray-popover][data-open]') ||
+        stack.current?.querySelector('[data-tray-menu-trigger][aria-expanded="true"]')
+      ) {
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       const cancelConfirm = stack.current?.querySelector<HTMLButtonElement>(

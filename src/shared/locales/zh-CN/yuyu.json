@@ -431,5 +431,13 @@
   },
   "remoteDesktop": {
     "frameTimeout": "未能及时收到画面，请重试。"
+  },
+  "queueReorder": {
+    "drag": "拖动调整顺序",
+    "moreActions": "调整顺序",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "moveToFront": "移到最前",
+    "movedTo": "已移到第 {{position}} 条"
   }
 }

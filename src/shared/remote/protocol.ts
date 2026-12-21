@@ -111,6 +111,12 @@ export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
 export const SESSION_SCOPE_FEATURE = 'session-scope'
 
 /**
+ * Queue reorder capability: hosts advertising this in `welcome.features` serve
+ * `sessions.moveQueued` for reordering queued prompts.
+ */
+export const QUEUE_REORDER_FEATURE = 'queue-reorder'
+
+/**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
  * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
  * 未声明的旧客户端仍接收常规单条 `response`。

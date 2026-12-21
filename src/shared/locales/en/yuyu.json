@@ -433,5 +433,13 @@
   },
   "remoteDesktop": {
     "frameTimeout": "No new picture arrived. Try again."
+  },
+  "queueReorder": {
+    "drag": "Drag to reorder",
+    "moreActions": "Reorder message",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moveToFront": "Move to front",
+    "movedTo": "Moved to position {{position}}"
   }
 }
