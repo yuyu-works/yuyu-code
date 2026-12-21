@@ -1878,6 +1878,7 @@
         "promptChars": 8000,
         "textChars": 2000,
         "labelChars": 120,
+        "nameChars": 40,
         "options": 50,
         "headerActions": 3,
         "invalidatesPerSecond": 2,
