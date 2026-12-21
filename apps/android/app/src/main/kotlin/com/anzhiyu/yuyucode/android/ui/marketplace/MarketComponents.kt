@@ -63,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuBrandIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -1562,12 +1563,14 @@ internal fun MarketYuyuTile(size: Dp = 44.dp) {
     )
 }
 
-/** Formats an ISO-8601 timestamp into a short date such as "Nov 28" (or null if unparseable). */
+/** Formats an ISO-8601 timestamp into a localized short date (e.g., "Nov 28" / "11月28日"). */
 internal fun formatIsoShortDate(iso: String?): String? {
     if (iso.isNullOrBlank()) return null
     return runCatching {
         val instant = Instant.parse(iso)
-        val formatter = DateTimeFormatter.ofPattern("MMM d", Locale.US).withZone(ZoneId.systemDefault())
+        val locale = YuyuStrings.activeLocale()
+        val pattern = if (YuyuStrings.isChinese()) "M月d日" else "MMM d"
+        val formatter = DateTimeFormatter.ofPattern(pattern, locale).withZone(ZoneId.systemDefault())
         formatter.format(instant)
     }.getOrNull()
 }

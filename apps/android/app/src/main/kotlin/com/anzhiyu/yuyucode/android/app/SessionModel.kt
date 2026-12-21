@@ -401,7 +401,7 @@ data class SessionUiState(
     /** Effective provider shown in the composer model chip and model picker. */
     val effectiveProvider: SessionProviderView?
         get() {
-            if (pendingSwitchAgentId != null) {
+            if (!pendingSwitchAgentId.isNullOrBlank()) {
                 return pendingSwitchProvider?.viewOrNull
             }
             return AgentProviderRouting.resolveEffectiveProvider(
@@ -1969,10 +1969,14 @@ class SessionModel(
      */
     private fun settleSwitch() {
         val cur = _state.value
-        val agentId = cur.pendingSwitchAgentId ?: return
         if (cur.switchTaken) return
         val isLive = hasLiveThread && !awaitingSnapshot
-        if ((cur.switched && isLive) || cur.hasAgent(agentId, cur.pendingSwitchProvider)) clearSwitch()
+        if (cur.switched && isLive) {
+            clearSwitch()
+            return
+        }
+        val agentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() } ?: return
+        if (cur.hasAgent(agentId, cur.pendingSwitchProvider)) clearSwitch()
     }
 
     /**
@@ -2183,7 +2187,11 @@ class SessionModel(
         editDraft { cur ->
             val currentSwitchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
             val messageSwitchAgentId = message.switchAgentId?.takeIf { it.isNotBlank() }
-            val restoresSwitch = !cur.switched && currentSwitchAgentId == null && messageSwitchAgentId != null
+            val otherSwitchTaken = cur.handingOver || cur.unsent.any {
+                it.id != id && !it.switchAgentId.isNullOrBlank() && it.failure == null
+            }
+            val restoresSwitch = !cur.switched && !otherSwitchTaken &&
+                currentSwitchAgentId == null && messageSwitchAgentId != null
             cur.copy(
                 unsent = cur.unsent.filterNot { it.id == id },
                 draft = when {

@@ -106,12 +106,14 @@ internal sealed interface KeepAliveState {
     data class Starting(
         val runningCount: Int,
         val waitingCount: Int,
+        val isChinese: Boolean = YuyuStrings.isChinese(),
         val cancelPending: Boolean = false,
     ) : KeepAliveState
 
     data class Running(
         val runningCount: Int,
         val waitingCount: Int,
+        val isChinese: Boolean = YuyuStrings.isChinese(),
     ) : KeepAliveState
 }
 
@@ -167,6 +169,7 @@ internal class KeepAliveStateMachine {
         allowStart: Boolean,
         runningCount: Int,
         waitingCount: Int,
+        isChinese: Boolean = YuyuStrings.isChinese(),
     ): KeepAliveSyncAction {
         val current = state
         if (!shouldRun) {
@@ -186,8 +189,15 @@ internal class KeepAliveStateMachine {
 
         return when (current) {
             is KeepAliveState.Running -> {
-                if (current.runningCount != runningCount || current.waitingCount != waitingCount) {
-                    state = KeepAliveState.Running(runningCount = runningCount, waitingCount = waitingCount)
+                if (current.runningCount != runningCount ||
+                    current.waitingCount != waitingCount ||
+                    current.isChinese != isChinese
+                ) {
+                    state = KeepAliveState.Running(
+                        runningCount = runningCount,
+                        waitingCount = waitingCount,
+                        isChinese = isChinese,
+                    )
                     KeepAliveSyncAction.UpdateNotification(
                         runningCount = runningCount,
                         waitingCount = waitingCount,
@@ -201,6 +211,7 @@ internal class KeepAliveStateMachine {
                 state = KeepAliveState.Starting(
                     runningCount = runningCount,
                     waitingCount = waitingCount,
+                    isChinese = isChinese,
                     cancelPending = false,
                 )
                 KeepAliveSyncAction.NoOp
@@ -210,6 +221,7 @@ internal class KeepAliveStateMachine {
                     state = KeepAliveState.Starting(
                         runningCount = runningCount,
                         waitingCount = waitingCount,
+                        isChinese = isChinese,
                         cancelPending = false,
                     )
                     KeepAliveSyncAction.StartService(
@@ -292,6 +304,7 @@ internal class KeepAliveStateMachine {
                     state = KeepAliveState.Running(
                         runningCount = current.runningCount,
                         waitingCount = current.waitingCount,
+                        isChinese = current.isChinese,
                     )
                     KeepAlivePromoteAction.KeepRunning
                 }

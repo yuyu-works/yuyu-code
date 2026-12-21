@@ -3205,7 +3205,7 @@ internal fun NoticeCard(
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = entry.title,
+                            text = localizeTurnFailedTitle(entry),
                             style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                             color = fg,
                         )
@@ -4371,7 +4371,7 @@ private fun RequestEntryCard(
             }
             val extraDetail = when (val o = e.outcome) {
                 is MarketPublishEntry.Outcome.Held -> buildList {
-                    o.holdReason?.takeIf { it.isNotBlank() }?.let(::add)
+                    o.holdReason?.takeIf { it.isNotBlank() }?.let { add(localizedHoldReason(it)) }
                     if (o.findings.isNotEmpty()) {
                         add(o.findings.joinToString("\n") { it.message.ifBlank { it.rule } })
                     }
@@ -5713,4 +5713,40 @@ internal fun buildLinkedText(
             }
         }
     }
+}
+
+private val KNOWN_TURN_FAILED_TITLES = setOf(
+    "The turn failed",
+    "本轮对话失败",
+    "这一轮失败了",
+)
+
+/**
+ * Re-localizes generic host-baked turn-failure notice titles into the active in-app language while
+ * leaving specific provider failure titles, non-error notices, and other causes verbatim.
+ */
+internal fun localizeTurnFailedTitle(entry: NoticeEntry): String {
+    val turnFailure = entry.cause == NoticeCauses.TURN_FAILED || entry.cause == null
+    if (entry.severity == NoticeEntry.Severity.ERROR && turnFailure && entry.title in KNOWN_TURN_FAILED_TITLES) {
+        val translated = YuyuStrings.t("The turn failed")
+        return if (YuyuStrings.isChinese() && translated == "The turn failed") "本轮对话失败" else translated
+    }
+    return entry.title
+}
+
+/**
+ * Maps known Marketplace review hold codes to localized user-facing copy, keeping unknown codes verbatim.
+ */
+internal fun localizedHoldReason(code: String): String {
+    val trimmed = code.trim()
+    val (en, zh) = when (trimmed) {
+        "native_review" -> "Held for native code review" to "包含原生代码，需要人工审核"
+        "script_review" -> "Held for script review" to "包含脚本代码，需要人工审核"
+        "permission_review" -> "Held for permission review" to "请求敏感权限，需要人工审核"
+        "scan_error" -> "Automated scan failed; held for manual review" to "安全扫描异常，已转人工审核"
+        "scan_review" -> "Flagged by security scan; held for manual review" to "安全扫描命中风控项，需要人工审核"
+        else -> return trimmed
+    }
+    val translated = YuyuStrings.t(en)
+    return if (YuyuStrings.isChinese() && translated == en) zh else translated
 }

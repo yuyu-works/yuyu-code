@@ -77,7 +77,7 @@ internal data class RemoteDesktopSessionUiState(
     val activeController: RemoteDesktopControllerInfo? = null,
     val agentOperator: RemoteDesktopAgentOperator? = null,
     val noticeCode: String? = null,
-    val noticeMessage: String? = null,
+    val noticeRawMessage: String? = null,
     val cursorShape: String = "arrow",
     val cursorVisible: Boolean = true,
     val cursorIncluded: Boolean = true,
@@ -110,7 +110,12 @@ internal data class RemoteDesktopSessionUiState(
             val message: String = "",
         ) : Phase
         data class Closed(val reason: String) : Phase
-        data class Failed(val message: String) : Phase
+        data class Failed(val failure: RemoteDesktopFailure) : Phase {
+            constructor(message: String) : this(RemoteDesktopFailure.Raw(message))
+
+            val message: String
+                get() = failure.localizedMessage()
+        }
 
         fun isActiveOrConnecting(): Boolean = when (this) {
             is Connecting,
@@ -125,6 +130,10 @@ internal data class RemoteDesktopSessionUiState(
             -> false
         }
     }
+
+    val noticeMessage: String?
+        get() = noticeCode?.let { localizedNoticeMessage(it, noticeRawMessage.orEmpty()) }
+            ?: noticeRawMessage?.takeIf { it.isNotBlank() }
 
     val displayRttMs: Double?
         get() = e2eRttMs ?: sessionStats?.rttMs?.takeIf { it.isFinite() && it > 0.0 }
@@ -605,7 +614,7 @@ internal class RemoteDesktopSessionController(
     }
 
     fun dismissNotice() {
-        _uiState.update { it.copy(noticeCode = null, noticeMessage = null) }
+        _uiState.update { it.copy(noticeCode = null, noticeRawMessage = null) }
     }
 
     /** Stops the session permanently, closes remote viewer/Data Lane, and releases the MediaCodec decoder. */
@@ -647,7 +656,7 @@ internal class RemoteDesktopSessionController(
                 hasRenderedVideo = false,
                 fallbackBitmap = null,
                 noticeCode = null,
-                noticeMessage = null,
+                noticeRawMessage = null,
                 routeKind = null,
                 rdNodeName = null,
                 isBinaryDataLane = false,
@@ -806,8 +815,7 @@ internal class RemoteDesktopSessionController(
                         session.close()
                         pingJob?.cancel()
                         pingJob = null
-                        watchdogJob?.cancel()
-                        watchdogJob = null
+                        cancelFirstFrameWatchdog()
 
                         val retryable = isRetryableTransientError(event.error)
                         if (pausedByLifecycle && retryable) {
@@ -826,7 +834,9 @@ internal class RemoteDesktopSessionController(
                             enterRestricted(event.error, openedRoute = session.routeKind)
                         } else {
                             enterFailed(
-                                event.error.message.ifBlank { YuyuStrings.t("Couldn't start remote desktop") },
+                                event.error.message.takeIf { msg -> msg.isNotBlank() }
+                                    ?.let { msg -> RemoteDesktopFailure.Raw(msg) }
+                                    ?: RemoteDesktopFailure.StartFailed,
                             )
                         }
                         return@launch
@@ -915,7 +925,7 @@ internal class RemoteDesktopSessionController(
                 _uiState.update { cur ->
                     cur.copy(
                         noticeCode = message.code,
-                        noticeMessage = localizedNoticeMessage(message.code, message.message),
+                        noticeRawMessage = message.message,
                     )
                 }
             }
@@ -1115,7 +1125,7 @@ internal class RemoteDesktopSessionController(
                         _uiState.update {
                             it.copy(
                                 noticeCode = ev.code,
-                                noticeMessage = localizedNoticeMessage(ev.code, ev.message),
+                                noticeRawMessage = ev.message,
                             )
                         }
                     }
@@ -1211,7 +1221,11 @@ internal class RemoteDesktopSessionController(
                 if (err is HostRpcException && err.isOfficialRelayRestricted) {
                     enterRestricted(err)
                 } else {
-                    enterFailed(err.message?.ifBlank { null } ?: YuyuStrings.t("Couldn't start remote desktop"))
+                    enterFailed(
+                        err.message?.takeIf { msg -> msg.isNotBlank() }
+                            ?.let { msg -> RemoteDesktopFailure.Raw(msg) }
+                            ?: RemoteDesktopFailure.StartFailed,
+                    )
                 }
             }
         }
@@ -1282,7 +1296,7 @@ internal class RemoteDesktopSessionController(
             tearDownSession(closeRemoteViewer = true, resetPhase = false)
             _uiState.update {
                 it.copy(
-                    phase = RemoteDesktopSessionUiState.Phase.Failed(YuyuStrings.t("No new picture arrived. Try again.")),
+                    phase = RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
                     viewerId = null,
                     takingOver = false,
                     rdNodeName = null,
@@ -1470,10 +1484,7 @@ internal class RemoteDesktopSessionController(
             if (stopped || generation != gen) return@launch
             val phase = if (enabled == false && restriction.attempts == null) {
                 RemoteDesktopSessionUiState.Phase.Failed(
-                    YuyuStrings.tf(
-                        "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
-                        host.state.value.name,
-                    ),
+                    RemoteDesktopFailure.HostDisabled(host.state.value.name),
                 )
             } else {
                 restriction.copy(hostDisabled = enabled == false)
@@ -1482,12 +1493,12 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun enterFailed(message: String) {
+    private fun enterFailed(failure: RemoteDesktopFailure) {
         clearLifecycleAndReconnectState()
         tearDownSession(closeRemoteViewer = false, resetPhase = false)
         _uiState.update {
             it.copy(
-                phase = RemoteDesktopSessionUiState.Phase.Failed(message),
+                phase = RemoteDesktopSessionUiState.Phase.Failed(failure),
                 viewerId = null,
                 takingOver = false,
                 rdNodeName = null,

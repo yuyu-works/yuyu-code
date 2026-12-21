@@ -3665,6 +3665,8 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
       effort: null,
     })
     expect(joinRound?.reason).toContain('Cross-review switched')
+    expect(joinRound?.reasonKind).toMatch(/^review_(agent|model)$/)
+    expect(joinRound?.reasonParams?.agent).toBeTruthy()
 
     // 当整机仅存在单一模型时，reviewOf 例外放行并注明原因。
     const hSingle = await harness({

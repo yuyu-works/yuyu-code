@@ -505,6 +505,7 @@ class AppModel(val context: Context) {
     private val liveDigestInFlightKeys = LinkedHashSet<String>()
     /** 记录各会话最新待审批请求的快捷操作载荷与可读摘要，供流体云展开卡片挂载快捷审批按钮。 */
     private val livePendingApprovalsByKey = java.util.concurrent.ConcurrentHashMap<String, LivePendingApproval>()
+    private var lastEffectiveLanguageKey: String = ""
     @Volatile
     private var keepAliveManuallyStoppedInBackground: Boolean = false
     private var keepAliveGraceTimerJob: Job? = null
@@ -517,6 +518,7 @@ class AppModel(val context: Context) {
         val visibleHostsInitialized: Boolean,
         val planHosts: List<WidgetPlanHostInput>,
         val planDisplayMode: String,
+        val forcePlanWidgetRefresh: Boolean = false,
     )
 
     private val widgetSyncLock = Any()
@@ -525,6 +527,7 @@ class AppModel(val context: Context) {
 
     init {
         YuyuStrings.currentLocale = _state.value.language
+        lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
         BotAvatarRegistry.attach(context.cacheDir)
@@ -1399,12 +1402,16 @@ class AppModel(val context: Context) {
         _state.update { it.copy(showTabBarLabels = show) }
     }
 
-    /** 切换语言（跟随系统 / English / 简体中文）；仅在生效展示语言真正变化时触发全量重组与系统刷新。 */
+    /** Switches the display language without restarting the Activity and refreshes dependent surfaces. */
     fun setLanguage(localeCode: String) {
         val previousLocale = _state.value.language
         if (previousLocale == localeCode && YuyuStrings.currentLocale == localeCode) return
-        val displayChanged = effectiveLanguageChanged(previousLocale, localeCode)
+        val systemLocale = Locale.getDefault()
+        val nextKey = resolveEffectiveLanguageKey(localeCode, systemLocale)
+        val displayChanged = nextKey != lastEffectiveLanguageKey ||
+            effectiveLanguageChanged(previousLocale, localeCode, systemLocale)
         YuyuStrings.currentLocale = localeCode
+        lastEffectiveLanguageKey = nextKey
         prefs.edit().putString("language", localeCode).apply()
         _state.update {
             it.copy(
@@ -1413,8 +1420,25 @@ class AppModel(val context: Context) {
             )
         }
         if (displayChanged) {
-            notifications.ensureChannels()
-            syncWidgetsAndLiveNotifications()
+            onEffectiveLanguageChanged()
+        }
+    }
+
+    /** Refreshes localized UI, notification channels, widgets, and account copy when system locale changes. */
+    fun onSystemLocaleChanged(systemLocale: Locale = Locale.getDefault()) {
+        val pref = _state.value.language
+        val nextKey = resolveEffectiveLanguageKey(pref, systemLocale)
+        if (!shouldRefreshOnSystemLocaleChange(pref, lastEffectiveLanguageKey, systemLocale)) return
+        lastEffectiveLanguageKey = nextKey
+        _state.update { it.copy(languageVersion = it.languageVersion + 1) }
+        onEffectiveLanguageChanged()
+    }
+
+    private fun onEffectiveLanguageChanged() {
+        notifications.ensureChannels()
+        syncWidgetsAndLiveNotifications(forcePlanWidgetRefresh = true)
+        if (account.status.value is AccountStatus.SignedIn) {
+            scope.launch { runCatching { account.check() } }
         }
     }
 
@@ -1442,7 +1466,7 @@ class AppModel(val context: Context) {
         }
         prefs.edit().putString(PlanLimitDisplayMode.STORAGE_KEY, mode.rawValue).apply()
         _state.update { it.copy(planLimitDisplayMode = mode) }
-        syncWidgetsAndLiveNotifications()
+        syncWidgetsAndLiveNotifications(forcePlanWidgetRefresh = true)
     }
 
     /** Persists device-local Return-key send behavior for message composers. */
@@ -2011,6 +2035,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityStarted()
+        onSystemLocaleChanged()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
     }
@@ -2575,7 +2600,10 @@ class AppModel(val context: Context) {
     }
 
     /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
-    fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
+    fun syncWidgetsAndLiveNotifications(
+        allowKeepAliveStart: Boolean = false,
+        forcePlanWidgetRefresh: Boolean = false,
+    ) {
         val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
         val appInForeground = foregroundState.isInForeground()
@@ -2951,6 +2979,7 @@ class AppModel(val context: Context) {
                 visibleHostsInitialized = visibleHostsInitialized,
                 planHosts = planHostInputs,
                 planDisplayMode = planDisplayMode,
+                forcePlanWidgetRefresh = forcePlanWidgetRefresh,
             ),
         )
     }
@@ -2958,7 +2987,12 @@ class AppModel(val context: Context) {
     /** Serializes widget snapshot writes on IO with latest-wins conflation so rapid syncs cannot reorder. */
     private fun enqueueWidgetSync(pending: PendingWidgetSync) {
         synchronized(widgetSyncLock) {
-            pendingWidgetSync = pending
+            val preserveForceRefresh = pendingWidgetSync?.forcePlanWidgetRefresh == true
+            pendingWidgetSync = if (preserveForceRefresh && !pending.forcePlanWidgetRefresh) {
+                pending.copy(forcePlanWidgetRefresh = true)
+            } else {
+                pending
+            }
             if (widgetSyncJob?.isActive == true) return
             widgetSyncJob = scope.launch(Dispatchers.IO) {
                 try {
@@ -2977,6 +3011,7 @@ class AppModel(val context: Context) {
                             visibleHostsInitialized = next.visibleHostsInitialized,
                             planHosts = next.planHosts,
                             planDisplayMode = next.planDisplayMode,
+                            forcePlanWidgetRefresh = next.forcePlanWidgetRefresh,
                         )
                     }
                 } finally {
@@ -3371,6 +3406,20 @@ internal fun ExternalNavRoute.toAppRoute(
     ExternalNavRoute.Other -> AppRoute.Overview
 }
 
+/** Returns the active in-app display Locale matching [YuyuStrings.isChinese]. */
+fun YuyuStrings.activeLocale(): Locale =
+    if (isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+
+/** Returns whether a system locale configuration update changes the active UI language. */
+internal fun shouldRefreshOnSystemLocaleChange(
+    languagePreference: String,
+    previousEffectiveKey: String,
+    newSystemLocale: Locale,
+): Boolean {
+    if (languagePreference != "system") return false
+    return resolveEffectiveLanguageKey("system", newSystemLocale) != previousEffectiveKey
+}
+
 /** 判断切换语言偏好后，界面实际生效的展示语言或区域标签是否发生变化。 */
 internal fun effectiveLanguageChanged(
     previousLocale: String,
@@ -3380,7 +3429,7 @@ internal fun effectiveLanguageChanged(
     resolveEffectiveLanguageKey(nextLocale, systemLocale)
 
 /** 将语言偏好归一化为实际生效的展示语言键，避免中文系统下 system 与 zh-CN 互相误判为语言切换。 */
-private fun resolveEffectiveLanguageKey(
+internal fun resolveEffectiveLanguageKey(
     localeCode: String,
     systemLocale: Locale,
 ): String = when (localeCode) {

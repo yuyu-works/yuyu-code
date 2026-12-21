@@ -2,6 +2,7 @@
 // requirement through it, each agent step in a session of its own. Shared by the agent host and
 // its clients.
 
+import type { ErrorTemplate, ReviewReason, TemplateKey, TemplateParams } from './message-templates'
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
 import {
@@ -244,6 +245,8 @@ export interface Workflow {
 
 /** Where the validator found a problem: a path such as `steps[2].outcomes[0].to`, and why. */
 export interface WorkflowProblem {
+  code?: Extract<TemplateKey, `workflowFile.${string}`>
+  params?: TemplateParams
   at: string
   message: string
 }
@@ -529,7 +532,7 @@ export type TaskDeliverable =
   | { kind: 'document'; artifactId: string; version: number; title: string }
   | StepDeliverable
 
-export interface RoundView {
+export interface RoundView extends ReviewReason {
   id: string
   stepId: string
   n: number // the step's round, from 1
@@ -569,7 +572,7 @@ export interface RoundView {
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
   /** Branches still to merge at a join, and the files that conflict. */
-  merge: { branches: string[]; conflicts: string[]; error: string | null } | null
+  merge: (ErrorTemplate & { branches: string[]; conflicts: string[]; error: string | null }) | null
 }
 
 /** Why one candidate in a restricted Auto pool cannot run a step right now. */
@@ -613,7 +616,7 @@ export interface WaitingView {
   since: number
   blocked: BlockedReason | null
   /** The pick it will start with, when one was made ahead. */
-  pick: { by: StepPick; pickedBy: PickedBy; reason: string | null } | null
+  pick: (ReviewReason & { by: StepPick; pickedBy: PickedBy; reason: string | null }) | null
 }
 
 /** Which global circuit breaker limit paused a task. */
@@ -653,7 +656,12 @@ export type TaskNeed =
     }
   | { kind: 'blocked'; stepId: string; reason: BlockedReason }
   | { kind: 'stuck'; stepId: string; roundId: string; reason: StuckReason; detail: string | null }
-  | { kind: 'end_merge'; stepId: string; conflicts: string[]; error: string | null }
+  | (ErrorTemplate & {
+      kind: 'end_merge'
+      stepId: string
+      conflicts: string[]
+      error: string | null
+    })
   | {
       kind: 'circuit_breaker'
       stepId: string
@@ -994,7 +1002,7 @@ export type ReportCheck =
 export type PickCheck =
   'step' | 'agent' | 'allowed' | 'model' | 'effort' | 'tools' | 'limit' | 'review'
 
-export interface CheckLine<C extends string> {
+export interface CheckLine<C extends string> extends ErrorTemplate {
   check: C
   ok: boolean
   /** What did not hold, for the agent and the card. */

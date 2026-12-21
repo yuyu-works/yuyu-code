@@ -15,6 +15,7 @@ export const TRAE: AgentDefinition = {
     hint: 'detect.hint.archive',
     url: 'https://docs.trae.cn/cli_agent-client-protocol',
     guide: 'https://docs.trae.cn/cli_get-started-with-trae-cli',
+    notice: 'yuyu:detect.traeInstallNotice',
   },
   installs: {
     // The official installers. Off Windows the command lands in ~/.local/bin and its releases in

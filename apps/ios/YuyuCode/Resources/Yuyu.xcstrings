@@ -3830,6 +3830,23 @@
         }
       }
     },
+    "Opens the picture": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens the picture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开图片"
+          }
+        }
+      }
+    },
     "bot.avatar.palettes.plum": {
       "extractionState": "manual",
       "localizations": {

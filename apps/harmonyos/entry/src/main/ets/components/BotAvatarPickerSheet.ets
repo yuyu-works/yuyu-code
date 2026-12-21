@@ -342,6 +342,12 @@ export struct BotAvatarPickerSheet {
         avatar: this.previewAvatar(),
         avatarSize: size,
         fallbackName: this.botName || 'Bot',
+        botHostId: (this.activeTab === 'photo' && this.photoBase64.length === 0 && this.initialAvatar.kind === 'image')
+          ? this.hostId : '',
+        botId: (this.activeTab === 'photo' && this.photoBase64.length === 0 && this.initialAvatar.kind === 'image')
+          ? this.botId : '',
+        botUpdatedAt: (this.activeTab === 'photo' && this.photoBase64.length === 0 && this.initialAvatar.kind === 'image')
+          ? (this.store.botById(this.hostId, this.botId)?.updatedAt ?? 0) : 0,
         customImageUrl: this.activeTab === 'photo' ? this.photoPreviewDataUrl : '',
         palette: this.palette,
         isDark: this.isDark,

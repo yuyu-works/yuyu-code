@@ -1,6 +1,8 @@
 // The clients' ports, windows' and paired devices': the request/response/event envelope,
 // validation and dispatch.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { isLocale, type Locale } from '@shared/locale'
 import {
   HOST_METHODS,
   REMOVED_PLUGIN_METHODS,
@@ -28,6 +30,12 @@ import { findPlaces, isBinary } from '@shared/remote/places'
 import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
+
+// A market request can make several API calls through async services shared by all devices.
+const marketLanguage = new AsyncLocalStorage<Locale>()
+export function marketRequestLocale(): Locale | undefined {
+  return marketLanguage.getStore()
+}
 
 export interface RequestContext {
   portId: string
@@ -693,6 +701,19 @@ export class PortHub {
     raw: unknown,
     ctx: RequestContext,
   ): Promise<HostResult<M> | DeviceResult<M>> {
+    let language: Locale | undefined
+    if (
+      method.startsWith('market.') &&
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      'locale' in raw
+    ) {
+      const { locale, ...payload } = raw
+      if (!isLocale(locale)) throw new HostError('invalid_params', 'Invalid Marketplace locale')
+      language = locale
+      raw = payload
+    }
     let params: HostParams<M>
     try {
       params = this.deps.validators[method](raw)
@@ -701,6 +722,7 @@ export class PortHub {
       throw new HostError('invalid_params', (error as Error).message)
     }
     logRequest(method, params, ctx.device?.id ?? null)
-    return this.deps.handlers[method](params, ctx)
+    const handle = () => this.deps.handlers[method](params, ctx)
+    return language ? marketLanguage.run(language, handle) : handle()
   }
 }

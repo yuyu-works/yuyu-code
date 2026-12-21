@@ -140,6 +140,25 @@ interface CdpPending {
   reject(error: Error): void
 }
 
+/** Consumes stderr chunks until a complete DevTools WebSocket URL line arrives. */
+function createDevToolsUrlParser(): {
+  push(chunk: Buffer | string): string | null
+  readonly stderr: string
+} {
+  let stderr = ''
+  return {
+    push(chunk) {
+      const next = stderr + (typeof chunk === 'string' ? chunk : chunk.toString('utf8'))
+      const match = /DevTools listening on (ws:\/\/\S+)\r?\n/.exec(next)
+      stderr = next.slice(-4096)
+      return match ? match[1]! : null
+    },
+    get stderr() {
+      return stderr
+    },
+  }
+}
+
 /** Runs the bundled preload decoder inside a real headless Chromium process over CDP. */
 class HeadlessDecoder {
   private child: ChildProcess | null = null
@@ -210,7 +229,7 @@ class HeadlessDecoder {
       this.child = child
 
       const wsUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
-        let stderr = ''
+        const parser = createDevToolsUrlParser()
         let settled = false
         const finish = (cb: () => void): void => {
           if (settled) return
@@ -224,14 +243,15 @@ class HeadlessDecoder {
         }
         const timer = setTimeout(() => {
           finish(() => {
-            rejectUrl(new Error(`Timed out starting headless Chromium: ${stderr.slice(-400)}`))
+            rejectUrl(
+              new Error(`Timed out starting headless Chromium: ${parser.stderr.slice(-400)}`),
+            )
           })
         }, 45_000)
         const onStderr = (chunk: Buffer): void => {
-          stderr = (stderr + chunk.toString('utf8')).slice(-4096)
-          const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)
-          if (match) {
-            finish(() => resolveUrl(match[1]!))
+          const url = parser.push(chunk)
+          if (url) {
+            finish(() => resolveUrl(url))
           }
         }
         const onError = (error: Error): void => {
@@ -239,7 +259,9 @@ class HeadlessDecoder {
         }
         const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
           finish(() => {
-            rejectUrl(new Error(`Headless Chromium exited early (${code ?? signal}): ${stderr}`))
+            rejectUrl(
+              new Error(`Headless Chromium exited early (${code ?? signal}): ${parser.stderr}`),
+            )
           })
         }
         child.stderr?.on('data', onStderr)
@@ -515,6 +537,28 @@ describe('plugin image preflight', () => {
     ]) {
       expect(processedImage({ ...image, ...change })).toBeNull()
     }
+  })
+})
+
+describe('HeadlessDecoder stderr parsing', () => {
+  it('waits for a complete line when the DevTools URL is split across stderr chunks', () => {
+    const parser = createDevToolsUrlParser()
+    const fullUrl = 'ws://127.0.0.1:43210/devtools/browser/12345678-1234-1234-1234-1234567890ab'
+    expect(
+      parser.push(Buffer.from('noise\nDevTools listening on ws://127.0.0.1:43210/dev')),
+    ).toBeNull()
+    expect(
+      parser.push(
+        Buffer.from(`tools/browser/12345678-1234-1234-1234-1234567890ab\n${'x'.repeat(5000)}`),
+      ),
+    ).toBe(fullUrl)
+    expect(parser.stderr.length).toBeLessThanOrEqual(4096)
+
+    const crlf = createDevToolsUrlParser()
+    expect(crlf.push(Buffer.from('DevTools listening on ws://127.0.0.1:9222/dev'))).toBeNull()
+    expect(crlf.push(Buffer.from('tools/browser/win-id\r\n'))).toBe(
+      'ws://127.0.0.1:9222/devtools/browser/win-id',
+    )
   })
 })
 

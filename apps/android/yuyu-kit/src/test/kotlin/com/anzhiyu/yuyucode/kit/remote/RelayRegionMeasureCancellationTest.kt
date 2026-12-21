@@ -201,6 +201,8 @@ class RelayRegionMeasureCancellationTest {
                         10
                     }
                 },
+                // Short tick interval avoids flakiness if foregrounding races the cancelled tick's finally block.
+                timing = RelayRegionService.Timing(firstReportMs = 0L, checkMs = 50L),
                 nowMs = { clock.get() },
             )
             try {

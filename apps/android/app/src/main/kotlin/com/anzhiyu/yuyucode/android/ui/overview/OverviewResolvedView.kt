@@ -31,10 +31,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
@@ -173,6 +175,16 @@ internal fun OverviewResolvedView(
     }
 }
 
+/** Translates standard English inbox outcome labels while keeping custom answers verbatim. */
+internal fun localizedInboxOutcomeLabel(raw: String): String = when (raw.trim()) {
+    "Archived" -> YuyuStrings.t("Archived")
+    "Kept the default" -> YuyuStrings.t("Kept the default")
+    "Approved" -> YuyuStrings.t("Approved")
+    "Declined" -> YuyuStrings.t("Declined")
+    "Replied" -> YuyuStrings.t("Replied")
+    else -> raw
+}
+
 @Composable
 private fun ResolvedHistoryRow(
     entry: OverviewResolvedEntry,
@@ -200,8 +212,9 @@ private fun ResolvedHistoryRow(
             val msg = entry.item
             val bot = msg.botId?.let { entry.hostState.bot(it) }
             title = msg.title
-            outcomeLabel = msg.done?.label?.takeIf { it.isNotBlank() }
+            val rawOutcome = msg.done?.label?.takeIf { it.isNotBlank() }
                 ?: defaultAgentInboxAnswerLabel(msg, msg.done?.answer ?: AgentInboxAnswer.Archive)
+            outcomeLabel = localizedInboxOutcomeLabel(rawOutcome)
             declined = msg.done?.answer is AgentInboxAnswer.Decline
             note = (msg.done?.answer as? AgentInboxAnswer.Response)?.text
             agentId = msg.agentId
@@ -218,7 +231,7 @@ private fun ResolvedHistoryRow(
             val rec = entry.record
             val bot = rec.botId?.let { entry.hostState?.bot(it) }
             title = rec.title
-            outcomeLabel = rec.answerLabel
+            outcomeLabel = localizedInboxOutcomeLabel(rec.answerLabel)
             declined = rec.declined
             note = rec.note
             agentId = rec.agentId
@@ -232,9 +245,10 @@ private fun ResolvedHistoryRow(
         }
     }
 
-    val timeLabel = remember(entry.atMs, isToday) {
+    val langVersion = LocalLanguageVersion.current
+    val timeLabel = remember(entry.atMs, isToday, langVersion) {
         val pattern = if (isToday) "HH:mm" else "MM-dd HH:mm"
-        SimpleDateFormat(pattern, Locale.getDefault()).format(Date(entry.atMs))
+        SimpleDateFormat(pattern, YuyuStrings.activeLocale()).format(Date(entry.atMs))
     }
 
     Column(

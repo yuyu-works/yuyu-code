@@ -136,7 +136,11 @@ describe('project-scripts 安全校验与容错解析', () => {
         name: 'Safe',
         command: 'a'.repeat(PROJECT_SCRIPT_COMMAND_MAX + 1),
       }),
-    ).toMatchObject({ ok: false, code: 'command_too_long' })
+    ).toMatchObject({
+      ok: false,
+      code: 'command_too_long',
+      params: { label: 'script', max: PROJECT_SCRIPT_COMMAND_MAX },
+    })
     expect(
       validateProjectScript({ id: 'ok', name: 'Safe', command: 'echo\x1b[31m' }),
     ).toMatchObject({
