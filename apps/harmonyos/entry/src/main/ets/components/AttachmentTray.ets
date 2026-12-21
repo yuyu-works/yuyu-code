@@ -1,13 +1,17 @@
+import type { MediaItem } from '@yuyu/kit';
+import { TOP_INSET_KEY } from '../entryability/EntryAbility';
 import type { DraftTile } from '../state/AttachmentDraft';
+import { buildDraftImageViewerSelection, isPreviewableDraftImage } from '../state/AttachmentPreview';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
+import { MediaViewerSheet } from './MediaViewerSheet';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 function tileKey(item: DraftTile): string {
-  return `${item.key}/${!!item.thumb}/${!!item.record}/${!!item.confirming}/${item.error ?? ''}`;
+  return `${item.key}/${!!item.thumb}/${!!item.localUri}/${!!item.record}/${!!item.confirming}/${item.error ?? ''}`;
 }
 
 function attachmentFailure(item: DraftTile, strings: YuyuStrings): string {
@@ -20,12 +24,43 @@ function attachmentFailure(item: DraftTile, strings: YuyuStrings): string {
 
 @Component
 export struct AttachmentTray {
+  @StorageProp(TOP_INSET_KEY) topInset: number = 0;
   @Prop items: DraftTile[] = [];
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
+  @State private viewerOpen: boolean = false;
+  @State private viewerItems: MediaItem[] = [];
+  @State private viewerInitialKey: string = '';
   onRemoveAttachment: (key: string) => void = () => {};
   onPasteAsText: ((key: string) => void) | undefined = undefined;
+
+  private openImagePreview(key: string): void {
+    const selection = buildDraftImageViewerSelection(this.items, key);
+    if (selection === null) return;
+    this.viewerItems = selection.items;
+    this.viewerInitialKey = selection.initialSourceKey;
+    this.viewerOpen = true;
+  }
+
+  private closeImagePreview(): void {
+    this.viewerOpen = false;
+    this.viewerItems = [];
+    this.viewerInitialKey = '';
+  }
+
+  @Builder
+  private ImageViewer() {
+    MediaViewerSheet({
+      items: this.viewerItems,
+      initialSourceKey: this.viewerInitialKey,
+      zh: this.strings.language === 'zh-CN',
+      palette: this.palette,
+      topSafeInset: this.topInset,
+      allowSave: false,
+      onClose: (): void => this.closeImagePreview(),
+    });
+  }
 
   build() {
     Column({ space: 6 }) {
@@ -37,6 +72,7 @@ export struct AttachmentTray {
               pasteAvailable: this.onPasteAsText !== undefined,
               onRemove: (key: string): void => this.onRemoveAttachment(key),
               onPasteAsText: (key: string): void => this.onPasteAsText?.(key),
+              onPreviewImage: (key: string): void => this.openImagePreview(key),
             });
           }
         }, tileKey);
@@ -53,7 +89,11 @@ export struct AttachmentTray {
     .alignItems(HorizontalAlign.Start)
     .width('100%')
     .padding({ left: 14, right: 14, bottom: 6 })
-    .onTouch((event: TouchEvent): void => event.stopPropagation());
+    .onTouch((event: TouchEvent): void => event.stopPropagation())
+    .bindContentCover($$this.viewerOpen, this.ImageViewer, {
+      modalTransition: ModalTransition.ALPHA,
+      onDisappear: (): void => this.closeImagePreview(),
+    });
   }
 }
 
@@ -67,6 +107,7 @@ struct AttachmentTile {
   @Prop pasteAvailable: boolean = false;
   onRemove: (key: string) => void = () => {};
   onPasteAsText: (key: string) => void = () => {};
+  onPreviewImage: (key: string) => void = () => {};
 
   private label(): string {
     const copy = sessionStrings(this.strings.language);
@@ -76,6 +117,10 @@ struct AttachmentTile {
     if (this.item.confirming === true) return copy.attachmentConfirming.replace('{name}', this.item.name);
     if (this.item.record === undefined) return copy.attachmentAdding.replace('{name}', this.item.name);
     return this.item.name;
+  }
+
+  private previewHint(): string {
+    return isPreviewableDraftImage(this.item) ? sessionStrings(this.strings.language).openImagePreview : '';
   }
 
   private lines(): string {
@@ -99,19 +144,6 @@ struct AttachmentTile {
     }.padding(16).height('100%').width('100%').backgroundColor(this.palette.card);
   }
 
-  // shortcut: the 224px upload thumbnail is all the draft keeps; upscale a sharper preview
-  // only if it ever needs one — the host record never carries the full image either.
-  @Builder
-  private ImagePreview() {
-    Column({ space: 10 }) {
-      Image(this.item.thumb ?? '').width('90%').height('80%').objectFit(ImageFit.Contain)
-        .accessibilityText(this.item.name);
-      Text(this.item.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor('#E6FFFFFF').maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '90%' });
-    }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor('#CC000000')
-      .onClick((): void => { this.previewing = false; });
-  }
-
   @Builder
   private PasteMenu() {
     Menu() {
@@ -129,8 +161,8 @@ struct AttachmentTile {
   @Builder
   private Content() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.item.thumb !== undefined) {
-        Image(this.item.thumb).width('100%').height('100%').objectFit(ImageFit.Cover);
+      if (this.item.thumb !== undefined || (this.item.localUri !== undefined && this.item.error === undefined)) {
+        Image(this.item.thumb ?? this.item.localUri ?? '').width('100%').height('100%').objectFit(ImageFit.Cover);
       } else {
         Column({ space: 3 }) {
           if (this.item.pasted === undefined) {
@@ -163,7 +195,8 @@ struct AttachmentTile {
     .border({ width: 1, color: this.item.error !== undefined ? this.palette.danger : this.palette.line })
     .clip(true)
     .accessibilityGroup(true)
-    .accessibilityText(this.label());
+    .accessibilityText(this.label())
+    .accessibilityDescription(this.previewHint());
   }
 
   build() {
@@ -173,14 +206,10 @@ struct AttachmentTile {
           .margin({ top: 8, right: 8 })
           .bindMenu(this.PasteMenu)
           .bindSheet($$this.previewing, this.Preview, { height: SheetSize.LARGE });
-      } else if (this.item.thumb !== undefined) {
+      } else if (isPreviewableDraftImage(this.item)) {
         Row() { this.Content(); }
           .margin({ top: 8, right: 8 })
-          .onClick((): void => { this.previewing = true; })
-          .bindContentCover($$this.previewing, this.ImagePreview, {
-            modalTransition: ModalTransition.ALPHA,
-            onDisappear: (): void => { this.previewing = false; },
-          });
+          .onClick((): void => this.onPreviewImage(this.item.key));
       } else {
         Row() { this.Content(); }.margin({ top: 8, right: 8 });
       }

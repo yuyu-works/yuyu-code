@@ -15,6 +15,7 @@ import {
 } from '@yuyu/kit';
 import type { MarkdownBlock, MarkdownSpan, MediaItem } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import {
   decodeFlexibleBase64,
@@ -23,6 +24,8 @@ import {
 import type { MediaReadResult } from '../state/MediaProtocol';
 import type { HostFileContent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { sessionStrings } from '../theme/SessionStrings';
+import type { SessionStrings } from '../theme/SessionStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { saveMediaBytesToDevice } from './ThreadMediaCards';
@@ -94,16 +97,22 @@ function extensionForMime(mime: string, name: string): string {
 @Component
 export struct ZoomableImageSlot {
   @Prop imageSrc: string = '';
+  @Prop imageAlt: string = '';
+  @Prop canSwipe: boolean = false;
   @Prop @Watch('onExternalZoomCmd') zoomCommandSeq: number = 0;
   @Prop zoomCommandKind: 'none' | 'in' | 'out' | 'fit' = 'none';
   @State private scaleVal: number = 1.0;
   @State private offsetX: number = 0;
   @State private offsetY: number = 0;
+  @State private swipeDragX: number = 0;
   private pinchBaseScale: number = 1.0;
   private panBaseX: number = 0;
   private panBaseY: number = 0;
+  private panStartedZoomed: boolean = false;
+  private pinchActive: boolean = false;
   onScaleChanged: (scale: number) => void = () => {};
   onInteractingChanged: (interacting: boolean) => void = () => {};
+  onSwipeStep: (delta: number) => void = () => {};
 
   onExternalZoomCmd(): void {
     if (this.zoomCommandKind === 'in') {
@@ -121,6 +130,8 @@ export struct ZoomableImageSlot {
     if (clamped <= 1.01) {
       this.offsetX = 0;
       this.offsetY = 0;
+    } else {
+      this.swipeDragX = 0;
     }
     this.onScaleChanged(clamped);
   }
@@ -131,8 +142,9 @@ export struct ZoomableImageSlot {
         .width('100%')
         .height('100%')
         .objectFit(ImageFit.Contain)
+        .accessibilityText(this.imageAlt)
         .scale({ x: this.scaleVal, y: this.scaleVal })
-        .translate({ x: this.offsetX, y: this.offsetY });
+        .translate({ x: this.scaleVal > 1.01 ? this.offsetX : this.swipeDragX, y: this.offsetY });
     }
     .width('100%')
     .height('100%')
@@ -145,6 +157,8 @@ export struct ZoomableImageSlot {
         }),
         PinchGesture({ fingers: 2 })
           .onActionStart((): void => {
+            this.pinchActive = true;
+            this.swipeDragX = 0;
             this.pinchBaseScale = this.scaleVal;
             this.onInteractingChanged(true);
           })
@@ -152,21 +166,46 @@ export struct ZoomableImageSlot {
             this.applyScale(this.pinchBaseScale * event.scale);
           })
           .onActionEnd((): void => {
+            this.pinchActive = false;
+            this.onInteractingChanged(false);
+          })
+          .onActionCancel((): void => {
+            this.pinchActive = false;
             this.onInteractingChanged(false);
           }),
         PanGesture({ fingers: 1 })
           .onActionStart((): void => {
+            this.panStartedZoomed = this.scaleVal > 1.01;
             this.panBaseX = this.offsetX;
             this.panBaseY = this.offsetY;
-            if (this.scaleVal > 1.01) this.onInteractingChanged(true);
+            this.swipeDragX = 0;
+            if (this.panStartedZoomed || this.canSwipe) this.onInteractingChanged(true);
           })
           .onActionUpdate((event: GestureEvent): void => {
-            if (this.scaleVal <= 1.01) return;
-            const limit = 240 * (this.scaleVal - 1);
-            this.offsetX = Math.max(-limit, Math.min(limit, this.panBaseX + event.offsetX));
-            this.offsetY = Math.max(-limit, Math.min(limit, this.panBaseY + event.offsetY));
+            if (this.pinchActive) return;
+            if (this.panStartedZoomed && this.scaleVal > 1.01) {
+              const limit = 240 * (this.scaleVal - 1);
+              this.offsetX = Math.max(-limit, Math.min(limit, this.panBaseX + event.offsetX));
+              this.offsetY = Math.max(-limit, Math.min(limit, this.panBaseY + event.offsetY));
+            } else if (!this.panStartedZoomed && this.canSwipe && this.scaleVal <= 1.01) {
+              if (Math.abs(event.offsetX) >= Math.abs(event.offsetY)) {
+                this.swipeDragX = Math.max(-120, Math.min(120, event.offsetX * 0.45));
+              }
+            }
           })
-          .onActionEnd((): void => {
+          .onActionEnd((event: GestureEvent): void => {
+            const wasZoomed = this.panStartedZoomed;
+            this.panStartedZoomed = false;
+            this.swipeDragX = 0;
+            this.onInteractingChanged(false);
+            if (!wasZoomed && !this.pinchActive && this.canSwipe && this.scaleVal <= 1.01) {
+              const delta = resolveMediaSwipeDelta(event.offsetX, event.offsetY);
+              if (delta !== 0) this.onSwipeStep(delta);
+            }
+          })
+          .onActionCancel((): void => {
+            this.panStartedZoomed = false;
+            this.swipeDragX = 0;
             this.onInteractingChanged(false);
           }),
       ),
@@ -405,12 +444,14 @@ interface LoadedSlotState {
 
 @Component
 export struct MediaViewerSheet {
-  @ObjectLink store: AppStore;
+  store: AppStore | undefined = undefined;
   @Prop hostId: string = '';
   @Prop items: MediaItem[] = [];
   @Prop initialSourceKey: string = '';
   @Prop zh: boolean = false;
   @Prop palette: ThemePalette;
+  @Prop topSafeInset: number = 0;
+  @Prop allowSave: boolean = true;
   @State private currentSourceKey: string = '';
   @State private goneKeys: string[] = [];
   @State private pendingGoneKeys: string[] = [];
@@ -536,7 +577,7 @@ export struct MediaViewerSheet {
         });
         return;
       }
-      if (item.sourceKind === 'blob' && item.sessionId && item.blobHash) {
+      if (item.sourceKind === 'blob' && item.sessionId && item.blobHash && this.store !== undefined) {
         const cached = this.store.sessionBlobUrl(item.sessionId, item.blobHash) ?? '';
         const url: string = cached.length > 0
           ? cached
@@ -562,7 +603,7 @@ export struct MediaViewerSheet {
           }
         }
       }
-      if (item.sourceKind === 'file' && item.path !== undefined) {
+      if (item.sourceKind === 'file' && item.path !== undefined && this.store !== undefined) {
         const res: MediaReadResult = await this.store.readMediaFile(
           this.hostId,
           item.projectPath ?? '',
@@ -625,6 +666,7 @@ export struct MediaViewerSheet {
 
   /** PR #85 nearest-first background probing (`media.read(..., length: 0)`), deferred while user is zooming/panning. */
   private async probeRemainingInBackground(): Promise<void> {
+    if (this.store === undefined) return;
     const order = mediaProbeOrder(this.items.length, this.currentIndex());
     for (let i = 0; i < order.length; i++) {
       if (!this.alive) return;
@@ -675,6 +717,10 @@ export struct MediaViewerSheet {
   private triggerZoom(kind: 'in' | 'out' | 'fit'): void {
     this.zoomKind = kind;
     this.zoomSeq++;
+  }
+
+  private copy(): SessionStrings {
+    return sessionStrings(this.zh ? 'zh-CN' : 'en');
   }
 
   private detailSubtitle(item: MediaItem, state: LoadedSlotState): string {
@@ -730,6 +776,8 @@ export struct MediaViewerSheet {
             } else if (this.slotStateOf(item.sourceKey).dataUrl !== undefined) {
               ZoomableImageSlot({
                 imageSrc: this.slotStateOf(item.sourceKey).dataUrl ?? '',
+                imageAlt: item.name,
+                canSwipe: this.visibleItems().length > 1,
                 zoomCommandSeq: this.zoomSeq,
                 zoomCommandKind: this.zoomKind,
                 onScaleChanged: (s: number): void => { this.currentScale = s; },
@@ -737,6 +785,7 @@ export struct MediaViewerSheet {
                   this.interacting = active;
                   if (!active) this.flushDeferredPrunes();
                 },
+                onSwipeStep: (delta: number): void => this.step(delta),
               });
             }
           },
@@ -773,10 +822,11 @@ export struct MediaViewerSheet {
             .borderRadius(18)
             .backgroundColor(this.landscapeMode ? '#553C85E9' : '#28FFFFFF')
             .justifyContent(FlexAlign.Center)
+            .accessibilityText(this.landscapeMode ? this.copy().videoExitFullscreen : this.copy().videoFullscreen)
             .onClick((): void => { void this.setLandscape(!this.landscapeMode); });
           }
 
-          if (this.currentItem() !== undefined &&
+          if (this.allowSave && this.currentItem() !== undefined &&
             this.slotStateOf((this.currentItem() as MediaItem).sourceKey).status === 'ready') {
             Row() {
               YuyuIcon({ icon: 'upload', iconSize: 16, tint: VIEWER_INK });
@@ -787,6 +837,7 @@ export struct MediaViewerSheet {
             .backgroundColor('#28FFFFFF')
             .justifyContent(FlexAlign.Center)
             .opacity(this.savingMedia ? 0.5 : 1)
+            .accessibilityText(this.copy().videoSaveAction)
             .onClick((): void => { void this.saveActiveMedia(); });
           }
 
@@ -798,10 +849,11 @@ export struct MediaViewerSheet {
           .borderRadius(18)
           .backgroundColor('#28FFFFFF')
           .justifyContent(FlexAlign.Center)
+          .accessibilityText(this.copy().closeLabel)
           .onClick((): void => this.onClose());
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 18, bottom: 12 })
+        .padding({ left: 16, right: 16, top: 18 + this.topSafeInset, bottom: 12 })
         .backgroundColor('#99000000')
         .alignItems(VerticalAlign.Center);
       }
@@ -835,12 +887,18 @@ export struct MediaViewerSheet {
             .borderRadius(17)
             .justifyContent(FlexAlign.Center)
             .enabled(this.currentIndex() > 0)
+            .accessibilityText(this.copy().mediaPrevious)
             .onClick((): void => this.step(-1));
 
             Text(`${this.currentIndex() + 1} / ${this.visibleItems().length}`)
               .fontSize(12.5)
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(VIEWER_INK);
+              .fontColor(VIEWER_INK)
+              .accessibilityText(
+                this.copy().mediaPagePosition
+                  .replace('{current}', String(this.currentIndex() + 1))
+                  .replace('{total}', String(this.visibleItems().length)),
+              );
 
             Row() {
               YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.currentIndex() < this.visibleItems().length - 1 ? VIEWER_INK : '#55FFFFFF' });
@@ -850,6 +908,7 @@ export struct MediaViewerSheet {
             .borderRadius(17)
             .justifyContent(FlexAlign.Center)
             .enabled(this.currentIndex() < this.visibleItems().length - 1)
+            .accessibilityText(this.copy().mediaNext)
             .onClick((): void => this.step(1));
           }
 
@@ -863,11 +922,13 @@ export struct MediaViewerSheet {
               .width(32)
               .height(34)
               .textAlign(TextAlign.Center)
+              .accessibilityText(this.copy().mediaZoomOut)
               .onClick((): void => this.triggerZoom('out'));
-            Text(this.zh ? '适应' : 'Fit')
+            Text(this.copy().mediaZoomFit)
               .fontSize(12.5)
               .fontColor(VIEWER_INK)
               .padding({ left: 6, right: 6 })
+              .accessibilityText(this.copy().mediaZoomFit)
               .onClick((): void => this.triggerZoom('fit'));
             Text('+')
               .fontSize(18)
@@ -875,6 +936,7 @@ export struct MediaViewerSheet {
               .width(32)
               .height(34)
               .textAlign(TextAlign.Center)
+              .accessibilityText(this.copy().mediaZoomIn)
               .onClick((): void => this.triggerZoom('in'));
           }
         }
@@ -891,7 +953,15 @@ export struct MediaViewerSheet {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(VIEWER_BG);
+    .backgroundColor(VIEWER_BG)
+    .gesture(
+      PanGesture({ direction: PanDirection.Horizontal, distance: 24 })
+        .onActionEnd((event: GestureEvent): void => {
+          if (this.currentScale > 1.01 || this.visibleItems().length <= 1) return;
+          const delta = resolveMediaSwipeDelta(event.offsetX, event.offsetY);
+          if (delta !== 0) this.step(delta);
+        }),
+    );
   }
 }
 

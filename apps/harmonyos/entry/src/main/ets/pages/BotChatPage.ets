@@ -494,6 +494,7 @@ export struct BotChatPage {
           start,
         );
       this.activeSessionId = res.sessionId;
+      this.firstBox?.releaseTiles(taken);
       if (this.screenId.length > 0 && res.sessionId !== this.lastTrackedSessionId) {
         this.store.botAppear(this.hostId, this.screenId, bot.id, res.sessionId);
         this.lastTrackedSessionId = res.sessionId;
