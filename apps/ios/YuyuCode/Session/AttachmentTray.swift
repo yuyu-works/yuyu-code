@@ -52,7 +52,7 @@ struct AttachmentTray: View {
               .menuOrder(.fixed)
               .buttonStyle(.plain)
             } else {
-              let previewItem = DraftAttachmentViewer.previewItem(for: attachment)
+              let previewItem = DraftAttachmentViewer.previewItem(for: attachment, in: attachments)
               AttachmentTile(
                 attachment: attachment,
                 previewItem: previewItem,

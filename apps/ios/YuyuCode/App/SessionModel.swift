@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 import os
 
 /// A session open on screen: the device's copy of its thread, kept current by patches.
@@ -620,12 +620,16 @@ final class SessionModel {
 
   func screenMade() {
     screensAlive += 1
+    attachments.didEnterSession()
   }
 
   func screenGone() {
     screensAlive = max(0, screensAlive - 1)
     // After the update that let the screen go.
-    if screensAlive == 0 { host.scheduleReleaseThreads() }
+    if screensAlive == 0 {
+      attachments.didLeaveSession()
+      host.scheduleReleaseThreads()
+    }
   }
 
   /// Lets the thread go, and the rows made of it, while no screen holds the session, the host no
@@ -633,6 +637,7 @@ final class SessionModel {
   /// draws the copy saved on this device, then reads the host's.
   func releaseThread() {
     guard thread != nil, screensAlive == 0, opening == nil, !awaitingSnapshot, held.isEmpty else { return }
+    attachments.didLeaveSession()
     host.settleThread(of: self)
     // The times this device saw its calls take, which no snapshot gives back.
     var times = toolTimes

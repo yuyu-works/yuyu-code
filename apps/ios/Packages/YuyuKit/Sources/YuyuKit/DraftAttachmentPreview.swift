@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Minimal description of a composer draft attachment needed to build viewer items.
 public struct DraftAttachmentPreviewInput: Equatable, Sendable {
@@ -44,7 +45,7 @@ public struct DraftAttachmentPreviewInput: Equatable, Sendable {
 
 /// Where the full-screen media viewer loads bytes for an unsent composer image attachment.
 public enum DraftAttachmentPreviewSource: Equatable, Hashable, Sendable {
-  /// Local image bytes held by the composer draft (available while uploading as well as ready).
+  /// Scaled local image bytes held while the composer attachment is uploading.
   case local(draftId: UUID)
   /// Restored draft image fetched from the host via `attachments.read`, with a thumbnail fallback.
   case hostAttachment(id: String, fallbackThumbDataURL: String?)
@@ -141,5 +142,293 @@ public enum DraftAttachmentPreview {
       return nil
     }
     return trimmed
+  }
+}
+
+/// Holds in-memory draft image bytes only while a full-screen viewer presentation is alive.
+public enum DraftPreviewBytes {
+  private static let active = Mutex<[UUID: [UUID: Data]]>([:])
+
+  public static func register(_ bytesByDraftId: [UUID: Data]) -> UUID {
+    let token = UUID()
+    guard !bytesByDraftId.isEmpty else { return token }
+    active.withLock { $0[token] = bytesByDraftId }
+    return token
+  }
+
+  public static func release(_ token: UUID) {
+    active.withLock { _ = $0.removeValue(forKey: token) }
+  }
+
+  public static func data(for draftId: UUID) -> Data? {
+    active.withLock { sessions in
+      for bytes in sessions.values {
+        if let found = bytes[draftId] { return found }
+      }
+      return nil
+    }
+  }
+}
+
+/// Releases registered draft image bytes automatically when the viewer presentation is dismissed.
+public final class DraftPreviewLease: Sendable {
+  public let token: UUID
+
+  public init(bytesByDraftId: [UUID: Data]) {
+    self.token = DraftPreviewBytes.register(bytesByDraftId)
+  }
+
+  deinit {
+    DraftPreviewBytes.release(token)
+  }
+}
+
+/// Weakly tracks live draft preview stores so memory warnings release every active draft's bytes.
+public final class DraftAttachmentPreviewRegistry: Sendable {
+  public static let shared = DraftAttachmentPreviewRegistry()
+
+  private struct WeakBox: @unchecked Sendable {
+    weak var value: DraftAttachmentPreviewMemory?
+  }
+
+  private let entries = Mutex<[UUID: WeakBox]>([:])
+
+  public init() {}
+
+  func register(_ memory: DraftAttachmentPreviewMemory, token: UUID) {
+    entries.withLock { entries in
+      entries = entries.filter { $0.value.value != nil }
+      entries[token] = WeakBox(value: memory)
+    }
+  }
+
+  func unregister(token: UUID) {
+    entries.withLock { _ = $0.removeValue(forKey: token) }
+  }
+
+  /// Releases in-memory preview bytes across every live draft store.
+  public func handleMemoryWarning() {
+    let live: [DraftAttachmentPreviewMemory] = entries.withLock { entries in
+      var active: [DraftAttachmentPreviewMemory] = []
+      var kept: [UUID: WeakBox] = [:]
+      for (token, box) in entries {
+        if let value = box.value {
+          kept[token] = box
+          active.append(value)
+        }
+      }
+      entries = kept
+      return active
+    }
+    for memory in live {
+      memory.didReceiveMemoryWarning()
+    }
+  }
+
+  /// Number of currently live registered stores.
+  public var liveCount: Int {
+    entries.withLock { entries in
+      entries = entries.filter { $0.value.value != nil }
+      return entries.count
+    }
+  }
+}
+
+/// Owns a draft's scaled in-memory preview bytes during upload and releases them on upload
+/// completion, failure, removal, held-queue staging, leaving the session, or memory warnings.
+public final class DraftAttachmentPreviewMemory: Sendable {
+  private struct State: Sendable {
+    var bytesByDraftId: [UUID: Data] = [:]
+    var isActive: Bool
+    var onChange: (@Sendable () -> Void)?
+  }
+
+  private let state: Mutex<State>
+  private let registryToken = UUID()
+  private let registry: DraftAttachmentPreviewRegistry?
+
+  public init(
+    active: Bool = true,
+    registry: DraftAttachmentPreviewRegistry? = .shared,
+    onChange: (@Sendable () -> Void)? = nil
+  ) {
+    self.state = Mutex(State(isActive: active, onChange: onChange))
+    self.registry = registry
+    registry?.register(self, token: registryToken)
+  }
+
+  deinit {
+    registry?.unregister(token: registryToken)
+  }
+
+  public func setOnChange(_ handler: (@Sendable () -> Void)?) {
+    state.withLock { $0.onChange = handler }
+  }
+
+  /// Marks an image as preparing; never stores unscaled raw bytes before `prepare` completes.
+  public func beginPreparing(_ id: UUID) {
+    let handler = state.withLock { state -> (@Sendable () -> Void)? in
+      guard state.bytesByDraftId.removeValue(forKey: id) != nil else { return nil }
+      return state.onChange
+    }
+    handler?()
+  }
+
+  /// Stores scaled bytes produced by `AttachmentImage.prepare` while the owning draft is active.
+  @discardableResult
+  public func storePrepared(_ prepared: PreparedImage, for id: UUID) -> Bool {
+    let result = state.withLock { state -> (stored: Bool, onChange: (@Sendable () -> Void)?) in
+      guard state.isActive, !prepared.bytes.isEmpty else { return (false, nil) }
+      state.bytesByDraftId[id] = prepared.bytes
+      return (true, state.onChange)
+    }
+    result.onChange?()
+    return result.stored
+  }
+
+  /// Releases local preview bytes once the host holds the uploaded attachment record.
+  public func didUpload(_ id: UUID) {
+    remove(id)
+  }
+
+  /// Releases local preview bytes when preparation or upload fails.
+  public func didFail(_ id: UUID) {
+    remove(id)
+  }
+
+  /// Releases local preview bytes when the attachment tile is removed.
+  public func didRemove(_ id: UUID) {
+    remove(id)
+  }
+
+  /// Keeps only preview bytes belonging to `ids` (for example after restoring a rewound draft).
+  public func retainOnly(_ ids: Set<UUID>) {
+    let handler = state.withLock { state -> (@Sendable () -> Void)? in
+      let before = state.bytesByDraftId.count
+      state.bytesByDraftId = state.bytesByDraftId.filter { ids.contains($0.key) }
+      return state.bytesByDraftId.count != before ? state.onChange : nil
+    }
+    handler?()
+  }
+
+  /// Releases local preview bytes for items moved into the offline/pending held send queue.
+  public func didTakeForHeldQueue(_ ids: [UUID]) {
+    guard !ids.isEmpty else { return }
+    let handler = state.withLock { state -> (@Sendable () -> Void)? in
+      var removed = false
+      for id in ids where state.bytesByDraftId.removeValue(forKey: id) != nil {
+        removed = true
+      }
+      return removed ? state.onChange : nil
+    }
+    handler?()
+  }
+
+  /// Releases all local preview bytes once a draft is sent or replaced.
+  public func didSendAll() {
+    clearBytes()
+  }
+
+  /// Marks the owning session as off-screen and releases all retained preview bytes.
+  public func didLeaveSession() {
+    let handler = state.withLock { state -> (@Sendable () -> Void)? in
+      state.isActive = false
+      guard !state.bytesByDraftId.isEmpty else { return nil }
+      state.bytesByDraftId.removeAll()
+      return state.onChange
+    }
+    handler?()
+  }
+
+  /// Re-enables local preview retention while the owning session is on screen.
+  public func didEnterSession() {
+    state.withLock { $0.isActive = true }
+  }
+
+  /// Releases all retained preview bytes in response to a system memory warning.
+  public func didReceiveMemoryWarning() {
+    clearBytes()
+  }
+
+  public func data(for id: UUID) -> Data? {
+    state.withLock { $0.bytesByDraftId[id] }
+  }
+
+  public func hasBytes(for id: UUID) -> Bool {
+    state.withLock { $0.bytesByDraftId[id] != nil }
+  }
+
+  public var isActive: Bool {
+    state.withLock { $0.isActive }
+  }
+
+  public var count: Int {
+    state.withLock { $0.bytesByDraftId.count }
+  }
+
+  public var totalBytes: Int {
+    state.withLock { $0.bytesByDraftId.values.reduce(0) { $0 + $1.count } }
+  }
+
+  private func remove(_ id: UUID) {
+    let handler = state.withLock { state -> (@Sendable () -> Void)? in
+      guard state.bytesByDraftId.removeValue(forKey: id) != nil else { return nil }
+      return state.onChange
+    }
+    handler?()
+  }
+
+  private func clearBytes() {
+    let handler = state.withLock { state -> (@Sendable () -> Void)? in
+      guard !state.bytesByDraftId.isEmpty else { return nil }
+      state.bytesByDraftId.removeAll()
+      return state.onChange
+    }
+    handler?()
+  }
+}
+
+/// Coordinates preparing and uploading a draft image without exposing unscaled raw bytes to
+/// preview storage, releasing scaled bytes once upload finishes, fails, or aborts.
+public enum DraftAttachmentImagePipeline {
+  public static func run(
+    id: UUID,
+    memory: DraftAttachmentPreviewMemory,
+    load: @escaping @Sendable () async throws -> Data,
+    prepare: @escaping @Sendable (Data) throws -> PreparedImage = { try AttachmentImage.prepare($0) },
+    canContinue: @escaping @MainActor () -> Bool,
+    onPrepared: @escaping @MainActor (PreparedImage) -> Void,
+    upload: @escaping @MainActor (PreparedImage) async throws -> Attachment,
+    onUploaded: @escaping @MainActor (Attachment) -> Void,
+    onFailed: @escaping @MainActor (any Error) -> Void
+  ) async {
+    memory.beginPreparing(id)
+    do {
+      // Keep raw bytes scoped to the detached preparation step so unscaled image data drops
+      // before scaled preview retention or network upload starts.
+      let prepared = try await loadAndPrepare(load: load, prepare: prepare)
+      guard await canContinue() else {
+        memory.didRemove(id)
+        return
+      }
+      _ = memory.storePrepared(prepared, for: id)
+      await onPrepared(prepared)
+      let record = try await upload(prepared)
+      memory.didUpload(id)
+      await onUploaded(record)
+    } catch {
+      memory.didFail(id)
+      await onFailed(error)
+    }
+  }
+
+  private static func loadAndPrepare(
+    load: @escaping @Sendable () async throws -> Data,
+    prepare: @escaping @Sendable (Data) throws -> PreparedImage
+  ) async throws -> PreparedImage {
+    let raw = try await load()
+    return try await Task.detached(priority: .userInitiated) {
+      try prepare(raw)
+    }.value
   }
 }

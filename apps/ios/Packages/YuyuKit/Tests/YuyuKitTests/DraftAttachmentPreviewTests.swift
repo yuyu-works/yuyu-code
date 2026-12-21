@@ -196,4 +196,241 @@ struct DraftAttachmentPreviewTests {
       _ = try await badClient.readAttachment("att-bad")
     }
   }
+
+  private static func makePreparedImage(bytes: Data, thumb: String = "data:image/jpeg;base64,/9j/4AAQ") -> PreparedImage
+  {
+    PreparedImage(thumb: thumb, width: 1200, height: 800, bytes: bytes, mimeType: "image/jpeg", scaled: true)
+  }
+
+  private static func makeAttachment(
+    id: String, name: String = "Image 1", thumb: String? = "data:image/jpeg;base64,/9j/4AAQ"
+  ) -> YuyuKit.Attachment {
+    YuyuKit.Attachment(
+      id: id, type: "image", name: name, uri: nil, mimeType: "image/jpeg", size: 1024, sent: nil, thumb: thumb,
+      blob: nil)
+  }
+
+  private struct StubPipelineError: Error {}
+
+  @Test func pipelineDoesNotStoreRawBytesBeforePrepareAndReleasesOnUploadSuccess() async {
+    let draftId = UUID()
+    let rawBytes = Data(repeating: 0xAA, count: 64 * 1024)
+    let scaledBytes = Data(repeating: 0xBB, count: 1024)
+    let thumb = "data:image/jpeg;base64,/9j/4AAQ"
+    let memory = DraftAttachmentPreviewMemory(registry: nil)
+
+    let sawNoBytesDuringPrepare = Mutex(false)
+    let sawScaledBytesDuringUpload = Mutex(false)
+    let sourceDuringUpload = Mutex<DraftAttachmentPreviewSource?>(nil)
+    let uploadedRecord = Mutex<YuyuKit.Attachment?>(nil)
+
+    await DraftAttachmentImagePipeline.run(
+      id: draftId,
+      memory: memory,
+      load: { rawBytes },
+      prepare: { input in
+        #expect(input == rawBytes)
+        // Must never expose unscaled raw bytes before preparation finishes.
+        let hidden = !memory.hasBytes(for: draftId) && memory.data(for: draftId) == nil
+        sawNoBytesDuringPrepare.withLock { $0 = hidden }
+        return Self.makePreparedImage(bytes: scaledBytes, thumb: thumb)
+      },
+      canContinue: { true },
+      onPrepared: { _ in },
+      upload: { prepared in
+        let stored = memory.data(for: draftId)
+        sawScaledBytesDuringUpload.withLock {
+          $0 = (stored == scaledBytes && stored != rawBytes && prepared.bytes == scaledBytes)
+        }
+        let uploadingItem = DraftAttachmentPreview.item(
+          for: DraftAttachmentPreviewInput(
+            id: draftId,
+            name: "Image 1",
+            kind: .image,
+            hasLocalImageBytes: memory.hasBytes(for: draftId),
+            thumbDataURL: prepared.thumb,
+            recordId: nil))
+        sourceDuringUpload.withLock { $0 = uploadingItem?.source }
+        return Self.makeAttachment(id: "att-uploaded", thumb: prepared.thumb)
+      },
+      onUploaded: { record in
+        uploadedRecord.withLock { $0 = record }
+      },
+      onFailed: { error in
+        Issue.record("Unexpected failure: \(error)")
+      }
+    )
+
+    #expect(sawNoBytesDuringPrepare.withLock { $0 })
+    #expect(sawScaledBytesDuringUpload.withLock { $0 })
+    #expect(sourceDuringUpload.withLock { $0 } == .local(draftId: draftId))
+    // Preview bytes must be released as soon as upload succeeds.
+    #expect(memory.data(for: draftId) == nil)
+    #expect(!memory.hasBytes(for: draftId))
+    #expect(memory.totalBytes == 0)
+
+    let record = uploadedRecord.withLock { $0 }
+    #expect(record?.id == "att-uploaded")
+    let readyItem = DraftAttachmentPreview.item(
+      for: DraftAttachmentPreviewInput(
+        id: draftId,
+        name: "Image 1",
+        kind: .image,
+        hasLocalImageBytes: memory.hasBytes(for: draftId),
+        thumbDataURL: thumb,
+        recordId: record?.id))
+    #expect(readyItem?.source == .hostAttachment(id: "att-uploaded", fallbackThumbDataURL: thumb))
+  }
+
+  @Test func pipelineReleasesPreviewBytesOnFailureAndAbortsWhenCannotContinue() async {
+    let failedId = UUID()
+    let scaledBytes = Data(repeating: 0xCC, count: 512)
+    let memory = DraftAttachmentPreviewMemory(registry: nil)
+    let failedCalled = Mutex(false)
+
+    await DraftAttachmentImagePipeline.run(
+      id: failedId,
+      memory: memory,
+      load: { Data(repeating: 0x11, count: 4096) },
+      prepare: { _ in Self.makePreparedImage(bytes: scaledBytes) },
+      canContinue: { true },
+      onPrepared: { _ in },
+      upload: { _ in
+        #expect(memory.data(for: failedId) == scaledBytes)
+        throw StubPipelineError()
+      },
+      onUploaded: { _ in Issue.record("Upload should have failed") },
+      onFailed: { _ in failedCalled.withLock { $0 = true } }
+    )
+
+    #expect(failedCalled.withLock { $0 })
+    #expect(memory.data(for: failedId) == nil)
+    #expect(memory.totalBytes == 0)
+
+    let abortedId = UUID()
+    let uploadCalled = Mutex(false)
+    let preparedCalled = Mutex(false)
+
+    await DraftAttachmentImagePipeline.run(
+      id: abortedId,
+      memory: memory,
+      load: { Data(repeating: 0x22, count: 4096) },
+      prepare: { _ in Self.makePreparedImage(bytes: scaledBytes) },
+      canContinue: { false },
+      onPrepared: { _ in preparedCalled.withLock { $0 = true } },
+      upload: { _ in
+        uploadCalled.withLock { $0 = true }
+        return Self.makeAttachment(id: "att-never")
+      },
+      onUploaded: { _ in Issue.record("Should not upload when draft/host is gone") },
+      onFailed: { error in Issue.record("Abort should not fail: \(error)") }
+    )
+
+    #expect(!preparedCalled.withLock { $0 })
+    #expect(!uploadCalled.withLock { $0 })
+    #expect(memory.data(for: abortedId) == nil)
+    #expect(memory.totalBytes == 0)
+  }
+
+  @Test func leavingSessionReleasesPreviewBytesAndBlocksLatePreparedWritesUntilReentered() {
+    let firstId = UUID()
+    let lateId = UUID()
+    let scaled = Data(repeating: 0xDD, count: 2048)
+    let changeCount = Mutex(0)
+    let memory = DraftAttachmentPreviewMemory(registry: nil) {
+      changeCount.withLock { $0 += 1 }
+    }
+
+    #expect(memory.storePrepared(Self.makePreparedImage(bytes: scaled), for: firstId))
+    #expect(memory.data(for: firstId) == scaled)
+    #expect(memory.totalBytes == scaled.count)
+
+    memory.didLeaveSession()
+    #expect(!memory.isActive)
+    #expect(memory.data(for: firstId) == nil)
+    #expect(memory.totalBytes == 0)
+    #expect(changeCount.withLock { $0 } == 2)
+
+    // A preparation finishing after the user already left must not repopulate memory.
+    #expect(!memory.storePrepared(Self.makePreparedImage(bytes: scaled), for: lateId))
+    #expect(memory.data(for: lateId) == nil)
+    #expect(memory.totalBytes == 0)
+
+    // Re-entering the session allows new uploads to retain preview bytes again.
+    memory.didEnterSession()
+    #expect(memory.isActive)
+    #expect(memory.storePrepared(Self.makePreparedImage(bytes: scaled), for: lateId))
+    #expect(memory.data(for: lateId) == scaled)
+  }
+
+  @Test func memoryWarningReleasesPreviewBytesAcrossAllRegisteredStores() {
+    let registry = DraftAttachmentPreviewRegistry()
+    let idA = UUID()
+    let idB = UUID()
+    let bytesA = Data(repeating: 0x01, count: 1024)
+    let bytesB = Data(repeating: 0x02, count: 2048)
+    let changesA = Mutex(0)
+    let changesB = Mutex(0)
+
+    let storeA = DraftAttachmentPreviewMemory(registry: registry) { changesA.withLock { $0 += 1 } }
+    let storeB = DraftAttachmentPreviewMemory(registry: registry) { changesB.withLock { $0 += 1 } }
+    do {
+      let transient = DraftAttachmentPreviewMemory(registry: registry)
+      withExtendedLifetime(transient) {
+        #expect(transient.storePrepared(Self.makePreparedImage(bytes: bytesA), for: UUID()))
+        #expect(registry.liveCount == 3)
+      }
+    }
+    #expect(registry.liveCount == 2)
+
+    #expect(storeA.storePrepared(Self.makePreparedImage(bytes: bytesA), for: idA))
+    #expect(storeB.storePrepared(Self.makePreparedImage(bytes: bytesB), for: idB))
+    #expect(storeA.totalBytes == bytesA.count)
+    #expect(storeB.totalBytes == bytesB.count)
+
+    registry.handleMemoryWarning()
+
+    #expect(storeA.data(for: idA) == nil)
+    #expect(storeB.data(for: idB) == nil)
+    #expect(storeA.totalBytes == 0)
+    #expect(storeB.totalBytes == 0)
+    #expect(changesA.withLock { $0 } == 2)
+    #expect(changesB.withLock { $0 } == 2)
+    // Memory warning clears bytes without permanently disabling an active on-screen composer.
+    #expect(storeA.isActive)
+    #expect(storeA.storePrepared(Self.makePreparedImage(bytes: bytesA), for: idA))
+  }
+
+  @Test func takingDraftForHeldQueueReleasesOnlyTakenPreviewBytes() {
+    let taken1 = UUID()
+    let taken2 = UUID()
+    let kept = UUID()
+    let scaled = Data(repeating: 0xEE, count: 1536)
+    let memory = DraftAttachmentPreviewMemory(registry: nil)
+
+    #expect(memory.storePrepared(Self.makePreparedImage(bytes: scaled), for: taken1))
+    #expect(memory.storePrepared(Self.makePreparedImage(bytes: scaled), for: taken2))
+    #expect(memory.storePrepared(Self.makePreparedImage(bytes: scaled), for: kept))
+    #expect(memory.count == 3)
+
+    memory.didTakeForHeldQueue([taken1, taken2])
+    #expect(memory.data(for: taken1) == nil)
+    #expect(memory.data(for: taken2) == nil)
+    #expect(memory.data(for: kept) == scaled)
+    #expect(memory.count == 1)
+
+    memory.didSendAll()
+    #expect(memory.data(for: kept) == nil)
+    #expect(memory.totalBytes == 0)
+  }
+
+  @Test func previewLeaseRetainsBytesWhileViewerIsAliveAndReleasesOnDeinit() {
+    let draftId = UUID()
+    let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02])
+    var lease: DraftPreviewLease? = DraftPreviewLease(bytesByDraftId: [draftId: bytes])
+    #expect(lease != nil)
+    #expect(DraftPreviewBytes.data(for: draftId) == bytes)
+    lease = nil
+    #expect(DraftPreviewBytes.data(for: draftId) == nil)
+  }
 }
