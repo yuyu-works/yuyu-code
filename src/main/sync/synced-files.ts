@@ -405,6 +405,11 @@ export async function isAwaited(dataPath: string, name: SyncedFile): Promise<boo
   return (await inTurn(() => readLedger(dataPath)))?.awaited?.includes(name) ?? false
 }
 
+/** Whether sync has seen this file before, so an explicit clear can matter after restart. */
+export async function isTrackedFile(dataPath: string, name: SyncedFile): Promise<boolean> {
+  return (await inTurn(() => readLedger(dataPath)))?.present.includes(name) ?? false
+}
+
 // A rejected setting must not come back after a failed pull or while MCP is waiting
 // for approval. Keep the loss itself, and never discard a later edit from another store.
 export function discardInvalidChoices(

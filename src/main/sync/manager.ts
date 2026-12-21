@@ -216,6 +216,7 @@ export interface SyncRestoreContext {
  */
 export interface LocalSyncAdapter {
   capturePluginVersions?(): PluginVersionCheck | null
+  hasCommittedPluginClear?(id: string): boolean
   /** An unchanged key is absent from sync state after a restart. */
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
@@ -1883,8 +1884,11 @@ export class ConfigSyncManager {
           const values = current === undefined ? {} : pluginValues(current, pluginId)
           batch.expectedPluginSecrets = { [pluginId]: values }
           if (choice === 'local' && current === undefined) {
-            // The readable vault may have been cleared since the conflict opened.
-            if (!this.isItemEnabled(conflict.domain, conflict.itemId)) {
+            // Revocation is immediate, even when the vault could not save the clear.
+            if (
+              !this.isItemEnabled(conflict.domain, conflict.itemId) ||
+              !this.canUploadDeletion(conflict.domain, conflict.itemId)
+            ) {
               throw new Error(t('marketKeys.pluginConflict'))
             }
             chosenValue = null
@@ -4351,13 +4355,13 @@ export class ConfigSyncManager {
           continue
         }
         if (entry.pendingApply) {
-          // Clearing the last key in the vault queue leaves no item for reconcileItem.
-          // Only a previously present key can conflict with the incoming update this way.
+          // Hold the conflict even while the clear is being written. Only the
+          // local choice needs proof of deletion. A first import still retries.
           if (
             domain === 'secrets' &&
             itemId.startsWith('plugin-secret:') &&
-            entry.pendingApply === 'deferred' &&
-            entry.pendingApplyReason === 'plugin_field_conflict' &&
+            (entry.pendingApply === 'failed' ||
+              entry.pendingApplyReason === 'plugin_field_conflict') &&
             entry.pendingLocalChecksum != null &&
             entry.record.value !== null
           ) {
@@ -4365,6 +4369,7 @@ export class ConfigSyncManager {
           }
           continue
         }
+        if (!this.canUploadDeletion(domain, itemId)) continue
         if (domain === 'optional' && isRemoteOwnedSingleHostBot(entry.record.value, local.owner)) {
           // A non-Home Host must never emit a DELETE tombstone for another host's single-host Bot.
           entry.pendingApply = 'deferred'
@@ -4397,6 +4402,13 @@ export class ConfigSyncManager {
     }
     if (this.enabledDomains.has('memory')) this.deleteOtherKeys(round, local)
     local.ranges.remember((state.places ??= {}))
+  }
+
+  private canUploadDeletion(domain: ConfigSyncDomain, itemId: string): boolean {
+    if (domain !== 'secrets' || !itemId.startsWith('plugin-secret:')) return true
+    return (
+      this.options.adapter.hasCommittedPluginClear?.(itemId.slice('plugin-secret:'.length)) === true
+    )
   }
 
   private markDeleted(round: SyncRound, entry: PersistedItemState): void {
@@ -4975,6 +4987,7 @@ export class ConfigSyncManager {
     uploads.sort(keysLast)
 
     for (const entry of deletions) {
+      if (!this.canUploadDeletion(entry.record.domain, entry.record.itemId)) continue
       if (this.isKeyAhead(round, local, entry)) continue
       this.checkLive()
       const stopped = await this.pushDeletion(round, entry, entry.record)

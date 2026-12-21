@@ -23,7 +23,7 @@ import {
 import { t, tEnglish } from './i18n'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
-import { isAwaited, removeEmptiedFile } from './sync/synced-files'
+import { isAwaited, isTrackedFile, removeEmptiedFile } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { canProtectSecrets, openSecretJson } from './secret-storage'
 import { MAX_MARKET_SERVERS } from './settings-schema'
@@ -546,6 +546,9 @@ function changedInputs(
 export class MarketKeys {
   private queue: Promise<unknown> = Promise.resolve()
   private readonly pendingProviderRemovals = new Set<string>()
+  private readonly pendingPluginRemovals = new Set<string>()
+  // Local to the vault. A missing, unreadable or quarantined file proves no deletion.
+  private clearedPlugins = new Set<string>()
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -574,6 +577,12 @@ export class MarketKeys {
     let storedPlainText = false
     let readOnly: ReadOnly | null = null
     let resave = false
+    let storedClears: unknown
+    const parse = (raw: unknown, version: 1 | 2 | 3) => {
+      const parsed = parseContents(raw, version)
+      if (parsed && version === VERSION && isRecord(raw)) storedClears = raw.clearedPlugins
+      return parsed
+    }
     const quarantine = async (reason: string): Promise<void> => {
       log.warn(`${file} is invalid: ${reason}`)
       try {
@@ -601,7 +610,7 @@ export class MarketKeys {
       ) {
         await quarantine('not a keys file')
       } else if (!raw.encrypted) {
-        const parsed = parseContents(stored, version)
+        const parsed = parse(stored, version)
         if (parsed) {
           contents = parsed
           storedPlainText = true
@@ -614,7 +623,7 @@ export class MarketKeys {
           log.warn('System keyring unavailable. Keeping market-keys.json read-only.')
           readOnly = 'undecryptable'
         } else {
-          const parsed = opened.kind === 'ok' ? parseContents(opened.value, version) : null
+          const parsed = opened.kind === 'ok' ? parse(opened.value, version) : null
           if (opened.kind === 'ok' && parsed) {
             contents = parsed
             resave = opened.shouldReEncrypt || version !== VERSION
@@ -629,6 +638,13 @@ export class MarketKeys {
       storedPlainText,
       await isAwaited(dirname(file), 'settings.json'),
     )
+    if (Array.isArray(storedClears) && storedClears.length <= MAX_SECRET_PLUGINS) {
+      for (const id of storedClears) {
+        if (typeof id === 'string' && PLUGIN_ID.test(id) && !contents.pluginSecrets.has(id)) {
+          store.clearedPlugins.add(id)
+        }
+      }
+    }
     if (resave && !readOnly) {
       void store
         .run(() => store.save(store.contents))
@@ -743,9 +759,17 @@ export class MarketKeys {
           throw invalid('Too many plugins keep secrets')
         }
         pluginSecrets.set(pluginId, secrets)
-      } else pluginSecrets.delete(pluginId)
+      } else if (pluginSecrets.delete(pluginId)) {
+        this.pendingPluginRemovals.add(pluginId)
+      }
       // A clearing is used at once, as a removal is; a secret only once it is written.
-      await this.commit({ ...this.contents, pluginSecrets }, value !== null && key !== null)
+      const clear = !secrets.size && this.pendingPluginRemovals.has(pluginId)
+      await this.commit(
+        { ...this.contents, pluginSecrets },
+        value !== null && key !== null,
+        clear ? pluginId : undefined,
+      )
+      this.pendingPluginRemovals.delete(pluginId)
     })
   }
 
@@ -879,6 +903,10 @@ export class MarketKeys {
 
   pluginSecretsForSync(): MarketKeyValues {
     return toObject(this.contents.pluginSecrets)
+  }
+
+  hasCommittedPluginClear(id: string): boolean {
+    return !this.readOnly && this.clearedPlugins.has(id)
   }
 
   /** Readable v2 secrets travel only in replies to an active script's checked request. */
@@ -1244,20 +1272,29 @@ export class MarketKeys {
    * Takes `next`. A change the user made is kept only once written; a removal is used at once, so
    * the agent host never keeps the keys of a server that is gone.
    */
-  private async commit(next: Contents, writeFirst: boolean): Promise<void> {
+  private async commit(next: Contents, writeFirst: boolean, clearedPlugin?: string): Promise<void> {
     if (writeFirst) await this.save(next)
     this.contents = next
     this.options.changed(this.contentsForHost())
-    if (!writeFirst && !this.readOnly) await this.save(next)
+    if (!writeFirst && !this.readOnly) await this.save(next, clearedPlugin)
   }
 
-  private async save(contents: Contents): Promise<void> {
+  private async save(contents: Contents, clearedPlugin?: string): Promise<void> {
     const { file, cipher, plainTextAllowed } = this.options
     const encrypted = await canProtectSecrets(cipher)
     if (!encrypted && !plainTextAllowed) {
       throw new MarketKeysError('unavailable', t('marketKeys.cannotEncrypt'))
     }
+    // Keep the clear in the same atomic write as the removal. Any new local or
+    // synced value invalidates it. An unrelated save cannot confirm a failed clear.
+    const cleared = new Set(this.clearedPlugins)
+    for (const id of contents.pluginSecrets.keys()) cleared.delete(id)
+    if (clearedPlugin && (await isTrackedFile(dirname(file), 'market-keys.json'))) {
+      if (cleared.size >= MAX_SECRET_PLUGINS) cleared.delete(cleared.values().next().value!)
+      cleared.add(clearedPlugin)
+    }
     if (
+      cleared.size === 0 &&
       contents.keys.size === 0 &&
       contents.oauth.size === 0 &&
       contents.agentEnv.size === 0 &&
@@ -1272,7 +1309,10 @@ export class MarketKeys {
       this.pendingProviderRemovals.clear()
       return
     }
-    const plain = contentsObject(contents)
+    const plain = {
+      ...contentsObject(contents),
+      ...(cleared.size ? { clearedPlugins: [...cleared] } : {}),
+    }
     const stored: KeysFile = {
       version: VERSION,
       encrypted,
@@ -1281,6 +1321,7 @@ export class MarketKeys {
         : plain,
     }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
+    this.clearedPlugins = cleared
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted
