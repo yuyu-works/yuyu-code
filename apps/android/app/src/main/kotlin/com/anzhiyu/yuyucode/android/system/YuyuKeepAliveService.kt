@@ -36,12 +36,67 @@ internal object KeepAlivePolicy {
         inBackground: Boolean,
         runningSessions: Int,
         waitingRequests: Int,
+        manuallyStopped: Boolean = false,
     ): Boolean =
         notificationsEnabled &&
             featureEnabled &&
             hasNotificationPermission &&
             inBackground &&
+            !manuallyStopped &&
             (runningSessions > 0 || waitingRequests > 0)
+
+    /** Returns true when [host] has a live snapshot and is either online or within [offlineGraceMs]. */
+    fun isHostEligibleForBackgroundKeepAlive(
+        hasLiveListsSnapshot: Boolean,
+        isOnline: Boolean,
+        disconnectedAtMs: Long?,
+        nowMs: Long,
+        offlineGraceMs: Long = LiveUpdateReducer.OFFLINE_GRACE_MS,
+    ): Boolean {
+        if (!hasLiveListsSnapshot) return false
+        if (isOnline) return true
+        val disconnectedAt = disconnectedAtMs ?: return false
+        return (nowMs - disconnectedAt) < offlineGraceMs
+    }
+
+    /**
+     * Returns whether a specific host's [com.anzhiyu.yuyucode.kit.remote.RemoteChannel] should stay active and
+     * auto-reconnect in the background while sessions are running or waiting for approval.
+     */
+    fun shouldKeepHostConnectedInBackground(
+        featureEnabled: Boolean,
+        hostRunningSessions: Int,
+        hostWaitingRequests: Int,
+        hostEligible: Boolean,
+        manuallyStopped: Boolean = false,
+    ): Boolean =
+        featureEnabled &&
+            !manuallyStopped &&
+            hostEligible &&
+            (hostRunningSessions > 0 || hostWaitingRequests > 0)
+
+    /**
+     * Returns the earliest remaining delay (ms) until an offline active host exits [offlineGraceMs]
+     * while backgrounded, or null when no re-sync timer is needed.
+     */
+    fun nextOfflineGraceExpiryDelayMs(
+        featureEnabled: Boolean,
+        manuallyStopped: Boolean,
+        inBackground: Boolean,
+        offlineDisconnectedAtMs: List<Long>,
+        nowMs: Long,
+        offlineGraceMs: Long = LiveUpdateReducer.OFFLINE_GRACE_MS,
+    ): Long? {
+        if (!featureEnabled || manuallyStopped || !inBackground) return null
+        var earliestRemaining: Long? = null
+        for (disconnectedAt in offlineDisconnectedAtMs) {
+            val remaining = (disconnectedAt + offlineGraceMs) - nowMs
+            if (remaining > 0L) {
+                earliestRemaining = if (earliestRemaining == null) remaining else minOf(earliestRemaining, remaining)
+            }
+        }
+        return earliestRemaining
+    }
 }
 
 /** 保活服务生命周期状态。 */
@@ -86,6 +141,7 @@ internal sealed interface KeepAliveCommandAction {
 
     data class StopSelf(
         val wasForeground: Boolean,
+        val mustSatisfyForegroundContract: Boolean = false,
     ) : KeepAliveCommandAction
 }
 
@@ -180,18 +236,29 @@ internal class KeepAliveStateMachine {
         isStopAction: Boolean,
         fallbackRunning: Int,
         fallbackWaiting: Int,
+        startedAsForeground: Boolean = false,
     ): KeepAliveCommandAction {
         val current = state
         if (isStopAction) {
             state = KeepAliveState.Idle
-            return KeepAliveCommandAction.StopSelf(wasForeground = current is KeepAliveState.Running)
+            val wasFg = current is KeepAliveState.Running
+            return KeepAliveCommandAction.StopSelf(
+                wasForeground = wasFg,
+                mustSatisfyForegroundContract = startedAsForeground && !wasFg,
+            )
         }
         return when (current) {
-            KeepAliveState.Idle -> KeepAliveCommandAction.StopSelf(wasForeground = false)
+            KeepAliveState.Idle -> KeepAliveCommandAction.StopSelf(
+                wasForeground = false,
+                mustSatisfyForegroundContract = startedAsForeground,
+            )
             is KeepAliveState.Starting -> {
                 if (current.cancelPending) {
                     state = KeepAliveState.Idle
-                    KeepAliveCommandAction.StopSelf(wasForeground = false)
+                    KeepAliveCommandAction.StopSelf(
+                        wasForeground = false,
+                        mustSatisfyForegroundContract = startedAsForeground,
+                    )
                 } else {
                     val hasStoredCounts = current.runningCount > 0 || current.waitingCount > 0
                     KeepAliveCommandAction.PromoteToForeground(
@@ -278,6 +345,7 @@ class YuyuKeepAliveService : Service() {
         private const val ACTION_STOP = "${YuyuBrand.APPLICATION_ID}.keepalive.STOP"
         private const val EXTRA_RUNNING_COUNT = "running_count"
         private const val EXTRA_WAITING_COUNT = "waiting_count"
+        private const val EXTRA_STARTED_AS_FOREGROUND = "started_as_foreground"
 
         /**
          * Supplies the active API 36+ Live Update notification so [YuyuKeepAliveService] can attach
@@ -321,6 +389,7 @@ class YuyuKeepAliveService : Service() {
             allowStart: Boolean,
             runningSessions: Int,
             waitingRequests: Int,
+            manuallyStopped: Boolean = false,
         ) {
             val shouldRun = KeepAlivePolicy.shouldRun(
                 notificationsEnabled = notificationsEnabled,
@@ -329,6 +398,7 @@ class YuyuKeepAliveService : Service() {
                 inBackground = inBackground,
                 runningSessions = runningSessions,
                 waitingRequests = waitingRequests,
+                manuallyStopped = manuallyStopped,
             )
             val syncAction = synchronized(lock) {
                 val next = stateMachine.sync(
@@ -454,9 +524,20 @@ class YuyuKeepAliveService : Service() {
                         putExtra(EXTRA_RUNNING_COUNT, syncAction.runningCount)
                         putExtra(EXTRA_WAITING_COUNT, syncAction.waitingCount)
                     }
-                    // 使用普通 startService()，避免 AMS 强制要求 startForeground 契约而引发崩溃
+                    // Prefer plain startService() while top-app to avoid mandatory startForeground() on
+                    // immediate cancel, but fall back to startForegroundService() when onStop()/lock-screen
+                    // background start restrictions reject plain startService().
                     val dispatched = try {
                         context.startService(intent) != null
+                    } catch (ise: IllegalStateException) {
+                        val fgIntent = Intent(intent).putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+                        try {
+                            ContextCompat.startForegroundService(context, fgIntent)
+                            true
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Failed to start keep-alive foreground service fallback", t)
+                            false
+                        }
                     } catch (t: Throwable) {
                         Log.w(TAG, "Failed to start keep-alive service", t)
                         false
@@ -576,18 +657,29 @@ class YuyuKeepAliveService : Service() {
         val isStopAction = intent?.action == ACTION_STOP
         val fallbackRunning = intent?.getIntExtra(EXTRA_RUNNING_COUNT, 0) ?: 0
         val fallbackWaiting = intent?.getIntExtra(EXTRA_WAITING_COUNT, 0) ?: 0
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true
 
         val commandAction = synchronized(lock) {
             stateMachine.onServiceStartCommand(
                 isStopAction = isStopAction,
                 fallbackRunning = fallbackRunning,
                 fallbackWaiting = fallbackWaiting,
+                startedAsForeground = startedAsForeground,
             )
         }
 
         when (commandAction) {
             is KeepAliveCommandAction.StopSelf -> {
-                stopServiceCleanly(wasForeground = commandAction.wasForeground, startId = startId)
+                var wasForeground = commandAction.wasForeground
+                if (commandAction.mustSatisfyForegroundContract && !wasForeground) {
+                    ensureChannel(this)
+                    val placeholder = buildNotification(this, runningCount = 0, waitingCount = 0)
+                    wasForeground = runCatching {
+                        ServiceCompat.startForeground(this, NOTIFICATION_ID, placeholder, foregroundServiceType())
+                        true
+                    }.getOrDefault(false)
+                }
+                stopServiceCleanly(wasForeground = wasForeground, startId = startId)
                 return START_NOT_STICKY
             }
             is KeepAliveCommandAction.PromoteToForeground -> {
@@ -596,27 +688,49 @@ class YuyuKeepAliveService : Service() {
                 } else {
                     null
                 }
-                val targetId: Int
-                val notification: Notification
+                var targetId: Int
+                var promoted: Boolean
                 if (activeLive != null) {
                     targetId = activeLive.notificationId
-                    notification = activeLive.notification
+                    promoted = try {
+                        ServiceCompat.startForeground(this, targetId, activeLive.notification, foregroundServiceType())
+                        true
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Failed to attach keep-alive service to live update notification; falling back to banner", t)
+                        false
+                    }
+                    if (!promoted) {
+                        ensureChannel(this)
+                        targetId = NOTIFICATION_ID
+                        val fallback = buildNotification(
+                            context = this,
+                            runningCount = commandAction.runningCount,
+                            waitingCount = commandAction.waitingCount,
+                        )
+                        promoted = try {
+                            ServiceCompat.startForeground(this, targetId, fallback, foregroundServiceType())
+                            true
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Failed to promote keep-alive service to foreground", t)
+                            false
+                        }
+                    }
                 } else {
                     ensureChannel(this)
                     targetId = NOTIFICATION_ID
-                    notification = buildNotification(
+                    val notification = buildNotification(
                         context = this,
                         runningCount = commandAction.runningCount,
                         waitingCount = commandAction.waitingCount,
                     )
-                }
-                val promoted = try {
-                    ServiceCompat.startForeground(this, targetId, notification, foregroundServiceType())
-                    true
-                } catch (t: Throwable) {
-                    // 服务由 startService() 拉起，晋升失败时仅记录日志并安全退出，不会触发系统崩溃
-                    Log.w(TAG, "Failed to promote keep-alive service to foreground", t)
-                    false
+                    promoted = try {
+                        ServiceCompat.startForeground(this, targetId, notification, foregroundServiceType())
+                        true
+                    } catch (t: Throwable) {
+                        // 服务由 startService() 拉起，晋升失败时仅记录日志并安全退出，不会触发系统崩溃
+                        Log.w(TAG, "Failed to promote keep-alive service to foreground", t)
+                        false
+                    }
                 }
 
                 val postPromoteAction: KeepAlivePromoteAction

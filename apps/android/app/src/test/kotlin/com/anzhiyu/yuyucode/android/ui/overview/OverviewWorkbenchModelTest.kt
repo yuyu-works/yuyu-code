@@ -48,7 +48,9 @@ import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.RunStatus
 import com.anzhiyu.yuyucode.kit.model.RunTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
+import com.anzhiyu.yuyucode.kit.model.SessionInterrupted
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionPullRequest
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -96,7 +98,7 @@ class OverviewWorkbenchModelTest {
         id: String,
         status: SessionStatus = SessionStatus.READY,
         updatedAt: Double = (BASE_NOW_MS - 60_000L).toDouble(),
-        interrupted: Boolean? = null,
+        interrupted: SessionInterrupted? = null,
         prs: List<SessionPullRequest>? = null,
     ): SessionSummary = SessionSummary(
         id = id,
@@ -379,7 +381,15 @@ class OverviewWorkbenchModelTest {
         val host = testHost("Mini", 14)
         val stepSession = session("s-step", status = SessionStatus.RUNNING)
         val standaloneRunning = session("s-free", status = SessionStatus.RUNNING)
-        val interruptedSession = session("s-int", status = SessionStatus.READY, interrupted = true)
+        val interruptedSession = session(
+            "s-int",
+            status = SessionStatus.READY,
+            interrupted = SessionInterrupted(
+                at = BASE_NOW_MS - 30_000L,
+                reason = "restart",
+                waitingForUser = true,
+            ),
+        )
         val runningTask = TaskSummary(
             id = "task-1",
             projectPath = "/work/app",
@@ -433,6 +443,104 @@ class OverviewWorkbenchModelTest {
         assertTrue(jobs.first { it.id == "session:${host.id}/s-int" }.canResume)
         assertTrue(jobs.any { it.id == "routine:${host.id}/rt-1:run-1" })
         host.stop()
+    }
+
+    @Test
+    fun `OverviewInboxModel recognizes decoded SessionInterrupted objects and legacy boolean for live jobs and offline alerts`() {
+        val onlineHost = testHost("OnlineMac", 17)
+        val offlineHost = testHost("OfflineMac", 18)
+
+        val decodedObjectInterrupted = YuyuJson.decodeFromString<SessionSummary>(
+            """
+            {
+              "id": "s-obj",
+              "agentId": "codex",
+              "projectPath": "/work/app",
+              "title": "Interrupted by update",
+              "status": "ready",
+              "createdAt": 1764999900000,
+              "updatedAt": 1764999940000,
+              "interrupted": {
+                "at": 1764999950000,
+                "reason": "update",
+                "waitingForUser": true,
+                "fromVersion": "0.1.84",
+                "futureField": "tolerated"
+              }
+            }
+            """.trimIndent(),
+        )
+        val decodedLegacyTrue = YuyuJson.decodeFromString<SessionSummary>(
+            """
+            {
+              "id": "s-legacy-true",
+              "agentId": "codex",
+              "projectPath": "/work/app",
+              "title": "Legacy cached interrupted",
+              "status": "ready",
+              "createdAt": 1764999900000,
+              "updatedAt": 1764999940000,
+              "interrupted": true
+            }
+            """.trimIndent(),
+        )
+        val decodedLegacyFalse = YuyuJson.decodeFromString<SessionSummary>(
+            """
+            {
+              "id": "s-legacy-false",
+              "agentId": "codex",
+              "projectPath": "/work/app",
+              "title": "Not interrupted",
+              "status": "ready",
+              "createdAt": 1764999900000,
+              "updatedAt": 1764999940000,
+              "interrupted": false
+            }
+            """.trimIndent(),
+        )
+
+        assertTrue(decodedObjectInterrupted.isInterrupted)
+        assertTrue(decodedLegacyTrue.isInterrupted)
+        assertFalse(decodedLegacyFalse.isInterrupted)
+
+        val onlineState = HostUiState(
+            id = onlineHost.id,
+            name = "OnlineMac",
+            linkVisual = HostLinkVisual.Online,
+            sessions = listOf(decodedObjectInterrupted, decodedLegacyTrue, decodedLegacyFalse),
+            loaded = true,
+        )
+        val jobs = buildOverviewLiveJobs(
+            scopedHosts = listOf(onlineHost to onlineState),
+            routinesByHost = emptyMap(),
+        )
+        assertEquals(2, jobs.size)
+        val objJob = jobs.first { it.id == "session:${onlineHost.id}/s-obj" }
+        assertEquals(OverviewLiveJobState.Paused, objJob.state)
+        assertTrue(objJob.canResume)
+        val legacyJob = jobs.first { it.id == "session:${onlineHost.id}/s-legacy-true" }
+        assertEquals(OverviewLiveJobState.Paused, legacyJob.state)
+        assertTrue(legacyJob.canResume)
+        assertFalse(jobs.any { it.id == "session:${onlineHost.id}/s-legacy-false" })
+
+        val offlineState = HostUiState(
+            id = offlineHost.id,
+            name = "OfflineMac",
+            linkVisual = HostLinkVisual.Offline,
+            sessions = listOf(decodedObjectInterrupted),
+            loaded = true,
+        )
+        val alerts = computeOverviewSystemAlerts(
+            scopedHosts = listOf(offlineHost to offlineState),
+            routinesByHost = emptyMap(),
+            dismissedAlertIds = emptySet(),
+            nowMs = BASE_NOW_MS,
+            appUpdateReadyVersion = null,
+        )
+        assertTrue(alerts.any { it.action is OverviewAlertAction.ReconnectHosts })
+
+        onlineHost.stop()
+        offlineHost.stop()
     }
 
     @Test

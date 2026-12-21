@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.completePath
 import com.anzhiyu.yuyucode.kit.client.fsMkdir
@@ -591,7 +592,7 @@ private fun ProjectFolderBrowserContent(
                 }
                 atDrives -> {
                     LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                        items(listedDrives.orEmpty(), key = { it }) { drive ->
+                        items(LazyListKeyUtils.deduplicateByKey(listedDrives.orEmpty()) { it }, key = { "drive:$it" }) { drive ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -661,7 +662,7 @@ private fun ProjectFolderBrowserContent(
                                 )
                             }
                         } else {
-                            items(entries, key = { it.name }) { entry ->
+                            items(LazyListKeyUtils.deduplicateByKey(entries) { it.name }, key = { "entry:${it.name}" }) { entry ->
                                 val baseFolder = completion?.folder ?: resolvedFolder
                                 val entryPath = HostFolderPath.join(baseFolder, entry.name)
                                 val isRepo = entry.repo == true

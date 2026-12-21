@@ -18,8 +18,13 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
+import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
+import com.anzhiyu.yuyucode.kit.account.AccountServiceException
+import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.PluginsUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
@@ -28,10 +33,19 @@ import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
 import com.anzhiyu.yuyucode.kit.model.SettingsChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import com.anzhiyu.yuyucode.kit.remote.NoiseChannel
+import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
+import com.anzhiyu.yuyucode.kit.remote.P2pPunchException
+import com.anzhiyu.yuyucode.kit.remote.PairingException
+import com.anzhiyu.yuyucode.kit.remote.TransportException
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 
 class RequestAnswererTest {
 
@@ -653,6 +667,129 @@ class RequestAnswererTest {
             respondGate.complete(Unit)
         } finally {
             racingHost.stop()
+        }
+    }
+
+    @Test
+    fun `failureWords localizes timeout and structured yuyu-kit errors in both English and Chinese`() {
+        val cjkRegex = Regex("[\\u4e00-\\u9fff]")
+
+        val samples: List<Pair<Throwable, Pair<String, String>>> = listOf(
+            HostRpcException("timeout", "Request timed out") to (
+                "Studio took too long to answer. Try again." to "Studio 响应超时，请重试。"
+            ),
+            HostRpcException("host_offline", "The host is unreachable.") to (
+                "Studio isn't connected. Try again once it's back." to "Studio 没有连上，连上后再试。"
+            ),
+            HostRpcException("internal", "Host returned an empty response", reason = HostRpcException.REASON_MALFORMED_RESPONSE) to (
+                "Studio sent an answer this phone can't read. Updating Yuyu Code on both may fix it." to
+                    "Studio 发来的回应这台手机无法读取，把两边的鱼鱼 Code 都更新后也许能解决。"
+            ),
+            HostRpcException("unknown_method", PluginsUnavailable.MESSAGE, reason = PluginsUnavailable.REASON) to (
+                "Yuyu Code on this computer does not support plugins yet. Update Yuyu Code on the host and try again." to
+                    "当前电脑上的鱼鱼 Code 版本不支持插件功能，请先更新主机端鱼鱼 Code 后重试。"
+            ),
+            HostRpcException("invalid_params", "Attachment exceeds the 20 MB limit.", reason = HostRpcException.REASON_ATTACHMENT_TOO_LARGE) to (
+                "Attachment exceeds the 20 MB limit." to "附件超过 20 MB 限制。"
+            ),
+            HostRpcException("invalid_params", "Request payload is too large.", reason = HostRpcException.REASON_REQUEST_TOO_LARGE) to (
+                "Request is too large to send." to "请求体过大，无法发送。"
+            ),
+            HostRpcException("invalid_params", "Device name is empty.", reason = HostRpcException.REASON_EMPTY_DEVICE_NAME) to (
+                "Device name can't be empty." to "设备名称不能为空。"
+            ),
+            HostRpcException("forbidden", "Host-only setting", reason = HostRpcException.REASON_HOST_ONLY_SETTING) to (
+                "Change remote access, permissions, direct connections and relays on the host computer." to
+                    "请在电脑上修改远程访问开关、权限、直连和中继设置。"
+            ),
+            HostRpcException("not_found", "File not found", reason = HostRpcException.REASON_FILE_NOT_FOUND) to (
+                "File not found on the host." to "在电脑上找不到这个文件。"
+            ),
+            HostRpcException("forbidden", "Access denied", reason = HostRpcException.REASON_FILE_ACCESS_DENIED) to (
+                "Access to this file was refused." to "没有权限访问这个文件。"
+            ),
+            HostRpcException("invalid_params", "Path is a directory", reason = HostRpcException.REASON_PATH_IS_DIRECTORY) to (
+                "That path is a folder." to "这个路径是文件夹。"
+            ),
+            HostRpcException("invalid", "No frame", reason = HostRpcException.REASON_ARTIFACT_FRAME_UNAVAILABLE) to (
+                "Couldn't open this page. Try again." to "无法打开此页面，请重试。"
+            ),
+            HostRpcException("unavailable", "Data lane closed", reason = HostRpcException.REASON_DATA_LANE_CLOSED) to (
+                "The connection to Studio dropped. Try again once it's back." to "和 Studio 的连接断了，连上后再试。"
+            ),
+            HostRpcException("unavailable", "Dial failed", reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE) to (
+                "Couldn't connect to Studio. Try again." to "无法连接到 Studio，请重试。"
+            ),
+            HostRpcException("forbidden", "Forbidden", reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN) to (
+                "This device isn't allowed to open that connection." to "这台设备无权建立此连接。"
+            ),
+            HostRpcException("busy", "Max streams", reason = HostRpcException.REASON_STREAM_LIMIT_REACHED) to (
+                "Studio is busy with this right now. Try again in a moment." to "Studio 正在处理这件事，请稍后再试。"
+            ),
+            ClientDataLane.officialRelayRestrictedError() to (
+                YuyuServiceText.desktopRestriction(chinese = false) to YuyuServiceText.desktopRestriction(chinese = true)
+            ),
+            AccountNetworkException("offline") to (
+                "Couldn't reach Yuyu Code. Try again." to "连不上鱼鱼 Code，再试一次。"
+            ),
+            AccountNotSignedInException() to (
+                "Sign in to your Yuyu Code account to continue." to "请先登录鱼鱼 Code 账号。"
+            ),
+            SignInCancelledException() to (
+                "Sign-in was cancelled." to "已取消登录。"
+            ),
+            AccountServiceException("server_error", "/api/v1/me returned HTTP 500", 500, reason = "http_status") to (
+                "Account service returned an unexpected error. Try again." to "账号服务返回异常，请稍后重试。"
+            ),
+            AccountServiceException("server_error", "/api/v1/me returned unreadable data", 200, reason = "invalid_response") to (
+                "Account service returned an unexpected error. Try again." to "账号服务返回异常，请稍后重试。"
+            ),
+            PairingException.CodeNotValid() to (
+                "This pairing code expired or was replaced. Show a new code on the computer." to
+                    "此配对码已过期或被替换，请在电脑上重新显示配对码。"
+            ),
+            PairingException.Closing(ClosingReason.REJECTED) to (
+                "Computer declined pairing." to "电脑拒绝了这次配对。"
+            ),
+            P2pPunchException(P2pFailureReason.ICE_FAILED) to (
+                "Peer-to-peer connection failed. Try again." to "点对点连接失败，请重试。"
+            ),
+            TransportException(TransportException.Reason.CLOSED, "TCP connection is closed") to (
+                "The connection to Studio dropped. Try again once it's back." to "和 Studio 的连接断了，连上后再试。"
+            ),
+            NoiseChannel.Failure(NoiseChannel.Failure.Reason.ENDED, message = "Channel has ended") to (
+                "The connection to Studio dropped. Try again once it's back." to "和 Studio 的连接断了，连上后再试。"
+            ),
+        )
+
+        val previousLocale = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "en"
+            for ((err, expected) in samples) {
+                val actual = failureWords(err, "Studio")
+                assertEquals(expected.first, actual, "EN mismatch for ${err.javaClass.simpleName}: ${err.message}")
+                assertFalse(cjkRegex.containsMatchIn(actual), "EN leaked Chinese: $actual")
+            }
+            assertEquals("Cached theme snapshot could not be read.", themeCacheErrorWords(ThemeCacheError.CORRUPT_SNAPSHOT))
+            assertEquals(
+                "Service is under maintenance.",
+                failureWords(AccountServiceException("server_error", "Service is under maintenance.", 503), "Studio"),
+            )
+            assertEquals("Custom host refusal", failureWords(HostRpcException("invalid_params", "Custom host refusal"), "Studio"))
+
+            YuyuStrings.currentLocale = "zh-CN"
+            for ((err, expected) in samples) {
+                val actual = failureWords(err, "Studio")
+                assertEquals(expected.second, actual, "ZH mismatch for ${err.javaClass.simpleName}: ${err.message}")
+                assertTrue(cjkRegex.containsMatchIn(actual), "ZH missing Chinese: $actual")
+            }
+            assertEquals("无法读取已缓存的主题快照。", themeCacheErrorWords(ThemeCacheError.CORRUPT_SNAPSHOT))
+            assertEquals(
+                "服务维护中，请稍后再试。",
+                failureWords(AccountServiceException("server_error", "服务维护中，请稍后再试。", 503), "Studio"),
+            )
+        } finally {
+            YuyuStrings.currentLocale = previousLocale
         }
     }
 }
