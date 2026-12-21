@@ -14,6 +14,9 @@ on:
       - src/shared/yuyu/monster-names.json
       - src/renderer/src/features/bots/yuyu/monsters.json
       - tools/yuyu/bot-monsters.mjs
+      - tools/yuyu/bot-figures/text.mjs
+      - src/shared/locales/en/yuyu.json
+      - src/shared/locales/zh-CN/yuyu.json
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs
@@ -28,6 +31,9 @@ on:
       - src/shared/yuyu/monster-names.json
       - src/renderer/src/features/bots/yuyu/monsters.json
       - tools/yuyu/bot-monsters.mjs
+      - tools/yuyu/bot-figures/text.mjs
+      - src/shared/locales/en/yuyu.json
+      - src/shared/locales/zh-CN/yuyu.json
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs
