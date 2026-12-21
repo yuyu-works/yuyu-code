@@ -13,18 +13,19 @@ import {
   RELAY_URL,
   trustedRelay,
 } from '../protocol/Relay';
-import { isIpHost, localizedRegionName, parseRelayPreference, regionGroupOf } from '../protocol/RelayRegions';
+import {
+  effectiveHostRelayPreference, effectiveRelayPreference, isIpHost, localizedRegionName,
+  parseRelayPreference, regionGroupOf,
+} from '../protocol/RelayRegions';
 import type { HostSignal } from '../protocol/HostLink';
 import type {
   HostRelay,
   HostRelayRoute,
-  HostRelayRoutePreference,
   OwnRelayEndpoint,
   RelayGroup,
   RelayPolicy,
   RelayRoutingMode,
 } from '../protocol/ProtocolTypes';
-import { isHostRelayRoute } from '../protocol/ProtocolTypes';
 import type { HostSummary } from './DomainModels';
 import { DEFAULT_RELAY_ORDER, normalizeRelayOrder } from './HostAdminModels';
 import type { OwnRelayConfig } from './HostAdminModels';
@@ -309,10 +310,8 @@ export function resolveGlobalOfficialPreference(
   rawPreference: string | null | undefined,
   rows: ReadonlyArray<OfficialRegionRowLike> = [],
 ): string {
-  const parsed = parseRelayPreference(rawPreference);
+  const parsed = effectiveRelayPreference(parseRelayPreference(rawPreference), rows);
   if (parsed.kind === 'official') {
-    if (!PRO_RELAY && rows.some((row: OfficialRegionRowLike): boolean =>
-      row.id === parsed.id && regionGroupOf({ id: row.id, group: row.group }) === 'official')) return 'auto';
     return `official:${parsed.id}`;
   }
   return 'auto';
@@ -514,14 +513,6 @@ export function isDualRelayHost(caps: HostRelayCapabilities): boolean {
   const ownCount = caps.ownRelays !== undefined ? caps.ownRelays.length : (caps.hasOwn ? 1 : 0);
   slotCount += ownCount;
   return slotCount >= 2;
-}
-
-export function effectiveHostRelayPreference(pref: HostRelayRoutePreference | undefined): HostRelayRoutePreference {
-  if (!PRO_RELAY && pref === 'prefer:official') return 'follow';
-  if (pref !== undefined && isHostRelayRoute(pref)) {
-    return pref;
-  }
-  return 'follow';
 }
 
 function resolveSignalOf(host: HostSummary): HostSignal {
@@ -1969,10 +1960,11 @@ export interface HostRelayPreferenceUi {
 
 /** Maps a persisted `HostRelayRoute` (including legacy `'own'`/`'official'`) to the 3-way UI model. */
 export function parseHostRelayRouteUi(
-  route: HostRelayRoute | undefined,
+  preference: HostRelayRoute | undefined,
   chain: ReadonlyArray<HostRelayChainItem>,
 ): HostRelayPreferenceUi {
-  if (route === undefined || effectiveHostRelayPreference(route) === 'follow') {
+  const route = effectiveHostRelayPreference(preference);
+  if (route === 'follow') {
     return { mode: 'follow', preferredSlot: null };
   }
   if (route === 'auto') {

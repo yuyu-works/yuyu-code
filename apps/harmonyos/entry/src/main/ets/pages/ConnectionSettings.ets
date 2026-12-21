@@ -306,60 +306,57 @@ export struct ConnectionSettings {
 
             if (this.regions.relayOn) {
               this.DesktopNodes();
+              Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
             }
-            if (PRO_RELAY || this.officialRegionRows().length > 1 || this.regions.rdNodes.length > 0) {
-              if (this.regions.relayOn) {
-                Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+            // Compact summary row for official relay region preference (taps into pure-official modal).
+            Row({ space: 12 }) {
+              Stack() {
+                YuyuIcon({
+                  icon: 'globe',
+                  iconSize: 19,
+                  tint: this.regions.relayOn ? this.palette.iconInk : this.palette.disabled,
+                });
               }
-              Row({ space: 12 }) {
-                Stack() {
-                  YuyuIcon({
-                    icon: 'globe',
-                    iconSize: 19,
-                    tint: this.regions.relayOn ? this.palette.iconInk : this.palette.disabled,
+              .width(24);
+              Text(this.strings.connOfficialRegionRow)
+                .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+                .fontColor(this.regions.relayOn ? this.palette.ink : this.palette.disabled)
+                .maxLines(1)
+                .layoutWeight(1);
+              Row({ space: 5 }) {
+                if (this.regions.measuring && this.regions.relayOn) {
+                  TurnDots({
+                    color: this.palette.control,
+                    dotGridSize: 12,
+                    reduceMotion: this.store.reduceMotion,
                   });
                 }
-                .width(24);
-                Text(this.strings.connOfficialRegionRow)
-                  .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-                  .fontColor(this.regions.relayOn ? this.palette.ink : this.palette.disabled)
+                Text(this.selectedOfficialSummary())
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.regions.relayOn ? this.palette.ink2 : this.palette.disabled)
                   .maxLines(1)
-                  .layoutWeight(1);
-                Row({ space: 5 }) {
-                  if (this.regions.measuring && this.regions.relayOn) {
-                    TurnDots({
-                      color: this.palette.control,
-                      dotGridSize: 12,
-                      reduceMotion: this.store.reduceMotion,
-                    });
-                  }
-                  Text(this.selectedOfficialSummary())
-                    .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontColor(this.regions.relayOn ? this.palette.ink2 : this.palette.disabled)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  YuyuIcon({
-                    icon: 'chevron-right',
-                    iconSize: 15,
-                    tint: this.regions.relayOn ? this.palette.faint : this.palette.disabled,
-                  });
-                }
-                .alignItems(VerticalAlign.Center);
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                YuyuIcon({
+                  icon: 'chevron-right',
+                  iconSize: 15,
+                  tint: this.regions.relayOn ? this.palette.faint : this.palette.disabled,
+                });
               }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-              .opacity(this.regions.relayOn ? 1 : 0.6)
-              .enabled(this.regions.relayOn)
-              .stateStyles({
-                pressed: { .backgroundColor(this.palette.hover) },
-                normal: { .backgroundColor(Color.Transparent) },
-              })
-              .onClick(() => {
-                if (this.isOfficialEnabled()) {
-                  this.pickerOpen = true;
-                }
-              });
+              .alignItems(VerticalAlign.Center);
             }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+            .opacity(this.regions.relayOn ? 1 : 0.6)
+            .enabled(this.regions.relayOn)
+            .stateStyles({
+              pressed: { .backgroundColor(this.palette.hover) },
+              normal: { .backgroundColor(Color.Transparent) },
+            })
+            .onClick(() => {
+              if (this.isOfficialEnabled()) {
+                this.pickerOpen = true;
+              }
+            });
           }
         }
         .groupCard();

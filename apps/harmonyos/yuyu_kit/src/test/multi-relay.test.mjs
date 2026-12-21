@@ -808,6 +808,14 @@ test('moving a visible relay skips the hidden slot and preserves it in the host 
   assert.equal(moveRelaySlotByDelta(['official', 'community'], 'community', -1), null);
 });
 
+test('a hidden paid host override follows the host policy in both routing and settings', () => {
+  const relay = { urls: [RELAY_URL], policy: { mode: 'priority', order: ['community', 'official'] } };
+  const selected = parseHostRelayRouteUi('prefer:official', []);
+  assert.equal(selected.mode, 'follow');
+  assert.deepEqual(resolveEffectiveRelayPolicy(relay, 'prefer:official'), resolveEffectiveRelayPolicy(relay, selected.mode));
+  assert.equal(resolveEffectiveRelayPolicy(undefined, 'prefer:official').mode, 'auto');
+});
+
 test('resolveEffectiveRelayPolicy honors per-host overrides and rankedEndpoints respects priority slot ordering', () => {
   const relay = {
     id: TEST_RELAY_ID,
@@ -818,7 +826,7 @@ test('resolveEffectiveRelayPolicy honors per-host overrides and rankedEndpoints 
   };
   assert.equal(resolveEffectiveRelayPolicy(relay, 'follow').mode, 'priority');
   assert.equal(resolveEffectiveRelayPolicy(relay, 'auto').mode, 'auto');
-  assert.equal(resolveEffectiveRelayPolicy(relay, 'prefer:official').order[0], 'official');
+  assert.deepEqual(resolveEffectiveRelayPolicy(relay, 'prefer:official'), resolveEffectiveRelayPolicy(relay, 'follow'));
   assert.equal(resolveEffectiveRelayPolicy(relay, 'prefer:community').order[0], 'community');
 
   // Even when community node is faster than official node, priority mode puts own -> official -> community
