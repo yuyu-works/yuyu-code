@@ -86,6 +86,7 @@ import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResu
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateResumeSession } from './update-resume'
+import type { HeldProviderQueries } from './yuyu/key-origins'
 
 export type { ReportBuildResult }
 
@@ -211,6 +212,7 @@ export type MainToHost =
       backupKey?: string
       // 模型服务商 API Key 映射（按服务商 ID 索引），仅驻留 agent-host 内存。
       providerKeys?: Record<string, string>
+      providerQueries?: Record<string, HeldProviderQueries>
       // 为 true 表示密钥保存在仅本人可读的明文文件中（如 daemon 模式）。
       providerKeysPlainText?: boolean
     }
@@ -793,7 +795,7 @@ export type HostToMain =
       type: 'host:provider-key'
       callId: number
       providerId: string
-      value: string | null
+      value: string | null | { heldQueries: HeldProviderQueries } | { removeProvider: true }
     }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.

@@ -1,14 +1,32 @@
 // A provider's key is for the hosts its user gave it for. Sync brings addresses and keys one by
 // one, so each key keeps the origins it was given for and goes nowhere else.
 
-import { LEFT_OUT } from '../left-out-values'
+import { LEFT_OUT, providerQueryCredentials } from '../left-out-values'
 import {
   isLocalEndpoints,
+  isProviderProtocol,
   needsHeldKey,
   PROVIDER_PROTOCOLS,
   type ModelProvider,
   type ProviderEndpoints,
 } from '../providers'
+
+/** Only an origin and its credential parameters, indexed by protocol and origin. */
+export type HeldProviderQueries = Record<string, string>
+
+export function isHeldProviderQueries(raw: unknown): raw is HeldProviderQueries {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  return Object.entries(raw).every(([slot, value]) => {
+    const protocol = slot.slice(0, slot.indexOf(':'))
+    if (!isProviderProtocol(protocol) || typeof value !== 'string') return false
+    const url = URL.parse(value)
+    return (
+      url !== null &&
+      slot === protocol + ':' + url.origin &&
+      providerQueryCredentials(url) === value
+    )
+  })
+}
 
 /** The origins of a provider's addresses, in order and each once. */
 export function keyOriginsOf(endpoints: unknown): string[] {

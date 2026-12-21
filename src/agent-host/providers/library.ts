@@ -54,7 +54,11 @@ import {
   type ProviderTestResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
-import { keyOriginsOf } from '@shared/yuyu/key-origins'
+import {
+  isHeldProviderQueries,
+  keyOriginsOf,
+  type HeldProviderQueries,
+} from '@shared/yuyu/key-origins'
 import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
@@ -121,6 +125,8 @@ interface StoredProvider {
   headers: Record<string, string>
   /** yuyu: The key and headers here that were given for other addresses than these. */
   held?: HeldCredentials
+  /** Only restore queries for a provider that saved them, even if its id is reused. */
+  hasHeldQueries?: true
   waitingForKey?: true
   /** yuyu: Where newer presets on other computers have the vendor. */
   vendorOrigins?: string[]
@@ -151,7 +157,8 @@ interface StoredManifestCache {
 
 export interface ProviderLibraryDeps {
   userDataPath: string
-  saveSecretKey(providerId: string, apiKey: string | null): Promise<void>
+  saveSecretKey(providerId: string, apiKey: string | null, removeProvider?: true): Promise<void>
+  saveHeldQueries?(providerId: string, queries: HeldProviderQueries): Promise<void>
   fetch?: Fetch
   userAgent?: string
   manifestUrl?: string
@@ -272,23 +279,24 @@ function resolveEndpoints(input: ProviderEndpoints, stored?: ProviderEndpoints):
 function moveEndpointQueries(
   input: ProviderEndpoints,
   current: ProviderEndpoints,
-  held: ProviderEndpoints | undefined,
+  held: HeldProviderQueries | undefined,
   original?: ProviderEndpoints,
-): { endpoints: ProviderEndpoints; queries: ProviderEndpoints } {
+): { endpoints: ProviderEndpoints; queries: HeldProviderQueries } {
   const sources = { ...current }
   const queries = { ...held }
   for (const protocol of PROVIDER_PROTOCOLS) {
     const origin = URL.parse(input[protocol] ?? '')?.origin
-    const waiting = queries[protocol]
+    const slot = protocol + ':' + origin
+    const waiting = queries[slot]
     if (waiting && origin && URL.parse(waiting)?.origin === origin) {
       sources[protocol] = waiting
       // Consume it even when the incoming URL explicitly replaces or clears the key.
-      delete queries[protocol]
+      delete queries[slot]
     }
     const previous = URL.parse(current[protocol] ?? '')
     if (previous?.search && previous.origin !== origin) {
       const credentials = providerQueryCredentials(previous)
-      if (credentials) queries[protocol] = credentials
+      if (credentials) queries[protocol + ':' + previous.origin] = credentials
     }
   }
   return { endpoints: resolveEndpoints(input, original ?? sources), queries }
@@ -300,6 +308,11 @@ function clearChangedProbes(
   previous: ProviderEndpoints,
   next: ProviderEndpoints,
 ): void {
+  if (sameEndpoints(previous, next)) return
+  // A failed probe can also echo the old address in the provider-wide error.
+  Object.assign(status, defaultStatus())
+  delete status.errorKind
+  delete status.httpStatus
   if (status.protocols) {
     for (const protocol of PROVIDER_PROTOCOLS) {
       if ((previous[protocol]?.trim() ?? '') !== (next[protocol]?.trim() ?? '')) {
@@ -335,7 +348,15 @@ function sameEndpoints(a: ProviderEndpoints, b: ProviderEndpoints): boolean {
   return true
 }
 
-function sameHeaders(a: Record<string, string>, b: Record<string, string>): boolean {
+function sensitiveHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name, value]) => value.trim() !== LEFT_OUT && isSensitiveProviderHeader(name, value),
+    ),
+  )
+}
+
+function sameStringMap(a: Record<string, string>, b: Record<string, string>): boolean {
   const keysA = Object.keys(a)
   const keysB = Object.keys(b)
   if (keysA.length !== keysB.length) return false
@@ -519,7 +540,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private stopped = false
   private readonly entries = new Map<string, StoredProvider>()
   // Keep inactive URL credentials out of providers.json and sync snapshots.
-  private readonly heldQueries = new Map<string, ProviderEndpoints>()
+  private readonly heldQueries = new Map<string, HeldProviderQueries>()
   private readonly secretKeys = new Map<string, string>()
   private nextConfigGeneration = 0
   private readonly configGeneration = new Map<string, number>()
@@ -549,9 +570,29 @@ export class ProviderLibrary implements ProviderLibraryService {
     return next
   }
 
-  private setHeldQueries(providerId: string, queries: ProviderEndpoints): void {
-    if (Object.keys(queries).length > 0) this.heldQueries.set(providerId, queries)
-    else this.heldQueries.delete(providerId)
+  private async writeProviderUpdate(
+    updated: StoredProvider,
+    queries?: HeldProviderQueries,
+  ): Promise<void> {
+    const { id } = updated
+    const previous = this.heldQueries.get(id) ?? {}
+    const changed = queries && !sameStringMap(previous, queries)
+    if (changed) {
+      await this.deps.saveHeldQueries?.(id, queries)
+      if (Object.keys(queries).length) updated.hasHeldQueries = true
+      else delete updated.hasHeldQueries
+    }
+    try {
+      await this.writeEntriesSnapshot(this.withEntry(id, updated))
+    } catch (error) {
+      if (changed) await this.deps.saveHeldQueries?.(id, previous)
+      throw error
+    }
+    this.entries.set(id, updated)
+    if (changed) {
+      if (Object.keys(queries).length) this.heldQueries.set(id, queries)
+      else this.heldQueries.delete(id)
+    }
   }
 
   private invalidateConnectionCache(providerId: string): void {
@@ -785,6 +826,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind,
       headers,
       ...(held ? { held } : {}),
+      ...(raw.hasHeldQueries === true ? { hasHeldQueries: true } : {}),
       ...(raw.waitingForKey === true ? { waitingForKey: true } : {}),
       ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
       currency: typeof raw.currency === 'string' ? raw.currency : null,
@@ -800,7 +842,19 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   /** Replaces in-memory provider API keys pushed from main/daemon encrypted store. */
-  setSecretKeys(keys: Readonly<Record<string, string>>, plainText = false): void {
+  setSecretKeys(
+    keys: Readonly<Record<string, string>>,
+    plainText = false,
+    providerQueries?: unknown,
+  ): void {
+    this.heldQueries.clear()
+    if (isRecord(providerQueries)) {
+      for (const [id, queries] of Object.entries(providerQueries)) {
+        if (!this.entries.get(id)?.hasHeldQueries || !isHeldProviderQueries(queries)) continue
+        this.heldQueries.set(id, { ...queries })
+        maskProviderSecretsInLogs({ endpoints: queries })
+      }
+    }
     const nextPlainText = Boolean(plainText)
     const nextKeys = new Map<string, string>()
     for (const [id, secret] of Object.entries(keys)) {
@@ -881,12 +935,15 @@ export class ProviderLibrary implements ProviderLibraryService {
     const keyOrigins = secret === null ? undefined : stored.held?.keyOrigins
     const preset = stored.presetId ? this.findPreset(stored.presetId) : null
     const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
-    const headersHeld = Object.keys(stored.held?.headers?.values ?? {}).some(
-      (name) => !activeHeaders.has(name.toLowerCase()),
+    const headersHeld = stored.held?.headers?.some((set) =>
+      Object.keys(set.values).some((name) => !activeHeaders.has(name.toLowerCase())),
     )
     return {
       id: stored.id,
-      name: providerNameMask(stored, { apiKey: this.secretKeys.get(stored.id) })(stored.name),
+      name: providerNameMask(stored, {
+        apiKey: this.secretKeys.get(stored.id),
+        endpoints: this.heldQueries.get(stored.id),
+      })(stored.name),
       icon: stored.icon,
       kind: isLocal && stored.kind !== 'plugin' ? 'local' : stored.kind,
       presetId: stored.presetId,
@@ -1292,20 +1349,26 @@ export class ProviderLibrary implements ProviderLibraryService {
         const retained = ([name, value]: [string, string]) =>
           current.headers[name] === value && isSensitiveProviderHeader(name, value)
         const moved = holdCredentials(
-          { ...current, headers: Object.fromEntries(rows.filter(retained)) },
+          {
+            ...current,
+            headers: sensitiveHeaders(current.headers),
+            retainedHeaders: Object.fromEntries(rows.filter(retained)),
+          },
           nextEndpoints,
           preset,
           current.vendorOrigins,
         )
         held = moved.held
-        nextHeaders = {
-          ...moved.headers,
-          ...Object.fromEntries(rows.filter((row) => !retained(row))),
-        }
+        const supplied = rows.filter((row) => !retained(row))
+        const replaced = new Set(supplied.map(([name]) => name.toLowerCase()))
+        nextHeaders = Object.fromEntries([
+          ...Object.entries(moved.headers).filter(([name]) => !replaced.has(name.toLowerCase())),
+          ...supplied,
+        ])
       }
       const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
       const authKindChanged = nextAuthKind !== current.authKind
-      const headersChanged = !sameHeaders(current.headers, nextHeaders)
+      const headersChanged = !sameStringMap(current.headers, nextHeaders)
       const connectionConfigChanged = endpointsChanged || authKindChanged || headersChanged
 
       const balanceSpec = resolveBalanceSpec(patch.balanceSpec, current.balanceSpec)
@@ -1356,9 +1419,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       })(updated.name)
       if (headersChanged || endpointsChanged || balanceSpecChanged)
         maskProviderSecretsInLogs(updated)
-      await this.writeEntriesSnapshot(this.withEntry(providerId, updated))
-      this.entries.set(providerId, updated)
-      if (movedQueries) this.setHeldQueries(providerId, movedQueries.queries)
+      await this.writeProviderUpdate(updated, movedQueries?.queries)
       if (connectionConfigChanged) {
         this.invalidateConnectionCache(providerId)
       }
@@ -1533,12 +1594,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.modelsCheckedAt.delete(providerId)
       this.inFlightModelRefresh.delete(providerId)
       this.configGeneration.delete(providerId)
-      this.heldQueries.delete(providerId)
       this.pendingRemovalNotify.add(providerId)
     }
 
     // Always clear any stored secret even if metadata was already missing.
-    await this.deps.saveSecretKey(providerId, null)
+    this.heldQueries.delete(providerId)
+    await this.deps.saveSecretKey(providerId, null, true)
     const prevSecret = this.secretKeys.get(providerId)
     this.secretKeys.delete(providerId)
     if (prevSecret) removeLogSecret(prevSecret)
@@ -1573,7 +1634,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       warning?: string
     }>(async () => {
       const current = this.entries.get(item.id)
-      const own = item.original ?? current
       const heldQueries = current && this.heldQueries.get(item.id)
       const name = providerNameMask(item, current, item.original, {
         apiKey: this.secretKeys.get(item.id),
@@ -1612,16 +1672,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       const preset = presetId ? this.findPreset(presetId) : null
       // Headers that hold keys never upload, so the ones here stay, though like the key only for
       // the addresses they were given for.
-      const ownHeaders = Object.entries(own?.headers ?? {}).filter(
-        ([k, v]) => v.trim() !== LEFT_OUT && isSensitiveProviderHeader(k, v),
-      )
       const known = current?.presetId === presetId ? (current.vendorOrigins ?? []) : []
       const vendorOrigins = [...new Set([...known, ...(item.presetOrigins ?? [])])]
       const { headers: keptHeaders, held } = holdCredentials(
         {
           // Nothing here says where a key that outlived its provider may go.
           endpoints: current?.endpoints ?? {},
-          headers: item.original ? {} : Object.fromEntries(ownHeaders),
+          headers: sensitiveHeaders(current?.headers ?? {}),
           held: current?.held,
         },
         endpoints,
@@ -1630,8 +1687,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       )
       const headers = {
         ...remoteSafeHeaders,
-        ...keptHeaders,
-        ...(item.original ? Object.fromEntries(ownHeaders) : {}),
+        ...(item.original ? sensitiveHeaders(item.original.headers) : keptHeaders),
       }
       const isLocal = isLocalEndpoints(endpoints)
       const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
@@ -1706,7 +1762,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         const connectionConfigChanged =
           !sameEndpoints(current.endpoints, endpoints) ||
           current.authKind !== authKind ||
-          !sameHeaders(current.headers, headers)
+          !sameStringMap(current.headers, headers)
 
         const updated: StoredProvider = {
           ...cloneProvider(current),
@@ -1740,9 +1796,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         clearChangedProbes(updated.status, current.endpoints, endpoints)
         maskProviderSecretsInLogs(updated)
-        await this.writeEntriesSnapshot(this.withEntry(item.id, updated))
-        this.entries.set(item.id, updated)
-        this.setHeldQueries(item.id, queries)
+        await this.writeProviderUpdate(updated, queries)
         if (connectionConfigChanged) {
           this.invalidateConnectionCache(item.id)
         }
@@ -1881,7 +1935,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         input.baseUrl !== undefined ||
         (input.endpoints !== undefined && !sameEndpoints(endpoints, existing.endpoints)) ||
         (input.authKind !== undefined && input.authKind !== existing.authKind) ||
-        (input.headers !== undefined && !sameHeaders(headers, existing.headers)) ||
+        (input.headers !== undefined && !sameStringMap(headers, existing.headers)) ||
         (input.apiKey !== undefined && apiKey !== storedApiKey)),
     )
     const overridesBalanceSpec = Boolean(

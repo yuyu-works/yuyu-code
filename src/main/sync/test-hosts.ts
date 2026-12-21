@@ -90,10 +90,13 @@ export async function host(
   const loadProviders = async (): Promise<ProviderLibrary> => {
     const providers = new ProviderLibrary({
       userDataPath: root,
-      saveSecretKey: (id, key) => keys.setProviderKey(id, key),
+      saveSecretKey: (id, key, removeProvider) =>
+        keys.setProviderKey(id, removeProvider ? { removeProvider } : key),
+      saveHeldQueries: (id, heldQueries) => keys.setProviderKey(id, { heldQueries }),
     } as ConstructorParameters<typeof ProviderLibrary>[0])
     await providers.load()
-    providers.setSecretKeys(keys.contentsForHost().providerKeys ?? {})
+    const { providerKeys, providerQueries } = keys.contentsForHost()
+    providers.setSecretKeys(providerKeys ?? {}, false, providerQueries)
     return providers
   }
   const keys = await MarketKeys.load({
@@ -101,7 +104,8 @@ export async function host(
     cipher: NO_SYSTEM_ENCRYPTION,
     plainTextAllowed: true,
     servers: () => computer.settings.get().marketplace.mcp,
-    changed: ({ providerKeys }) => providers.setSecretKeys(providerKeys ?? {}),
+    changed: ({ providerKeys, providerQueries }) =>
+      providers.setSecretKeys(providerKeys ?? {}, false, providerQueries),
     log: createLogger('test-hosts'),
   })
   let routines = await loadRoutines()

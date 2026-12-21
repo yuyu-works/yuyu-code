@@ -87,11 +87,15 @@ export function providerNameMask(...sources: unknown[]): (name: string) => strin
     if (!source || typeof source !== 'object') continue
     const provider = source as ProviderFields & {
       apiKey?: unknown
-      held?: { headers?: { values?: ProviderFields['headers'] } }
+      held?: {
+        headers?: { values?: ProviderFields['headers'] } | { values?: ProviderFields['headers'] }[]
+      }
     }
     if (typeof provider.apiKey === 'string') secrets.add(provider.apiKey)
     for (const secret of providerSecrets(provider, true)) secrets.add(secret)
-    collectHeaders(secrets, provider.held?.headers?.values, true)
+    const held = provider.held?.headers
+    for (const set of Array.isArray(held) ? held : [held])
+      collectHeaders(secrets, set?.values, true)
   }
   secrets.delete('')
   secrets.delete(LEFT_OUT)
