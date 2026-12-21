@@ -2,11 +2,16 @@ package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.system.KeepAliveStateMachine
 import com.anzhiyu.yuyucode.android.system.KeepAliveSyncAction
+import com.anzhiyu.yuyucode.android.system.LiveUpdatePhase
+import com.anzhiyu.yuyucode.android.system.LiveUpdateState
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.android.system.buildLiveUpdateContent
 import com.anzhiyu.yuyucode.android.ui.artifacts.sharingFailureText
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.home.formatAbnormalTurnLine
 import com.anzhiyu.yuyucode.android.ui.main.formatOfflineSeen
 import com.anzhiyu.yuyucode.android.ui.marketplace.formatIsoShortDate
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAgentFormat
 import com.anzhiyu.yuyucode.android.ui.overview.localizedInboxOutcomeLabel
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopFailure
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSessionUiState
@@ -21,6 +26,9 @@ import com.anzhiyu.yuyucode.android.ui.session.formatRoutineBannerTime
 import com.anzhiyu.yuyucode.android.ui.session.localizeTurnFailedTitle
 import com.anzhiyu.yuyucode.android.ui.session.localizedHoldReason
 import com.anzhiyu.yuyucode.android.ui.settings.whatsNewHighlights
+import com.anzhiyu.yuyucode.android.ui.usage.shortWindowLabel
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -362,6 +370,35 @@ class AndroidI18nMappingsAndSyncTest {
         assertEquals("Allow this edit", localizedPermissionOptionLabel(allowEdit.copy(name = "允许这次修改")))
     }
 
+    @Test
+    fun `S-05 distinguishes reject Deny, keep planning, long deny, and unrecognized names`() {
+        val plainDeny = PendingPermission.Option("reject", "Deny", PermissionKind.REJECT_ONCE)
+        val chineseDeny = PendingPermission.Option("reject", "拒绝", PermissionKind.REJECT_ONCE)
+        val declineDeny = PendingPermission.Option("reject", "Decline", PermissionKind.REJECT_ONCE)
+        val keepPlanning = PendingPermission.Option("reject", "Keep planning", PermissionKind.REJECT_ONCE, note = true)
+        val longDeny = PendingPermission.Option("reject", "Deny, and say what to do instead", PermissionKind.REJECT_ONCE)
+        val longDenyZh = PendingPermission.Option("reject", "拒绝，并说明该怎么做", PermissionKind.REJECT_ONCE)
+        val customReject = PendingPermission.Option("reject", "Skip this step", PermissionKind.REJECT_ONCE)
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("拒绝", localizedPermissionOptionLabel(plainDeny))
+        assertEquals("拒绝", localizedPermissionOptionLabel(chineseDeny))
+        assertEquals("拒绝", localizedPermissionOptionLabel(declineDeny))
+        assertEquals("继续规划", localizedPermissionOptionLabel(keepPlanning))
+        assertEquals("拒绝，并说明该怎么做", localizedPermissionOptionLabel(longDeny))
+        assertEquals("拒绝，并说明该怎么做", localizedPermissionOptionLabel(longDenyZh))
+        assertEquals("Skip this step", localizedPermissionOptionLabel(customReject))
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals("Deny", localizedPermissionOptionLabel(plainDeny))
+        assertEquals("Deny", localizedPermissionOptionLabel(chineseDeny))
+        assertEquals("Deny", localizedPermissionOptionLabel(declineDeny))
+        assertEquals("Keep planning", localizedPermissionOptionLabel(keepPlanning))
+        assertEquals("Deny, and say what to do instead", localizedPermissionOptionLabel(longDeny))
+        assertEquals("Deny, and say what to do instead", localizedPermissionOptionLabel(longDenyZh))
+        assertEquals("Skip this step", localizedPermissionOptionLabel(customReject))
+    }
+
     // ---- S-09: Plan limit window labels ----
 
     @Test
@@ -385,6 +422,89 @@ class AndroidI18nMappingsAndSyncTest {
         YuyuStrings.currentLocale = "en"
         assertEquals("Weekly · Sonnet", localizedPlanLimitLabel("Weekly · Sonnet"))
         assertEquals("Extra usage", localizedPlanLimitLabel("Extra usage"))
+    }
+
+    @Test
+    fun `S-09 localizes plan limit labels in usageWarningTag, formatAbnormalTurnLine, UsageScreen, and LiveUpdates`() {
+        YuyuStrings.currentLocale = "zh-CN"
+
+        val agent5h = AgentStatus(
+            id = "claude-code",
+            name = "Claude Code",
+            state = "ready",
+            limits = listOf(PlanLimit(window = "five_hour", label = "5-hour", usedPercent = 85.0)),
+        )
+        assertEquals("5 小时 85%" to false, NewSessionAgentFormat.usageWarningTag(agent5h))
+
+        val agentWeekly = AgentStatus(
+            id = "codex",
+            name = "Codex",
+            state = "ready",
+            limits = listOf(PlanLimit(window = "seven_day", label = "Weekly", usedPercent = 96.0)),
+        )
+        assertEquals("每周 96%" to true, NewSessionAgentFormat.usageWarningTag(agentWeekly))
+
+        val nowMs = 1_767_225_600_000L
+        val abnormal5h = formatAbnormalTurnLine(
+            lastTurn = LastTurn(
+                reason = LastTurn.Reason.LIMIT,
+                endedAt = nowMs.toDouble(),
+                limit = LastTurn.Limit(window = "five_hour", label = "5-hour", account = "claude"),
+            ),
+            nowMs = nowMs,
+            zoneId = ZoneOffset.UTC,
+        )
+        assertTrue(abnormal5h != null && abnormal5h.second)
+        assertTrue(abnormal5h!!.first.contains("5 小时"), "Expected Chinese 5-hour label, got: ${abnormal5h.first}")
+        assertFalse(abnormal5h.first.contains("5-hour"), "Leaked raw English label: ${abnormal5h.first}")
+
+        val abnormalWeekly = formatAbnormalTurnLine(
+            lastTurn = LastTurn(
+                reason = LastTurn.Reason.LIMIT,
+                endedAt = nowMs.toDouble(),
+                limit = LastTurn.Limit(
+                    window = "seven_day",
+                    label = "Weekly",
+                    account = "codex",
+                    resetsAt = (nowMs + 3_600_000L).toDouble(),
+                ),
+            ),
+            nowMs = nowMs,
+            zoneId = ZoneOffset.UTC,
+        )
+        assertTrue(abnormalWeekly != null && abnormalWeekly.second)
+        assertTrue(abnormalWeekly!!.first.contains("每周"), "Expected Chinese Weekly label, got: ${abnormalWeekly.first}")
+        assertFalse(abnormalWeekly.first.contains("Weekly"), "Leaked raw English label: ${abnormalWeekly.first}")
+
+        assertEquals(
+            "每周",
+            shortWindowLabel(PlanLimit(window = "custom_weekly", label = "Weekly · Sonnet"), isZh = true),
+        )
+
+        val live5h = buildLiveUpdateContent(
+            state = LiveUpdateState(
+                phase = LiveUpdatePhase.ERROR,
+                leadTitle = "Build",
+                leadHostName = "Mac",
+                limitLabel = "5-hour",
+                limitResetsAtMs = nowMs + 600_000L,
+            ),
+            nowMs = nowMs,
+        )
+        assertTrue(live5h.body.contains("5 小时"), "Expected Chinese 5-hour label in LiveUpdate, got: ${live5h.body}")
+        assertFalse(live5h.body.contains("5-hour"), "Leaked raw English label in LiveUpdate: ${live5h.body}")
+
+        val liveWeekly = buildLiveUpdateContent(
+            state = LiveUpdateState(
+                phase = LiveUpdatePhase.ERROR,
+                leadTitle = "Build",
+                leadHostName = "Mac",
+                limitLabel = "Weekly",
+            ),
+            nowMs = nowMs,
+        )
+        assertTrue(liveWeekly.body.contains("每周"), "Expected Chinese Weekly label in LiveUpdate, got: ${liveWeekly.body}")
+        assertFalse(liveWeekly.body.contains("Weekly"), "Leaked raw English label in LiveUpdate: ${liveWeekly.body}")
     }
 
     // ---- S-10: Marketplace holdReason codes ----

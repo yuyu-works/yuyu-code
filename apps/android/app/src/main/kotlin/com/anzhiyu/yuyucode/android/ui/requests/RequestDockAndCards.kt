@@ -3692,10 +3692,19 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
             return YuyuStrings.t("Allow once")
         }
         "reject" -> {
-            if (lowered == "keep planning" || lowered == "no, keep planning" || trimmed == "继续规划" || trimmed == "否，继续规划") {
-                return localizedPermissionFallback("Keep planning", "继续规划")
+            return when {
+                lowered == "keep planning" || lowered == "no, keep planning" ||
+                    trimmed == "继续规划" || trimmed == "否，继续规划" ->
+                    localizedPermissionFallback("Keep planning", "继续规划")
+                lowered == "deny, and say what to do instead" ||
+                    lowered == "stop and tell it what to do instead" ||
+                    trimmed == "拒绝，并说明该怎么做" ->
+                    localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
+                lowered in setOf("", "deny", "reject", "decline", "no", "reject once", "deny once") ||
+                    trimmed == "拒绝" ->
+                    YuyuStrings.t("Deny")
+                else -> trimmed
             }
-            return localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
         }
         "other" -> return YuyuStrings.t("Something else")
     }

@@ -93,6 +93,7 @@ import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.ConcentricLimitRings
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -4123,7 +4124,7 @@ private fun PlanWindowDetailRow(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = window.limit.label.ifBlank { shortWindowLabel(window.limit, isZh) },
+                    text = localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
                     style = YuyuType.rowTitle,
                     color = colors.ink,
                     maxLines = 1,
@@ -4949,7 +4950,7 @@ internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
         trU(isZh, "Monthly", "月度")
     limit.window == "annual" ->
         trU(isZh, "Annual", "年度")
-    else -> limit.label.substringBefore(" · ").ifBlank { limit.window }
+    else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
 }
 
 private fun formatResetShort(resetsAtMs: Double, nowMs: Double, isZh: Boolean): String {
