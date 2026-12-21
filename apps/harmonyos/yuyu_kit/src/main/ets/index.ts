@@ -82,6 +82,7 @@ export * from './model/UpdatesModels';
 export * from './model/AppUpdateModel';
 export * from './model/HostFolderPath';
 export * from './model/HostAdminModels';
+export * from './model/CodexDeviceSignIn';
 export * from './model/AgentProviderModels';
 export * from './model/ThemePackage';
 export * from './model/RemoteFilesSyncModels';

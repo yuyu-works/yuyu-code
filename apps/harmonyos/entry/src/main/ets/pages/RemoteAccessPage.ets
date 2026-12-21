@@ -1590,7 +1590,10 @@ export struct RemoteAccessPage {
                     .fontColor(this.palette.ink3)
                     .width('100%');
                   Row({ space: 8 }) {
-                    TextInput({ text: this.directPortDraft, placeholder: '0 (auto)' })
+                    TextInput({
+                      text: this.directPortDraft,
+                      placeholder: this.strings.language === 'zh-CN' ? '0（自动）' : '0 (auto)',
+                    })
                       .type(InputType.Number)
                       .height(38)
                       .layoutWeight(1)
