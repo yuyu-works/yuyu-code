@@ -5,7 +5,7 @@
 // do the relay's program and the daemon's command (`yuyu pair` for `kettu pair`).
 //
 // Most of the text lives in bilingual TypeScript tables under entry/src/main/ets/theme/*Strings.ets,
-// plus the four HarmonyOS element/string.json resource files.
+// plus the six HarmonyOS element/string.json resource files.
 //
 // These files are upstream's with this run over them: sync-upstream.mjs takes upstream's on every
 // sync and runs it again, so a change belongs in these rules, not in the files.
@@ -22,8 +22,10 @@ export const HARMONYOS = fileURLToPath(new URL('../../apps/harmonyos/', import.m
 
 const RESOURCES = [
   ['AppScope/resources/base/element/string.json', false],
+  ['AppScope/resources/en_US/element/string.json', false],
   ['AppScope/resources/zh_CN/element/string.json', true],
   ['entry/src/main/resources/base/element/string.json', false],
+  ['entry/src/main/resources/en_US/element/string.json', false],
   ['entry/src/main/resources/zh_CN/element/string.json', true],
 ]
 

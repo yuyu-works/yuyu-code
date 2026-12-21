@@ -1,5 +1,5 @@
 // Native HarmonyOS self-update store: queries the official HarmonyOS release manifest first and
-// falls back to GitHub Releases (`KettuAI/harmonyos`), enforcing a persisted cooldown for automatic
+// falls back to GitHub Releases (`yuyu-works/yuyu-code`), enforcing a persisted cooldown for automatic
 // startup/About checks and publishing immutable snapshots into AppStorage.
 
 import { deviceInfo } from '@kit.BasicServicesKit';
