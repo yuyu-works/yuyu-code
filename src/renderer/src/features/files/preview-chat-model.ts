@@ -1,13 +1,16 @@
 // Pure view-model and prompt-formatting helpers for the fullscreen preview floating chat.
 
+import { LOCALES } from '@shared/locale'
 import {
   entryTextLineage,
+  localizeTurnFailedTitle,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
   type UserContent,
 } from '@shared/thread'
 import { QUOTE_LIMIT } from '@renderer/features/session/entries/quote-block'
+import { i18n } from '@renderer/lib/i18n'
 import {
   MAX_PREVIEW_CHAT_HEIGHT,
   MIN_PREVIEW_CHAT_HEIGHT,
@@ -37,6 +40,8 @@ export type PreviewChatFeedItem =
 
 const DEFAULT_RECENT_LIMIT = 24
 const SUMMARY_MAX_CHARS = 120
+// Match only the built-in headings, including ones saved in a previous language.
+const TURN_FAILURE_TITLES = LOCALES.map((lng) => i18n.t('yuyu:turnFailure.generic', { lng }))
 
 /** Formats the compact chip label shown inside the floating chat input (e.g. `reconnect.ts:42-46`). */
 export function formatContextChipLabel(ctx: PreviewChatContext): string {
@@ -162,6 +167,7 @@ function plainSummaryLine(markdown: string): string | null {
 export function extractRecentChatItems(
   state: ThreadState | null | undefined,
   limit = DEFAULT_RECENT_LIMIT,
+  turnFailureTitle = i18n.t('yuyu:turnFailure.generic'),
 ): PreviewChatFeedItem[] {
   if (!state || state.order.length === 0) return []
   const items: PreviewChatFeedItem[] = []
@@ -203,7 +209,7 @@ export function extractRecentChatItems(
         kind: 'notice',
         id: entry.id,
         severity: entry.severity,
-        title: entry.title,
+        title: localizeTurnFailedTitle(entry, TURN_FAILURE_TITLES, turnFailureTitle),
         description: entry.description,
       })
     }
