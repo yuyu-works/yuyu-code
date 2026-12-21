@@ -61,8 +61,10 @@ import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.DraftPageRef
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
 import com.anzhiyu.yuyucode.kit.model.LastRequest
+import com.anzhiyu.yuyucode.kit.model.OptimisticQueueOrder
 import com.anzhiyu.yuyucode.kit.model.OptimisticSendTracker
 import com.anzhiyu.yuyucode.kit.model.OutputSpeed
+import com.anzhiyu.yuyucode.kit.model.Patch
 import com.anzhiyu.yuyucode.kit.model.PatchBatch
 import com.anzhiyu.yuyucode.kit.model.PastedText
 import com.anzhiyu.yuyucode.kit.model.PlanEntry
@@ -70,8 +72,10 @@ import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import com.anzhiyu.yuyucode.kit.model.PromptCacheDrop
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestionState
+import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
+import com.anzhiyu.yuyucode.kit.model.resolveDisplayedQueue
 import com.anzhiyu.yuyucode.kit.model.RewoundView
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SentMark
@@ -349,6 +353,8 @@ data class SessionUiState(
     val answers: SessionAnswers = SessionAnswers(),
     /** Queued prompt id currently in flight for `sessions.sendNow`, preventing duplicate taps. */
     val sendingQueuedPromptId: String? = null,
+    /** Optimistic queued prompt order while a `sessions.moveQueued` request settles. */
+    val optimisticQueueOrder: OptimisticQueueOrder? = null,
     /** True while `sessions.rewind` is in flight, preventing duplicate edit-from-here requests. */
     val rewinding: Boolean = false,
     /** True while `sessions.putBack` is in flight, disabling the Put back button. */
@@ -479,7 +485,10 @@ data class SessionUiState(
 
     /** 当前会话中待发送排队消息列表。 */
     val queuedPrompts: List<QueuedPrompt>
-        get() = sessionView?.queue ?: emptyList()
+        get() = resolveDisplayedQueue(
+            hostQueue = sessionView?.queue ?: emptyList(),
+            optimistic = optimisticQueueOrder,
+        )
 
     /** 当前会话上下文使用量。 */
     val sessionUsage: SessionUsage?
@@ -511,14 +520,28 @@ data class SessionUiState(
         get() = olderCursor != null
 
     /** 返回同步了最新线程修订号与不可变条目快照的新 UI 状态。 */
-    internal fun withThread(next: ThreadState?): SessionUiState = copy(
-        thread = next,
-        threadRevision = next?.revision ?: 0L,
-        entries = next?.entries ?: emptyList(),
-        sessionView = next?.session,
-        olderCursor = next?.older,
-        snapshotPlanEntry = next?.planEntry,
-    )
+    internal fun withThread(
+        next: ThreadState?,
+        clearOptimisticQueue: Boolean = false,
+    ): SessionUiState {
+        val nextSession = next?.session
+        val nextHostQueueIds = nextSession?.queue?.map { it.id } ?: emptyList()
+        val sameSession = nextSession != null && (sessionView == null || nextSession.id == sessionView.id)
+        val retainedOptimisticQueue = if (clearOptimisticQueue || !sameSession) {
+            null
+        } else {
+            optimisticQueueOrder?.takeIf { opt -> nextHostQueueIds == opt.baseHostIds }
+        }
+        return copy(
+            thread = next,
+            threadRevision = next?.revision ?: 0L,
+            entries = next?.entries ?: emptyList(),
+            sessionView = nextSession,
+            olderCursor = next?.older,
+            snapshotPlanEntry = next?.planEntry,
+            optimisticQueueOrder = retainedOptimisticQueue,
+        )
+    }
 
     /** Every request in the session that waits for an answer, workflow suggestions included. */
     val waitingRequests: List<ThreadRequest>
@@ -667,6 +690,9 @@ class SessionModel(
     private var lastAttachEarlyMs: Long = 0L
     /** Serializes `sessions.setConfigOption` calls so model switches settle before speed/effort updates. */
     private val configOptionMutex = Mutex()
+    /** Serializes `sessions.moveQueued` requests so rapid reorders apply in order. */
+    private val queueReorderMutex = Mutex()
+    private val queueReorderSeq = AtomicLong(0L)
     /** 本地乐观发送气泡状态追踪器，等待主机真实回声原位无感替换。 */
     private val optimistic = OptimisticSendTracker()
     /** 客户端观测的工具调用执行起止时间追踪器，用于运行中卡片实时耗时展示。 */
@@ -1123,9 +1149,19 @@ class SessionModel(
         Traces.section(Traces.APPLY_PATCHES) {
             runCatching {
                 cur.apply(batches, partial = cur.older != null)
+                val queueTouched = batches.any { batch ->
+                    batch.patches.any { patch ->
+                        patch is Patch.ThreadReset ||
+                            (patch is Patch.SessionUpdate && "queue" in patch.changes)
+                    }
+                }
                 val settled = optimistic.onPatchesApplied(cur, batches, host.ownDeviceId)
                 toolTimes.observe(cur, nowMs())
-                _state.update { syncWorkflowSuggestions(syncSuggestion(it.withThread(cur))) }
+                _state.update {
+                    syncWorkflowSuggestions(
+                        syncSuggestion(it.withThread(cur, clearOptimisticQueue = queueTouched)),
+                    )
+                }
                 settleSends(settled)
                 host.cacheThread(cur)
             }.onFailure {
@@ -1308,7 +1344,7 @@ class SessionModel(
                 _state.update { cur ->
                     syncWorkflowSuggestions(
                         syncSuggestion(
-                            cur.withThread(thread).copy(
+                            cur.withThread(thread, clearOptimisticQueue = true).copy(
                                 isThreadLive = hasLiveThread,
                                 summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                 loading = false,
@@ -2628,7 +2664,7 @@ class SessionModel(
                         toolTimes.observe(next, nowMs())
                         _state.update { cur ->
                             syncSuggestion(
-                                cur.withThread(next).copy(
+                                cur.withThread(next, clearOptimisticQueue = true).copy(
                                     isThreadLive = true,
                                     summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                     pendingConfigPicks = prunePending(cur.pendingConfigPicks),
@@ -3127,6 +3163,60 @@ class SessionModel(
         scope.launch {
             runCatching { host.client.resumeQueue(ref.sessionId) }
                 .onFailure { host.reportActionError(it.message) }
+        }
+    }
+
+    /**
+     * Reorders a queued prompt optimistically and sends `sessions.moveQueued` to the host.
+     * Any subsequent host-pushed queue update supersedes the optimistic order; `moved = false`
+     * settles quietly back to the host queue without surfacing an error.
+     */
+    fun moveQueuedPrompt(plan: QueueMovePlan) {
+        if (!host.state.value.supportsQueueReorder) return
+        val hostQueueIds = _state.value.sessionView?.queue?.map { it.id } ?: return
+        if (hostQueueIds.size <= 1) return
+        val seq = queueReorderSeq.incrementAndGet()
+        val optimistic = OptimisticQueueOrder(
+            baseHostIds = hostQueueIds,
+            orderedIds = plan.reordered.map { it.id },
+            requestSeq = seq,
+        )
+        _state.update { it.copy(optimisticQueueOrder = optimistic) }
+        scope.launch {
+            queueReorderMutex.withLock {
+                val outcome = runCatching {
+                    host.client.moveQueued(
+                        sessionId = ref.sessionId,
+                        itemId = plan.itemId,
+                        beforeItemId = plan.beforeItemId,
+                    )
+                }
+                outcome.onSuccess {
+                    // Flush any buffered host queue patch before clearing our optimistic override.
+                    // Always clear on completion (whether moved=true or moved=false) so an old
+                    // optimistic order can never resurrect if the queue later returns to baseHostIds.
+                    flushPendingPatches(triggerReloadOnFailure = false)
+                    _state.update { cur ->
+                        if (cur.optimisticQueueOrder?.requestSeq == seq) {
+                            cur.copy(optimisticQueueOrder = null)
+                        } else {
+                            cur
+                        }
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _state.update { cur ->
+                        if (cur.optimisticQueueOrder?.requestSeq == seq) {
+                            cur.copy(optimisticQueueOrder = null)
+                        } else {
+                            cur
+                        }
+                    }
+                    host.reportActionError(
+                        err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Action failed"),
+                    )
+                }
+            }
         }
     }
 

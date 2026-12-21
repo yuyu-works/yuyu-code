@@ -953,6 +953,7 @@ fun ComposerTray(
                 expanded = queuePresentation.expanded,
                 imeVisible = imeVisible,
                 sendingPromptId = sessionState.sendingQueuedPromptId,
+                supportsQueueReorder = hostState.supportsQueueReorder,
                 ownDeviceName = hostState.deviceName,
                 sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
                 onToggleExpanded = { queuePresentation = queuePresentation.toggle() },
@@ -961,6 +962,7 @@ fun ComposerTray(
                 onSendNow = { sessionModel.sendQueuedNow(it) },
                 onEditPrompt = { sessionModel.editQueuedPrompt(it) },
                 onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
+                onReorderPrompt = { sessionModel.moveQueuedPrompt(it) },
             )
         }
 

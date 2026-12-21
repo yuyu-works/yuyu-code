@@ -247,6 +247,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
+import com.anzhiyu.yuyucode.kit.remote.QUEUE_REORDER_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
 import com.anzhiyu.yuyucode.kit.remote.RelayPolicy
@@ -307,6 +308,8 @@ data class HostUiState(
     val retryAttempt: Int = 0,
     val retryUntilMs: Long = 0L,
     val terminalAllowed: Boolean = false,
+    /** Whether the connected host advertises `queue-reorder` in welcome features. */
+    val supportsQueueReorder: Boolean = false,
     val updateReadyVersion: String? = null,
     /** 主机 `host.info` 详情与能力标记（含 `updates`、`remoteUpdateFlow` 等）。 */
     val hostDetails: HostDetails? = null,
@@ -1071,6 +1074,7 @@ class HostModel(
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
+            supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -1622,6 +1626,10 @@ class HostModel(
                 if (SESSION_LIST_DELTA_FEATURE !in msg.features) {
                     sessionsRevision = null
                 }
+                val canReorder = QUEUE_REORDER_FEATURE in msg.features
+                _state.update { cur ->
+                    if (cur.supportsQueueReorder == canReorder) cur else cur.copy(supportsQueueReorder = canReorder)
+                }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
             is ChannelMessage.TerminalsRestarted -> {
@@ -1659,6 +1667,7 @@ class HostModel(
                     sessionOutputsCache.clear()
                     _state.update {
                         it.copy(
+                            supportsQueueReorder = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             sshServers = emptyList(),

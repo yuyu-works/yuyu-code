@@ -633,6 +633,10 @@ function brandTable(source) {
     ['Peer-to-peer connection failed. Try again.', '点对点连接失败，请重试。'],
     // Accessibility action for opening an attached composer image in the full-screen viewer.
     ['Open picture', '打开图片'],
+    // Queued message reorder menu and TalkBack announcement copy.
+    ['Drag to reorder', '拖动调整顺序'],
+    ['Move to front', '移到最前'],
+    ['Moved to position %lld', '已移到第 %lld 条'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
