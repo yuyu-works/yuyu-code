@@ -12723,7 +12723,9 @@ export class AgentManager {
     const folderArgs = this.folderArgs(slot)
     if (folderArgs.length > 0) Object.assign(folderEnv, slot.def.addedEnv)
     // An added agent that signs in only with its key offers none of the agent's own methods.
-    const declared = signsInWithKeyOnly(agentId) ? [] : (init?.authMethods ?? [])
+    // DevEco Code 0.2.6 advertises OpenCode's login. Only run the DevEco CLI's own command.
+    const declared =
+      signsInWithKeyOnly(agentId) || slot.def.id === 'deveco' ? [] : (init?.authMethods ?? [])
     // Mistral Vibe offers its browser sign-in twice, under one name, once the client takes its page.
     const delegates = declared.some((method) => method.id === DELEGATED_SIGN_IN)
     const shown = declared.filter(
@@ -12804,7 +12806,8 @@ export class AgentManager {
           command: formatCommand(
             {
               command: display.command,
-              args: [...login.args],
+              // On Windows an npm shim can resolve to Node followed by its entry script.
+              args: [...this.launchBaseArgs(slot, display), ...login.args],
               env: { ...display.env, ...folderEnv },
             },
             platform,

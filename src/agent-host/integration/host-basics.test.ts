@@ -342,6 +342,66 @@ describe('model-refresh', () => {
   })
 })
 
+it('runs DevEco sessions independently and offers only its own terminal login', async () => {
+  const host = await startTestHost({
+    fakeThroughRouter: { agentIds: ['deveco'], oneSession: true },
+    protocols: { deveco: 'acp-folders' },
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'build,goal,plan', FAKE_AGENT_NAMED_LOGIN: 'opencode' },
+  })
+  try {
+    const window = host.connect()
+    const open = async () => {
+      const { id } = await window.request('sessions.create', {
+        agentId: 'deveco',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await window.untilStatus(id, 'ready')
+      return id
+    }
+    const first = await open()
+    const second = await open()
+    const option = (id: string, key: string) =>
+      window.thread(id).session.config.find((item) => item.id === key)
+    expect(option(first, 'mode')?.choices?.map((item) => item.value)).toEqual(
+      expect.arrayContaining(['build', 'goal', 'plan']),
+    )
+    for (const [optionId, value] of [
+      ['mode', 'plan'],
+      ['model', 'deep'],
+    ] as const) {
+      await window.request('sessions.setConfigOption', { sessionId: first, optionId, value })
+      await window.until(() => option(first, optionId)?.value === value)
+      expect(option(second, optionId)?.value).not.toBe(value)
+    }
+    await window.request('sessions.prompt', {
+      sessionId: first,
+      content: [{ type: 'text', text: '/permission' }],
+    })
+    await window.until(() => window.summary(first)?.permissionCount === 1)
+    expect(window.summary(second)?.permissionCount).toBe(0)
+    const { entries } = await window.request('sessions.requests', { sessionId: first })
+    const request = entries[0]
+    if (request?.kind !== 'tool' || !request.permission) throw new Error('No request')
+    await window.request('permissions.respond', {
+      sessionId: first,
+      requestId: request.permission.requestId,
+      optionId: 'reject-once',
+    })
+    await window.untilStatus(first, 'ready')
+    const agents = await window.request('agents.list', undefined)
+    expect(agents.find((agent) => agent.id === 'deveco')?.authMethods).toEqual([
+      expect.objectContaining({
+        id: 'deveco-login',
+        type: 'terminal',
+        command: expect.stringMatching(/auth login$/),
+      }),
+    ])
+  } finally {
+    await host.stop()
+  }
+})
+
 describe('openclaw', () => {
   it('starts through the fake ACP bridge and exposes its model and mode choices', async () => {
     const host = await startTestHost({ fakeAs: ['openclaw'] })

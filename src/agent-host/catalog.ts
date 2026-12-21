@@ -33,6 +33,7 @@ import { CORUST_AGENT } from './agents/corust-agent'
 import { CROW_CLI } from './agents/crow-cli'
 import { DEEPAGENTS } from './agents/deepagents'
 import { DEEPSEEK } from './agents/deepseek'
+import { DEVECO, supportsDevEco } from './agents/deveco'
 import { DEVIN } from './agents/devin'
 import { DIMCODE } from './agents/dimcode'
 import { DIRAC } from './agents/dirac'
@@ -351,6 +352,7 @@ export {
   CROW_CLI,
   DEEPAGENTS,
   DEEPSEEK,
+  DEVECO,
   DEVIN,
   DIMCODE,
   DIRAC,
@@ -389,7 +391,10 @@ export {
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
-export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
+export function buildCatalog(
+  fakeAgentPath: string | null,
+  platform: Platform = process.platform,
+): AgentDefinition[] {
   const catalog = [
     CLAUDE_CODE,
     CODEX,
@@ -428,6 +433,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     CODEWHALE,
     HARN,
     KIMCHI,
+    supportsDevEco(platform) ? { ...DEVECO, installs: { npm: '@deveco/deveco-code' } } : DEVECO,
     DEVIN,
     CORTEX_CODE,
     CORUST_AGENT,
@@ -1211,6 +1217,7 @@ function nodeMissing(
  * install of its command when Kettu runs its version.
  */
 export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Promise<Detection> {
+  if (def.id === 'deveco' && !supportsDevEco(ctx.platform)) return noVersion(def)
   const { launch } = def
   const chosen = ctx.binaryOverride
   if (chosen && (launch.kind === 'package' || launch.kind === 'uvx')) {

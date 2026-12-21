@@ -1,6 +1,7 @@
 // ACP over the stdio of the agent's process: the driver of every agent that speaks ACP.
 // Negotiates ACP v2 automatically and falls back to ACP v1 for v1-only agents.
 
+import { randomBytes } from 'node:crypto'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
@@ -86,7 +87,19 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         command: context.spec.command,
         args,
         ...(cwd ? { cwd } : {}),
-        env: launchEnv,
+        // DevEco's ACP command also opens an HTTP listener. Its client and server have
+        // different username defaults. Give both the same private credentials at spawn only.
+        env:
+          context.def.id === 'deveco'
+            ? mergeEnv(
+                launchEnv,
+                {
+                  DEVECO_SERVER_USERNAME: 'deveco',
+                  DEVECO_SERVER_PASSWORD: randomBytes(32).toString('hex'),
+                },
+                platform,
+              )
+            : launchEnv,
         ...(signal ? { signal } : {}),
         serves,
       })

@@ -6075,6 +6075,20 @@ export class AcpConnection implements AgentConnection {
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
+    // DevEco Code 0.2.6 accepts session/new even with no usable model. Do not let this
+    // placeholder count as a successful sign-in or leave a session worker running.
+    if (
+      this.hooks.agentId === 'deveco' &&
+      config.some(
+        (option) =>
+          option.category === 'model' &&
+          option.value === 'unknown/unknown' &&
+          !option.choices?.length,
+      )
+    ) {
+      if (this.canCloseSession) await this.closeSession(sessionId).catch(() => {})
+      throw new AgentRequestError('agent_error', t('deveco.noModel'))
+    }
     if (options.hidden) return config
     const launch = options.providerLaunch
     const required = launch?.acpModel?.trim()
