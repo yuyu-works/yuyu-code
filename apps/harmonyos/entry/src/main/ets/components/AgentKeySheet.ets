@@ -14,6 +14,8 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct AgentKeySheet {
@@ -38,7 +40,7 @@ export struct AgentKeySheet {
       await this.onSave(clean);
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to save key';
+      this.errorText = rpcFailureWords(err, this.language, yuyuUiCopy(this.language).saveKeyFailed);
     } finally {
       this.saving = false;
     }
@@ -247,7 +249,7 @@ export struct AddCustomAgentSheet {
       await this.onAdd(cleanName, cleanCmd, args, this.selectedColor);
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to add agent';
+      this.errorText = rpcFailureWords(err, this.language, yuyuUiCopy(this.language).addAgentFailed);
     } finally {
       this.saving = false;
     }

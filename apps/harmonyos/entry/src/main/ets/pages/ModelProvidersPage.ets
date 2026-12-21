@@ -47,6 +47,7 @@ import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 const WIZARD_CATEGORIES: ProviderCategory[] = ['builtin', 'aggregator', 'local'];
 
@@ -1172,7 +1173,7 @@ export struct ModelProvidersPage {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
 
-              Button(formatProviderContextTokens(m.contextWindow) || 'Ctx')
+              Button(formatProviderContextTokens(m.contextWindow) || yuyuUiCopy(this.lang).providerContextShort)
                 .fontSize(scaledFont(11.5, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)

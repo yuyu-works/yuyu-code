@@ -180,7 +180,7 @@ export struct DeviceViewerPage {
 
   private resolvedHostName(): string {
     if (this.hostName.length > 0) return this.hostName;
-    return this.store.hostById(this.hostId)?.name ?? 'Mac';
+    return this.store.hostById(this.hostId)?.name ?? this.copy().computerTitle;
   }
 
   private toggleRecording(): void {
