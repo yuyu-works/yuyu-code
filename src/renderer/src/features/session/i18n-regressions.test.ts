@@ -2,14 +2,17 @@ import { createElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PortRequestError } from '@shared/port-rpc'
 import {
   MAX_PROJECT_SCRIPTS,
   PROJECT_SCRIPT_COMMAND_MAX,
   PROJECT_SCRIPT_NAME_MAX,
   type ProjectScriptErrorCode,
 } from '@shared/project-scripts'
+import type { SshAuditRecord } from '@shared/ssh-vault'
 import type { SshAccessEntry } from '@shared/thread'
 import { ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
+import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import { SshAccessCard } from '@renderer/features/session/entries/ssh-access-entry'
 import { GenUiNodeView } from '@renderer/features/session/genui/genui-nodes'
@@ -21,6 +24,7 @@ import {
 import { CustomModelOptionButton } from '@renderer/features/session/new-session/agent-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { SessionWorkspacePopoverContent } from '@renderer/features/session/session-workspace-chip'
+import { SshAuditRecordRow } from '@renderer/features/settings/ssh-servers/ssh-audit-page'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { projectScriptErrorDescriptor, upsertProjectScript } from '@renderer/lib/workspace-popover'
 import {
@@ -394,6 +398,57 @@ describe('renderer i18n regressions', () => {
       if (language === 'zh-CN') {
         expect(html).not.toContain('Unexpected error')
       }
+    },
+  )
+
+  it.each([
+    ['en', 'Production'],
+    ['zh-CN', '生产'],
+  ] as const)('localizes the production tier badge in SSH audit rows in %s', (language, badge) => {
+    applyLanguage(language)
+    const record: SshAuditRecord = {
+      id: 'audit-1',
+      timestamp: 1_766_300_000_000,
+      hostName: 'Mac Studio',
+      sessionId: 's-1',
+      agentName: 'Codex',
+      action: 'exec',
+      servers: ['api-prod-1'],
+      tier: 'production',
+      command: 'systemctl status nginx',
+      summary: 'Checked nginx status',
+      ok: true,
+    }
+    const html = render(createElement(SshAuditRecordRow, { record }))
+    expect(html).not.toMatch(/{{[^{}]+}}/)
+    expect(html).toContain(`>${badge}<`)
+    expect(html).not.toContain('>PROD<')
+  })
+
+  it.each([
+    ['en', 'External bot sessions cannot access Remote Desktop.'],
+    ['zh-CN', '外部 Bot 会话无法访问远程桌面。'],
+  ] as const)(
+    'formats Remote Desktop Hub disconnectAll failures via structured errorReason in %s',
+    async (language, expected) => {
+      const tRd = i18n.getFixedT(language, 'remoteDesktop')
+      const onError = vi.fn()
+      const refresh = vi.fn()
+      const request = vi.fn(async () => {
+        throw new PortRequestError({
+          code: 'forbidden',
+          message: 'External bot sessions may not access Remote Desktop',
+          data: { errorReason: 'bot_forbidden' },
+        })
+      })
+
+      await disconnectLocalRemoteDesktopViewers(tRd, onError, {
+        request: request as never,
+        refresh: refresh as never,
+      })
+
+      expect(refresh).not.toHaveBeenCalled()
+      expect(onError).toHaveBeenCalledWith(expected)
     },
   )
 })

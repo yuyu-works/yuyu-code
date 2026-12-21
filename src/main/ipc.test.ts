@@ -813,6 +813,7 @@ describe('isTrusted for the page overlay', () => {
     watch(moved)
     markOverlay(moved as unknown as WebContents)
     expect(isTrusted(eventFrom(moved))).toBe(false)
+    expect(mayUse(eventFrom(moved), 'settings:test-proxy')).toBe(false)
   })
 })
 
@@ -820,6 +821,7 @@ describe('mayUse', () => {
   it("takes every channel from the window's page and only its own from the panel's", () => {
     const contents = new FakeContents()
     expect(mayUse(eventFrom(contents), 'settings:update')).toBe(true)
+    expect(mayUse(eventFrom(contents), 'settings:test-proxy')).toBe(true)
     contents.mainFrame.url = 'http://localhost:5173/tray.html'
     for (const channel of [
       'settings:get',
@@ -836,6 +838,7 @@ describe('mayUse', () => {
     }
     for (const channel of [
       'settings:update',
+      'settings:test-proxy',
       'shell:open-file',
       'editors:open-default',
       'terminal-host:connect',
@@ -857,6 +860,7 @@ describe('mayUse', () => {
     contents.mainFrame.url = 'http://localhost:5173/computer-overlay.html#label'
     for (const channel of [
       'settings:get',
+      'settings:test-proxy',
       'agent-host:connect',
       'tray:open',
       'tray:host-agents',
@@ -877,6 +881,7 @@ describe('mayUse', () => {
     expect(mayUse(eventFrom(contents), 'host-sessions:connect')).toBe(false)
     expect(mayUse(eventFrom(contents), 'hosts:status')).toBe(false)
     expect(mayUse(eventFrom(contents), 'settings:update')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'settings:test-proxy')).toBe(false)
   })
 })
 

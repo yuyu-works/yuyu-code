@@ -31,36 +31,23 @@ enum HomeBotOrder {
   static let key = "homeBotOrder"
 
   static func ordered(_ bots: [HostBot], saved: String) -> [HostBot] {
-    let ids = saved.split(separator: "\n").map(String.init)
-    let rank = Dictionary(ids.enumerated().map { ($1, $0) }) { first, _ in first }
-    return bots.sorted { a, b in
-      switch (rank[a.id], rank[b.id]) {
-      case (let x?, let y?): return x < y
-      case (_?, nil): return true
-      case (nil, _?): return false
-      case (nil, nil):
-        return a.bot.createdAt != b.bot.createdAt ? a.bot.createdAt < b.bot.createdAt : a.id < b.id
-      }
-    }
+    BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
   }
 
   /// What to save once `moving` takes `target`'s place among those `shown`: the Bots of other
   /// computers, not shown while one is chosen, keep their places.
   static func move(_ moving: String, to target: String, shown: [HostBot], saved: String) -> String? {
-    var order = shown.map(\.id)
-    guard let from = order.firstIndex(of: moving), let to = order.firstIndex(of: target), from != to else {
-      return nil
-    }
-    order.remove(at: from)
-    order.insert(moving, at: to)
-    var all = saved.split(separator: "\n").map(String.init)
-    for id in shown.map(\.id) where !all.contains(id) { all.append(id) }
-    let shownIds = Set(order)
-    var next = order.makeIterator()
-    for index in all.indices where shownIds.contains(all[index]) {
-      if let id = next.next() { all[index] = id }
-    }
-    return all.joined(separator: "\n")
+    BotOrder.move(moving, to: target, shownIds: shown.map(\.id), saved: saved)
+  }
+
+  /// What to save once the Bot at `sourceIndex` moves to `destinationIndex` among those `shown`.
+  static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String) -> String? {
+    BotOrder.move(from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), saved: saved)
+  }
+
+  /// What to save once `botId` shifts by `delta` (`-1` previous, `+1` next) among those `shown`.
+  static func shift(_ botId: String, by delta: Int, shown: [HostBot], saved: String) -> String? {
+    BotOrder.shift(botId, by: delta, shownIds: shown.map(\.id), saved: saved)
   }
 }
 
@@ -75,6 +62,7 @@ struct HomeBotsSection: View {
   /// 从 Bot 长按菜单快捷进入首页排序编辑态。
   var onEditOrder: (() -> Void)?
   @Environment(AppModel.self) private var app
+  @Environment(\.scenePhase) private var scenePhase
   @AppStorage(HomeBotOrder.key) private var saved = ""
   @State private var idleCleanupOpen = false
   @State private var drag = BotDragSession()
@@ -106,8 +94,14 @@ struct HomeBotsSection: View {
             of: [UTType.plainText],
             delegate: BotStripContainerDropDelegate(session: drag)
           )
+          .modifier(BotDropLifecycleObserver(session: drag))
         }
         .scrollIndicators(.hidden)
+        .onScrollPhaseChange { _, newPhase in
+          if newPhase != .idle {
+            drag.scrollDidBegin()
+          }
+        }
 
         // 30 天无活跃且未挂载例行/渠道/Webhook 的闲置 Bot 轻提示条
         if !idleBots.isEmpty && !editing {
@@ -117,6 +111,9 @@ struct HomeBotsSection: View {
       .moveDisabled(true)
       .onChange(of: editing) { drag.end() }
       .onChange(of: hosts.map(\.id)) { drag.end() }
+      .onChange(of: bots.map(\.id)) { _, ids in drag.reconcileVisibleBots(ids) }
+      .onChange(of: idleCleanupOpen) { _, open in if open { drag.end() } }
+      .onChange(of: scenePhase) { _, phase in drag.scenePhaseChanged(isActive: phase == .active) }
       .onDisappear { drag.end() }
       .sheet(isPresented: $idleCleanupOpen) {
         IdleBotsCleanupSheet(items: idleBots)
@@ -262,6 +259,7 @@ struct HomeBotsSection: View {
         HomeBotTile(item: item, showHost: several, editing: false)
           .padding(6)
       }
+      .modifier(BotDragLifecycleObserver(session: drag))
       .onDrop(
         of: [UTType.plainText],
         delegate: BotStripDropDelegate(

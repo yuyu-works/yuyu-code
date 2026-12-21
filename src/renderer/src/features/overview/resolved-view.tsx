@@ -13,6 +13,7 @@ import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { basename, clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
+import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -43,7 +44,7 @@ export function ResolvedView({
   onReopenMessage: (item: AgentInboxItem) => void
   onOpenEntrySession: (entry: ResolvedHistoryEntry) => void
 }) {
-  const { t } = useTranslation('overview')
+  const { t, i18n } = useTranslation(['overview', 'yuyu'])
   const { t: ts } = useTranslation('sidebar')
   const now = useNow()
   const namesHosts = useNamesHosts()
@@ -96,6 +97,7 @@ export function ResolvedView({
             <div className="k-ov-surface-card">
               {rows.map((entry) => {
                 const isMsg = entry.kind === 'message'
+                const msg = isMsg ? localizeAutoFailedInboxItem(entry.item, i18n.language) : null
                 const botId = isMsg ? (entry.item.botId ?? null) : entry.item.botId
                 const bot = botId ? botsById[botId] : undefined
                 const agentId = isMsg ? (entry.item.agentId ?? null) : entry.item.agentId
@@ -114,8 +116,8 @@ export function ResolvedView({
                 const remoteLabel = namesHosts || hostId !== null ? hostName(hostId) : null
 
                 const outcomeLabel = isMsg
-                  ? (entry.item.done?.label ??
-                    defaultAgentInboxAnswerLabel(entry.item, entry.item.done?.answer ?? 'archive'))
+                  ? (msg!.done?.label ??
+                    defaultAgentInboxAnswerLabel(msg!, msg!.done?.answer ?? 'archive'))
                   : entry.item.answerLabel
 
                 const declined = isMsg ? entry.item.done?.answer === 'decline' : entry.item.declined
@@ -148,7 +150,7 @@ export function ResolvedView({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="k-ov-history-row__title" dir="auto">
-                          {entry.item.title}
+                          {isMsg ? msg!.title : entry.item.title}
                         </div>
                         <div className="k-ov-history-row__meta">
                           <span className="k-ov-check-item">

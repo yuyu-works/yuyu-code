@@ -404,7 +404,11 @@ export class NativeProcessGuard {
   }
 
   getState(): NativePluginRunState {
-    if (this.state.state === 'failed' && this.failedCrashDetail) {
+    if (
+      this.state.state === 'failed' &&
+      this.state.reason === 'crashed' &&
+      this.failedCrashDetail
+    ) {
       return {
         ...this.state,
         detail: formatNativePluginMessage({
@@ -716,7 +720,7 @@ export class NativeProcessGuard {
   }
 
   private setState(next: NativePluginRunState): void {
-    if (next.state !== 'failed') {
+    if (next.state !== 'failed' || next.reason !== 'crashed') {
       this.failedCrashDetail = null
     }
     this.state = next

@@ -115,10 +115,10 @@ struct OwnRelayPage: View {
   }
 
   /// The relay kept on the host, whose key the host keeps while the field is left empty.
-  private var kept: Bool { !form.url.isEmpty && Relay.origin(of: address) == form.url }
+  private var kept: Bool { !form.url.isEmpty && OwnRelay.parse(address)?.url == form.url }
 
   private var activePin: String? {
-    guard let origin = Relay.origin(of: address) else { return nil }
+    guard let origin = OwnRelay.parse(address)?.url else { return nil }
     return pinFor == origin ? pin : nil
   }
 
@@ -152,8 +152,7 @@ struct OwnRelayPage: View {
         .autocorrectionDisabled()
         .focused($focused, equals: .address)
         .onChange(of: address) { old, text in
-          problem = nil
-          if text.contains("#") || text.count > old.count + 1 { split(text) }
+          handleAddressChange(old: old, new: text)
         }
         if let activePin {
           LabeledContent {
@@ -187,6 +186,9 @@ struct OwnRelayPage: View {
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
           .focused($focused, equals: .key)
+          .onChange(of: key) { old, text in
+            handleKeyChange(old: old, new: text)
+          }
           Button {
             showsKey.toggle()
           } label: {
@@ -277,23 +279,76 @@ struct OwnRelayPage: View {
       let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmedName.isEmpty && Relay.normalizedOwnRelayName(trimmedName) == nil { return false }
     }
-    return OwnRelay.isAccessKey(key) || link.key != nil || (key.isEmpty && kept)
+    let cleanedKey = OwnRelay.sanitizeAccessKey(key)
+    return OwnRelay.isAccessKey(cleanedKey) || link.key != nil || (cleanedKey.isEmpty && kept)
   }
 
   /// A pasted link fills in the key and the pin, and leaves the address alone; a link typed out is
   /// read the same way when it is used.
-  private func split(_ text: String) {
-    guard let link = OwnRelay.parse(text), link.key != nil || link.pin != nil else { return }
-    address = link.url
-    if let key = link.key { self.key = key }
-    pin = link.pin
-    pinFor = link.url
+  private func handleAddressChange(old: String, new text: String) {
+    let pasted = text.count > old.count + 1
+    let hasNewline = text.contains(where: \.isNewline)
+    guard text.contains("#") || hasNewline || pasted else {
+      if OwnRelay.parse(old)?.url != text { problem = nil }
+      return
+    }
+    switch OwnRelay.parseLink(text) {
+    case .success(let link):
+      let local = OwnRelay.problem(link.url)
+      if link.key != nil || link.pin != nil || hasNewline {
+        if address != link.url { address = link.url }
+        if let parsedKey = link.key { self.key = parsedKey }
+        if link.key != nil || link.pin != nil {
+          pin = link.pin
+          pinFor = link.url
+        }
+      }
+      problem = local.flatMap { OwnRelayProblem(rawValue: $0.rawValue) }
+    case .failure(let error):
+      guard pasted else {
+        problem = nil
+        return
+      }
+      switch error {
+      case .invalidAddress: problem = .address
+      case .invalidKey: problem = .key
+      case .invalidPin: problem = .certificate
+      }
+    }
+  }
+
+  /// Strips terminal line wraps and whitespace pasted into the access key field and surfaces
+  /// validation errors on malformed pastes without nagging during single-character typing.
+  private func handleKeyChange(old: String, new text: String) {
+    let cleaned = OwnRelay.sanitizeAccessKey(text)
+    let pasted = text.count > old.count + 1
+    if cleaned != text {
+      key = cleaned
+    }
+    if cleaned.isEmpty || OwnRelay.isAccessKey(cleaned) {
+      if problem == .key || problem == .keyRefused { problem = nil }
+    } else if pasted {
+      problem = .key
+    } else if cleaned == text, OwnRelay.sanitizeAccessKey(old) != cleaned {
+      if problem == .key || problem == .keyRefused { problem = nil }
+    }
   }
 
   private func keptPin(_ url: String) -> String? { pinFor == url ? pin : nil }
 
   private func use() {
-    guard let link = OwnRelay.parse(address) else { return }
+    let link: OwnRelay.Link
+    switch OwnRelay.parseLink(address) {
+    case .success(let parsed):
+      link = parsed
+    case .failure(let error):
+      switch error {
+      case .invalidAddress: problem = .address
+      case .invalidKey: problem = .key
+      case .invalidPin: problem = .certificate
+      }
+      return
+    }
     if let local = OwnRelay.problem(link.url) {
       problem = OwnRelayProblem(rawValue: local.rawValue)
       return
@@ -303,10 +358,15 @@ struct OwnRelayPage: View {
       problem = .invalidName
       return
     }
+    let cleanedKey = OwnRelay.sanitizeAccessKey(key)
+    let given = cleanedKey.isEmpty ? link.key : cleanedKey
+    if let given, !OwnRelay.isAccessKey(given) {
+      problem = .key
+      return
+    }
     let normalizedName: String? = trimmedName.isEmpty ? nil : Relay.normalizedOwnRelayName(trimmedName)
     checking = true
     problem = nil
-    let given = key.isEmpty ? link.key : key
     let resolvedPin = link.pin ?? keptPin(link.url)
     Task {
       defer { checking = false }
