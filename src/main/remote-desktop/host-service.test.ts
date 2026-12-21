@@ -2030,6 +2030,8 @@ describe('Remote Desktop Data Lane', () => {
     const handle = bridge.viewerHandles.get('rd_p2p_1')!
     expect(handle).toBeDefined()
     expect(handle.sentControls).toEqual([])
+    const mapPrimaryModifier = !settings.smartModifierMap
+    service.onSettingsChanged({ ...settings, smartModifierMap: mapPrimaryModifier })
 
     const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
       handle.emitVideo(
@@ -2075,7 +2077,10 @@ describe('Remote Desktop Data Lane', () => {
       },
     })
 
-    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+    expect(handle.sentControls.find((msg) => msg.type === 'session.start')).toMatchObject({
+      localCursor: true,
+      mapPrimaryModifier,
+    })
     expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
       kind: 'config',
       seq: 0,
