@@ -811,33 +811,39 @@ struct RemoteDesktopView: View {
 struct ViewerRouteDiagnostics {
   let host: HostModel
 
+  private func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  }
+
   func directDiagnosis(_ direct: DataLaneFailure.Direct) -> String {
     switch direct {
     case .noAddresses:
-      String(localized: "Direct skipped. The host provided no addresses.", table: "Yuyu")
+      yuyuText("Direct skipped. The host provided no addresses.")
     case .cellular:
-      String(localized: "Direct skipped. Only LAN addresses were available on cellular.", table: "Yuyu")
+      yuyuText("Direct skipped. Only LAN addresses were available on cellular.")
     case .localNetworkDenied:
-      String(localized: "Direct blocked. Allow Local Network access for Yuyu Code in Settings.", table: "Yuyu")
+      yuyuText("Direct blocked. Allow Local Network access for Yuyu Code in Settings.")
     case .unreachable:
-      String(localized: "Direct failed. No host address was reachable.", table: "Yuyu")
+      yuyuText("Direct failed. No host address was reachable.")
     case .timedOut:
-      String(localized: "The direct connection timed out.", table: "Yuyu")
+      yuyuText("The direct connection timed out.")
     case .handshake:
-      String(localized: "Direct connected, but the secure handshake failed.", table: "Yuyu")
+      yuyuText("Direct connected, but the secure handshake failed.")
     }
   }
 
   func peerDiagnosis(_ peer: DataLaneFailure.Peer, reason: P2pFailureReason?) -> String {
     switch peer {
     case .offline:
-      String(localized: "P2P skipped. The control connection was offline.", table: "Yuyu")
+      yuyuText("P2P skipped. The control connection was offline.")
     case .handshake:
-      String(localized: "P2P opened, but the secure handshake failed.", table: "Yuyu")
+      yuyuText("P2P opened, but the secure handshake failed.")
     case .unsupported:
-      String(localized: "P2P skipped. One device does not support it.", table: "Yuyu")
+      yuyuText("P2P skipped. One device does not support it.")
     case .hostICEFailed(let local):
-      String(localized: "The computer reported an ICE failure.", table: "Yuyu") + " " + p2pDiagnosisText(for: local)
+      yuyuText("The computer reported an ICE failure.") + " " + p2pDiagnosisText(for: local)
     case .negotiation:
       p2pDiagnosisText(for: reason)
     }
@@ -846,31 +852,29 @@ struct ViewerRouteDiagnostics {
   func relayDiagnosis(_ relay: DataLaneFailure.Relay) -> String {
     switch relay {
     case .declined:
-      String(localized: "Relay skipped. You chose not to use a sponsored node.", table: "Yuyu")
+      yuyuText("Relay skipped. You chose not to use a sponsored node.")
     case .bandwidth(let name):
-      String(localized: "\(name) has no video bandwidth left. Try again later.", table: "Yuyu")
+      yuyuText("\(name) has no video bandwidth left. Try again later.")
     case .streams(let limit):
-      String(
-        localized: "This account is already using all \(limit) Remote Desktop streams. Close one and try again.",
-        table: "Yuyu")
+      yuyuText("This account is already using all \(limit) Remote Desktop streams. Close one and try again.")
     case .nodeFailed(let name):
-      String(localized: "Could not connect to \(name) for video. Try again.", table: "Yuyu")
+      yuyuText("Could not connect to \(name) for video. Try again.")
     case .updateHost:
-      String(localized: "Update Yuyu Code on the computer to use a sponsored node for video.", table: "Yuyu")
+      yuyuText("Update Yuyu Code on the computer to use a sponsored node for video.")
     case .hostSignedOut:
-      String(localized: "Sign in to the same Yuyu Code account on the computer. Free accounts work too.", table: "Yuyu")
+      yuyuText("Sign in to the same Yuyu Code account on the computer. Free accounts work too.")
     case .accountMismatch:
-      String(localized: "Check that both devices are signed in to the same Yuyu Code account.", table: "Yuyu")
+      yuyuText("Check that both devices are signed in to the same Yuyu Code account.")
     case .disabledByHost:
-      String(localized: "The computer does not allow sponsored nodes. Check its relay settings.", table: "Yuyu")
+      yuyuText("The computer does not allow sponsored nodes. Check its relay settings.")
     case .unavailable:
       if host.app?.account.officialNodesOnly == true {
-        String(localized: "Sponsored nodes skipped. “Official nodes only” is on.", table: "Yuyu")
+        yuyuText("Sponsored nodes skipped. “Official nodes only” is on.")
       } else {
-        String(localized: "Relay skipped. No supported relay was available.", table: "Yuyu")
+        yuyuText("Relay skipped. No supported relay was available.")
       }
     case .failed:
-      String(localized: "Could not connect through a supported relay.", table: "Yuyu")
+      yuyuText("Could not connect through a supported relay.")
     }
   }
 
@@ -882,12 +886,11 @@ struct ViewerRouteDiagnostics {
           "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching."
       )
     case .udpBlocked:
-      return String(localized: "P2P received no STUN responses. This network may block UDP.", table: "Yuyu")
+      return yuyuText("P2P received no STUN responses. This network may block UDP.")
     case .noStun:
-      return String(
-        localized:
-          "P2P across networks isn't available right now, so only devices on the same network can connect directly.",
-        table: "Yuyu")
+      return yuyuText(
+        "P2P across networks isn't available right now, so only devices on the same network can connect directly."
+      )
     case .timeout:
       return String(localized: "Direct P2P connection timed out before both sides could reach each other.")
     case .iceFailed:
@@ -900,10 +903,9 @@ struct ViewerRouteDiagnostics {
           "Direct P2P is unavailable on this host or client. Update Kettu on both sides or use another direct path."
       )
     case .closed:
-      return String(localized: "P2P closed before the connection was ready.", table: "Yuyu")
+      return yuyuText("P2P closed before the connection was ready.")
     case nil:
-      return String(
-        localized: "The host blocked this video route without giving a reason.", table: "Yuyu")
+      return yuyuText("The host blocked this video route without giving a reason.")
     }
   }
 }
