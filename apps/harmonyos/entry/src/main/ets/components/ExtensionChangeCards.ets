@@ -29,6 +29,7 @@ import {
   extensionChangeRetryLabel,
   extensionChangeSettledLineText,
   extensionChangeStatusLabel,
+  extensionPreviewRowKey,
 } from '../yuyu/YuyuExtensionChangeText';
 import type { ExtensionPreviewRow } from '../yuyu/YuyuExtensionChangeText';
 import { RequestAgentHeading, RequestCountdown, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
@@ -65,7 +66,7 @@ struct ExtensionChangePreviewBody {
         }
         .width('100%')
         .alignItems(VerticalAlign.Top);
-      }, (row: ExtensionPreviewRow, idx: number): string => `ext-row-${idx}-${row.label}`);
+      }, (row: ExtensionPreviewRow, idx: number): string => extensionPreviewRowKey(this.entry.id, this.lang, idx, row));
     }
     .width('100%')
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
@@ -85,6 +86,7 @@ export struct ExtensionChangeCard {
   @Prop @Watch('onEntryChanged') entry: ExtensionChangeEntry;
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
+  @Prop dismissed: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -108,8 +110,16 @@ export struct ExtensionChangeCard {
     }
   }
 
+  private effectiveAnswerState(): ExtensionChangeAnswerState {
+    if (this.dismissed && this.answerState.phase === 'idle') {
+      const answered: ExtensionChangeAnswerState = { phase: 'already_answered' };
+      return answered;
+    }
+    return this.answerState;
+  }
+
   private cardState(): ExtensionChangeCardState {
-    return resolveExtensionChangeCardState(this.entry, this.answerState);
+    return resolveExtensionChangeCardState(this.entry, this.effectiveAnswerState());
   }
 
   private settledIcon(state: ExtensionChangeCardState): string {
@@ -133,8 +143,8 @@ export struct ExtensionChangeCard {
     return extensionChangeErrorText(st.offline, st.errorMessage, this.lang);
   }
 
-  private retryDecision(): ExtensionChangeDecision {
-    return this.cardState().decision ?? 'confirm';
+  private retryDecision(): ExtensionChangeDecision | undefined {
+    return this.cardState().decision;
   }
 
   private confirmButtonText(): string {
@@ -154,7 +164,7 @@ export struct ExtensionChangeCard {
   }
 
   private async submit(decision: ExtensionChangeDecision): Promise<void> {
-    if (!this.online || !canSubmitExtensionChangeAnswer(this.entry, this.answerState)) return;
+    if (!this.online || !canSubmitExtensionChangeAnswer(this.entry, this.effectiveAnswerState())) return;
     const entryId = this.entry.id;
     this.answerState = beginExtensionChangeAnswer(this.entry, this.answerState, decision);
     try {
@@ -269,16 +279,21 @@ export struct ExtensionChangeCard {
                   .fontSize(scaledFont(12, this.textSizeIndex))
                   .fontColor(this.palette.danger)
                   .layoutWeight(1);
-                Text(extensionChangeRetryLabel(this.lang))
-                  .fontSize(scaledFont(12.5, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(8)
-                  .backgroundColor(this.palette.controlTint)
-                  .onClick((): void => {
-                    void this.submit(this.retryDecision());
-                  });
+                if (this.cardState().canRetry && this.retryDecision() !== undefined) {
+                  Text(extensionChangeRetryLabel(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.control)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .borderRadius(8)
+                    .backgroundColor(this.palette.controlTint)
+                    .onClick((): void => {
+                      const decision = this.retryDecision();
+                      if (decision !== undefined) {
+                        void this.submit(decision);
+                      }
+                    });
+                }
               }
               .width('100%')
               .alignItems(VerticalAlign.Center);
@@ -358,6 +373,7 @@ export struct ExtensionChangeDock {
   @Prop entry: ExtensionChangeEntry;
   @Prop answerState: ExtensionChangeAnswerState;
   @Prop online: boolean = true;
+  @Prop dockBusy: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -372,8 +388,8 @@ export struct ExtensionChangeDock {
     return extensionChangeErrorText(st.offline, st.errorMessage, this.lang);
   }
 
-  private retryDecision(): ExtensionChangeDecision {
-    return this.cardState().decision ?? 'confirm';
+  private retryDecision(): ExtensionChangeDecision | undefined {
+    return this.cardState().decision;
   }
 
   private confirmButtonText(): string {
@@ -437,18 +453,21 @@ export struct ExtensionChangeDock {
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontColor(this.palette.danger)
               .layoutWeight(1);
-            Text(extensionChangeRetryLabel(this.lang))
-              .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .borderRadius(8)
-              .backgroundColor(this.palette.controlTint)
-              .onClick((): void => {
-                if (this.online && this.cardState().interactive) {
-                  this.onSubmit(this.retryDecision());
-                }
-              });
+            if (this.cardState().canRetry && this.retryDecision() !== undefined) {
+              Text(extensionChangeRetryLabel(this.lang))
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(8)
+                .backgroundColor(this.palette.controlTint)
+                .onClick((): void => {
+                  const decision = this.retryDecision();
+                  if (decision !== undefined && this.online && !this.dockBusy && this.cardState().interactive) {
+                    this.onSubmit(decision);
+                  }
+                });
+            }
           }
           .width('100%')
           .alignItems(VerticalAlign.Center);
@@ -473,7 +492,7 @@ export struct ExtensionChangeDock {
           .height(44)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(13)
-          .enabled(this.online && this.cardState().interactive)
+          .enabled(this.online && !this.dockBusy && this.cardState().interactive)
           .onClick((): void => { this.onSubmit('confirm'); });
 
           Button({ type: ButtonType.Normal }) {
@@ -495,7 +514,7 @@ export struct ExtensionChangeDock {
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(12)
-          .enabled(this.online && this.cardState().interactive)
+          .enabled(this.online && !this.dockBusy && this.cardState().interactive)
           .onClick((): void => { this.onSubmit('decline'); });
         }
         .width('100%');

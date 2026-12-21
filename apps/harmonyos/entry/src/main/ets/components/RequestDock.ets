@@ -12,6 +12,7 @@ import {
   createExtensionChangeAnswerState,
   decisionEntryOf,
   describeFileAccessPath,
+  extensionChangeAnswerStateFor,
   extractPlanSteps,
   inferFileAccessHomeDir,
   isDestructivePermission,
@@ -28,6 +29,8 @@ import {
   planFeedbackOption,
   preferredPlanOptionId,
   projectMcpIsWhole,
+  pruneExtensionChangeAnswerMap,
+  withExtensionChangeAnswerState,
 } from '@yuyu/kit';
 import type {
   BotChangeEntry,
@@ -39,6 +42,7 @@ import type {
   DecisionAnswerKind,
   DecisionEntry,
   DeviceAccessEntry,
+  ExtensionChangeAnswerMap,
   ExtensionChangeAnswerState,
   ExtensionChangeDecision,
   ExtensionChangeEntry,
@@ -127,7 +131,7 @@ export struct RequestDock {
   @State pubNotes: string = '';
   // Bot target access downgrade level state
   @State botGrantLevel: BotGrantLevel = 'read';
-  @State extAnswerState: ExtensionChangeAnswerState = createExtensionChangeAnswerState();
+  @State extAnswerStates: ExtensionChangeAnswerMap = {};
   private lastRequestId: string = '';
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
@@ -143,12 +147,19 @@ export struct RequestDock {
     if (this.requests.length === 0) {
       this.activeIndex = 0;
       this.lastRequestId = '';
+      this.extAnswerStates = {};
       return;
     }
+    const liveIds = this.requests.map((r: OpenRequest): string => r.id);
+    this.extAnswerStates = pruneExtensionChangeAnswerMap(this.extAnswerStates, liveIds);
     if (this.activeIndex >= this.requests.length) {
       this.activeIndex = this.requests.length - 1;
     }
     this.syncActiveRequestState();
+  }
+
+  private extAnswerStateFor(reqId: string): ExtensionChangeAnswerState {
+    return extensionChangeAnswerStateFor(this.extAnswerStates, reqId);
   }
 
   private current(): OpenRequest | undefined {
@@ -162,7 +173,6 @@ export struct RequestDock {
     if (req === undefined || req.id === this.lastRequestId) return;
     this.lastRequestId = req.id;
     this.dockError = '';
-    this.extAnswerState = createExtensionChangeAnswerState();
     this.planKeepMode = false;
     this.planFeedback = '';
     if (req.kind === 'plan' && req.entry?.permission !== undefined) {
@@ -836,28 +846,43 @@ export struct RequestDock {
 
   private async submitExtensionChange(req: OpenRequest, decision: ExtensionChangeDecision): Promise<void> {
     const entry = req.entry?.extensionChange;
-    if (!this.online || this.busy || entry === undefined) return;
-    if (!canSubmitExtensionChangeAnswer(entry, this.extAnswerState)) return;
     const reqId = req.id;
+    const curState = this.extAnswerStateFor(reqId);
+    if (!this.online || this.busy || entry === undefined) return;
+    if (!canSubmitExtensionChangeAnswer(entry, curState)) return;
     this.busy = true;
     this.dockError = '';
-    this.extAnswerState = beginExtensionChangeAnswer(entry, this.extAnswerState, decision);
+    this.extAnswerStates = withExtensionChangeAnswerState(
+      this.extAnswerStates,
+      reqId,
+      beginExtensionChangeAnswer(entry, curState, decision),
+    );
     try {
       const outcome = await this.store.answerExtensionChange(this.sessionId, req.entryId, decision);
-      if (this.current()?.id === reqId) {
-        this.extAnswerState = applyExtensionChangeRpcOutcome(this.extAnswerState, outcome);
+      if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
+        const latest = this.extAnswerStateFor(reqId);
+        this.extAnswerStates = withExtensionChangeAnswerState(
+          this.extAnswerStates,
+          reqId,
+          applyExtensionChangeRpcOutcome(latest, outcome),
+        );
       }
       if (outcome.kind === 'ok' || outcome.kind === 'already_answered') {
         this.onAnswered();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (this.current()?.id === reqId) {
+      if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
         const failed: ExtensionChangeRpcOutcome = {
           kind: 'failed',
           message: msg.length > 0 ? msg : undefined,
         };
-        this.extAnswerState = applyExtensionChangeRpcOutcome(this.extAnswerState, failed);
+        const latest = this.extAnswerStateFor(reqId);
+        this.extAnswerStates = withExtensionChangeAnswerState(
+          this.extAnswerStates,
+          reqId,
+          applyExtensionChangeRpcOutcome(latest, failed),
+        );
       }
     } finally {
       this.busy = false;
@@ -1351,16 +1376,20 @@ export struct RequestDock {
               .onClick((): void => { void this.submitReport(this.current()!, false); });
           }
           .width('100%');
-        } else if (this.current()!.kind === 'extension_change' && this.current()!.entry?.extensionChange !== undefined) {
+        } else if (this.activeExtensionChangeEntry() !== undefined) {
           ExtensionChangeDock({
-            entry: this.current()!.entry!.extensionChange!,
-            answerState: this.extAnswerState,
+            entry: this.activeExtensionChangeEntry() as ExtensionChangeEntry,
+            answerState: this.activeExtensionChangeAnswerState(),
             online: this.online,
+            dockBusy: this.busy,
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onSubmit: (decision: ExtensionChangeDecision): void => {
-              void this.submitExtensionChange(this.current()!, decision);
+              const cur = this.current();
+              if (cur !== undefined) {
+                void this.submitExtensionChange(cur, decision);
+              }
             },
           });
         } else if (this.current()!.kind === 'routine_change' && this.current()!.entry?.routineChange !== undefined) {
@@ -1695,6 +1724,16 @@ export struct RequestDock {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center);
+  }
+
+  private activeExtensionChangeEntry(): ExtensionChangeEntry | undefined {
+    const cur = this.current();
+    return cur !== undefined && cur.kind === 'extension_change' ? cur.entry?.extensionChange : undefined;
+  }
+
+  private activeExtensionChangeAnswerState(): ExtensionChangeAnswerState {
+    const cur = this.current();
+    return cur !== undefined ? this.extAnswerStateFor(cur.id) : createExtensionChangeAnswerState();
   }
 
   build() {

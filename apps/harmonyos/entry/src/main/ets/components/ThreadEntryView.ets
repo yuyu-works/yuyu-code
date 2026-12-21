@@ -676,6 +676,7 @@ export struct StoreThreadEntryView {
           entry: this.row.entries[0].extensionChange,
           online: this.online,
           answersInDock: this.answersInDock,
+          dismissed: this.store.isExtensionChangeDismissed(this.sessionId, this.row.entries[0].extensionChange.id),
           palette: this.palette,
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,

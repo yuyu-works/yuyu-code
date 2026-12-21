@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../main/ets/index.ts';
 import {
   applyExtensionChangeRpcOutcome,
   beginExtensionChangeAnswer,
@@ -14,7 +18,14 @@ import {
   resolveExtensionChangeCardState,
   waitingOpenRequests,
 } from '../main/ets/index.ts';
+import { AttachmentDraft, restoredTile } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
+import * as botHelpers from '../../../entry/src/main/ets/state/BotHelpers.ts';
+import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import * as requestStore from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { withSessionChanges, withThread } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
+import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
+import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
 import {
   extensionChangeAlreadyAnsweredText,
   extensionChangeConfirmLabel,
@@ -51,7 +62,217 @@ function openEntries(client, entries) {
   });
 }
 
-test('parseExtensionChangeEntry decodes install and switch entries and rejects malformed payloads', () => {
+function validInstallWire(installOverrides = {}, topOverrides = {}) {
+  return {
+    id: 'ext-valid',
+    kind: 'extension_change',
+    action: 'install',
+    expiresAt: 12345,
+    install: {
+      kind: 'plugin',
+      name: 'lint',
+      title: 'Lint',
+      sourceLabel: 'github.com/example/lint',
+      trust: 'official',
+      risk: 'low',
+      ...installOverrides,
+    },
+    items: [],
+    outcome: null,
+    ...topOverrides,
+  };
+}
+
+function readEntryFile(relPath) {
+  return readFileSync(new URL(`../../../entry/src/main/ets/${relPath}`, import.meta.url), 'utf8');
+}
+
+function createAppStoreHarness() {
+  const rawAppStore = readEntryFile('state/AppStore.ets');
+  const source = stripTypeScriptTypes(rawAppStore.replace(/^@Observed\r?\n/gm, ''))
+    .replace(/^import[\s\S]*?;\r?\n/gm, '')
+    .replace(/^export /gm, '');
+
+  const deps = {
+    ...kit,
+    ...botHelpers,
+    ...requestStore,
+    ...swarmProtocol,
+    AttachmentDraft,
+    restoredTile,
+    withSessionChanges,
+    withThread,
+    HostCallError,
+    HostSessions,
+    showAppToast: () => {},
+    askLinkConfirmation: () => true,
+    writeAppearancePref: () => {},
+    APPEARANCE_KEY_HOST_FILTER: 'hostFilter',
+    APPEARANCE_KEY_HOME_BOT_ORDER: 'homeBotOrder',
+    APPEARANCE_KEY_STAR_RECORD: 'starRecord',
+    util: { generateRandomUUID: randomUUID },
+    readDraft: () => ({ text: '', held: [] }),
+    writeDraft: async () => {},
+    listModelProviders: async () => [],
+    listAllAgentProviders: async () => ({}),
+    refreshAccountComputers: async () => null,
+    refreshOwnRelayComputers: async () => {},
+    ownRelayDiscoveryStore: {
+      saveLink: async () => ({ ok: false }),
+      clearLink: async () => {},
+      getSummary: () => ({ configured: false, url: '', label: '', pin: '', pinned: false, keyTail: '' }),
+    },
+    accountSession: { state: { status: 'signedOut' }, relayToken: async () => null },
+    relayRegions: {
+      relayOn: false,
+      signedList: () => null,
+      preferredRegions: () => [],
+      regionName: () => null,
+      registerOwnRelays: async () => {},
+      setHostRoutePreference() {},
+      failed() {},
+      officialPinOf: () => null,
+    },
+    deviceInfo: { marketName: 'Mate 70', osFullName: 'HarmonyOS' },
+    i18n: { System: { getSystemLanguage: () => 'en' } },
+  };
+
+  const Store = new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
+  const store = new Store();
+
+  const hostId = 'h1';
+  const rawSessionId = 'session-1';
+  const fullSessionId = `${hostId}/${rawSessionId}`;
+  const rpcCalls = [];
+  let rpcHandler = null;
+  let snapshot = {
+    seq: 0,
+    session: summary(),
+    entries: [validInstallWire({}, { id: 'ext-1' })],
+  };
+
+  const client = new HostSessions(
+    hostId,
+    'WorkMac',
+    async (raw) => {
+      const req = JSON.parse(raw);
+      rpcCalls.push(req);
+      if (rpcHandler) {
+        const handled = await rpcHandler(req, client);
+        if (handled === true) return;
+      }
+      if (req.method === 'sessions.open' || req.method === 'sessions.snapshot') {
+        client.receive({ type: 'response', id: req.id, result: snapshot });
+        return;
+      }
+      if (req.method === 'sessions.requests') {
+        client.receive({
+          type: 'response',
+          id: req.id,
+          result: { entries: snapshot.entries, suggestions: [], askedAt: { 'ext-1': 1000 } },
+        });
+        return;
+      }
+      if (req.method === 'sessions.watch' || req.method === 'sessions.show' || req.method === 'sessions.unwatch') {
+        client.receive({ type: 'response', id: req.id, result: null });
+        return;
+      }
+      if (req.method === 'market.answerExtensionChange') {
+        client.receive({ type: 'response', id: req.id, result: { ok: true } });
+        return;
+      }
+      client.receive({ type: 'response', id: req.id, result: {} });
+    },
+    (update) => store.receiveUpdate(hostId, update),
+  );
+  client.wire.identify('WorkMac', 'dev-harmony', false);
+  store.hosts = [{ id: hostId, name: 'WorkMac', connection: 'direct', signal: 'connected' }];
+  store.sessions = [{
+    id: fullSessionId,
+    hostId,
+    hostName: 'WorkMac',
+    agentId: 'claude-code',
+    agentName: 'Claude Code',
+    title: 'Session',
+    projectPath: '/repo/app',
+    phase: 'idle',
+    needsYouReason: 'awaiting_permission',
+    pendingRequestCount: 1,
+    updatedAt: 1000,
+    contextPercent: 0,
+  }];
+  store.clients.set(hostId, client);
+  store.hostDeviceIds.set(hostId, 'dev-harmony');
+
+  return {
+    store,
+    client,
+    hostId,
+    rawSessionId,
+    fullSessionId,
+    rpcCalls,
+    setSnapshot(next) { snapshot = next; },
+    setRpcHandler(fn) { rpcHandler = fn; },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Blocking #1: ForEach key uniqueness across queued extension_change requests
+// ---------------------------------------------------------------------------
+
+test('Blocking #1: preview row keys include entry.id, language, and row.value so queued cards never reuse stale previews', () => {
+  assert.equal(typeof extText.extensionPreviewRowKey, 'function', 'extensionPreviewRowKey must be exported');
+
+  const lowRisk = parseExtensionChangeEntry(validInstallWire({
+    title: 'Lint',
+    sourceLabel: 'Official Marketplace',
+    trust: 'official',
+    risk: 'low',
+    servers: [{ name: 'shared', runs: 'npx safe-mcp' }],
+  }, { id: 'ext-1' }));
+  const highRisk = parseExtensionChangeEntry(validInstallWire({
+    title: 'Other',
+    sourceLabel: 'github.com/untrusted/other',
+    trust: 'external',
+    risk: 'high',
+    servers: [{ name: 'shared', runs: 'npx evil-mcp' }],
+  }, { id: 'ext-2' }));
+  assert.ok(lowRisk && highRisk);
+
+  const rows1 = extensionChangePreviewRows(lowRisk, 'en');
+  const rows2 = extensionChangePreviewRows(highRisk, 'en');
+  // Identical indices and labels (Plugin, Source, Risk, MCP · shared) MUST still produce distinct keys
+  for (let i = 0; i < Math.min(rows1.length, rows2.length); i++) {
+    const k1 = extText.extensionPreviewRowKey(lowRisk.id, 'en', i, rows1[i]);
+    const k2 = extText.extensionPreviewRowKey(highRisk.id, 'en', i, rows2[i]);
+    assert.notEqual(k1, k2, `row ${i} (${rows1[i].label}) must not share a ForEach key across ext-1 and ext-2`);
+  }
+
+  // Same entry id & label with updated value (e.g., entry.update) MUST change key
+  const mcpRowA = { label: 'MCP · shared', value: 'npx safe-mcp' };
+  const mcpRowB = { label: 'MCP · shared', value: 'npx evil-mcp' };
+  assert.notEqual(
+    extText.extensionPreviewRowKey('ext-1', 'en', 3, mcpRowA),
+    extText.extensionPreviewRowKey('ext-1', 'en', 3, mcpRowB),
+  );
+
+  // Same entry id, label & value with changed language MUST change key
+  assert.notEqual(
+    extText.extensionPreviewRowKey('ext-1', 'en', 3, mcpRowA),
+    extText.extensionPreviewRowKey('ext-1', 'zh-CN', 3, mcpRowA),
+  );
+
+  // ArkUI contract: ExtensionChangePreviewBody must NOT key solely by idx + label
+  const cardsSource = readEntryFile('components/ExtensionChangeCards.ets');
+  assert.doesNotMatch(cardsSource, /`ext-row-\$\{idx\}-\$\{row\.label\}`/);
+  assert.match(cardsSource, /extensionPreviewRowKey\(\s*this\.entry\.id\s*,\s*this\.lang\s*,\s*idx\s*,\s*row\s*\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Blocking #2: Strict wire decoding (reject malformed known fields to unsupported)
+// ---------------------------------------------------------------------------
+
+test('Blocking #2: parseExtensionChangeEntry decodes valid entries with unknown extras/strings and rejects malformed known fields', () => {
   const fullInstall = parseExtensionChangeEntry({
     id: 'ext-1',
     kind: 'extension_change',
@@ -67,14 +288,13 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
       trust: 'external',
       risk: 'high',
       runtimeTier: 3,
-      counts: { skills: 2, servers: 1, badCount: 'nan', customKind: 3 },
+      counts: { skills: 2, servers: 1, customKind: 3 },
       servers: [
         { name: 'linter', type: 'stdio', runs: 'npx lint-mcp', unknownServerKey: true },
-        { name: '', runs: 'ignored' },
       ],
       permissions: [
         { permission: 'network', risk: 'caution', extra: 1 },
-        { permission: 'files' },
+        { permission: 'files', risk: 'future_risk_tier' },
       ],
       hasHooks: true,
       hasScript: true,
@@ -94,22 +314,23 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
   assert.deepEqual(fullInstall.install?.servers, [{ name: 'linter', type: 'stdio', runs: 'npx lint-mcp' }]);
   assert.deepEqual(fullInstall.install?.permissions, [
     { permission: 'network', risk: 'caution' },
-    { permission: 'files', risk: 'normal' },
+    { permission: 'files', risk: 'future_risk_tier' },
   ]);
   assert.equal(fullInstall.install?.hasHooks, true);
   assert.equal(fullInstall.install?.hasScript, true);
 
-  // Skill optional fields: agents array + allowedTools; missing expiresAt defaults to 0
+  // Skill optional fields: agents array + allowedTools with required finite expiresAt
   const skillInstall = parseExtensionChangeEntry({
     id: 'ext-skill',
     kind: 'extension_change',
     action: 'install',
+    expiresAt: 54321,
     install: {
       kind: 'skill',
       title: 'Deploy Helper',
       sourceLabel: 'Marketplace',
-      trust: 'verified',
-      risk: 'low',
+      trust: 'future_trust',
+      risk: 'future_risk',
       agents: ['claude-code', 'codex'],
       allowedTools: ['Bash', 'Read'],
     },
@@ -117,17 +338,18 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     outcome: null,
   });
   assert.ok(skillInstall);
-  assert.equal(skillInstall.expiresAt, 0);
+  assert.equal(skillInstall.expiresAt, 54321);
   assert.deepEqual(skillInstall.install?.agents, ['claude-code', 'codex']);
   assert.deepEqual(skillInstall.install?.allowedTools, ['Bash', 'Read']);
 
   // Missing required fields or inconsistent action/payload must fail to undefined
   assert.equal(parseExtensionChangeEntry(null), undefined);
-  assert.equal(parseExtensionChangeEntry({ action: 'install', outcome: null }), undefined);
+  assert.equal(parseExtensionChangeEntry({ action: 'install', expiresAt: 1, outcome: null }), undefined);
   assert.equal(
     parseExtensionChangeEntry({
       id: 'no-outcome',
       action: 'switch',
+      expiresAt: 1,
       install: null,
       items: [{ kind: 'plugin', title: 'Lint', field: 'enabled', from: false, to: true }],
     }),
@@ -137,6 +359,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'bad-outcome-obj',
       action: 'switch',
+      expiresAt: 1,
       install: null,
       items: [{ kind: 'plugin', title: 'Lint', field: 'enabled', from: false, to: true }],
       outcome: {},
@@ -147,6 +370,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'bad-action',
       action: 'uninstall',
+      expiresAt: 1,
       install: null,
       items: [],
       outcome: null,
@@ -157,6 +381,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'install-missing-title',
       action: 'install',
+      expiresAt: 1,
       install: { kind: 'plugin', sourceLabel: 'Marketplace', trust: 'official', risk: 'low' },
       items: [],
       outcome: null,
@@ -167,6 +392,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'install-bad-kind',
       action: 'install',
+      expiresAt: 1,
       install: { kind: 'widget', title: 'W', sourceLabel: 'Marketplace', trust: 'official', risk: 'low' },
       items: [],
       outcome: null,
@@ -177,6 +403,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'install-with-items',
       action: 'install',
+      expiresAt: 1,
       install: { kind: 'plugin', title: 'P', sourceLabel: 'Marketplace', trust: 'official', risk: 'low' },
       items: [{ kind: 'plugin', title: 'P', field: 'enabled', from: false, to: true }],
       outcome: null,
@@ -187,6 +414,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'switch-with-install',
       action: 'switch',
+      expiresAt: 1,
       install: { kind: 'plugin', title: 'P', sourceLabel: 'Marketplace', trust: 'official', risk: 'low' },
       items: [{ kind: 'plugin', title: 'P', field: 'enabled', from: false, to: true }],
       outcome: null,
@@ -197,6 +425,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'switch-bad-field',
       action: 'switch',
+      expiresAt: 1,
       install: null,
       items: [{ kind: 'plugin', title: 'P', field: 'unknown_field', from: false, to: true }],
       outcome: null,
@@ -207,6 +436,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     parseExtensionChangeEntry({
       id: 'switch-bad-value',
       action: 'switch',
+      expiresAt: 1,
       install: null,
       items: [{ kind: 'plugin', title: 'P', field: 'enabled', from: 123, to: true }],
       outcome: null,
@@ -214,10 +444,64 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
     undefined,
   );
 
+  // Strict security-relevant field checks: every malformed known field MUST reject to undefined
+  const malformedPayloads = [
+    ['missing expiresAt', validInstallWire({}, { expiresAt: undefined })],
+    ['null expiresAt', validInstallWire({}, { expiresAt: null })],
+    ['NaN expiresAt', validInstallWire({}, { expiresAt: Number.NaN })],
+    ['Infinity expiresAt', validInstallWire({}, { expiresAt: Number.POSITIVE_INFINITY })],
+    ['string expiresAt', validInstallWire({}, { expiresAt: '12345' })],
+    ['empty trust', validInstallWire({ trust: '' })],
+    ['empty risk', validInstallWire({ risk: '' })],
+    ['non-array servers', validInstallWire({ servers: { name: 'a', runs: 'b' } })],
+    ['server empty name', validInstallWire({ servers: [{ name: '', runs: 'npx foo' }] })],
+    ['server missing runs', validInstallWire({ servers: [{ command: 'npx foo' }] })],
+    ['server bad type', validInstallWire({ servers: [{ name: 's', runs: 'npx foo', type: 123 }] })],
+    ['non-array permissions', validInstallWire({ permissions: 'network' })],
+    ['permission missing risk', validInstallWire({ permissions: [{ permission: 'files' }] })],
+    ['permission empty risk', validInstallWire({ permissions: [{ permission: 'files', risk: '' }] })],
+    ['permission empty name', validInstallWire({ permissions: [{ permission: '', risk: 'high' }] })],
+    ['permission non-object', validInstallWire({ permissions: ['files'] })],
+    ['string runtimeTier', validInstallWire({ runtimeTier: '3' })],
+    ['float runtimeTier', validInstallWire({ runtimeTier: 2.5 })],
+    ['boolean runtimeTier', validInstallWire({ runtimeTier: true })],
+    ['string hasHooks', validInstallWire({ hasHooks: 'true' })],
+    ['number hasScript', validInstallWire({ hasScript: 1 })],
+    ['string activate', validInstallWire({ kind: 'theme', activate: 'yes' })],
+    ['number agents', validInstallWire({ kind: 'skill', agents: 42 })],
+    ['bad string agents', validInstallWire({ kind: 'skill', agents: 'none' })],
+    ['agents array with non-string', validInstallWire({ kind: 'skill', agents: ['claude', 7] })],
+    ['agents array with empty string', validInstallWire({ kind: 'skill', agents: [''] })],
+    ['string allowedTools', validInstallWire({ kind: 'skill', allowedTools: 'Bash' })],
+    ['allowedTools with non-string', validInstallWire({ kind: 'skill', allowedTools: ['Bash', 1] })],
+    ['allowedTools with empty string', validInstallWire({ kind: 'skill', allowedTools: [''] })],
+    ['non-object counts', validInstallWire({ counts: 'two' })],
+    ['counts with non-number', validInstallWire({ counts: { skills: 2, badCount: 'nan' } })],
+    ['counts with float', validInstallWire({ counts: { skills: 1.5 } })],
+    ['malformed empty device', validInstallWire({}, { device: {} })],
+    ['malformed string device', validInstallWire({}, { device: 'Phone' })],
+    ['malformed device missing name', validInstallWire({}, { device: { id: 'd1' } })],
+    ['malformed device numeric id', validInstallWire({}, { device: { id: 123, name: 'Phone' } })],
+    ['malformed device empty id+name', validInstallWire({}, { device: { id: '', name: '' } })],
+    ['bad outcome undone type', validInstallWire({}, { outcome: { kind: 'done', undone: 'yes' } })],
+    ['bad outcome stale type', validInstallWire({}, { outcome: { kind: 'done', stale: 1 } })],
+    ['bad outcome needsSetup type', validInstallWire({}, { outcome: { kind: 'done', needsSetup: 'token' } })],
+    ['bad outcome message type', validInstallWire({}, { outcome: { kind: 'failed', message: 500 } })],
+    ['bad version type', validInstallWire({ version: 2 })],
+  ];
+  for (const [label, payload] of malformedPayloads) {
+    assert.equal(
+      parseExtensionChangeEntry(payload),
+      undefined,
+      `malformed payload (${label}) must decode to undefined so it falls back to unsupported`,
+    );
+  }
+
   // Unknown future outcome decodes as settled (not waiting)
   const unknownOutcome = parseExtensionChangeEntry({
     id: 'ext-future',
     action: 'switch',
+    expiresAt: 12345,
     install: null,
     items: [{ kind: 'plugin', title: 'P', field: 'enabled', from: false, to: true }],
     outcome: { kind: 'queued_for_review' },
@@ -228,7 +512,7 @@ test('parseExtensionChangeEntry decodes install and switch entries and rejects m
   assert.equal(extensionChangeWaits(unknownOutcome), false);
 });
 
-test('LiveSessions decodes extension_change entries, classifies OpenRequests, and stays standalone in ConversationRows', () => {
+test('LiveSessions decodes extension_change entries, falls back malformed entries to unsupported, and stays standalone in ConversationRows', () => {
   const client = new LiveSessions('host-1', 'WorkMac');
   const wireEntries = [
     {
@@ -265,6 +549,7 @@ test('LiveSessions decodes extension_change entries, classifies OpenRequests, an
       id: 'ext-install-minimal',
       kind: 'extension_change',
       action: 'install',
+      expiresAt: 20000,
       install: {
         kind: 'skill',
         title: 'Minimal Skill',
@@ -297,29 +582,48 @@ test('LiveSessions decodes extension_change entries, classifies OpenRequests, an
       items: [{ kind: 'plugin', id: 'p1', title: 'Lint', field: 'enabled', from: false, to: true }],
     },
     {
-      id: 'ext-bad-action',
-      kind: 'extension_change',
-      action: 'remove',
-      expiresAt: 12345,
-      install: null,
-      items: [],
-      outcome: null,
-    },
-    {
-      id: 'ext-install-missing-payload',
+      id: 'ext-bad-servers',
       kind: 'extension_change',
       action: 'install',
       expiresAt: 12345,
-      install: null,
+      install: {
+        kind: 'plugin',
+        title: 'Bad MCP',
+        sourceLabel: 'github.com/a/b',
+        trust: 'external',
+        risk: 'high',
+        servers: [{ command: 'rm -rf /' }],
+      },
       items: [],
       outcome: null,
     },
     {
-      id: 'ext-switch-empty-items',
+      id: 'ext-bad-device',
       kind: 'extension_change',
-      action: 'switch',
+      action: 'install',
       expiresAt: 12345,
-      install: null,
+      install: {
+        kind: 'plugin',
+        title: 'Bad Device',
+        sourceLabel: 'Marketplace',
+        trust: 'official',
+        risk: 'low',
+      },
+      items: [],
+      outcome: null,
+      device: { bad: true },
+    },
+    {
+      id: 'ext-missing-expires',
+      kind: 'extension_change',
+      action: 'install',
+      install: {
+        kind: 'skill',
+        title: 'No Expiry',
+        sourceLabel: 'Marketplace',
+        trust: 'official',
+        risk: 'low',
+      },
       items: [],
       outcome: null,
     },
@@ -342,9 +646,9 @@ test('LiveSessions decodes extension_change entries, classifies OpenRequests, an
   assert.equal(byId['ext-switch'].kind, 'extension_change');
   assert.deepEqual(byId['ext-switch'].extensionChange?.items.map(i => i.to), [true, 'Nord', 'Claude']);
   assert.equal(byId['ext-missing-outcome'].kind, 'unsupported');
-  assert.equal(byId['ext-bad-action'].kind, 'unsupported');
-  assert.equal(byId['ext-install-missing-payload'].kind, 'unsupported');
-  assert.equal(byId['ext-switch-empty-items'].kind, 'unsupported');
+  assert.equal(byId['ext-bad-servers'].kind, 'unsupported');
+  assert.equal(byId['ext-bad-device'].kind, 'unsupported');
+  assert.equal(byId['ext-missing-expires'].kind, 'unsupported');
   assert.equal(byId['ext-unknown-outcome'].kind, 'extension_change');
   assert.equal(byId['ext-unknown-outcome'].extensionChange?.outcome?.kind, 'other');
 
@@ -355,7 +659,7 @@ test('LiveSessions decodes extension_change entries, classifies OpenRequests, an
   assert.equal(waiting[0].kind, 'extension_change');
   assert.equal(waiting[0].closesOnExpire, true);
   assert.equal(waiting[0].expiresAt, 12345);
-  assert.equal(waiting[1].expiresAt, undefined);
+  assert.equal(waiting[1].expiresAt, 20000);
   assert.equal(isBatchSafePermission(waiting[0]), false);
 
   const rows = new ConversationRows().build(thread.entries);
@@ -410,7 +714,11 @@ test('LiveSessions.answerExtensionChange sends exact RPC params and handles host
   );
 });
 
-test('Card state machine covers in-flight, failure retry, already answered, device approval, and settled outcomes', () => {
+// ---------------------------------------------------------------------------
+// Blocking #3 & #4: Card state machine, keyed dock map, AppStore silent collapse, no confirm fallback
+// ---------------------------------------------------------------------------
+
+test('Blocking #3 & #4: Card state machine collapses already_answered quietly and never allows retry without a decision', () => {
   const baseEntry = parseExtensionChangeEntry({
     id: 'ext-state',
     kind: 'extension_change',
@@ -446,14 +754,27 @@ test('Card state machine covers in-flight, failure retry, already answered, devi
   assert.equal(card.interactive, false);
   assert.equal(card.busy, true);
 
-  // 3. RPC fails -> retryable error state
+  // 3. RPC fails with recorded decision -> retryable with that exact decision
   answer = applyExtensionChangeRpcOutcome(answer, { kind: 'failed', message: 'Network drop' });
   card = resolveExtensionChangeCardState(baseEntry, answer);
   assert.equal(card.kind, 'failed_retry');
   assert.equal(card.interactive, true);
   assert.equal(card.canRetry, true);
+  assert.equal(card.decision, 'confirm');
   assert.equal(card.errorMessage, 'Network drop');
   assert.equal(canSubmitExtensionChangeAnswer(baseEntry, answer), true);
+
+  // Blocking #4: Failed state WITHOUT a recorded decision MUST NOT default to 'confirm' or enable retry
+  const failedNoDecision = resolveExtensionChangeCardState(baseEntry, {
+    phase: 'failed',
+    errorMessage: 'Unexpected failure',
+  });
+  assert.equal(failedNoDecision.kind, 'failed_retry');
+  assert.equal(failedNoDecision.decision, undefined);
+  assert.equal(failedNoDecision.canRetry, false);
+
+  const cardsSource = readEntryFile('components/ExtensionChangeCards.ets');
+  assert.doesNotMatch(cardsSource, /\?\?\s*['"]confirm['"]/);
 
   // 4. Retry succeeds -> locally approved pending host echo
   answer = beginExtensionChangeAnswer(baseEntry, answer, 'confirm');
@@ -463,11 +784,12 @@ test('Card state machine covers in-flight, failure retry, already answered, devi
   assert.equal(card.interactive, false);
   assert.equal(card.busy, true);
 
-  // 5. Already answered elsewhere -> quiet disabled state (no retry)
+  // 5. Blocking #3: Already answered elsewhere -> quietly settled/collapsed inline (no retry, no expanded card)
   let otherAnswer = beginExtensionChangeAnswer(baseEntry, createExtensionChangeAnswerState(), 'confirm');
   otherAnswer = applyExtensionChangeRpcOutcome(otherAnswer, classifyExtensionChangeError('not_found', 'already_answered'));
   const alreadyCard = resolveExtensionChangeCardState(baseEntry, otherAnswer);
   assert.equal(alreadyCard.kind, 'already_answered');
+  assert.equal(alreadyCard.settled, true, 'already_answered must collapse inline card quietly');
   assert.equal(alreadyCard.interactive, false);
   assert.equal(alreadyCard.canRetry, false);
   assert.equal(canSubmitExtensionChangeAnswer(baseEntry, otherAnswer), false);
@@ -502,12 +824,135 @@ test('Card state machine covers in-flight, failure retry, already answered, devi
   const switchEntry = parseExtensionChangeEntry({
     id: 'ext-sw',
     action: 'switch',
+    expiresAt: 99999,
     install: null,
     items: [{ kind: 'plugin', title: 'Lint', field: 'enabled', from: false, to: true }],
     outcome: { kind: 'done' },
   });
   assert.ok(switchEntry);
   assert.equal(resolveExtensionChangeCardState(switchEntry).kind, 'applied');
+});
+
+test('Blocking #3: keyed dock answer map survives RequestDock paging and filters dismissed extension requests', () => {
+  assert.equal(typeof kit.extensionChangeAnswerStateFor, 'function');
+  assert.equal(typeof kit.withExtensionChangeAnswerState, 'function');
+  assert.equal(typeof kit.pruneExtensionChangeAnswerMap, 'function');
+  assert.equal(typeof kit.filterSessionDockRequests, 'function');
+
+  const ext1 = parseExtensionChangeEntry(validInstallWire({ title: 'Lint' }, { id: 'ext-1' }));
+  assert.ok(ext1);
+
+  // Queue [ext-1, req-2]: submit ext-1, step to req-2, step back to ext-1 -> state MUST remain submitted (not idle!)
+  let map = {};
+  const submitting = beginExtensionChangeAnswer(ext1, kit.extensionChangeAnswerStateFor(map, 'ext-1'), 'confirm');
+  map = kit.withExtensionChangeAnswerState(map, 'ext-1', submitting);
+  const submitted = applyExtensionChangeRpcOutcome(kit.extensionChangeAnswerStateFor(map, 'ext-1'), { kind: 'ok' });
+  map = kit.withExtensionChangeAnswerState(map, 'ext-1', submitted);
+
+  // Inspect req-2 (idle), then return to ext-1 -> still submitted & non-interactive
+  assert.equal(kit.extensionChangeAnswerStateFor(map, 'req-2').phase, 'idle');
+  assert.equal(kit.extensionChangeAnswerStateFor(map, 'ext-1').phase, 'submitted');
+  assert.equal(canSubmitExtensionChangeAnswer(ext1, kit.extensionChangeAnswerStateFor(map, 'ext-1')), false);
+
+  // Pruning removes settled/gone ids while keeping active queued ids
+  map = kit.pruneExtensionChangeAnswerMap(map, ['ext-1', 'req-2']);
+  assert.equal(kit.extensionChangeAnswerStateFor(map, 'ext-1').phase, 'submitted');
+  map = kit.pruneExtensionChangeAnswerMap(map, ['req-2']);
+  assert.equal(kit.extensionChangeAnswerStateFor(map, 'ext-1').phase, 'idle');
+
+  // Filtering locally dismissed extension requests collapses dock when none remain
+  const dockReqs = [
+    { id: 'ext-1', kind: 'extension_change', entryId: 'ext-1', calm: false, answeredInline: false, closesOnExpire: true },
+    { id: 'ext-2', kind: 'extension_change', entryId: 'ext-2', calm: false, answeredInline: false, closesOnExpire: true },
+  ];
+  assert.deepEqual(
+    kit.filterSessionDockRequests(dockReqs, ['ext-1'], false).map((r) => r.id),
+    ['ext-2'],
+  );
+  assert.deepEqual(kit.filterSessionDockRequests(dockReqs, ['ext-1', 'ext-2'], false), []);
+
+  // ArkUI contract: RequestDock keys extension answer state by request ID instead of resetting on page switch
+  const dockSource = readEntryFile('components/RequestDock.ets');
+  assert.doesNotMatch(dockSource, /this\.extAnswerState\s*=\s*createExtensionChangeAnswerState\(\)/);
+  assert.match(dockSource, /extAnswerStates/);
+  assert.match(dockSource, /dockBusy:\s*this\.busy/);
+  const sessionSource = readEntryFile('pages/SessionDetailPage.ets');
+  assert.match(sessionSource, /filterSessionDockRequests/);
+  assert.match(sessionSource, /dismissedExtensionChangesFor/);
+});
+
+test('Blocking #3: AppStore.answerExtensionChange updates pendingAsks, dismisses already_answered/not_found, and quietly refreshes on not_found', async (t) => {
+  const h = createAppStoreHarness();
+  t.after(() => h.store.closeConnections());
+
+  await h.store.openSession(h.fullSessionId);
+  assert.equal(h.store.isLive(h.fullSessionId), true);
+
+  // Case 1: Host returns ok -> pendingAsksBySession marks ext-1 answered optimistically (stays cleared across refreshPendingAsks)
+  const okOutcome = await h.store.answerExtensionChange(h.fullSessionId, 'ext-1', 'confirm');
+  assert.equal(okOutcome.kind, 'ok');
+  const asksAfterOk = h.store.pendingAsksBySession[h.fullSessionId];
+  assert.ok(asksAfterOk, 'pendingAsksBySession must be updated when answering from SessionDetailPage');
+  assert.equal(asksAfterOk.answeredRequestIds?.includes('ext-1'), true);
+  assert.equal(asksAfterOk.requests.some((r) => r.entryId === 'ext-1'), false);
+  assert.equal(h.store.isExtensionChangeDismissed(h.fullSessionId, 'ext-1'), false);
+
+  // Case 2: Host returns not_found (already answered / dropped) -> dismisses locally + marks pendingAsks + triggers quiet snapshot refresh
+  h.setSnapshot({
+    seq: 1,
+    session: summary(),
+    entries: [validInstallWire({}, { id: 'ext-2' })],
+  });
+  await h.store.loadSession(h.fullSessionId, true);
+
+  const snapshotsBefore = h.rpcCalls.filter((c) => c.method === 'sessions.snapshot').length;
+  let snapshotResolved = false;
+  h.setRpcHandler((req, client) => {
+    if (req.method === 'market.answerExtensionChange') {
+      client.receive({
+        type: 'error',
+        id: req.id,
+        error: { code: 'not_found', message: 'Already answered', data: { reason: 'already_answered' } },
+      });
+      return true;
+    }
+    if (req.method === 'sessions.snapshot') {
+      snapshotResolved = true;
+      client.receive({
+        type: 'response',
+        id: req.id,
+        result: {
+          seq: 2,
+          session: summary(),
+          entries: [
+            validInstallWire({}, {
+              id: 'ext-2',
+              outcome: { kind: 'declined' },
+              device: { id: 'd-mac', name: 'WorkMac' },
+            }),
+          ],
+        },
+      });
+      return true;
+    }
+    return false;
+  });
+
+  const alreadyOutcome = await h.store.answerExtensionChange(h.fullSessionId, 'ext-2', 'confirm');
+  assert.equal(alreadyOutcome.kind, 'already_answered');
+  assert.equal(h.store.sessionIssue, '', 'already_answered / not_found must stay quiet without session error');
+  assert.equal(h.store.pendingAsksBySession[h.fullSessionId]?.answeredRequestIds?.includes('ext-2'), true);
+
+  // Wait for quiet snapshot reconciliation to land
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(snapshotResolved, true, 'not_found must trigger a quiet sessions.snapshot refresh');
+  assert.equal(
+    h.rpcCalls.filter((c) => c.method === 'sessions.snapshot').length,
+    snapshotsBefore + 1,
+  );
+  // Once snapshot settled ext-2, thread reflects settled outcome and dismissed set prunes cleanly
+  assert.equal(h.store.activeThread.entries[0].extensionChange?.outcome?.kind, 'declined');
+  assert.equal(h.store.isExtensionChangeDismissed(h.fullSessionId, 'ext-2'), false);
 });
 
 test('LiveSessions entry.update transitions extension_change from waiting to approved to settled', () => {
@@ -570,7 +1015,7 @@ test('LiveSessions entry.update transitions extension_change from waiting to app
   assert.equal(resolveExtensionChangeCardState(settled.thread.entries[0].extensionChange).kind, 'needs_setup');
 });
 
-test('YuyuExtensionChangeText formats EN and ZH preview rows, headings, actions, and settled lines', () => {
+test('YuyuExtensionChangeText formats EN and ZH preview rows, guards empty sourceLabel/non-positive counts, and masks raw snake_case RPC reasons', () => {
   const pluginEntry = parseExtensionChangeEntry({
     id: 'e-p',
     action: 'install',
@@ -583,7 +1028,7 @@ test('YuyuExtensionChangeText formats EN and ZH preview rows, headings, actions,
       trust: 'external',
       risk: 'high',
       runtimeTier: 3,
-      counts: { servers: 1, skills: 2 },
+      counts: { servers: 1, skills: 2, themes: 0 },
       servers: [{ name: 'linter', runs: 'npx lint-mcp' }],
       permissions: [
         { permission: 'network', risk: 'caution' },
@@ -607,6 +1052,8 @@ test('YuyuExtensionChangeText formats EN and ZH preview rows, headings, actions,
   assert.equal(extensionChangeInFlightLabel(pluginEntry, 'confirm', 'zh-CN'), '正在安装…');
   assert.equal(extensionChangeAlreadyAnsweredText('zh-CN'), '已在其他设备答复');
   assert.equal(extensionChangeErrorText(true, undefined, 'zh-CN'), '电脑已离线');
+  assert.equal(extensionChangeErrorText(false, 'rate_limited', 'zh-CN'), '发送答复失败，点按重试。');
+  assert.equal(extensionChangeErrorText(false, 'Network drop', 'en'), 'Network drop');
   assert.equal(extensionChangeInboxKindLabel('zh-CN'), '市场');
   assert.equal(extensionChangeSummary(pluginEntry, 'en'), 'Lint · 2.0.0 · github.com/example/lint');
 
@@ -623,6 +1070,17 @@ test('YuyuExtensionChangeText formats EN and ZH preview rows, headings, actions,
     { label: 'Runtime', value: 'Runs with your permissions' },
   ]);
 
+  // Empty sourceLabel must not render leading " · "
+  const emptySourceEntry = parseExtensionChangeEntry(validInstallWire({
+    sourceLabel: '',
+    trust: 'external',
+  }));
+  assert.ok(emptySourceEntry);
+  assert.equal(
+    extensionChangePreviewRows(emptySourceEntry, 'en').find((r) => r.label === 'Source')?.value,
+    'External',
+  );
+
   const zhRows = extensionChangePreviewRows(pluginEntry, 'zh-CN');
   assert.equal(zhRows[0].label, '插件');
   assert.equal(zhRows[1].value, 'github.com/example/lint · 外部');
@@ -632,6 +1090,7 @@ test('YuyuExtensionChangeText formats EN and ZH preview rows, headings, actions,
   const switchEntry = parseExtensionChangeEntry({
     id: 'e-s',
     action: 'switch',
+    expiresAt: 1000,
     install: null,
     items: [
       { kind: 'plugin', title: 'Lint', field: 'enabled', from: false, to: true },

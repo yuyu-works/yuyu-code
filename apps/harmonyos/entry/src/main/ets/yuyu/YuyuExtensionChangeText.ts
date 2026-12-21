@@ -9,10 +9,21 @@ import type {
   ExtensionKind,
   ExtensionSwitchValue,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { formatRpcFailure } from './YuyuServerCopy';
 
 export interface ExtensionPreviewRow {
   label: string;
   value: string;
+}
+
+/** Unique ArkUI ForEach key incorporating entry identity, language, position, label, and value. */
+export function extensionPreviewRowKey(
+  entryId: string,
+  language: string,
+  idx: number,
+  row: ExtensionPreviewRow,
+): string {
+  return `${entryId}:${language}:${idx}:${row.label}:${row.value}`;
 }
 
 interface ExtensionChangeCopy {
@@ -244,11 +255,23 @@ export function extensionChangeErrorText(
   offline: boolean | undefined,
   rawMessage: string | undefined,
   language: string,
+  code?: string,
+  reason?: string,
 ): string {
   const t = copyFor(language);
   if (offline === true) return t.offlineError;
-  if (rawMessage !== undefined && rawMessage.trim().length > 0) return rawMessage;
-  return t.failedSendFallback;
+  const trimmed = rawMessage?.trim() ?? '';
+  const snakeReason = reason ?? (/^[a-z][a-z0-9_]*$/.test(trimmed) ? trimmed : undefined);
+  if (trimmed.length === 0 && code === undefined && snakeReason === undefined) {
+    return t.failedSendFallback;
+  }
+  return formatRpcFailure(
+    code,
+    snakeReason,
+    trimmed.length > 0 ? trimmed : undefined,
+    language,
+    t.failedSendFallback,
+  );
 }
 
 export function extensionChangeInboxKindLabel(language: string): string {
@@ -323,9 +346,10 @@ export function extensionChangePreviewRows(
   }
 
   rows.push({ label: extensionKindLabel(install.kind, language), value: install.title });
+  const trustLabel = extensionTokenLabel(install.trust, language);
   rows.push({
     label: t.source,
-    value: `${install.sourceLabel} · ${extensionTokenLabel(install.trust, language)}`,
+    value: install.sourceLabel.length > 0 ? `${install.sourceLabel} · ${trustLabel}` : trustLabel,
   });
   if (install.version !== undefined && install.version.length > 0) {
     rows.push({ label: t.version, value: install.version });
@@ -359,7 +383,10 @@ export function extensionChangePreviewRows(
     const countKeys = Object.keys(install.counts).sort();
     for (let i = 0; i < countKeys.length; i++) {
       const k = countKeys[i];
-      includes.push(`${extensionTokenLabel(k, language)} × ${install.counts[k]}`);
+      const countVal = install.counts[k];
+      if (countVal > 0) {
+        includes.push(`${extensionTokenLabel(k, language)} × ${countVal}`);
+      }
     }
   }
   if (install.hasScript === true) includes.push(t.script);

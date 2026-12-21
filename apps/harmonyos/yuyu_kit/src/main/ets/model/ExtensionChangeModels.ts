@@ -161,14 +161,19 @@ function readFiniteNumber(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
-function readStringArray(raw: unknown): string[] | undefined {
+function readFiniteInteger(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) ? raw : undefined;
+}
+
+function readStrictStringArray(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: string[] = [];
   for (let i = 0; i < raw.length; i++) {
     const item: unknown = raw[i];
-    if (typeof item === 'string' && item.length > 0) {
-      out.push(item);
+    if (typeof item !== 'string' || item.length === 0) {
+      return undefined;
     }
+    out.push(item);
   }
   return out;
 }
@@ -197,8 +202,9 @@ function parseSwitchValue(raw: unknown): ExtensionSwitchValue | undefined {
 function parseDevice(raw: unknown): FromDevice | undefined {
   const obj = asRecord(raw);
   if (obj === undefined) return undefined;
-  const id = readNonEmptyString(obj.id) ?? '';
-  const name = readNonEmptyString(obj.name) ?? '';
+  const id = readString(obj.id);
+  const name = readString(obj.name);
+  if (id === undefined || name === undefined) return undefined;
   if (id.length === 0 && name.length === 0) return undefined;
   return { id, name: name.length > 0 ? name : id };
 }
@@ -209,8 +215,8 @@ function parseInstallPreview(raw: unknown): ExtensionInstallPreview | undefined 
   const kind = parseExtensionKind(obj.kind);
   const title = readNonEmptyString(obj.title);
   const sourceLabel = readString(obj.sourceLabel);
-  const trust = readString(obj.trust);
-  const risk = readString(obj.risk);
+  const trust = readNonEmptyString(obj.trust);
+  const risk = readNonEmptyString(obj.risk);
   if (
     kind === undefined ||
     title === undefined ||
@@ -221,52 +227,80 @@ function parseInstallPreview(raw: unknown): ExtensionInstallPreview | undefined 
     return undefined;
   }
 
+  let version: string | undefined = undefined;
+  if (obj.version !== undefined && obj.version !== null) {
+    const ver = readString(obj.version);
+    if (ver === undefined) return undefined;
+    if (ver.length > 0) version = ver;
+  }
+
+  let activate: boolean | undefined = undefined;
+  if (obj.activate !== undefined && obj.activate !== null) {
+    if (typeof obj.activate !== 'boolean') return undefined;
+    activate = obj.activate;
+  }
+
   let agents: ExtensionAgentsScope | undefined = undefined;
-  if (obj.agents === 'all') {
-    agents = 'all';
-  } else if (Array.isArray(obj.agents)) {
-    const list = readStringArray(obj.agents);
-    if (list !== undefined) {
+  if (obj.agents !== undefined && obj.agents !== null) {
+    if (obj.agents === 'all') {
+      agents = 'all';
+    } else {
+      const list = readStrictStringArray(obj.agents);
+      if (list === undefined) return undefined;
       agents = list;
     }
   }
 
-  const allowedToolsRaw = readStringArray(obj.allowedTools);
-  const allowedTools = allowedToolsRaw !== undefined && allowedToolsRaw.length > 0
-    ? allowedToolsRaw : undefined;
+  let allowedTools: string[] | undefined = undefined;
+  if (obj.allowedTools !== undefined && obj.allowedTools !== null) {
+    const allowedToolsRaw = readStrictStringArray(obj.allowedTools);
+    if (allowedToolsRaw === undefined) return undefined;
+    if (allowedToolsRaw.length > 0) allowedTools = allowedToolsRaw;
+  }
 
-  const tierNum = readFiniteNumber(obj.runtimeTier);
-  const runtimeTier = tierNum !== undefined ? Math.trunc(tierNum) : undefined;
+  let runtimeTier: number | undefined = undefined;
+  if (obj.runtimeTier !== undefined && obj.runtimeTier !== null) {
+    const tierNum = readFiniteInteger(obj.runtimeTier);
+    if (tierNum === undefined) return undefined;
+    runtimeTier = tierNum;
+  }
 
   let counts: Record<string, number> | undefined = undefined;
-  const rawCounts = asRecord(obj.counts);
-  if (rawCounts !== undefined) {
+  if (obj.counts !== undefined && obj.counts !== null) {
+    const rawCounts = asRecord(obj.counts);
+    if (rawCounts === undefined) return undefined;
     const keys = Object.keys(rawCounts);
     const parsed: Record<string, number> = {};
     let hasCount = false;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
-      const v = readFiniteNumber(rawCounts[k]);
-      if (v !== undefined) {
-        parsed[k] = Math.trunc(v);
-        hasCount = true;
-      }
+      const v = readFiniteInteger(rawCounts[k]);
+      if (v === undefined) return undefined;
+      parsed[k] = v;
+      hasCount = true;
     }
     if (hasCount) counts = parsed;
   }
 
   let servers: ExtensionInstallServer[] | undefined = undefined;
-  if (Array.isArray(obj.servers)) {
+  if (obj.servers !== undefined && obj.servers !== null) {
+    if (!Array.isArray(obj.servers)) return undefined;
     const list: ExtensionInstallServer[] = [];
     for (let i = 0; i < obj.servers.length; i++) {
       const sObj = asRecord(obj.servers[i]);
-      if (sObj === undefined) continue;
+      if (sObj === undefined) return undefined;
       const name = readNonEmptyString(sObj.name);
       const runs = readString(sObj.runs);
-      if (name === undefined || runs === undefined) continue;
+      if (name === undefined || runs === undefined) return undefined;
+      let serverType: string | undefined = undefined;
+      if (sObj.type !== undefined && sObj.type !== null) {
+        const parsedType = readString(sObj.type);
+        if (parsedType === undefined) return undefined;
+        if (parsedType.length > 0) serverType = parsedType;
+      }
       list.push({
         name,
-        type: readNonEmptyString(sObj.type),
+        type: serverType,
         runs,
       });
     }
@@ -274,37 +308,51 @@ function parseInstallPreview(raw: unknown): ExtensionInstallPreview | undefined 
   }
 
   let permissions: ExtensionInstallPermission[] | undefined = undefined;
-  if (Array.isArray(obj.permissions)) {
+  if (obj.permissions !== undefined && obj.permissions !== null) {
+    if (!Array.isArray(obj.permissions)) return undefined;
     const list: ExtensionInstallPermission[] = [];
     for (let i = 0; i < obj.permissions.length; i++) {
       const pObj = asRecord(obj.permissions[i]);
-      if (pObj === undefined) continue;
+      if (pObj === undefined) return undefined;
       const perm = readNonEmptyString(pObj.permission);
-      if (perm === undefined) continue;
+      const permRisk = readNonEmptyString(pObj.risk);
+      if (perm === undefined || permRisk === undefined) return undefined;
       list.push({
         permission: perm,
-        risk: readNonEmptyString(pObj.risk) ?? 'normal',
+        risk: permRisk,
       });
     }
     if (list.length > 0) permissions = list;
   }
 
+  let hasHooks: boolean | undefined = undefined;
+  if (obj.hasHooks !== undefined && obj.hasHooks !== null) {
+    if (typeof obj.hasHooks !== 'boolean') return undefined;
+    if (obj.hasHooks) hasHooks = true;
+  }
+
+  let hasScript: boolean | undefined = undefined;
+  if (obj.hasScript !== undefined && obj.hasScript !== null) {
+    if (typeof obj.hasScript !== 'boolean') return undefined;
+    if (obj.hasScript) hasScript = true;
+  }
+
   return {
     kind,
     title,
-    version: readNonEmptyString(obj.version),
+    version,
     sourceLabel,
     trust,
     risk,
-    activate: typeof obj.activate === 'boolean' ? obj.activate : undefined,
+    activate,
     agents,
     allowedTools,
     runtimeTier,
     counts,
     servers,
     permissions,
-    hasHooks: obj.hasHooks === true ? true : undefined,
-    hasScript: obj.hasScript === true ? true : undefined,
+    hasHooks,
+    hasScript,
   };
 }
 
@@ -325,9 +373,15 @@ function parseSwitchItem(raw: unknown): ExtensionSwitchItem | undefined {
   ) {
     return undefined;
   }
+  let id: string | undefined = undefined;
+  if (obj.id !== undefined && obj.id !== null) {
+    const parsedId = readString(obj.id);
+    if (parsedId === undefined) return undefined;
+    if (parsedId.length > 0) id = parsedId;
+  }
   return {
     kind,
-    id: readNonEmptyString(obj.id),
+    id,
     title,
     field,
     from,
@@ -350,22 +404,44 @@ function parseOutcome(raw: unknown): ExtensionChangeOutcome | undefined {
   ) {
     kind = rawKind;
   }
-  const needsSetupRaw = readStringArray(obj.needsSetup);
+  let undone: boolean | undefined = undefined;
+  if (obj.undone !== undefined && obj.undone !== null) {
+    if (typeof obj.undone !== 'boolean') return undefined;
+    if (obj.undone) undone = true;
+  }
+  let stale: boolean | undefined = undefined;
+  if (obj.stale !== undefined && obj.stale !== null) {
+    if (typeof obj.stale !== 'boolean') return undefined;
+    if (obj.stale) stale = true;
+  }
+  let needsSetup: string[] | undefined = undefined;
+  if (obj.needsSetup !== undefined && obj.needsSetup !== null) {
+    const needsSetupRaw = readStrictStringArray(obj.needsSetup);
+    if (needsSetupRaw === undefined) return undefined;
+    if (needsSetupRaw.length > 0) needsSetup = needsSetupRaw;
+  }
+  let message: string | undefined = undefined;
+  if (obj.message !== undefined && obj.message !== null) {
+    const parsedMessage = readString(obj.message);
+    if (parsedMessage === undefined) return undefined;
+    if (parsedMessage.length > 0) message = parsedMessage;
+  }
   return {
     kind,
     rawKind: kind === 'other' ? rawKind : undefined,
-    undone: obj.undone === true ? true : undefined,
-    stale: obj.stale === true ? true : undefined,
-    needsSetup: needsSetupRaw !== undefined && needsSetupRaw.length > 0 ? needsSetupRaw : undefined,
-    message: readNonEmptyString(obj.message),
+    undone,
+    stale,
+    needsSetup,
+    message,
   };
 }
 
 /**
  * Decodes an `extension_change` thread entry from wire JSON.
  *
- * Requires an explicit `outcome` key (`null` for pending, object for settled) so truncated or
- * malformed payloads fall back to unsupported rather than being offered as pending approvals.
+ * Requires an explicit `outcome` key (`null` for pending, object for settled) and finite
+ * `expiresAt`, and rejects any known field present with a wrong type or malformed element so
+ * partial or corrupted payloads fall back to unsupported rather than offering unsafe approvals.
  */
 export function parseExtensionChangeEntry(raw: unknown): ExtensionChangeEntry | undefined {
   const obj = asRecord(raw);
@@ -390,8 +466,15 @@ export function parseExtensionChangeEntry(raw: unknown): ExtensionChangeEntry | 
     outcome = parsedOutcome;
   }
 
-  const expiresNum = readFiniteNumber(obj.expiresAt);
-  const expiresAt = expiresNum !== undefined ? expiresNum : 0;
+  const expiresAt = readFiniteNumber(obj.expiresAt);
+  if (expiresAt === undefined) return undefined;
+
+  let device: FromDevice | undefined = undefined;
+  if (obj.device !== undefined && obj.device !== null) {
+    const parsedDevice = parseDevice(obj.device);
+    if (parsedDevice === undefined) return undefined;
+    device = parsedDevice;
+  }
 
   let install: ExtensionInstallPreview | undefined = undefined;
   const items: ExtensionSwitchItem[] = [];
@@ -419,7 +502,7 @@ export function parseExtensionChangeEntry(raw: unknown): ExtensionChangeEntry | 
     items,
     expiresAt,
     outcome,
-    device: parseDevice(obj.device),
+    device,
   };
 }
 
@@ -444,8 +527,47 @@ export function classifyExtensionChangeError(
   return { kind: 'failed', message: cleanMsg };
 }
 
+export type ExtensionChangeAnswerMap = Record<string, ExtensionChangeAnswerState>;
+
 export function createExtensionChangeAnswerState(): ExtensionChangeAnswerState {
   return { phase: 'idle' };
+}
+
+export function extensionChangeAnswerStateFor(
+  map: ExtensionChangeAnswerMap,
+  key: string,
+): ExtensionChangeAnswerState {
+  return map[key] ?? createExtensionChangeAnswerState();
+}
+
+export function withExtensionChangeAnswerState(
+  map: ExtensionChangeAnswerMap,
+  key: string,
+  next: ExtensionChangeAnswerState,
+): ExtensionChangeAnswerMap {
+  const out: ExtensionChangeAnswerMap = {};
+  const keys = Object.keys(map);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    out[k] = map[k];
+  }
+  out[key] = next;
+  return out;
+}
+
+export function pruneExtensionChangeAnswerMap(
+  map: ExtensionChangeAnswerMap,
+  liveKeys: ReadonlyArray<string>,
+): ExtensionChangeAnswerMap {
+  const out: ExtensionChangeAnswerMap = {};
+  const keys = Object.keys(map);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (liveKeys.includes(k)) {
+      out[k] = map[k];
+    }
+  }
+  return out;
 }
 
 export function canSubmitExtensionChangeAnswer(
@@ -640,7 +762,7 @@ export function resolveExtensionChangeCardState(
   if (phase === 'already_answered') {
     return {
       kind: 'already_answered',
-      settled: false,
+      settled: true,
       interactive: false,
       busy: false,
       canRetry: false,
@@ -654,7 +776,7 @@ export function resolveExtensionChangeCardState(
       settled: false,
       interactive: true,
       busy: false,
-      canRetry: true,
+      canRetry: answer?.decision !== undefined,
       tone: 'danger',
       decision: answer?.decision,
       offline: answer?.offline,

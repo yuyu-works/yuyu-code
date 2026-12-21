@@ -372,8 +372,9 @@ import {
   parseSkillUpdatesResult,
   parseVersionFilesResult,
   classifyExtensionChangeError,
+  extensionChangeWaits,
 } from '@yuyu/kit';
-import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome } from '@yuyu/kit';
+import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome, ThreadEntry } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests } from './AccountState';
 import {
   listAllAgentProviders,
@@ -853,6 +854,7 @@ export class AppStore {
   homeShowBots: boolean | null = null;
   homeFlatProjectOrder: string[] = [];
   pendingAsksBySession: Record<string, PendingSessionAskState> = {};
+  dismissedExtensionChangesBySession: Record<string, string[]> = {};
   private pendingAskInFlight: Set<string> = new Set();
   private pendingAskNeedsDrain: boolean = false;
   requestSheetOpen: boolean = false;
@@ -2041,13 +2043,20 @@ export class AppStore {
       // If we already hold a fresh thread in memory for this session, derive immediately first.
       const memThread = this.threads[s.id];
       if (memThread !== undefined && (s.id === this.activeSessionId && this.readySession === s.id)) {
-        const memReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
+        const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
+        const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
+        const dismissedExt = this.dismissedExtensionChangesFor(s.id);
+        const memReqs = rawMemReqs.filter((r: OpenRequest): boolean => {
+          if (liveAnswered !== undefined && liveAnswered.includes(r.id)) return false;
+          if (r.kind === 'extension_change' && dismissedExt.includes(r.entryId)) return false;
+          return true;
+        });
         this.setPendingAskState(s.id, {
           requests: memReqs,
           askedAt: s.updatedAt,
           askedAtByEntry: current?.askedAtByEntry,
-          answeredHere: false,
-          answeredRequestIds: current?.readKey === readKey ? current.answeredRequestIds : undefined,
+          answeredHere: rawMemReqs.length > 0 && memReqs.length === 0,
+          answeredRequestIds: liveAnswered,
           loading: false,
           readKey,
         });
@@ -2191,6 +2200,8 @@ export class AppStore {
   /** Optimistically marks a session's pending request as answered so RequestBar/RequestSheet/Inbox advance cleanly. */
   markRequestAnsweredOptimistically(fullSessionId: string, openRequestId?: string): void {
     const prev = this.pendingAsksBySession[fullSessionId];
+    const session = this.findSession(fullSessionId);
+    const fallbackKey = session !== undefined ? pendingAskReadKey(session) : '';
     let nextReqs: OpenRequest[];
     if (prev === undefined) {
       nextReqs = [];
@@ -2205,13 +2216,67 @@ export class AppStore {
     }
     this.setPendingAskState(fullSessionId, {
       requests: nextReqs,
-      askedAt: prev?.askedAt,
+      askedAt: prev?.askedAt ?? session?.updatedAt,
       askedAtByEntry: prev?.askedAtByEntry,
       answeredHere: nextReqs.length === 0,
       answeredRequestIds: nextAnsweredIds,
       loading: false,
-      readKey: prev?.readKey ?? '',
+      readKey: prev !== undefined && prev.readKey.length > 0 ? prev.readKey : fallbackKey,
     });
+  }
+
+  dismissedExtensionChangesFor(sessionId: string): string[] {
+    return this.dismissedExtensionChangesBySession[sessionId] ?? [];
+  }
+
+  isExtensionChangeDismissed(sessionId: string, entryId: string): boolean {
+    return this.dismissedExtensionChangesFor(sessionId).includes(entryId);
+  }
+
+  private markExtensionChangeDismissed(sessionId: string, entryId: string): void {
+    if (entryId.length === 0) return;
+    const prev = this.dismissedExtensionChangesBySession[sessionId] ?? [];
+    if (prev.includes(entryId)) return;
+    this.dismissedExtensionChangesBySession = recordSet(
+      this.dismissedExtensionChangesBySession,
+      sessionId,
+      prev.concat([entryId]),
+    );
+  }
+
+  private pruneDismissedExtensionChanges(sessionId: string, entries: ReadonlyArray<ThreadEntry>): void {
+    const prev = this.dismissedExtensionChangesBySession[sessionId];
+    if (prev === undefined || prev.length === 0) return;
+    const stillWaiting: string[] = [];
+    for (let i = 0; i < prev.length; i++) {
+      const id = prev[i];
+      let waitingInThread = false;
+      for (let j = 0; j < entries.length; j++) {
+        const entry = entries[j];
+        if (entry.id === id && entry.kind === 'extension_change' &&
+          entry.extensionChange !== undefined && extensionChangeWaits(entry.extensionChange)) {
+          waitingInThread = true;
+          break;
+        }
+      }
+      if (waitingInThread) stillWaiting.push(id);
+    }
+    if (stillWaiting.length === prev.length) return;
+    if (stillWaiting.length === 0) {
+      this.dismissedExtensionChangesBySession = recordDropKey(this.dismissedExtensionChangesBySession, sessionId);
+    } else {
+      this.dismissedExtensionChangesBySession = recordSet(
+        this.dismissedExtensionChangesBySession,
+        sessionId,
+        stillWaiting,
+      );
+    }
+  }
+
+  private refreshSessionSnapshotQuietly(sessionId: string): void {
+    const target = this.target(sessionId);
+    if (target === undefined || !this.isLive(sessionId)) return;
+    void target.client.call(target.client.wire.snapshotSession(target.id)).catch((): void => {});
   }
 
   /** Reverts an optimistic RequestSheet answer if the RPC fails. */
@@ -5324,6 +5389,7 @@ export class AppStore {
 
   private installThread(id: string, thread: SessionThread): void {
     this.threads = withThread(this.threads, id, withSessionChanges(thread, { sessionId: id }));
+    this.pruneDismissedExtensionChanges(id, thread.entries);
     if (id === this.activeSessionId) this.syncActiveThread(id);
   }
 
@@ -5869,13 +5935,22 @@ export class AppStore {
     this.clearIssue(sessionId);
     try {
       await target.client.call(target.client.wire.answerExtensionChange(target.id, entryId, decision));
+      this.markRequestAnsweredOptimistically(sessionId, entryId);
+      this.refreshPendingAsks([sessionId]);
       const ok: ExtensionChangeRpcOutcome = { kind: 'ok' };
       return ok;
     } catch (error) {
       const hostErr = error instanceof HostCallError ? error : undefined;
       const msg = error instanceof Error ? error.message : '';
       const outcome = classifyExtensionChangeError(hostErr?.code, hostErr?.reason, msg);
-      if (outcome.kind === 'failed') {
+      if (outcome.kind === 'already_answered') {
+        this.markExtensionChangeDismissed(sessionId, entryId);
+        this.markRequestAnsweredOptimistically(sessionId, entryId);
+        this.refreshPendingAsks([sessionId]);
+        if (hostErr?.code === 'not_found') {
+          this.refreshSessionSnapshotQuietly(sessionId);
+        }
+      } else if (outcome.kind === 'failed') {
         this.issue(sessionId, 'action');
       }
       return outcome;
@@ -6850,6 +6925,7 @@ export class AppStore {
     this.closePairingSheet();
     this.clearAllPairingRequests();
     this.closeSession();
+    this.dismissedExtensionChangesBySession = {};
     this.deviceCache?.flush();
     for (const client of this.clients.values()) { client.close(); }
     this.clients.clear();
@@ -9334,6 +9410,7 @@ export class AppStore {
     this.projectsLoadedHosts = recordDropKey(this.projectsLoadedHosts, hostId);
     this.hostOfflineSince = recordDropKey(this.hostOfflineSince, hostId);
     this.pendingAsksBySession = recordDropPrefix(this.pendingAsksBySession, hostId + '/');
+    this.dismissedExtensionChangesBySession = recordDropPrefix(this.dismissedExtensionChangesBySession, hostId + '/');
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
     this.taskSessions = this.taskSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
     const retainedViews: Record<string, TaskViewSummary> = {};

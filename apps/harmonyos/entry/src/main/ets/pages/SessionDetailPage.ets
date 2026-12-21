@@ -35,6 +35,7 @@ import {
   dockOpenRequests,
   editableEntryIds,
   extractMediaReferencesFromMarkdown,
+  filterSessionDockRequests,
   findInLoadedEntries,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -1117,8 +1118,11 @@ export struct SessionDetailPage {
       this.store.activeThread.entries,
       this.store.workflowSuggestionsFor(this.sessionId),
     );
-    if (!this.isBotWorkDirectRestricted()) return reqs;
-    return reqs.filter((r: OpenRequest): boolean => !isBotWorkHostRestrictedRequest(r.kind));
+    return filterSessionDockRequests(
+      reqs,
+      this.store.dismissedExtensionChangesFor(this.sessionId),
+      this.isBotWorkDirectRestricted(),
+    );
   }
 
   private dockSignature(): string {
@@ -1950,6 +1954,7 @@ export struct SessionDetailPage {
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
               onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
+              onAnswered: (): void => { this.suppressedDockSignature = ''; },
               onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
                 this.compareDecision = decEntry;
                 this.compareInitialOptionId = selectedOptionId;
