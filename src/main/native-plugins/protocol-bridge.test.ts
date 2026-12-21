@@ -17,6 +17,7 @@ import {
 } from '../../../tools/workflow/build-native-plugins-manifest.mjs'
 import { createDaemonNativePlugins } from '../../daemon/native-plugins'
 import { updateFileMessage } from '../update-sources'
+import { setLocale } from '../i18n'
 import { ClientNativePluginHost } from './host'
 import {
   exportRawEd25519PublicKey,
@@ -43,6 +44,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  setLocale('en')
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -438,5 +440,21 @@ describe('release manifest with a build per target', () => {
     })
     const winX64 = bridges.find((e) => e.platforms[0] === 'win32' && e.arches?.[0] === 'x64')
     expect(winX64).toMatchObject({ binaryName: 'yuyu-protocol-bridge.exe', notarized: false })
+  })
+
+  it('localizes ensureProtocolBridge unsupported-system errors in en and zh-CN', async () => {
+    const emptyHost = {
+      get: () => null,
+      getInstalledBinaryPath: () => null,
+      install: vi.fn(),
+    }
+
+    setLocale('en')
+    await expect(ensureProtocolBridge(emptyHost)).rejects.toThrow(
+      'The protocol converter does not run on this system',
+    )
+
+    setLocale('zh-CN')
+    await expect(ensureProtocolBridge(emptyHost)).rejects.toThrow('协议转换组件不支持当前系统')
   })
 })

@@ -2,11 +2,16 @@ import { createHash } from 'node:crypto'
 import type {
   AuthInfo,
   AuthenticationResponseDetails,
+  ClientRequest,
+  ClientRequestConstructorOptions,
   Event as ElectronEvent,
   ProxyConfig,
+  Session,
   WebContents,
 } from 'electron'
+import type { ProxyTestResult } from '@shared/ipc'
 import {
+  parseCustomProxyUrl,
   DEFAULT_BROWSER_PROXY,
   resolveEffectiveBrowserProxy,
   type BrowserProxySettings,
@@ -383,6 +388,148 @@ export function normalizeProxyHost(rawHost: string): string {
 function formatSafeProxyEndpoint(protocol: string, host: string, port: number): string {
   const formattedHost = host.includes(':') ? `[${host}]` : host
   return `${protocol}//${formattedHost}:${port}`
+}
+
+const PROXY_TEST_URL = 'https://example.com/'
+const PROXY_TEST_TIMEOUT_MS = 8_000
+let activeProxyTest: { controller: AbortController; done: Promise<void> } | undefined
+
+/** Reserve the partition before waiting so a third draft can also cancel a queued test. */
+export async function testProxyConnection(
+  raw: unknown,
+  session: Session,
+  request: (options: ClientRequestConstructorOptions) => ClientRequest,
+  timeoutMs = PROXY_TEST_TIMEOUT_MS,
+): Promise<ProxyTestResult> {
+  try {
+    if (typeof raw !== 'string') return 'invalid'
+    const url = parseCustomProxyUrl(raw)
+    if (typeof url === 'string') return 'invalid'
+
+    const previous = activeProxyTest
+    const controller = new AbortController()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const current = { controller, done: promise }
+    activeProxyTest = current
+    try {
+      previous?.controller.abort()
+      if (previous) await previous.done
+      if (controller.signal.aborted) return 'cancelled'
+      return await probeProxy(url, session, request, timeoutMs, controller.signal)
+    } finally {
+      if (activeProxyTest === current) activeProxyTest = undefined
+      resolve()
+    }
+  } catch {
+    // Even a URL error can carry the full input, including credentials.
+    return 'unreachable'
+  }
+}
+
+async function probeProxy(
+  url: URL,
+  session: Session,
+  request: (options: ClientRequestConstructorOptions) => ClientRequest,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<ProxyTestResult> {
+  try {
+    const protocol = ENV_PROXY_PROTOCOL_MAP[url.protocol]!
+    const port = url.port || HTTP_PROXY_DEFAULT_PORTS[protocol] || 1080
+    const endpoint = `${url.hostname}:${port}`
+    await session.setProxy({ mode: 'fixed_servers', proxyRules: `${protocol}//${endpoint}` })
+    if (signal.aborted) return 'cancelled'
+    await session.clearAuthCache()
+    if (signal.aborted) return 'cancelled'
+    // Chromium can resolve a rejected proxy rule to DIRECT. Fail closed before sending anything.
+    const route = await session.resolveProxy(PROXY_TEST_URL)
+    if (signal.aborted) return 'cancelled'
+    const kind = { 'http:': 'PROXY', 'https:': 'HTTPS', 'socks4:': 'SOCKS', 'socks5:': 'SOCKS5' }[
+      protocol
+    ]
+    if (route.toLowerCase() !== `${kind} ${endpoint}`.toLowerCase()) return 'unreachable'
+
+    const auth = parseHttpProxyAuthFromUrl(url)
+    return await new Promise<ProxyTestResult>((resolve) => {
+      const req = request({ session, method: 'HEAD', url: PROXY_TEST_URL, redirect: 'error' })
+      let settled = false
+      const finish = (result: ProxyTestResult) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        resolve(result)
+      }
+      const stop = (result: ProxyTestResult) => {
+        finish(result)
+        try {
+          req.abort()
+        } catch {
+          // The partition cleanup also closes connections.
+        }
+      }
+      const cancel = () => stop('cancelled')
+      const timer = setTimeout(() => stop('timeout'), timeoutMs)
+      signal.addEventListener('abort', cancel, { once: true })
+      let sent = false
+      req.on('login', (info, answer) => {
+        if (settled) return
+        try {
+          if (auth && !sent && matchesCustomProxyAuth(auth, info)) {
+            sent = true
+            answer(auth.username, auth.password)
+          } else {
+            finish(info.isProxy ? 'auth' : 'unreachable')
+            answer()
+            req.abort()
+          }
+        } catch {
+          stop('unreachable')
+        }
+      })
+      req.on('response', (response) => {
+        // Electron can still emit a tunnel error while the session closes.
+        response.on('error', () => finish('unreachable'))
+        const { statusCode } = response
+        finish(
+          statusCode === 407
+            ? 'auth'
+            : statusCode >= 200 && statusCode < 300
+              ? 'reachable'
+              : 'unreachable',
+        )
+      })
+      req.on('error', (error) => {
+        finish(
+          /ERR_(?:PROXY_AUTH_REQUESTED|INVALID_AUTH_CREDENTIALS|PROXY_AUTH_UNSUPPORTED)/.test(
+            error.message,
+          )
+            ? 'auth'
+            : /TIMED_OUT/.test(error.message)
+              ? 'timeout'
+              : 'unreachable',
+        )
+      })
+      try {
+        req.end()
+      } catch {
+        stop('unreachable')
+      }
+    })
+  } finally {
+    // A failed cleanup step must not prevent the remaining steps from running.
+    for (const reset of [
+      () => session.closeAllConnections(),
+      () => session.clearAuthCache(),
+      () => session.setProxy({ mode: 'direct' }),
+    ]) {
+      try {
+        await reset()
+      } catch {
+        // Never forward Electron errors or draft details to the renderer.
+      }
+    }
+  }
 }
 
 export interface CustomProxyAuth {

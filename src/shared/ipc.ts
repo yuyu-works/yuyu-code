@@ -194,6 +194,7 @@ export interface AppInfo {
   /** The system and its version, then the architecture, as a bug report names them. */
   system: string
   userDataPath: string
+  defaultAgentInstallLocation?: string
   /** The folder of the log files; absent from hosts older than it. */
   logsPath?: string
   isPackaged: boolean
@@ -406,6 +407,9 @@ export interface PowerState {
   lowPower: boolean
 }
 
+export type ProxyTestResult =
+  'reachable' | 'auth' | 'unreachable' | 'timeout' | 'invalid' | 'cancelled'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
@@ -417,6 +421,7 @@ export interface IpcInvokeContract {
     result: void
   }
   'settings:get': { args: []; result: SettingsFile }
+  'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
@@ -463,6 +468,7 @@ export interface IpcInvokeContract {
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
+  'dialog:agent-install-location': { args: ['choose' | 'reset']; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
@@ -1661,6 +1667,7 @@ export interface YuyuApi {
   }
   settings: {
     get(): Promise<SettingsFile>
+    testProxy(url: string): Promise<ProxyTestResult>
     update(patch: SettingsPatch): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
     /** Adds an agent to a multi-agent harness, in a folder from `chooseAgentFolder` or a new one. */
@@ -1750,6 +1757,7 @@ export interface YuyuApi {
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
+    agentInstallLocation(action: 'choose' | 'reset'): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
     /** Picks a local extension file (.zip, .json, .yaml, .yml, .mcpb) for smart auto-detection. */
     chooseExtensionFile(): Promise<string | null>

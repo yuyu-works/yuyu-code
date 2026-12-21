@@ -85,14 +85,14 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     session.attach()
     session.dispose()
     session.attach()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
     expect(saved).toHaveLength(0)
 
     // Edit once, then flush via pagehide and unmount: must only persist once.
     session.editField('count', 2)
     await session.flushIfScheduled()
     session.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
     expect(saved).toEqual([{ count: 2 }])
   })
 

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { constants as fsConstants, open, unlink, type FileHandle } from 'node:fs/promises'
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { dirname, join } from 'node:path'
+import { t } from './i18n'
 
 export type WindowsSpawn = (
   command: string,
@@ -253,7 +254,7 @@ function runElevated(
         finish({
           kind: 'cancelled',
           code: 'host_confirmation_cancelled',
-          message: 'Windows system confirmation was cancelled on the host',
+          message: t('updater.windowsConfirmationCancelled'),
         })
       } else {
         finish({
@@ -270,7 +271,7 @@ function runElevated(
         finish({
           kind: 'cancelled',
           code: 'host_confirmation_cancelled',
-          message: 'Windows system confirmation was cancelled on the host',
+          message: t('updater.windowsConfirmationCancelled'),
         })
       } else {
         finish({
@@ -291,7 +292,7 @@ function runElevated(
           kind: 'cancelled',
           code: 'host_confirmation_cancelled',
           exitCode: exitCode ?? undefined,
-          message: 'Windows system confirmation was cancelled on the host',
+          message: t('updater.windowsConfirmationCancelled'),
         })
         return
       }
@@ -301,8 +302,8 @@ function runElevated(
         exitCode: exitCode ?? undefined,
         message:
           exitCode === null
-            ? 'Windows system confirmation did not complete'
-            : `Windows installer elevation exited with code ${exitCode}`,
+            ? t('updater.windowsConfirmationIncomplete')
+            : t('updater.windowsElevationExited', { code: exitCode }),
       })
     })
   })
@@ -340,7 +341,7 @@ function runDirect(
         finish({
           kind: 'cancelled',
           code: 'host_confirmation_cancelled',
-          message: 'Windows system confirmation was cancelled on the host',
+          message: t('updater.windowsConfirmationCancelled'),
         })
       } else {
         finish({
@@ -359,7 +360,7 @@ function runDirect(
         finish({
           kind: 'cancelled',
           code: 'host_confirmation_cancelled',
-          message: 'Windows system confirmation was cancelled on the host',
+          message: t('updater.windowsConfirmationCancelled'),
         })
       } else {
         finish({

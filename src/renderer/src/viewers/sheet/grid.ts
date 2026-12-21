@@ -40,7 +40,24 @@ import type {
   BookSelection,
   BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { sheetId, univerData, workbookOf } from './univer-data'
+import type { Locale } from '@shared/locale'
+import { defaultSheetName, sheetId, univerData, univerLocale, workbookOf } from './univer-data'
+
+async function loadLocalePack(locale: Locale) {
+  const [coreLocale, sortLocale, filterLocale] =
+    locale === 'zh-CN'
+      ? await Promise.all([
+          import('@univerjs/preset-sheets-core/locales/zh-CN'),
+          import('@univerjs/preset-sheets-sort/locales/zh-CN'),
+          import('@univerjs/preset-sheets-filter/locales/zh-CN'),
+        ])
+      : await Promise.all([
+          import('@univerjs/preset-sheets-core/locales/en-US'),
+          import('@univerjs/preset-sheets-sort/locales/en-US'),
+          import('@univerjs/preset-sheets-filter/locales/en-US'),
+        ])
+  return mergeLocales(coreLocale.default, sortLocale.default, filterLocale.default)
+}
 
 /** The most cells a selection's sum, average and count read. */
 const STATS_CELLS = 20_000
@@ -88,29 +105,36 @@ export class Grid {
   /** Who redraws what lies over the grid when it scrolls, switches sheet or recalculates. */
   private readonly watchers = new Set<() => void>()
   private readonly listeners: IDisposable[] = []
+  private readonly loadedLocales = new Set<LocaleType>()
+  private localeSeq = 0
 
   private constructor(
     private readonly univer: Univer,
     private readonly api: Api,
     private readonly events: GridEvents,
+    private locale: Locale,
   ) {}
 
-  static async create(container: HTMLElement, dark: boolean, events: GridEvents): Promise<Grid> {
-    const [core, sort, filter, coreEn, sortEn, filterEn] = await Promise.all([
+  static async create(
+    container: HTMLElement,
+    dark: boolean,
+    locale: Locale,
+    events: GridEvents,
+  ): Promise<Grid> {
+    const targetLocale = univerLocale(locale)
+    const [core, sort, filter, pack] = await Promise.all([
       import('@univerjs/preset-sheets-core'),
       import('@univerjs/preset-sheets-sort'),
       import('@univerjs/preset-sheets-filter'),
-      import('@univerjs/preset-sheets-core/locales/en-US'),
-      import('@univerjs/preset-sheets-sort/locales/en-US'),
-      import('@univerjs/preset-sheets-filter/locales/en-US'),
+      loadLocalePack(locale),
       import('@univerjs/preset-sheets-core/lib/index.css'),
       import('@univerjs/preset-sheets-sort/lib/index.css'),
       import('@univerjs/preset-sheets-filter/lib/index.css'),
     ])
     const { univer, univerAPI } = createUniver({
-      locale: LocaleType.EN_US,
+      locale: targetLocale,
       locales: {
-        [LocaleType.EN_US]: mergeLocales(coreEn.default, sortEn.default, filterEn.default),
+        [targetLocale]: pack,
       },
       darkMode: dark,
       presets: [
@@ -127,7 +151,8 @@ export class Grid {
         filter.UniverSheetsFilterPreset(),
       ],
     })
-    const grid = new Grid(univer, univerAPI, events)
+    const grid = new Grid(univer, univerAPI, events, locale)
+    grid.loadedLocales.add(targetLocale)
     grid.listen()
     const left = () => events.hovered(null)
     container.addEventListener('pointerleave', left)
@@ -192,7 +217,7 @@ export class Grid {
       this.clearHighlights()
       // Disposing the facade leaves the unit, whose id the next workbook takes.
       if (this.book) this.api.disposeUnit(this.book.getId())
-      this.book = this.api.createWorkbook(univerData(book, this.face)) as FWorkbook
+      this.book = this.api.createWorkbook(univerData(book, this.face, this.locale)) as FWorkbook
       this.charts = new Map(
         book.sheets.flatMap((s, i) => (s.charts?.length ? [[sheetId(i), s.charts] as const] : [])),
       )
@@ -225,13 +250,33 @@ export class Grid {
     if (!this.disposed) this.api.toggleDarkMode(dark)
   }
 
+  /** Switches Univer's UI locale in place, loading the locale pack on demand. */
+  async setLocale(locale: Locale): Promise<void> {
+    if (this.disposed || this.locale === locale) return
+    const seq = ++this.localeSeq
+    const target = univerLocale(locale)
+    if (!this.loadedLocales.has(target)) {
+      const pack = await loadLocalePack(locale)
+      if (this.disposed || seq !== this.localeSeq) return
+      this.api.loadLocales(target, pack)
+      this.loadedLocales.add(target)
+    }
+    if (this.disposed || seq !== this.localeSeq) return
+    this.locale = locale
+    this.api.setLocale(target)
+  }
+
   setEditable(editable: boolean): void {
     this.book?.setEditable(editable)
   }
 
   /** The workbook as the grid holds it now. */
   snapshot(): Workbook | null {
-    return this.book ? workbookOf(this.book.save(), this.title, this.face, this.charts) : null
+    return this.book
+      ? workbookOf(this.book.save(), this.title, this.face, this.charts, (n) =>
+          defaultSheetName(n, this.locale),
+        )
+      : null
   }
 
   sheetNames(): string[] {
@@ -263,8 +308,12 @@ export class Grid {
     const shown = this.sheetIndex()
     const names = new Set(this.sheetNames().map((name) => name.toLowerCase()))
     let n = names.size + 1
-    while (names.has(`sheet${n}`)) n++
-    book.insertSheet(`Sheet${n}`)
+    let candidate = defaultSheetName(n, this.locale)
+    while (names.has(candidate.toLowerCase())) {
+      n++
+      candidate = defaultSheetName(n, this.locale)
+    }
+    book.insertSheet(candidate)
     this.showSheet(shown)
     return this.sheetNames().length - 1
   }

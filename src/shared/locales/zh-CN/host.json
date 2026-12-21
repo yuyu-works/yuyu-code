@@ -557,6 +557,7 @@
     "installFailed": "无法安装 {{agent}}。{{message}}",
     "sdkInstallFailed": "已找到你的 {{command}}，但没能安装驱动 {{agent}} 的 SDK。{{message}}",
     "runningFallback": "正在使用 {{fallback}}：{{version}} 安装失败。{{message}}",
+    "installLocationUnavailable": "智能体安装文件夹不可用，请检查磁盘或到设置里重新选择安装位置。",
     "installStopped": "安装已停止。",
     "busyTask": "{{agent}} 正在安装或更新",
     "alreadyInstalled": "{{agent}} 已安装",
@@ -666,6 +667,7 @@
     "opencodeInstallNotice": "Kettu 运行的是 OpenCode 2。OpenCode 1 用同一个命令，所以安装前请先卸载用 Homebrew 或 npm 装的 OpenCode 1；用安装脚本装会直接替换它。",
     "geminiAudience": "Gemini CLI 供 Gemini Code Assist Standard 和 Enterprise、Code Assist for GitHub 以及付费的 Gemini API 或 Vertex AI key 使用。自 2026 年 6 月 18 日起，Google 把个人 Google 账号（免费版和 Google AI Pro、Ultra）转到了 Google Antigravity。",
     "hermesInstallNotice": "官方安装程序会修改你的 Shell 配置文件，将 ~/.local/bin 加入 PATH。安装包含 ACP，会跳过浏览器和 computer-use 组件。",
+    "devecoInstallNotice": "在 macOS 或 Windows 上需要 Node.js 22 或更高版本。请在终端中运行 `deveco` 查看使用条款并登录华为账号。DevEco Code 使用自身的工具权限。",
     "openclawInstallNotice": "OpenClaw 需要单独安装并完成 onboard，以配置它的 Gateway。Kettu 只检测并运行你已有的 `openclaw` 命令。",
     "hint": {
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
@@ -691,6 +693,7 @@
       "claudeCode": "请在「设置 › Harness」中安装 Claude Code，或在那里选择它的程序。",
       "codex": "请在「设置 › Harness」中安装 Codex，或在那里选择它的程序。",
       "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。",
+      "deveco": "请用 `npm install -g @deveco/deveco-code` 安装 DevEco Code，然后在终端中运行 `deveco` 完成设置。",
       "openclaw": "请从 openclaw.ai 安装 OpenClaw，完成 onboard 配置 Gateway，然后在设置中重新加载环境。"
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
@@ -1010,6 +1013,13 @@
         "name": "完全访问",
         "description": "从不询问。请在沙箱或工作树里使用"
       }
+    }
+  },
+  "deveco": {
+    "noModel": "DevEco Code 没有可用的模型。请在终端中运行 `deveco auth login` 或在 DevEco Code 中配置模型，然后重试。",
+    "auth": {
+      "login": "使用 DevEco Code 登录",
+      "description": "在终端中运行 `deveco auth login`。账号与凭据由 DevEco Code 自行管理。"
     }
   },
   "trae": {

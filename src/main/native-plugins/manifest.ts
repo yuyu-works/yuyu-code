@@ -43,7 +43,12 @@ import {
   type UpdateSource,
 } from '../update-sources'
 import { PLUGINS_RELEASES_URL } from '@shared/yuyu/brand'
-import { PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text' // yuyu: ours
+import {
+  formatNativePluginMessage,
+  formatNativePluginMessageEnglish,
+  nativePluginReasonFromError,
+  type NativePluginMessage,
+} from './messages'
 
 /** 随 Kettu 发版上传到下载服务与 GitHub Release 的原生插件清单文件名。 */
 export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
@@ -76,13 +81,25 @@ export type NativePluginErrorCode =
 
 /** 原生插件分发与校验阶段的显式错误类型。 */
 export class NativePluginError extends Error {
+  readonly detail?: NativePluginMessage
+  readonly logMessage: string
+
   constructor(
     readonly code: NativePluginErrorCode,
-    message: string,
+    messageOrDetail: string | NativePluginMessage,
     readonly cause?: unknown,
   ) {
-    super(message)
+    super(
+      typeof messageOrDetail === 'string'
+        ? messageOrDetail
+        : formatNativePluginMessage(messageOrDetail),
+    )
     this.name = 'NativePluginError'
+    this.detail = typeof messageOrDetail === 'string' ? undefined : messageOrDetail
+    this.logMessage =
+      typeof messageOrDetail === 'string'
+        ? messageOrDetail
+        : formatNativePluginMessageEnglish(messageOrDetail)
   }
 }
 
@@ -122,7 +139,19 @@ export interface VerifyManifestOptions {
 
 export type ManifestVerifyResult =
   | { ok: true; manifest: SignedReleaseManifest }
-  | { ok: false; reason: 'untrusted' | 'invalid' | 'version_mismatch'; message: string }
+  | {
+      ok: false
+      reason: 'untrusted' | 'invalid' | 'version_mismatch'
+      message: string
+      detail: NativePluginMessage
+    }
+
+function manifestFailure(
+  reason: 'untrusted' | 'invalid' | 'version_mismatch',
+  detail: NativePluginMessage,
+): ManifestVerifyResult {
+  return { ok: false, reason, detail, message: formatNativePluginMessage(detail) }
+}
 
 /** 已完成校验并原子落盘的安装结果。 */
 export interface InstalledBinaryResult {
@@ -227,7 +256,7 @@ export function signReleaseManifest(
 export function exportRawEd25519PublicKey(publicKey: KeyObject | string): string {
   const keyObj = typeof publicKey === 'string' ? createPublicKey(publicKey) : publicKey
   const jwk = keyObj.export({ format: 'jwk' }) as { x?: string }
-  if (!jwk.x) throw new Error('无效的 Ed25519 公钥')
+  if (!jwk.x) throw new NativePluginError('invalid', { key: 'invalidPublicKey' })
   return Buffer.from(jwk.x, 'base64url').toString('base64')
 }
 
@@ -398,23 +427,23 @@ export function verifyReleaseManifest(
   options: VerifyManifestOptions = {},
 ): ManifestVerifyResult {
   if (!isRecord(raw)) {
-    return { ok: false, reason: 'invalid', message: '清单格式无效：根节点不是对象' }
+    return manifestFailure('invalid', { key: 'manifestInvalidRoot' })
   }
   if (!isSafeVersionSegment(raw.kettuVersion)) {
-    return { ok: false, reason: 'invalid', message: '清单缺少合法的 kettuVersion' }
+    return manifestFailure('invalid', { key: 'manifestMissingAppVersion' })
   }
   if (typeof raw.releasedAt !== 'string' || raw.releasedAt.trim() === '') {
-    return { ok: false, reason: 'invalid', message: '清单缺少合法的 releasedAt' }
+    return manifestFailure('invalid', { key: 'manifestMissingReleasedAt' })
   }
   if (typeof raw.signature !== 'string') {
-    return { ok: false, reason: 'untrusted', message: '清单缺少 Ed25519 签名' }
+    return manifestFailure('untrusted', { key: 'manifestMissingSignature' })
   }
   const sigBytes = decodeEd25519Signature(raw.signature)
   if (!sigBytes) {
-    return { ok: false, reason: 'untrusted', message: '清单 Ed25519 签名格式无效' }
+    return manifestFailure('untrusted', { key: 'manifestInvalidSignatureFormat' })
   }
   if (!Array.isArray(raw.plugins) || raw.plugins.length > MAX_MANIFEST_PLUGINS) {
-    return { ok: false, reason: 'invalid', message: '清单 plugins 字段无效或超过数量上限' }
+    return manifestFailure('invalid', { key: 'manifestInvalidPlugins' })
   }
 
   // 先基于原始未修改的字段执行 Ed25519 验签，防止解析归一化遮蔽篡改。
@@ -426,7 +455,7 @@ export function verifyReleaseManifest(
     keys,
   )
   if (!validSig) {
-    return { ok: false, reason: 'untrusted', message: '清单 Ed25519 签名校验失败，已拒绝信任' }
+    return manifestFailure('untrusted', { key: 'manifestSignatureFailed' })
   }
 
   // One ID may list a build per platform and architecture, all of one version, never two builds
@@ -436,13 +465,13 @@ export function verifyReleaseManifest(
   for (const item of raw.plugins) {
     const parsed = parseManifestEntry(item)
     if (!parsed) {
-      return { ok: false, reason: 'invalid', message: '清单中存在字段不合法的原生插件条目' }
+      return manifestFailure('invalid', { key: 'manifestInvalidEntry' })
     }
     const targets = entryTargets(parsed)
     const seen = seenTargets.get(parsed.id)
     if (seen) {
       if (seen.version !== parsed.version || targets.some((target) => seen.targets.has(target))) {
-        return { ok: false, reason: 'invalid', message: `清单中存在重复的插件 ID: ${parsed.id}` }
+        return manifestFailure('invalid', { key: 'manifestDuplicateId', id: parsed.id })
       }
       for (const target of targets) seen.targets.add(target)
     } else {
@@ -452,11 +481,11 @@ export function verifyReleaseManifest(
   }
 
   if (options.expectedKettuVersion && raw.kettuVersion !== options.expectedKettuVersion) {
-    return {
-      ok: false,
-      reason: 'version_mismatch',
-      message: `清单版本 ${raw.kettuVersion} 与当前${PRODUCT_NAME_ZH} 版本 ${options.expectedKettuVersion} 不匹配`,
-    }
+    return manifestFailure('version_mismatch', {
+      key: 'manifestVersionMismatch',
+      manifestVersion: raw.kettuVersion,
+      currentVersion: options.expectedKettuVersion,
+    })
   }
 
   return {
@@ -553,14 +582,14 @@ export async function fetchSignedReleaseManifest(options: {
       }
       const text = await response.text()
       if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', '发版清单体积超过上限')
+        lastError = new NativePluginError('invalid', { key: 'manifestTooLarge' })
         continue
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(text)
       } catch (error) {
-        lastError = new NativePluginError('invalid', '发版清单不是合法的 JSON', error)
+        lastError = new NativePluginError('invalid', { key: 'manifestInvalidJson' }, error)
         continue
       }
       const verified = verifyReleaseManifest(parsed, {
@@ -569,9 +598,9 @@ export async function fetchSignedReleaseManifest(options: {
       })
       if (!verified.ok) {
         if (verified.reason === 'untrusted') {
-          untrustedError = new NativePluginError('untrusted', verified.message)
+          untrustedError = new NativePluginError('untrusted', verified.detail)
         } else {
-          lastError = new NativePluginError('invalid', verified.message)
+          lastError = new NativePluginError('invalid', verified.detail)
         }
         continue
       }
@@ -585,14 +614,21 @@ export async function fetchSignedReleaseManifest(options: {
   if (untrustedError) throw untrustedError
   throw new NativePluginError(
     'network',
-    `无法获取原生插件发版清单: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    { key: 'manifestFetchFailed', reason: nativePluginReasonFromError(lastError) },
     lastError,
   )
 }
 
 export type ChannelManifestVerifyResult =
   | { ok: true; manifest: SignedNativePluginChannelManifest }
-  | { ok: false; reason: 'untrusted' | 'invalid'; message: string }
+  | { ok: false; reason: 'untrusted' | 'invalid'; message: string; detail: NativePluginMessage }
+
+function channelFailure(
+  reason: 'untrusted' | 'invalid',
+  detail: NativePluginMessage,
+): ChannelManifestVerifyResult {
+  return { ok: false, reason, detail, message: formatNativePluginMessage(detail) }
+}
 
 /** 构造独立原生插件频道清单的 Ed25519 签名字节序列。 */
 export function channelManifestSigningBytes(
@@ -607,37 +643,37 @@ export function verifyChannelManifest(
   options: { keys?: readonly string[]; expectedPluginId?: NativePluginId } = {},
 ): ChannelManifestVerifyResult {
   if (!isRecord(raw)) {
-    return { ok: false, reason: 'invalid', message: '频道清单格式无效：根节点不是对象' }
+    return channelFailure('invalid', { key: 'channelInvalidRoot' })
   }
   if (raw.schemaVersion !== 2) {
-    return { ok: false, reason: 'invalid', message: '频道清单 schemaVersion 必须为 2' }
+    return channelFailure('invalid', { key: 'channelInvalidSchemaVersion' })
   }
   if (!isNativePluginId(raw.pluginId)) {
-    return { ok: false, reason: 'invalid', message: '频道清单缺少合法的 pluginId' }
+    return channelFailure('invalid', { key: 'channelMissingPluginId' })
   }
   if (options.expectedPluginId && raw.pluginId !== options.expectedPluginId) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: `频道清单 pluginId (${raw.pluginId}) 与目标插件 (${options.expectedPluginId}) 不匹配`,
-    }
+    return channelFailure('invalid', {
+      key: 'channelPluginIdMismatch',
+      actual: raw.pluginId,
+      expected: options.expectedPluginId,
+    })
   }
   if (typeof raw.releasedAt !== 'string' || raw.releasedAt.trim() === '') {
-    return { ok: false, reason: 'invalid', message: '频道清单缺少合法的 releasedAt' }
+    return channelFailure('invalid', { key: 'channelMissingReleasedAt' })
   }
   if (typeof raw.signature !== 'string') {
-    return { ok: false, reason: 'untrusted', message: '频道清单缺少 Ed25519 签名' }
+    return channelFailure('untrusted', { key: 'channelMissingSignature' })
   }
   const sigBytes = decodeEd25519Signature(raw.signature)
   if (!sigBytes) {
-    return { ok: false, reason: 'untrusted', message: '频道清单 Ed25519 签名格式无效' }
+    return channelFailure('untrusted', { key: 'channelInvalidSignatureFormat' })
   }
   if (
     !Array.isArray(raw.releases) ||
     raw.releases.length === 0 ||
     raw.releases.length > MAX_MANIFEST_PLUGINS
   ) {
-    return { ok: false, reason: 'invalid', message: '频道清单 releases 字段无效或为空' }
+    return channelFailure('invalid', { key: 'channelInvalidReleases' })
   }
 
   const { signature: rawSignature, ...rawUnsigned } = raw
@@ -650,18 +686,14 @@ export function verifyChannelManifest(
     keys,
   )
   if (!validSig) {
-    return { ok: false, reason: 'untrusted', message: '频道清单 Ed25519 签名校验失败，已拒绝信任' }
+    return channelFailure('untrusted', { key: 'channelSignatureFailed' })
   }
 
   const releases: NativePluginManifestEntry[] = []
   for (const item of raw.releases) {
     const parsed = parseManifestEntry(item)
     if (!parsed || parsed.id !== raw.pluginId) {
-      return {
-        ok: false,
-        reason: 'invalid',
-        message: '频道清单中存在字段不合法或 ID 不匹配的发布条目',
-      }
+      return channelFailure('invalid', { key: 'channelInvalidReleaseEntry' })
     }
     releases.push(parsed)
   }
@@ -790,14 +822,14 @@ export async function fetchSignedChannelManifest(options: {
       }
       const text = await response.text()
       if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', '频道清单体积超过上限')
+        lastError = new NativePluginError('invalid', { key: 'channelTooLarge' })
         continue
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(text)
       } catch (error) {
-        lastError = new NativePluginError('invalid', '频道清单不是合法的 JSON', error)
+        lastError = new NativePluginError('invalid', { key: 'channelInvalidJson' }, error)
         continue
       }
       const verified = verifyChannelManifest(parsed, {
@@ -806,9 +838,9 @@ export async function fetchSignedChannelManifest(options: {
       })
       if (!verified.ok) {
         if (verified.reason === 'untrusted') {
-          untrustedError = new NativePluginError('untrusted', verified.message)
+          untrustedError = new NativePluginError('untrusted', verified.detail)
         } else {
-          lastError = new NativePluginError('invalid', verified.message)
+          lastError = new NativePluginError('invalid', verified.detail)
         }
         continue
       }
@@ -822,7 +854,11 @@ export async function fetchSignedChannelManifest(options: {
   if (untrustedError) throw untrustedError
   throw new NativePluginError(
     'network',
-    `无法获取 ${options.pluginId} 独立频道清单: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    {
+      key: 'channelFetchFailed',
+      id: options.pluginId,
+      reason: nativePluginReasonFromError(lastError),
+    },
     lastError,
   )
 }
@@ -830,7 +866,7 @@ export async function fetchSignedChannelManifest(options: {
 /** 返回单个插件在受管根目录下的文件夹路径。 */
 export function pluginRootDir(baseDir: string, pluginId: string): string {
   if (!isNativePluginId(pluginId)) {
-    throw new NativePluginError('invalid', `非法的原生插件 ID: ${pluginId}`)
+    throw new NativePluginError('invalid', { key: 'invalidId', id: pluginId })
   }
   return join(baseDir, pluginId)
 }
@@ -838,7 +874,7 @@ export function pluginRootDir(baseDir: string, pluginId: string): string {
 /** 返回单个插件指定版本的隔离存放目录路径。 */
 export function pluginVersionDir(baseDir: string, pluginId: string, version: string): string {
   if (!isSafeVersionSegment(version)) {
-    throw new NativePluginError('invalid', `非法的版本号: ${version}`)
+    throw new NativePluginError('invalid', { key: 'invalidVersion', version })
   }
   return join(pluginRootDir(baseDir, pluginId), version)
 }
@@ -851,7 +887,7 @@ export function pluginBinaryPath(
   binaryName: string,
 ): string {
   if (!isSafeNativeBinaryName(binaryName)) {
-    throw new NativePluginError('invalid', `非法的二进制文件名: ${binaryName}`)
+    throw new NativePluginError('invalid', { key: 'invalidBinaryName', binaryName })
   }
   return join(pluginVersionDir(baseDir, pluginId, version), binaryName)
 }
@@ -886,16 +922,28 @@ export async function verifyInstalledBinary(
   filePath: string,
   expectedSha256?: string | null,
   expectedSizeBytes?: number | null,
-): Promise<{ ok: true; sha256: string; sizeBytes: number } | { ok: false; reason: string }> {
+): Promise<
+  | { ok: true; sha256: string; sizeBytes: number }
+  | { ok: false; reason: string; detail?: NativePluginMessage }
+> {
   try {
     const info = await stat(filePath)
-    if (!info.isFile()) return { ok: false, reason: '目标路径不是普通文件' }
+    if (!info.isFile()) {
+      const detail: NativePluginMessage = { key: 'binaryNotRegularFile' }
+      return { ok: false, detail, reason: formatNativePluginMessage(detail) }
+    }
     if (expectedSizeBytes != null && info.size !== expectedSizeBytes) {
-      return { ok: false, reason: `文件大小不匹配（实际 ${info.size}，预期 ${expectedSizeBytes}）` }
+      const detail: NativePluginMessage = {
+        key: 'binarySizeMismatch',
+        actual: info.size,
+        expected: expectedSizeBytes,
+      }
+      return { ok: false, detail, reason: formatNativePluginMessage(detail) }
     }
     const digest = await hashFileSha256(filePath)
     if (expectedSha256 && !sha256Equals(digest.sha256, expectedSha256.toLowerCase())) {
-      return { ok: false, reason: '文件 SHA-256 校验不匹配' }
+      const detail: NativePluginMessage = { key: 'binarySha256Mismatch' }
+      return { ok: false, detail, reason: formatNativePluginMessage(detail) }
     }
     return { ok: true, ...digest }
   } catch (error) {
@@ -973,7 +1021,7 @@ export async function downloadToTempFile(
       const existing = writeError ?? out.errored
       if (existing) throw existing
       if (out.destroyed) {
-        throw new NativePluginError('io', 'Download write stream closed unexpectedly')
+        throw new NativePluginError('io', { key: 'downloadStreamClosed' })
       }
     }
 
@@ -981,9 +1029,7 @@ export async function downloadToTempFile(
       if (writeError) return Promise.reject(writeError)
       if (out.errored) return Promise.reject(out.errored)
       if (out.destroyed) {
-        return Promise.reject(
-          new NativePluginError('io', 'Download write stream closed unexpectedly'),
-        )
+        return Promise.reject(new NativePluginError('io', { key: 'downloadStreamClosed' }))
       }
       return new Promise((resolve, reject) => {
         let settled = false
@@ -1016,7 +1062,7 @@ export async function downloadToTempFile(
       if (out.errored) return Promise.reject(out.errored)
       if (out.destroyed) {
         return Promise.reject(
-          new NativePluginError('io', 'Download write stream closed before drain'),
+          new NativePluginError('io', { key: 'downloadStreamClosedBeforeDrain' }),
         )
       }
       return new Promise<void>((resolve, reject) => {
@@ -1040,7 +1086,7 @@ export async function downloadToTempFile(
           reject(
             writeError ??
               out.errored ??
-              new NativePluginError('io', 'Download write stream closed before drain'),
+              new NativePluginError('io', { key: 'downloadStreamClosedBeforeDrain' }),
           )
         }
         const onStreamError = (err: Error): void => {
@@ -1062,10 +1108,11 @@ export async function downloadToTempFile(
         if (!value || value.byteLength === 0) continue
         receivedBytes += value.byteLength
         if (receivedBytes > maxAllowed) {
-          throw new NativePluginError(
-            'integrity',
-            `下载体积超出清单声明上限（已接收 ${receivedBytes}，声明 ${expectedSizeBytes}）`,
-          )
+          throw new NativePluginError('integrity', {
+            key: 'downloadSizeExceeded',
+            received: receivedBytes,
+            expected: expectedSizeBytes,
+          })
         }
         hash.update(value)
         throwIfStreamFailed()
@@ -1098,7 +1145,7 @@ export async function downloadToTempFile(
           reject(
             writeError ??
               out.errored ??
-              new NativePluginError('io', 'Download write stream closed before finish'),
+              new NativePluginError('io', { key: 'downloadStreamClosedBeforeFinish' }),
           )
         }
         const onStreamError = (err: Error): void => {
@@ -1123,10 +1170,11 @@ export async function downloadToTempFile(
     const buf = Buffer.from(await response.arrayBuffer())
     receivedBytes = buf.byteLength
     if (receivedBytes > maxAllowed) {
-      throw new NativePluginError(
-        'integrity',
-        `下载体积超出清单声明上限（已接收 ${receivedBytes}，声明 ${expectedSizeBytes}）`,
-      )
+      throw new NativePluginError('integrity', {
+        key: 'downloadSizeExceeded',
+        received: receivedBytes,
+        expected: expectedSizeBytes,
+      })
     }
     hash.update(buf)
     await new Promise<void>((resolve, reject) => {
@@ -1155,7 +1203,7 @@ export async function downloadToTempFile(
         settled = true
         cleanup()
         reject(
-          out.errored ?? new NativePluginError('io', 'Download write stream closed before finish'),
+          out.errored ?? new NativePluginError('io', { key: 'downloadStreamClosedBeforeFinish' }),
         )
       }
       out.on('error', onError)
@@ -1179,7 +1227,7 @@ async function copyFileToTemp(
   await mkdir(dirname(tempFilePath), { recursive: true })
   const info = await stat(sourcePath)
   if (!info.isFile() || info.size <= 0 || info.size > MAX_NATIVE_BINARY_BYTES) {
-    throw new NativePluginError('integrity', `本地随包文件体积异常: ${sourcePath}`)
+    throw new NativePluginError('integrity', { key: 'bundledFileInvalidSize', path: sourcePath })
   }
   const hash = createHash('sha256')
   let receivedBytes = 0
@@ -1267,10 +1315,10 @@ export async function installNativePluginBinary(
   options: InstallBinaryOptions,
 ): Promise<InstalledBinaryResult> {
   if (!isNativePluginId(entry.id) || !isSafeVersionSegment(entry.version)) {
-    throw new NativePluginError('invalid', '原生插件条目 ID 或版本号非法')
+    throw new NativePluginError('invalid', { key: 'invalidEntryIdOrVersion' })
   }
   if (!isSafeNativeBinaryName(entry.binaryName)) {
-    throw new NativePluginError('invalid', '原生插件条目 binaryName 非法')
+    throw new NativePluginError('invalid', { key: 'invalidEntryBinaryName' })
   }
 
   const platform = options.platform ?? process.platform
@@ -1296,13 +1344,14 @@ export async function installNativePluginBinary(
 
     if (!skipDigestCheck) {
       if (actual.sizeBytes !== entry.sizeBytes) {
-        throw new NativePluginError(
-          'integrity',
-          `文件大小校验失败：实际 ${actual.sizeBytes} 字节，预期 ${entry.sizeBytes} 字节`,
-        )
+        throw new NativePluginError('integrity', {
+          key: 'installSizeMismatch',
+          actual: actual.sizeBytes,
+          expected: entry.sizeBytes,
+        })
       }
       if (!sha256Equals(actual.sha256, entry.sha256.toLowerCase())) {
-        throw new NativePluginError('integrity', '文件 SHA-256 校验失败，已拒绝安装')
+        throw new NativePluginError('integrity', { key: 'installSha256Failed' })
       }
       if (entry.signature) {
         const bytes = await readFile(tempBinary)
@@ -1313,7 +1362,7 @@ export async function installNativePluginBinary(
           options.keys ?? RELEASE_KEYS,
         )
         if (!ok) {
-          throw new NativePluginError('untrusted', '原生插件二进制 Ed25519 签名校验失败')
+          throw new NativePluginError('untrusted', { key: 'installSignatureFailed' })
         }
       }
     }
@@ -1420,7 +1469,11 @@ export async function installNativePluginBinary(
   if (integrityOrTrustError) throw integrityOrTrustError
   throw new NativePluginError(
     'network',
-    `下载原生插件 ${entry.id} 失败: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    {
+      key: 'downloadFailed',
+      id: entry.id,
+      reason: nativePluginReasonFromError(lastError),
+    },
     lastError,
   )
 }
@@ -1446,10 +1499,13 @@ export async function rollbackNativePluginVersion(options: {
     options.expectedSizeBytes,
   )
   if (!verified.ok) {
-    throw new NativePluginError(
-      'integrity',
-      `无法回滚至版本 ${options.previousVersion}: ${verified.reason}`,
-    )
+    throw new NativePluginError('integrity', {
+      key: 'rollbackFailed',
+      version: options.previousVersion,
+      reason: verified.detail
+        ? { kind: 'message', message: verified.detail }
+        : { kind: 'raw', text: verified.reason },
+    })
   }
   return {
     version: options.previousVersion,

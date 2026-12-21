@@ -221,6 +221,8 @@
     "noLogScheduleDesc": "定时任务与 Cron 调度由智能体内部托管，不产生独立的 shell stdout/stderr 日志文件。你可以在此查看调度元数据，或前往对话中定位该调用。",
     "noLogOutputDesc": "该命令尚未产生可捕获的标准输出。",
     "scheduleMode": "模式",
+    "scheduleModeCron": "周期性 Cron",
+    "scheduleModeTimer": "单次定时器",
     "scheduleDuration": "时长",
     "scheduleCron": "表达式",
     "scheduleCondition": "取消条件",

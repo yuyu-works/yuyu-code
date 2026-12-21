@@ -565,6 +565,7 @@
     "installFailed": "{{agent}} could not be installed. {{message}}",
     "sdkInstallFailed": "Found your {{command}}, but could not install the SDK that runs {{agent}}. {{message}}",
     "runningFallback": "Running {{fallback}}: {{version}} could not be installed. {{message}}",
+    "installLocationUnavailable": "The agent install folder is unavailable. Check the drive or choose the location again in Settings.",
     "installStopped": "The install was stopped.",
     "busyTask": "{{agent}} is already being installed or updated",
     "alreadyInstalled": "{{agent}} is already installed",

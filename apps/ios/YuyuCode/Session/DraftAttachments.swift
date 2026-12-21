@@ -1,7 +1,8 @@
-import YuyuKit
+import AVFoundation
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 
 /// The pictures and files that go with a draft, each added on the host as it is picked: a
 /// session's composer holds one, and New session one for the host it starts on.
@@ -17,12 +18,21 @@ final class DraftAttachments {
   @ObservationIgnored var changed: (() -> Void)?
   /// The tiles put back from a saved draft that the host has not said it still holds.
   @ObservationIgnored private var unconfirmed: Set<UUID> = []
+  /// Scaled preview bytes retained only while an image is uploading on an active screen.
+  @ObservationIgnored private let previewMemory = DraftAttachmentPreviewMemory()
+  /// Bumped when `previewMemory` changes so SwiftUI re-evaluates tile preview sources.
+  private var previewRevision = 0
   /// A draft this device keeps on disk, whose attachments the host keeps for it when this goes.
   private let kept: Bool
 
   init(host: HostModel, kept: Bool = false) {
     self.host = host
     self.kept = kept
+    previewMemory.setOnChange { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.previewRevision &+= 1
+      }
+    }
   }
 
   isolated deinit {
@@ -58,8 +68,32 @@ final class DraftAttachments {
 
   /// Empties the draft once its message went, which holds the host's records now.
   func sent() {
+    previewMemory.didSendAll()
     items = []
     surfaces = []
+  }
+
+  /// Scaled in-memory preview bytes currently retained for an in-flight upload.
+  func previewData(for id: UUID) -> Data? {
+    _ = previewRevision
+    return previewMemory.data(for: id)
+  }
+
+  /// Whether scaled in-memory preview bytes are currently retained for `id`.
+  func hasPreviewData(for id: UUID) -> Bool {
+    _ = previewRevision
+    return previewMemory.hasBytes(for: id)
+  }
+
+  /// Re-enables local preview retention while the owning session is shown.
+  func didEnterSession() {
+    previewMemory.didEnterSession()
+  }
+
+  /// Releases in-memory preview bytes when leaving the owning session.
+  func didLeaveSession() {
+    previewMemory.didLeaveSession()
+    previewRevision &+= 1
   }
 
   /// What a message took out of the draft, to put back if it does not go.
@@ -78,6 +112,29 @@ final class DraftAttachments {
     /// The host's records it holds, to remove there when its message is dropped.
     var records: [String] { items.compactMap(\.record?.id) }
 
+    /// The full host attachment records held in this snapshot.
+    var attachmentRecords: [Attachment] { items.compactMap(\.record) }
+
+    /// `@file` mention tokens keyed by host record id.
+    var mentionsByRecordId: [String: String] {
+      var result: [String: String] = [:]
+      for item in items {
+        guard let id = item.record?.id, let mention = item.mention else { continue }
+        result[id] = mention
+      }
+      return result
+    }
+
+    /// Original pasted-text contents keyed by host record id.
+    var pastedByRecordId: [String: String] {
+      var result: [String: String] = [:]
+      for item in items {
+        guard let id = item.record?.id, let pasted = item.pasted else { continue }
+        result[id] = pasted
+      }
+      return result
+    }
+
     /// What a saved draft keeps of it, as `saved` gives the draft's.
     var saved: (items: [SessionDraft.Item], surfaces: [SessionDraft.Surface]) {
       DraftAttachments.saved(items, surfaces)
@@ -94,29 +151,52 @@ final class DraftAttachments {
     }
   }
 
-  /// Empties the draft for a message, handing over what it held.
-  func take() -> Taken {
-    let taken = Taken(items: items, surfaces: surfaces)
-    items = []
-    surfaces = []
-    return taken
+  /// Takes attachments from the draft for a message according to `disposition`, keeping unsent
+  /// tray attachments in the composer when `disposition` is `.preserveTrayAttachments`.
+  func take(disposition: PermissionDenyAttachmentDisposition = .takeAll) -> Taken {
+    let (keptItems, takenItems) = PermissionDenyPlan.partitionAttachments(
+      items,
+      disposition: disposition,
+      isMention: { $0.mention != nil }
+    )
+    let takenSurfaces = surfaces
+    if !takenItems.isEmpty {
+      previewMemory.didTakeForHeldQueue(takenItems.map(\.id))
+      items = keptItems
+    }
+    if !takenSurfaces.isEmpty {
+      surfaces = []
+    }
+    return Taken(items: takenItems, surfaces: takenSurfaces)
   }
 
   /// Puts back what a message that did not go took, ahead of what was added since.
   func putBack(_ taken: Taken) {
-    items = taken.items + items.filter { item in !taken.items.contains { $0.id == item.id } }
-    surfaces = taken.surfaces + surfaces.filter { surface in !taken.surfaces.contains { $0.token == surface.token } }
+    if !taken.items.isEmpty {
+      items = taken.items + items.filter { item in !taken.items.contains { $0.id == item.id } }
+    }
+    if !taken.surfaces.isEmpty {
+      surfaces = taken.surfaces + surfaces.filter { surface in !taken.surfaces.contains { $0.token == surface.token } }
+    }
   }
 
-  /// Prepends host-held attachments and surface references from a rewound message ahead of what
-  /// the composer already holds, deduplicating by record id and token.
-  func prependRestored(attachments restored: [Attachment], surfaces restoredSurfaces: [ContentRef]) {
+  /// Prepends host-held attachments and surface references from a rewound or edited queued message
+  /// ahead of what the composer already holds, deduplicating by record id and token.
+  func prependRestored(
+    attachments restored: [Attachment],
+    surfaces restoredSurfaces: [ContentRef],
+    mentions: [String: String] = [:],
+    pasted: [String: String] = [:]
+  ) {
     if !restored.isEmpty {
       let existingIds = Set(items.compactMap(\.record?.id))
       var seen = existingIds
       var added: [DraftAttachment] = []
       for record in restored where seen.insert(record.id).inserted {
-        added.append(DraftAttachment(record: record))
+        var tile = DraftAttachment(record: record)
+        tile.mention = mentions[record.id]
+        tile.pasted = pasted[record.id]
+        added.append(tile)
       }
       if !added.isEmpty {
         items = Array((added + items).prefix(AttachmentLimits.count))
@@ -136,45 +216,40 @@ final class DraftAttachments {
   }
 
   /// Replaces the draft's attachments and surface references with what Put back restored, reusing
-  /// matching tiles and releasing only newly uploaded unsent records that are no longer kept.
-  func replaceRestored(attachments restored: [Attachment], surfaces restoredSurfaces: [ContentRef]) {
-    let existingById = Dictionary(
-      items.compactMap { item in item.record.map { ($0.id, item) } },
-      uniquingKeysWith: { first, _ in first }
-    )
-    var seenIds: Set<String> = []
-    var nextItems: [DraftAttachment] = []
-    for record in restored where seenIds.insert(record.id).inserted {
-      nextItems.append(existingById[record.id] ?? DraftAttachment(record: record))
-    }
-    let keptIds = seenIds
-    if let client = host?.client {
-      // Only remove unsent uploads added during the edit; never remove already-sent message records.
-      let droppedUnsent = items.compactMap { item -> String? in
-        guard let record = item.record, !keptIds.contains(record.id), record.sent == nil else { return nil }
-        return record.id
-      }
-      if !droppedUnsent.isEmpty {
-        Task {
-          for id in droppedUnsent { try? await client.removeAttachment(id) }
-        }
-      }
-    }
-    items = Array(nextItems.prefix(AttachmentLimits.count))
+  /// matching tiles, preserving items and mentions added after `snapshot` was captured, and
+  /// releasing only dropped unsent uploads.
+  func replaceRestored(
+    attachments restored: [Attachment],
+    surfaces restoredSurfaces: [ContentRef],
+    preserving snapshot: PutBackDraftSnapshot? = nil
+  ) {
+    let attachmentIdsAtStart = snapshot?.attachmentIds ?? Set(items.map(\.id))
+    let surfaceTokensAtStart = snapshot?.surfaceTokens ?? Set(surfaces.map(\.token))
 
-    var existingTokens: [ContentRef: String] = [:]
-    for entry in surfaces where existingTokens[entry.ref] == nil {
-      existingTokens[entry.ref] = entry.token
+    let mergedAttachments = Rewind.reconcilePutBackAttachments(
+      restored: restored,
+      current: items,
+      attachmentIdsAtStart: attachmentIdsAtStart,
+      limit: AttachmentLimits.count,
+      itemId: \.id,
+      recordOf: \.record,
+      makeItem: DraftAttachment.init(record:)
+    )
+    if let client = host?.client, !mergedAttachments.droppedUnsentRecordIds.isEmpty {
+      let droppedUnsent = mergedAttachments.droppedUnsentRecordIds
+      Task {
+        for id in droppedUnsent { try? await client.removeAttachment(id) }
+      }
     }
-    var seenTokens: Set<String> = []
-    var nextSurfaces: [(token: String, ref: ContentRef)] = []
-    for ref in restoredSurfaces {
-      guard let token = existingTokens[ref] ?? Self.surfaceToken(for: ref),
-        seenTokens.insert(token).inserted
-      else { continue }
-      nextSurfaces.append((token, ref))
-    }
-    surfaces = nextSurfaces
+    previewMemory.retainOnly(Set(mergedAttachments.items.map(\.id)))
+    items = mergedAttachments.items
+
+    surfaces = Rewind.reconcilePutBackSurfaces(
+      restored: restoredSurfaces,
+      current: surfaces,
+      surfaceTokensAtStart: surfaceTokensAtStart,
+      tokenForRef: Self.surfaceToken(for:)
+    )
   }
 
   /// What a saved draft keeps: the attachments the host holds, without their bytes, and the
@@ -193,6 +268,7 @@ final class DraftAttachments {
   /// Puts back what a saved draft held, each attachment as the host held it then, until
   /// `confirmRestored` asks whether it still does.
   func restore(_ draft: SessionDraft) {
+    previewMemory.didSendAll()
     let tiles = draft.items.map(DraftAttachment.init(saved:))
     unconfirmed = Set(tiles.map(\.id))
     items = tiles
@@ -232,13 +308,7 @@ final class DraftAttachments {
 
   /// The mention token for a terminal, browser page, device, or plugin reference, or nil for other refs.
   static func surfaceToken(for ref: ContentRef) -> String? {
-    switch ref {
-    case .terminal(let id, _): surfaceToken(kind: "terminal", id: id)
-    case .page(let tabId, _): surfaceToken(kind: "page", id: tabId)
-    case .device(let id, _): surfaceToken(kind: "device", id: id)
-    case .plugin(let mention): "@" + mention.word
-    default: nil
-    }
+    ref.surfaceMentionToken
   }
 
   /// Adds a picture from the photo library or the camera as "Image 1", "Image 2", its tile at once
@@ -248,35 +318,80 @@ final class DraftAttachments {
     let tile = DraftAttachment(name: name, kind: .image)
     items.append(tile)
     Task {
-      do {
-        let data = try await load()
-        await addImage(tile.id, data, name: name)
-      } catch {
-        fail(tile.id, error)
-      }
+      await addImage(tile.id, name: name, load: load)
     }
   }
 
-  /// Adds a file from Files under its own name: a picture as a picture, text as text, and any
-  /// other file as a file, which the host keeps and gives the agent a link to.
-  func attachFile(_ url: URL) {
+  /// Adds a file from Files or a staged temporary export under its own name: a picture as a
+  /// picture, text as text, and any other file (including video) as a file, which the host keeps
+  /// and gives the agent a link to. When `cleanupDirectory` is set, that temporary directory is
+  /// removed once reading finishes or fails.
+  func attachFile(_ url: URL, cleanupDirectory: URL? = nil) {
     let name = url.lastPathComponent
     let picture = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
-    let tile = DraftAttachment(name: name, kind: picture ? .image : .file)
+    let video = !picture && PhotoLibraryAttachment.isVideoFileName(name)
+    let tile = DraftAttachment(name: name, kind: picture ? .image : (video ? .video : .file))
+    items.append(tile)
+    Task {
+      defer {
+        if let cleanupDirectory {
+          try? FileManager.default.removeItem(at: cleanupDirectory)
+        }
+      }
+      await uploadFile(
+        tileId: tile.id,
+        url: url,
+        name: name,
+        picture: picture,
+        video: video,
+        cleanupDirectory: cleanupDirectory
+      )
+    }
+  }
+
+  /// Adds a video picked from the photo library, showing an `.adding` tile while Photos exports it
+  /// to a temporary file, then routing the staged URL through the same size-checked upload pipeline
+  /// as `attachFile(_:)` and removing its temporary directory once read or failed.
+  func attachVideo(
+    contentTypes: [UTType],
+    _ load: @escaping @Sendable (_ fallbackBaseName: String) async throws -> PhotoLibraryVideoOutcome
+  ) {
+    let fallbackBaseName = String(localized: "Video \(nextVideoNumber)")
+    let placeholderName = PhotoLibraryAttachment.defaultVideoFileName(
+      baseName: fallbackBaseName,
+      contentTypes: contentTypes
+    )
+    let tile = DraftAttachment(name: placeholderName, kind: .video)
     items.append(tile)
     Task {
       do {
-        let data = try await Task.detached(priority: .userInitiated) {
-          let scoped = url.startAccessingSecurityScopedResource()
-          defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-          return try Data(contentsOf: url)
-        }.value
-        if picture { return await addImage(tile.id, data, name: name) }
-        guard data.count <= ByteStreams.maxUpload else { return fail(tile.id, message: RemoteChannel.tooLarge) }
-        guard let host else { return }
-        let mimeType = AttachmentFile.mimeType(data, name: name)
-        let record = try await host.client.addAttachment(bytes: data, mimeType: mimeType, name: name, thumb: nil)
-        added(tile.id, record)
+        let outcome = try await load(fallbackBaseName)
+        switch outcome {
+        case .staged(let staged):
+          defer { staged.cleanup() }
+          guard items.contains(where: { $0.id == tile.id }) else { return }
+          let name = staged.url.lastPathComponent
+          update(tile.id) { $0.name = name }
+          await uploadFile(
+            tileId: tile.id,
+            url: staged.url,
+            name: name,
+            picture: false,
+            video: true,
+            cleanupDirectory: staged.directory
+          )
+        case .tooLarge(let fileName, _):
+          if !fileName.isEmpty {
+            update(tile.id) { $0.name = fileName }
+          }
+          fail(tile.id, message: RemoteChannel.tooLarge)
+        case .unreadable:
+          fail(tile.id, message: String(localized: "This video can't be read."))
+        case .failed(let message):
+          fail(tile.id, message: message)
+        }
+      } catch is CancellationError {
+        remove(tile.id)
       } catch {
         fail(tile.id, error)
       }
@@ -361,6 +476,7 @@ final class DraftAttachments {
   }
 
   func remove(_ id: UUID) {
+    previewMemory.didRemove(id)
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
     let removed = items.remove(at: index)
     // The host keeps a record until it is sent or removed.
@@ -375,6 +491,16 @@ final class DraftAttachments {
   /// One past the highest "Image N" the draft holds.
   private var nextImageNumber: Int { nextNumber(of: "Image") }
 
+  /// One past the highest "Video N.<ext>" the draft holds.
+  private var nextVideoNumber: Int {
+    let numbers = items.compactMap { tile -> Int? in
+      let base = (tile.name as NSString).deletingPathExtension
+      guard let last = base.split(separator: " ").last, let number = Int(last) else { return nil }
+      return base == String(localized: "Video \(number)") ? number : nil
+    }
+    return (numbers.max() ?? 0) + 1
+  }
+
   /// One past the highest "Image N" or "Pasted text N" the draft holds.
   private func nextNumber(of kind: String) -> Int {
     let numbers = items.compactMap { tile -> Int? in
@@ -385,21 +511,109 @@ final class DraftAttachments {
     return (numbers.max() ?? 0) + 1
   }
 
-  /// Scaled and thumbnailed as the desktop does, then uploaded.
-  private func addImage(_ id: UUID, _ data: Data, name: String) async {
+  /// Reads a file from disk with size pre-checking (and bounded bytes for non-images), extracts a
+  /// best-effort first-frame thumbnail for videos, and uploads it to the host.
+  private func uploadFile(
+    tileId: UUID,
+    url: URL,
+    name: String,
+    picture: Bool,
+    video: Bool,
+    cleanupDirectory: URL?
+  ) async {
+    if picture {
+      await addImage(tileId, name: name) {
+        try await Task.detached(priority: .userInitiated) {
+          defer {
+            if let cleanupDirectory {
+              try? FileManager.default.removeItem(at: cleanupDirectory)
+            }
+          }
+          let scoped = url.startAccessingSecurityScopedResource()
+          defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+          return try Data(contentsOf: url)
+        }.value
+      }
+      return
+    }
     do {
-      let prepared = try await Task.detached(priority: .userInitiated) { try AttachmentImage.prepare(data) }.value
-      update(id) { $0.thumb = DraftAttachment.image(dataURL: prepared.thumb) }
+      let loaded = try await Task.detached(priority: .userInitiated) {
+        defer {
+          if let cleanupDirectory {
+            try? FileManager.default.removeItem(at: cleanupDirectory)
+          }
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let data = try AttachmentFile.readBoundedBytes(at: url, maxBytes: ByteStreams.maxUpload)
+        let thumb = video ? await Self.videoThumbnail(at: url) : nil
+        return (data, thumb)
+      }.value
+
+      guard items.contains(where: { $0.id == tileId }) else { return }
+      if let thumb = loaded.1 {
+        update(tileId) { $0.thumb = thumb }
+      }
       guard let host else { return }
-      let record = try await host.client.addAttachment(
-        bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
-      added(id, record)
+      let mimeType = AttachmentFile.mimeType(loaded.0, name: name)
+      let record = try await host.client.addAttachment(bytes: loaded.0, mimeType: mimeType, name: name, thumb: nil)
+      added(tileId, record)
+    } catch AttachmentFile.ReadFailure.tooLarge {
+      fail(tileId, message: RemoteChannel.tooLarge)
     } catch {
-      fail(id, error)
+      fail(tileId, error)
     }
   }
 
+  /// Extracts a small upright first frame for a local video file; returns `nil` on any failure.
+  private nonisolated static func videoThumbnail(at url: URL) async -> UIImage? {
+    let asset = AVURLAsset(url: url)
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(
+      width: AttachmentLimits.thumbSide,
+      height: AttachmentLimits.thumbSide
+    )
+    guard let frame = try? await generator.image(at: .zero).image else { return nil }
+    return UIImage(cgImage: frame)
+  }
+
+  private nonisolated struct HostGone: Error {}
+
+  /// Scaled and thumbnailed as the desktop does, then uploaded; retains only scaled bytes in
+  /// `previewMemory` while uploading and drops them once upload completes, fails, or aborts.
+  private func addImage(_ id: UUID, name: String, load: @escaping @Sendable () async throws -> Data) async {
+    await DraftAttachmentImagePipeline.run(
+      id: id,
+      memory: previewMemory,
+      load: load,
+      canContinue: { [weak self] in
+        guard let self else { return false }
+        return self.host != nil && self.items.contains(where: { $0.id == id })
+      },
+      onPrepared: { [weak self] prepared in
+        self?.update(id) {
+          $0.thumb = DraftAttachment.image(dataURL: prepared.thumb)
+          $0.thumbDataURL = prepared.thumb
+        }
+      },
+      upload: { [weak self] prepared in
+        guard let host = self?.host else { throw HostGone() }
+        return try await host.client.addAttachment(
+          bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
+      },
+      onUploaded: { [weak self] record in
+        self?.added(id, record)
+      },
+      onFailed: { [weak self] error in
+        guard !(error is HostGone) else { return }
+        self?.fail(id, error)
+      }
+    )
+  }
+
   private func added(_ id: UUID, _ record: Attachment) {
+    previewMemory.didUpload(id)
     // Removed while it was being added: the host's record goes too.
     guard items.contains(where: { $0.id == id }) else {
       if let client = host?.client { Task { try? await client.removeAttachment(record.id) } }
@@ -413,7 +627,10 @@ final class DraftAttachments {
   }
 
   private func fail(_ id: UUID, message: String) {
-    update(id) { $0.status = .failed(message) }
+    previewMemory.didFail(id)
+    update(id) {
+      $0.status = .failed(message)
+    }
   }
 
   private func update(_ id: UUID, _ change: (inout DraftAttachment) -> Void) {
@@ -426,15 +643,22 @@ final class DraftAttachments {
 /// refused with why.
 struct DraftAttachment: Identifiable {
   enum Kind {
-    case image, file, folder, text
+    case image, video, file, folder, text
 
-    /// The kind of an attachment the host holds, by its `type`.
-    init(_ type: String) {
+    /// The kind of an attachment the host holds, by its `type` and metadata.
+    init(_ type: String, name: String = "", mimeType: String? = nil) {
       switch type {
       case "image": self = .image
       case "folder": self = .folder
       case "text": self = .text
-      default: self = .file
+      default:
+        if mimeType?.lowercased().hasPrefix("video/") == true
+          || PhotoLibraryAttachment.isVideoFileName(name)
+        {
+          self = .video
+        } else {
+          self = .file
+        }
       }
     }
   }
@@ -449,6 +673,8 @@ struct DraftAttachment: Identifiable {
   var name: String
   var kind: Kind
   var thumb: UIImage?
+  /// Thumbnail data URL kept for restored drafts or fallback preview.
+  var thumbDataURL: String?
   var status = Status.adding
   /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
   var mention: String?
@@ -471,8 +697,9 @@ struct DraftAttachment: Identifiable {
 
   /// A ready tile restored from a host attachment record (for example after Edit from here or Put back).
   init(record: Attachment) {
-    self.init(name: record.name, kind: Kind(record.type))
+    self.init(name: record.name, kind: Kind(record.type, name: record.name, mimeType: record.mimeType))
     thumb = Self.image(dataURL: record.thumb)
+    thumbDataURL = record.thumb
     status = .ready(record)
   }
 
@@ -488,9 +715,7 @@ struct DraftAttachment: Identifiable {
 
   /// A thumbnail's data URL as a picture.
   static func image(dataURL: String?) -> UIImage? {
-    guard let dataURL, let comma = dataURL.firstIndex(of: ","),
-      let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
-    else { return nil }
+    guard let data = DraftAttachmentPreview.decodeDataURL(dataURL) else { return nil }
     return UIImage(data: data)
   }
 
@@ -499,6 +724,8 @@ struct DraftAttachment: Identifiable {
     switch error {
     case let error as HostRequestError where error.code == "busy":
       String(localized: "Too many files are uploading at once. Remove this one and add it again.")
+    case AttachmentFile.ReadFailure.tooLarge:
+      RemoteChannel.tooLarge
     case AttachmentImage.Failure.tooLarge:
       String(localized: "This picture is too large to send, even scaled down.")
     case AttachmentImage.Failure.unreadable:

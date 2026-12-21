@@ -160,7 +160,8 @@ public struct RelayStats: Codable, Hashable, Sendable {
         day.p2p.failedSymmetricNat = (day.p2p.failedSymmetricNat ?? 0) + 1
       case .udpBlocked:
         day.p2p.failedUdpBlocked = (day.p2p.failedUdpBlocked ?? 0) + 1
-      case .iceFailed, .rateLimited, .unsupported, .closed, nil:
+      // Without STUN servers nothing measured the network, so only the attempt counts.
+      case .noStun, .iceFailed, .rateLimited, .unsupported, .closed, nil:
         break
       }
     }

@@ -47,10 +47,12 @@ public enum P2pChannelLabel: String, Hashable, Sendable {
   case data = "kettu-data"
 }
 
-/// Structured failure reason surfaced when a P2P punch fails or is rejected.
+/// Structured failure reason surfaced when a P2P punch fails or is rejected. `noStun` is this device's
+/// own finding that it had no STUN servers, so only devices on one network can meet.
 public enum P2pFailureReason: String, Codable, Hashable, Sendable, CaseIterable {
   case symmetricNat = "symmetric_nat"
   case udpBlocked = "udp_blocked"
+  case noStun = "no_stun"
   case timeout = "timeout"
   case iceFailed = "ice_failed"
   case rateLimited = "rate_limited"
@@ -65,6 +67,9 @@ public struct P2pPunchError: Error, Hashable, Sendable, LocalizedError {
   var localDiagnosis: P2pFailureReason?
 
   static func fromPeer(_ reason: P2pFailureReason, candidates: [String], hadStun: Bool) -> Self {
+    // Without STUN servers here, the peer's timeout or ICE failure most likely means the devices are on
+    // different networks, which P2P cannot cross without them.
+    if !hadStun, reason == .timeout || reason == .iceFailed { return Self(reason: .noStun) }
     var error = Self(reason: reason)
     if reason == .iceFailed {
       let local = P2PValidation.diagnoseNatFromCandidates(candidates, hadStunServers: hadStun, fallback: reason)
@@ -394,7 +399,8 @@ public enum P2PValidation {
   /// - Multiple distinct external `(ip, port)` mappings for the same local `(raddr, rport)` base
   ///   indicate Endpoint-Dependent Mapping (`.symmetricNat`).
   /// - Zero `srflx` candidates when STUN servers were configured indicates UDP egress is blocked
-  ///   (`.udpBlocked`).
+  ///   (`.udpBlocked`); with none configured, no device off this network can be reached (`.noStun`),
+  ///   which is no timeout or ICE failure of the network's making.
   /// - Otherwise returns the caller's fallback (`.timeout` or `.iceFailed`).
   public static func diagnoseNatFromCandidates(
     _ localCandidates: [String],
@@ -403,7 +409,7 @@ public enum P2PValidation {
   ) -> P2pFailureReason {
     let srflx = localCandidates.compactMap(parseSrflxCandidate)
     if srflx.isEmpty {
-      return hadStunServers ? .udpBlocked : fallback
+      return hadStunServers ? .udpBlocked : .noStun
     }
     var mappedByBase: [String: Set<String>] = [:]
     for cand in srflx {

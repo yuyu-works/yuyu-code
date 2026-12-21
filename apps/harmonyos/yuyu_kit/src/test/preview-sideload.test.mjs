@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
@@ -56,9 +56,12 @@ function fixture(t) {
       return;
     }
     assert.equal(command, 'hdc');
+    assert.equal(options.timeout, 120_000);
+    assert.equal(options.killSignal, 'SIGKILL');
     assert.deepEqual(argv, ['-t', target, 'install', '-r', f.signed]);
     assert.equal(readFileSync(f.signed, 'utf8'), 'signed fixture');
     assert.deepEqual(readdirSync(dirname(f.signed)).sort(), [f.copy, f.signed].map(s => basename(s)).sort());
+    if (f.error) throw f.error;
     return f.answer;
   };
   f.start = (tty = true) => sideload(f.args, run, tty);
@@ -116,7 +119,85 @@ test('sideload keeps the hdc failure reason even when hdc exits successfully', a
   assert.equal(existsSync(dirname(f.signed)), false);
 });
 
+test('sideload reports an hdc timeout with the device output and cleans up', async t => {
+  const f = fixture(t);
+  f.error = Object.assign(new Error('Command failed: hdc'), {
+    killed: true, signal: 'SIGKILL', stdout: '[Fail] device offline', stderr: 'transport stopped',
+  });
+  await assert.rejects(f.start(), /hdc timed out after 120 seconds.*device offline.*transport stopped/s);
+  assert.equal(existsSync(dirname(f.signed)), false);
+});
+
+test('sideload does not report a maxBuffer error as an hdc timeout', async t => {
+  const f = fixture(t);
+  f.error = Object.assign(new Error('stdout maxBuffer length exceeded'), {
+    code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    killed: true,
+    signal: 'SIGKILL',
+    stdout: '[Info] noisy device log',
+    stderr: '',
+  });
+  await assert.rejects(f.start(), error => {
+    assert.match(error.message, /hdc installation failed.*noisy device log/s);
+    assert.doesNotMatch(error.message, /timed out/i);
+    return true;
+  });
+  assert.equal(existsSync(dirname(f.signed)), false);
+});
+
 const preview = fileURLToPath(new URL('../../../tools/preview.mjs', import.meta.url));
+
+test('preview build extracts source.tar by relative name and cleans up', {
+  skip: process.platform === 'win32' && 'Requires POSIX shell stubs',
+}, t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'preview:build-')));
+  const bin = mkdtempSync(join(tmpdir(), 'preview-bin-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  });
+  const script = join(root, 'apps/harmonyos/tools/preview.mjs');
+  mkdirSync(dirname(script), { recursive: true });
+  copyFileSync(preview, script);
+  const notes = join(root, 'notes.md');
+  writeFileSync(notes, 'preview notes\n');
+
+  const writeStub = (name, body) => {
+    const file = join(bin, name);
+    writeFileSync(file, `#!/bin/sh\nset -e\n${body}\n`);
+    chmodSync(file, 0o700);
+  };
+  writeStub('git', 'if [ "$1" != "archive" ] || [ "$2" != "--output" ]; then exit 2; fi\nprintf tar > "$3"');
+  writeStub('tar',
+    'if [ "$1" != "-xf" ] || [ "$2" != "source.tar" ] || [ "$#" -ne 2 ]; then\n' +
+    '  echo "unexpected tar args: $*" >&2\n' +
+    '  exit 3\n' +
+    'fi\n' +
+    'test -f source.tar\n' +
+    'printf \'{"app":{"signingConfigs":[]}}\' > build-profile.json5\n' +
+    'mkdir -p AppScope\n' +
+    'printf \'{"app":{}}\' > AppScope/app.json5');
+  writeStub('ohpm', 'if [ "$1" != "install" ] || [ "$2" != "--all" ]; then exit 4; fi');
+  writeStub('hvigorw',
+    'mkdir -p entry/build/default/outputs/default\n' +
+    'printf "unsigned hap" > entry/build/default/outputs/default/entry-default-unsigned.hap');
+
+  const result = spawnSync(process.execPath, [script, 'build', '0.2.5', notes], {
+    cwd: root,
+    stdio: 'pipe',
+    encoding: 'utf8',
+    timeout: 5000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, result.stderr);
+  const out = join(root, 'out/harmonyos');
+  assert.equal(result.stdout.trim(), join(out, '0.2.5'));
+  assert.deepEqual(readdirSync(out), ['0.2.5']);
+  assert.equal(readFileSync(join(out, '0.2.5/Yuyu-Code-0.2.5-harmonyos-unsigned.hap'), 'utf8'), 'unsigned hap');
+  assert.ok(existsSync(join(out, '0.2.5/SHA256SUMS')));
+  assert.ok(existsSync(join(out, '0.2.5/harmonyos/latest.json')));
+});
 
 test('sideload refuses a redirected terminal before starting any tools', t => {
   const f = fixture(t);
@@ -132,6 +213,12 @@ test('sideload refuses a redirected terminal before starting any tools', t => {
 for (const [step, title] of [
   ['sign', 'Ctrl-C at the SDK prompt removes private HAPs with terminal echo disabled'],
   ['install', 'Ctrl-C during installation removes both temporary HAPs'],
+  ['nonzero', 'sideload reports the failure on stdout when hdc exits non-zero'],
+  ['stuck', 'a second interrupt ends an unresponsive hdc before cleanup'],
+  ['api-stuck', 'exported sideload reports Interrupted rather than a timeout after a second interrupt'],
+  ['build', 'interrupting a preview build removes the temporary source directory'],
+  ['build-term', 'SIGTERM during a preview build stops grandchild processes before cleanup'],
+  ['build-stuck', 'a second interrupt during a preview build kills unresponsive grandchild processes'],
   ['failure', 'sideload reports an hdc error on stderr even when stdout says success'],
 ]) {
   test(title, {

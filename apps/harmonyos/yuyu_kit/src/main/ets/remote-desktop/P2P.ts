@@ -5,7 +5,7 @@ import {
   MAX_P2P_CANDIDATES, P2P_DATA_LABEL, P2P_LABEL, P2P_OPEN_TIMEOUT_MS, P2pBackoff, P2pPunchError,
   diagnoseNatFromCandidates, onlyDataSection, parseP2p, selectStunServers,
 } from './P2PProtocol';
-import type { P2pChannelLabel, P2pMessage } from './P2PProtocol';
+import type { P2pChannelLabel, P2pFailureReason, P2pMessage } from './P2PProtocol';
 import { SharedPeerConnection } from './P2PTransport';
 import type { PeerDataChannel } from './P2PTransport';
 
@@ -90,6 +90,13 @@ class PeerAttempt {
     return this.failure !== undefined;
   }
 
+  // Without STUN servers here, the host's timeout or ICE failure most likely means the devices are on
+  // different networks, which P2P cannot cross without them.
+  private peerReason(reason: P2pFailureReason): P2pFailureReason {
+    if (this.hadStun) return reason;
+    return reason === 'timeout' || reason === 'ice_failed' ? 'no_stun' : reason;
+  }
+
   private diagnose(fallback: 'timeout' | 'ice_failed'): P2pPunchError {
     return new P2pPunchError(diagnoseNatFromCandidates(this.candidates, this.hadStun, fallback));
   }
@@ -157,7 +164,7 @@ class PeerAttempt {
   receive(message: P2pMessage): void {
     if (message.id !== this.id || !this.offerSent || this.closed || this.connected) return;
     if (message.type === 'p2p.close') {
-      const reason = message.reason ?? 'closed';
+      const reason = this.peerReason(message.reason ?? 'closed');
       const local = reason === 'ice_failed' ? this.diagnose(reason).reason : undefined;
       this.close(new P2pPunchError(reason, undefined, local === reason ? undefined : local), false);
     } else if (message.type === 'p2p.candidate' && this.remoteCount < MAX_P2P_CANDIDATES) {

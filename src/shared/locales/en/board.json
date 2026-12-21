@@ -238,6 +238,8 @@
     "noLogScheduleDesc": "Scheduled timers and cron jobs are managed inside the agent runtime and do not spawn a shell stdout/stderr stream. You can inspect its schedule metadata or locate the call in chat.",
     "noLogOutputDesc": "This command has not produced any captured output yet.",
     "scheduleMode": "Mode",
+    "scheduleModeCron": "Recurring cron",
+    "scheduleModeTimer": "One-shot timer",
     "scheduleDuration": "Duration",
     "scheduleCron": "Cron",
     "scheduleCondition": "Condition",

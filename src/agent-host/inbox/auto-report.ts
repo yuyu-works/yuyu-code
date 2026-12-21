@@ -5,6 +5,7 @@
 import { AGENT_INBOX_LIMITS, type AgentInboxFact, type AgentInboxOption } from '@shared/agent-inbox'
 import type { AgentId } from '@shared/thread'
 import { extractExitCode } from '../attention'
+import { tYuyu } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { CreateAgentInboxItemInput } from './store'
 
@@ -67,24 +68,28 @@ export function isUnattendedInboxSession(session: UnattendedInboxSessionLike): b
 
 /** Builds an automatic `failed` Overview inbox item when an unattended turn ends in failure. */
 export function buildAutoTurnFailure(input: AutoTurnFailureInput): CreateAgentInboxItemInput {
-  const title = clamp(input.title || 'Turn failed', AGENT_INBOX_LIMITS.maxTitleChars)
+  const title = clamp(input.title || tYuyu('turnFailure.generic'), AGENT_INBOX_LIMITS.maxTitleChars)
   const rawContext = input.description?.trim() || input.error.trim()
   const context = rawContext ? clamp(rawContext, 2_000) : undefined
   const facts: AgentInboxFact[] = []
   if (input.error.trim() !== '') {
     facts.push({
-      label: 'Error',
+      label: tYuyu('turnFailure.inbox.errorLabel'),
       value: clamp(input.error.trim(), AGENT_INBOX_LIMITS.maxFactValueChars),
       mono: true,
     })
   }
   const exitCode = extractExitCode(input.error) ?? extractExitCode(input.description)
   if (exitCode !== undefined) {
-    facts.push({ label: 'Exit code', value: String(exitCode), mono: true })
+    facts.push({
+      label: tYuyu('turnFailure.inbox.exitCodeLabel'),
+      value: String(exitCode),
+      mono: true,
+    })
   }
   if (input.branch && input.branch.trim() !== '') {
     facts.push({
-      label: 'Branch',
+      label: tYuyu('turnFailure.inbox.branchLabel'),
       value: clamp(input.branch, AGENT_INBOX_LIMITS.maxFactValueChars),
       mono: true,
     })
@@ -94,8 +99,8 @@ export function buildAutoTurnFailure(input: AutoTurnFailureInput): CreateAgentIn
     ? [
         {
           id: 'retry',
-          title: 'Retry turn',
-          summary: 'Ask the agent to retry the interrupted work.',
+          title: tYuyu('turnFailure.inbox.retryTitle'),
+          summary: tYuyu('turnFailure.inbox.retrySummary'),
           recommended: true,
         },
       ]

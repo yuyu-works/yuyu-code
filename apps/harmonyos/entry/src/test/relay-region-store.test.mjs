@@ -549,13 +549,10 @@ const methods = [
   assert.ok(method, `ConnectionSettings.${name} exists`);
   return method[0];
 });
-const relayComboStrings = (lang) => (lang === 'zh-CN' ? {
-  routeBadgeOfficialRegion: '官方 · %s',
-  routeBadgeCommunityRegion: '公益 · %s',
-} : {
-  routeBadgeOfficialRegion: 'Official · %s',
-  routeBadgeCommunityRegion: 'Community · %s',
-});
+const comboSource = readFileSync(new URL('../main/ets/theme/RelayComboStrings.ets', import.meta.url), 'utf8');
+const relayComboStrings = new Function(
+  stripTypeScriptTypes(comboSource.replace(/^export /gm, '')) + '\nreturn relayComboStrings;',
+)();
 const pageFactory = new Function(
   'RELAY_URL',
   'safeOfficialRegionName',
@@ -617,6 +614,79 @@ function pageLogic(regionStore = setup().store) {
   view.regions = { rows: [], ownRows: [], preference: 'auto', relayOn: true };
   return view;
 }
+
+test('the relay picker and route badges use one official relay in both languages', () => {
+  for (const [language, label, badge] of [['en', 'Official relay', 'Official · %s'], ['zh-CN', '官方中继', '官方 · %s']]) {
+    const copy = relayComboStrings(language);
+    assert.equal(copy.communityTitle, label);
+    assert.equal(copy.pickerCommunitySection, label);
+    assert.equal(copy.routeBadgeOfficial, label);
+    assert.equal(copy.routeBadgeCommunity, label);
+    assert.equal(copy.routeBadgeCommunityRegion, badge);
+    assert.doesNotMatch(Object.values(copy).join('\n'), /\bpro\b|community|公益|社区/i);
+  }
+  assert.doesNotMatch(relayComboStrings('en').officialDescSignedOut, /Official Relay/);
+  const tables = [
+    readFileSync(new URL('../main/ets/theme/Strings.ets', import.meta.url), 'utf8'),
+    readFileSync(new URL('../main/ets/theme/ProvidersThemesStrings.ets', import.meta.url), 'utf8'),
+    readFileSync(new URL('../main/ets/theme/HostAdminStrings.ets', import.meta.url), 'utf8'),
+  ].join('\n');
+  assert.doesNotMatch(
+    tables,
+    /Official Yuyu Code relay|Yuyu Code Relay|官方鱼鱼 Code|鱼鱼 Code 官方中继/,
+  );
+  assert.match(tables, /raOfficialRelayTitle: 'Official relay'/);
+  assert.match(tables, /connOfficialAccountNeeded: 'Official relay'/);
+  assert.match(tables, /connPickerAutoNote: '自动选择延迟最低的官方中继节点'/);
+  assert.match(tables, /remoteOfficialRelay: 'Official relay'/);
+  assert.match(tables, /remoteOfficialRelay: '官方中继'/);
+  assert.match(tables, /hostRelayOfficial: 'Official relay'/);
+  assert.match(tables, /hostRelayOfficial: '官方中继'/);
+  assert.match(tables, /make sure the official relay or your own relay is enabled/);
+  assert.match(tables, /在该电脑开启官方中继或自建中继/);
+  assert.match(tables, /Even when using the official relay, traffic is opaque ciphertext/);
+  assert.match(tables, /即使经过官方中继也只是密文转发/);
+});
+
+test('relay copy including release history omits paid and community relay offers', () => {
+  const settings = readFileSync(new URL('../main/ets/pages/SettingsPage.ets', import.meta.url), 'utf8');
+  const history = settings.match(/const HARMONY_RELEASES[^=]*= (\[[\s\S]*?\n\]);/);
+  assert.ok(history);
+  const stale = /Community (?:Sponsored )?(?:Pool|relay|nodes)|Upgrade to Pro|Official Relay \(Pro\)|社区(?:赞助|公益)|公益节点|三层中继|升级\s*Pro|官方中继（Pro）/i;
+  for (const line of history[1].split('\n')) assert.doesNotMatch(line, stale);
+  for (const language of ['en', 'zh-CN']) {
+    for (const value of Object.values(relayComboStrings(language))) assert.doesNotMatch(value, stale);
+  }
+});
+
+test('a single free region keeps the picker available to change a saved main preference', () => {
+  const view = pageLogic();
+  view.regions.preference = 'official:main';
+  view.regions.rdNodes = [];
+  view.regions.rows = [region('sg', { group: 'community' })];
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['sg']);
+  assert.equal(view.effectiveOfficialPreference(), 'official:main');
+  const picker = page.slice(page.indexOf('this.DesktopNodes();'), page.indexOf('this.pickerOpen = true;'));
+  assert.match(picker, /connOfficialRegionRow/);
+  assert.doesNotMatch(picker, /officialRegionRows\(\)\.length|rdNodes\.length/);
+  assert.match(page, /this\.AutomaticRow\(\)/);
+  assert.match(page, /relayRegions\.setPreference\(\{ kind: 'auto' \}\)/);
+});
+
+test('the free picker excludes paid regions even when selected or in use', () => {
+  const view = pageLogic();
+  const paid = region('hk', { name: 'Hong Kong', group: 'official' });
+  const free = region('sg', { name: 'Singapore', group: 'community' });
+  view.store.hosts = [{ id: 'host', connection: 'relay', relayOrigin: paid.origin }];
+  view.regions.rows = [paid, free];
+  view.regions.preference = 'official:hk';
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['sg']);
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(view.selectedOfficialSummary(), 'Automatic');
+  assert.equal(view.reachLabel({ id: 'host', connection: 'relay', relayOrigin: free.origin }), 'Official · Singapore');
+  view.regions.rows = [paid, region('main', { origin: main, state: 'fallback' })];
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['main']);
+});
 
 test('node row identity changes for timing, failure, selection, usage and language', () => {
   const view = pageLogic();
@@ -1039,6 +1109,30 @@ test('wall-clock jumps do not affect ping duration, cooldown or drain expiry', a
   await f.store.tick();
   assert.equal(f.pings.length, before + 2);
   assert.equal(f.now > until, true);
+});
+
+test('a hidden paid preference uses automatic routing without overwriting the saved region', async () => {
+  const f = setup();
+  const paid = region('hk', { group: 'official', penaltyMs: 500 });
+  const free = ['sg', 'jp', 'us'].map(id => region(id, { group: 'community' }));
+  f.answer = f.signed(1, [paid, ...free, region('primary', { origin: main })]);
+  f.prefs.set('preferredRelay', 'official:hk');
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  const view = pageLogic(f.store);
+  view.regions = f.snapshot();
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(kit.relayPreferenceRaw(f.store.preferring), view.effectiveOfficialPreference());
+  assert.equal(f.store.matchesPreference(paid.origin, relay), false);
+  assert.equal(f.store.preferredRelayOriginForHost('host', relay), null);
+  assert.equal(f.store.preferredRegions().includes(paid.id), false);
+  assert.equal(f.store.resolveEndpoints(relay).includes(paid.origin), false);
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'sg', rtt: 5 }, { id: 'hk', rtt: 90 }]));
+  assert.equal(f.store.resolveEndpoints(relay)[0], free[0].origin);
+  assert.equal(f.prefs.get('preferredRelay'), 'official:hk');
+  assert.equal(f.snapshot().preference, 'official:hk');
+  f.store.setPreference({ kind: 'official', id: 'sg' });
+  assert.equal(f.store.matchesPreference(free[0].origin, relay), true);
 });
 
 test('preference matching distinguishes automatic, main, legacy official and own routes', async () => {

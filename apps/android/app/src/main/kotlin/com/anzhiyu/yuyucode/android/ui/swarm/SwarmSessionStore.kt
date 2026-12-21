@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.swarm
 
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -10,12 +11,24 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.sessionSwarmState
+import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
@@ -30,6 +43,7 @@ import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.countSwarmActivity
 import com.anzhiyu.yuyucode.kit.model.resolveSwarmMemberSessionId
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 /** One-shot request from the thread-end approval row to pop open a specific waiting approval block. */
@@ -234,6 +248,304 @@ private fun extractSwarmApproval(
     }
 }
 
+/** Snapshot state owned by [SwarmSessionObserver] for a single `(host, sessionId)` view. */
+internal data class SwarmObserverState(
+    val fetchedSnapshot: SwarmSnapshot? = null,
+    val fetchedCoordinatorId: String? = null,
+    val loading: Boolean = true,
+    val cleared: Boolean = false,
+)
+
+/**
+ * Lifecycle-managed live Swarm observer for a single `(host, sessionId)` view.
+ *
+ * - Maintains a reference-counted `sessions.watch` claim on the resolved coordinator session via
+ *   [HostModel.sessionWatches] and releases it when the coordinator changes or [stop] is called.
+ * - Parses desktop `session.patches` batches (and legacy swarm events) in real time and mirrors
+ *   snapshot updates and clears into [SwarmUiCoordinator.snapshotCache].
+ * - Reloads snapshots on fresh host reconnects (`connectionEpoch`), `resync` (`resyncEpoch`), and
+ *   offline-to-online recovery after a failed fetch, awaiting any pending coordinator watch first
+ *   so live patches arriving right after the snapshot are never missed.
+ */
+internal class SwarmSessionObserver(
+    private val host: HostModel,
+    private val sessionId: String,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob(host.scopeJob) + host.dispatcher),
+    private val ownsScope: Boolean = true,
+) {
+    private val watchToken = UUID.randomUUID()
+    private val _state = MutableStateFlow(SwarmObserverState())
+    val state: StateFlow<SwarmObserverState> = _state.asStateFlow()
+
+    private var started = false
+    private var stopped = false
+    private var externalCoordinatorId: String? = null
+    private var discoveredCoordinatorId: String? = null
+    private var watchedCoordinatorId: String? = null
+    private var liveThreadSwarm: SwarmSnapshot? = null
+    private var lastFetchFailed = false
+    private var liveEventVersion = 0L
+    private var fetchGeneration = 0L
+    private var fetchJob: Job? = null
+    private var eventsJob: Job? = null
+    private var hostStateJob: Job? = null
+
+    /** Current coordinator session ID being watched on [HostModel.sessionWatches], if any. */
+    val activeWatchedCoordinatorId: String?
+        get() = watchedCoordinatorId
+
+    fun start(
+        coordinatorSessionId: String? = null,
+        liveThreadSwarm: SwarmSnapshot? = null,
+    ) {
+        if (started || stopped) return
+        started = true
+        externalCoordinatorId = coordinatorSessionId?.takeIf { it.isNotBlank() }
+        this.liveThreadSwarm = liveThreadSwarm
+        syncWatchTarget()
+
+        eventsJob = scope.launch {
+            host.channel.events.collect { raw ->
+                handleRawEvent(raw)
+            }
+        }
+
+        var lastConnectionEpoch = host.state.value.connectionEpoch
+        var lastResyncEpoch = host.state.value.resyncEpoch
+        var wasOnline = host.state.value.linkVisual == HostLinkVisual.Online
+        hostStateJob = scope.launch {
+            host.state.collect { ui ->
+                val isOnline = ui.linkVisual == HostLinkVisual.Online
+                val reconnected = ui.connectionEpoch != lastConnectionEpoch
+                val resynced = ui.resyncEpoch != lastResyncEpoch
+                val cameOnline = isOnline && !wasOnline
+                lastConnectionEpoch = ui.connectionEpoch
+                lastResyncEpoch = ui.resyncEpoch
+                wasOnline = isOnline
+
+                if (!isOnline) return@collect
+                if (this@SwarmSessionObserver.liveThreadSwarm == null &&
+                    (reconnected || resynced || (cameOnline && lastFetchFailed))
+                ) {
+                    scheduleRefresh(showLoading = _state.value.fetchedSnapshot == null)
+                }
+            }
+        }
+
+        if (liveThreadSwarm != null) {
+            applyLiveThreadSwarm(liveThreadSwarm)
+        } else {
+            scheduleRefresh(showLoading = _state.value.fetchedSnapshot == null)
+        }
+    }
+
+    fun updateContext(
+        coordinatorSessionId: String?,
+        liveThreadSwarm: SwarmSnapshot?,
+    ) {
+        if (stopped) return
+        val normalizedExternal = coordinatorSessionId?.takeIf { it.isNotBlank() }
+        val prevTarget = effectiveWatchTarget()
+        val prevLive = this.liveThreadSwarm
+        externalCoordinatorId = normalizedExternal
+        this.liveThreadSwarm = liveThreadSwarm
+        val nextTarget = effectiveWatchTarget()
+        val targetChanged = nextTarget != prevTarget
+
+        if (started) {
+            syncWatchTarget()
+        }
+
+        if (liveThreadSwarm != null) {
+            fetchGeneration += 1L
+            fetchJob?.cancel()
+            fetchJob = null
+            if (liveThreadSwarm != prevLive || targetChanged) {
+                applyLiveThreadSwarm(liveThreadSwarm)
+            }
+        } else if (started) {
+            if (prevLive != null || (targetChanged && nextTarget != null)) {
+                scheduleRefresh(showLoading = _state.value.fetchedSnapshot == null)
+            }
+        }
+    }
+
+    fun stop() {
+        if (stopped) return
+        stopped = true
+        fetchGeneration += 1L
+        fetchJob?.cancel()
+        fetchJob = null
+        eventsJob?.cancel()
+        eventsJob = null
+        hostStateJob?.cancel()
+        hostStateJob = null
+        val prevWatched = watchedCoordinatorId
+        watchedCoordinatorId = null
+        if (prevWatched != null) {
+            host.sessionWatches.release(watchToken, prevWatched)
+        }
+        if (ownsScope) {
+            scope.cancel()
+        }
+    }
+
+    private fun effectiveWatchTarget(): String? = externalCoordinatorId ?: discoveredCoordinatorId
+
+    private fun syncWatchTarget() {
+        if (stopped) return
+        val desired = effectiveWatchTarget()
+        val previous = watchedCoordinatorId
+        if (desired == previous) return
+        if (previous != null) {
+            host.sessionWatches.release(watchToken, previous)
+        }
+        watchedCoordinatorId = desired
+        if (desired != null) {
+            host.sessionWatches.retain(watchToken, desired)
+        }
+    }
+
+    private fun applyLiveThreadSwarm(swarm: SwarmSnapshot) {
+        val coord = effectiveWatchTarget() ?: swarm.coordinatorSessionId ?: sessionId
+        discoveredCoordinatorId = coord
+        syncWatchTarget()
+        _state.value = SwarmObserverState(
+            fetchedSnapshot = swarm,
+            fetchedCoordinatorId = coord,
+            loading = false,
+            cleared = false,
+        )
+        SwarmUiCoordinator.putSnapshot(host.id, coord, swarm)
+    }
+
+    private fun handleRawEvent(raw: HostEvent) {
+        if (stopped) return
+        val watchId = effectiveWatchTarget() ?: sessionId
+        val cleared = SwarmSnapshot.isClearedInEvent(raw.payload, watchId, raw.name) ||
+            (watchId != sessionId && SwarmSnapshot.isClearedInEvent(raw.payload, sessionId, raw.name))
+        if (cleared) {
+            liveEventVersion += 1L
+            discoveredCoordinatorId = null
+            _state.value = SwarmObserverState(
+                fetchedSnapshot = null,
+                fetchedCoordinatorId = null,
+                loading = false,
+                cleared = true,
+            )
+            SwarmUiCoordinator.removeSnapshot(host.id, watchId)
+            if (watchId != sessionId) {
+                SwarmUiCoordinator.removeSnapshot(host.id, sessionId)
+            }
+            return
+        }
+        val patched = SwarmSnapshot.fromEvent(raw.payload, watchId, raw.name)
+            ?: if (watchId != sessionId) SwarmSnapshot.fromEvent(raw.payload, sessionId, raw.name) else null
+        if (patched != null) {
+            liveEventVersion += 1L
+            val resolvedCoord = effectiveWatchTarget() ?: patched.coordinatorSessionId ?: sessionId
+            discoveredCoordinatorId = resolvedCoord
+            syncWatchTarget()
+            _state.value = SwarmObserverState(
+                fetchedSnapshot = patched,
+                fetchedCoordinatorId = resolvedCoord,
+                loading = false,
+                cleared = false,
+            )
+            SwarmUiCoordinator.putSnapshot(host.id, resolvedCoord, patched)
+        }
+    }
+
+    private fun scheduleRefresh(showLoading: Boolean) {
+        if (stopped) return
+        fetchGeneration += 1L
+        val generation = fetchGeneration
+        fetchJob?.cancel()
+        if (showLoading) {
+            _state.update { it.copy(loading = true) }
+        }
+        fetchJob = scope.launch {
+            val startEventVersion = liveEventVersion
+            val initialTarget = effectiveWatchTarget()
+            if (initialTarget != null) {
+                host.sessionWatches.flush(initialTarget)
+            }
+            if (stopped || generation != fetchGeneration) return@launch
+
+            val fetchSessionId = initialTarget ?: sessionId
+            val result = runCatching { host.client.sessionSwarmState(fetchSessionId) }
+            if (stopped || generation != fetchGeneration) return@launch
+
+            result.onSuccess { fetched ->
+                lastFetchFailed = false
+                val hasSwarmRelation = fetched.swarm != null || fetched.memberInfo != null
+                val resolvedCoord = if (hasSwarmRelation) {
+                    fetched.resolvedCoordinatorSessionId
+                        ?: fetched.swarm?.coordinatorSessionId
+                        ?: fetchSessionId
+                } else {
+                    null
+                }
+                val previousCoord = discoveredCoordinatorId ?: externalCoordinatorId
+                discoveredCoordinatorId = resolvedCoord
+
+                val wasWatchingResolved = resolvedCoord != null && watchedCoordinatorId == resolvedCoord
+                syncWatchTarget()
+
+                if (liveEventVersion == startEventVersion) {
+                    val snap = fetched.swarm
+                    _state.value = SwarmObserverState(
+                        fetchedSnapshot = snap,
+                        fetchedCoordinatorId = resolvedCoord,
+                        loading = false,
+                        cleared = snap == null,
+                    )
+                    if (snap != null && resolvedCoord != null) {
+                        SwarmUiCoordinator.putSnapshot(host.id, resolvedCoord, snap)
+                    } else {
+                        SwarmUiCoordinator.removeSnapshot(host.id, sessionId)
+                        if (previousCoord != null && previousCoord != sessionId) {
+                            SwarmUiCoordinator.removeSnapshot(host.id, previousCoord)
+                        }
+                    }
+                } else {
+                    _state.update { it.copy(loading = false) }
+                }
+
+                // If the coordinator was just discovered and was not yet watched when we fetched,
+                // wait for the newly registered watch and do one catch-up fetch so patches emitted
+                // in the discovery-to-watch window are never missed.
+                if (resolvedCoord != null && !wasWatchingResolved) {
+                    host.sessionWatches.flush(resolvedCoord)
+                    if (stopped || generation != fetchGeneration) return@onSuccess
+                    if (liveEventVersion == startEventVersion) {
+                        val catchUp = runCatching { host.client.sessionSwarmState(resolvedCoord) }.getOrNull()
+                        if (stopped || generation != fetchGeneration) return@onSuccess
+                        if (catchUp != null && liveEventVersion == startEventVersion) {
+                            val snap = catchUp.swarm
+                            _state.value = SwarmObserverState(
+                                fetchedSnapshot = snap,
+                                fetchedCoordinatorId = resolvedCoord,
+                                loading = false,
+                                cleared = snap == null,
+                            )
+                            if (snap != null) {
+                                SwarmUiCoordinator.putSnapshot(host.id, resolvedCoord, snap)
+                            } else {
+                                SwarmUiCoordinator.removeSnapshot(host.id, resolvedCoord)
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                lastFetchFailed = true
+                _state.update { it.copy(loading = false) }
+            }
+        }
+    }
+}
+
 /**
  * Remembers and live-syncs the Swarm context (root coordinator snapshot, pending member approvals,
  * and unified working/needs-you counts) for `(host, sessionId)` whether viewing the Coordinator
@@ -255,86 +567,65 @@ fun rememberSwarmContext(
         hostUi.sessions.associateBy { it.id }
     }
 
-    var fetchedSnapshot by remember(host.id, sessionId) { mutableStateOf<SwarmSnapshot?>(null) }
-    var fetchedCoordinatorId by remember(host.id, sessionId) { mutableStateOf<String?>(null) }
-    var loading by remember(host.id, sessionId) { mutableStateOf(true) }
+    val observer = remember(host.id, sessionId) {
+        SwarmSessionObserver(host = host, sessionId = sessionId)
+    }
+    val observerState by observer.state.collectAsState()
 
-    val threadSwarm = sessionUi.thread?.swarm ?: sessionUi.sessionView?.swarm
+    val liveThreadSwarm = if (sessionUi.isThreadLive) {
+        sessionUi.thread?.swarm ?: sessionUi.sessionView?.swarm
+    } else {
+        null
+    }
+    val hintThreadSwarm = if (observerState.cleared) {
+        null
+    } else {
+        sessionUi.thread?.swarm ?: sessionUi.sessionView?.swarm
+    }
     val memberCoordId = sessionUi.sessionView?.subagent?.swarmMember?.coordinatorSessionId
 
     val coordinatorSessionId = remember(
         sessionId,
         sessionsById,
-        threadSwarm,
+        liveThreadSwarm,
+        hintThreadSwarm,
         memberCoordId,
-        fetchedCoordinatorId,
+        observerState.fetchedCoordinatorId,
         sessionUi.sessionView?.parentId,
     ) {
         resolveSwarmCoordinatorId(
             sessionId = sessionId,
             sessionsById = sessionsById,
-            directSwarm = threadSwarm,
-            directCoordId = memberCoordId ?: fetchedCoordinatorId,
+            directSwarm = liveThreadSwarm ?: hintThreadSwarm,
+            directCoordId = memberCoordId ?: observerState.fetchedCoordinatorId,
             sessionParentId = sessionUi.sessionView?.parentId,
         )
     }
 
+    DisposableEffect(observer) {
+        observer.start(
+            coordinatorSessionId = coordinatorSessionId,
+            liveThreadSwarm = liveThreadSwarm,
+        )
+        onDispose {
+            observer.stop()
+        }
+    }
+
+    LaunchedEffect(observer, coordinatorSessionId, liveThreadSwarm) {
+        observer.updateContext(
+            coordinatorSessionId = coordinatorSessionId,
+            liveThreadSwarm = liveThreadSwarm,
+        )
+    }
+
     val cachedCoordSnapshot = coordinatorSessionId?.let { SwarmUiCoordinator.cachedSnapshot(host.id, it) }
-    val snapshot = threadSwarm ?: fetchedSnapshot ?: cachedCoordSnapshot
+    val snapshot = liveThreadSwarm ?: observerState.fetchedSnapshot ?: cachedCoordSnapshot
     val badge = coordinatorSessionId?.let { sessionsById[it]?.swarm }
-    val hasSwarm = coordinatorSessionId != null && (snapshot != null || badge != null || memberCoordId != null)
-
-    LaunchedEffect(host.id, sessionId, coordinatorSessionId, threadSwarm != null) {
-        if (threadSwarm != null) {
-            fetchedSnapshot = threadSwarm
-            val coord = coordinatorSessionId ?: threadSwarm.coordinatorSessionId ?: sessionId
-            fetchedCoordinatorId = coord
-            SwarmUiCoordinator.putSnapshot(host.id, coord, threadSwarm)
-            loading = false
-            return@LaunchedEffect
-        }
-        loading = true
-        runCatching { host.client.sessionSwarmState(sessionId) }
-            .onSuccess { state ->
-                val previousCoord = fetchedCoordinatorId ?: coordinatorSessionId
-                fetchedSnapshot = state.swarm
-                fetchedCoordinatorId = state.resolvedCoordinatorSessionId
-                val snap = state.swarm
-                val coord = state.resolvedCoordinatorSessionId ?: snap?.coordinatorSessionId ?: sessionId
-                if (snap != null) {
-                    SwarmUiCoordinator.putSnapshot(host.id, coord, snap)
-                } else {
-                    SwarmUiCoordinator.removeSnapshot(host.id, sessionId)
-                    if (previousCoord != null && previousCoord != sessionId) {
-                        SwarmUiCoordinator.removeSnapshot(host.id, previousCoord)
-                    }
-                }
-            }
-        loading = false
-    }
-
-    LaunchedEffect(host.id, sessionId, coordinatorSessionId) {
-        val watchId = coordinatorSessionId ?: sessionId
-        host.channel.events.collect { raw ->
-            if (SwarmSnapshot.isClearedInEvent(raw.payload, watchId) ||
-                (watchId != sessionId && SwarmSnapshot.isClearedInEvent(raw.payload, sessionId))
-            ) {
-                fetchedSnapshot = null
-                fetchedCoordinatorId = null
-                SwarmUiCoordinator.removeSnapshot(host.id, watchId)
-                if (watchId != sessionId) {
-                    SwarmUiCoordinator.removeSnapshot(host.id, sessionId)
-                }
-                return@collect
-            }
-            val patched = SwarmSnapshot.fromEvent(raw.payload, watchId)
-                ?: if (watchId != sessionId) SwarmSnapshot.fromEvent(raw.payload, sessionId) else null
-            if (patched != null) {
-                fetchedSnapshot = patched
-                SwarmUiCoordinator.putSnapshot(host.id, watchId, patched)
-            }
-        }
-    }
+    val hasSwarm = coordinatorSessionId != null && (
+        snapshot != null || (!observerState.cleared && (badge != null || memberCoordId != null))
+    )
+    val loading = observerState.loading
 
     // Bind every active Swarm member to its Kettu SessionSummary.
     val bindings = remember(coordinatorSessionId, snapshot, sessionsById) {

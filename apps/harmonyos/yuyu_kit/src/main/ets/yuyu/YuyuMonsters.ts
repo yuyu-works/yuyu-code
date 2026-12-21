@@ -7,6 +7,7 @@ import { resolveBotAvatarPreset } from '../model/BotModels';
 import {
   YUYU_AVATAR_NAMES,
   YUYU_AVATAR_OUTFIT_NAMES,
+  YUYU_AVATAR_PALETTE_NAMES,
   YUYU_AVATAR_SET_NAMES,
   type YuyuText,
 } from './YuyuMonsterData';
@@ -95,6 +96,11 @@ export function botAvatarSetLabel(set: string, chinese: boolean): string {
 export function botAvatarOutfitLabel(outfit: string, chinese: boolean): string {
   const name = YUYU_AVATAR_OUTFIT_NAMES.get(outfit);
   return name === undefined ? outfit : yuyuText(name, chinese);
+}
+
+export function botAvatarPaletteLabel(palette: string, chinese: boolean): string {
+  const name = YUYU_AVATAR_PALETTE_NAMES.get(palette);
+  return name === undefined ? palette : yuyuText(name, chinese);
 }
 
 const TURN_DOT_CHASE_ORDER: number[] = [0, 1, 2, 5, 8, 7, 6, 3, 4];

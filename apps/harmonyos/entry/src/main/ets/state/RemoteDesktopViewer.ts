@@ -109,6 +109,7 @@ export class RemoteDesktopViewer {
   private earlyBytes = 0;
   private awaiting?: (accepted: boolean) => void;
   private timeout?: ReturnType<typeof setTimeout>;
+  private startupRecovery?: ReturnType<typeof setTimeout>;
   private ping?: ReturnType<typeof setInterval>;
   private pingId = 0;
   private lastRecovery = -Infinity;
@@ -208,6 +209,13 @@ export class RemoteDesktopViewer {
         if (this.closed) { session.close(); return; }
         this.binary = session;
         this.id = session.viewerId;
+        // Older hosts can exhaust the encoder window before rd/video opens. Resume clears
+        // stale in-flight frames and requests a new picture without extending the deadline.
+        if (!this.streaming()) {
+          this.startupRecovery = setTimeout(() => {
+            if (!this.closed && !this.streaming()) this.send(session.pause(false));
+          }, 2000);
+        }
         this.ping = setInterval(() => this.send(session.ping(++this.pingId)), 2000);
       }
       if (!this.closed && !this.streaming()) this.deadline(15000);
@@ -297,6 +305,8 @@ export class RemoteDesktopViewer {
       } else {
         this.state.screen = e.activeDisplayIndex;
         this.id = String(e.viewerId);
+        // Packets that never render would leave a blank screen with no deadline.
+        if (!this.ready) this.awaitPicture();
         this.ready = true;
         const pending = this.earlyVideo;
         this.earlyVideo = [];
@@ -332,6 +342,7 @@ export class RemoteDesktopViewer {
 
   private live(): void {
     clearTimeout(this.timeout);
+    clearTimeout(this.startupRecovery);
     this.state.phase = 'live';
     this.measuredAt = this.output.nowMs();
     this.publish();
@@ -442,6 +453,10 @@ export class RemoteDesktopViewer {
     this.state.screen = index;
     this.state.phase = 'opening';
     this.deadline(15000);
+    this.awaitPicture();
+  }
+
+  private awaitPicture(): void {
     const presented = (): void => {
       if (this.closed || this.presentation !== presented) return;
       this.presentation = undefined;
@@ -476,6 +491,7 @@ export class RemoteDesktopViewer {
     this.closed = true;
     this.answer(false);
     clearTimeout(this.timeout);
+    clearTimeout(this.startupRecovery);
     clearInterval(this.ping);
     this.early = [];
     this.earlyVideo = [];

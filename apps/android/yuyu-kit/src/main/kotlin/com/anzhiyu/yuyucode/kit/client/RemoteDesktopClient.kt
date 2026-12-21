@@ -34,7 +34,11 @@ class RemoteDesktopClient(
     /** Queries remote desktop support, installation, permissions, displays, and active controller. */
     suspend fun status(): RemoteDesktopHostStatus {
         val raw = channel.request("remoteDesktop.status") as? JsonObject
-            ?: throw HostRpcException("internal", "Host returned an empty remoteDesktop.status response")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty remoteDesktop.status response",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return RemoteDesktopHostStatus.fromJson(raw)
     }
 
@@ -65,9 +69,17 @@ class RemoteDesktopClient(
             if (localCursor != null) put("localCursor", localCursor)
         }
         val raw = channel.request("remoteDesktop.open", params) as? JsonObject
-            ?: throw HostRpcException("internal", "Host returned an empty remoteDesktop.open response")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty remoteDesktop.open response",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return RemoteDesktopOpenResult.fromJson(raw)
-            ?: throw HostRpcException("internal", "Host returned a malformed remoteDesktop.open response")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned a malformed remoteDesktop.open response",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
     }
 
     /** Closes an active remote desktop viewer session and releases capture resources if idle. */
@@ -84,7 +96,11 @@ class RemoteDesktopClient(
             "remoteDesktop.takeOver",
             buildJsonObject { put("viewerId", viewerId) },
         ) as? JsonObject
-            ?: throw HostRpcException("internal", "Host returned an empty remoteDesktop.takeOver response")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty remoteDesktop.takeOver response",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return RemoteDesktopModeResult.fromJson(raw)
     }
 
@@ -97,7 +113,11 @@ class RemoteDesktopClient(
                 put("mode", mode.rawValue)
             },
         ) as? JsonObject
-            ?: throw HostRpcException("internal", "Host returned an empty remoteDesktop.setMode response")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty remoteDesktop.setMode response",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return RemoteDesktopModeResult.fromJson(raw)
     }
 
@@ -110,7 +130,11 @@ class RemoteDesktopClient(
                 put("displayIndex", displayIndex)
             },
         ) as? JsonObject
-            ?: throw HostRpcException("internal", "Host returned an empty remoteDesktop.selectDisplay response")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty remoteDesktop.selectDisplay response",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return RemoteDesktopSelectDisplayResult.fromJson(raw)
     }
 

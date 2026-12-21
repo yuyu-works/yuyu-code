@@ -126,7 +126,7 @@ export async function pickAndCopyFile(options: {
   window?: BrowserWindow | null
 }): Promise<PickAndCopyResult> {
   if (process.platform !== 'darwin') {
-    return { error: 'Only available on macOS.' }
+    return { error: t('fileAccess.macOnly') }
   }
   const win = options.window ?? activeWindow()
   const resolvedDefault = await resolveDefaultPath(options.defaultPath)

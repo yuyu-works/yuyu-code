@@ -57,6 +57,13 @@
       "title": "{{provider}} ran into an error",
       "next": "It is likely to pass. Choose Retry in a while, or use another model."
     },
+    "inbox": {
+      "errorLabel": "Error",
+      "exitCodeLabel": "Exit code",
+      "branchLabel": "Branch",
+      "retryTitle": "Retry turn",
+      "retrySummary": "Ask the agent to retry the interrupted work."
+    },
     "openSettings": "Provider settings"
   },
   "pair": {
@@ -414,5 +421,11 @@
       "bat": "Ghost",
       "lamb": "Pillow"
     }
+  },
+  "p2p": {
+    "noStun": "P2P across networks isn't available right now, so only devices on the same network can connect directly."
+  },
+  "remoteDesktop": {
+    "frameTimeout": "No new picture arrived. Try again."
   }
 }

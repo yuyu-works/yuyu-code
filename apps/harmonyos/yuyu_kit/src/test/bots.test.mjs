@@ -35,6 +35,7 @@ import {
 } from '../main/ets/model/BotModels.ts';
 import {
   botAvatarCharacterLabel,
+  botAvatarPaletteLabel,
   botAvatarSwatchColor,
   botAvatarTileBg,
   botAvatarTileFg,
@@ -330,7 +331,7 @@ test('origami Bot avatar presets map legacy ids, detect host support, and wire l
   assert.equal(isInvalidBotAvatarError('Network timeout'), false);
 });
 
-test('every set names all twelve presets, legacy ids included, and palettes have light and dark tiles', () => {
+test('every set names all twelve presets, legacy ids included, and palettes have names and light and dark tiles', () => {
   assert.equal(BOT_AVATAR_PRESETS.length, 12);
   for (const set of BOT_AVATAR_SETS) {
     for (const chinese of [true, false]) {
@@ -349,6 +350,11 @@ test('every set names all twelve presets, legacy ids included, and palettes have
     assert.equal(yuyuMonsterLabel(preset, true), botAvatarCharacterLabel('geo', preset, true));
     // A set this app does not draw is named as the monsters it draws instead.
     assert.equal(botAvatarCharacterLabel('robot', preset, false), botAvatarCharacterLabel('geo', preset, false));
+  }
+  for (const chinese of [true, false]) {
+    const names = BOT_AVATAR_PALETTES.map(pal => botAvatarPaletteLabel(pal, chinese));
+    assert.equal(new Set(names).size, BOT_AVATAR_PALETTES.length);
+    BOT_AVATAR_PALETTES.forEach((pal, i) => assert.notEqual(names[i], pal));
   }
   for (const pal of BOT_AVATAR_PALETTES) {
     assert.match(botAvatarSwatchColor(pal), /^#[0-9A-F]{6}$/i);

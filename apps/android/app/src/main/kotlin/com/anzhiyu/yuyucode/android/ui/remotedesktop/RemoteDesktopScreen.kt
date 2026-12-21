@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import android.app.Activity
 import android.content.Context
@@ -1464,6 +1465,7 @@ private fun p2pDiagnosisText(reason: P2pFailureReason?): String = when (reason) 
     P2pFailureReason.UDP_BLOCKED -> YuyuStrings.t(
         "P2P received no STUN responses. This network may block UDP.",
     )
+    P2pFailureReason.NO_STUN -> YuyuServiceText.p2pAcrossNetworks(YuyuStrings.isChinese())
     P2pFailureReason.TIMEOUT -> YuyuStrings.t(
         "Direct P2P connection timed out before both sides could reach each other.",
     )

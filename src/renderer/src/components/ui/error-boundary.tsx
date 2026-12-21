@@ -85,7 +85,7 @@ export function ErrorBoundaryFallback({
   className?: string
 }) {
   const { t } = useTranslation('common')
-  const detail = error.message?.trim() || error.name || 'Unexpected error'
+  const detail = error.message?.trim() || error.name || t('errors.unexpected')
   return (
     <div
       role="alert"

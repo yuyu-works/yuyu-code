@@ -1,6 +1,7 @@
 // 聚合当前会话的全部命令运行记录（合并 Board 后台/监控/守护/定时任务与主对话流内所有 shell 命令调用），
 // 并提供日志分级（正常/警告/错误）与体积格式化工具，供居中完整运行记录弹窗与 Board 卡片共用。
 
+import type { TFunction } from 'i18next'
 import type { HarnessId } from '@shared/agents'
 import {
   backgroundTaskOutputReadable,
@@ -16,6 +17,11 @@ import { ansiRuns, extractCommandContent, exitOf } from '@renderer/features/sess
 import { toolTime } from '@renderer/features/session/tool-times'
 
 export type CommandRunKind = 'monitor' | 'shell' | 'timer' | 'cron' | 'other'
+/** Returns the localized schedule mode label for a timer or cron command run. */
+export function scheduleModeLabel(kind: CommandRunKind, t: TFunction<'board'>): string {
+  return t(kind === 'cron' ? 'logs.scheduleModeCron' : 'logs.scheduleModeTimer')
+}
+
 export type CommandRunStatus = 'running' | 'completed' | 'failed' | 'stopped'
 export type LogLineLevel = 'normal' | 'warn' | 'error'
 

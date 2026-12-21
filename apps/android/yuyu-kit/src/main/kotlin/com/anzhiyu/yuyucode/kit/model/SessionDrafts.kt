@@ -88,6 +88,8 @@ data class SessionDraft(
     val attachments: List<Attachment> = emptyList(),
     /** Files an `@` mention or a share named, by path. */
     val files: List<String> = emptyList(),
+    /** Structured plugin `@` mention references staged in the composer. */
+    val pluginMentions: List<PluginMentionRef> = emptyList(),
     /** Open browser tab references staged via `@page:` mentions or the surfaces panel. */
     val pages: List<DraftPageRef> = emptyList(),
     val unsent: List<UnsentMessage> = emptyList(),
@@ -95,12 +97,22 @@ data class SessionDraft(
     val switchAgentId: String? = null,
     /** Target agent config options (model, effort, speed, mode) staged for the pending switch. */
     val switchOptions: Map<String, ConfigValue> = emptyMap(),
+    /** Target custom model provider staged for `sessions.switchAgent`, if any. */
+    val switchProvider: SessionProviderView? = null,
+    /** True when the pending switch explicitly targets the agent's official account (`provider: null`). */
+    val switchProviderOfficial: Boolean = false,
     val summarize: Boolean = true,
 ) {
     val isEmpty: Boolean
         get() = text.isEmpty() && pasted.isEmpty() && annotations.isEmpty() &&
-            attachments.isEmpty() && files.isEmpty() && pages.isEmpty() &&
-            unsent.isEmpty() && switchAgentId == null
+            attachments.isEmpty() && files.isEmpty() && pluginMentions.isEmpty() &&
+            pages.isEmpty() && unsent.isEmpty() && switchAgentId.isNullOrBlank()
+
+    fun resolveSwitchProviderArg(): SessionProviderArg? = when {
+        switchProvider != null -> SessionProviderArg.Provider(switchProvider)
+        switchProviderOfficial -> SessionProviderArg.Official
+        else -> null
+    }
 }
 
 /**

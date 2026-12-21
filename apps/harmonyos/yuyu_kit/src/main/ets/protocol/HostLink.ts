@@ -18,7 +18,7 @@ import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_
 import type { RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
 import {
-  ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex, resolveEffectiveRelayPolicy,
+  effectiveHostRelayPreference, ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex, resolveEffectiveRelayPolicy,
 } from './RelayRegions';
 import type { HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, RelayGroup, ResumeRequest } from './ProtocolTypes';
 import { MAX_UPLOAD_BYTES, normalizeHostRelayRoute } from './ProtocolTypes';
@@ -603,7 +603,7 @@ export class HostLink {
     }
     const owns = hostOwnRelays(relay, RELAY_URL);
     const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(relay, RELAY_URL);
-    const routePref = normalizeHostRelayRoute(host.relayPreference) ?? 'follow';
+    const routePref = effectiveHostRelayPreference(host.relayPreference);
     if (routePref.startsWith('prefer:own:')) {
       const targetOrigin = routePref.slice('prefer:own:'.length);
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === targetOrigin);

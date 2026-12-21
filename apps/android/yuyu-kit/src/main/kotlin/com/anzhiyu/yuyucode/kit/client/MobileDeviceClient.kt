@@ -37,7 +37,11 @@ class MobileDeviceClient(
     /** 查询主机可运行哪些移动设备环境及缺失依赖项。 */
     suspend fun environment(): MobileDeviceEnvironment {
         val raw = channel.request("devices.environment")
-            ?: throw HostRpcException("internal", "主机对 devices.environment 返回了空响应")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty response for devices.environment",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return ModelJson.decodeFromJsonElement(raw)
     }
 
@@ -45,7 +49,11 @@ class MobileDeviceClient(
     suspend fun list(): List<MobileDevice> {
         val raw = channel.request("devices.list")
         if (raw !is JsonArray) {
-            throw HostRpcException("internal", "主机返回了格式错误的设备列表")
+            throw HostRpcException(
+                "internal",
+                "Host returned a malformed device list",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         }
         return MobileDevice.listFromJson(raw)
     }
@@ -78,7 +86,11 @@ class MobileDeviceClient(
     suspend fun allowed(): List<String> {
         val result = channel.request("devices.allowed") as? JsonObject
         val ids = result?.get("deviceIds") as? JsonArray
-            ?: throw HostRpcException("internal", "主机返回了格式错误的授权设备列表")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned a malformed allowed device list",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return ids.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
     }
 
@@ -90,7 +102,11 @@ class MobileDeviceClient(
     /** 为会话打开（并按需启动）一台设备；仿真器启动后会返回运行期设备 ID。 */
     suspend fun open(deviceId: String, sessionId: String): MobileDevice {
         val raw = channel.request("devices.open", held(deviceId, sessionId))
-            ?: throw HostRpcException("internal", "主机对 devices.open 返回了空响应")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned an empty response for devices.open",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
         return ModelJson.decodeFromJsonElement(raw)
     }
 
@@ -144,7 +160,11 @@ class MobileDeviceClient(
     suspend fun screenshot(deviceId: String, sessionId: String): ByteArray {
         val result = channel.request("devices.screenshot", held(deviceId, sessionId)) as? JsonObject
         return result.bytes("png")
-            ?: throw HostRpcException("internal", "主机返回了无效的截图数据")
+            ?: throw HostRpcException(
+                "internal",
+                "Host returned invalid screenshot data",
+                reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+            )
     }
 
     /** 用户手动接管后将设备交还给 Agent。 */

@@ -407,7 +407,7 @@ class RelayTransport(
 ) : Transport {
     override fun send(message: ByteArray) {
         if (message.size > MAX_NOISE_MESSAGE) {
-            throw TransportException(TransportException.Reason.TOO_LONG, "Noise 消息超过 65535 字节")
+            throw TransportException(TransportException.Reason.TOO_LONG, "Noise message exceeds 65535 bytes")
         }
         socket.send(RelaySocketMessage.Data(message))
     }
@@ -419,7 +419,7 @@ class RelayTransport(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                throw TransportException(TransportException.Reason.CLOSED, "中继连接已关闭", e)
+                throw TransportException(TransportException.Reason.CLOSED, "Relay connection closed", e)
             }
             when (msg) {
                 is RelaySocketMessage.Text -> {
@@ -428,7 +428,7 @@ class RelayTransport(
                 is RelaySocketMessage.Data -> {
                     if (msg.data.size > MAX_NOISE_MESSAGE) {
                         socket.close()
-                        throw TransportException(TransportException.Reason.TOO_LONG, "中继二进制消息超过 65535 字节")
+                        throw TransportException(TransportException.Reason.TOO_LONG, "Relay binary message exceeds 65535 bytes")
                     }
                     return msg.data
                 }
