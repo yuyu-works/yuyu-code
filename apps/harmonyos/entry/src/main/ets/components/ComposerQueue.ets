@@ -8,6 +8,10 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { showAppToast } from './ToastOverlay';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
@@ -21,11 +25,75 @@ export struct ComposerQueue {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @Prop reduceMotion: boolean = false;
   @State expanded: boolean = false;
+  @State private pendingRev: number = 0;
 
-  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
+  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<boolean> = async () => false;
   onRemoveHeld: (id: string) => void = () => {};
-  onResume: () => Promise<void> = async () => {};
+  onResume: () => Promise<boolean> = async () => false;
+
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
+
+  aboutToDisappear(): void {
+    this.pending.dispose();
+  }
+
+  private isActionPending(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending(key);
+  }
+
+  private isActionSpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
+  }
+
+  private isItemPending(itemId: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending(`item:${itemId}`);
+  }
+
+  private runQueueAction(item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): void {
+    if (!this.online) return;
+    if (action === 'sendNow' && (this.queuedSend.length > 0 || !isQueuedMessageSendable(item))) return;
+    if (action === 'edit' && item.textOnly !== true) return;
+    const key = `${action}:${item.id}`;
+    void this.pending.run(
+      key,
+      async (): Promise<void> => {
+        const ok = await this.onQueue(item, action);
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        groupKey: `item:${item.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
+
+  private runResume(): void {
+    if (!this.online) return;
+    void this.pending.run(
+      'resume',
+      async (): Promise<void> => {
+        const ok = await this.onResume();
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
 
   private totalCount(): number {
     return this.queuedMessages.length + this.heldMessages.length;
@@ -74,7 +142,16 @@ export struct ComposerQueue {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
       Button() {
-        YuyuIcon({ icon: 'send-up', iconSize: 15, tint: this.palette.control });
+        if (this.isActionSpinning(`sendNow:${item.id}`)) {
+          TurnDots({
+            phase: 'chase',
+            color: this.palette.control,
+            dotGridSize: 13,
+            reduceMotion: this.reduceMotion,
+          });
+        } else {
+          YuyuIcon({ icon: 'send-up', iconSize: 15, tint: this.palette.control });
+        }
       }
       .width(28)
       .height(28)
@@ -82,26 +159,40 @@ export struct ComposerQueue {
       .accessibilityText(this.supportsSteering
         ? sessionStrings(this.language).queueSteerAction
         : sessionStrings(this.language).queueSendNowAction)
-      .enabled(this.online && this.queuedSend.length === 0 && isQueuedMessageSendable(item))
-      .onClick((): void => { void this.onQueue(item, 'sendNow'); });
+      .enabled(this.online && !this.isItemPending(item.id) && this.queuedSend.length === 0 && isQueuedMessageSendable(item))
+      .opacity(this.online && !this.isItemPending(item.id) && isQueuedMessageSendable(item)
+        ? (this.queuedSend.length > 0 && !this.isActionPending(`sendNow:${item.id}`) ? 0.45 : 1)
+        : (this.isActionPending(`sendNow:${item.id}`) ? 1 : 0.45))
+      .onClick((): void => this.runQueueAction(item, 'sendNow'));
 
       Button() {
-        YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink3 });
+        if (this.isActionSpinning(`edit:${item.id}`) || this.isActionSpinning(`remove:${item.id}`)) {
+          TurnDots({
+            phase: 'chase',
+            color: this.palette.ink3,
+            dotGridSize: 13,
+            reduceMotion: this.reduceMotion,
+          });
+        } else {
+          YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink3 });
+        }
       }
       .width(28)
       .height(28)
       .backgroundColor(Color.Transparent)
       .accessibilityText(sessionStrings(this.language).more)
-      .enabled(this.online)
+      .enabled(this.online && !this.isItemPending(item.id))
+      .opacity(this.online && (!this.isItemPending(item.id) || this.isActionPending(`edit:${item.id}`) || this.isActionPending(`remove:${item.id}`)) ? 1 : 0.45)
       .bindMenu([
         {
           value: sessionStrings(this.language).queueEditAction,
-          enabled: item.textOnly === true,
-          action: (): void => { void this.onQueue(item, 'edit'); },
+          enabled: item.textOnly === true && !this.isItemPending(item.id),
+          action: (): void => this.runQueueAction(item, 'edit'),
         },
         {
           value: sessionStrings(this.language).queueRemoveAction,
-          action: (): void => { void this.onQueue(item, 'remove'); },
+          enabled: !this.isItemPending(item.id),
+          action: (): void => this.runQueueAction(item, 'remove'),
         },
       ]);
     }
@@ -110,10 +201,11 @@ export struct ComposerQueue {
     .backgroundColor(this.palette.subtle)
     .borderRadius(12)
     .border({ width: 0.5, color: this.palette.line })
+    .opacity(this.isActionPending(`remove:${item.id}`) ? 0.65 : 1)
     .gesture(
       PanGesture({ direction: PanDirection.Left, distance: 45 })
         .onActionEnd((): void => {
-          if (this.online) void this.onQueue(item, 'remove');
+          if (this.online && !this.isItemPending(item.id)) this.runQueueAction(item, 'remove');
         }),
     );
   }
@@ -197,14 +289,24 @@ export struct ComposerQueue {
         .layoutWeight(1);
 
         if (this.queuePaused) {
-          Text(sessionStrings(this.language).queueResume)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
-            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-            .onClick((): void => {
-              if (this.online) void this.onResume();
-            });
+          Row({ space: 5 }) {
+            if (this.isActionSpinning('resume')) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.control,
+                dotGridSize: 11,
+                reduceMotion: this.reduceMotion,
+              });
+            }
+            Text(sessionStrings(this.language).queueResume)
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control);
+          }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+          .opacity(this.online && !this.isActionPending('resume') ? 1 : (this.isActionSpinning('resume') ? 1 : 0.45))
+          .onClick((): void => this.runResume());
         }
         YuyuIcon({ icon: 'chevron-up', iconSize: 14, tint: this.palette.ink3 });
       }
@@ -251,14 +353,24 @@ export struct ComposerQueue {
               }
               Blank();
               if (this.queuePaused) {
-                Text(sessionStrings(this.language).queueResume)
-                  .fontSize(scaledFont(12, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
-                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .onClick((): void => {
-                    if (this.online) void this.onResume();
-                  });
+                Row({ space: 5 }) {
+                  if (this.isActionSpinning('resume')) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.control,
+                      dotGridSize: 11,
+                      reduceMotion: this.reduceMotion,
+                    });
+                  }
+                  Text(sessionStrings(this.language).queueResume)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.control);
+                }
+                .alignItems(VerticalAlign.Center)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .opacity(this.online && !this.isActionPending('resume') ? 1 : (this.isActionSpinning('resume') ? 1 : 0.45))
+                .onClick((): void => this.runResume());
               }
               if (this.totalCount() >= 2) {
                 Row({ space: 3 }) {

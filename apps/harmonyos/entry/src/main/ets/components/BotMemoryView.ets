@@ -58,6 +58,8 @@ import {
 } from './MemoryProviderParts';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 const BOT_SEARCH_DEBOUNCE_MS: number = 250;
 
@@ -85,7 +87,7 @@ export struct BotMemoryView {
   @State resettingProvider: boolean = false;
   @State loadError: string = '';
   @State searchQuery: string = '';
-  @State busyProposalId: string = '';
+  @State private pendingTick: number = 0;
 
   // Reader & Add / Edit modal state
   @State readingEntry: MemoryEntry | null = null;
@@ -102,6 +104,9 @@ export struct BotMemoryView {
 
   private searchTimerId: number = -1;
   private entriesLoadGen: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     void this.reloadAll();
@@ -110,6 +115,19 @@ export struct BotMemoryView {
   aboutToDisappear(): void {
     this.clearSearchTimer();
     this.entriesLoadGen++;
+    this.pendingActions.dispose();
+  }
+
+  private isProposalBusy(propId: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending(`prop:${propId}`);
+  }
+
+  private isProposalSpinning(propId: string, action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`prop:${propId}:${action}`);
   }
 
   private clearSearchTimer(): void {
@@ -452,18 +470,22 @@ export struct BotMemoryView {
   }
 
   private async answerProposal(prop: BotMemoryProposal, remember: boolean): Promise<void> {
-    if (!this.hostOnline() || this.busyProposalId.length > 0) return;
-    this.busyProposalId = prop.id;
-    try {
-      await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember);
-      if (remember) {
-        await this.reloadAll();
-      }
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyProposalId = '';
-    }
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `prop:${prop.id}:${remember ? 'allow' : 'deny'}`,
+      async (): Promise<void> => {
+        await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember);
+        if (remember) {
+          await this.reloadAll();
+        }
+      },
+      {
+        groupKey: `prop:${prop.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   @Builder
@@ -960,25 +982,39 @@ export struct BotMemoryView {
                 }
 
                 Row({ space: 8 }) {
-                  Button(botV2Strings(this.lang).dontAction, { type: ButtonType.Normal })
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isProposalSpinning(prop.id, 'deny')) {
+                        TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(botV2Strings(this.lang).dontAction)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink2);
+                    }
+                  }
                     .layoutWeight(1)
                     .height(36)
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(10)
-                    .enabled(this.hostOnline() && this.busyProposalId.length === 0)
+                    .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
                     .onClick((): void => { void this.answerProposal(prop, false); });
 
-                  Button(botV2Strings(this.lang).rememberAction, { type: ButtonType.Normal })
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      if (this.isProposalSpinning(prop.id, 'allow')) {
+                        TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      }
+                      Text(botV2Strings(this.lang).rememberAction)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryInk);
+                    }
+                  }
                     .layoutWeight(1)
                     .height(36)
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk)
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(10)
-                    .enabled(this.hostOnline() && this.busyProposalId.length === 0)
+                    .enabled(this.hostOnline() && !this.isProposalBusy(prop.id))
                     .onClick((): void => { void this.answerProposal(prop, true); });
                 }
                 .width('100%');

@@ -12,6 +12,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { ConnectionMark, signalColor } from './ConnectionMark';
 import { ProjectIconMark } from './ProjectIconMark';
 import { prStateColor } from './SessionBarMenus';
+import { SlowConnectionBanner } from './SlowConnectionBanner';
 import { SwarmHeaderChip } from './SwarmMarks';
 
 function headerGlassOptions(isDark: boolean, fallback: string): BackgroundBlurStyleOptions {
@@ -52,6 +53,8 @@ export struct SessionHeader {
   @Prop swarmWorkingCount: number = 0;
   @Prop swarmNeedsYouCount: number = 0;
   @Prop swarmPanelOpen: boolean = false;
+  @Prop slowNotice: string = '';
+  @Prop reduceMotion: boolean = false;
   @State restored: boolean = false;
   @State private headerWidthVp: number = 390;
   private restoreTimer: number = -1;
@@ -248,6 +251,20 @@ export struct SessionHeader {
                 Text(this.connectionSubtitle())
                   .fontSize(scaledFont(12, this.textSizeIndex))
                   .fontColor(this.palette.ink3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+              .justifyContent(FlexAlign.Center)
+              .constraintSize({ maxWidth: '100%' })
+              .onClick((): void => {
+                if (!this.isSubAgent) this.onToggleSessionMenu();
+              });
+            } else if (this.signal() === 'connected' && this.slowNotice.length > 0) {
+              Row({ space: 5 }) {
+                ConnectionMark({ signal: 'reconnecting', palette: this.palette, dotSize: 6 });
+                Text(this.slowNotice)
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.palette.warning)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
               }
@@ -523,6 +540,19 @@ export struct SessionHeader {
         .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, headerGlassOptions(this.isDark, this.palette.raised))
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow());
+      }
+
+      if (this.signal() === 'connected' && this.slowNotice.length > 0) {
+        Column() {
+          SlowConnectionBanner({
+            notice: this.slowNotice,
+            palette: this.palette,
+            textSizeIndex: this.textSizeIndex,
+            reduceMotion: this.reduceMotion,
+          });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 4 });
       }
 
       if (this.signal() === 'unreachable' || this.signal() === 'offline') {

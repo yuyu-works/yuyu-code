@@ -18,7 +18,11 @@ import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
+import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
 import { RequestChoiceMark, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct PlanApprovalCard {
@@ -33,12 +37,31 @@ export struct PlanApprovalCard {
   @State feedbackText: string = '';
   @State copied: boolean = false;
   @State fullPlanOpen: boolean = false;
-  @State submitting: boolean = false;
   @State expandedSettled: boolean = false;
+  @State private pendingRev: number = 0;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
 
   aboutToAppear(): void {
     this.selectedOptionId = preferredPlanOptionId(this.request.options);
+  }
+
+  aboutToDisappear(): void {
+    this.pending.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending('submit');
+  }
+
+  private isSpinning(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner('submit');
   }
 
   private planMarkdown(): string {
@@ -83,27 +106,26 @@ export struct PlanApprovalCard {
     } catch { /* ignore */ }
   }
 
-  private async submitChoice(): Promise<void> {
-    if (!this.online || this.submitting) return;
+  private submitChoice(): void {
+    if (!this.online || this.isBusy()) return;
     const trimmed = this.feedbackText.trim();
     const fb = this.feedbackChoice();
-    if (trimmed.length > 0 && fb !== undefined) {
-      this.submitting = true;
-      try {
-        await this.onRespond(this.request.requestId, fb.optionId, trimmed);
-      } finally {
-        this.submitting = false;
-      }
-      return;
-    }
-    const targetId = this.selectedOptionId.length > 0 ? this.selectedOptionId : preferredPlanOptionId(this.request.options);
+    const targetId = trimmed.length > 0 && fb !== undefined
+      ? fb.optionId
+      : (this.selectedOptionId.length > 0 ? this.selectedOptionId : preferredPlanOptionId(this.request.options));
     if (targetId.length === 0) return;
-    this.submitting = true;
-    try {
-      await this.onRespond(this.request.requestId, targetId, undefined);
-    } finally {
-      this.submitting = false;
-    }
+    const noteArg = trimmed.length > 0 && fb !== undefined ? trimmed : undefined;
+    void this.pending.run(
+      'submit',
+      async (): Promise<void> => {
+        await this.onRespond(this.request.requestId, targetId, noteArg);
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private settledApproved(): boolean {
@@ -412,22 +434,30 @@ export struct PlanApprovalCard {
                   color: this.feedbackText.trim().length > 0 ? this.palette.control : this.palette.lineStrong,
                 })
                 .constraintSize({ minHeight: 42, maxHeight: 100 })
-                .enabled(this.online && !this.submitting)
+                .enabled(this.online && !this.isBusy())
                 .onChange((val: string): void => { this.feedbackText = val; });
             }
 
-            Button(this.feedbackText.trim().length > 0
-              ? requestStrings(this.strings.language).sendFeedback
-              : requestStrings(this.strings.language).startBuilding)
+            Button() {
+              Row({ space: 6 }) {
+                if (this.isSpinning()) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+                }
+                Text(this.feedbackText.trim().length > 0
+                  ? requestStrings(this.strings.language).sendFeedback
+                  : requestStrings(this.strings.language).startBuilding)
+                  .fontSize(scaledFont(14, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .width('100%')
               .height(40)
-              .fontSize(scaledFont(14, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(11)
-              .enabled(this.online && !this.submitting)
-              .onClick((): void => { void this.submitChoice(); });
+              .enabled(this.online && !this.isBusy())
+              .opacity(this.online && (!this.isBusy() || this.isSpinning()) ? 1 : 0.55)
+              .onClick((): void => this.submitChoice());
 
             Text(requestStrings(this.strings.language).planFootnote)
               .fontSize(scaledFont(11.5, this.textSizeIndex))
