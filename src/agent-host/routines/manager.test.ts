@@ -359,7 +359,7 @@ describe('RoutinesManager', () => {
       ['direct project with lower grant', 'commands', true, 'commands', 'commands', true],
     ] as const)(
       'caps project work with %s',
-      async (_, level, optIn, grant, expected, direct = false) => {
+      async (_, level, optIn, grant, expected, direct) => {
         const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-access-'))
         const createWorkSession = vi.fn(async () => ({ sessionId: 'local', branch: null }))
         const remote: BotRemoteCall[] = []
@@ -372,7 +372,7 @@ describe('RoutinesManager', () => {
             ({
               ...DEFAULT_SETTINGS,
               bots: { maxConcurrent: 6, allowAgentHandoff: true },
-            }) as HostSettings,
+            }) as unknown as HostSettings,
           projects: () => [{ path: '/p', name: 'project', missing: false, lastOpenedAt: 1 }],
           agents: () => [
             {
@@ -383,7 +383,7 @@ describe('RoutinesManager', () => {
               signIn: 'signed-in',
               kettuServer: { runs: true, active: true },
               capabilities: { mcpHttp: true },
-            } as AgentStatus,
+            } as unknown as AgentStatus,
           ],
           sessions: {
             createMainSession: async () => ({ sessionId: 'main' }),
