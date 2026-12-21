@@ -212,9 +212,7 @@ export function useProvidersSection(): SectionDef {
     if (!isProvidersHostTargetCurrent(liveTargetRef.current, currentTarget)) return
     const seq = ++retrySeqRef.current
     setSectionState((prev) => startProviderRetry(prev, currentTarget, provider.id, seq))
-    void actions
-      .test({ providerId: provider.id })
-      .then(() => actions.refresh())
+    void testSavedProvider(actions, provider)
       .catch(() => {})
       .finally(() => {
         setSectionState((prev) => finishProviderRetry(prev, currentTarget, provider.id, seq))
@@ -282,14 +280,7 @@ export function useProvidersSection(): SectionDef {
                 : t('providers.toast.providerAdded'),
             )
           }
-          void actions
-            .test({
-              providerId: added.id,
-              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
-              ...(input.quotaSpec !== undefined ? { quotaSpec: input.quotaSpec } : {}),
-            })
-            .then(() => actions.refresh())
-            .catch(() => {})
+          void testSavedProvider(actions, added).catch(() => {})
           return added
         }}
       />

@@ -1,5 +1,4 @@
 import type { PrepareImageOptions } from '@shared/image-thumbnail'
-import { i18n } from '@renderer/lib/i18n'
 import ImageWorker from './image-worker?worker'
 
 export type PrepareImageErrorCode = 'imageTooLarge' | 'cannotRead'
