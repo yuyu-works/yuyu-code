@@ -427,7 +427,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
-import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
+import { pickAttachments, prepareAttachment, attachmentName, isImageAttachment, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
@@ -3626,6 +3626,7 @@ export class AppStore {
           target.id, agentId, trimmed, options, summarize, attachments, refs, resolvedProvider,
         ),
       );
+      box?.releaseTiles(tiles);
       return true;
     } catch {
       box?.putBack(tiles);
@@ -6086,6 +6087,9 @@ export class AppStore {
         if (result.heldAttachments === undefined) throw new Error('Invalid held attachments');
         return result.heldAttachments;
       },
+      releaseLocalUri: (uri: string): void => {
+        void releaseCameraCapture(uri).catch((): void => {});
+      },
     }, changed);
   }
 
@@ -6134,15 +6138,20 @@ export class AppStore {
     language: AppLanguage, current: () => boolean): Promise<void> {
     if (box.room === 0) return;
     const uris = await pickAttachments(source, box.room, context);
+    const retained = new Set<string>();
     try {
       if (!current()) return;
       await Promise.all(uris.slice(0, box.room).map((uri: string): Promise<void> => {
         const name = source === 'files' ? attachmentName(uri) : box.nextName(language === 'en' ? 'Image' : '图片');
-        return box.add({ key: util.generateRandomUUID(), name }, (): Promise<UploadData> => prepareAttachment(uri, source));
+        const localUri = isImageAttachment(uri, source) ? uri : undefined;
+        if (localUri !== undefined) retained.add(localUri);
+        return box.add({ key: util.generateRandomUUID(), name, localUri }, (): Promise<UploadData> => prepareAttachment(uri, source));
       }));
     } finally {
       if (source === 'camera') {
-        for (const uri of uris) await releaseCameraCapture(uri);
+        for (const uri of uris) {
+          if (!retained.has(uri)) await releaseCameraCapture(uri);
+        }
       }
     }
   }
@@ -6307,6 +6316,7 @@ export class AppStore {
     if (taken.trim() === trimmed) this.setDraft(sessionId, '');
     if (!this.isLive(sessionId) || this.loadDraft(sessionId).held.length > 0) {
       const saved = await this.queueHeld(sessionId, trimmed, attachments);
+      box?.releaseTiles(tiles);
       if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
       return saved;
     }
@@ -6330,7 +6340,10 @@ export class AppStore {
     try {
       if (reject !== undefined && option !== undefined) {
         await client.call(wire.respond(target.id, reject.requestId, option.optionId, option.takesNote && attachments.length === 0 ? trimmed : undefined));
-        if (option.takesNote && attachments.length === 0) return true;
+        if (option.takesNote && attachments.length === 0) {
+          box?.releaseTiles(tiles);
+          return true;
+        }
       }
       if (running || action !== 'send') {
         const update = await client.call(wire.queueText(target.id, trimmed, attachments, refs));
@@ -6339,6 +6352,7 @@ export class AppStore {
       } else {
         await client.call(wire.sendText(target.id, trimmed, attachments, refs));
       }
+      box?.releaseTiles(tiles);
       return true;
     } catch (error) {
       if (optimisticId !== undefined) wire.rollbackOptimistic(target.id, optimisticId);
@@ -6346,10 +6360,14 @@ export class AppStore {
       if (thread !== undefined) this.installThread(sessionId, thread);
       if (!receipt.echoed && !accepted) {
         if ((error as Error).message === 'offline' && this.canSend(sessionId) && !this.isLive(sessionId)) {
-          return await this.queueHeld(sessionId, trimmed, attachments);
+          const queued = await this.queueHeld(sessionId, trimmed, attachments);
+          box?.releaseTiles(tiles);
+          return queued;
         }
         box?.putBack(tiles);
         this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
+      } else {
+        box?.releaseTiles(tiles);
       }
       this.issue(sessionId, 'send');
       return false;
@@ -7792,10 +7810,14 @@ export class AppStore {
       const current = this.loadDraft(NEW_SESSION_DRAFT);
       if (current.text.trim() === (promptText ?? '')) this.setDraft(NEW_SESSION_DRAFT, '');
       await this.persistDraft(NEW_SESSION_DRAFT);
+      box.releaseTiles(taken);
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (this.attachmentDrafts.get(NEW_SESSION_DRAFT) === box) box.putBack(taken);
-      else for (const record of attachments) this.discardAttachment(hostId, record.id);
+      else {
+        box.releaseTiles(taken);
+        for (const record of attachments) this.discardAttachment(hostId, record.id);
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }
