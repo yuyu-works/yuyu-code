@@ -944,6 +944,12 @@ data class SessionWorktree(
     /** Worktree 是否仍存活在磁盘上。 */
     val isLive: Boolean get() = path.isNotEmpty() && state != "removed" && state != "gone"
 
+    /**
+     * Gone with a record the host could not read, which it never makes a worktree from again, so
+     * nothing can run in the session any more. A readable one is made again on Retry.
+     */
+    val isUnreadable: Boolean get() = state == "gone" && (path.isEmpty() || branch.isEmpty())
+
     /** 会话菜单是否允许执行“移除 Worktree”。 */
     val canRemove: Boolean get() = isLive && state in setOf("ready", "setup-failed", "missing")
 }

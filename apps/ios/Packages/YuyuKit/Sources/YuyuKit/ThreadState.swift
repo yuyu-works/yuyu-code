@@ -115,7 +115,7 @@ public struct ThreadState: Sendable {
   public func botWorkFailure(_ summary: SessionSummary?) -> BotWorkFailure? {
     guard session.origin == .botWork, let summary, summary.id == session.id, summary.origin == .botWork,
       summary.agentId == session.agentId, summary.canRetryBotWorkWithAgent == true,
-      summary.archivedAt == nil, session.heldOutside != true,
+      summary.archivedAt == nil, session.heldOutside != true, summary.worktree?.isUnreadable != true,
       !session.status.isRunning, session.status != .starting, !summary.status.isRunning, summary.status != .starting
     else { return nil }
     let startup = session.status == .failed || session.status == .authRequired

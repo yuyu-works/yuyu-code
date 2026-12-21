@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { SessionWorktree } from './git'
 import enHost from './locales/en/host.json'
 import enYuyu from './locales/en/yuyu.json'
 import zhHost from './locales/zh-CN/host.json'
@@ -1700,6 +1701,30 @@ describe('retryableTurn', () => {
       session: { ...singleCardState.session, origin: 'subagent' },
     }
     expect(failedTurnRetryContent({ state: subagentState, older: null }, 'e:32')).toBeNull()
+  })
+
+  it('offers Retry after a cleanup only while the host can make the worktree again (#418)', () => {
+    const work = (entries: ThreadEntry[]): ThreadState => {
+      const thread = state(entries)
+      return { ...thread, session: { ...thread.session, origin: 'bot_work', status: 'closed' } }
+    }
+    const replica = { state: work([user, failed]), older: null }
+    const ready: Pick<SessionWorktree, 'state' | 'path' | 'branch'> = {
+      state: 'ready',
+      path: '/tmp/wt/bot',
+      branch: 'kettu/bot',
+    }
+    expect(failedTurnRetryContent(replica, 'e:9', ready)).toEqual(user.content)
+    // A clean worktree removed with its branch is made again from the default branch on Retry.
+    expect(failedTurnRetryContent(replica, 'e:9', { ...ready, state: 'gone' })).toEqual(
+      user.content,
+    )
+    // The host never makes one again from a record it could not read, so Retry could only fail.
+    const unreadable = { state: 'gone', path: '', branch: '' } as const
+    expect(failedTurnRetryContent(replica, 'e:9', unreadable)).toBeNull()
+    expect(failedTurnRetryContent({ state: work([failed]), older: 500 }, 'e:9', unreadable)).toBe(
+      null,
+    )
   })
 })
 

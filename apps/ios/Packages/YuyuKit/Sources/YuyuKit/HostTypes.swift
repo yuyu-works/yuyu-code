@@ -187,6 +187,10 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
   /// Kettu made it and has not removed it, so it is on disk or should be.
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }
 
+  /// Gone with a record the host could not read, which it never makes a worktree from again, so
+  /// nothing can run in the session any more. A readable one is made again on Retry.
+  public var isUnreadable: Bool { state == "gone" && (path.isEmpty || branch.isEmpty) }
+
   /// The session menu offers Remove worktree: not while it is being made or prepared.
   public var canRemove: Bool { isLive && ["ready", "setup-failed", "missing"].contains(state) }
 }
