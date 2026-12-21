@@ -15,7 +15,11 @@ import {
   parseBotWorkspaceFileContent,
   parseBotWorkspaceList,
 } from '../main/ets/state/BotProtocol.ts';
-import { wireBotAvatarForHost } from '../../../yuyu_kit/src/main/ets/model/BotModels.ts';
+import {
+  botAvatarDrawnOutfit,
+  botAvatarDrawnSet,
+  wireBotAvatarForHost,
+} from '../../../yuyu_kit/src/main/ets/model/BotModels.ts';
 import {
   allDiscoveredBotTargets,
   collectWaitingBotWork,
@@ -189,6 +193,17 @@ test('a save keeps the avatar set and outfit, also ones only a newer app draws',
   });
   assert.equal(created.avatar.set, 'geo');
   assert.equal(created.avatar.outfit, 'crown');
+});
+
+test('an unknown set draws as a monster, and plush wears nothing', () => {
+  const look = (raw) => {
+    const avatar = parseBotAvatar({ kind: 'preset', preset: 'owl', palette: 'indigo', ...raw });
+    return [botAvatarDrawnSet(avatar), botAvatarDrawnOutfit(avatar)];
+  };
+  assert.deepEqual(look({}), ['geo', 'none']);
+  assert.deepEqual(look({ outfit: 'crown' }), ['geo', 'crown']);
+  assert.deepEqual(look({ set: 'blob', outfit: 'crown' }), ['blob', 'none']);
+  assert.deepEqual(look({ set: 'robot', outfit: 'cape' }), ['geo', 'none']);
 });
 
 test('BotProtocol parses bots.list, targets, and workspace responses', () => {

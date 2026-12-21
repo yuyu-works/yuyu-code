@@ -135,6 +135,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   cleanBotWebhookAuthHeader,
+  isBotAvatarLookId,
   isBotWebhookAuthMode,
   parsePermissionRisk,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -252,7 +253,13 @@ export function parseBotAvatar(value: unknown): BotAvatar {
     }
     return { kind: 'image', file: str(raw.file, ''), crop };
   }
-  return { kind: 'preset', preset: str(raw.preset, 'fox'), palette };
+  const avatar: BotAvatar = { kind: 'preset', preset: str(raw.preset, 'fox'), palette };
+  // One that is not an id is dropped, as the host drops it, rather than the whole avatar.
+  const set = str(raw.set);
+  if (isBotAvatarLookId(set)) avatar.set = set;
+  const outfit = str(raw.outfit);
+  if (isBotAvatarLookId(outfit)) avatar.outfit = outfit;
+  return avatar;
 }
 
 export function parsePermissionScope(value: unknown): PermissionScope {
@@ -2135,11 +2142,14 @@ function encodeAvatar(avatar: BotAvatar): WireObj {
     }
     return obj;
   }
-  return {
+  const obj: WireObj = {
     kind: 'preset',
     preset: avatar.preset ?? 'architect',
     palette: avatar.palette ?? 'fox',
   };
+  if (avatar.set !== undefined) obj.set = avatar.set;
+  if (avatar.outfit !== undefined) obj.outfit = avatar.outfit;
+  return obj;
 }
 
 export function encodeBotGrant(grant: BotGrant): WireObj {

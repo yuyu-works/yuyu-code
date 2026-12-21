@@ -3,6 +3,9 @@
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
+  botAvatarCharacterLabel,
+  botAvatarDrawnOutfit,
+  botAvatarDrawnSet,
   botAvatarSwatchColor,
   defaultBotPalette,
   LEGACY_COMPATIBLE_BOT_AVATAR_PRESETS,
@@ -29,7 +32,7 @@ import type { AppStore } from '../state/AppStore';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { botPermissionSegment, botPresetShortLabel, botStrings } from '../theme/BotStrings';
+import { botPermissionSegment, botStrings } from '../theme/BotStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BotAvatarView, BotFigureCanvas } from './BotAvatarView';
 import { botStarterTemplates } from './BotBadges';
@@ -51,6 +54,10 @@ export struct BotEditorSheet {
   @State selectedTemplateId: string = 'blank';
   @State preset: BotAvatarPreset = 'fox';
   @State avatarPalette: BotAvatarPalette = 'fox';
+  // The stored set and outfit, ids only a newer app draws included: this form picks only the
+  // character and keeps them, naming them as a new app always does when it saves.
+  @State avatarSet: string = 'geo';
+  @State avatarOutfit: string = 'none';
   @State nameText: string = '';
   @State handleText: string = '';
   @State handleEditedManually: boolean = false;
@@ -76,6 +83,8 @@ export struct BotEditorSheet {
       if (bot.avatar.kind === 'preset') {
         this.preset = resolveBotAvatarPreset(bot.avatar.preset);
         this.avatarPalette = bot.avatar.palette ?? defaultBotPalette(this.preset);
+        this.avatarSet = bot.avatar.set ?? 'geo';
+        this.avatarOutfit = bot.avatar.outfit ?? 'none';
       } else {
         this.preset = 'fox';
         this.avatarPalette = 'fox';
@@ -201,7 +210,7 @@ export struct BotEditorSheet {
     const cleanHandle = sanitizeBotHandleInput(this.handleText);
     const resolvedHandle = cleanHandle.length > 0 ? cleanHandle : slugifyBotHandle(trimmedName);
     const trimmedDesc = this.descriptionText.trim();
-    const avatar: BotAvatar = { kind: 'preset', preset: this.preset, palette: this.avatarPalette };
+    const avatar: BotAvatar = this.look(this.preset);
     const hostId = this.targetHostId();
 
     this.saving = true;
@@ -244,6 +253,16 @@ export struct BotEditorSheet {
     } finally {
       this.saving = false;
     }
+  }
+
+  private look(preset: BotAvatarPreset): BotAvatar {
+    return {
+      kind: 'preset',
+      preset,
+      palette: this.avatarPalette,
+      set: this.avatarSet,
+      outfit: this.avatarOutfit,
+    };
   }
 
   private availablePresets(): BotAvatarPreset[] {
@@ -434,6 +453,8 @@ export struct BotEditorSheet {
                     Stack({ alignContent: Alignment.Center }) {
                       BotFigureCanvas({
                         preset: item,
+                        figureSet: botAvatarDrawnSet(this.look(item)),
+                        outfit: botAvatarDrawnOutfit(this.look(item)),
                         paletteKey: this.avatarPalette,
                         avatarSize: 0,
                         status: '',
@@ -457,7 +478,7 @@ export struct BotEditorSheet {
                       color: this.preset === item ? this.palette.control : this.palette.line,
                     });
 
-                    Text(botPresetShortLabel(item, this.lang))
+                    Text(botAvatarCharacterLabel(botAvatarDrawnSet(this.look(item)), item, this.lang === 'zh-CN'))
                       .fontSize(scaledFont(11, this.store.textSizeIndex))
                       .fontWeight(this.preset === item ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor(this.preset === item ? this.palette.ink : this.palette.ink3)

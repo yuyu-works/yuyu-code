@@ -61,14 +61,15 @@ A lone thin lid reads as a missing eye, so the one-eyed figures squint instead: 
 `smile` is a cheek circle that cuts the open eye from below, and `pupilY` moves the pupil up when
 the cheek would hide it.
 
-The iPhone and Android apps draw what the desktop's figure components draw, in every set.
-`node tools/yuyu/bot-figures.mjs` renders those components for each set, preset, state and outfit,
-compiles them into one file of shapes for both apps, and writes the names of the sets, outfits and
-characters into each app's strings; `--check` verifies the results, and CI runs it. The plush felt
-is a pair of gray images per shape, which each app tints: `node tools/yuyu/bot-felt.mjs` paints them
-with the desktop's own painter in Chrome. Canvas drawing differs a little between machines, so run
-it by hand when the felt or a plush shape changes. `node tools/yuyu/bot-monsters.mjs` regenerates
-the HarmonyOS data, and `--check` verifies it.
+The iPhone, Android and HarmonyOS apps draw what the desktop's figure components draw, in every
+set. `node tools/yuyu/bot-figures.mjs` renders those components for each set, preset, state and
+outfit, compiles them into one file of shapes for the three apps, and writes the names of the sets,
+outfits and characters into the iPhone and Android apps' strings; `--check` verifies the results,
+and CI runs it. `node tools/yuyu/bot-monsters.mjs` writes those names for the HarmonyOS app, whose
+upstream string files a sync resets, and `--check` verifies them. The plush felt is a pair of gray
+images per shape, which each app tints: `node tools/yuyu/bot-felt.mjs` paints them with the
+desktop's own painter in Chrome. Canvas drawing differs a little between machines, so run it by hand
+when the felt or a plush shape changes.
 
 ## Syncing with Kettu
 
