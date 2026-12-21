@@ -4,10 +4,16 @@
 // ported from Kettu for iOS RequestDock.swift, RequestChoices.swift, McpDocks.swift, and SheetParts.swift.
 
 import {
+  applyExtensionChangeRpcOutcome,
+  beginExtensionChangeAnswer,
   botGrantLevelsUpTo,
   botTargetAccessRequestedLevel,
+  canSubmitExtensionChangeAnswer,
+  classifyExtensionChangeError,
+  createExtensionChangeAnswerState,
   decisionEntryOf,
   describeFileAccessPath,
+  extensionChangeAnswerStateFor,
   extractPlanSteps,
   inferFileAccessHomeDir,
   isDestructivePermission,
@@ -24,6 +30,8 @@ import {
   planFeedbackOption,
   preferredPlanOptionId,
   projectMcpIsWhole,
+  pruneExtensionChangeAnswerMap,
+  withExtensionChangeAnswerState,
 } from '@yuyu/kit';
 import type {
   BotChangeEntry,
@@ -35,6 +43,10 @@ import type {
   DecisionAnswerKind,
   DecisionEntry,
   DeviceAccessEntry,
+  ExtensionChangeAnswerMap,
+  ExtensionChangeAnswerState,
+  ExtensionChangeDecision,
+  ExtensionChangeEntry,
   FileAccessEntry,
   HostRequestEntry,
   MarketPublishEntry,
@@ -62,6 +74,7 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -71,9 +84,11 @@ import { botV2Strings, grantLevelTitle } from '../theme/BotV2Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
 import { sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
+import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
+import { ExtensionChangeDock } from './ExtensionChangeCards';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
 import { McpChangeDock, ProjectSettingsDock } from './McpChangeCards';
@@ -119,6 +134,7 @@ export struct RequestDock {
   @State pubNotes: string = '';
   // Bot target access downgrade level state
   @State botGrantLevel: BotGrantLevel = 'read';
+  @State extAnswerStates: ExtensionChangeAnswerMap = {};
   private lastRequestId: string = '';
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
@@ -135,12 +151,19 @@ export struct RequestDock {
     if (this.requests.length === 0) {
       this.activeIndex = 0;
       this.lastRequestId = '';
+      this.extAnswerStates = {};
       return;
     }
+    const liveIds = this.requests.map((r: OpenRequest): string => r.id);
+    this.extAnswerStates = pruneExtensionChangeAnswerMap(this.extAnswerStates, liveIds);
     if (this.activeIndex >= this.requests.length) {
       this.activeIndex = this.requests.length - 1;
     }
     this.syncActiveRequestState();
+  }
+
+  private extAnswerStateFor(reqId: string): ExtensionChangeAnswerState {
+    return extensionChangeAnswerStateFor(this.extAnswerStates, reqId);
   }
 
   private current(): OpenRequest | undefined {
@@ -199,6 +222,7 @@ export struct RequestDock {
       case 'file_access': return 'shield';
       case 'device': return 'phone';
       case 'project_mcp': return req.entry?.projectMcp !== undefined && projectMcpIsWhole(req.entry.projectMcp) ? 'folder' : 'mcp';
+      case 'extension_change': return 'marketplace';
       case 'mcp_change': return 'mcp';
       case 'bot_change': return 'bot';
       case 'bot_target_access': return 'folder';
@@ -303,6 +327,10 @@ export struct RequestDock {
         const e: ProjectMcpEntry | undefined = req.entry?.projectMcp;
         if (e === undefined) return '';
         return projectMcpIsWhole(e) ? s.projectSettingsTitle : s.projectMcpTitle.replace('{n}', String(e.servers.length));
+      }
+      case 'extension_change': {
+        const e: ExtensionChangeEntry | undefined = req.entry?.extensionChange;
+        return e !== undefined ? extensionChangeHeading(e, this.lang) : '';
       }
       case 'mcp_change': {
         const e: McpChangeEntry | undefined = req.entry?.mcpChange;
@@ -820,6 +848,49 @@ export struct RequestDock {
     }
   }
 
+  private async submitExtensionChange(req: OpenRequest, decision: ExtensionChangeDecision): Promise<void> {
+    const entry = req.entry?.extensionChange;
+    const reqId = req.id;
+    const curState = this.extAnswerStateFor(reqId);
+    if (!this.online || this.busy || entry === undefined) return;
+    if (!canSubmitExtensionChangeAnswer(entry, curState)) return;
+    this.busy = true;
+    this.dockError = '';
+    this.extAnswerStates = withExtensionChangeAnswerState(
+      this.extAnswerStates,
+      reqId,
+      beginExtensionChangeAnswer(entry, curState, decision),
+    );
+    try {
+      const outcome = await this.store.answerExtensionChange(this.sessionId, req.entryId, decision);
+      if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
+        const latest = this.extAnswerStateFor(reqId);
+        this.extAnswerStates = withExtensionChangeAnswerState(
+          this.extAnswerStates,
+          reqId,
+          applyExtensionChangeRpcOutcome(latest, outcome),
+        );
+      }
+      if (outcome.kind === 'ok' || outcome.kind === 'already_answered') {
+        this.onAnswered();
+      }
+    } catch (err) {
+      const hostErr = err instanceof HostCallError ? err : undefined;
+      const msg = err instanceof Error ? err.message : '';
+      if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
+        const failed = classifyExtensionChangeError(hostErr?.code, hostErr?.reason, msg);
+        const latest = this.extAnswerStateFor(reqId);
+        this.extAnswerStates = withExtensionChangeAnswerState(
+          this.extAnswerStates,
+          reqId,
+          applyExtensionChangeRpcOutcome(latest, failed),
+        );
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private async submitSshAccess(
     req: OpenRequest,
     decision: SshAccessDecision,
@@ -1308,6 +1379,22 @@ export struct RequestDock {
               .onClick((): void => { void this.submitReport(this.current()!, false); });
           }
           .width('100%');
+        } else if (this.activeExtensionChangeEntry() !== undefined) {
+          ExtensionChangeDock({
+            entry: this.activeExtensionChangeEntry() as ExtensionChangeEntry,
+            answerState: this.activeExtensionChangeAnswerState(),
+            online: this.online,
+            dockBusy: this.busy,
+            palette: this.palette,
+            lang: this.lang,
+            textSizeIndex: this.textSizeIndex,
+            onSubmit: (decision: ExtensionChangeDecision): void => {
+              const cur = this.current();
+              if (cur !== undefined) {
+                void this.submitExtensionChange(cur, decision);
+              }
+            },
+          });
         } else if (this.current()!.kind === 'routine_change' && this.current()!.entry?.routineChange !== undefined) {
           RoutineChangeDock({
             store: this.store,
@@ -1640,6 +1727,16 @@ export struct RequestDock {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center);
+  }
+
+  private activeExtensionChangeEntry(): ExtensionChangeEntry | undefined {
+    const cur = this.current();
+    return cur !== undefined && cur.kind === 'extension_change' ? cur.entry?.extensionChange : undefined;
+  }
+
+  private activeExtensionChangeAnswerState(): ExtensionChangeAnswerState {
+    const cur = this.current();
+    return cur !== undefined ? this.extAnswerStateFor(cur.id) : createExtensionChangeAnswerState();
   }
 
   build() {

@@ -37,6 +37,7 @@ import {
   dockOpenRequests,
   editableEntryIds,
   extractMediaReferencesFromMarkdown,
+  filterSessionDockRequests,
   findInLoadedEntries,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -1142,8 +1143,11 @@ export struct SessionDetailPage {
       this.store.activeThread.entries,
       this.store.workflowSuggestionsFor(this.sessionId),
     );
-    if (!this.isBotWorkDirectRestricted()) return reqs;
-    return reqs.filter((r: OpenRequest): boolean => !isBotWorkHostRestrictedRequest(r.kind));
+    return filterSessionDockRequests(
+      reqs,
+      this.store.dismissedExtensionChangesFor(this.sessionId),
+      this.isBotWorkDirectRestricted(),
+    );
   }
 
   private dockSignature(): string {
@@ -1528,7 +1532,7 @@ export struct SessionDetailPage {
     }
     return kind === 'permission' || kind === 'elicitation' || kind === 'device_access' ||
       kind === 'surface_access' || kind === 'host_request' || kind === 'control_ask' ||
-      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'mcp_change' ||
+      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'extension_change' || kind === 'mcp_change' ||
       kind === 'settings_change' || kind === 'memory' || kind === 'problem_report' ||
       kind === 'market_publish' || kind === 'genui' ||
       kind === 'remote_delegation' || kind === 'file_access' ||
@@ -2035,6 +2039,7 @@ export struct SessionDetailPage {
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
               onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
+              onAnswered: (): void => { this.suppressedDockSignature = ''; },
               onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
               onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
                 this.compareDecision = decEntry;
