@@ -697,6 +697,11 @@ const api: YuyuApi = {
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
   },
+  pluginProfiles: {
+    read: (id) => invoke('plugin-profiles:read', id),
+    save: (id, version, change) => invoke('plugin-profiles:save', id, version, change),
+    onManage: subscribe('plugin-profiles:manage'),
+  },
   nativePlugins: {
     list: () => invoke('native-plugins:list'),
     install: (id) => invoke('native-plugins:install', id),

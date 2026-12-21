@@ -70,6 +70,7 @@ export interface PluginRecord {
   source: PluginSource
   development: boolean
   enabled: boolean
+  profileEpoch?: string
   installedAt: number
   updatedAt: number
   /** The commit or listing version in place; null for a folder. */
@@ -596,6 +597,9 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       source,
       development: source.kind === 'local',
       enabled: raw.enabled !== false,
+      ...(typeof raw.profileEpoch === 'string' && /^[0-9a-f-]{36}$/.test(raw.profileEpoch)
+        ? { profileEpoch: raw.profileEpoch }
+        : {}),
       installedAt: raw.installedAt,
       updatedAt: raw.updatedAt,
       revision: nullableText(raw.revision),

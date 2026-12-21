@@ -1,3 +1,4 @@
+import type { PluginProfiles } from './plugin-profiles'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -236,6 +237,7 @@ export interface AgentHostDeps {
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
+  profiles?: PluginProfiles
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
   onPluginTunnelsClose?(pluginId: string): void
@@ -1474,6 +1476,16 @@ export class AgentHost {
         )
         break
       }
+      case 'host:profile-owners':
+        this.deps.profiles?.activate(message.owners)
+        break
+      case 'host:profile-request': {
+        const { id, pluginId, query } = message
+        const reply = (value?: unknown) => this.host.post({ type: 'profile-result', id, value })
+        if (!this.deps.profiles) reply()
+        else void this.deps.profiles.request(pluginId, query).then(reply, () => reply())
+        break
+      }
       case 'host:plugin-media-parse': {
         const { id, bytes } = message
         if (typeof id !== 'string' || id.length !== 36) break
@@ -2069,6 +2081,7 @@ export class AgentHost {
     this.pluginSyncBackends = []
     this.pluginPermissions = {}
     this.pluginTitles = {}
+    this.deps.profiles?.activate([])
     if (hadPluginState) this.deps.onPluginStateChanged?.()
     this.grants.failAll()
     for (const resolve of this.contentRequests.values()) resolve({ kind: 'failed' })

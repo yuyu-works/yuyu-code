@@ -25,6 +25,24 @@ describe('createRedactor', () => {
     )
   })
 
+  it('masks short tokens and numeric API key headers, including in JSON diagnostics', () => {
+    const headers = { authorization: 'bEaReR z9x', 'X-Goog-Api-Key': '31415926' }
+    const masked = JSON.parse(redact(JSON.stringify(headers)))
+    expect(masked.authorization).not.toContain('z9x')
+    expect(masked['X-Goog-Api-Key']).toBe(REDACTED)
+    expect(redact('x-goog-api-key: key&rest')).not.toMatch(/key&|rest/)
+  })
+
+  it.each(['sig', 'Signature', 'X-Amz-Signature', 'X-Goog-Signature'])(
+    'removes the entire signed URL for %s from diagnostics',
+    (name) => {
+      const url = `https://images.example.test/private-item?scope=hidden&${name}=private-signature`
+      const out = JSON.parse(redact(JSON.stringify({ error: `download failed for ${url}` })))
+      expect(out.error).toContain('download failed')
+      expect(out.error).not.toMatch(/private-item|hidden|private-signature/)
+    },
+  )
+
   it('masks values of secret-like names but keeps counts', () => {
     expect(redact('OPENAI_API_KEY=abc123xyz')).toBe(`OPENAI_API_KEY=${REDACTED}`)
     expect(redact('{"password":"hunter22"}')).toBe(`{"password":"${REDACTED}"}`)

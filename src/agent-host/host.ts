@@ -396,6 +396,8 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
+import { ProfileRequests } from './plugin-runtime/profile-requests'
+import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
@@ -1202,6 +1204,7 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  readonly profileRequests = new ProfileRequests((message) => this.options.send(message))
   readonly mediaParser = new MediaParser((message) => this.options.send(message))
   /** Private host adapter for trusted page actions. No general-purpose port or script method. */
   readonly pluginMedia = new PluginMedia({
@@ -1251,6 +1254,12 @@ export class AgentHost {
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
+      profiles: {
+        available: () => this.options.isDesktopApp === true,
+        platform: (id) =>
+          this.pluginScripts.syncing ? undefined : this.plugins.profilePlatform(id),
+        request: (id, query) => this.profileRequests.request(id, query),
+      },
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
       sessions: {
@@ -2491,7 +2500,11 @@ export class AgentHost {
       file: kettuPluginsFile(options.userDataPath, log),
       log,
       // yuyu: plugins name Kettu's versions, and may name ours beside them
-      appVersion: { kettu: KETTU_VERSION, app: options.appVersion },
+      appVersion: {
+        kettu: KETTU_VERSION,
+        app: options.appVersion,
+        profiles: options.isDesktopApp === true,
+      },
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -4959,6 +4972,7 @@ export class AgentHost {
     void host.marketSkills.sync()
     host.plugins.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
+    host.pushProfileOwners()
     await host.pluginScripts.sync(host.plugins.scripts())
     host.enabledPluginIds = new Set(
       Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
@@ -6541,11 +6555,12 @@ export class AgentHost {
     const plugins: CatalogPlugin[] = []
     for (const plugin of await this.plugins.list()) {
       const { contents } = plugin
-      if (contents.settings.length === 0) continue
+      const visible = toolSettings(contents.settings, contents.platform)
+      if (visible.length === 0) continue
       plugins.push({
         id: plugin.id,
         title: pluginText(contents.titles, contents.title, this.settings.locale),
-        settings: contents.settings.map((setting) => ({
+        settings: visible.map((setting) => ({
           key: setting.key,
           type: setting.type,
           title: setting.title,
@@ -6553,7 +6568,7 @@ export class AgentHost {
           ...(setting.options ? { options: setting.options } : {}),
         })),
       })
-      for (const setting of contents.settings) {
+      for (const setting of visible) {
         const row = `${plugin.id}:${setting.key}`
         // A secret only as whether it is set.
         if (setting.type === 'secret') {
@@ -7712,11 +7727,19 @@ export class AgentHost {
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }
 
+  // Publish revocations before registering replacement scripts. These control messages
+  // and subsequent script requests share the same ordered parent channel.
+  private pushProfileOwners(): void {
+    if (this.options.isDesktopApp)
+      this.options.send({ type: 'host:profile-owners', owners: this.plugins.profileOwners() })
+  }
+
   /**
    * Syncs plugin scripts first, then broadcasts `plugins.changed` and notifies live MCP sessions
    * when plugin tools changed so clients never hit an unload/register race window.
    */
   private syncPluginsChanged(): void {
+    this.pushProfileOwners()
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {

@@ -1,0 +1,271 @@
+import { randomUUID } from 'node:crypto'
+import { PLATFORM_LIMITS, type PlatformProfile } from '@shared/plugin-platform'
+import {
+  profileTargets,
+  type ProfileChange,
+  type ProfileOwner,
+  type ProfilePrompt,
+  type ProfileRequest,
+  type ProfileRow,
+  type ProfileView,
+} from '@shared/plugin-profiles'
+import {
+  ProfileStorage,
+  digest,
+  unavailable,
+  type Endpoint,
+  type StorageOptions,
+} from './profile-storage'
+
+type Send = (target: string, auth: PlatformProfile['auth'], value: string) => void | Promise<void>
+type Active = () => boolean
+
+function publicRow(row: Endpoint): ProfileRow {
+  const { id, label, kind, model, enabled, isDefault, revision } = row
+  return { id, label, kind, model, enabled, isDefault, revision, secretState: 'set' }
+}
+
+function view(owner: ProfileOwner, storage?: ProfileStorage): ProfileView {
+  return {
+    title: owner.title,
+    source: owner.source,
+    templates: owner.templates,
+    version: storage ? digest(owner.revision, storage.data.version) : '',
+    locked: !storage,
+    rows:
+      storage?.data.rows.map((row) => ({
+        ...publicRow(row),
+        address: row.address,
+        template: row.template,
+      })) ?? [],
+    settings: owner.settings
+      .filter((s) => s.access === 'read')
+      .map((s) => ({
+        ...s,
+        secretState: !storage
+          ? 'locked'
+          : storage.data.fields.some((f) => f.key === s.key)
+            ? 'set'
+            : 'missing',
+      })),
+  }
+}
+
+function changeOf(raw: unknown): ProfileChange {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) unavailable()
+  const c = raw as ProfileChange
+  const only = (...keys: string[]) =>
+    Object.keys(raw).every((k) => k === 'action' || keys.includes(k))
+  switch (c.action) {
+    case 'secret':
+      if (typeof c.key === 'string' && only('key', 'value', 'consent')) return c
+      break
+    case 'setDefault':
+    case 'delete':
+    case 'disable':
+      if (typeof c.id === 'string' && only('id')) return c
+      break
+    case 'add':
+    case 'edit':
+    case 'copy':
+      if (
+        (c.action === 'add' ? c.id === undefined : typeof c.id === 'string') &&
+        typeof c.enabled === 'boolean' &&
+        typeof c.label === 'string' &&
+        c.label.trim() &&
+        c.label.length <= 80 &&
+        only('id', 'label', 'enabled', 'template', 'address', 'model', 'value')
+      )
+        return c
+  }
+  unavailable()
+}
+
+async function edit(storage: ProfileStorage, change: ProfileChange) {
+  const {
+    owner,
+    data: { rows },
+  } = storage
+  if (change.action === 'secret')
+    return storage.writeField(change.key, change.value, change.consent === true)
+  const existing = rows.find((r) => r.id === change.id)
+  if (change.action !== 'add' && !existing) unavailable()
+  switch (change.action) {
+    case 'delete':
+      rows.splice(rows.indexOf(existing!), 1)
+      return
+    case 'disable':
+      existing!.enabled = false
+      existing!.isDefault = false
+      existing!.revision++
+      return
+    case 'setDefault':
+      if (!existing?.enabled) unavailable()
+      for (const row of rows) {
+        if (row.template === existing.template && row.isDefault !== (row === existing)) {
+          row.isDefault = row === existing
+          row.revision++
+        }
+      }
+      return
+    case 'add':
+    case 'copy':
+    case 'edit': {
+      const t = owner.templates.find((item) => item.id === change.template)
+      if (
+        !t ||
+        (existing && existing.template !== t.id) ||
+        !profileTargets(t, change.address, change.model)
+      )
+        unavailable()
+      const previous = change.action === 'edit' ? existing : undefined
+      if (
+        !previous &&
+        (rows.length >= PLATFORM_LIMITS.profileInstances ||
+          (t.secretKey && rows.some((r) => r.template === t.id)))
+      )
+        unavailable()
+      const row: Endpoint = {
+        id: previous?.id ?? randomUUID(),
+        template: t.id,
+        kind: t.kind,
+        label: change.label.trim(),
+        model: change.model,
+        address: change.address,
+        enabled: change.enabled,
+        isDefault: change.enabled && !!previous?.isDefault,
+        revision: (previous?.revision ?? 0) + 1,
+        sealed: '',
+      }
+      if (
+        previous &&
+        previous.address === row.address &&
+        previous.model === row.model &&
+        change.value === undefined
+      ) {
+        row.sealed = previous.sealed
+      } else {
+        row.sealed = await storage.seal(storage.binding(row), change.value)
+      }
+      if (previous) rows[rows.indexOf(previous)] = row
+      else rows.push(row)
+    }
+  }
+}
+
+// The desktop process owns the only storage and dispatch handles. Host control carries
+// declarations, public rows and explicitly readable settings, never an endpoint credential.
+export class PluginProfiles {
+  private owners = new Map<string, ProfileOwner>()
+  private tail = Promise.resolve()
+  constructor(
+    private readonly options: StorageOptions & { prompt(event: ProfilePrompt): boolean },
+  ) {}
+
+  activate(owners: ProfileOwner[]) {
+    const next = new Map<string, ProfileOwner>()
+    for (const item of owners) {
+      const held = this.owners.get(item.pluginId)
+      next.set(item.pluginId, held && digest(held) === digest(item) ? held : structuredClone(item))
+    }
+    this.owners = next
+  }
+
+  private run<T>(
+    id: string,
+    task: (storage: ProfileStorage) => Promise<T>,
+    guard: Active = () => true,
+  ): Promise<T> {
+    const owner = this.owners.get(id)
+    const active = () => !!owner && this.owners.get(id) === owner && guard()
+    const work = this.tail
+      .then(async () => {
+        if (!owner || !active()) unavailable()
+        const storage = await ProfileStorage.load(this.options, owner, active)
+        const result = await task(storage)
+        if (!active()) unavailable()
+        return result
+      })
+      .catch(unavailable)
+    this.tail = work.then(
+      () => {},
+      () => {},
+    )
+    return work
+  }
+
+  async read(pluginId: string, guard?: Active): Promise<ProfileView> {
+    const owner = this.owners.get(pluginId)
+    if (!owner) unavailable()
+    try {
+      return await this.run(pluginId, async (s) => view(owner, s), guard)
+    } catch {
+      if (this.owners.get(pluginId) !== owner || (guard && !guard())) unavailable()
+      return view(owner)
+    }
+  }
+
+  save(pluginId: string, version: string, raw: unknown, guard?: Active) {
+    return this.run(
+      pluginId,
+      async (s) => {
+        if (version !== digest(s.owner.revision, s.data.version)) unavailable()
+        await edit(s, changeOf(raw))
+        await s.commit()
+        return view(s.owner, s)
+      },
+      guard,
+    )
+  }
+
+  request(pluginId: string, q: ProfileRequest): Promise<unknown> {
+    return this.run(pluginId, async (s) => {
+      if (q.type === 'secret') return s.readField(q.key)
+      const rows = s.data.rows.filter(
+        (row) => q.template === undefined || row.template === q.template,
+      )
+      if (q.type === 'list') return rows.map(publicRow)
+      if (
+        q.type !== 'manage' ||
+        !s.owner.templates.some((t) => t.id === q.template) ||
+        (q.action === 'add' ? q.id !== undefined : !rows.some((r) => r.id === q.id))
+      )
+        unavailable()
+      const { action, template, id } = q
+      if (!this.options.prompt({ pluginId, request: { type: 'manage', action, template, id } }))
+        unavailable()
+      return { pending: randomUUID() }
+    })
+  }
+
+  // Only trusted main-process code can turn a confirmed job into a one-shot sender.
+  // There is deliberately no IPC method for creating or redeeming this closure.
+  approve(pluginId: string, id: string, revision: number, operation: string, target: string) {
+    const check = (s: ProfileStorage) => {
+      const row = s.data.rows.find((r) => r.id === id)
+      const t = s.owner.templates.find((t) => t.id === row?.template)
+      if (!row?.enabled || row.revision !== revision || !t) unavailable()
+      const index = t.operations.findIndex((op) => op.id === operation)
+      if (index < 0 || profileTargets(t, row.address, row.model)?.[index] !== target) unavailable()
+      return { row, auth: t.auth }
+    }
+    return this.run(pluginId, async (snapshot) => {
+      check(snapshot)
+      let used = false
+      return async (send: Send): Promise<void> => {
+        if (used) unavailable()
+        used = true
+        await this.run(
+          pluginId,
+          async (s) => {
+            const { row, auth } = check(s)
+            const value = await s.open(s.binding(row), row.sealed)
+            if (!s.active()) unavailable()
+            await send(target, auth, value)
+          },
+          snapshot.active,
+        )
+      }
+    })
+  }
+}

@@ -1,3 +1,4 @@
+import type { ProfileChange, ProfilePrompt, ProfileView } from './plugin-profiles'
 import type { AccountStatus } from './account'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
@@ -408,6 +409,11 @@ export interface PowerState {
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
+  'plugin-profiles:read': { args: [pluginId: string]; result: ProfileView }
+  'plugin-profiles:save': {
+    args: [pluginId: string, version: string, change: ProfileChange]
+    result: ProfileView
+  }
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
@@ -1126,6 +1132,7 @@ export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['
 
 /** Events main sends to the renderer, keyed by channel name. */
 export interface IpcEventContract {
+  'plugin-profiles:manage': ProfilePrompt
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
@@ -1290,6 +1297,11 @@ export interface PreloadEventContract {
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
 export interface YuyuApi {
+  pluginProfiles: {
+    read(pluginId: string): Promise<ProfileView>
+    save(pluginId: string, version: string, change: ProfileChange): Promise<ProfileView>
+    onManage(listener: (event: ProfilePrompt) => void): () => void
+  }
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */

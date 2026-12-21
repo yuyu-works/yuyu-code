@@ -2795,6 +2795,11 @@ export class Hosts {
           )
         }
         break
+      case 'host:profile-owners':
+        break
+      case 'host:profile-request':
+        this.agent.post({ type: 'profile-result', id: message.id, value: undefined })
+        break
       case 'host:plugin-media-parse':
         this.agent.post({ type: 'plugin-media-result', id: message.id, image: null })
         break

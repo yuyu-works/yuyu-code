@@ -132,7 +132,7 @@ import {
   registerYuyuProtocolClient,
 } from './deep-link'
 import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
-import { broadcast, sendCommand } from './events'
+import { broadcast, sendCommand, sendEvent } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
@@ -227,6 +227,7 @@ import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
 import { canProtectSecrets, desktopCipher } from './secret-storage'
+import { PluginProfiles } from './plugin-profiles'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -1478,7 +1479,27 @@ async function start(): Promise<void> {
       }),
     )
   }
+  const pluginProfiles = new PluginProfiles({
+    dir: join(userDataPath, 'plugin-profiles'),
+    host: () => loadAccountDeviceId(userDataPath),
+    cipher: identityCipher,
+    sync: {
+      values: (id) => {
+        if (marketKeys.isReadOnly()) throw new Error('Profiles unavailable')
+        return marketKeys.pluginSecretsForSync()[id] ?? {}
+      },
+      write: (id, key, value) => marketKeys.setPluginSecret(id, key, value),
+    },
+    prompt: (event) => {
+      const win = currentWindow()
+      if (!win?.isFocused() || !win.isVisible() || win.webContents.isLoadingMainFrame())
+        return false
+      sendEvent(win.webContents, 'plugin-profiles:manage', event)
+      return true
+    },
+  })
   const agentHost = new AgentHost({
+    profiles: pluginProfiles,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
@@ -3370,6 +3391,7 @@ async function start(): Promise<void> {
   })
 
   registerIpcHandlers({
+    pluginProfiles,
     settings,
     account,
     accountBase,

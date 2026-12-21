@@ -638,6 +638,15 @@ export class MarketKeys {
       else {
         const problem = valueProblem(value, false)
         if (problem) throw invalid(valueProblemText(problem, key))
+        // The policy version is part of the name so the entire 8192 bytes belong to the value.
+        const prefix = /^:v2:[a-f0-9]{64}:/.exec(key)?.[0]
+        if (prefix) {
+          for (const name of secrets.keys()) {
+            if (!name.startsWith(prefix)) continue
+            if (name >= key) throw invalid('Outdated plugin credential')
+            secrets.delete(name)
+          }
+        }
         if (!secrets.has(key) && secrets.size >= MAX_INPUTS) {
           throw invalid(`A plugin may keep at most ${MAX_INPUTS} secrets`)
         }
@@ -776,9 +785,17 @@ export class MarketKeys {
     })
   }
 
-  /** Everything the agent host is sent: the values, and every OAuth sign-in. */
+  pluginSecretsForSync(): MarketKeyValues {
+    return toObject(this.contents.pluginSecrets)
+  }
+
+  /** Readable v2 secrets travel only in replies to an active script's checked request. */
   contentsForHost(): MarketKeysPush {
     const out = contentsObject(this.contents)
+    for (const [id, values] of Object.entries(out.pluginSecrets)) {
+      for (const key of Object.keys(values)) if (key.startsWith(':v2:')) delete values[key]
+      if (Object.keys(values).length === 0) delete out.pluginSecrets[id]
+    }
     if (this.contents.providerKeys.size > 0 && this.storedPlainText) {
       out.providerKeysPlainText = true
     }

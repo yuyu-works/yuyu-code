@@ -67,6 +67,8 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import type { ProfileOwner } from '@shared/plugin-profiles'
+import { profileEpoch } from './profile-policy'
 import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
 import { getPlatformIssues, hostTooNew } from './platform'
 import type { Platform } from '@shared/platform'
@@ -727,6 +729,29 @@ export class PluginsService {
       }))
   }
 
+  profileOwners(): ProfileOwner[] {
+    return Object.values(this.data?.plugins ?? {}).flatMap((record) => {
+      const platform = record.contents.platform
+      if (!record.enabled || !record.profileEpoch || platform?.platform !== 2) return []
+      return [
+        {
+          pluginId: record.id,
+          title: record.contents.title,
+          source: record.source,
+          epoch: record.profileEpoch,
+          revision: record.dir,
+          templates: platform.profiles,
+          settings: platform.settings,
+        },
+      ]
+    })
+  }
+
+  profilePlatform(id: string) {
+    const record = this.data?.plugins[id]
+    return record && runs(record) ? record.contents.platform : undefined
+  }
+
   /**
    * The scripts of the plugins that are on, each with its file on the host and the permissions
    * of the version in place. An update that waits for the user is not in place, so a script
@@ -734,6 +759,8 @@ export class PluginsService {
    * names, by the views and actions it declares, and by nothing else.
    */
   scripts(): InstalledScript[] {
+    const profiles =
+      typeof this.deps.appVersion !== 'string' && this.deps.appVersion.profiles === true
     return Object.values(this.data?.plugins ?? {}).flatMap((record) =>
       runs(record)
         ? [
@@ -774,11 +801,16 @@ export class PluginsService {
               permissions: [
                 ...record.contents.permissions,
                 ...(record.contents.platform?.permissions.filter(
-                  (name) => name === 'yuyu.files.pick',
+                  (name) =>
+                    name === 'yuyu.files.pick' || (profiles && name === 'yuyu.profiles.use'),
                 ) ?? []),
               ],
               ...(record.contents.platform
-                ? { optionalPermissions: record.contents.platform.optionalPermissions }
+                ? {
+                    optionalPermissions: record.contents.platform.optionalPermissions.filter(
+                      (name) => profiles || name !== 'yuyu.profiles.use',
+                    ),
+                  }
                 : {}),
             },
           ]
@@ -1183,7 +1215,11 @@ export class PluginsService {
   private platformIssues(contents: PluginContents): string[] {
     const version = this.deps.appVersion
     return contents.platform
-      ? getPlatformIssues(contents.platform, typeof version === 'string' ? '' : version.app)
+      ? getPlatformIssues(
+          contents.platform,
+          typeof version === 'string' ? '' : version.app,
+          typeof version !== 'string' && version.profiles === true,
+        )
       : []
   }
 
@@ -2095,6 +2131,11 @@ export class PluginsService {
       contents.workflows.map((item) => item.name),
     )
     record.kept.workflows = workflows
+    record.profileEpoch = profileEpoch(
+      record.profileEpoch,
+      record.contents.platform,
+      contents.platform,
+    )
     record.dir = dir
     record.contents = contents
     record.accessDigests = computePackageAccessDigests(pkg)
@@ -2306,6 +2347,10 @@ export class PluginsService {
       async (file) => {
         let changed = false
         for (const record of Object.values(file.plugins)) {
+          if (!record.profileEpoch) {
+            record.profileEpoch = profileEpoch(undefined, undefined, record.contents.platform)
+            if (record.profileEpoch) changed = true
+          }
           const issues = this.platformIssues(record.contents)
           if (!issues.length) continue
           // Disable the skill and MCP entries too, keeping the package and its data for a newer host.

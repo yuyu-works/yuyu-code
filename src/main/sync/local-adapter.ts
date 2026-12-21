@@ -130,7 +130,7 @@ export interface DesktopLocalSyncAdapterDeps {
   sshVault?: SshVault
   /** 可选：本机市场/模型服务商/MCP/Bot/插件凭据存储（用于 `secrets` E2EE 凭据库域）。 */
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'> &
-    Partial<Pick<MarketKeys, 'serversReturned'>>
+    Partial<Pick<MarketKeys, 'serversReturned' | 'pluginSecretsForSync'>>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
   sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten' | 'readOnly'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
@@ -709,7 +709,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
-          vault.pluginSecrets = push.pluginSecrets
+          vault.pluginSecrets = this.deps.marketKeys.pluginSecretsForSync?.() ?? push.pluginSecrets
           if (push.botWebhookSecrets) vault.botWebhookSecrets = push.botWebhookSecrets
           if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
         }

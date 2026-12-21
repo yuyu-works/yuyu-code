@@ -541,6 +541,21 @@ describe('the secrets of plugins in the key store', () => {
   const OTHER = 'pba9876543210'
   const SECRET = 'sk-plugin-SECRET-value'
 
+  it('keeps versioned readable settings out of bulk host pushes and replaces only the same field', async () => {
+    const keys = await load()
+    const prefix = ':v2:' + 'a'.repeat(64) + ':'
+    const first = prefix + '0000000000000001-' + 'b'.repeat(36)
+    const second = prefix + '0000000000000002-' + 'c'.repeat(36)
+    await keys.setPluginSecret(PLUGIN, 'token', 'legacy')
+    await keys.setPluginSecret(PLUGIN, first, 'retired')
+    await keys.setPluginSecret(PLUGIN, second, SECRET)
+    expect(pushed.at(-1)?.pluginSecrets).toEqual({ [PLUGIN]: { token: 'legacy' } })
+    expect((await load()).pluginSecretsForSync()).toEqual({
+      [PLUGIN]: { token: 'legacy', [second]: SECRET },
+    })
+    expect(await fileText()).not.toContain(SECRET)
+  })
+
   it('keeps a secret encrypted by plugin and key, and gives it to the agent host alone', async () => {
     const keys = await load()
     await keys.setPluginSecret(PLUGIN, 'token', SECRET)

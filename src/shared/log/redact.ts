@@ -10,7 +10,9 @@ const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const AUTH_HEADER =
-  /\b((?:proxy-)?authorization\b["']?\s*[:=]\s*["']?)(?!Bearer\b|Basic\b)[^\s"',;]+/gi
+  /\b((?:(?:proxy-)?authorization|x-goog-api-key)\b(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:(?:Bearer|Basic)[ \t]+)?)[^\s"'\\,;]+/gi
+const HTTP_URL = /\bhttps?:\/\/[^\s"\\<>]+/gi
+const SIGNATURE_PARAM = /[?&](?:sig|sign|signature|x-amz-signature|x-goog-signature|auth_key)=/i
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
@@ -53,8 +55,10 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
     }
     out = out
       .replace(PRIVATE_KEY, REDACTED)
-      .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
+      // Other parameters and the path can carry parts of the grant too.
+      .replace(HTTP_URL, (url) => (SIGNATURE_PARAM.test(url) ? REDACTED : url))
       .replace(AUTH_HEADER, (_, name: string) => `${name}${REDACTED}`)
+      .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
       .replace(API_KEY, REDACTED)
       .replace(GITHUB_TOKEN, REDACTED)
       .replace(AWS_KEY, REDACTED)

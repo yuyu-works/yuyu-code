@@ -1127,6 +1127,7 @@ function yuyuEntry(
   version: string | null,
   warnings: string[],
   preview: boolean,
+  profiles: boolean,
 ): PluginPlatform | undefined {
   const where = `extensions["${YUYU_PLUGIN_NAMESPACE}"]`
   for (const key of Object.keys(raw)) {
@@ -1144,7 +1145,7 @@ function yuyuEntry(
           t('plugins.appVersion', { range: platform.app, version: release }),
         )
       }
-      const issues = getPlatformIssues(platform, version ?? '')
+      const issues = getPlatformIssues(platform, version ?? '', profiles)
       if (issues.length > 0) throw refusal(issues.join(' '), 'api_unsupported')
     }
     return platform
@@ -1163,7 +1164,7 @@ function yuyuEntry(
  * The versions a manifest's ranges are checked against: the Kettu release the app is built on and
  * the app's own. A plain text is the first alone, where no installed app stands behind the check.
  */
-export type PluginAppVersion = string | { kettu: string; app: string }
+export type PluginAppVersion = string | { kettu: string; app: string; profiles?: boolean }
 
 /**
  * Reads a `plugin.json`. Throws with the reason when the manifest, or Kettu's entry in it, is
@@ -1174,7 +1175,8 @@ export function parseManifest(
   appVersion: PluginAppVersion,
   preview = false,
 ): PluginManifest {
-  const versions = typeof appVersion === 'string' ? { kettu: appVersion, app: null } : appVersion
+  const versions =
+    typeof appVersion === 'string' ? { kettu: appVersion, app: null, profiles: false } : appVersion
   let raw: unknown
   try {
     raw = JSON.parse(text.replace(/^\uFEFF/, ''))
@@ -1232,7 +1234,7 @@ export function parseManifest(
       const yuyu = raw.extensions[YUYU_PLUGIN_NAMESPACE]
       if (yuyu !== undefined) {
         if (!isRecord(yuyu)) throw badField(`extensions["${YUYU_PLUGIN_NAMESPACE}"]`)
-        platform = yuyuEntry(yuyu, versions.app, warnings, preview)
+        platform = yuyuEntry(yuyu, versions.app, warnings, preview, versions.profiles === true)
       }
       const own = raw.extensions[PLUGIN_NAMESPACE]
       if (own !== undefined) {
