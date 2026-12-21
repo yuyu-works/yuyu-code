@@ -2,24 +2,17 @@
 // Writes the HarmonyOS app's Bot avatar names: the sets, the outfits and each set's characters as
 // the desktop's catalogs give them, in English and Chinese. The app draws the figures that
 // bot-figures.mjs exports, as the iOS and Android apps do; their names go into those apps' own
-// string tables from there.
+// string tables from there. It needs no dependency, as the HarmonyOS checks install none.
 //
 //   node tools/yuyu/bot-monsters.mjs          # write them
 //   node tools/yuyu/bot-monsters.mjs --check  # exit 1 while they differ from the desktop's
 
 import { readFileSync, writeFileSync } from 'node:fs'
-import { ROOT, useRendererSources } from './bot-figures/loader.mjs'
+import { fileURLToPath } from 'node:url'
 import { avatarText } from './bot-figures/text.mjs'
 
-useRendererSources()
-const { BOT_AVATAR_OUTFITS, BOT_AVATAR_PRESETS, BOT_AVATAR_SETS } = await import(
-  `${ROOT}src/shared/bots.ts`
-)
-const text = avatarText({
-  sets: BOT_AVATAR_SETS,
-  outfits: BOT_AVATAR_OUTFITS,
-  presets: BOT_AVATAR_PRESETS,
-})
+const ROOT = fileURLToPath(new URL('../../', import.meta.url))
+const text = avatarText()
 // The avatar picker's tab, as the iOS and Android apps name it.
 const tab = ['Characters', '角色']
 
