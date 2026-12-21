@@ -89,10 +89,14 @@ test('AccountAvatarCache: decode downscale, memory trim threshold, sync hit, URL
   assert.deepEqual(fitAvatarDecodeSize(900, 1800, 256), { width: 128, height: 256 });
   assert.equal(fitAvatarDecodeSize(0, 100, 256), null);
 
-  // Memory pressure trim activates on LOW (1) and CRITICAL (2+), not MODERATE (0).
-  assert.equal(shouldTrimAvatarMemoryOnLevel(0), false);
-  assert.equal(shouldTrimAvatarMemoryOnLevel(1), true);
-  assert.equal(shouldTrimAvatarMemoryOnLevel(2), true);
+  // Memory pressure trim activates on LOW (1) only in background, and on CRITICAL (2+) regardless of foreground.
+  assert.equal(shouldTrimAvatarMemoryOnLevel(0, false), false);
+  assert.equal(shouldTrimAvatarMemoryOnLevel(0, true), false);
+  assert.equal(shouldTrimAvatarMemoryOnLevel(1, false), true);
+  assert.equal(shouldTrimAvatarMemoryOnLevel(1, true), false);
+  assert.equal(shouldTrimAvatarMemoryOnLevel(2, false), true);
+  assert.equal(shouldTrimAvatarMemoryOnLevel(2, true), true);
+  assert.equal(shouldTrimAvatarMemoryOnLevel(3, true), true);
 
   assert.equal(isFetchableAccountAvatarUrl('https://cdn.example.com/a.png'), true);
   assert.equal(isFetchableAccountAvatarUrl('http://cdn.example.com/a.png'), true);
@@ -325,20 +329,28 @@ test('Stores decode asynchronously with downscale, write disk asynchronously, an
   assert.match(accountStore, /createPixelMap\(/);
   assert.doesNotMatch(accountStore, /createPixelMapSync/);
   assert.doesNotMatch(accountStore, /writeSync/);
+  assert.doesNotMatch(accountStore, /\bremoveFolder\(/);
   assert.match(accountStore, /fileIo\.rename/);
+  assert.match(accountStore, /selectAccountAvatarDiskRemovals/);
 
   const botStore = readMain('state/BotAvatarImageStore.ets');
   assert.match(botStore, /fitAvatarDecodeSize/);
   assert.match(botStore, /createPixelMap\(/);
   assert.doesNotMatch(botStore, /createPixelMapSync/);
   assert.doesNotMatch(botStore, /writeSync/);
+  assert.doesNotMatch(botStore, /\bremoveFolder\(/);
   assert.match(botStore, /fileIo\.rename/);
   assert.match(botStore, /beginAuthoritativeSeed/);
+  assert.match(botStore, /selectBotAvatarDiskPrune/);
 
   const entryAbility = readMain('entryability/EntryAbility.ets');
   assert.match(entryAbility, /onMemoryLevel\(/);
+  assert.match(entryAbility, /shouldTrimAvatarMemoryOnLevel\(\s*level,\s*this\.isForeground\s*\)/);
   assert.match(entryAbility, /accountAvatarStore\.clearMemory\(\)/);
   assert.match(entryAbility, /botAvatarImageStore\.clearMemory\(\)/);
+
+  const settingsPage = readMain('pages/SettingsPage.ets');
+  assert.match(settingsPage, /await\s+Promise\.all\(\[\s*accountAvatarStore\.clearCache\(\),\s*botAvatarImageStore\.clearCache\(\),?\s*\]\)/);
 });
 
 test('AccountAvatar, SwarmYouMark, and BotAvatarView render cached PixelMaps with syncLoad and no loading-state initials flash', () => {
@@ -517,4 +529,387 @@ test('AppStore uploadBotAvatar seeds with updatedAt, refreshBots reconciles, and
   events.length = 0;
   store.removeBotLocal('h1', 'bot-dev');
   assert.deepEqual(events, [['evictBot', 'h1', 'bot-dev']]);
+});
+
+test('Disk pruning helpers clean stale account avatars, stray temp files, and enforce bot global mtime quota', async () => {
+  const { selectAccountAvatarDiskRemovals } = await import('../main/ets/state/AccountAvatarCache.ts');
+  const {
+    BOT_AVATAR_MAX_DISK_BYTES,
+    BOT_AVATAR_MAX_DISK_FILES,
+    selectBotAvatarDiskPrune,
+  } = await import('../main/ets/state/BotAvatarImageCache.ts');
+
+  assert.ok(BOT_AVATAR_MAX_DISK_FILES >= 48);
+  assert.ok(BOT_AVATAR_MAX_DISK_BYTES >= 16 * 1024 * 1024);
+
+  // Account avatar directory keeps only the current file and removes old acct-*.img + stray *.tmp.*.
+  assert.deepEqual(
+    selectAccountAvatarDiskRemovals(
+      ['acct-old1.img', 'acct-current.img', 'acct-old2.img', 'acct-current.img.tmp.3', 'stray.tmp.1', 'notes.txt'],
+      'acct-current.img',
+    ).sort(),
+    ['acct-current.img.tmp.3', 'acct-old1.img', 'acct-old2.img', 'stray.tmp.1'],
+  );
+
+  // Bot avatar global pruning always drops stray *.tmp.*, then evicts oldest mtime by file count and byte cap,
+  // while never evicting keepFileName.
+  const entries = [
+    { name: 'bot-h1-b1-old.img', size: 600, mtime: 100 },
+    { name: 'bot-h1-b2-mid.img', size: 600, mtime: 200 },
+    { name: 'bot-h1-b3-new.img', size: 600, mtime: 300 },
+    { name: 'bot-h1-b4-keep.img', size: 900, mtime: 50 },
+    { name: 'bot-h1-b4-keep.img.tmp.7', size: 120, mtime: 400 },
+  ];
+  // Max 3 files, max 2000 bytes: tmp dropped, then oldest non-keep (old) dropped -> 3 files, 2100 bytes -> mid also dropped -> 2 files, 1500 bytes.
+  assert.deepEqual(
+    selectBotAvatarDiskPrune(entries, 'bot-h1-b4-keep.img', 3, 2000),
+    ['bot-h1-b4-keep.img.tmp.7', 'bot-h1-b1-old.img', 'bot-h1-b2-mid.img'],
+  );
+  // Keep file is never evicted even when its own size exceeds maxBytes.
+  assert.deepEqual(
+    selectBotAvatarDiskPrune(
+      [
+        { name: 'bot-h1-b1-a.img', size: 200, mtime: 10 },
+        { name: 'bot-h1-b2-huge.img', size: 5000, mtime: 20 },
+      ],
+      'bot-h1-b2-huge.img',
+      10,
+      1000,
+    ),
+    ['bot-h1-b1-a.img'],
+  );
+  // When already within quota, only stray *.tmp.* files are removed.
+  assert.deepEqual(
+    selectBotAvatarDiskPrune(
+      [
+        { name: 'bot-h1-b1-a.img', size: 200, mtime: 10 },
+        { name: 'bot-h1-b1-a.img.tmp.2', size: 200, mtime: 11 },
+      ],
+      'bot-h1-b1-a.img',
+      10,
+      1000,
+    ),
+    ['bot-h1-b1-a.img.tmp.2'],
+  );
+});
+
+test('InlineAvatarCache separates clear generation from UI revision so concurrent data URLs do not cancel each other', async () => {
+  const { InlineAvatarCache } = await import('../main/ets/state/BotAvatarImageCache.ts');
+
+  const released = [];
+  const inline = new InlineAvatarCache(4, (img) => img.release());
+  const urlA = 'data:image/png;base64,QUFB';
+  const urlB = 'data:image/png;base64,QkJC';
+  const urlC = 'data:image/png;base64,Q0ND';
+
+  const genA = inline.beginLoad(urlA);
+  const genB = inline.beginLoad(urlB);
+  assert.equal(genA, 0);
+  assert.equal(genB, 0);
+  assert.equal(inline.beginLoad(urlA), null);
+
+  const rev0 = inline.getRevision();
+  const bmpA = fakeBitmap('inline-a', released);
+  assert.equal(inline.finishLoad(urlA, genA, bmpA), true);
+  assert.equal(inline.getGeneration(), 0);
+  assert.equal(inline.getRevision(), rev0 + 1);
+
+  // Completing urlA must NOT invalidate concurrent urlB decode.
+  const bmpB = fakeBitmap('inline-b', released);
+  assert.equal(inline.finishLoad(urlB, genB, bmpB), true);
+  assert.equal(inline.getGeneration(), 0);
+  assert.equal(inline.getRevision(), rev0 + 2);
+  assert.deepEqual(released, []);
+  assert.equal(inline.resolve(urlA).image, bmpA);
+  assert.equal(inline.resolve(urlB).image, bmpB);
+
+  // clear() increments generation and invalidates any in-flight inline decode without disturbing new loads.
+  const genC = inline.beginLoad(urlC);
+  assert.equal(genC, 0);
+  inline.clear();
+  assert.equal(inline.getGeneration(), 1);
+  assert.ok(released.includes('inline-a'));
+  assert.ok(released.includes('inline-b'));
+
+  const genC2 = inline.beginLoad(urlC);
+  assert.equal(genC2, 1);
+
+  const staleBmpC = fakeBitmap('inline-c-stale', released);
+  assert.equal(inline.finishLoad(urlC, genC, staleBmpC), false);
+  assert.ok(released.includes('inline-c-stale'));
+  assert.equal(inline.failLoad(urlC, genC), false);
+  assert.equal(inline.resolve(urlC).kind, 'loading');
+
+  const freshBmpC = fakeBitmap('inline-c-fresh', released);
+  assert.equal(inline.finishLoad(urlC, genC2, freshBmpC), true);
+  assert.equal(inline.resolve(urlC).image, freshBmpC);
+});
+
+function createFakeFileIo() {
+  const dirs = new Set();
+  const files = new Map();
+  let clock = 1000;
+  let nextFd = 1;
+  const openFds = new Map();
+  let writeHook = null;
+
+  const parentDir = (p) => {
+    const idx = p.lastIndexOf('/');
+    return idx > 0 ? p.slice(0, idx) : '/';
+  };
+
+  const fileIo = {
+    OpenMode: { READ_ONLY: 1, CREATE: 2, TRUNC: 4, READ_WRITE: 8 },
+    async access(path) {
+      return dirs.has(path) || files.has(path);
+    },
+    async mkdir(path) {
+      dirs.add(path);
+    },
+    async listFile(dir) {
+      const prefix = dir.endsWith('/') ? dir : `${dir}/`;
+      const out = [];
+      for (const key of files.keys()) {
+        if (key.startsWith(prefix)) {
+          const rest = key.slice(prefix.length);
+          if (!rest.includes('/')) out.push(rest);
+        }
+      }
+      return out;
+    },
+    async stat(path) {
+      if (dirs.has(path)) return { size: 0, mtime: clock, isDirectory: () => true };
+      const rec = files.get(path);
+      if (!rec) throw new Error(`ENOENT: ${path}`);
+      return { size: rec.buf.byteLength, mtime: rec.mtime, isDirectory: () => false };
+    },
+    async open(path, mode) {
+      const fd = nextFd++;
+      if ((mode & 2) !== 0 && !files.has(path)) {
+        files.set(path, { buf: new ArrayBuffer(0), mtime: ++clock });
+      }
+      openFds.set(fd, path);
+      return { fd };
+    },
+    async read(fd, buf) {
+      const path = openFds.get(fd);
+      const rec = files.get(path);
+      if (!rec) return 0;
+      const src = new Uint8Array(rec.buf);
+      const dst = new Uint8Array(buf);
+      const n = Math.min(src.byteLength, dst.byteLength);
+      dst.set(src.subarray(0, n));
+      return n;
+    },
+    async write(fd, buf) {
+      if (writeHook) await writeHook(openFds.get(fd));
+      const path = openFds.get(fd);
+      const copy = buf.slice(0);
+      files.set(path, { buf: copy, mtime: ++clock });
+      return copy.byteLength;
+    },
+    async close(file) {
+      openFds.delete(file.fd);
+    },
+    async rename(from, to) {
+      const rec = files.get(from);
+      if (!rec) throw new Error(`ENOENT rename: ${from}`);
+      files.delete(from);
+      dirs.add(parentDir(to));
+      files.set(to, { buf: rec.buf, mtime: ++clock });
+    },
+    async unlink(path) {
+      files.delete(path);
+    },
+    async rmdir(path) {
+      dirs.delete(path);
+    },
+  };
+
+  return {
+    fileIo,
+    dirs,
+    files,
+    seedFile(path, bytesLen, mtime) {
+      dirs.add(parentDir(path));
+      files.set(path, { buf: new ArrayBuffer(bytesLen), mtime });
+    },
+    setWriteHook(fn) {
+      writeHook = fn;
+    },
+  };
+}
+
+function loadStoreForTest(relPath, extraDeps) {
+  const source = stripTypeScriptTypes(readMain(relPath))
+    .replace(/^import[\s\S]*?;\r?\n/gm, '')
+    .replace(/^export type[\s\S]*?;\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const storage = new Map();
+  const AppStorage = {
+    has(k) { return storage.has(k); },
+    setOrCreate(k, v) { storage.set(k, v); },
+    get(k) { return storage.get(k); },
+  };
+  const depNames = Object.keys(extraDeps);
+  const depValues = Object.values(extraDeps);
+  const fn = new Function(
+    'AppStorage',
+    ...depNames,
+    source + '\nreturn typeof accountAvatarStore !== "undefined" ? accountAvatarStore : botAvatarImageStore;',
+  );
+  return { store: fn(AppStorage, ...depValues), storage };
+}
+
+test('AccountAvatarStore: prunes stale disk files and stray temps after write, and serializes clearCache on diskQueue', async () => {
+  const accountCacheMod = await import('../main/ets/state/AccountAvatarCache.ts');
+  const fs = createFakeFileIo();
+  const root = '/cache/account-avatars';
+  fs.seedFile(`${root}/acct-stale1.img`, 64, 100);
+  fs.seedFile(`${root}/acct-stale2.img.tmp.9`, 32, 110);
+
+  let syncRemoveCalled = 0;
+  const { store } = loadStoreForTest('state/AccountAvatarStore.ets', {
+    fileIo: fs.fileIo,
+    image: { createImageSource: () => { throw new Error('unused'); } },
+    http: { createHttp: () => { throw new Error('unused'); }, RequestMethod: { GET: 'GET' }, HttpDataType: { ARRAY_BUFFER: 2 } },
+    ...accountCacheMod,
+    accountAvatarCacheRoot: () => root,
+    removeFolder: () => { syncRemoveCalled++; },
+  });
+
+  const acct = 'acct-1';
+  const url = 'https://cdn.example.com/v2.png';
+  const gen = store.cache.getGeneration();
+  store.scheduleWriteDisk(acct, url, new ArrayBuffer(128), gen);
+  await store.diskQueue;
+
+  const expected = `${root}/${accountCacheMod.accountAvatarDiskFileName(acct, url)}`;
+  assert.deepEqual([...fs.files.keys()], [expected]);
+
+  // Serialize clearCache behind an in-flight disk write without calling synchronous removeFolder.
+  let releaseWrite;
+  const writeStarted = new Promise((resolve) => {
+    fs.setWriteHook(async () => {
+      resolve();
+      await new Promise((r) => { releaseWrite = r; });
+    });
+  });
+
+  const url2 = 'https://cdn.example.com/v3.png';
+  store.scheduleWriteDisk(acct, url2, new ArrayBuffer(128), store.cache.getGeneration());
+  await writeStarted;
+
+  const clearPromise = store.clearCache();
+  assert.equal(syncRemoveCalled, 0);
+  assert.ok(clearPromise && typeof clearPromise.then === 'function', 'clearCache() must return a Promise');
+
+  // While the prior write is paused, clearCache is queued behind it and must not race ahead.
+  assert.ok(fs.files.has(expected));
+  releaseWrite();
+  await clearPromise;
+
+  assert.equal(fs.files.size, 0);
+  assert.equal(fs.dirs.has(root), false);
+});
+
+test('BotAvatarImageStore: concurrent inline decodes survive without false invalidation, disk quota prunes by mtime, clearCache serializes on diskQueue', async () => {
+  const accountCacheMod = await import('../main/ets/state/AccountAvatarCache.ts');
+  const botCacheMod = await import('../main/ets/state/BotAvatarImageCache.ts');
+  const fs = createFakeFileIo();
+  const root = '/cache/bot-avatars';
+
+  const pendingDecodes = [];
+  const released = [];
+  let decodeCount = 0;
+  let syncRemoveCalled = 0;
+
+  const { store, storage } = loadStoreForTest('state/BotAvatarImageStore.ets', {
+    util: {
+      Base64Helper: class {
+        async decode(b64) {
+          return new Uint8Array(Buffer.from(b64, 'base64'));
+        }
+      },
+    },
+    fileIo: fs.fileIo,
+    image: {
+      createImageSource() {
+        const id = ++decodeCount;
+        return {
+          async getImageInfo() { return { size: { width: 100, height: 100 } }; },
+          createPixelMap() {
+            return new Promise((resolve) => {
+              pendingDecodes.push({ id, resolve: () => resolve(fakeBitmap(`pm-${id}`, released)) });
+            });
+          },
+          async release() {},
+        };
+      },
+    },
+    fitAvatarDecodeSize: accountCacheMod.fitAvatarDecodeSize,
+    ...botCacheMod,
+    botAvatarCacheRoot: () => root,
+    removeFolder: () => { syncRemoveCalled++; },
+  });
+
+  // Two concurrent inline data URLs: first finishing must NOT discard the second PixelMap.
+  const urlA = 'data:image/png;base64,QUFB';
+  const urlB = 'data:image/png;base64,QkJC';
+  assert.equal(store.resolveInlineDataUrl(urlA).kind, 'loading');
+  assert.equal(store.resolveInlineDataUrl(urlB).kind, 'loading');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingDecodes.length, 2);
+
+  pendingDecodes[0].resolve();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.resolveInlineDataUrl(urlA).kind, 'ready');
+  const revAfterA = storage.get('yuyu_bot_avatar_rev');
+
+  pendingDecodes[1].resolve();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(store.resolveInlineDataUrl(urlB).kind, 'ready');
+  assert.ok(storage.get('yuyu_bot_avatar_rev') > revAfterA);
+  assert.equal(decodeCount, 2, 'second inline data URL must not be discarded and re-decoded');
+
+  // Seed > BOT_AVATAR_MAX_DISK_FILES existing files plus a stray *.tmp.*, then write one new bot avatar.
+  for (let i = 0; i < botCacheMod.BOT_AVATAR_MAX_DISK_FILES + 2; i++) {
+    fs.seedFile(`${root}/bot-h0-b${String(i).padStart(3, '0')}-x.img`, 128, 100 + i);
+  }
+  fs.seedFile(`${root}/bot-h0-b000-x.img.tmp.5`, 64, 999);
+
+  const tok = store.cache.beginLoad('h1', 'bot-new', botCacheMod.botAvatarVersion('avatar.png', 5000));
+  store.scheduleWriteDiskAndPruneOldVersions('h1', 'bot-new', botCacheMod.botAvatarVersion('avatar.png', 5000), new ArrayBuffer(256), tok);
+  await store.diskQueue;
+
+  assert.equal(fs.files.size, botCacheMod.BOT_AVATAR_MAX_DISK_FILES);
+  assert.equal(fs.files.has(`${root}/bot-h0-b000-x.img.tmp.5`), false);
+  assert.equal(fs.files.has(`${root}/bot-h0-b000-x.img`), false);
+  assert.equal(fs.files.has(`${root}/bot-h0-b001-x.img`), false);
+  assert.equal(fs.files.has(`${root}/bot-h0-b002-x.img`), false);
+  const keptPath = `${root}/${botCacheMod.botAvatarDiskFileName('h1', 'bot-new', botCacheMod.botAvatarVersion('avatar.png', 5000))}`;
+  assert.equal(fs.files.has(keptPath), true);
+
+  // clearCache() must serialize asynchronously behind an in-flight write on diskQueue.
+  let releaseWrite;
+  const writeStarted = new Promise((resolve) => {
+    fs.setWriteHook(async () => {
+      resolve();
+      await new Promise((r) => { releaseWrite = r; });
+    });
+  });
+
+  const tok2 = store.cache.beginLoad('h1', 'bot-2', botCacheMod.botAvatarVersion('avatar.png', 6000));
+  store.scheduleWriteDiskAndPruneOldVersions('h1', 'bot-2', botCacheMod.botAvatarVersion('avatar.png', 6000), new ArrayBuffer(128), tok2);
+  await writeStarted;
+
+  const clearPromise = store.clearCache();
+  assert.equal(syncRemoveCalled, 0);
+  assert.ok(clearPromise && typeof clearPromise.then === 'function', 'clearCache() must return a Promise');
+  assert.ok(fs.files.has(keptPath));
+  releaseWrite();
+  await clearPromise;
+
+  assert.equal(fs.files.size, 0);
+  assert.equal(fs.dirs.has(root), false);
 });

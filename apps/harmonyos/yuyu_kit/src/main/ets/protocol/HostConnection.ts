@@ -1019,7 +1019,7 @@ export class HostConnection {
           ? ep.tier
           : relaySlotTierIndex(ep.origin, isOwnEp, isOwnEp ? 'community' : cloudGroupOf(ep.origin), effective.order);
         const coolingDown = ep.coolingDown === true || (this.pathTimes?.isCoolingDown(`relay ${ep.origin}`) ?? false);
-        return {
+        const out: RelayEndpoint = {
           origin: ep.origin,
           pin: ep.pin,
           sendsToken: ep.sendsToken,
@@ -1028,6 +1028,10 @@ export class HostConnection {
           tier,
           coolingDown: coolingDown ? true : undefined,
         };
+        if (ep.isSponsor === true) out.isSponsor = true;
+        if (ep.proPool !== undefined) out.proPool = ep.proPool;
+        if (ep.isPicked === true) out.isPicked = true;
+        return out;
       };
 
       const buildTargets = (includeOfficial: boolean): RelayEndpoint[] => {
@@ -1064,14 +1068,18 @@ export class HostConnection {
                 const penaltyMs = item.penaltyMs !== undefined
                   ? item.penaltyMs
                   : (this.options.getRelayPenalty?.(item.origin) ?? 0);
-                out.push(annotateTier({
+                const candidate: RelayEndpoint = {
                   origin: item.origin,
                   pin: verifiedPin,
                   sendsToken: true,
                   penaltyMs,
                   tier: item.tier,
                   coolingDown: item.coolingDown,
-                }));
+                };
+                if (item.isSponsor === true) candidate.isSponsor = true;
+                if (item.proPool !== undefined) candidate.proPool = item.proPool;
+                if (item.isPicked === true) candidate.isPicked = true;
+                out.push(annotateTier(candidate));
               }
             }
           }
@@ -1281,6 +1289,11 @@ export class HostConnection {
     entries.sort((a: FallbackEndpointEntry, b: FallbackEndpointEntry): number => {
       if (a.cooling !== b.cooling) {
         return a.cooling ? 1 : -1;
+      }
+      const aFallback = a.endpoint.proPool === 'sponsor';
+      const bFallback = b.endpoint.proPool === 'sponsor';
+      if (aFallback !== bFallback) {
+        return aFallback ? 1 : -1;
       }
       if (a.penalty !== b.penalty) {
         return a.penalty - b.penalty;

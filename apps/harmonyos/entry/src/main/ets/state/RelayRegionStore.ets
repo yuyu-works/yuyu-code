@@ -9,17 +9,19 @@ import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
-  AccountHostRelay, COLD_START_REGIONS, decodeBase64Url, effectiveRtt, EffectiveRelayPolicy, failurePenalty,
-  effectiveHostRelayPreference, effectiveRelayPreference, isCloudRelayGroupAllowed,
+  AccountHostRelay, clearRegionListPoolPreference, COLD_START_REGIONS, decodeBase64Url, effectiveRtt,
+  EffectiveRelayPolicy, failurePenalty, effectiveHostRelayPreference, effectiveRelayPreference,
+  isCloudRelayGroupAllowed,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
   ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, measureRoundTrips, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
-  parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, RelayAttempt, RelayEndpoint, RelayGroup, RelayOwnEndpoint,
-  RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints, REGIONS_FEATURE,
-  RELAY_TOKENS_FEATURE, regionGroupOf, relayRegionLabel, relaySlotTierIndex, resolveEffectiveRelayPolicy,
-  ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
-  regionListRegionByOrigin, REGIONS_PATH, PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage,
-  relayHostId, RELAY_URL, serializeRegionCache, SignedRegionList, verifySignedRegionList,
+  parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, ProSponsorPool, REGION_SIGNING_KEYS, RelayAttempt,
+  RelayEndpoint, RelayGroup, RelayOwnEndpoint, RelayPolicy, parseRegionCache, parseRelayRegionsMessage,
+  parseSignedRegionList, rankedEndpoints, REGIONS_FEATURE, RELAY_TOKENS_FEATURE, regionGroupOf,
+  relayRegionLabel, relaySlotTierIndex, resolveEffectiveRelayPolicy, ResolveRelayOptions, trustedRelay,
+  RegionList, RegionListCache, REGION_TIMING, regionListRegionById, regionListRegionByOrigin, REGIONS_PATH,
+  PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage, relayHostId, RELAY_URL,
+  serializeRegionCache, SignedRegionList, verifySignedRegionList,
   RdGrant, RdGrantStore, RdNode, RdRead, verifyRdSponsors,
 } from '@yuyu/kit';
 import { pinnedHttpGet, pinnedPing } from '@yuyu/kit';
@@ -163,6 +165,10 @@ class RelayRegionStore {
   private list: RegionList | null = null;
   private serial: number = -1;
   private etag: string | null = null;
+  private sponsorList: RegionList | null = null;
+  private sponsorSerial: number = -1;
+  private sponsorKnown: Map<string, KnownRegionEntry> = new Map();
+  private needsSponsorPoolRefresh: boolean = false;
   private times: Map<string, MeasuredTime> = new Map();
   private drainedUntil: Map<string, number> = new Map();
   private readonly failureTracker: PathTimes = new PathTimes((): number => this.now());
@@ -380,6 +386,12 @@ class RelayRegionStore {
 
   /** Syncs official relay activity when the user signs in, switches account, or signs out. */
   accountChanged(): void {
+    const previous = this.sponsorList;
+    if (previous !== null) {
+      this.sponsorList = clearRegionListPoolPreference(previous);
+    }
+    this.etag = null;
+    this.needsSponsorPoolRefresh = true;
     this.rd.sync();
     this.publish();
     if (this.officialActive() && this.foreground) {
@@ -412,6 +424,13 @@ class RelayRegionStore {
   setOfficialOnly(value: boolean): void {
     if (value === this.officialOnly) return;
     this.officialOnly = value;
+    if (value && this.sponsorList !== null) {
+      this.sponsorList = clearRegionListPoolPreference(this.sponsorList);
+    }
+    if (!value) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
+    }
     this.writePref(KEY_OFFICIAL_ONLY, value);
     this.rd.sync();
     this.publish();
@@ -425,7 +444,86 @@ class RelayRegionStore {
   }
 
   isSponsorOrigin(origin: string): boolean {
-    return this.rd.isSponsor(origin);
+    const normalized = this.normalizeOrigin(origin);
+    if (this.rd.isSponsor(normalized)) {
+      return true;
+    }
+    if (this.sponsorList !== null && regionListRegionByOrigin(this.sponsorList, normalized) !== null) {
+      return true;
+    }
+    return this.sponsorKnown.has(normalized);
+  }
+
+  /** Pro routing pool for `origin`, strictly from this device's own authenticated sponsor view. */
+  proPool(origin: string): ProSponsorPool | undefined {
+    const normalized = this.normalizeOrigin(origin);
+    const current = this.sponsorList;
+    if (current === null) {
+      return undefined;
+    }
+    const local = regionListRegionByOrigin(current, normalized);
+    if (local !== null) {
+      return local.proPool;
+    }
+    if (this.sponsorKnown.has(normalized)) {
+      for (let i = 0; i < current.regions.length; i++) {
+        if (current.regions[i].proPool !== undefined) {
+          return 'sponsor';
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Verified sponsor list from this device's own catalog reads, with Pro pools cleared when unauthenticated. */
+  verifiedSponsorList(): RegionList | null {
+    return this.sponsorList;
+  }
+
+  private proPoolForRegion(region: ListedRegion): ProSponsorPool | undefined {
+    if (region.operator !== 'sponsor') {
+      return undefined;
+    }
+    const current = this.sponsorList;
+    if (current === null) {
+      return undefined;
+    }
+    const local = regionListRegionById(current, region.id);
+    if (local !== null && local.origin === region.origin && local.pin === region.pin) {
+      return local.proPool;
+    }
+    for (let i = 0; i < current.regions.length; i++) {
+      if (current.regions[i].proPool !== undefined) {
+        return 'sponsor';
+      }
+    }
+    return undefined;
+  }
+
+  private rememberSponsorRegions(list: RegionList): void {
+    for (let i = 0; i < list.regions.length; i++) {
+      const region = list.regions[i];
+      const existing = this.sponsorKnown.get(region.origin);
+      if (existing === undefined || list.serial >= existing.serial) {
+        this.sponsorKnown.set(region.origin, { region, serial: list.serial });
+      }
+    }
+  }
+
+  private verifiedSponsorRegion(origin: string): ListedRegion | null {
+    const normalized = this.normalizeOrigin(origin);
+    const list = this.sponsorList;
+    if (list !== null && list.serial >= this.sponsorSerial) {
+      const listed = regionListRegionByOrigin(list, normalized);
+      if (listed !== null) {
+        return listed;
+      }
+    }
+    const known = this.sponsorKnown.get(normalized);
+    if (known !== undefined && known.serial >= this.sponsorSerial) {
+      return known.region;
+    }
+    return null;
   }
 
   onRdChange(callback: () => void): () => void {
@@ -456,6 +554,12 @@ class RelayRegionStore {
     const signed = parseSignedRegionList(message['list']);
     const catalog = signed && await verifyRdSponsors(signed, RELAY_URL);
     if (catalog) await this.rd.remember(catalog);
+    const verified = signed && await verifySignedRegionList(signed, RELAY_URL, REGION_SIGNING_KEYS, 'sponsors');
+    if (verified !== null && verified.serial >= this.sponsorSerial) {
+      this.sponsorSerial = verified.serial;
+      // Host-forwarded sponsor catalogs identify nodes, never this account's Pro pool plan.
+      this.rememberSponsorRegions(clearRegionListPoolPreference(verified));
+    }
   }
 
   setPreference(preference: RelayPreference): void {
@@ -709,9 +813,10 @@ class RelayRegionStore {
   }
 
   private withLatestRegionPenalty(region: ListedRegion): ListedRegion {
-    const latest = this.verifiedRegion(region.origin);
+    const latest = this.verifiedRegion(region.origin) ?? this.verifiedSponsorRegion(region.origin);
     const nextPenalty = latest !== null ? latest.penaltyMs : region.penaltyMs;
-    if (nextPenalty === region.penaltyMs) {
+    const nextPool = this.proPoolForRegion(region);
+    if (nextPenalty === region.penaltyMs && nextPool === region.proPool) {
       return region;
     }
     const updated: ListedRegion = {
@@ -725,6 +830,8 @@ class RelayRegionStore {
     };
     if (region.bulk === true) updated.bulk = true;
     if (region.group !== undefined) updated.group = region.group;
+    if (region.operator !== undefined) updated.operator = region.operator;
+    if (nextPool !== undefined) updated.proPool = nextPool;
     return updated;
   }
 
@@ -950,6 +1057,8 @@ class RelayRegionStore {
       return null;
     }
     if (had !== accountSession.hasRelayToken) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
       this.publish();
     }
     return token !== null ? token.token : null;
@@ -971,6 +1080,8 @@ class RelayRegionStore {
       return null;
     }
     if (had !== accountSession.hasRelayToken) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
       this.publish();
     }
     return credential;
@@ -1000,9 +1111,34 @@ class RelayRegionStore {
       return null;
     }
     if (had !== accountSession.hasRelayToken) {
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
       this.publish();
     }
     return credential;
+  }
+
+  private officialOriginForId(id: string): string | null {
+    if (id === 'main') {
+      return RELAY_URL;
+    }
+    const listed = this.list !== null && this.list.serial >= this.serial
+      ? regionListRegionById(this.list, id)
+      : null;
+    if (listed !== null) {
+      return listed.origin;
+    }
+    const forwarded = this.forwardedRegionById(id);
+    if (forwarded !== null) {
+      return forwarded.origin;
+    }
+    let best: KnownRegionEntry | null = null;
+    for (const entry of this.known.values()) {
+      if (entry.region.id === id && (best === null || entry.serial > best.serial)) {
+        best = entry;
+      }
+    }
+    return best !== null ? best.region.origin : null;
   }
 
   /** The endpoints to dial, using the account's current scoped-token availability. */
@@ -1071,34 +1207,15 @@ class RelayRegionStore {
       hostGroups,
       hostPolicy,
       regionGroup: (origin: string): RelayGroup | 'main' => this.cloudRelayGroup(origin),
+      proPool: (origin: string): ProSponsorPool | undefined => this.proPool(origin),
+      isSponsor: (origin: string): boolean => this.isSponsorOrigin(origin),
       lastRelay,
       lastRelayRegion,
       coldStartRegions: coldStartRegions.length > 0 ? coldStartRegions : undefined,
       excluding,
       routePreference,
       preference: this.preferring,
-      officialOrigin: (id: string): string | null => {
-        if (id === 'main') {
-          return RELAY_URL;
-        }
-        const listed = this.list !== null && this.list.serial >= this.serial
-          ? regionListRegionById(this.list, id)
-          : null;
-        if (listed !== null) {
-          return listed.origin;
-        }
-        const forwarded = this.forwardedRegionById(id);
-        if (forwarded !== null) {
-          return forwarded.origin;
-        }
-        let best: KnownRegionEntry | null = null;
-        for (const entry of this.known.values()) {
-          if (entry.region.id === id && (best === null || entry.serial > best.serial)) {
-            best = entry;
-          }
-        }
-        return best !== null ? best.region.origin : null;
-      },
+      officialOrigin: (id: string): string | null => this.officialOriginForId(id),
     });
   }
 
@@ -1172,6 +1289,10 @@ class RelayRegionStore {
       RELAY_URL,
     );
     const origins = this.resolveEndpoints(relay, options?.lastRelay, options?.excluding, options?.includeOfficial, routePref);
+    const preference = this.preferring;
+    const preferredOfficialOrigin = preference.kind === 'official'
+      ? this.officialOriginForId(preference.id)
+      : null;
     return origins.map((origin: string): RelayEndpoint => {
       const matchedOwn = ownByUrl.get(origin);
       const cooling = this.isCoolingDown(origin);
@@ -1194,6 +1315,16 @@ class RelayRegionStore {
         sendsToken: true,
         penaltyMs: this.regionPenalty(origin),
       };
+      if (this.isSponsorOrigin(origin)) {
+        ep.isSponsor = true;
+      }
+      const pool = this.proPool(origin);
+      if (pool !== undefined) {
+        ep.proPool = pool;
+      }
+      if (preferredOfficialOrigin !== null && origin === preferredOfficialOrigin) {
+        ep.isPicked = true;
+      }
       if (effective.mode === 'priority') {
         ep.tier = relaySlotTierIndex(origin, false, this.cloudRelayGroup(origin), effective.order);
       }
@@ -1648,11 +1779,18 @@ class RelayRegionStore {
     }
     this.lastListAttempt = this.now();
     const session = accountSession.sessionGeneration;
-    const credential = this.rdAccount() && accountSession.hasRelayToken ? await accountSession.relayToken() : null;
+    const credential = accountSession.hasRelayToken ? await accountSession.relayToken() : null;
     if (session !== accountSession.sessionGeneration || !this.foreground || !this.officialActive()) return;
-    const read = this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.expiresAt } : null);
-    const mainEtag = read ? read.etag : this.list !== null ? this.etag : null;
-    if (await this.tryRefreshFromOrigin(RELAY_URL, null, mainEtag, true, read ?? undefined)) {
+    const read = this.rdAccount()
+      ? this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.expiresAt } : null)
+      : null;
+    const authToken = read ? read.credential.token : (!this.officialOnly && credential ? credential.token : null);
+    const mainEtag = read
+      ? read.etag
+      : this.list !== null && !this.needsSponsorPoolRefresh
+        ? this.etag
+        : null;
+    if (await this.tryRefreshFromOrigin(RELAY_URL, null, mainEtag, true, read ?? undefined, authToken)) {
       return;
     }
     if (!this.foreground || !this.officialActive()) {
@@ -1740,10 +1878,14 @@ class RelayRegionStore {
     ifNoneMatch: string | null,
     isMain: boolean,
     read?: RdRead,
+    authToken?: string | null,
   ): Promise<boolean> {
     const generation = accountSession.sessionGeneration;
     if (read?.viewer) this.lastListAttempt = this.now();
-    const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch, read);
+    const effectiveAuthToken = read
+      ? read.credential.token
+      : (isMain && pin === null && authToken !== undefined ? authToken : null);
+    const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch, read, effectiveAuthToken);
     const current = (): boolean => this.foreground && this.officialActive() &&
       generation === accountSession.sessionGeneration && (!read || this.rd.live(read));
     if (answer === null || !current()) return false;
@@ -1763,10 +1905,25 @@ class RelayRegionStore {
       return false;
     }
     const signed = parseSignedRegionList(body);
-    const offered = parseSignedRegionList(body?.['sponsors']);
+    const hasSponsorsField = body['sponsors'] !== undefined;
+    const offered = hasSponsorsField ? parseSignedRegionList(body['sponsors']) : null;
     const sponsors = offered && await verifyRdSponsors(offered, RELAY_URL);
     if (!current()) return false;
     const fresh = sponsors !== null && await this.rd.remember(sponsors);
+    const verifiedSponsors = offered
+      ? await verifySignedRegionList(offered, RELAY_URL, REGION_SIGNING_KEYS, 'sponsors')
+      : null;
+    if (!current()) return false;
+    if (verifiedSponsors !== null && verifiedSponsors.serial >= this.sponsorSerial) {
+      const personalized = isMain && !this.officialOnly && effectiveAuthToken !== null &&
+        (read !== undefined || accountSession.hasRelayToken);
+      const nextSponsors = personalized ? verifiedSponsors : clearRegionListPoolPreference(verifiedSponsors);
+      this.sponsorSerial = verifiedSponsors.serial;
+      this.sponsorList = nextSponsors;
+      this.rememberSponsorRegions(nextSponsors);
+      this.needsSponsorPoolRefresh = false;
+    }
+    const sponsorsGood = !hasSponsorsField || verifiedSponsors !== null;
     const verified = signed && await verifySignedRegionList(signed, RELAY_URL);
     if (!signed || !verified || verified.serial < this.serial || !current()) {
       if (read) this.rd.invalidate(read);
@@ -1785,8 +1942,8 @@ class RelayRegionStore {
     if (!read && changed) this.rd.narrowOfficial(verified);
     this.pruneStaleForwardedLists();
     this.rememberRegions(verified);
-    // An authenticated view's validator lives only in this login's in-memory grant store.
-    this.etag = isMain && !read ? answer.etag : null;
+    // An authenticated RD view's validator lives only in this login's in-memory grant store.
+    this.etag = isMain && !read && sponsorsGood ? answer.etag : null;
     this.lastListSuccess = this.now();
     this.saveCache();
     this.publish();
@@ -1802,11 +1959,16 @@ class RelayRegionStore {
     pin: string | null,
     ifNoneMatch: string | null,
     read?: RdRead,
+    authToken?: string | null,
   ): Promise<RegionsFetchAnswer | null> {
     const headers: Record<string, string> = { 'Accept': 'application/json' };
     if (read) {
       if (origin !== RELAY_URL || pin !== null || !this.rd.live(read)) return null;
       headers['Authorization'] = 'Bearer ' + read.credential.token;
+    } else if (authToken !== undefined && authToken !== null && authToken.length > 0) {
+      if (origin === RELAY_URL && pin === null) {
+        headers['Authorization'] = 'Bearer ' + authToken;
+      }
     }
     if (ifNoneMatch !== null) {
       headers['If-None-Match'] = ifNoneMatch;
