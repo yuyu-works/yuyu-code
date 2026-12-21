@@ -234,6 +234,7 @@ import {
   withGrokMode,
   type GrokMode,
 } from './grok-access'
+import { isDelegatedTraeEdit } from './trae-access'
 import {
   AGY_PROCESS_LOST_KEY,
   AUTO_MODE,
@@ -1327,15 +1328,17 @@ export class AcpConnection implements AgentConnection {
           }
         }
 
-        // Grok 完全访问模式兜底：主路径已通过 `_x.ai/yolo_mode_changed` 在服务端关闭确认弹窗；
-        // 若旧版 Grok CLI 忽略扩展通知或出现切换竞态仍发来权限请求，遵守 PLUG-7 插件预检后自动放行。
-        if (this.grok && allowOnceId !== null) {
-          const access = this.grokAccess.get(ctx.params.sessionId)
+        if (allowOnceId !== null) {
+          // Older Grok versions may still ask while switching modes.
+          const access = this.grok ? this.grokAccess.get(ctx.params.sessionId) : undefined
           const grokFullAccess =
             access !== undefined &&
             !access.nativeMode &&
             (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
-          if (grokFullAccess && isOwnerDirectTarget(target)) {
+          if (
+            (grokFullAccess && isOwnerDirectTarget(target)) ||
+            isDelegatedTraeEdit(this.hooks.agentId, target, ctx.params.toolCall.kind)
+          ) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
