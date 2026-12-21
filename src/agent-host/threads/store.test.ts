@@ -400,9 +400,9 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   await reader2Ready
   await new Promise((resolve) => setImmediate(resolve))
 
+  let closed = false
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
-    let closed = false
     const closing2 = store2.close().then(() => {
       closed = true
     })
@@ -419,6 +419,9 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
     expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
     expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
   } finally {
+    if (!closed) {
+      await vi.advanceTimersByTimeAsync(1_000).catch(() => {})
+    }
     vi.useRealTimers()
   }
 })
