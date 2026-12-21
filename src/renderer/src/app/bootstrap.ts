@@ -44,6 +44,7 @@ import {
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { initInstances } from '@renderer/stores/instances'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -1042,11 +1043,13 @@ export function bootstrap(): Promise<unknown> {
     })
     initBrowser()
     initDevices()
+    void initInstances()
     void initAccount()
     void initRemoteDataServices()
     if (CLOUD_SYNC) void initConfigSync()
     followWindowTitle()
   }
+  if (isWeb) void initInstances()
   if (isHosted) void initAccount()
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,

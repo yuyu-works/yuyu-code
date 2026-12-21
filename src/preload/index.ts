@@ -267,6 +267,7 @@ const onArtifactNavigated = subscribe('artifact:navigated')
 const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
+const onInstancesChanged = subscribe('instances:changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
@@ -538,6 +539,21 @@ const api: YuyuApi = {
     cancelSignIn: () => invoke('account:cancel-sign-in'),
     signOut: () => invoke('account:sign-out'),
     onChanged: onAccountChanged,
+  },
+  instances: {
+    snapshot: () => invoke('instances:snapshot'),
+    probe: (rawInput) => invoke('instances:probe', rawInput),
+    trustAndAdd: (input) => invoke('instances:trust-and-add', input),
+    switchInstance: (targetId) => invoke('instances:switch', targetId),
+    removeInstance: (instanceId) => invoke('instances:remove', instanceId),
+    signIn: (instanceId) => invoke('instances:sign-in', instanceId),
+    cancelSignIn: (instanceId) => invoke('instances:cancel-sign-in', instanceId),
+    signOut: (instanceId) => invoke('instances:sign-out', instanceId),
+    checkSession: (instanceId) => invoke('instances:check-session', instanceId),
+    previewInvite: (rawLink) => invoke('instances:invite-preview', rawLink),
+    claimInvite: (rawLink) => invoke('instances:invite-claim', rawLink),
+    declineInvite: (rawLink) => invoke('instances:invite-decline', rawLink),
+    onChanged: onInstancesChanged,
   },
   sharing: {
     status: () => invoke('sharing:status'),

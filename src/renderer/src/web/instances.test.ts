@@ -1,0 +1,120 @@
+import { describe, expect, it, vi } from 'vitest'
+import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
+import { ACCOUNT_URL, DOWNLOADS_URL } from '@shared/yuyu/brand'
+import { WebInstanceManager } from './instances'
+
+function memoryStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
+  const map = new Map<string, string>()
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v)
+    },
+    removeItem: (k) => {
+      map.delete(k)
+    },
+  }
+}
+
+describe('WebInstanceManager: storage isolation, policy enforcement, and egress guard', () => {
+  it('isolates per-instance storage and blocks official domains and personal space under company policy', async () => {
+    const store = memoryStorage()
+    const sess = memoryStorage()
+    const networkSpy = vi.fn(async (url: string) => {
+      if (url === 'https://yuyu.corp.example/api/v1/instance') {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            instanceId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+            mode: 'self-hosted',
+            name: 'Corp Web',
+            identityProviders: [
+              { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
+            ],
+            endpoints: {
+              account: 'https://yuyu.corp.example',
+              token: '/api/oauth/token',
+              revoke: '/api/oauth/revoke',
+              me: '/api/v1/me',
+            },
+            minimumClientVersion: '0.2.0',
+            modules: ['account'],
+            egress: 'internal',
+            recovery: 'members-only',
+            policy: {
+              policyVersion: 1,
+              disallowPersonalSpace: true,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === 'https://yuyu.other.example/api/v1/instance') {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            instanceId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+            mode: 'self-hosted',
+            name: 'Other Corp',
+            identityProviders: [
+              { type: 'oidc', issuer: 'https://sso.other.example', start: '/api/auth/oidc/start' },
+            ],
+            endpoints: {
+              account: 'https://yuyu.other.example',
+              token: '/api/oauth/token',
+              revoke: '/api/oauth/revoke',
+              me: '/api/v1/me',
+            },
+            minimumClientVersion: '0.2.0',
+            modules: ['account'],
+            egress: 'internal',
+            recovery: 'members-only',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const manager = new WebInstanceManager({
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      storage: store,
+      sessionStorage: sess,
+      fetcher: networkSpy,
+    })
+
+    const p1 = await manager.probeServer('https://yuyu.corp.example')
+    expect(p1.ok).toBe(true)
+    const add1 = await manager.trustAndAddServer({
+      origin: 'https://yuyu.corp.example',
+      instanceId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      activate: true,
+    })
+    expect(add1.ok).toBe(true)
+
+    // Policy blocks switching back to official personal space.
+    const back = await manager.switchInstance(OFFICIAL_INSTANCE_ID)
+    expect(back.ok).toBe(false)
+    if (!back.ok) expect(back.code).toBe('personal-space-disabled')
+
+    // Private instance blocks requests to official domains before reaching fetcher.
+    const hitsBefore = networkSpy.mock.calls.length
+    await expect(manager.guardedFetch(`${ACCOUNT_URL}/api/v1/me`)).rejects.toThrow()
+    await expect(manager.guardedFetch(`${DOWNLOADS_URL}/sources.json`)).rejects.toThrow()
+    await expect(manager.guardedFetch('https://api.github.com/releases')).rejects.toThrow()
+    expect(networkSpy.mock.calls.length).toBe(hitsBefore)
+
+    // Per-instance cache isolation between Corp Web and Other Corp.
+    manager.writeCache('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'teams', ['CorpOnly'])
+    const p2 = await manager.probeServer('https://yuyu.other.example')
+    expect(p2.ok).toBe(true)
+    await manager.trustAndAddServer({
+      origin: 'https://yuyu.other.example',
+      instanceId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      activate: true,
+    })
+    expect(manager.readCache('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'teams')).toBeNull()
+    expect(manager.readCache('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'teams')).toEqual(['CorpOnly'])
+  })
+})

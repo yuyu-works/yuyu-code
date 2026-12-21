@@ -497,4 +497,25 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     expect(dispatchDownloadedCalled).toBe(1)
     expect(dispatchErrorCalled).toBe(0)
   })
+
+  it('makes zero public update or release-notes requests when publicUpdatesAllowed returns false', async () => {
+    const fetchReleaseNotes = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+      async () => new Response('[]', { status: 200 }),
+    )
+    const updater = new Updater({
+      settings: makeSettings,
+      appState: makeAppState(),
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+      fetchReleaseNotes,
+      publicUpdatesAllowed: () => false,
+    })
+
+    await updater.check()
+    await expect(updater.releaseNotes('0.1.82')).rejects.toThrow(/instance policy/i)
+
+    expect(mockState.autoUpdater!.checkForUpdates).not.toHaveBeenCalled()
+    expect(fetchReleaseNotes).not.toHaveBeenCalled()
+  })
 })

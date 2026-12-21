@@ -114,6 +114,7 @@ import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
+import type { InstanceManager } from './instances'
 import {
   beginDaemonPairing,
   maskedAccount,
@@ -229,6 +230,7 @@ const actionLog = createLogger('action')
 export interface IpcDeps {
   settings: SettingsStore
   account: Account
+  instances?: InstanceManager
   accountBase: string
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
@@ -931,6 +933,7 @@ export async function openSshConfigFile(
 export function registerIpcHandlers({
   settings,
   account,
+  instances,
   accountBase,
   accountFetch,
   agentFolders,
@@ -1496,6 +1499,89 @@ export function registerIpcHandlers({
     return account.status()
   })
   handle('account:sign-out', 0, () => account.signOut())
+
+  const requireInstances = (): InstanceManager => {
+    if (!instances) throw new Error('Instance manager is not available')
+    return instances
+  }
+  const parseInstanceIdArg = (value: unknown): string => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
+      throw new TypeError('Instance id must be a non-empty string')
+    }
+    return value
+  }
+  const parseBoundedStringArg = (value: unknown, label: string, max = 4096): string => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > max) {
+      throw new TypeError(`${label} must be a non-empty string`)
+    }
+    return value
+  }
+  handle('instances:snapshot', 0, () => requireInstances().snapshot())
+  handle('instances:probe', 1, (_, rawInput) =>
+    requireInstances().probeServer(parseBoundedStringArg(rawInput, 'Server input', 8192)),
+  )
+  handle('instances:trust-and-add', 1, (_, rawInput) => {
+    if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+      throw new TypeError('Trust server input must be an object')
+    }
+    const obj = rawInput as Record<string, unknown>
+    const origin = parseBoundedStringArg(obj.origin, 'origin', 2048)
+    const instanceId = parseInstanceIdArg(obj.instanceId)
+    const expectedSha256 =
+      obj.expectedSha256 === undefined
+        ? undefined
+        : parseBoundedStringArg(obj.expectedSha256, 'expectedSha256', 256)
+    const confirmedCertificateChange =
+      obj.confirmedCertificateChange === undefined
+        ? undefined
+        : typeof obj.confirmedCertificateChange === 'boolean'
+          ? obj.confirmedCertificateChange
+          : (() => {
+              throw new TypeError('confirmedCertificateChange must be a boolean')
+            })()
+    const activate =
+      obj.activate === undefined
+        ? undefined
+        : typeof obj.activate === 'boolean'
+          ? obj.activate
+          : (() => {
+              throw new TypeError('activate must be a boolean')
+            })()
+    return requireInstances().trustAndAddServer({
+      origin,
+      instanceId,
+      ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+      ...(confirmedCertificateChange !== undefined ? { confirmedCertificateChange } : {}),
+      ...(activate !== undefined ? { activate } : {}),
+    })
+  })
+  handle('instances:switch', 1, (_, targetId) =>
+    requireInstances().switchInstance(parseInstanceIdArg(targetId)),
+  )
+  handle('instances:remove', 1, (_, instanceId) =>
+    requireInstances().removeInstance(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:sign-in', 1, (_, instanceId) =>
+    requireInstances().signIn(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:cancel-sign-in', 1, (_, instanceId) =>
+    requireInstances().cancelSignIn(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:sign-out', 1, (_, instanceId) =>
+    requireInstances().signOut(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:check-session', 1, (_, instanceId) =>
+    requireInstances().checkSession(parseInstanceIdArg(instanceId)),
+  )
+  handle('instances:invite-preview', 1, (_, rawLink) =>
+    requireInstances().previewInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
+  handle('instances:invite-claim', 1, (_, rawLink) =>
+    requireInstances().claimInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
+  handle('instances:invite-decline', 1, (_, rawLink) =>
+    requireInstances().declineInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
 
   handle('sharing:status', 0, () => sharing.status())
   handle('sharing:refresh', 0, () => sharing.refresh())

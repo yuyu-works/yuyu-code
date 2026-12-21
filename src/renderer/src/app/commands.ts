@@ -24,6 +24,8 @@ import {
   openSettings,
   openSettingsRow,
   openTask,
+  openTeamInvite,
+  openTeamServerAdd,
   openUsage,
   toggleSidebar,
   type SettingsSection,
@@ -97,6 +99,12 @@ export function useAppCommands(): void {
             break
           case 'open-artifacts':
             openArtifacts()
+            break
+          case 'open-team-server-add':
+            openTeamServerAdd({ initialUrl: command.initialUrl })
+            break
+          case 'open-team-invite':
+            openTeamInvite(command.initialLink)
             break
           case 'open-marketplace':
             openMarketplace()

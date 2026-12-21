@@ -73,6 +73,7 @@ import { folderOf, homeStart } from './host-path'
 import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
 import { HOSTED, accountUrl, relayUrl } from './hosted/config'
+import { WebInstanceManager } from './instances'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -288,6 +289,10 @@ function askPath(
 }
 
 export function webApi(link: HostLink, settings: WebSettings, context: WebHostContext): YuyuApi {
+  const instances = new WebInstanceManager({
+    clientVersion: typeof __KETTU_VERSION__ === 'string' ? __KETTU_VERSION__ : '0.0.0',
+    officialAccountOrigin: accountUrl,
+  })
   // The last welcome's, kept while the link reconnects.
   let hostSystem: Platform | null = null
   const webTransferListeners = new Set<(item: RemoteTransferItem) => void>()
@@ -580,6 +585,21 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       cancelSignIn: () => unsupported('sign in to a Yuyu Code account'),
       signOut: () => unsupported('sign in to a Yuyu Code account'),
       onChanged: never,
+    },
+    instances: {
+      snapshot: () => Promise.resolve(instances.snapshot()),
+      probe: (rawInput) => instances.probeServer(rawInput),
+      trustAndAdd: (input) => instances.trustAndAddServer(input),
+      switchInstance: (targetId) => instances.switchInstance(targetId),
+      removeInstance: (instanceId) => instances.removeInstance(instanceId),
+      signIn: (instanceId) => instances.signIn(instanceId),
+      cancelSignIn: (instanceId) => Promise.resolve(instances.cancelSignIn(instanceId)),
+      signOut: (instanceId) => instances.signOut(instanceId),
+      checkSession: (instanceId) => instances.checkSession(instanceId),
+      previewInvite: (rawLink) => instances.previewInvite(rawLink),
+      claimInvite: (rawLink) => instances.claimInvite(rawLink),
+      declineInvite: (rawLink) => instances.declineInvite(rawLink),
+      onChanged: (listener) => instances.onChanged(listener),
     },
     sharing: {
       status: () => admin('sharing.status'),

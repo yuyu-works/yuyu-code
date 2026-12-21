@@ -2,6 +2,11 @@
 
 import type { AppCommand } from '@shared/ipc'
 import {
+  parseServerConfigImport,
+  parseTeamInviteLink,
+  redactTeamInviteUrl,
+} from '@shared/instances'
+import {
   YUYU_URL_SCHEME,
   extractDeepLinkSecrets,
   isYuyuDeepLink,
@@ -97,6 +102,36 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
       }
 
       const safeUrl = redactYuyuDeepLink(rawUrl)
+
+      // Handle `yuyu://server` or `yuyu://server/add?...` company server configuration links.
+      const serverImport = parseServerConfigImport(rawUrl)
+      if (serverImport) {
+        options.log.info('Received company server deep link', {
+          origin: serverImport.origin,
+          hasFingerprint: Boolean(serverImport.fingerprint),
+        })
+        dispatch({ kind: 'open-team-server-add', initialUrl: rawUrl })
+        return true
+      }
+
+      // Handle `yuyu://team/invite?url=https://.../team/invite#<token>` links; redact fragment secret first.
+      const parsedLink = URL.parse(rawUrl)
+      if (parsedLink && parsedLink.hostname.toLowerCase() === 'team') {
+        const path = parsedLink.pathname.replace(/\/+$/, '')
+        if (path === '/invite') {
+          const target = parsedLink.searchParams.get('url') ?? ''
+          const invite = parseTeamInviteLink(target)
+          if (invite) {
+            options.registerSecret(invite.token)
+            options.log.info('Received team invite deep link', {
+              url: redactTeamInviteUrl(target),
+            })
+            dispatch({ kind: 'open-team-invite', initialLink: target })
+            return true
+          }
+        }
+      }
+
       const parsed = parseProviderImportLink(rawUrl)
       if (parsed.ok) {
         options.log.info('Received provider import deep link', {
