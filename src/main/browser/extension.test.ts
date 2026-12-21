@@ -13,6 +13,7 @@ import {
   encodeExtensionFrames,
   packNativeFrame,
 } from './extension-framing'
+import { setLocale } from '../i18n'
 import { ExternalBrowserManager } from './external'
 import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
 import {
@@ -38,7 +39,12 @@ class MockExtensionClient {
   readonly tabs = new Map<number, ExtensionTabRecord>()
   readonly attached = new Set<number>()
   readonly commands: { tabId: number; method: string; params?: Record<string, unknown> }[] = []
-  readonly overlayUpdates: { tabId: number; kind: string }[] = []
+  readonly overlayUpdates: {
+    tabId: number
+    kind: string
+    locale?: string | null
+    agentName?: string
+  }[] = []
   readonly overlayInjecting: { tabId: number; active: boolean }[] = []
   readonly focusedTabs: number[] = []
   readonly closedTabs: number[] = []
@@ -193,6 +199,9 @@ class MockExtensionClient {
       this.overlayUpdates.push({
         tabId,
         kind,
+        locale:
+          typeof params.locale === 'string' || params.locale === null ? params.locale : undefined,
+        agentName: typeof params.agentName === 'string' ? params.agentName : undefined,
       })
       this.protocolLog.push({ method: 'overlay.update', tabId, kind })
       this.send({ type: 'reply', id, ok: true, result: { ok: true } })
@@ -362,6 +371,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
   const cleanups: (() => Promise<void> | void)[] = []
 
   afterEach(async () => {
+    setLocale('en')
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
@@ -454,6 +464,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       external,
       tools,
       views,
+      settings,
       opened,
       onExternalNotice,
       server: external.getExtensionServer(),
@@ -2245,12 +2256,78 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(tools.control('s-legacy').kind).toBe('agent')
     expect(legacyExt.attached.has(55)).toBe(true)
   })
+
+  it('re-syncs active extension overlay locale and localized fallback agentName on lookChanged()', async () => {
+    const h = await setup()
+    const ext = new MockExtensionClient()
+    ext.tabs.set(88, {
+      tabId: 88,
+      windowId: 1,
+      title: 'Docs',
+      url: 'https://example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(h.server.port!, h.server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('chrome-lang', 'Work')
+    await vi.waitFor(() => {
+      expect(h.external.getExtensionServer().listConnections()).toHaveLength(1)
+    })
+
+    h.settings.general.language = 'en'
+    setLocale('en')
+    h.external.setSessionEngine('s-lang', 'extension')
+    await h.external.shareTab('s-lang', 'ext:chrome-lang:88', { makeActive: true })
+    const snap = await h.tools.call(1, 's-lang', 'browser_snapshot', {})
+    expect('result' in snap).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(
+        ext.overlayUpdates.some(
+          (u) => u.kind === 'agent' && u.locale === 'en' && u.agentName === 'Yuyu Code Agent',
+        ),
+      ).toBe(true)
+    })
+
+    const beforeZh = ext.overlayUpdates.length
+    h.settings.general.language = 'zh-CN'
+    setLocale('zh-CN')
+    h.external.lookChanged()
+
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(beforeZh)).toContainEqual(
+        expect.objectContaining({
+          kind: 'agent',
+          locale: 'zh-CN',
+          agentName: '鱼鱼 Code 智能体',
+        }),
+      )
+    })
+
+    const beforeEn = ext.overlayUpdates.length
+    h.settings.general.language = 'en'
+    setLocale('en')
+    h.external.lookChanged()
+
+    await vi.waitFor(() => {
+      expect(ext.overlayUpdates.slice(beforeEn)).toContainEqual(
+        expect.objectContaining({
+          kind: 'agent',
+          locale: 'en',
+          agentName: 'Yuyu Code Agent',
+        }),
+      )
+    })
+  })
 })
 
 describe('ExtensionServer multi-instance socket protection (#5593)', () => {
   const cleanups: (() => Promise<void> | void)[] = []
 
   afterEach(async () => {
+    setLocale('en')
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }

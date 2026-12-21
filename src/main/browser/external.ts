@@ -26,8 +26,10 @@ import {
   type SessionBrowserEngine,
 } from '@shared/browser'
 import type { ControlOutcome, SurfaceControl } from '@shared/control'
+import type { Locale } from '@shared/locale'
 import type { SettingsFile } from '@shared/settings'
 import { NATIVE_MESSAGING_HOST } from '@shared/yuyu/brand'
+import { locale as currentLocale, tForLocale } from '../i18n'
 import {
   detectDesktopBrowsers,
   findActivePort,
@@ -2951,9 +2953,11 @@ export class ExternalBrowserManager {
           : null
     const agentName =
       sid && this.focusedSession?.sessionId === sid
-        ? (this.focusedSession.agentName ?? this.deps.agentLabel?.(sid) ?? 'Yuyu Code Agent')
+        ? (this.focusedSession.agentName ??
+          this.deps.agentLabel?.(sid) ??
+          this.defaultOverlayAgentName())
         : sid
-          ? (this.deps.agentLabel?.(sid) ?? 'Yuyu Code Agent')
+          ? (this.deps.agentLabel?.(sid) ?? this.defaultOverlayAgentName())
           : null
 
     return {
@@ -3458,9 +3462,13 @@ export class ExternalBrowserManager {
     }
   }
 
-  private overlayLocale(): string | null {
+  private overlayLocale(): Locale {
     const lang = this.deps.settings().general.language
-    return lang && lang !== 'system' ? lang : null
+    return lang && lang !== 'system' ? lang : currentLocale()
+  }
+
+  private defaultOverlayAgentName(lng: Locale = this.overlayLocale()): string {
+    return tForLocale(lng)('browser.externalOverlay.defaultAgent')
   }
 
   private overlayTheme(): 'light' | 'dark' | null {
@@ -3468,11 +3476,10 @@ export class ExternalBrowserManager {
     return theme === 'light' || theme === 'dark' ? theme : null
   }
 
-  /** Re-syncs active direct overlays when Kettu's theme or language changes. */
+  /** Re-syncs active direct and extension overlays when Kettu's theme or language changes. */
   lookChanged(): void {
     for (const session of this.sessions.values()) {
-      if (this.engineOf(session.sessionId) !== 'autoconnect') continue
-      if (!session.agentTab || parseExtensionTabId(session.agentTab)) continue
+      if (!session.agentTab || !this.isTabCompatibleWithSession(session, session.agentTab)) continue
       if (this.deps.control(session.sessionId).kind === 'idle') continue
       const target = this.tabTarget(session.agentTab)
       if (target && !target.isDestroyed()) {
@@ -3482,6 +3489,7 @@ export class ExternalBrowserManager {
         })
       }
     }
+    this.syncExtensionStates()
   }
 
   private async syncOverlayForTab(
@@ -3532,7 +3540,7 @@ export class ExternalBrowserManager {
         .request('overlay.update', {
           tabId: target.tabId,
           kind: control.kind,
-          agentName: this.deps.agentLabel?.(sessionId) || 'Yuyu Code Agent',
+          agentName: this.deps.agentLabel?.(sessionId) || this.defaultOverlayAgentName(locale),
           reason: control.kind === 'asks' ? control.ask.reason : null,
           locale,
         })
@@ -3557,7 +3565,7 @@ export class ExternalBrowserManager {
 
     const script = buildExternalOverlayScript({
       kind: control.kind,
-      agentName: this.deps.agentLabel?.(sessionId) || 'Yuyu Code Agent',
+      agentName: this.deps.agentLabel?.(sessionId) || this.defaultOverlayAgentName(locale),
       reason: control.kind === 'asks' ? control.ask.reason : null,
       locale,
       theme,
