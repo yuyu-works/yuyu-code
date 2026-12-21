@@ -39,7 +39,8 @@ concurrency:
 jobs:
   check:
     name: iOS
-    runs-on: macos-latest
+    # The image with the Xcode that release builds use, so what builds for release builds here.
+    runs-on: xcode-27
     timeout-minutes: 45
     defaults:
       run:
@@ -54,35 +55,28 @@ jobs:
           package-manager-cache: false
       - name: Check iOS strings
         run: node tools/yuyu/ios-strings.mjs --check
-      # The Icon Composer app icon and Swift 6.2 package require Xcode 26 or later, which the
-      # macOS 15 image has installed but does not select by default.
-      - name: Select Xcode 26 or later
+      # Release builds use Xcode 27.2. Pick it when the image has it; otherwise pick the newest
+      # stable Xcode 26 or later (the Icon Composer app icon and Swift 6.2 package need 26).
+      - name: Select Xcode
         id: xcode
         run: |
-          major="$(xcodebuild -version 2>/dev/null | awk 'NR == 1 { split($2, v, "."); print v[1] }')"
-          if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt 26 ]; then
+          xcode=/Applications/Xcode_27.2.app
+          if [ ! -d "$xcode" ]; then
             xcode=""
-            prerelease=""
             while IFS= read -r candidate; do
               [ -d "$candidate" ] || continue
               ver="${candidate#/Applications/Xcode_}"
               ver="${ver%.app}"
-              cand_major="${ver%%[^0-9]*}"
-              if [[ "$cand_major" =~ ^[0-9]+$ ]] && [ "$cand_major" -ge 26 ]; then
-                if [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-                  xcode="$candidate"
-                else
-                  prerelease="$candidate"
-                fi
+              if [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "${ver%%.*}" -ge 26 ]; then
+                xcode="$candidate"
               fi
             done < <(printf '%s\n' /Applications/Xcode_*.app | sort -V)
-            xcode="${xcode:-$prerelease}"
-            if [ -z "$xcode" ]; then
-              echo '::error::Xcode 26 or later is not installed on this runner.'
-              exit 1
-            fi
-            sudo xcode-select -s "$xcode"
           fi
+          if [ -z "$xcode" ]; then
+            echo '::error::Xcode 26 or later is not installed on this runner.'
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode"
           xcodebuild -version
       - name: Cache SwiftPM dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
