@@ -57,6 +57,7 @@ jobs:
       # The Icon Composer app icon and Swift 6.2 package require Xcode 26 or later, which the
       # macOS 15 image has installed but does not select by default.
       - name: Select Xcode 26 or later
+        id: xcode
         run: |
           major="$(xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] }')"
           if [ "$major" -lt 26 ]; then
@@ -79,7 +80,9 @@ jobs:
             ios-spm-${{ runner.os }}-
       - name: Test YuyuKit
         run: swift test --package-path apps/ios/Packages/YuyuKit
+      # Run even if YuyuKit tests fail so a single run reports both package and app build issues.
       - name: Build for iOS Simulator
+        if: ${{ !cancelled() && steps.xcode.outcome == 'success' }}
         run: >-
           xcodebuild
           -project apps/ios/YuyuCode.xcodeproj
