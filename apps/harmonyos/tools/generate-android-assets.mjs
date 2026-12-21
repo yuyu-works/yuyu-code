@@ -47,7 +47,7 @@ ${out.join('\n')}
 
 // ---- Agent marks ----
 const marksSrc = readFileSync(join(theme, 'AgentMarkArt.kt'), 'utf8').split(String.fromCharCode(13)).join('')
-const MARKS = { 'claude-code': 'claudeCode', codex: 'codex', copilot: 'copilot', gemini: 'gemini', opencode: 'opencode', pi: 'pi' }
+const MARKS = { 'claude-code': 'claudeCode', codex: 'codex', copilot: 'copilot', deveco: 'deveco', gemini: 'gemini', opencode: 'opencode', pi: 'pi' }
 const INK = { light: '#1F1F1F', dark: '#E9E9EA' }
 const hex = (v) => '#' + v.slice(4, 10)
 for (const [harness, ident] of Object.entries(MARKS)) {
