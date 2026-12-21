@@ -7,11 +7,26 @@ import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { followColorMode, readConfig, readView, startI18n } from './boot'
 
-class ViewerBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false }
+class ViewerBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean; language: string }
+> {
+  override state = { failed: false, language: i18next.language }
+
+  private readonly onLanguageChanged = (language: string): void => {
+    this.setState({ language })
+  }
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true }
+  }
+
+  override componentDidMount(): void {
+    i18next.on('languageChanged', this.onLanguageChanged)
+  }
+
+  override componentWillUnmount(): void {
+    i18next.off('languageChanged', this.onLanguageChanged)
   }
 
   override componentDidCatch(error: unknown): void {
