@@ -39,7 +39,7 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
-import type { SessionSnapshot } from '@shared/thread'
+import type { OlderPage, SessionSnapshot, ThreadEntry } from '@shared/thread'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -744,7 +744,10 @@ export async function readRemoteBotSessionReply(params: {
   }
 }
 
-/** Collects artifact deliverables written during a remote Bot work session. */
+/** Maximum older pages walked when collecting remote work session artifact deliverables. */
+const MAX_REMOTE_SESSION_ARTIFACT_PAGES = 100
+
+/** Collects artifact deliverables written during a remote Bot work session across thread pages. */
 export async function readRemoteBotSessionArtifacts(params: {
   call: BotReadSessionArtifactsRemoteCall
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -753,21 +756,50 @@ export async function readRemoteBotSessionArtifacts(params: {
   const snap = (await callHost(call.hostId, 'sessions.snapshot', {
     sessionId: call.sessionId,
   })) as SessionSnapshot
-  const entries = Array.isArray(snap?.entries) ? snap.entries : []
-  const byId = new Map<string, { artifactId: string; version: number; title: string }>()
-  for (const entry of entries) {
-    if (entry.kind !== 'artifact') continue
-    if (entry.action === 'delete' || entry.version === null) {
-      byId.delete(entry.artifactId)
-      continue
+  const pages: ThreadEntry[][] = [Array.isArray(snap?.entries) ? snap.entries : []]
+  let cursor =
+    typeof snap?.older === 'number' && Number.isSafeInteger(snap.older) && snap.older > 0
+      ? snap.older
+      : null
+  while (cursor !== null && pages.length < MAX_REMOTE_SESSION_ARTIFACT_PAGES) {
+    let page: OlderPage
+    try {
+      page = (await callHost(call.hostId, 'sessions.page', {
+        sessionId: call.sessionId,
+        before: cursor,
+      })) as OlderPage
+    } catch {
+      // Stop paging on older hosts or transient errors while keeping pages already collected.
+      break
     }
-    byId.set(entry.artifactId, {
-      artifactId: entry.artifactId,
-      version: entry.version,
-      title: entry.title,
-    })
+    if (Array.isArray(page?.entries)) pages.push(page.entries)
+    const nextOlder =
+      typeof page?.older === 'number' && Number.isSafeInteger(page.older) && page.older > 0
+        ? page.older
+        : null
+    if (nextOlder === null || nextOlder >= cursor) break
+    cursor = nextOlder
   }
-  if (byId.size === 0) return { ok: true, data: [] }
+
+  // Walk newest-to-oldest so the latest action per artifactId wins (including deletion).
+  const seen = new Set<string>()
+  const latestItems: Array<{ artifactId: string; version: number; title: string }> = []
+  for (const pageEntries of pages) {
+    for (let i = pageEntries.length - 1; i >= 0; i--) {
+      const entry = pageEntries[i]
+      if (!entry || entry.kind !== 'artifact') continue
+      if (seen.has(entry.artifactId)) continue
+      seen.add(entry.artifactId)
+      if (entry.action === 'delete' || entry.version === null) continue
+      latestItems.push({
+        artifactId: entry.artifactId,
+        version: entry.version,
+        title: entry.title,
+      })
+    }
+  }
+  latestItems.reverse()
+  if (latestItems.length === 0) return { ok: true, data: [] }
   const summaries = new Map<string, ArtifactSummary>()
   try {
     const listed = (await callHost(call.hostId, 'artifacts.list', {
@@ -782,7 +814,7 @@ export async function readRemoteBotSessionArtifacts(params: {
     // Older hosts or transient list failures still return basic artifact deliverables from snapshot.
   }
   const deliverables: BotDeliverable[] = []
-  for (const item of byId.values()) {
+  for (const item of latestItems) {
     const summary = summaries.get(item.artifactId)
     if (summary?.deletedAt) continue
     const artifactType: BotDeliverableArtifactType =

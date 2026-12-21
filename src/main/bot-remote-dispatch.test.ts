@@ -1720,4 +1720,114 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(offlineAns).toMatchObject({ ok: false, code: 'offline' })
   })
+
+  it('collects remote session artifacts across older cursor pages while preserving newest action including deletion', async () => {
+    const artEarlier = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E1'
+    const artDeleted = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E2'
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'sessions.snapshot') {
+        return {
+          session: { projectPath: '/remote/long-repo' },
+          older: 5,
+          entries: [
+            {
+              kind: 'artifact',
+              id: 'e-del',
+              artifactId: artDeleted,
+              title: 'Temp Draft',
+              action: 'delete',
+              version: null,
+              writes: 1,
+              after: null,
+            },
+            { kind: 'agent', id: 'e-msg', markdown: 'All done.' },
+          ],
+        }
+      }
+      if (method === 'sessions.page') {
+        const { before } = payload as { before: number }
+        if (before === 5) {
+          return {
+            older: 2,
+            entries: [
+              {
+                kind: 'artifact',
+                id: 'e-upd',
+                artifactId: artEarlier,
+                title: 'Earlier Doc v2',
+                action: 'update',
+                version: 2,
+                writes: 1,
+                after: null,
+              },
+            ],
+          }
+        }
+        if (before === 2) {
+          return {
+            older: null,
+            entries: [
+              {
+                kind: 'artifact',
+                id: 'e-create-1',
+                artifactId: artEarlier,
+                title: 'Earlier Doc v1',
+                action: 'create',
+                version: 1,
+                writes: 1,
+                after: null,
+              },
+              {
+                kind: 'artifact',
+                id: 'e-create-2',
+                artifactId: artDeleted,
+                title: 'Temp Draft',
+                action: 'create',
+                version: 1,
+                writes: 1,
+                after: null,
+              },
+            ],
+          }
+        }
+      }
+      if (method === 'artifacts.list') {
+        return [
+          {
+            id: artEarlier,
+            title: 'Earlier Doc Final',
+            project: '/remote/long-repo',
+            version: 2,
+            canvas: false,
+            type: 'document',
+            deletedAt: null,
+          },
+        ]
+      }
+      return null
+    })
+
+    const collected = await handleBotRemoteCall({
+      call: { kind: 'read_session_artifacts', hostId: HOST_ID, sessionId: 'remote-long-1' },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+
+    expect(collected).toEqual({
+      ok: true,
+      data: [
+        {
+          kind: 'artifact',
+          artifactId: artEarlier,
+          version: 2,
+          title: 'Earlier Doc Final',
+          artifactType: 'document',
+          hostId: HOST_ID,
+          projectPath: '/remote/long-repo',
+        },
+      ],
+    })
+  })
 })

@@ -14,7 +14,14 @@ import {
   type BotRemoteCall,
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { BotReceiptJob, FromSession } from '@shared/thread'
+import {
+  applyPatchInPlace,
+  type BotHandoffEntry,
+  type BotReceiptJob,
+  type FromSession,
+  type SessionView,
+  type ThreadState,
+} from '@shared/thread'
 import { ArtifactStore } from '../artifacts/store'
 import { ArtifactTools } from '../artifacts/tools'
 import { HostError } from '../errors'
@@ -781,5 +788,168 @@ describe('BotDeliverable collection, allowlist, and cross-host read proxy', () =
     } finally {
       await rm(storeDir, { recursive: true, force: true })
     }
+  })
+
+  it('clears deleted deliverables from the bot_handoff thread entry via explicit empty array patch', async () => {
+    const personal = await manager.create({
+      name: 'Personal',
+      handle: 'personal',
+      agentId: 'claude-code',
+    })
+    const specialist = await manager.create({
+      name: 'Temp Bot',
+      handle: 'temp-bot',
+      agentId: 'claude-code',
+    })
+    const personalMain = await manager.sendMain({ botId: personal.id, text: 'Run temp job' })
+    const started = await manager.handoff({
+      sessionId: personalMain.sessionId,
+      botId: specialist.id,
+      text: 'Create then delete a temp artifact.',
+      title: 'Temp Artifact Job',
+    })
+
+    const thread: ThreadState = { session: {} as SessionView, order: [], byId: {} }
+    const entryId = started.entryId
+    const initialEntry: BotHandoffEntry = {
+      kind: 'bot_handoff',
+      id: entryId,
+      botId: specialist.id,
+      botName: specialist.name,
+      botHandle: specialist.handle,
+      botSessionId: started.botSessionId,
+      prompt: 'Create then delete a temp artifact.',
+      status: 'sent',
+      summary: null,
+      after: null,
+    }
+    applyPatchInPlace(thread, { op: 'entry.add', entry: initialEntry })
+
+    const tempArt = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2F9'
+    artifactMetaMap.set(tempArt, {
+      title: 'Temporary Draft',
+      version: 1,
+      artifactType: 'document',
+      projectPath: projectDir,
+    })
+
+    handoffUpdates = []
+    await manager.recordWorkArtifact(started.botSessionId!, {
+      artifactId: tempArt,
+      title: 'Temporary Draft',
+      action: 'create',
+      version: 1,
+    })
+    for (const upd of handoffUpdates) {
+      applyPatchInPlace(thread, { op: 'entry.update', id: upd.entryId, changes: upd.changes })
+    }
+    expect((thread.byId[entryId] as BotHandoffEntry).deliverables).toHaveLength(1)
+
+    handoffUpdates = []
+    await manager.recordWorkArtifact(started.botSessionId!, {
+      artifactId: tempArt,
+      title: 'Temporary Draft',
+      action: 'delete',
+      version: null,
+    })
+    for (const upd of handoffUpdates) {
+      applyPatchInPlace(thread, { op: 'entry.update', id: upd.entryId, changes: upd.changes })
+    }
+    expect((thread.byId[entryId] as BotHandoffEntry).deliverables).toEqual([])
+
+    handoffUpdates = []
+    await manager.onLocalSessionUpdate({
+      sessionId: started.botSessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    for (const upd of handoffUpdates) {
+      applyPatchInPlace(thread, { op: 'entry.update', id: upd.entryId, changes: upd.changes })
+    }
+    const finalRow = thread.byId[entryId] as BotHandoffEntry
+    expect(finalRow.status).toBe('completed')
+    expect(finalRow.deliverables).toEqual([])
+  })
+
+  it('persists reassignedFrom/reassignedTo alongside deliverables across restart', async () => {
+    const personal = await manager.create({
+      name: 'Personal',
+      handle: 'personal',
+      agentId: 'claude-code',
+    })
+    const specialist = await manager.create({
+      name: 'Writer Bot',
+      handle: 'writer',
+      agentId: 'claude-code',
+    })
+    const main = await manager.sendMain({ botId: personal.id, text: 'Draft proposal' })
+    const initial = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Client Proposal',
+      prompt: 'Write the client proposal.',
+      source: { kind: 'main', sessionId: main.sessionId },
+    })
+
+    const reassigned = await manager.reassign({
+      requestId: initial.id,
+      target: { kind: 'bot', botId: specialist.id },
+    })
+    const handoffId = reassigned.handoff!.id
+    const replacementReq = (await manager.list()).requests.find(
+      (r) => r.source.kind === 'handoff' && r.source.handoffId === handoffId,
+    )!
+
+    const artId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2AA'
+    artifactMetaMap.set(artId, {
+      title: 'Final Proposal',
+      version: 1,
+      artifactType: 'document',
+      projectPath: projectDir,
+    })
+    await manager.recordWorkArtifact(replacementReq.sessionId!, {
+      artifactId: artId,
+      title: 'Final Proposal',
+      action: 'create',
+      version: 1,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: replacementReq.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+
+    await manager.dispose()
+    await startManager()
+
+    const list = await manager.list()
+    const reloadedOldReq = list.requests.find((r) => r.id === initial.id)
+    expect(reloadedOldReq?.reassignedTo).toMatchObject({
+      kind: 'bot',
+      botId: specialist.id,
+      handoffId,
+    })
+    const reloadedSpec = list.bots.find((b) => b.id === specialist.id)
+    const reloadedHandoff = reloadedSpec?.handoffs?.find((h) => h.id === handoffId)
+    expect(reloadedHandoff?.reassignedFrom).toMatchObject({
+      kind: 'self',
+      botId: personal.id,
+      requestId: initial.id,
+    })
+    expect(reloadedHandoff?.deliverables).toEqual([
+      {
+        kind: 'artifact',
+        artifactId: artId,
+        version: 1,
+        title: 'Final Proposal',
+        artifactType: 'document',
+        hostId: null,
+        projectPath: projectDir,
+      },
+    ])
   })
 })

@@ -19869,7 +19869,7 @@ export class BotManager {
       status: 'sent',
       summary: null,
       ...(dispatches.length > 0 ? { dispatches } : {}),
-      ...(deliverables.length > 0 ? { deliverables } : {}),
+      deliverables,
     })
   }
 
@@ -19915,7 +19915,7 @@ export class BotManager {
       summary,
       endedAt,
       ...(dispatches.length > 0 ? { dispatches } : {}),
-      ...(deliverables.length > 0 ? { deliverables } : {}),
+      deliverables,
     })
     if (report) await this.reportHandoff(handoff, status, summary, endedAt, handoffFiles)
     this.deps.sessions.refreshRelease?.(handoff.sourceSessionId)
