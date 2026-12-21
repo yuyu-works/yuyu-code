@@ -28,6 +28,7 @@ export class HostSessions {
   private frame: ReturnType<typeof setTimeout> | undefined;
   private updates = new Map<string, LiveSessionUpdate>();
   private readonly slowMonitor: SlowLineMonitor;
+  private probeId: number | undefined;
 
   private readonly send: (message: string, upload?: Uint8Array) => Promise<void>;
   private readonly publish: (update: LiveSessionUpdate) => void;
@@ -41,7 +42,11 @@ export class HostSessions {
     this.cancel = cancel;
     this.wire = new LiveSessions(hostId, hostName);
     this.slowMonitor = new SlowLineMonitor(
-      (): Promise<void> => this.rawCall(this.wire.noProject()).then((): void => {}, (): void => {}),
+      (): Promise<void> => {
+        const request = this.wire.noProject();
+        this.probeId = request.id;
+        return this.rawCall(request).then((): void => {}, (): void => {});
+      },
       (slow: boolean): void => {
         if (onSlowChange !== undefined) onSlowChange(slow);
       },
@@ -52,12 +57,24 @@ export class HostSessions {
     return this.slowMonitor.isSlow;
   }
 
+  setConnected(connected: boolean): void {
+    this.slowMonitor.setConnected(connected);
+    if (!connected) this.cancelProbe();
+  }
+
+  private cancelProbe(): void {
+    if (this.probeId !== undefined) this.cancelRequest(this.probeId);
+  }
+
   call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
     if (!isSlowWatchedMethod(request.method)) {
       return this.rawCall(request, upload);
     }
     const finishSlow = this.slowMonitor.begin();
-    return this.rawCall(request, upload, finishSlow);
+    return this.rawCall(request, upload, (): void => {
+      finishSlow();
+      if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
+    });
   }
 
   private rawCall(
@@ -109,6 +126,10 @@ export class HostSessions {
           call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
         }
       } else call.resolve(update);
+      if (id === this.probeId) {
+        this.probeId = undefined;
+        return;
+      }
     }
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
       const id = update.thread.sessionId;
@@ -150,6 +171,7 @@ export class HostSessions {
     const call = this.calls.get(id);
     if (!call) return;
     clearTimeout(call.timer);
+    if (id === this.probeId) this.probeId = undefined;
     this.wire.failRequest(id, error.message);
     this.calls.delete(id);
     if (call.onSettled !== undefined) call.onSettled();

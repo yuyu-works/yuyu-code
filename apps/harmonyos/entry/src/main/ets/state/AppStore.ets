@@ -9552,6 +9552,7 @@ export class AppStore {
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        this.clients.get(id)?.setConnected(false);
         this.hostConnectionGenByHost.delete(id);
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
@@ -9640,6 +9641,7 @@ export class AppStore {
       this.hostDeviceIds.set(host.id, deviceId);
     }
     client.wire.identify(host.name, deviceId, resumed);
+    client.setConnected(true);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
     }

@@ -361,6 +361,7 @@ export class PendingActionTracker {
  */
 export class SlowLineMonitor {
   private waiting: number = 0;
+  private connected: boolean = true;
   private slow: boolean = false;
   private cycleGen: number = 0;
   private lookTimer: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -399,7 +400,7 @@ export class SlowLineMonitor {
       return (): void => {};
     }
     this.waiting += 1;
-    if (this.waiting === 1) {
+    if (this.connected && this.waiting === 1) {
       this.scheduleLook(this.cycleGen);
     }
     let ended = false;
@@ -415,7 +416,15 @@ export class SlowLineMonitor {
     };
   }
 
-  /** Resets all in-flight watches and immediately clears the slow indicator (e.g. on disconnect). */
+  // HostLink keeps sent actions alive across a transient disconnect.
+  setConnected(connected: boolean): void {
+    if (this.connected === connected || this.disposed) return;
+    this.connected = connected;
+    if (!connected) this.stopWatch();
+    else if (this.waiting > 0) this.scheduleLook(this.cycleGen);
+  }
+
+  /** Resets all in-flight watches when the host client closes. */
   reset(): void {
     this.waiting = 0;
     this.stopWatch();
@@ -497,6 +506,7 @@ export class SlowLineMonitor {
     this.lateProbeGen = gen;
 
     const onProbeSettled = (): void => {
+      if (gen !== this.cycleGen) return;
       if (this.lateProbeGen === gen) {
         this.lateProbeGen = -1;
       }

@@ -350,6 +350,21 @@ export struct SessionDetailPage {
     return this.pending.isShowingSpinner(key);
   }
 
+  private runSessionAction(action: 'cancel' | 'retry'): void {
+    void this.pending.run(
+      action === 'cancel' ? 'stop' : 'retry',
+      async (): Promise<void> => {
+        const ok = await this.store.sessionAction(this.sessionId, action);
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
+
   private handleRetrySession(): void {
     void this.pending.run(
       'retrySession',
@@ -2343,21 +2358,8 @@ export struct SessionDetailPage {
             this.activePrUrl = url;
             this.openSheet('pr');
           },
-          onStop: (): void => {
-            void this.pending.run(
-              'stop',
-              async (): Promise<void> => {
-                const ok = await this.store.sessionAction(this.sessionId, 'cancel');
-                if (!ok) throw new Error('action_failed');
-              },
-              {
-                onError: (err: Error, timedOut: boolean): void => {
-                  showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert-circle', 2.8);
-                },
-              },
-            );
-          },
-          onRetry: (): void => this.handleRetrySession(),
+          onStop: (): void => this.runSessionAction('cancel'),
+          onRetry: (): void => this.runSessionAction('retry'),
           onCopyResumeCommand: (cmd: string): void => {
             this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
           },
