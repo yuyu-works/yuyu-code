@@ -138,6 +138,10 @@ pnpm preview
 
 <p>
   <a href="https://github.com/anzhiyu-c" title="@anzhiyu-c"><img src="https://avatars.githubusercontent.com/u/73864136?v=4&amp;s=96" width="48" height="48" alt="@anzhiyu-c"></a>
+  <a href="https://github.com/shi-gu" title="@shi-gu"><img src="https://avatars.githubusercontent.com/u/208223621?v=4&amp;s=96" width="48" height="48" alt="@shi-gu"></a>
+  <a href="https://github.com/472190362" title="@472190362"><img src="https://avatars.githubusercontent.com/u/142491978?v=4&amp;s=96" width="48" height="48" alt="@472190362"></a>
+  <a href="https://github.com/MoForgt" title="@MoForgt"><img src="https://avatars.githubusercontent.com/u/115863677?v=4&amp;s=96" width="48" height="48" alt="@MoForgt"></a>
+  <a href="https://github.com/niansi-z" title="@niansi-z"><img src="https://avatars.githubusercontent.com/u/44578302?v=4&amp;s=96" width="48" height="48" alt="@niansi-z"></a>
 </p>
 
 <!-- contributors:end -->
