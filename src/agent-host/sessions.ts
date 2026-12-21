@@ -1989,6 +1989,8 @@ interface Live {
    * round handoffs or step reminders), keyed by queued item id.
    */
   kettuQueued: Map<string, YuyuQueuedMeta>
+  /** Further moves and dispatch must see the committed or rolled-back order. */
+  queueMoveWrite?: Promise<boolean>
   /** In-flight steering attempts keyed by queued item id to coordinate removal and delivery. */
   steeringInFlight: Map<
     string,
@@ -29886,6 +29888,8 @@ export class SessionManager {
   ): Promise<{ moved: boolean }> {
     const live = await this.revive(sessionId)
     if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
+    while (live.queueMoveWrite) await live.queueMoveWrite
+    if (!this.isLiveCurrent(sessionId, live) || this.deps.file.readOnly) return { moved: false }
 
     // drainQueue removes its prompt synchronously. Read and replace the queue in the same tick.
     const { queue } = live.thread.session
@@ -29910,8 +29914,29 @@ export class SessionManager {
     this.update(live, { queue: next })
     this.persist(live)
     this.touch(live.id)
-    await this.deps.file.flush()
-    return { moved: true }
+    live.queueMoveWrite = this.deps.file.flushWritten()
+    try {
+      if (await live.queueMoveWrite) return { moved: true }
+
+      // Undo only our move. A prompt may have been sent, added or withdrawn during the write.
+      const current = live.thread.session.queue
+      const item = queue[from]!
+      if (this.isLiveCurrent(sessionId, live) && current.includes(item)) {
+        const restored = current.filter((entry) => entry !== item)
+        const index = restoreQueueIndex(restored, {
+          index: from,
+          beforeId: queue[from + 1]?.id ?? null,
+          afterId: queue[from - 1]?.id ?? null,
+        })
+        restored.splice(index, 0, item)
+        this.update(live, { queue: restored })
+        this.persist(live)
+        this.touch(live.id)
+      }
+      return { moved: false }
+    } finally {
+      delete live.queueMoveWrite
+    }
   }
 
   private armHeldUnqueuedTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
@@ -30052,6 +30077,7 @@ export class SessionManager {
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'promptRequired' | 'cancelled'> {
+    while (live.queueMoveWrite) await live.queueMoveWrite
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
     if (existing && !existing.cancelled) return existing.promise
@@ -30272,6 +30298,7 @@ export class SessionManager {
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'interrupted' | 'queued'> {
+    while (live.queueMoveWrite) await live.queueMoveWrite
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
@@ -30345,6 +30372,10 @@ export class SessionManager {
    * when it is, for the prompt Send now chose.
    */
   private drainQueue(live: Live, chosen = false): void {
+    if (live.queueMoveWrite) {
+      void live.queueMoveWrite.then(() => this.drainQueue(live, chosen))
+      return
+    }
     if (
       this.stopped ||
       !this.isLiveCurrent(live.id, live) ||
@@ -33693,6 +33724,7 @@ export class SessionManager {
    * follow-ups are not trapped behind an open prompt.
    */
   private async drainWaitingQueue(live: Live): Promise<void> {
+    while (live.queueMoveWrite) await live.queueMoveWrite
     if (live.autoSteering || !this.canAutoSteer(live)) return
     const { queue, queuePaused } = live.thread.session
     if (queuePaused || queue.length === 0) return
@@ -43409,6 +43441,10 @@ export class SessionManager {
 
   /** Drains the next waiting turn after a normal turn end, prioritizing user prompts over auto-reports. */
   private drainNextAfterTurn(live: Live): void {
+    if (live.queueMoveWrite) {
+      void live.queueMoveWrite.then(() => this.drainNextAfterTurn(live))
+      return
+    }
     if (this.shouldPrioritizeUserQueueOverInterSession(live)) {
       this.drainQueue(live, false)
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)

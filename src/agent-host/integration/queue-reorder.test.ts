@@ -81,6 +81,38 @@ it('broadcasts queue moves and restores the paused order after restart', async (
   expect(await queueActions(reopened, sessionId).move(c, null)).toEqual({ moved: false })
 }, 30_000)
 
+it('keeps two devices in sync when both move the same message', async ({ onTestFinished }) => {
+  const host = await startTestHost()
+  onTestFinished(() => host.stop())
+  const phone = host.connect({ id: 'phone-1', name: 'Phone' })
+  const laptop = host.connect({ id: 'laptop-1', name: 'Laptop' })
+  const { id } = await phone.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await phone.open(id)
+  await phone.untilStatus(id, 'ready')
+  await laptop.open(id)
+  await phone.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: '/cancel' }],
+  })
+  await phone.untilStatus(id, 'running')
+  const { enqueue, move } = queueActions(phone, id)
+  const a = await enqueue('a')
+  const b = await enqueue('b')
+  const c = await enqueue('c')
+  const results = await Promise.all([move(c, a), queueActions(laptop, id).move(c, b)])
+  expect(results).toEqual([{ moved: true }, { moved: true }])
+  for (const port of [phone, laptop]) {
+    const order = () => port.thread(id).session.queue.map((item) => item.id)
+    await expect.poll(order).toEqual([a, c, b])
+  }
+  const saved = await sessionsFile(host.dir, () => {}).load()
+  const record = saved.sessions.find((s) => s.id === id)
+  expect(record?.queue?.map((item) => item.id)).toEqual([a, c, b])
+}, 20_000)
+
 it('ignores stale and redundant moves in a Bot chat', async ({ onTestFinished }) => {
   const host = await startTestHost()
   onTestFinished(() => host.stop())
