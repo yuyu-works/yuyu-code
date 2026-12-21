@@ -1,10 +1,34 @@
-import { createElement } from 'react'
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
+import type { GitStatus } from '@shared/git'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 
 const useTranslationSpy = vi.fn()
+let hookDriver: { states: unknown[]; index: number } | null = null
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    useState: ((initial: unknown) => {
+      if (!hookDriver) return actual.useState(initial)
+      const driver = hookDriver
+      const slot = driver.index++
+      if (!(slot in driver.states)) {
+        driver.states[slot] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+      }
+      const setState = (next: unknown) => {
+        driver.states[slot] =
+          typeof next === 'function'
+            ? (next as (prev: unknown) => unknown)(driver.states[slot])
+            : next
+      }
+      return [driver.states[slot], setState]
+    }) as typeof actual.useState,
+  }
+})
 
 vi.mock('@renderer/lib/platform', () => ({
   isMac: true,
@@ -22,6 +46,13 @@ vi.mock('react-i18next', async (importOriginal) => {
     ...actual,
     useTranslation: (...args: Parameters<typeof actual.useTranslation>) => {
       useTranslationSpy(...args)
+      if (hookDriver) {
+        const ns = args[0]
+        const fixed = i18n.getFixedT(i18n.language, ns as string | readonly string[] | undefined)
+        return { t: fixed, i18n, ready: true } as unknown as ReturnType<
+          typeof actual.useTranslation
+        >
+      }
       return actual.useTranslation(...args)
     },
   }
@@ -63,10 +94,28 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+function findElement(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child as ReactNode, predicate)
+      if (found) return found
+    }
+    return null
+  }
+  if (!isValidElement(node)) return null
+  const el = node as ReactElement<Record<string, unknown>>
+  if (predicate(el)) return el
+  return findElement(el.props.children as ReactNode, predicate)
+}
+
 describe('language-switch synchronization for window title, board Ago, stores, and legacy canvas', () => {
   const initialLocale = currentLocale()
 
   beforeEach(() => {
+    hookDriver = null
     useTranslationSpy.mockClear()
     hostMock.mockReset()
     hostAtMock.mockReset()
@@ -86,6 +135,7 @@ describe('language-switch synchronization for window title, board Ago, stores, a
   })
 
   afterEach(() => {
+    hookDriver = null
     applyLanguage(initialLocale)
     vi.unstubAllGlobals()
   })
@@ -425,6 +475,92 @@ describe('language-switch synchronization for window title, board Ago, stores, a
     expect(enText).toBe(i18n.t('git:failure.busy', { lng: 'en' }))
     expect(zhText).toBe(i18n.t('git:failure.busy', { lng: 'zh-CN' }))
     expect(enText).not.toBe(zhText)
+  })
+
+  it('shows the localized busy error in NewBranchForm when another Git operation is running', async () => {
+    const { useGitStore } = await import('@renderer/stores/git')
+    const { NewBranchForm } = await import('@renderer/features/git/git-dialogs')
+
+    const repo = '/tmp/repo-new-branch-busy'
+    const status: GitStatus = {
+      projectPath: repo,
+      repo: { root: repo, gitDir: `${repo}/.git` },
+      head: { branch: 'main', oid: 'abcdef1234567890', detached: false },
+      upstream: null,
+      base: null,
+      changes: {
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+        insertions: 0,
+        deletions: 0,
+      },
+      operation: null,
+      commits: [],
+      remote: null,
+      defaultBranch: 'main',
+      push: null,
+      lastFetchedAt: null,
+      updatedAt: Date.now(),
+      stale: false,
+    }
+
+    const submitBusy = async (locale: 'zh-CN' | 'en'): Promise<string> => {
+      applyLanguage(locale)
+      useGitStore.setState({
+        status: { [repo]: status },
+        running: { [repo]: { kind: 'fetch', startedAt: Date.now() } },
+        failed: {},
+      })
+      const onClose = vi.fn()
+      const driver = { states: [] as unknown[], index: 0 }
+      const render = (): ReactElement<Record<string, unknown>> => {
+        driver.index = 0
+        hookDriver = driver
+        try {
+          return NewBranchForm({ status, onClose }) as ReactElement<Record<string, unknown>>
+        } finally {
+          hookDriver = null
+        }
+      }
+
+      const initial = render()
+      const input = findElement(initial, (el) => el.props.id === 'new-branch')
+      expect(input).not.toBeNull()
+      ;(input!.props.onChange as (event: { target: { value: string } }) => void)({
+        target: { value: 'feat/demo' },
+      })
+
+      const filled = render()
+      const preventDefault = vi.fn()
+      ;(filled.props.onSubmit as (event: { preventDefault: () => void }) => void)({
+        preventDefault,
+      })
+      await flushMicrotasks()
+
+      expect(preventDefault).toHaveBeenCalledOnce()
+      expect(onClose).not.toHaveBeenCalled()
+
+      const afterSubmit = render()
+      const failure = findElement(
+        afterSubmit,
+        (el) => typeof el.type === 'function' && el.type.name === 'FailureText',
+      )
+      expect(failure).not.toBeNull()
+      return renderToStaticMarkup(failure!)
+    }
+
+    const zhHtml = await submitBusy('zh-CN')
+    const enHtml = await submitBusy('en')
+
+    const zhBusy = i18n.t('git:failure.busy', { lng: 'zh-CN' })
+    const enBusy = i18n.t('git:failure.busy', { lng: 'en' })
+    expect(zhHtml).toContain(`role="alert"`)
+    expect(zhHtml).toContain(zhBusy)
+    expect(enHtml).toContain(`role="alert"`)
+    expect(enHtml).toContain(enBusy)
+    expect(zhBusy).not.toBe(enBusy)
   })
 
   it('localizes the initial legacy canvas page name on language switch', async () => {

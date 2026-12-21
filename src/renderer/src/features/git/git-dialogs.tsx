@@ -802,7 +802,7 @@ function RemoteLabel({ remote }: { remote: GitRemote }) {
   )
 }
 
-function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => void }) {
+export function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => void }) {
   const { t } = useTranslation(['git', 'common'])
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -822,7 +822,8 @@ function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => 
     )
     setBusy(false)
     if (done) onClose()
-    else setError(useGitStore.getState().failed[status.projectPath]?.log ?? '')
+    else
+      setError(gitFailureText(useGitStore.getState().failed[status.projectPath], t('failure.busy')))
   }
 
   return (
