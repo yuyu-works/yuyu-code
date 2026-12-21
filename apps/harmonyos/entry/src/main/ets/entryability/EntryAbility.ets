@@ -22,7 +22,8 @@ import { accountSession, initializeAccount, observeAccountState, refreshAccount 
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
-import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
+import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
@@ -99,6 +100,7 @@ export default class EntryAbility extends UIAbility {
     });
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
+    this.applyAppPreferredLanguage();
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
     initializeOwnRelayDiscovery(this.context);
@@ -329,12 +331,25 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<AdaptiveWidthTier>(WINDOW_BREAKPOINT_KEY, layout.tier);
   }
 
-  private syncLanguage(): void {
+  private applyAppPreferredLanguage(): void {
     try {
-      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, i18n.System.getSystemLanguage());
+      const pref = loadAppearancePrefs().language;
+      i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref));
     } catch {
-      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, 'zh-Hans');
+      // Ignore on runtimes where setAppPreferredLanguage is unsupported.
     }
+  }
+
+  private syncLanguage(): void {
+    let sysLang = 'zh-Hans';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'zh-Hans';
+    }
+    AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, sysLang);
+    const pref = loadAppearancePrefs().language;
+    themeStore.refreshLanguage(effectiveAppLanguageTag(pref, sysLang));
   }
 
   private syncColorMode(config: Configuration): void {

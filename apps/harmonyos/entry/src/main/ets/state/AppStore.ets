@@ -376,7 +376,16 @@ import {
   parseSkillUpdatesResult,
   parseVersionFilesResult,
 } from '@yuyu/kit';
-import { accountSession, accountTransport, daemonRequests } from './AccountState';
+import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
+import {
+  appStoreFallbackError,
+  AppStoreFallbackErrorKind,
+  effectiveAppLanguageTag,
+  EffectiveAppLanguage,
+  effectiveLocaleTag,
+  preferredSystemLanguageTag,
+} from './LanguagePreferenceSync';
+import { themeStore } from './ThemeStore';
 import {
   listAllAgentProviders,
   listModelProviders,
@@ -1094,6 +1103,10 @@ export class AppStore {
   pairingRequestDismissed: boolean = false;
   newlyPairedHostId: string = '';
   remoteAccessStatusByHost: Record<string, RemoteAccessStatusData> = {};
+  private remoteStatusRawByHost: Map<string, Object> = new Map();
+  private routinesFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
+  private workflowsFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
+  private hostUpdateFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
   remoteAccessSettingsByHost: Record<string, RemoteAccessSettingsData> = {};
   remoteAccessRevision: number = 0;
 
@@ -1334,8 +1347,10 @@ export class AppStore {
       this.usageFeed = new UsageFeed(
         (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
         (state: UsageState): void => { this.usage = state; this.usageLimitsFeed?.setUsed(state.used); },
-        (): UsageCalendar => new UsageCalendar(i18n.getCalendar(i18n.System.getSystemLocale()).getFirstDayOfWeek() - 1,
-          i18n.getTimeZone().getID()));
+        (): UsageCalendar => new UsageCalendar(
+          i18n.getCalendar(this.effectiveUsageLocale()).getFirstDayOfWeek() - 1,
+          i18n.getTimeZone().getID(),
+        ));
     }
     this.usageFeed.open(this.usageHosts(), this.allUsageHosts());
     const limitsFeed = this.ensureUsageLimitsFeed();
@@ -1423,6 +1438,8 @@ export class AppStore {
     if (prefs.language === 'zh-CN' || prefs.language === 'en') {
       this.languagePreference = prefs.language;
     }
+    this.applyPreferredSystemLanguage(this.languagePreference);
+    themeStore.refreshLanguage(this.effectiveAppLanguage());
     const steps = TEXT_SCALE_STEPS.length;
     // Following the system always draws at the neutral step; the fp scale carries the size alone.
     this.textSizeIndex = prefs.textSizeFollowsSystem ? 2 :
@@ -2843,6 +2860,7 @@ export class AppStore {
         this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+        this.routinesFallbackErrorByHost.delete(hostId);
         this.refreshPendingAsks();
       }
     } catch (error) {
@@ -2850,7 +2868,13 @@ export class AppStore {
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         return;
       }
-      const msg = error instanceof Error ? error.message : 'Failed to load routines';
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      const msg = hasMsg ? error.message : this.fallbackError('load_routines');
+      if (hasMsg) {
+        this.routinesFallbackErrorByHost.delete(hostId);
+      } else {
+        this.routinesFallbackErrorByHost.set(hostId, 'load_routines');
+      }
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
   }
@@ -3088,13 +3112,20 @@ export class AppStore {
         this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
         this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+        this.workflowsFallbackErrorByHost.delete(hostId);
       }
     } catch (error) {
       if (this.isMethodUnavailable(error)) {
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
         return;
       }
-      const msg = error instanceof Error ? error.message : 'Failed to load workflows';
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      const msg = hasMsg ? error.message : this.fallbackError('load_workflows');
+      if (hasMsg) {
+        this.workflowsFallbackErrorByHost.delete(hostId);
+      } else {
+        this.workflowsFallbackErrorByHost.set(hostId, 'load_workflows');
+      }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
     }
   }
@@ -3260,13 +3291,113 @@ export class AppStore {
   setLanguagePreference(pref: LanguagePreference): void {
     this.languagePreference = pref;
     writeAppearancePref(APPEARANCE_KEY_LANGUAGE, pref);
+    this.applyPreferredSystemLanguage(pref);
+    this.syncLanguageDerivedState();
+  }
+
+  onSystemLanguageChanged(): void {
+    if (this.languagePreference !== 'system') {
+      return;
+    }
+    this.syncLanguageDerivedState();
+  }
+
+  private syncLanguageDerivedState(): void {
+    const effectiveLang = this.effectiveAppLanguage();
+    accountSession.setLanguage(effectiveLang);
+    if (accountSession.state.status === 'signedIn') {
+      void refreshAccount(effectiveLang);
+    }
+    themeStore.refreshLanguage(effectiveLang);
     this.refreshHostRelayLabels();
+    this.refreshRemoteStatusLabels();
+    this.refreshLocalizedFallbackErrors();
+    this.syncNotificationsNow();
+    this.usageFeed?.tick();
+  }
+
+  private applyPreferredSystemLanguage(pref: LanguagePreference): void {
+    try {
+      i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref));
+    } catch {
+      // Ignore on runtimes where setAppPreferredLanguage is unsupported.
+    }
+  }
+
+  private effectiveAppLanguage(): EffectiveAppLanguage {
+    let sysLang = 'zh-Hans';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'zh-Hans';
+    }
+    return effectiveAppLanguageTag(this.languagePreference, sysLang);
+  }
+
+  private effectiveUsageLocale(): string {
+    let sysLocale = '';
+    try {
+      sysLocale = i18n.System.getSystemLocale();
+    } catch {
+      sysLocale = '';
+    }
+    return effectiveLocaleTag(this.languagePreference, sysLocale);
+  }
+
+  private fallbackError(kind: AppStoreFallbackErrorKind): string {
+    return appStoreFallbackError(kind, this.effectiveAppLanguage());
+  }
+
+  private refreshLocalizedFallbackErrors(): void {
+    const lang = this.effectiveAppLanguage();
+    const staleRoutines: string[] = [];
+    this.routinesFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.routinesErrorByHost[hostId] === undefined) {
+        staleRoutines.push(hostId);
+        return;
+      }
+      this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, appStoreFallbackError(kind, lang));
+    });
+    for (let i = 0; i < staleRoutines.length; i++) {
+      this.routinesFallbackErrorByHost.delete(staleRoutines[i]);
+    }
+    const staleWorkflows: string[] = [];
+    this.workflowsFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.workflowsErrorByHost[hostId] === undefined) {
+        staleWorkflows.push(hostId);
+        return;
+      }
+      this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, appStoreFallbackError(kind, lang));
+    });
+    for (let i = 0; i < staleWorkflows.length; i++) {
+      this.workflowsFallbackErrorByHost.delete(staleWorkflows[i]);
+    }
+    const staleHostUpdates: string[] = [];
+    let updatedHostError = false;
+    this.hostUpdateFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.hostUpdateErrorByHost[hostId] === undefined) {
+        staleHostUpdates.push(hostId);
+        return;
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, appStoreFallbackError(kind, lang));
+      updatedHostError = true;
+    });
+    for (let i = 0; i < staleHostUpdates.length; i++) {
+      this.hostUpdateFallbackErrorByHost.delete(staleHostUpdates[i]);
+    }
+    if (updatedHostError) {
+      this.hostUpdatesRevision++;
+    }
+  }
+
+  private refreshRemoteStatusLabels(): void {
+    this.remoteStatusRawByHost.forEach((raw: Object, hostId: string): void => {
+      this.applyRemoteStatusRaw(hostId, raw);
+    });
   }
 
   private relayLanguage(): string {
-    const language = this.languagePreference === 'system'
-      ? i18n.System.getSystemLanguage() : this.languagePreference;
-    return language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en';
+    return this.effectiveAppLanguage() === 'zh-CN' ? 'zh-cn' : 'en';
   }
 
   private resolveHostRelayIsOwn(host: PairedHost | undefined, origin: string | undefined): boolean {
@@ -4619,7 +4750,7 @@ export class AppStore {
       return snapshot;
     } catch (error) {
       if (this.isMethodUnavailable(error as Error)) return emptySshVaultSnapshot();
-      throw error instanceof Error ? error : new Error('Failed to load SSH vault');
+      throw error instanceof Error ? error : new Error(this.fallbackError('load_ssh_vault'));
     }
   }
 
@@ -5526,7 +5657,7 @@ export class AppStore {
     const slash = primaryFullId.indexOf('/');
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
-      return 'Computer is offline';
+      return this.fallbackError('computer_offline');
     }
     this.clearIssue(sessionId);
     try {
@@ -5555,7 +5686,7 @@ export class AppStore {
               }
               this.issue(sessionId, 'action');
               const fbMsg = (fallbackErr as Error)?.message;
-              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : 'Request failed';
+              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : this.fallbackError('request_failed');
             }
           }
         }
@@ -5563,7 +5694,7 @@ export class AppStore {
       }
       this.issue(sessionId, 'action');
       const msg = (error as Error)?.message;
-      return msg !== undefined && msg.length > 0 ? msg : 'Request failed';
+      return msg !== undefined && msg.length > 0 ? msg : this.fallbackError('request_failed');
     }
   }
 
@@ -6870,6 +7001,10 @@ export class AppStore {
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
     this.remoteAccessStatusByHost = {};
+    this.remoteStatusRawByHost.clear();
+    this.routinesFallbackErrorByHost.clear();
+    this.workflowsFallbackErrorByHost.clear();
+    this.hostUpdateFallbackErrorByHost.clear();
     this.remoteAccessSettingsByHost = {};
     this.cloudEnabledByHost = {};
     this.promptSuggestionsByHost = {};
@@ -7037,6 +7172,7 @@ export class AppStore {
       this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(update.fullRoutines);
       this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
       this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+      this.routinesFallbackErrorByHost.delete(hostId);
       listsDirty = true;
     }
     if (update.routineChanged !== undefined) {
@@ -7056,6 +7192,7 @@ export class AppStore {
       this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(update.workflows);
       this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
       this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+      this.workflowsFallbackErrorByHost.delete(hostId);
     }
     if (update.workflowEntry !== undefined) {
       this.upsertWorkflowLocal(update.workflowEntry);
@@ -8582,6 +8719,9 @@ export class AppStore {
       knownRows,
     );
     if (parsed !== null) {
+      if (raw !== null && raw !== undefined) {
+        this.remoteStatusRawByHost.set(hostId, raw);
+      }
       this.remoteAccessStatusByHost = recordSet(this.remoteAccessStatusByHost, hostId, parsed);
       this.remoteAccessRevision++;
     }
@@ -8620,7 +8760,7 @@ export class AppStore {
     }).catch(captureError);
     await Promise.all([statusTask, settingsTask]);
     if (!loadedAny) {
-      throw firstError ?? new Error('Failed to load remote access');
+      throw firstError ?? new Error(this.fallbackError('load_remote_access'));
     }
   }
 
@@ -9404,6 +9544,10 @@ export class AppStore {
     this.sessionTerminalsByHost = recordDropKey(this.sessionTerminalsByHost, hostId);
     this.sessionDevicesByHost = recordDropKey(this.sessionDevicesByHost, hostId);
     this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, hostId);
+    this.remoteStatusRawByHost.delete(hostId);
+    this.routinesFallbackErrorByHost.delete(hostId);
+    this.workflowsFallbackErrorByHost.delete(hostId);
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.remoteAccessSettingsByHost = recordDropKey(this.remoteAccessSettingsByHost, hostId);
     this.cloudEnabledByHost = recordDropKey(this.cloudEnabledByHost, hostId);
     this.promptSuggestionsByHost = recordDropKey(this.promptSuggestionsByHost, hostId);
@@ -9969,6 +10113,7 @@ export class AppStore {
     if (this.hostUpdateErrorByHost[hostId] !== undefined) {
       this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
     }
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.hostUpdatesRevision++;
 
     // Fleet batch auto-confirmation (never auto-confirms when unsavedFiles > 0)
@@ -10058,11 +10203,18 @@ export class AppStore {
   async checkHostUpdate(hostId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     try {
       const res = await client.call(client.wire.updatesCheck());
       if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Check failed';
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('check_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'check_update');
+      }
       this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
       throw err instanceof Error ? err : new Error(msg);
@@ -10078,11 +10230,19 @@ export class AppStore {
       const res = await client.call(client.wire.updatesDownload());
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, false, Date.now()));
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
       this.hostUpdatesRevision++;
     } catch (err) {
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, err instanceof Error ? err.message : 'Download failed');
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('download_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'download_update');
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
     }
   }
@@ -10096,11 +10256,19 @@ export class AppStore {
       const res = await client.call(client.wire.updatesRestart());
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, true, Date.now()));
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
       this.hostUpdatesRevision++;
     } catch (err) {
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, err instanceof Error ? err.message : 'Restart failed');
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('restart_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'restart_update');
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
     }
   }
@@ -10314,7 +10482,7 @@ export class AppStore {
   async checkHostOwnRelay(hostId: string, url: string, accessKey?: string, pin?: string, insecure?: boolean): Promise<OwnRelayCheck> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.remoteCheckOwnRelay(url, accessKey, pin, insecure));
-    return res.ownRelayCheck ?? { ok: false, error: 'Check failed' };
+    return res.ownRelayCheck ?? { ok: false, error: this.fallbackError('check_failed') };
   }
 
   async useHostOwnRelay(hostId: string, url: string | null, accessKey?: string | null, pin?: string | null, insecure?: boolean): Promise<void> {

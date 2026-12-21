@@ -19,7 +19,6 @@ import {
   parseMarkdown,
   YUYU_HOST,
   YUYU_LICENSE_NOTICE_URL,
-  YUYU_NAME,
   YUYU_REPOSITORY,
   YUYU_REPOSITORY_URL,
   yuyuShownName,
@@ -130,90 +129,90 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     version: '0.1.21',
     date: '2026-12',
     itemsEn: [
-      'Integrated the agentInbox protocol and rebuilt Overview into a three-view workbench (Needs review, Panorama, and Resolved) with blocking-only badge semantics (#160, #178).',
-      'Upgraded Themes with all 121 official value tokens, Format 2 declarative theme options with per-theme offline persistence, expanded palette and 5-scenario notification sound coverage, localized plugin settings, and Check for updates across all installed item detail pages (#175).',
+      'Rebuilt Overview into a three-view workbench (Needs review, Panorama, and Resolved) with badge counts focused on items waiting for your decision.',
+      'Expanded theme customization with full color-token coverage, per-theme options saved offline, five notification sound categories, localized plugin settings, and Check for updates on installed item detail pages.',
     ],
     itemsZh: [
-      '接入 agentInbox 协议并将「总览」重构为「待评审 / 全景 / 已处理」三视角工作台，统一仅统计阻塞项的角标语义（#160、#178）。',
-      '升级主题系统：对齐全部 121 项官方值令牌、支持 Format 2 声明式主题选项与离线持久化、补全调色板与五场景提示音路由、支持插件设置多语言，并为全部已安装详情页新增「检查更新」（#175）。',
+      '将「总览」升级为「待评审 / 全景 / 已处理」三视角工作台，角标仅统计等待你处理的阻塞项。',
+      '升级主题系统：覆盖完整配色体系、支持每个主题独立选项与离线保存、补全五类场景提示音、支持插件设置多语言，并为所有已安装详情页新增「检查更新」。',
     ],
   },
   {
     version: '0.1.20',
     date: '2026-12',
     itemsEn: [
-      'Fixed rendering of inline and display LaTeX formulas, escaped pipes in Markdown tables, and scrolling in tall diagrams (#152).',
-      'You can now choose a model offered by the host before sending the first message in a new Codex session (#150).',
-      'Aligned the composer with messages in split view and rounded the New Session button. Reasoning effort and device names now use the available width. Chinese labels for Routines are consistent across the app (#150).',
+      'Fixed rendering of inline and display LaTeX formulas, escaped pipes in Markdown tables, and scrolling in tall diagrams.',
+      'You can now choose a model offered by the computer before sending the first message in a new Codex session.',
+      'Aligned the composer with messages in split view and rounded the New Session button. Reasoning effort and device names now use the available width, and Chinese labels for Routines are consistent across the app.',
     ],
     itemsZh: [
-      '修复行内和独立成行的 LaTeX 公式显示问题，修正 Markdown 表格中的转义竖线，并支持滚动查看长图表（#152）。',
-      '新建 Codex 会话时，可在发送首条消息前选择主机提供的模型（#150）。',
-      '双栏模式下输入框与消息对齐，「新建会话」按钮改用圆角。思考强度和设备名称有足够空间时会完整显示，「定时任务」译名已统一（#150）。',
+      '修复行内和独立成行的 LaTeX 公式显示问题，修正 Markdown 表格中的转义竖线，并支持滚动查看长图表。',
+      '新建 Codex 会话时，可在发送首条消息前选择电脑提供的模型。',
+      '双栏模式下输入框与消息对齐，「新建会话」按钮改用圆角。思考强度和设备名称在空间充足时会完整显示，「定时任务」译名已统一。',
     ],
   },
   {
     version: '0.1.19',
     date: '2026-12',
     itemsEn: [
-      'Added pluggable memoryBackend provider switching, per-layer routing, uninstall guard, and Bot source indicator (#161).',
+      'Added pluggable memory provider switching, per-layer routing, uninstall protection, and Bot source indicators.',
     ],
     itemsZh: [
-      '新增可插拔 Memory 后端切换、分层路由、卸载保护及 Bot 来源标识（#161）。',
+      '新增可切换记忆后端、分层路由、卸载保护及 Bot 来源标识。',
     ],
   },
   {
     version: '0.1.18',
     date: '2026-12',
     itemsEn: [
-      'Added support for the official relay combined with several self-hosted relays, priority failover, Pairing v5, and isolated credential storage with AssetStoreKit (#155).',
-      'Synced AgentProvidersConfig, added the bound Model API picker, and respected per-agent officialDisabled to hide official models (#153).',
-      'Added online HarmonyOS release update checks, persisted reactive device name edits (#156), and watched host device lists only while shown (#140).',
+      'Added support for combining the official relay with multiple self-hosted relays, priority failover, updated pairing links, and isolated credential storage.',
+      'Added custom model provider bindings in the model picker, respecting per-agent settings that hide official models.',
+      'Added online HarmonyOS update checks, persisted device name edits, and watched connected device lists only while visible.',
     ],
     itemsZh: [
-      '支持官方中继和多个自建中继组合、优先级故障转移、Pairing v5 与基于 AssetStoreKit 的多自建凭据隔离存储（#155）。',
-      '同步 AgentProvidersConfig、新增已绑定模型 API 选择器，并支持按智能体 officialDisabled 隐藏官方模型（#153）。',
-      '支持在线检查 HarmonyOS 新版本、修复设备名称持久化（#156），并改为仅在展示设备列表时监听宿主设备状态（#140）。',
+      '支持官方中继和多个自建中继组合、优先级故障转移、新版配对链接与多自建凭据隔离存储。',
+      '模型选择器支持展示已绑定的自定义模型服务商，并遵守按智能体隐藏官方模型的设置。',
+      '支持在线检查 HarmonyOS 新版本、修复设备名称保存，并改为仅在查看设备列表时监听设备状态。',
     ],
   },
   {
     version: '0.1.17',
     date: '2026-12',
     itemsEn: [
-      'Redesigned Swarm panel with unified member lanes over a shared message board (#147).',
-      'Added ArkTS (.ets) language detection and decorator syntax highlighting (#145).',
-      'Added Yuyu Code theme package support (#135), replaced unsupported mobile content placeholders (#138), and unified tablet & foldable layouts into a single sidebar (#142).',
+      'Redesigned the Swarm panel with unified member lanes over a shared message board.',
+      'Added ArkTS (.ets) language detection and decorator syntax highlighting.',
+      'Added Yuyu Code theme package support, replaced unsupported content placeholders, and unified tablet and foldable layouts into a single sidebar.',
     ],
     itemsZh: [
-      '重做 Swarm 面板，提供成员泳道与共享消息板统一视图（#147）。',
-      '新增 ArkTS（.ets）文件识别与装饰器语法高亮支持（#145）。',
-      '支持加载鱼鱼 Code 主题包（#135）、消除移动端未支持内容占位（#138），并统一平板与折叠屏单侧边栏布局（#142）。',
+      '重做 Swarm 面板，提供成员泳道与共享消息板统一视图。',
+      '新增 ArkTS（.ets）文件识别与装饰器语法高亮支持。',
+      '支持加载鱼鱼 Code 主题包、消除未支持内容占位，并统一平板与折叠屏单侧边栏布局。',
     ],
   },
   {
     version: '0.1.16',
     date: '2026-12',
     itemsEn: [
-      'Support unlimited device quota (maxDevices = null) in account plan display and device limit checks.',
-      'Resolve inherited boolean defaultValue accurately on SessionConfig options.',
+      'Added unlimited device quota support in account plan display and device limit checks.',
+      'Fixed inherited boolean defaults on session configuration options.',
     ],
     itemsZh: [
-      '账号套餐展示与设备数上限检查支持不限设备配额（maxDevices = null）。',
-      '修复 SessionConfig 布尔配置项未正确继承 defaultValue 默认值的问题。',
+      '账号套餐展示与设备数上限检查支持不限设备配额。',
+      '修复会话布尔配置项未正确继承默认值的问题。',
     ],
   },
   {
     version: '0.1.15',
     date: '2026-12',
     itemsEn: [
-      'Aligned Home, block-based New Session, Visual Decision comparison, 13-tile Session Workbench, Swarm, monospace File Editor, Bots A·V profile & single-page settings, and 6-range Usage dashboard with Desktop, iOS, and Android.',
-      'Fixed the floating bottom navigation dock height and RequestBar scroll clearance (#121), added system notification setup and workspace controls (#64), and shipped dynamic Themes, Model Providers, Managed SSH, and Cloud Sync management.',
-      'Added adaptive wide/foldable split layout with localized navigation rail, slide-over sidebar drawer, and floating Workbench card.',
+      'Upgraded Home, block-based New Session, visual decision comparisons, the 13-tile Session Workbench, Swarm, monospace file editor, Bot profile and settings, and the 6-range Usage dashboard.',
+      'Fixed floating bottom navigation dock height and request-bar clearance, added system notification setup and workspace controls, and shipped dynamic Themes, Model Providers, Managed SSH, and Sync management.',
+      'Added adaptive wide and foldable split layouts with a localized navigation rail, slide-over sidebar drawer, and floating Workbench card.',
     ],
     itemsZh: [
-      '全面对齐桌面端、iOS 与 Android 完整高保真体验：首页与分块式新建会话、可视化方案对比、13 磁贴工作台、Swarm、等宽文件编辑器、Bot 资料与单页 8 分区设置及 6 档单行用量仪表盘。',
-      '修复悬浮底栏高度与 RequestBar 遮挡（#121），补齐系统通知引导与工作区管理（#64），新增动态主题库、模型供应商、托管 SSH 与云同步管理。',
-      '新增折叠屏/平板自适应分栏布局，支持中文导航轨、侧滑会话抽屉、零双首页空态与悬浮工作台卡片。',
+      '全面升级首页、分块式新建会话、可视化方案对比、13 磁贴工作台、Swarm、等宽文件编辑器、Bot 资料与单页设置以及 6 档单行用量仪表盘。',
+      '修复悬浮底栏高度与请求栏遮挡，补齐系统通知引导与工作区管理，新增动态主题库、模型服务商、托管 SSH 与同步管理。',
+      '新增折叠屏与平板自适应分栏布局，支持中文导航轨、侧滑会话抽屉与悬浮工作台卡片。',
     ],
   },
   {
@@ -230,27 +229,27 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     version: '0.1.13',
     date: '2026-12',
     itemsEn: [
-      'Added remote file downloads, host file browser, port tunnels, and Cloud & Sync settings.',
-      'Brought Bot v3 navigation, webhook auth modes, MCP tool grants, and Bot work approvals to parity with Desktop.',
-      'Added Marketplace per-server terminal switch, host browser OAuth sign-in, smoother space switching, and hardened socket/WebSocket close handling.',
+      'Added remote file downloads, computer file browser, port tunnels, and Sync settings.',
+      'Upgraded Bots with streamlined navigation, webhook authentication modes, MCP tool grants, and Bot work approvals.',
+      'Added per-server terminal switches in Marketplace, browser OAuth sign-in, smoother space switching, and hardened connection close handling.',
     ],
     itemsZh: [
-      '新增远端文件下载、宿主机文件浏览、端口隧道与云同步设置。',
-      'Bot v3 全面对齐桌面端，支持新版导航、Webhook 多种认证方式、MCP 工具授权与 Bot 工作审批。',
-      '市场新增按服务终端开关、宿主机浏览器 OAuth 登录并优化空间切换动效，同时加固了 Socket 与 WebSocket 断连处理。',
+      '新增远端文件下载、电脑文件浏览、端口隧道与同步设置。',
+      '升级 Bots 体验，支持新版导航、Webhook 多种认证方式、MCP 工具授权与 Bot 工作审批。',
+      '市场新增按服务终端开关、浏览器 OAuth 登录并优化空间切换动效，同时加固了断连处理。',
     ],
   },
   {
     version: '0.1.12',
     date: '2026-12',
     itemsEn: [
-      'Open the sub-session list from a session and start a child on the same computer, project and branch by sending its first message.',
-      'Subagent icons now match the desktop app. Fixed a home screen crash when the last pending request disappears.',
+      'Open the sub-session list from a session and start a child on the same computer, project, and branch by sending its first message.',
+      'Updated subagent icons and fixed a home screen crash when the last pending request disappears.',
       'Page backgrounds now extend behind the bottom navigation bar.',
     ],
     itemsZh: [
       '从会话中打开子会话列表，发送第一条消息即可在同一台电脑、同一项目和分支上创建子会话。',
-      '子智能体图标已与桌面端对齐，修复了最后一条待处理请求消失时首页崩溃的问题。',
+      '更新子智能体图标，并修复最后一条待处理请求消失时首页崩溃的问题。',
       '页面背景现在延伸至底部导航栏下方。',
     ],
   },
@@ -258,21 +257,21 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     version: '0.1.11',
     date: '2026-12',
     itemsEn: [
-      'Replicated the iOS You account card and dedicated Account detail view with profile info, plan badge, credit/relay usage, and account management.',
-      'Fixed Liquid Glass floating bar and capsule sizing across ProjectPage, TabTopBar, and detail views so overlays no longer block headers or push actions off-screen.',
-      'Stabilized HostsView live load updates and overflow menu interactions, separated host selection from settings gear in ComputerPicker, and improved solid button text contrast across 31 views.',
+      'Added the You account card and dedicated Account detail view with profile info, plan badge, credit and relay usage, and account management.',
+      'Fixed floating bar and capsule sizing across project, top bar, and detail views so overlays no longer block headers or push actions off-screen.',
+      'Stabilized live computer load updates and overflow menus, separated computer selection from the settings button, and improved button text contrast across the app.',
     ],
     itemsZh: [
-      '复刻 iOS 版「你」账号卡片与独立账号详情页，完整呈现个人资料、套餐徽章、额度/中继用量与账号管理入口。',
-      '修复项目页、顶部导航栏与详情页的液态玻璃浮层与胶囊尺寸异常，避免遮挡标题或挤出操作按钮。',
-      '优化电脑列表实时负载刷新与更多菜单交互，拆分电脑选择器中的选中行与设置齿轮点击区，并统一提升 31 个页面的实心按钮文字对比度。',
+      '新增「你」账号卡片与独立账号详情页，完整呈现个人资料、套餐徽章、额度与中继用量及账号管理入口。',
+      '修复项目页、顶部导航栏与详情页的悬浮栏和胶囊尺寸异常，避免遮挡标题或挤出操作按钮。',
+      '优化电脑列表实时负载刷新与更多菜单交互，拆分电脑选择器中的选中行与设置按钮点击区，并统一提升全应用实心按钮文字对比度。',
     ],
   },
   {
     version: '0.1.10',
     date: '2026-12',
     itemsEn: [
-      'Rebuilt Marketplace with Discover & Installed spaces, unified item pages, OAuth/bundle/plugin install flows, Your Page, and a 3-step Publish wizard.',
+      'Rebuilt Marketplace with Discover and Installed spaces, unified item pages, OAuth/bundle/plugin install flows, Your Page, and a 3-step Publish wizard.',
       'Added Overview Inbox to answer permissions, questions, and plans in place with batch actions, "It just said" context, and destructive approval styling.',
       'Aligned inter-session and Yuyu Code input cards to the right edge and added Show Bots toggle, Agent detail shortcuts, and account-free self-hosted relay discovery.',
       'Fixed cross-region bare-IP official relay metadata, relay region sheet scrolling, and large attachment UTF-8 decoding.',
@@ -288,43 +287,43 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     version: '0.1.9',
     date: '2026-12',
     itemsEn: [
-      'Unified Usage Token composition five-color palette across Desktop, iOS, Android, and HarmonyOS.',
+      'Updated the Usage token composition chart with a unified five-color palette in light and dark modes.',
       'Tap to copy account email in Agent detail with inline checkmark feedback and toast.',
     ],
     itemsZh: [
-      '用量页 Token 构成统一为四端一致的五色配色方案（浅色与深色主题同步适配）。',
-      '智能体详情页支持点击账号邮箱一键复制，提供图标勾号切换、轻触反馈与提示。',
+      '用量页 Token 构成图升级为统一五色配色方案（浅色与深色模式同步适配）。',
+      '智能体详情页支持点击账号邮箱一键复制，提供勾号反馈与轻提示。',
     ],
   },
   {
     version: '0.1.8',
     date: '2026-12',
     itemsEn: [
-      'Full Bots v2 hub with 12 animated geometric monster avatars, unlimited default limits, and Managed SSH cards.',
-      'Marketplace v2 three-space hub, Host Admin Suite, Git & Files write actions, VT100 Terminal, and Artifacts runtime.',
-      'Host-grouped Home projects, drag reorder, and dual-mode Project list / Expandable tree switching.',
-      'Offline KaTeX inline math, GitHub Alerts, bare inline SVG rendering, unified app version, and sign-out fixes.',
+      'Added Bots hub with 12 animated geometric monster avatars, unlimited default limits, and Managed SSH cards.',
+      'Added three-space Marketplace, computer management suite, Git and file write actions, VT100 Terminal, and interactive Artifacts.',
+      'Added computer-grouped Home projects, drag reorder, and Project list / Expandable tree switching.',
+      'Added offline KaTeX inline math, GitHub Alerts, inline SVG rendering, unified app version display, and sign-out fixes.',
     ],
     itemsZh: [
-      'Bots v2 全量体验：12 款几何小怪动态头像、默认无限制限额、托管 SSH 卡片与完整管理。',
-      '市场 v2 三空间、宿主机管理套件、Git 与文件写操作、VT100 终端与产物运行时。',
-      '首页按电脑分组项目、自定义拖拽排序，支持项目列表与展开树双模式切换。',
-      '离屏 KaTeX 行内公式、GitHub Alerts 与裸 SVG 渲染，并修复应用版本号展示与退出登录确认。',
+      '新增 Bots 中心，提供 12 款几何小怪动态头像、默认无限制限额与托管 SSH 卡片。',
+      '新增三空间市场、电脑管理套件、Git 与文件写操作、VT100 终端与可交互产物视图。',
+      '首页支持按电脑分组项目、自定义拖拽排序，以及项目列表与展开树双模式切换。',
+      '支持离线 KaTeX 行内公式、GitHub 提示块与行内 SVG 渲染，并修复应用版本号展示与退出登录确认。',
     ],
   },
   {
     version: '0.1.7',
     date: '2026-12',
     itemsEn: [
-      'Inline next-message suggestion with quick accept pill and host toggle.',
-      'Floating Liquid Glass plan capsule, waiting-elsewhere back badge, and deferred turn ChangesCard.',
-      'Edit from here, Put back, agent takeover handover, and desktop-aligned message queue.',
-      'Device-local input settings, Used / Left plan-limit display, and 3×3 TurnDots everywhere.',
+      'Added inline next-message suggestions with quick accept pill and per-computer toggle.',
+      'Added floating plan capsule, waiting-elsewhere back badge, and per-turn file change summaries.',
+      'Added Edit from here, Put back, agent handover, and queued message sending.',
+      'Added device-local input settings, Used / Left plan-limit display, and 3×3 animated activity dots.',
     ],
     itemsZh: [
       '空输入框支持下一条消息建议快捷采纳胶囊，并可在电脑详情中开关。',
-      '顶部悬浮液态玻璃计划胶囊、返回键等待角标与每轮改动摘要卡片。',
-      '支持从任意消息重编回退、放回原处、智能体接手与桌面同款排队栈。',
+      '新增顶部悬浮计划胶囊、返回键等待角标与每轮改动摘要卡片。',
+      '支持从任意消息重编回退、放回原处、智能体接手与排队发送。',
       '新增本机输入设置、套餐额度已用/剩余切换，并全面升级为 3×3 九点阵动效。',
     ],
   },
@@ -394,7 +393,7 @@ export struct SettingsPage {
   @StorageLink(APP_UPDATE_STATE_KEY) appUpdate: HarmonyUpdateSnapshot = emptyHarmonyUpdateSnapshot(getAppVersionName());
   @StorageLink(THEME_REVISION_KEY) themeRev: number = 0;
   @StorageLink(THEME_SELECTED_ID_KEY) selectedThemeId: string = KETTU_THEME_BUILTIN_ID;
-  @StorageLink(THEME_SELECTED_NAME_KEY) selectedThemeName: string = YUYU_NAME;
+  @StorageLink(THEME_SELECTED_NAME_KEY) selectedThemeName: string = '';
   @StorageLink(THEME_PINNED_MODE_KEY) themePinnedMode: string = '';
   @StorageLink(THEME_BROKEN_NAME_KEY) themeBrokenName: string = '';
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -669,6 +668,15 @@ export struct SettingsPage {
     return list.split(',')[0].trim();
   }
 
+  private resolvedSelectedThemeName(): string {
+    if (this.selectedThemeId === KETTU_THEME_BUILTIN_ID) {
+      return providersThemesStrings(this.strings.language).themeBuiltinName;
+    }
+    return this.selectedThemeName.length > 0
+      ? this.selectedThemeName
+      : providersThemesStrings(this.strings.language).themeBuiltinName;
+  }
+
   // Android AboutSettingsSubScreen buildDiagnosticsSummary: version & device facts, never secrets.
   private diagnosticsSummary(): string {
     const lines: string[] = [];
@@ -677,7 +685,7 @@ export struct SettingsPage {
     lines.push(`OS: ${deviceInfo.osFullName} (API ${deviceInfo.sdkApiVersion})`);
     lines.push(`ABI: ${this.abi()}`);
     lines.push(`Language: ${this.store.languagePreference} | Appearance: ${this.appearanceKey()}`);
-    lines.push(`Theme: ${this.selectedThemeName} (${this.selectedThemeId}) | Reading font: ${this.readingFont}`);
+    lines.push(`Theme: ${this.resolvedSelectedThemeName()} (${this.selectedThemeId}) | Reading font: ${this.readingFont}`);
     lines.push(`Local mode: ${this.account.status !== 'signedIn'} | Relay enabled: ${this.relaySnapshot.relayOn}`);
     lines.push(`Signed in: ${this.account.status === 'signedIn'}`);
     lines.push(`Paired computers: ${this.store.hosts.length}`);
@@ -1590,8 +1598,8 @@ export struct SettingsPage {
     .width('100%')
     .padding({ top: 10, bottom: 10 });
 
-    // 1.5 Software update card: checks download.kettu.sh/harmonyos/latest.json with
-    // graceful fallback to GitHub Releases (KettuAI/harmonyos) and SemVer comparison.
+    // 1.5 Software update card: checks the HarmonyOS release manifest with
+    // graceful fallback to GitHub Releases (yuyu-works/yuyu-code) and SemVer comparison.
     Column() {
       this.GroupHeader(this.strings.aboutSoftwareUpdate);
       Column() {
@@ -2401,9 +2409,7 @@ export struct SettingsPage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);
 
-          Text(this.selectedThemeName.length > 0
-            ? this.selectedThemeName
-            : providersThemesStrings(this.strings.language).themeBuiltinName)
+          Text(this.resolvedSelectedThemeName())
             .fontSize(scaledFont(YuyuType.body.size, this.store.textSizeIndex))
             .fontColor(this.livePalette().ink3)
             .maxLines(1)
