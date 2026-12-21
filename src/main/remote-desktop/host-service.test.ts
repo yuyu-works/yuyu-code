@@ -963,8 +963,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       otherPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId }),
     ).rejects.toMatchObject({ code: 'forbidden' })
 
-    // Owner requests a fresh keyframe: host immediately replays cached avcC config, clears stale
-    // in-flight gating, and forwards video.requestKeyframe to the plugin.
+    // Owner requests a fresh keyframe: host clears stale in-flight gating and forwards
+    // video.requestKeyframe without eagerly duplicating config before the plugin responds.
     await expect(
       ownerPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId }),
     ).resolves.toEqual({ ok: true })
@@ -973,11 +973,10 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['config', 1],
       ['key', 2],
       ['delta', 3],
-      ['config', 1],
     ])
 
-    // The recovery keyframe delivers immediately (not wedged behind stale seq 2/3) without
-    // duplicating config right after the requestKeyframe replay.
+    // When the plugin emits only a recovery keyframe (no config), host replays cached config once
+    // right before the keyframe.
     emitPkt('key', 30, [0x65, 0x30])
     expect(frames().map((f) => [f.kind, f.seq])).toEqual([
       ['config', 1],
@@ -987,8 +986,22 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['key', 30],
     ])
 
-    // Without an ack since config(1), a subsequent unacked keyframe auto-replays cached config.
-    await ownerPort.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 0 })
+    // When the plugin emits fresh config + keyframe after requestKeyframe, config is sent once.
+    await ownerPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId })
+    emitPkt('config', 39, [0x01, 0x64, 0x00, 0x29, 0xff])
+    emitPkt('key', 40, [0x65, 0x40])
+    expect(frames().map((f) => [f.kind, f.seq])).toEqual([
+      ['config', 1],
+      ['key', 2],
+      ['delta', 3],
+      ['config', 1],
+      ['key', 30],
+      ['config', 39],
+      ['key', 40],
+    ])
+
+    // Without an ack since config(39), a subsequent unacked keyframe auto-replays cached config.
+    await ownerPort.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 30 })
     emitPkt('key', 60, [0x65, 0x60])
     expect(frames().map((f) => [f.kind, f.seq])).toEqual([
       ['config', 1],
@@ -996,7 +1009,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['delta', 3],
       ['config', 1],
       ['key', 30],
-      ['config', 1],
+      ['config', 39],
+      ['key', 40],
+      ['config', 39],
       ['key', 60],
     ])
 
@@ -1009,7 +1024,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['delta', 3],
       ['config', 1],
       ['key', 30],
-      ['config', 1],
+      ['config', 39],
+      ['key', 40],
+      ['config', 39],
       ['key', 60],
       ['key', 90],
     ])
@@ -2186,6 +2203,455 @@ describe('Remote Desktop Data Lane', () => {
 
     offLane()
     await service.dispose()
+  })
+
+  it.each([
+    { mode: 'fresh-config', paused: false, split: 7 },
+    { mode: 'key-only-fallback', paused: false, split: 25 },
+    { mode: 'paused-then-resume', paused: true, split: 25 },
+  ])(
+    'delivers config once when reopening only rd/video for the same viewer ($mode, split: $split)',
+    async ({ mode, paused, split }) => {
+      const bridge = new MockPluginBridge()
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'darwin',
+        getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        bridge,
+      })
+      const viewerId = 'rd_video_reopen'
+      const attach = async (channel: string) => {
+        const chunks: Uint8Array[] = []
+        let close = () => {}
+        let receive: (data: Uint8Array) => void = () => {}
+        await new Promise<void>((resolve, reject) => {
+          service.connectDataLanePort(
+            { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+            channel,
+            { viewerId, mode: 'view' },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') {
+                  if (msg.ok) resolve()
+                  else reject(new Error('Lane rejected'))
+                }
+                if (msg.type === 'lane.data') chunks.push(msg.data)
+              },
+              onMessage: (fn) => {
+                receive = (data) => fn({ type: 'lane.data', data })
+              },
+              onClose: (fn) => {
+                close = fn
+              },
+              close: () => {},
+            },
+          )
+        })
+        const decodePackets = (): RemoteDesktopVideoPacket[] => {
+          const dec = new RemoteDesktopVideoStreamDecoder()
+          const out: RemoteDesktopVideoPacket[] = []
+          for (const chunk of chunks) {
+            const res = dec.push(chunk)
+            expect(res.ok).toBe(true)
+            if (res.ok) out.push(...res.packets)
+          }
+          expect(dec.hasTrailingBytes()).toBe(false)
+          return out
+        }
+        return { chunks, decodePackets, close, receive }
+      }
+      const makeFrame = (kind: RemoteDesktopVideoPacket['kind'], seq: number, displayIndex = 0) =>
+        encodeRemoteDesktopVideoFrame({
+          kind,
+          seq,
+          displayIndex,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          timestampUs: seq * 16_667,
+          width: 1280,
+          height: 720,
+          payload: Uint8Array.of(0x01, 0x64, seq & 0xff, 0x20),
+        })
+
+      try {
+        const control = await attach(REMOTE_DESKTOP_CONTROL_CHANNEL)
+        const first = await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)
+        const handle = bridge.viewerHandles.get(viewerId)!
+        handle.emitVideo(makeFrame('config', 0))
+        handle.emitVideo(makeFrame('key', 1))
+        expect(first.decodePackets().map((p) => [p.kind, p.seq])).toEqual([
+          ['config', 0],
+          ['key', 1],
+        ])
+
+        // Close only rd/video while keeping rd/control open, with a split packet across the gap.
+        first.close()
+        const inFlightDelta = makeFrame('delta', 2)
+        handle.emitVideo(inFlightDelta.subarray(0, split))
+        if (paused) {
+          control.receive(encodeRemoteDesktopControlMessage({ type: 'video.pause', paused: true }))
+        }
+
+        const ctrlStart = handle.sentControls.length
+        const origSend = handle.sendControl
+        handle.sendControl = (msg) => {
+          const sent = origSend(msg)
+          if (msg.type === 'video.pause' && !msg.paused) {
+            handle.emitVideo(inFlightDelta.subarray(split))
+            handle.emitVideo(makeFrame('delta', 3))
+            if (mode !== 'key-only-fallback') {
+              handle.emitVideo(makeFrame('config', 4))
+            }
+            handle.emitVideo(makeFrame('key', 5))
+            handle.emitVideo(makeFrame('delta', 6))
+          }
+          return sent
+        }
+
+        const second = await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)
+        expect(handle.sentControls.slice(ctrlStart)).toEqual(
+          paused ? [] : [{ type: 'video.pause', paused: false }],
+        )
+
+        if (paused) {
+          expect(second.chunks).toEqual([])
+          control.receive(encodeRemoteDesktopControlMessage({ type: 'video.pause', paused: false }))
+          await vi.waitFor(() => expect(second.decodePackets()).toHaveLength(3))
+        }
+
+        const expected =
+          mode === 'key-only-fallback'
+            ? [
+                ['config', 0],
+                ['key', 5],
+                ['delta', 6],
+              ]
+            : [
+                ['config', 4],
+                ['key', 5],
+                ['delta', 6],
+              ]
+        expect(second.decodePackets().map((p) => [p.kind, p.seq])).toEqual(expected)
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
+  it('avoids duplicate config and mid-packet corruption on Data Lane keyframe requests and backpressure', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+
+    const viewerId = 'rd_cfg_integrity'
+    let receiveControl: (data: Uint8Array) => void = () => {}
+    let setBackpressure: (bytes: number) => void = () => {}
+    const videoChunks: Uint8Array[] = []
+
+    const openPort = (channel: string) =>
+      new Promise<void>((resolve, reject) => {
+        service.connectDataLanePort(
+          { deviceId: 'paired-1', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+          channel,
+          { viewerId, mode: 'view' },
+          {
+            send: (msg) => {
+              if (msg.type === 'lane.ack') {
+                if (msg.ok) resolve()
+                else reject(new Error('Lane rejected'))
+              }
+              if (msg.type === 'lane.data' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+                videoChunks.push(msg.data)
+              }
+            },
+            onMessage: (fn) => {
+              if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+                receiveControl = (data) => fn({ type: 'lane.data', data })
+              } else {
+                setBackpressure = (bufferedBytes) =>
+                  fn({ type: 'lane.backpressure', bufferedBytes })
+              }
+            },
+            onClose: () => {},
+            close: () => {},
+          },
+        )
+      })
+
+    const makeFrame = (kind: RemoteDesktopVideoPacket['kind'], seq: number, payloadLen = 8) =>
+      encodeRemoteDesktopVideoFrame({
+        kind,
+        seq,
+        displayIndex: 0,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        timestampUs: seq * 16_667,
+        width: 1920,
+        height: 1080,
+        payload: new Uint8Array(payloadLen).fill(seq & 0xff),
+      })
+
+    const decodeAll = (): RemoteDesktopVideoPacket[] => {
+      const dec = new RemoteDesktopVideoStreamDecoder()
+      const packets: RemoteDesktopVideoPacket[] = []
+      for (const chunk of videoChunks) {
+        const res = dec.push(chunk)
+        expect(res.ok).toBe(true)
+        if (res.ok) packets.push(...res.packets)
+      }
+      expect(dec.hasTrailingBytes()).toBe(false)
+      return packets
+    }
+
+    try {
+      await openPort(REMOTE_DESKTOP_CONTROL_CHANNEL)
+      await openPort(REMOTE_DESKTOP_VIDEO_CHANNEL)
+      const handle = bridge.viewerHandles.get(viewerId)!
+
+      // Initial config + keyframe (whole config so lastConfigPacket is populated before split delta).
+      handle.emitVideo(makeFrame('config', 0, 12))
+      handle.emitVideo(makeFrame('key', 1))
+
+      // Send video.requestKeyframe while a delta packet is halfway through streaming.
+      const splitDelta = makeFrame('delta', 2, 16)
+      handle.emitVideo(splitDelta.subarray(0, 28))
+      receiveControl(encodeRemoteDesktopControlMessage({ type: 'video.requestKeyframe' }))
+      await vi.waitFor(() =>
+        expect(handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' }),
+      )
+      handle.emitVideo(splitDelta.subarray(28))
+
+      // Plugin responds with split-chunk fresh config + keyframe: config must appear once,
+      // framing stays intact, and split config must update lastConfigPacket.
+      const cfg10 = makeFrame('config', 10, 12)
+      handle.emitVideo(cfg10.subarray(0, 26))
+      handle.emitVideo(cfg10.subarray(26))
+      handle.emitVideo(makeFrame('key', 11))
+
+      // Older plugin responds to a second keyframe request with keyframe only: cached config(10)
+      // must replay once right before key(12).
+      receiveControl(encodeRemoteDesktopControlMessage({ type: 'video.requestKeyframe' }))
+      await vi.waitFor(() =>
+        expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(
+          2,
+        ),
+      )
+      handle.emitVideo(makeFrame('key', 12))
+
+      // SCTP backpressure drops delta(13); plugin responds with split config(20) + key(21):
+      // config(20) must be delivered once (not duplicated before key(21)).
+      setBackpressure(REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES + 1)
+      handle.emitVideo(makeFrame('delta', 13))
+      setBackpressure(0)
+      handle.emitVideo(makeFrame('delta', 14))
+      const cfg20 = makeFrame('config', 20, 12)
+      handle.emitVideo(cfg20.subarray(0, 26))
+      handle.emitVideo(cfg20.subarray(26))
+      handle.emitVideo(makeFrame('key', 21))
+
+      expect(decodeAll().map((p) => [p.kind, p.seq])).toEqual([
+        ['config', 0],
+        ['key', 1],
+        ['delta', 2],
+        ['config', 10],
+        ['key', 11],
+        ['config', 10],
+        ['key', 12],
+        ['config', 20],
+        ['key', 21],
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('invalidates stale config on display switch, quality change, and topology change without affecting concurrent viewers', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+
+    const openViewer = async (deviceId: string, viewerId: string, displayIndex: number) => {
+      let receiveControl: (data: Uint8Array) => void = () => {}
+      const openChannel = async (channel: string) => {
+        const chunks: Uint8Array[] = []
+        let close = () => {}
+        await new Promise<void>((resolve, reject) => {
+          service.connectDataLanePort(
+            { deviceId, deviceName: `Viewer ${deviceId}`, via: 'p2p', role: 'owner' },
+            channel,
+            channel === REMOTE_DESKTOP_CONTROL_CHANNEL
+              ? { viewerId, mode: 'view', displayIndex }
+              : { viewerId },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') {
+                  if (msg.ok) resolve()
+                  else reject(new Error('Lane rejected'))
+                }
+                if (msg.type === 'lane.data' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+                  chunks.push(msg.data)
+                }
+              },
+              onMessage: (fn) => {
+                if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+                  receiveControl = (data) => fn({ type: 'lane.data', data })
+                }
+              },
+              onClose: (fn) => {
+                close = fn
+              },
+              close: () => {},
+            },
+          )
+        })
+        const decodePackets = (): RemoteDesktopVideoPacket[] => {
+          const dec = new RemoteDesktopVideoStreamDecoder()
+          const out: RemoteDesktopVideoPacket[] = []
+          for (const chunk of chunks) {
+            const res = dec.push(chunk)
+            expect(res.ok).toBe(true)
+            if (res.ok) out.push(...res.packets)
+          }
+          expect(dec.hasTrailingBytes()).toBe(false)
+          return out
+        }
+        return { chunks, decodePackets, close }
+      }
+      const ctrl = await openChannel(REMOTE_DESKTOP_CONTROL_CHANNEL)
+      const video = await openChannel(REMOTE_DESKTOP_VIDEO_CHANNEL)
+      return {
+        handle: bridge.viewerHandles.get(viewerId)!,
+        video,
+        sendControl: (msg: Record<string, unknown>) =>
+          receiveControl(encodeRemoteDesktopControlMessage(msg)),
+        reopenVideo: () => openChannel(REMOTE_DESKTOP_VIDEO_CHANNEL),
+        closeControl: ctrl.close,
+      }
+    }
+
+    const makeFrame = (kind: RemoteDesktopVideoPacket['kind'], seq: number, displayIndex: number) =>
+      encodeRemoteDesktopVideoFrame({
+        kind,
+        seq,
+        displayIndex,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        timestampUs: seq * 16_667,
+        width: displayIndex === 0 ? 2560 : 5120,
+        height: displayIndex === 0 ? 1440 : 2880,
+        payload: Uint8Array.of(0x01, 0x64, displayIndex, seq & 0xff),
+      })
+
+    try {
+      const v1 = await openViewer('dev-1', 'rd_multi_1', 0)
+      const v2 = await openViewer('dev-2', 'rd_multi_2', 0)
+      const v3 = await openViewer('dev-3', 'rd_multi_3', 1)
+
+      v1.handle.emitVideo(makeFrame('config', 0, 0))
+      v1.handle.emitVideo(makeFrame('key', 1, 0))
+      v2.handle.emitVideo(makeFrame('config', 0, 0))
+      v2.handle.emitVideo(makeFrame('key', 1, 0))
+      v3.handle.emitVideo(makeFrame('config', 0, 1))
+      v3.handle.emitVideo(makeFrame('key', 1, 1))
+
+      // v1 switches to display 1 and reopens only its video stream: Display 0's config must NOT
+      // be replayed, and v1 receives only Display 1's config + key once.
+      v1.sendControl({ type: 'session.selectDisplay', displayIndex: 1 })
+      await vi.waitFor(() =>
+        expect(v1.handle.sentControls).toContainEqual({
+          type: 'session.selectDisplay',
+          displayIndex: 1,
+        }),
+      )
+      v1.video.close()
+      const v1Video2 = await v1.reopenVideo()
+      // A stale keyframe for Display 1 before its fresh config must NOT trigger Display 0 replay.
+      v1.handle.emitVideo(makeFrame('config', 10, 1))
+      v1.handle.emitVideo(makeFrame('key', 11, 1))
+      expect(v1Video2.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 10, 1],
+        ['key', 11, 1],
+      ])
+
+      // v1 changes quality: previous config(10) is invalidated and not replayed before fresh config.
+      v1.sendControl({ type: 'session.setQuality', quality: 'native' })
+      await vi.waitFor(() =>
+        expect(v1.handle.sentControls).toContainEqual({
+          type: 'session.setQuality',
+          quality: 'native',
+        }),
+      )
+      v1.handle.emitVideo(makeFrame('key', 12, 1))
+      v1.handle.emitVideo(makeFrame('config', 13, 1))
+      v1.handle.emitVideo(makeFrame('key', 14, 1))
+      expect(v1Video2.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 10, 1],
+        ['key', 11, 1],
+        ['key', 12, 1],
+        ['config', 13, 1],
+        ['key', 14, 1],
+      ])
+
+      // Display 0 resizes while v2 (Display 0) and v3 (Display 1) stay connected:
+      // v2's cached Display 0 config is invalidated, while v3's Display 1 config remains valid.
+      const resizedDisplays: RemoteDesktopDisplay[] = [
+        { ...TEST_DISPLAYS[0], width: 1920, height: 1080 },
+        { ...TEST_DISPLAYS[1] },
+      ]
+      v1.handle.emitControl({
+        type: 'displays.changed',
+        displays: resizedDisplays,
+        activeDisplayIndex: 1,
+      })
+      v2.sendControl({ type: 'video.requestKeyframe' })
+      v3.sendControl({ type: 'video.requestKeyframe' })
+      await vi.waitFor(() => {
+        expect(v2.handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' })
+        expect(v3.handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' })
+      })
+      // v2 receives a key without config -> old pre-resize config(0) must NOT replay.
+      v2.handle.emitVideo(makeFrame('key', 20, 0))
+      v2.handle.emitVideo(makeFrame('config', 21, 0))
+      v2.handle.emitVideo(makeFrame('key', 22, 0))
+      expect(v2.video.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 0, 0],
+        ['key', 1, 0],
+        ['key', 20, 0],
+        ['config', 21, 0],
+        ['key', 22, 0],
+      ])
+      // v3 (unaffected Display 1) still replays cached config(0) once if plugin omits config.
+      v3.handle.emitVideo(makeFrame('key', 30, 1))
+      expect(v3.video.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 0, 1],
+        ['key', 1, 1],
+        ['config', 0, 1],
+        ['key', 30, 1],
+      ])
+
+      // Full reconnect with a new viewerId gets config once without affecting v2/v3.
+      v1.closeControl()
+      const v1Reconnected = await openViewer('dev-1', 'rd_multi_1_reconnected', 0)
+      v1Reconnected.handle.emitVideo(makeFrame('config', 0, 0))
+      v1Reconnected.handle.emitVideo(makeFrame('key', 1, 0))
+      expect(v1Reconnected.video.decodePackets().map((p) => [p.kind, p.seq])).toEqual([
+        ['config', 0],
+        ['key', 1],
+      ])
+    } finally {
+      await service.dispose()
+    }
   })
 
   it('closes the standalone viewer if its control port disconnects while opening', async () => {
