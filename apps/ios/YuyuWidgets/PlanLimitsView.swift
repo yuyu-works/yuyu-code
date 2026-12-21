@@ -321,8 +321,12 @@ struct LimitCardModel: Identifiable {
     if apart < 3 * 3600 {
       let hours = Int(apart / 3600)
       let mins = Int((apart.truncatingRemainder(dividingBy: 3600)) / 60)
-      if hours > 0 { return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h" }
-      return "\(max(1, mins))m"
+      if hours > 0 {
+        return mins > 0
+          ? String(localized: "\(hours)h \(mins)m")
+          : String(localized: "\(hours)h")
+      }
+      return String(localized: "\(max(1, mins))m")
     }
     if apart < 86_400 {
       return date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
@@ -340,10 +344,10 @@ struct LimitCardModel: Identifiable {
     let apart = date.timeIntervalSince(now)
     if apart <= 0 { return String(localized: "Reset") }
     if apart < 3600 {
-      return "\(max(1, Int(apart / 60)))m"
+      return String(localized: "\(max(1, Int(apart / 60)))m")
     }
     if apart < 86_400 {
-      return "\(max(1, Int((apart / 3600).rounded())))h"
+      return String(localized: "\(max(1, Int((apart / 3600).rounded())))h")
     }
     if apart < 7 * 86_400 {
       return date.formatted(.dateTime.weekday(.abbreviated))

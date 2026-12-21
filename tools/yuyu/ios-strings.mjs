@@ -44,18 +44,18 @@ const MARKET_ZH = new Map([
   ['Since %@', '%@ 加入'],
   ["Couldn't load listings: %@", '无法加载作品，%@'],
   ['Nothing public listed here yet.', '暂时没有公开作品。'],
-  ['All your agents', '你的所有 Agent'],
+  ['All your agents', '你的所有智能体'],
   ['In Kettu', '在鱼鱼 Code 中'],
   ['Prompt instructions only', '仅包含提示词'],
   [
     'Agents read this skill when a task calls for it; no background process runs.',
-    'Agent 会按需读取这个技能，不会启动后台进程。',
+    '智能体会按需读取这个 Skill，不会启动后台进程。',
   ],
   ['No sign-in needed', '无需登录'],
   ['When agents use it', '何时使用'],
   [
     'Your agents automatically load %@ whenever your request matches what it helps with.',
-    '当你的请求符合 %@ 的用途时，Agent 会自动加载它。',
+    '当你的请求符合 %@ 的用途时，智能体会自动加载它。',
   ],
   ['Runs automatically through all steps', '自动执行所有步骤'],
   ['Pauses for your review at %@', '在 %@ 暂停，等你审核'],
@@ -86,7 +86,7 @@ const MARKET_ZH = new Map([
   ['No listings yet', '还没有作品'],
   [
     'Publish a skill, plugin, MCP server, workflow, or theme from %@.',
-    '从 %@ 发布技能、插件、MCP 服务器、工作流或主题。',
+    '从 %@ 发布 Skill、插件、MCP 服务器、工作流或主题。',
   ],
   ['Your listings', '你的作品'],
   ['Only you', '仅自己'],
@@ -95,7 +95,7 @@ const MARKET_ZH = new Map([
     '请选择包含 plugin.json、SKILL.md、workflow.yaml、server.json 或 theme.json 的文件夹。',
   ],
   ['Choose a folder on %@…', '选择 %@ 上的文件夹…'],
-  ['Ask an agent to publish', '请 Agent 帮你发布'],
+  ['Ask an agent to publish', '请智能体帮你发布'],
   ['Other ways', '其他方式'],
   [
     'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, server.json, or theme.json before uploading anything.',
@@ -152,7 +152,7 @@ const MISSING_APP_KEYS = [
   'Imported ^[%lld item](inflect: true) into Kettu.',
   'In Kettu',
   'Kettu already keeps a skill named %@. Replace it or import under a new name?',
-  'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
+  'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, server.json, or theme.json before uploading anything.',
   'Kettu checks again as you go. You can already see and touch the screen; until the runner is signed, %@ can’t read it.',
   'Kettu checks manifests, file paths and accidental secrets before uploading.',
   'Kettu copies these into its own library on %@ so all your agents can share them. Original agent files stay untouched.',
@@ -168,6 +168,25 @@ const MISSING_APP_KEYS = [
   'Update Kettu on the host to download this file.',
   "You don't need an account to browse or install. Sign in to Kettu on %@ to publish your own skills, plugins, MCP servers, or workflows.",
 ]
+
+// Keys superseded by newer upstream source copy; remove them from the main app catalog on sync.
+const STALE_APP_KEYS = [
+  'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
+]
+
+// iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
+const OWN_IOS_EN = new Map([
+  ['Official Relay (Pro)', 'Official Relay'],
+  [
+    'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',
+    'Prefers the official relay on this %@ and falls back automatically if unavailable.',
+  ],
+  ['As kettu:%@', 'As yuyu:%@'],
+  [
+    "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+    "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
+  ],
+])
 
 // brand-text.ts's rules, with the addresses of brand.ts and the relay's program.
 const WORD = /(?<![\w/\\@#.-])Kettu(?![\w/\\]|-[A-Z])/g
@@ -446,9 +465,14 @@ function brandEntry(key, entry, chinese) {
   for (const [language, value] of Object.entries(localizations)) {
     brandValues(value, language.startsWith('zh'))
   }
-  const english = brand(key)
-  if (!localizations.en && english !== key) {
-    localizations.en = { stringUnit: { state: 'translated', value: english } }
+  const iosEnglish = OWN_IOS_EN.get(key)
+  if (iosEnglish) {
+    localizations.en = { stringUnit: { state: 'translated', value: iosEnglish } }
+  } else {
+    const english = brand(key)
+    if (!localizations.en && english !== key) {
+      localizations.en = { stringUnit: { state: 'translated', value: english } }
+    }
   }
   if (chinese) {
     localizations['zh-Hans'] = { stringUnit: { state: 'translated', value: chinese } }
@@ -472,6 +496,12 @@ export function brandCatalogs({ check = false } = {}) {
       throw new Error(`${path} is not laid out as Xcode writes it; open it in Xcode once`)
     }
     if (path === 'YuyuCode/Resources/Localizable.xcstrings') {
+      for (const key of STALE_APP_KEYS) {
+        if (key in catalog.strings) {
+          delete catalog.strings[key]
+          changed++
+        }
+      }
       for (const key of MISSING_APP_KEYS) catalog.strings[key] ??= {}
       for (const [key, value] of MARKET_ZH) {
         const entry = (catalog.strings[key] ??= {})

@@ -154,7 +154,7 @@ struct SessionExportSheet: View {
   }
 
   private func writeTempMarkdownFile() -> URL? {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kettu-export", isDirectory: true)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuyu-export", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let fileURL = dir.appendingPathComponent(filename)
     do {
@@ -165,6 +165,12 @@ struct SessionExportSheet: View {
     }
   }
 
+  private static func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  }
+
   /// Builds a clean Markdown transcript excluding thinking blocks and raw tool outputs.
   @MainActor
   static func buildMarkdown(model: SessionModel, title: String) -> String {
@@ -172,19 +178,19 @@ struct SessionExportSheet: View {
     lines.append("# \(title)")
     lines.append("")
     let agentName = model.agentName
-    lines.append("- Agent: \(agentName)")
+    lines.append("- \(yuyuText("Agent: \(agentName)"))")
     if let modelName = model.config.first(where: { $0.category == .model })?.valueName, !modelName.isEmpty {
-      lines.append("- Model: \(modelName)")
+      lines.append("- \(yuyuText("Model: \(modelName)"))")
     }
     if let projectPath = model.projectPath, model.summary?.scratch != true {
-      lines.append("- Project: \(model.host.projectName(projectPath))")
+      lines.append("- \(yuyuText("Project: \(model.host.projectName(projectPath))"))")
     }
     if let createdAt = model.session?.createdAt ?? model.summary?.createdAt {
       let started = Date(timeIntervalSince1970: createdAt / 1000).formatted(date: .abbreviated, time: .shortened)
-      lines.append("- Started: \(started)")
+      lines.append("- \(yuyuText("Started: \(started)"))")
     }
     let exported = Date.now.formatted(date: .abbreviated, time: .shortened)
-    lines.append("- Exported: \(exported)")
+    lines.append("- \(yuyuText("Exported: \(exported)"))")
     lines.append("")
     lines.append("---")
 
@@ -195,7 +201,7 @@ struct SessionExportSheet: View {
         let body = user.content.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { continue }
         lines.append("")
-        lines.append("## You")
+        lines.append("## \(String(localized: "You"))")
         lines.append("")
         lines.append(body)
 
@@ -211,16 +217,16 @@ struct SessionExportSheet: View {
         let title = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { continue }
         lines.append("")
-        lines.append("> Tool: `\(title)`")
+        lines.append("> \(yuyuText("Tool: `\(title)`"))")
 
       case .decision(let decision):
         lines.append("")
         if let answer = decision.answer, answer.kind == .pick,
           let opt = decision.options.first(where: { $0.id == answer.optionId })
         {
-          lines.append("> Decision: \(decision.title) — Picked \(opt.label)")
+          lines.append("> \(yuyuText("Decision: \(decision.title) — Picked \(opt.label)"))")
         } else {
-          lines.append("> Decision: \(decision.title)")
+          lines.append("> \(yuyuText("Decision: \(decision.title)"))")
         }
 
       default:

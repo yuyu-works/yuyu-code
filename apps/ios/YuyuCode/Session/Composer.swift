@@ -752,7 +752,10 @@ struct ComposerArea: View {
       }
       let trimmed = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
       if !trimmed.isEmpty {
-        model.draft = "First summarize the earlier conversation concisely, then handle this request:\n\n" + trimmed
+        let prefix = String(
+          localized: "First summarize the earlier conversation concisely, then handle this request:\n\n",
+          table: "Yuyu", bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+        model.draft = prefix + trimmed
       }
     }
     model.send(runningMode: runningSendMode)

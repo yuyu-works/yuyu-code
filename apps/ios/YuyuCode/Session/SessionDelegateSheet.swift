@@ -437,6 +437,12 @@ struct SessionDelegateSheet: View {
     }
   }
 
+  private static func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  }
+
   /// Summarizes the current session title, branch, and recent turns into an editable handoff prompt.
   @MainActor
   static func buildCarriedContext(model: SessionModel) -> String {
@@ -445,8 +451,8 @@ struct SessionDelegateSheet: View {
     let project = model.projectPath.map { model.host.projectName($0) }
     var lead: [String] = []
     if let title, !title.isEmpty { lead.append(title) }
-    if let project, !project.isEmpty { lead.append("in \(project)") }
-    if let branch = model.summary?.branch, !branch.isEmpty { lead.append("on \(branch)") }
+    if let project, !project.isEmpty { lead.append(yuyuText("In project \(project)")) }
+    if let branch = model.summary?.branch, !branch.isEmpty { lead.append(yuyuText("On branch \(branch)")) }
     if !lead.isEmpty { parts.append(lead.joined(separator: " ") + ".") }
 
     let recentUsers = model.entries.compactMap { entry -> String? in
@@ -464,10 +470,11 @@ struct SessionDelegateSheet: View {
     }.first
 
     if let lastUser = recentUsers.last {
-      parts.append("Latest request: \(String(lastUser.prefix(280)))")
+      let text = String(lastUser.prefix(280))
+      parts.append(yuyuText("Latest request: \(text)"))
     }
     if let lastReply {
-      parts.append("Latest progress: \(lastReply)")
+      parts.append(yuyuText("Latest progress: \(lastReply)"))
     }
     return parts.joined(separator: "\n\n")
   }

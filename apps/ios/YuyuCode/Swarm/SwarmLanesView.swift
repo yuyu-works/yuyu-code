@@ -605,13 +605,19 @@ struct SwarmLanesView: View {
 
   static func formatMinutes(_ ms: Double) -> String {
     let m = max(0, Int((ms / SwarmTimeline.minuteMs).rounded()))
-    if m < 60 { return "\(m)m" }
+    if m < 60 {
+      return Duration.seconds(m * 60).formatted(.units(allowed: [.minutes], width: .narrow))
+    }
     let h = m / 60
     let remM = m % 60
-    if h < 24 { return remM > 0 ? "\(h)h \(remM)m" : "\(h)h" }
+    if h < 24 {
+      return Duration.seconds(m * 60).formatted(
+        .units(allowed: remM > 0 ? [.hours, .minutes] : [.hours], width: .narrow))
+    }
     let d = h / 24
     let remH = h % 24
-    return remH > 0 ? "\(d)d \(remH)h" : "\(d)d"
+    return Duration.seconds((d * 24 + remH) * 3600).formatted(
+      .units(allowed: remH > 0 ? [.days, .hours] : [.days], width: .narrow))
   }
 }
 

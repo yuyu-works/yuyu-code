@@ -136,6 +136,37 @@ struct PermissionCard: View {
 
   private var risk: PermissionRisk { tool.effectivePermissionRisk }
 
+  private static func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  }
+
+  private static func localizedOptionTitle(_ option: PendingPermission.Option, fallback: String) -> String {
+    switch option.id {
+    case kettuAllowBotMcpOptionId:
+      String(localized: "Always allow for this Bot")
+    case kettuAllowSessionOptionId:
+      String(localized: "Always allow in this session")
+    case "allow_for_session", "allow_permissions_session":
+      String(localized: "Allow for this session")
+    case "allow_permissions_turn":
+      yuyuText("Allow for this turn")
+    case "decline", "reject_permissions":
+      yuyuText("Deny, and keep going")
+    case "cancel":
+      yuyuText("Deny, and say what to do instead")
+    case "exit-plan-auto":
+      String(localized: "Auto")
+    case "exit-plan-accept-edits":
+      String(localized: "Accept edits")
+    case "exit-plan-default":
+      String(localized: "Ask before edits")
+    default:
+      fallback
+    }
+  }
+
   /// The agent's options as the three answers; options of other kinds each get their own.
   /// Destructive permissions drop Always allow and style Allow once as an outlined danger action.
   private var answers: [AnswerButtons.Answer] {
@@ -144,28 +175,33 @@ struct PermissionCard: View {
     let deny = options.first { !$0.kind.allows }
     let once = options.first { $0.kind == .allowOnce }
     let always = destructive ? nil : options.first { $0.kind == .allowAlways }
-    func localizedAllowLabel(_ option: PendingPermission.Option, fallback: String) -> String {
-      if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
-      if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
-      return fallback
-    }
+    let hasMultipleRejects = options.filter { !$0.kind.allows }.count > 1
     var answers: [AnswerButtons.Answer] = []
-    if let deny { answers.append(.init(id: deny.id, title: String(localized: "Deny"), look: .deny)) }
+    if let deny {
+      let denyTitle =
+        hasMultipleRejects
+        ? Self.localizedOptionTitle(deny, fallback: String(localized: "Deny"))
+        : String(localized: "Deny")
+      answers.append(.init(id: deny.id, title: denyTitle, look: .deny))
+    }
     let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
     for option in options where !shown.contains(option.id) {
       if destructive && option.kind == .allowAlways { continue }
-      let title = localizedAllowLabel(option, fallback: option.name)
+      let title = Self.localizedOptionTitle(option, fallback: option.name)
       answers.append(.init(id: option.id, title: title, look: option.kind.allows ? .always : .deny))
     }
     if let always {
       answers.append(
         .init(
-          id: always.id, title: localizedAllowLabel(always, fallback: String(localized: "Always allow")), look: .always
+          id: always.id, title: Self.localizedOptionTitle(always, fallback: String(localized: "Always allow")),
+          look: .always
         ))
     }
     if let once {
       answers.append(
-        .init(id: once.id, title: String(localized: "Allow once"), look: destructive ? .destructiveAllow : .allow))
+        .init(
+          id: once.id, title: Self.localizedOptionTitle(once, fallback: String(localized: "Allow once")),
+          look: destructive ? .destructiveAllow : .allow))
     }
     return answers
   }

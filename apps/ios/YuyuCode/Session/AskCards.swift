@@ -506,6 +506,40 @@ struct PlanApprovalCard: View {
       .accessibilityAction(named: Text("Open the plan")) { full = true }
   }
 
+  private static func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  }
+
+  private static func localizedOptionName(_ option: PendingPermission.Option) -> String {
+    switch option.id {
+    case "exit-plan-auto":
+      String(localized: "Auto")
+    case "exit-plan-accept-edits":
+      String(localized: "Accept edits")
+    case "exit-plan-default":
+      String(localized: "Ask before edits")
+    case "reject" where option.note == true:
+      yuyuText("Keep planning")
+    default:
+      option.name
+    }
+  }
+
+  private static func localizedOptionDescription(_ option: PendingPermission.Option) -> String? {
+    switch option.id {
+    case "exit-plan-auto":
+      yuyuText("Claude handles permission decisions")
+    case "exit-plan-accept-edits":
+      yuyuText("Edits files freely; still asks before commands")
+    case "exit-plan-default":
+      yuyuText("Asks before it changes a file or runs a command")
+    default:
+      option.description
+    }
+  }
+
   /// A mode to start building in: its radio circle, its name and one line on what it does.
   private func modeRow(_ option: PendingPermission.Option) -> some View {
     let selected = !keepsPlanning && chosen?.id == option.id
@@ -516,12 +550,12 @@ struct PlanApprovalCard: View {
     } label: {
       HStack(spacing: 9) {
         ChoiceMark(on: selected)
-        Text(option.name)
+        Text(Self.localizedOptionName(option))
           .threadFont(14.5, selected ? .medium : .regular, relativeTo: .subheadline)
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
           .layoutPriority(1)
-        if let description = option.description {
+        if let description = Self.localizedOptionDescription(option) {
           Text(description).threadFont(12.5, relativeTo: .footnote).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer(minLength: 0)
@@ -550,9 +584,10 @@ struct PlanApprovalCard: View {
 
   /// What the button does: switches to a mode, or keeps planning with the note.
   private func footnote(_ option: PendingPermission.Option) -> String {
-    option.note == true
+    let name = Self.localizedOptionName(option)
+    return option.note == true
       ? String(localized: "\(model.agentName) stays in plan mode with your feedback.")
-      : String(localized: "\(model.agentName) leaves plan mode and starts in \(option.name).")
+      : String(localized: "\(model.agentName) leaves plan mode and starts in \(name).")
   }
 
   private func send() {

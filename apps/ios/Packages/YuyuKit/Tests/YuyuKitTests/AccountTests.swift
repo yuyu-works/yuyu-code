@@ -483,6 +483,30 @@ struct AccountSetup {
     }
   }
 
+  @Test func sendsAcceptLanguageWhenSubmittingProblemReport() async throws {
+    let seenHeaders = Mutex<[String?]>([])
+    let service = AccountService(fetch: { request in
+      seenHeaders.withLock { $0.append(request.value(forHTTPHeaderField: "Accept-Language")) }
+      return (
+        Data(#"{"id":"KR-7ZQ4MX"}"#.utf8),
+        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      )
+    })
+
+    _ = try await service.submitReport(
+      "test", bundle: Data(), description: "test", version: "1", platform: "ios", language: "zh-CN")
+    _ = try await service.submitReport(
+      "test", bundle: Data(), description: "test", version: "1", platform: "ios", language: "en")
+    _ = try await service.submitReport(
+      "test", bundle: Data(), description: "test", version: "1", platform: "ios")
+
+    let headers = seenHeaders.withLock { $0 }
+    #expect(headers.count == 3)
+    #expect(headers[0] == "zh-CN")
+    #expect(headers[1] == "en")
+    #expect(headers[2] == AccountService.defaultLanguage)
+  }
+
   @Test func sendsAProblemReportOfThisDeviceWithTheAccount() async throws {
     let setup = AccountSetup()
     let account = await setup.signedIn()

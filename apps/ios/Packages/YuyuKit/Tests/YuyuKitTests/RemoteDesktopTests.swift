@@ -297,6 +297,64 @@ private final class RemoteDesktopStubChannel: HostChannel {
       notice == .notice(viewerId: "v-1", code: .uipiBlocked, rawCode: "uipi_blocked", message: "Elevated window active")
     )
 
+    let asleepNotice = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice",
+      "viewerId": "v-1",
+      "code": "display_asleep",
+      "message": "Host display is asleep and could not be woken.",
+    ])
+    #expect(
+      asleepNotice
+        == .notice(
+          viewerId: "v-1", code: .displayAsleep, rawCode: "display_asleep",
+          message: "Host display is asleep and could not be woken.")
+    )
+
+    let noDisplayNotice = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice",
+      "viewerId": "v-1",
+      "code": "no_active_display",
+      "message": "No active display is available on the host computer.",
+    ])
+    #expect(
+      noDisplayNotice
+        == .notice(
+          viewerId: "v-1", code: .noActiveDisplay, rawCode: "no_active_display",
+          message: "No active display is available on the host computer.")
+    )
+
+    let unknownNotice = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice",
+      "viewerId": "v-1",
+      "code": "future_notice",
+      "message": "Custom host warning",
+    ])
+    #expect(
+      unknownNotice
+        == .notice(viewerId: "v-1", code: .unknown, rawCode: "future_notice", message: "Custom host warning")
+    )
+
+    #expect(
+      RemoteDesktopHostToViewerControl(json: [
+        "type": "notice",
+        "code": "display_asleep",
+        "message": "Host display is asleep and could not be woken.",
+      ])
+        == .notice(
+          code: .displayAsleep, rawCode: "display_asleep",
+          message: "Host display is asleep and could not be woken.")
+    )
+    #expect(
+      RemoteDesktopHostToViewerControl(json: [
+        "type": "notice",
+        "code": "no_active_display",
+        "message": "No active display is available on the host computer.",
+      ])
+        == .notice(
+          code: .noActiveDisplay, rawCode: "no_active_display",
+          message: "No active display is available on the host computer.")
+    )
+
     let closed = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.closed",
       "viewerId": "v-1",

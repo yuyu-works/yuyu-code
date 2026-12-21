@@ -103,7 +103,7 @@ public enum Sample {
   /// The command the waiting session asks to run.
   static var pending: JSONValue {
     [
-      "kind": "tool", "id": .string(command), "title": "Run pnpm test streak", "toolKind": "execute",
+      "kind": "tool", "id": .string(command), "title": .string(t("Run pnpm test streak")), "toolKind": "execute",
       "status": "pending", "content": [], "locations": [], "permissionResult": nil, "rawInput": "pnpm test streak",
       "description": .string(t("Runs the streak tests, the midnight case included.")),
       "permission": [

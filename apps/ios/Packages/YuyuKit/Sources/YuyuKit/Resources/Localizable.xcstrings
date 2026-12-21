@@ -646,6 +646,56 @@
           }
         }
       }
+    },
+    "Run pnpm test streak": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行 pnpm test streak"
+          }
+        }
+      }
+    },
+    "Cached theme snapshot could not be read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取缓存的主题快照。"
+          }
+        }
+      }
+    },
+    "Could not reach %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接到 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "%@ answered %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 返回了状态码 %2$lld"
+          }
+        }
+      }
+    },
+    "%@ gave an answer %@ cannot read": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 返回了%2$@无法读取的响应"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

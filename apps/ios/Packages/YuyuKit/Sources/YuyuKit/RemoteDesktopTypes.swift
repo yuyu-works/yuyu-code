@@ -652,6 +652,8 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case uipiBlocked = "uipi_blocked"
   case permissionLost = "permission_lost"
   case encoderFallback = "encoder_fallback"
+  case displayAsleep = "display_asleep"
+  case noActiveDisplay = "no_active_display"
   case unknown
 }
 

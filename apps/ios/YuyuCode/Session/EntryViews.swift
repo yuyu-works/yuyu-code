@@ -847,6 +847,21 @@ struct NoticeCard: View {
   /// not send this cause get the info icon.
   private var paused: Bool { entry.cause == "reports_paused" }
 
+  /// Known built-in generic turn failure headings that should follow this device's shown language.
+  private static let genericTurnFailedTitles: Set<String> = ["The turn failed", "本轮对话失败"]
+
+  private var localizedTitle: String {
+    if entry.severity == .error,
+      entry.cause == "turn_failed" || entry.cause == nil,
+      Self.genericTurnFailedTitles.contains(entry.title)
+    {
+      return String(
+        localized: "The turn failed", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+    }
+    return entry.title
+  }
+
   /// A failure, drawn on the red card; a warning or information is a quiet box.
   private var failure: Bool { entry.severity == .error || entry.cause != nil }
 
@@ -857,7 +872,7 @@ struct NoticeCard: View {
           .padding(.top, 1)
           .accessibilityHidden(true)
       } content: {
-        Text(entry.title)
+        Text(localizedTitle)
           .threadFont(15.5, .medium, relativeTo: .callout)
           .foregroundStyle(Palette.threadInk)
           .fixedSize(horizontal: false, vertical: true)
@@ -885,7 +900,7 @@ struct NoticeCard: View {
           .padding(.top, 1)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 1) {
-          Text(entry.title)
+          Text(localizedTitle)
             .threadFont(15.5, .medium, relativeTo: .callout)
             .foregroundStyle(Palette.threadInk)
             .fixedSize(horizontal: false, vertical: true)
