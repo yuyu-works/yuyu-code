@@ -21,6 +21,15 @@ extension HostClient {
     try await call("attachments.held", ["ids": .array(ids.map(JSONValue.string))])
   }
 
+  /// The bytes of a draft attachment kept on the host, by its id.
+  public func readAttachment(_ id: String) async throws -> (mimeType: String, bytes: Data) {
+    let result = try await channel.request("attachments.read", ["id": .string(id)])
+    guard let mimeType = result["mimeType"]?.stringValue, let bytes = result["bytes"]?.bytesValue else {
+      throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
+    }
+    return (mimeType, bytes)
+  }
+
   /// The bytes the thread keeps for a sent image or pasted text, by their hash.
   public func blob(_ sessionId: String, hash: String) async throws -> (mimeType: String, bytes: Data) {
     let result = try await channel.request("sessions.blob", ["sessionId": .string(sessionId), "hash": .string(hash)])
