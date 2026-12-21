@@ -672,14 +672,25 @@ struct Index {
   }
 
   // Light status-bar glyphs over dark grounds, dark ones over light grounds.
+  private statusBarWindow?: window.Window;
+  private statusBarDark?: boolean;
+  private statusBarRevision: number = 0;
+
   syncStatusBar(): void {
     const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
     if (win === undefined) return;
     const dark = this.isDark();
+    // The store watcher also fires for unrelated host traffic. Avoid redundant window IPC.
+    if (this.statusBarWindow === win && this.statusBarDark === dark) return;
+    this.statusBarWindow = win;
+    this.statusBarDark = dark;
+    const revision = ++this.statusBarRevision;
     void win.setWindowSystemBarProperties({
       statusBarContentColor: dark ? '#FFFFFF' : '#000000',
       navigationBarContentColor: dark ? '#FFFFFF' : '#000000',
-    }).catch(() => {});
+    }).catch(() => {
+      if (this.statusBarRevision === revision) this.statusBarWindow = undefined;
+    });
   }
 
   onBackPress(): boolean {
