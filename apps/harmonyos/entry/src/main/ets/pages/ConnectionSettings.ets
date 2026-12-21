@@ -22,7 +22,7 @@ import {
   sanitizeOfficialRegionLabel,
 } from '@yuyu/kit';
 import type { HostSummary } from '@yuyu/kit';
-import { desktopStrings } from '../theme/RemoteDesktopStrings';
+import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import {
   emptyRelaySnapshot,
