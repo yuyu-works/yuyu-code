@@ -113,6 +113,9 @@ export const SESSION_SCOPE_FEATURE = 'session-scope'
 /** A host advertising this in welcome.features accepts sessions.moveQueued. */
 export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 
+/** The host accepts an explicit botFullAccess choice on Bot routines. */
+export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
+
 /**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
  * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
