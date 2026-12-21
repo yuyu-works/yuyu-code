@@ -152,7 +152,7 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:newCode', '更换访问密码'],
   // Localized zh-CN fixes for untranslated upstream entries and missing placeholders.
   ['entry/src/main/ets/theme/BotStrings.ets:zh:agentLabel', '智能体'],
-  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '标识名'],
+  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '代号'],
   [
     'entry/src/main/ets/theme/BotV2Strings.ets:zh:roleDeliveryFooter',
     '如需让 {name} 自动推送、提 PR 或合并，请在 ROLE.md 中写明 # Delivery 规则。',

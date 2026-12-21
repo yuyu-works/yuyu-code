@@ -75,6 +75,7 @@ export default class EntryAbility extends UIAbility {
   private deepLinkSeq: number = 0;
   private demoSeq: number = 0;
   private foldListenerRegistered: boolean = false;
+  private isForeground: boolean = false;
   private readonly onFoldStatusChange = (status: display.FoldStatus): void => {
     this.publishFoldStatus(status);
     if (this.mainWindow !== undefined) {
@@ -131,6 +132,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    this.isForeground = true;
     this.syncNetwork();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     inlineMathStore.retryRetainedFailures();
@@ -142,6 +144,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    this.isForeground = false;
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, false);
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
     securityLock.onBackground();
@@ -149,7 +152,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
-    if (shouldTrimAvatarMemoryOnLevel(level)) {
+    if (shouldTrimAvatarMemoryOnLevel(level, this.isForeground)) {
       accountAvatarStore.clearMemory();
       botAvatarImageStore.clearMemory();
     }

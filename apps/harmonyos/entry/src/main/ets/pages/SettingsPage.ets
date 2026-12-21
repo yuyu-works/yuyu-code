@@ -1222,7 +1222,7 @@ export struct SettingsPage {
     return `${Math.max(2, size * 100 / Math.max(total, 1))}%`;
   }
 
-  private clearStoragePart(part: StoragePart): void {
+  private async clearStoragePart(part: StoragePart): Promise<void> {
     if (this.storageClearing.length > 0 || this.storagePartSize(part) <= 0) return;
     this.storageClearing = part;
     try {
@@ -1235,14 +1235,14 @@ export struct SettingsPage {
         removeFolder(artifactCacheRoot());
       } else {
         removeFolder(linkIconCacheRoot());
-        accountAvatarStore.clearCache();
-        botAvatarImageStore.clearCache();
+        await Promise.all([accountAvatarStore.clearCache(), botAvatarImageStore.clearCache()]);
       }
     } catch {
       this.toast(this.strings.storageClearFailed);
+    } finally {
+      this.measureStorage();
+      this.storageClearing = '';
     }
-    this.measureStorage();
-    this.storageClearing = '';
   }
 
   @Builder
@@ -1371,7 +1371,7 @@ export struct SettingsPage {
         .borderRadius(8)
         .backgroundColor(this.palette.subtle)
         .onClick(() => {
-          this.clearStoragePart(part);
+          void this.clearStoragePart(part);
         });
     }
     .width('100%')
