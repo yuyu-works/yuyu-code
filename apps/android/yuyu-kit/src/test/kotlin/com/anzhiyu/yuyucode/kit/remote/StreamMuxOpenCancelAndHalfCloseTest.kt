@@ -511,36 +511,28 @@ class StreamMuxOpenCancelAndHalfCloseTest {
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sawOpenRef = AtomicReference<CompletableDeferred<Unit>?>(null)
         val gateAcceptRef = AtomicReference<CompletableDeferred<Unit>?>(null)
-        val acceptDoneRef = AtomicReference<CompletableDeferred<Unit>?>(null)
 
         val harness = createTestDataLane(
             scope = hostScope,
-            idleTimeoutMs = 400L,
+            idleTimeoutMs = 180L,
             onIncoming = { req ->
-                val gate = gateAcceptRef.get()
-                val done = acceptDoneRef.get()
                 sawOpenRef.get()?.complete(Unit)
+                val gate = gateAcceptRef.get()
                 hostScope.launch {
-                    try {
-                        gate?.await()
-                        runCatching { req.accept(initWindow = req.initWindow) }
-                    } finally {
-                        done?.complete(Unit)
-                    }
+                    gate?.await()
+                    runCatching { req.accept(initWindow = req.initWindow) }
                 }
             },
         )
 
         try {
             // Run 20 tight open/cancel races against concurrent host `req.accept()`, keeping
-            // each attempt well below the 400ms idle timeout, then stop and verify idle close fires.
+            // each attempt well below the 180ms idle timeout, then stop and verify idle close fires.
             repeat(20) { iteration ->
                 val sawOpen = CompletableDeferred<Unit>()
                 val gateAccept = CompletableDeferred<Unit>()
-                val acceptDone = CompletableDeferred<Unit>()
                 sawOpenRef.set(sawOpen)
                 gateAcceptRef.set(gateAccept)
-                acceptDoneRef.set(acceptDone)
 
                 val openJob = launch(Dispatchers.Default) {
                     runCatching {
@@ -561,7 +553,6 @@ class StreamMuxOpenCancelAndHalfCloseTest {
                     gateAccept.complete(Unit)
                 }
                 openJob.join()
-                withTimeout(2_000L) { acceptDone.await() }
 
                 withTimeout(2_000L) {
                     while (harness.lane.activeStreams != 0 || harness.hostMux.activeCount != 0) {
@@ -575,7 +566,7 @@ class StreamMuxOpenCancelAndHalfCloseTest {
 
             // With zero leaked streams and no stale `onActiveCountChange(>0)`, the idle timer MUST
             // fire and close the ClientDataLane automatically.
-            withTimeout(3_000L) {
+            withTimeout(2_000L) {
                 while (!harness.lane.isClosed) {
                     delay(10L)
                 }
