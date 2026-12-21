@@ -55,6 +55,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/bots/avatar-picks.test.ts',
   'src/renderer/src/features/bots/yuyu/felt-queue.test.ts',
   'src/renderer/src/features/bots/yuyu/press.test.ts',
+  'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
 ])
