@@ -1665,10 +1665,10 @@
       "addCustomHint": "仅作用于这个智能体，本机回环地址始终保持直连。"
     },
     "claudeSettings": {
-      "auto": "Auto",
+      "auto": "自动",
       "compact": {
         "name": "自动压缩窗口",
-        "description": "对话累积到多少 token 时，Claude Code 开始压缩它。可以给所有模型设一个，也可以给某个模型另设。Auto 由 Claude Code 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
+        "description": "对话累积到多少 token 时，Claude Code 开始压缩它。可以给所有模型设一个，也可以给某个模型另设。「自动」由 Claude Code 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "all": "所有模型",
         "sameAsAll": "跟随所有模型",
         "add": "添加模型",
@@ -1679,7 +1679,7 @@
       },
       "cache": {
         "name": "Prompt cache 时长",
-        "description": "Claude Code 让对话的 prompt cache 保持多久。Auto：订阅账号在限额内用 1 小时，API key 和云服务商用 5 分钟；1 小时的缓存写入收费更高。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
+        "description": "Claude Code 让对话的 prompt cache 保持多久。「自动」：订阅账号在限额内用 1 小时，API key 和云服务商用 5 分钟；1 小时的缓存写入收费更高。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "5m": "5 分钟",
         "1h": "1 小时"
       }
@@ -1688,10 +1688,10 @@
       "name": "自动压缩",
       "catalog": "智能体的 Harness 什么时候自己压缩对话，按它自己设置的单位。",
       "description": {
-        "window": "{{harness}} 按多大的上下文（token）工作，快到时压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
-        "trigger": "对话累积到多少 token 时，{{harness}} 开始压缩它。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
-        "percent": "上下文窗口用到多少时，{{harness}} 开始压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
-        "reserve": "{{harness}} 在上下文窗口里留出多少 token 不用，剩下的不够时就压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。"
+        "window": "{{harness}} 按多大的上下文（token）工作，快到时压缩对话。「自动」由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
+        "trigger": "对话累积到多少 token 时，{{harness}} 开始压缩它。「自动」由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
+        "percent": "上下文窗口用到多少时，{{harness}} 开始压缩对话。「自动」由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
+        "reserve": "{{harness}} 在上下文窗口里留出多少 token 不用，剩下的不够时就压缩对话。「自动」由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。"
       },
       "perModel": "可以给所有模型设一个，也可以给某个模型另设。",
       "range": "范围是 {{min}} 到 {{max}}",
@@ -4426,7 +4426,7 @@
       "none": "没有和“{{query}}”匹配的记忆"
     },
     "loadMore": "加载更多",
-    "showMore": "再显示 {{count}} 条"
+    "showMore_other": "再显示 {{count}} 条"
   },
   "devices": {
     "groups": {
@@ -5486,7 +5486,7 @@
         "description": "开启后，即使是多机独立副本模式的远端 Bot 也仅保留云端加密备份，不自动在本机创建本地副本，需要时可手动接管。"
       },
       "remoteBotBackups": {
-        "name": "来自其他电脑的 {{count}} 个 Bot 云端备份",
+        "name_other": "来自其他电脑的 {{count}} 个 Bot 云端备份",
         "description": "已加密备份且未在本机重复创建副本；当原主电脑离线或退役时，可随时一键接管到本机。",
         "takeoverAction": "接管 {{name}}（{{host}}）",
         "otherHost": "其他电脑",
