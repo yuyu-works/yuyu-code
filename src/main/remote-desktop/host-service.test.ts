@@ -2188,6 +2188,105 @@ describe('Remote Desktop Data Lane', () => {
     await service.dispose()
   })
 
+  it.each([
+    { paused: false, split: 7 },
+    { paused: false, split: 25 },
+    { paused: true, split: 25 },
+  ])(
+    'recovers a reopened standalone video lane (paused: $paused, split: $split)',
+    async ({ paused, split }) => {
+      const bridge = new MockPluginBridge()
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'darwin',
+        getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        bridge,
+      })
+      const viewerId = 'rd_reopen'
+      const attach = async (channel: string) => {
+        const frames: Uint8Array[] = []
+        let close = () => {}
+        let receive: (data: Uint8Array) => void = () => {}
+        await new Promise<void>((resolve, reject) => {
+          service.connectDataLanePort(
+            { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+            channel,
+            { viewerId, mode: 'view' },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') {
+                  if (msg.ok) resolve()
+                  else reject(new Error('Lane rejected'))
+                }
+                if (msg.type === 'lane.data') frames.push(msg.data)
+              },
+              onMessage: (fn) => {
+                receive = (data) => fn({ type: 'lane.data', data })
+              },
+              onClose: (fn) => {
+                close = fn
+              },
+              close: () => {},
+            },
+          )
+        })
+        return { frames, close, receive }
+      }
+      const frame = (kind: RemoteDesktopVideoPacket['kind'], seq: number) =>
+        encodeRemoteDesktopVideoFrame({
+          kind,
+          seq,
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          timestampUs: seq * 16667,
+          width: 800,
+          height: 600,
+          payload: Uint8Array.of(10, 20, 30),
+        })
+      try {
+        const control = await attach(REMOTE_DESKTOP_CONTROL_CHANNEL)
+        const first = await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)
+        const handle = bridge.viewerHandles.get(viewerId)!
+        handle.emitVideo(frame('config', 0))
+        handle.emitVideo(frame('key', 1))
+        first.close()
+        // The encoder stops once the disconnected viewer can no longer acknowledge frames.
+        const delta = frame('delta', 2)
+        handle.emitVideo(delta.subarray(0, split))
+        if (paused)
+          control.receive(encodeRemoteDesktopControlMessage({ type: 'video.pause', paused }))
+        const start = handle.sentControls.length
+        const send = handle.sendControl
+        handle.sendControl = (msg) => {
+          const sent = send(msg)
+          if (msg.type === 'video.pause' && !msg.paused) {
+            handle.emitVideo(delta.subarray(split))
+            handle.emitVideo(frame('delta', 3))
+            handle.emitVideo(frame('config', 4))
+            handle.emitVideo(frame('key', 5))
+          }
+          return sent
+        }
+        const second = await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)
+        expect(handle.sentControls.slice(start)).toEqual(
+          paused ? [] : [{ type: 'video.pause', paused: false }],
+        )
+        if (paused) {
+          expect(second.frames).toEqual([])
+          control.receive(encodeRemoteDesktopControlMessage({ type: 'video.pause', paused: false }))
+          await vi.waitFor(() => expect(second.frames.length).toBe(2))
+        }
+        expect(second.frames.map((data) => decodeRemoteDesktopVideoFrame(data)?.seq)).toEqual([
+          4, 5,
+        ])
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
   it('closes the standalone viewer if its control port disconnects while opening', async () => {
     const bridge = new MockPluginBridge()
     const service = new RemoteDesktopHostService({
