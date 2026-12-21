@@ -332,7 +332,7 @@ export const YUYU_STRINGS: Strings = {
     bots: {
       ...monsterLabels('zh'),
       'avatar.subtitle': '选择几何小怪或毛绒萌团、双色字标或自定义图片',
-      'avatar.tabPresets': '形象',
+      'avatar.tabPresets': '角色',
       'manage.webhookSignInHint':
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':
