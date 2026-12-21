@@ -22,14 +22,12 @@ struct BotAvatarView: View {
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
 
-  @State private var loadedImage: UIImage?
-
   private var cornerRadius: CGFloat { size * 0.265 }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     ZStack {
-      content
+      content(shape: shape)
         .frame(width: size, height: size)
         .clipShape(shape)
         .saturation(offline ? 0.25 : 1)
@@ -48,18 +46,15 @@ struct BotAvatarView: View {
         privateLockBadge
       }
     }
-    .task(id: imageLoadKey) {
-      await loadCustomImageIfNeeded()
-    }
     .accessibilityHidden(true)
   }
 
-  private var imageLoadKey: String? {
+  private var imageKey: AvatarKey? {
     guard case .image(let file, _) = avatar, let host, let botId, !file.isEmpty else { return nil }
-    return "\(host.id)/\(botId)/\(file)"
+    return .bot(hostId: host.id, botId: botId, file: file)
   }
 
-  @ViewBuilder private var content: some View {
+  @ViewBuilder private func content(shape: RoundedRectangle) -> some View {
     switch avatar {
     case .preset(let preset, let palette, _, _):
       ZStack {
@@ -78,20 +73,26 @@ struct BotAvatarView: View {
     case .monogram(let text, let palette):
       monogramTile(text: text, palette: palette)
     case .image(_, let crop):
-      if let loadedImage {
+      AvatarPicture(key: imageKey, canLoad: host?.state.isConnected ?? false, shape: shape, loader: botLoader()) {
+        uiImage in
         let scale = max(1.0, min(4.0, crop?.scale ?? 1.0))
         let offsetX = (crop?.x ?? 0) * size
         let offsetY = (crop?.y ?? 0) * size
-        Image(uiImage: loadedImage)
+        Image(uiImage: uiImage)
           .resizable()
           .interpolation(.high)
           .scaledToFill()
           .scaleEffect(scale)
           .offset(x: offsetX, y: offsetY)
-      } else {
+      } fallback: {
         monogramTile(text: fallbackInitials, palette: .slate)
       }
     }
+  }
+
+  private func botLoader() -> (@Sendable () async -> AvatarFetchResult)? {
+    guard let host, let botId else { return nil }
+    return { await host.readBotAvatarResult(botId) }
   }
 
   private func monogramTile(text: String, palette: BotAvatarPalette) -> some View {
@@ -161,14 +162,6 @@ struct BotAvatarView: View {
     }
     .frame(width: badgeSize, height: badgeSize)
     .offset(x: offset, y: -offset)
-  }
-
-  private func loadCustomImageIfNeeded() async {
-    guard case .image(let file, _) = avatar, !file.isEmpty, let host, let botId else {
-      loadedImage = nil
-      return
-    }
-    loadedImage = await host.botAvatarImage(botId)
   }
 }
 

@@ -72,7 +72,6 @@ final class HostModel: Identifiable {
   private(set) var activeSshLeaseIds: Set<String> = []
   @ObservationIgnored private var hasLoadedHostSshLeases = false
   @ObservationIgnored private var loadedSshLeaseSessions: Set<String> = []
-  @ObservationIgnored private var botAvatarImages: [String: UIImage] = [:]
   /// Home's tree, built whole when a session moves in it or the tasks change, and otherwise only
   /// the parents whose sessions changed are built again.
   private(set) var cachedHomeTree: [HomeNode] = []
@@ -1271,6 +1270,7 @@ final class HostModel: Identifiable {
   func moveBotHome(_ botId: String, toHostId hostId: String) async throws {
     try await client.moveBotHome(botId, hostId: hostId)
     cache.apply(.botRemoved(botId: botId))
+    AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     saveLists()
   }
 
@@ -1290,7 +1290,12 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.uploadBotAvatar(
       botId: botId, mimeType: mimeType, dataBase64: dataBase64, crop: crop)
-    botAvatarImages[botId] = nil
+    AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    if case .image(let file, _) = updated.avatar, !file.isEmpty,
+      let raw = Data(base64Encoded: dataBase64, options: .ignoreUnknownCharacters)
+    {
+      AvatarImageStore.shared.store(raw, for: .bot(hostId: id, botId: botId, file: file))
+    }
     cache.apply(.botChanged(updated))
     saveLists()
     return updated
@@ -1585,7 +1590,7 @@ final class HostModel: Identifiable {
   func deleteBot(_ botId: String, keepSessions: Bool = true) async throws {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     cache.apply(.botRemoved(botId: botId))
-    botAvatarImages[botId] = nil
+    AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     saveLists()
   }
 
@@ -1766,15 +1771,16 @@ final class HostModel: Identifiable {
     return updated
   }
 
-  /// Loads and caches a custom uploaded Bot avatar image via `bots.readAvatar`.
-  func botAvatarImage(_ botId: String) async -> UIImage? {
-    if let cached = botAvatarImages[botId] { return cached }
-    guard state.isConnected, let dataUrl = try? await client.readBotAvatar(botId) else { return nil }
-    guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
-    let base64 = String(dataUrl[dataUrl.index(after: comma)...])
-    guard let data = Data(base64Encoded: base64), let image = UIImage(data: data) else { return nil }
-    botAvatarImages[botId] = image
-    return image
+  /// Fetches raw image bytes for a custom uploaded Bot avatar via `bots.readAvatar`.
+  func readBotAvatarResult(_ botId: String) async -> AvatarFetchResult {
+    guard state.isConnected else { return .failure }
+    do {
+      guard let dataUrl = try await client.readBotAvatar(botId) else { return .missing }
+      guard let data = AvatarCache<UIImage>.dataURLImageData(from: dataUrl) else { return .missing }
+      return .image(data)
+    } catch {
+      return .failure
+    }
   }
   func markUnread(_ id: String, _ unread: Bool) { run { try await self.client.markUnread(id, unread: unread) } }
 
