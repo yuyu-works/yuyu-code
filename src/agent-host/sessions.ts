@@ -15174,8 +15174,8 @@ export class SessionManager {
       if (!currentId || isPluginStarter(currentId) || isExternalStarter(currentId)) return false
       if (visited.has(currentId)) return false
       visited.add(currentId)
-      const live = this.live.get(currentId)
-      const record = live?.record ?? this.records.get(currentId)
+      const live: Live | undefined = this.live.get(currentId)
+      const record: SessionRecord | undefined = live?.record ?? this.records.get(currentId)
       if (!record || !this.hasCurrentFullAccess(currentId)) return false
       if (record.startedBy !== undefined) {
         if (!this.hasValidBoundFullAccessGrant(record, live)) return false

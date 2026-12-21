@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { HostBridgeCreateSessionParams } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -264,13 +265,13 @@ describe('main host-bridge', () => {
   it('strips create_session compatibility fields only when the peer reports them as unknown', async () => {
     const hosts: HostStatus[] = [makeHost({ id: 'peer', name: 'Peer', platform: 'linux' })]
     const openHostIds = new Set(['peer'])
-    const baseParams = {
-      agentId: 'antigravity' as const,
+    const baseParams: HostBridgeCreateSessionParams = {
+      agentId: 'antigravity',
       projectPath: '/srv/app',
-      prompt: [{ type: 'text' as const, text: 'hello' }],
+      prompt: [{ type: 'text', text: 'hello' }],
       from: { sessionId: 's0', title: 'Origin', hostId: 'h0', hostName: 'Mac' },
       remoteStartedBy: { hostId: 'h0', hostName: 'Mac', sessionId: 's0' },
-      permissionMode: 'ask' as const,
+      permissionMode: 'ask',
     }
 
     for (const message of [
@@ -300,7 +301,7 @@ describe('main host-bridge', () => {
       expect(payloads[1]).not.toHaveProperty('permissionMode')
     }
 
-    for (const [label, error, params] of [
+    const rejectedCases: Array<[string, PortRequestError, HostBridgeCreateSessionParams]> = [
       [
         'invalid permissionMode value',
         new PortRequestError({
@@ -340,9 +341,9 @@ describe('main host-bridge', () => {
           message: 'unknown field permissionMode',
         }),
         {
-          agentId: 'antigravity' as const,
+          agentId: 'antigravity',
           projectPath: '/srv/app',
-          prompt: [{ type: 'text' as const, text: 'hello' }],
+          prompt: [{ type: 'text', text: 'hello' }],
           from: baseParams.from,
           remoteStartedBy: baseParams.remoteStartedBy,
         },
@@ -355,7 +356,9 @@ describe('main host-bridge', () => {
         }),
         baseParams,
       ],
-    ] as const) {
+    ]
+
+    for (const [label, error, params] of rejectedCases) {
       const payloads: unknown[] = []
       const answer = await handleHostBridgeCall({
         hosts,
