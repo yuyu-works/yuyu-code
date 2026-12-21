@@ -268,6 +268,35 @@ describe('dispatchRemoteBotSession', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['routine', 'commands', 'full-access'],
+    ['routine', 'read', undefined],
+    ['routine', 'edit', undefined],
+    ['webhook', 'commands', undefined],
+    ['channel', 'commands', undefined],
+  ] as const)(
+    'forwards Full access only for eligible %s work at %s',
+    async (sourceKind, level, expected) => {
+      const callHost = vi.fn<Parameters<typeof dispatchRemoteBotSession>[0]['callHost']>(
+        async () => ({ id: 'work', branch: null }),
+      )
+      const result = await dispatchRemoteBotSession({
+        call: makeCall({
+          scope: { level, web: true },
+          permissionMode: 'full-access',
+          bot: { ...makeCall().bot, sourceKind },
+        }),
+        host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(result.ok).toBe(true)
+      const payload = callHost.mock.calls[0]?.[2] as BotDispatchRemoteCall
+      expect(payload.permissionMode).toBe(expected)
+      expect(payload.scope.level).toBe(level)
+      expect(payload.bot.sourceKind).toBe(sourceKind)
+    },
+  )
+
   it('preserves full-access permissionMode for handoff dispatches while keeping non-full handoffs scoped (#5780)', async () => {
     const callHost = vi.fn<
       (
@@ -939,6 +968,24 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
 })
 
 describe('stopRemoteBotSession (#3712)', () => {
+  it('forwards a routine revocation to the computer stopping the work', async () => {
+    const callHost = vi.fn(async () => ({ stoppedTurn: true }))
+    await stopRemoteBotSession({
+      call: {
+        kind: 'stop_session',
+        hostId: 'devbox',
+        sessionId: 'work-1',
+        routineAccessRevoked: true,
+      },
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith('devbox', 'sessions.toolStop', {
+      sessionId: 'work-1',
+      cascade: true,
+      routineAccessRevoked: true,
+    })
+  })
+
   it('stops the work session with every sub-session it started on that computer', async () => {
     const callHost = vi.fn(async () => ({ stoppedTurn: true }))
     const res = await stopRemoteBotSession({

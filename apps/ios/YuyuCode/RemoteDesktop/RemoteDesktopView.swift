@@ -394,8 +394,13 @@ struct RemoteDesktopView: View {
           if stream.isTakingOver {
             ProgressView().controlSize(.mini).tint(.white)
           }
-          Text(stream.controlledByAnotherDevice ? "Take Over" : "Control")
-            .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          if stream.controlledByAnotherDevice {
+            Text("Take Over")
+              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          } else {
+            Text("Control (remote desktop)", tableName: "Yuyu")
+              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 12)
@@ -561,10 +566,17 @@ struct RemoteDesktopView: View {
 
   private func restrictionContent(_ info: RemoteDesktopStream.RestrictionInfo) -> some View {
     let diagnostics = ViewerRouteDiagnostics(host: host)
+    let isApprovalTimeout = info.failure?.relay == .approvalTimeout
     let headline: String? =
       switch info.failure?.relay {
       case .bandwidth, .streams: info.failure.map { diagnostics.relayDiagnosis($0.relay) }
+      case .approvalTimeout: diagnostics.approvalTimeoutHeadline()
       default: nil
+      }
+    let showRelayInBox =
+      switch info.failure?.relay {
+      case .bandwidth, .streams: false
+      default: true
       }
     return VStack(spacing: 10) {
       Image(icon: .shield)
@@ -581,7 +593,7 @@ struct RemoteDesktopView: View {
         if let failure = info.failure {
           Text(verbatim: diagnostics.directDiagnosis(failure.direct))
           Text(verbatim: diagnostics.peerDiagnosis(failure.peer, reason: info.p2pReason))
-          if headline == nil { Text(verbatim: diagnostics.relayDiagnosis(failure.relay)) }
+          if showRelayInBox { Text(verbatim: diagnostics.relayDiagnosis(failure.relay)) }
         } else {
           if !info.stages.isEmpty {
             let tried = info.stages.map(stageName).joined(separator: " → ")
@@ -599,18 +611,28 @@ struct RemoteDesktopView: View {
       .padding(.vertical, 8)
       .background(Palette.limitWarn.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-      VStack(alignment: .leading, spacing: 5) {
-        Text("How to connect:")
-          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-          .foregroundStyle(.white.opacity(0.9))
-        guidanceRow("Connect on the same LAN or over a VPN for direct access.")
-        if YuyuBrand.PRO_RELAY {
-          guidanceRow("Enable Official Relay (Pro) on the host for cross-network streaming.")
+      if isApprovalTimeout {
+        Text(verbatim: diagnostics.approvalTimeoutGuidance())
+          .font(Typography.scaled(12.5, .regular, relativeTo: .caption))
+          .foregroundStyle(.white.opacity(0.84))
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 2)
+      } else {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("How to connect:")
+            .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+            .foregroundStyle(.white.opacity(0.9))
+          guidanceRow("Connect on the same LAN or over a VPN for direct access.")
+          if YuyuBrand.PRO_RELAY {
+            guidanceRow("Enable Official Relay (Pro) on the host for cross-network streaming.")
+          }
+          guidanceRow("Deploy a self-hosted kettu-relay for unlimited private Remote Desktop streaming.")
         }
-        guidanceRow("Deploy a self-hosted kettu-relay for unlimited private Remote Desktop streaming.")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 2)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.top, 2)
 
       endedButtons(retryLabel: "Retry")
     }
@@ -705,9 +727,15 @@ struct RemoteDesktopView: View {
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
-    case .rdRelay: String(localized: "Sponsored", table: "Yuyu")
+    case .rdRelay: yuyuText("Sponsored")
     case nil: nil
     }
+  }
+
+  private func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
   }
 
   private func routeDisplayName(_ route: RemoteDesktopRouteKind?) -> String {
@@ -716,11 +744,11 @@ struct RemoteDesktopView: View {
     case .direct: String(localized: "Direct")
     case .p2p: String(localized: "P2P Direct")
     case .ownRelay: String(localized: "Self-Hosted Relay")
-    case .officialRelay: String(localized: "Official Relay (Pro)")
+    case .officialRelay: String(localized: "Official Relay")
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
-    case .rdRelay: String(localized: "Sponsored node", table: "Yuyu")
+    case .rdRelay: yuyuText("Sponsored node")
     case nil: "—"
     }
   }
@@ -772,20 +800,21 @@ struct RemoteDesktopView: View {
   private func noticeText(_ notice: RemoteDesktopStream.Notice) -> String {
     switch notice.code {
     case .uipiBlocked:
-      if !notice.message.isEmpty { return notice.message }
       return String(
         localized: "An elevated administrator window is blocking remote input on \(host.displayName)."
       )
     case .permissionLost:
-      if !notice.message.isEmpty { return notice.message }
       return String(
         localized: "Screen Recording or Accessibility permission was revoked on \(host.displayName)."
       )
     case .encoderFallback:
-      if !notice.message.isEmpty { return notice.message }
       return String(localized: "Switched to compatibility video mode.")
+    case .displayAsleep:
+      return yuyuText("The display on \(host.displayName) is asleep and could not be woken.")
+    case .noActiveDisplay:
+      return yuyuText("No active display is available on \(host.displayName).")
     case .unknown:
-      return notice.message
+      return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }
 
@@ -852,10 +881,20 @@ struct ViewerRouteDiagnostics {
     }
   }
 
+  func approvalTimeoutHeadline() -> String {
+    yuyuText("Relay node approval timed out")
+  }
+
+  func approvalTimeoutGuidance() -> String {
+    yuyuText("Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.")
+  }
+
   func relayDiagnosis(_ relay: DataLaneFailure.Relay) -> String {
     switch relay {
     case .declined:
       yuyuText("Relay skipped. You chose not to use a sponsored node.")
+    case .approvalTimeout:
+      yuyuText("Relay node approval timed out (not approved within 2 minutes).")
     case .bandwidth(let name):
       yuyuText("\(name) has no video bandwidth left. Try again later.")
     case .streams(let limit):

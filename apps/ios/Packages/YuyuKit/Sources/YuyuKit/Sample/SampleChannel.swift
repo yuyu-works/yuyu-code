@@ -5,6 +5,11 @@ import Synchronization
 /// permission and a sent message back as events, and turns every other action down; nothing of it
 /// goes over the network.
 public final class SampleChannel: HostChannel {
+  private enum Kind: Sendable {
+    case mac
+    case pc
+  }
+
   private struct State {
     var sessions: [Sample.Session]
     var seq: [String: Int] = [:]
@@ -13,6 +18,7 @@ public final class SampleChannel: HostChannel {
     var fresh: Set<String> = []
   }
 
+  private let kind: Kind
   private let state: Mutex<State>
   private let usage: SampleUsage
   private let pace: Duration
@@ -25,7 +31,7 @@ public final class SampleChannel: HostChannel {
     -> SampleChannel
   {
     SampleChannel(
-      sessions: Sample.macSessions, shares: ["claude-code": 0.7, "codex": 0.3], scale: 0.7, pace: pace,
+      kind: .mac, sessions: Sample.macSessions, shares: ["claude-code": 0.7, "codex": 0.3], scale: 0.7, pace: pace,
       refused: refused)
   }
 
@@ -33,14 +39,15 @@ public final class SampleChannel: HostChannel {
     -> SampleChannel
   {
     SampleChannel(
-      sessions: Sample.pcSessions, shares: ["claude-code": 0.6, "codex": 0.4], scale: 0.3, pace: pace,
+      kind: .pc, sessions: Sample.pcSessions, shares: ["claude-code": 0.6, "codex": 0.4], scale: 0.3, pace: pace,
       refused: refused)
   }
 
   private init(
-    sessions: [Sample.Session], shares: [String: Double], scale: Double, pace: Duration,
+    kind: Kind, sessions: [Sample.Session], shares: [String: Double], scale: Double, pace: Duration,
     refused: @escaping @Sendable () async -> Void
   ) {
+    self.kind = kind
     state = Mutex(State(sessions: sessions))
     usage = SampleUsage(shares: shares, scale: scale, projects: [(sessions[0].project, 1)])
     self.pace = pace
@@ -48,6 +55,41 @@ public final class SampleChannel: HostChannel {
     (stream, events) = AsyncStream.makeStream(of: ChannelMessage.self)
     events.yield(.reach(.direct(DirectAddress(host: "192.168.1.20", port: 1))))
     events.yield(.state(.connected))
+  }
+
+  /// Refreshes built-in session titles and entries in the current `ShownLanguage` while keeping
+  /// any interactions made in this example session.
+  public func reloadLocalization() {
+    let now = Date.now.timeIntervalSince1970 * 1000
+    let localized = kind == .mac ? Sample.macSessions : Sample.pcSessions
+    let byId = Dictionary(uniqueKeysWithValues: localized.map { ($0.id, $0) })
+    let summaries: [JSONValue] = state.withLock { held in
+      for index in held.sessions.indices {
+        guard let fresh = byId[held.sessions[index].id] else { continue }
+        held.sessions[index].title = fresh.title
+        let freshEntries = Dictionary(
+          uniqueKeysWithValues: fresh.entries.compactMap { entry -> (String, JSONValue)? in
+            guard let id = entry["id"]?.stringValue else { return nil }
+            return (id, entry)
+          })
+        held.sessions[index].entries = held.sessions[index].entries.map { existing in
+          guard let id = existing["id"]?.stringValue, let updated = freshEntries[id] else { return existing }
+          if id == Sample.command,
+            case .object(var merged) = existing,
+            case .object(let freshObject) = updated
+          {
+            if let description = freshObject["description"] { merged["description"] = description }
+            if let title = freshObject["title"] { merged["title"] = title }
+            return .object(merged)
+          }
+          return updated
+        }
+      }
+      return held.sessions.map { Self.summary($0, held, now) }
+    }
+    for summary in summaries {
+      events.yield(.event(["type": "session.summary", "summary": summary]))
+    }
   }
 
   public func messages() -> AsyncStream<ChannelMessage> { stream }

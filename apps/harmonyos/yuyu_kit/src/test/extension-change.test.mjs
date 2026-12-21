@@ -20,9 +20,11 @@ import {
 } from '../main/ets/index.ts';
 import { AttachmentDraft, restoredTile } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
 import * as botHelpers from '../../../entry/src/main/ets/state/BotHelpers.ts';
+import { normalizeLoadedDraft } from '../../../entry/src/main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import * as requestStore from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
@@ -100,6 +102,8 @@ function createAppStoreHarness() {
     ...swarmProtocol,
     AttachmentDraft,
     restoredTile,
+    normalizeLoadedDraft,
+    SessionSendCoordinator,
     withSessionChanges,
     withThread,
     HostCallError,

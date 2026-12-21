@@ -79,6 +79,11 @@ public enum ComposerSummarizeFirst {
   public static let instructionPrefix =
     "First summarize the earlier conversation concisely, then handle this request:\n\n"
 
+  /// Localized instruction prefix for the active shown language.
+  public static var localizedInstructionPrefix: String {
+    t("First summarize the earlier conversation concisely, then handle this request:\n\n")
+  }
+
   /// True when `commands` exposes the `/compact` slash command.
   public static func supportsCompactCommand(_ commands: [SlashCommand]) -> Bool {
     commands.contains { $0.name == compactCommandName }
@@ -100,7 +105,8 @@ public enum ComposerSummarizeFirst {
     isActivelyRunning: Bool,
     hasCompactCommand: Bool,
     draftText: String,
-    isSideQuestion: Bool = false
+    isSideQuestion: Bool = false,
+    instructionPrefix: String = ComposerSummarizeFirst.instructionPrefix
   ) -> ComposerSummarizeFirstAction {
     guard summarizeRequested, !isSwitchingAgent, !isActivelyRunning, !isSideQuestion else {
       return .standard
@@ -122,7 +128,8 @@ public enum ComposerSummarizeFirst {
     isActivelyRunning: Bool,
     commands: [SlashCommand],
     draftText: String,
-    isSideQuestion: Bool = false
+    isSideQuestion: Bool = false,
+    instructionPrefix: String = ComposerSummarizeFirst.instructionPrefix
   ) -> ComposerSummarizeFirstAction {
     resolve(
       summarizeRequested: summarizeRequested,
@@ -130,7 +137,8 @@ public enum ComposerSummarizeFirst {
       isActivelyRunning: isActivelyRunning,
       hasCompactCommand: supportsCompactCommand(commands),
       draftText: draftText,
-      isSideQuestion: isSideQuestion
+      isSideQuestion: isSideQuestion,
+      instructionPrefix: instructionPrefix
     )
   }
 

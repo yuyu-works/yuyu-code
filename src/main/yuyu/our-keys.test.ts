@@ -16,6 +16,7 @@ import KEYS from '../update-keys.json'
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 const FILE = 'src/main/update-keys.json'
+const MARKET_KEY_FILE = 'src/agent-host/plugins/market-key.json'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -62,6 +63,31 @@ describe('the built-in update keys', () => {
     expect(script).toContain("'merge.ours.driver=true'")
     git('-c', 'merge.ours.driver=true', 'merge', '-q', '--no-edit', 'kettu')
     expect(readFileSync(path.join(dir, FILE), 'utf8')).toBe('ours\n')
+  })
+
+  it('keeps market-key.json protected with merge=ours across upstream sync merges', () => {
+    const dir = tempDir()
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+        cwd: dir,
+        stdio: 'pipe',
+      })
+    }
+    const commit = (text: string): void => {
+      writeFileSync(path.join(dir, MARKET_KEY_FILE), text)
+      git('add', '.')
+      git('commit', '-qm', 'market-key')
+    }
+    git('init', '-qb', 'main')
+    mkdirSync(path.dirname(path.join(dir, MARKET_KEY_FILE)), { recursive: true })
+    copyFileSync(path.join(ROOT, '.gitattributes'), path.join(dir, '.gitattributes'))
+    commit('{"publicKey":null}\n')
+    git('switch', '-qc', 'kettu')
+    commit('{"publicKey":null}\n# upstream\n')
+    git('switch', '-q', 'main')
+    commit('{"publicKey":"ours"}\n')
+    git('-c', 'merge.ours.driver=true', 'merge', '-q', '--no-edit', 'kettu')
+    expect(readFileSync(path.join(dir, MARKET_KEY_FILE), 'utf8')).toBe('{"publicKey":"ours"}\n')
   })
 })
 

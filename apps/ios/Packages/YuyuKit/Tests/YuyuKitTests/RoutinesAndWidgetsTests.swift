@@ -1,6 +1,59 @@
 import Foundation
-import YuyuKit
 import Testing
+import YuyuKit
+
+@Suite struct RoutineAccessTests {
+  private let desktop: JSONObject = [
+    "id": "r1", "name": "Review", "prompt": "Review changes", "agentId": "codex", "options": [],
+    "trigger": ["kind": "schedule", "schedule": ["kind": "every", "minutes": 30, "from": 0]],
+    "botId": "b1", "botFullAccess": true, "scope": ["level": "commands", "web": false],
+    "timeLimitMinutes": 60, "enabled": true, "createdAt": 0, "updatedAt": 0, "checkedThrough": 0,
+    "state": "on", "unseen": ["failed": 0, "ended": 0], "sessions": 0,
+  ]
+
+  @Test func readsDesktopFullAccessAfterUnrelatedEdits() throws {
+    var saved = desktop
+    let rename = try RoutineChange.name("Daily review").json
+    let web = try RoutineChange.scope(PermissionScope(level: .commands, web: true)).json
+    #expect(rename == ["name": "Daily review"])
+    #expect(web == ["scope": ["level": "commands", "web": true]])
+    // routines.update merges only the changed fields into the stored routine.
+    saved.merge(rename) { _, new in new }
+    saved.merge(web) { _, new in new }
+    #expect(saved["botFullAccess"] == .bool(true))
+    let routine = try JSONValue.object(saved).decode(as: Routine.self)
+    let decoded = try JSONValue(encoding: routine)
+    #expect(decoded["botFullAccess"] == .bool(true))
+    #expect(routine.hasBotFullAccess)
+  }
+
+  @Test func requiresBotAndHostSupport() throws {
+    var fields = desktop
+    fields.removeValue(forKey: "botFullAccess")
+    var routine = try JSONValue.object(fields).decode(as: Routine.self)
+    let features: Set<String> = ["bot-routine-full-access"]
+    #expect(!routine.hasBotFullAccess)
+    #expect(!routine.supportsBotFullAccess(features: []))
+    #expect(routine.supportsBotFullAccess(features: features))
+    routine.botFullAccess = true
+    routine.scope.level = .read
+    #expect(!routine.hasBotFullAccess)
+    routine.scope.level = .commands
+    routine.botId = nil
+    #expect(!routine.hasBotFullAccess)
+    #expect(!routine.supportsBotFullAccess(features: features))
+  }
+
+  @Test func distinguishesFullAccessFromCommands() throws {
+    let scope = PermissionScope(level: .commands, web: true)
+    for full in [true, false] {
+      let patch = try RoutineChange.scope(scope, botFullAccess: full).json
+      #expect(patch == ["scope": ["level": "commands", "web": true], "botFullAccess": .bool(full)])
+    }
+    let read = try RoutineChange.scope(.standard, botFullAccess: true).json
+    #expect(read["botFullAccess"] == .bool(false))
+  }
+}
 
 @Suite struct RoutineAgentSelectionTests {
   private func makeAgent(

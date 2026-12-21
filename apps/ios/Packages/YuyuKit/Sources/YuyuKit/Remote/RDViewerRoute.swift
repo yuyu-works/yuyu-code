@@ -11,6 +11,8 @@ enum RDViewerPurpose: String, Sendable {
 /// The only information exchanged on the paired control channel. Addresses, pins and
 /// node grants always come from this device's own verified account view.
 struct RDViewerBinding: Sendable, Equatable {
+  static let approvalTimeout: Duration = .seconds(120)
+
   let regionId: String
   let generation: Int64
   let viewerId: String
@@ -53,6 +55,7 @@ struct RDViewerBinding: Sendable, Equatable {
     case "policy": .disabledByHost
     case "busy": .bandwidth(node.name)
     case "account-limit": .streams(node.maxStreams)
+    case "approval-timeout": .approvalTimeout
     case "unavailable": .unavailable
     default: .nodeFailed(node.name)
     }
@@ -147,6 +150,7 @@ extension HostRequestError {
     }
     switch dataLaneFailure?.relay {
     case .declined: return "relay_declined"
+    case .approvalTimeout: return "relay_approval_timeout"
     case .bandwidth: return "busy"
     case .streams: return "account-limit"
     case .hostSignedOut: return "signed-out"
@@ -168,12 +172,49 @@ extension HostRequestError {
 }
 
 extension ClientDataLane {
+  private enum ApprovalOutcome: Sendable {
+    case answered(Bool)
+    case timedOut
+  }
+
+  private static func awaitApproval(
+    _ node: RDNode,
+    timeout: Duration,
+    approve: @escaping @Sendable (RDNode) async -> Bool
+  ) async throws -> ApprovalOutcome {
+    let outcome = await withTaskGroup(of: ApprovalOutcome?.self) { group in
+      group.addTask {
+        .answered(await approve(node))
+      }
+      group.addTask {
+        do {
+          try await Task.sleep(for: timeout)
+          return .timedOut
+        } catch {
+          return nil
+        }
+      }
+      var result: ApprovalOutcome = .answered(false)
+      while let next = await group.next() {
+        if let next {
+          result = next
+          break
+        }
+      }
+      group.cancelAll()
+      return result
+    }
+    try Task.checkCancellation()
+    return outcome
+  }
+
   /// This is the final desktop-only candidate. Never insert it in the reusable endpoint
   /// list, where fallback, token substitution or a second viewer would be possible.
   static func dialViewer(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
     purpose: RDViewerPurpose? = nil,
-    original: HostRequestError, approve: @Sendable (RDNode) async -> Bool,
+    original: HostRequestError, approve: @escaping @Sendable (RDNode) async -> Bool,
+    approvalTimeout: Duration = RDViewerBinding.approvalTimeout,
     onAttempt: @Sendable () -> Void, onClose: @escaping @Sendable (HostRequestError) -> Void
   ) async throws -> (ClientDataLane, String) {
     try Task.checkCancellation()
@@ -207,11 +248,14 @@ extension ClientDataLane {
     }
 
     guard await valid(grant) else { throw original }
-    let approved = await approve(node)
-    try Task.checkCancellation()
-    guard await valid(grant) else { throw original }
-    guard approved else {
-      throw purpose == .computerLive ? failure.restricted(.declined, p2p: p2p) : original
+    switch try await awaitApproval(node, timeout: approvalTimeout, approve: approve) {
+    case .timedOut:
+      throw failure.restricted(.approvalTimeout, p2p: p2p)
+    case .answered(let approved):
+      guard await valid(grant) else { throw original }
+      guard approved else {
+        throw purpose == .computerLive ? failure.restricted(.declined, p2p: p2p) : original
+      }
     }
     let binding = RDViewerBinding(node: node, viewerId: viewerId, purpose: purpose)
     let pending = RDPreparation(binding, connection: context.controlConnection)

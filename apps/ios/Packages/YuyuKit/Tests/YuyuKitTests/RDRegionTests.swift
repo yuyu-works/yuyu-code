@@ -613,4 +613,105 @@ extension RDRegionTests {
     }
     await control.stop()
   }
+
+  @Test(arguments: ["desktop-consent-timeout", "window-consent-timeout", "host-approval-timeout", "old-host-failed"])
+  func reportsApprovalTimeoutAndFallsBackForOlderHosts(_ mode: String) async throws {
+    let cloud = RDCloud()
+    let (regions, account) = await cloud.connected()
+    let id = try #require(account.pairingAccount.id)
+    let host = TestHost()
+    await host.advertiseDesktopNode(cloud.main)
+    let key = NoiseKeyPair()
+    await host.pair(key.publicKey)
+    var features = [dataLaneFeature, rdRelayFeature]
+    if mode == "window-consent-timeout" { features.append(computerLiveFeature) }
+    await host.offer(features: features)
+    if mode == "host-approval-timeout" { await host.setDesktopPrepareReason("approval-timeout") }
+    if mode == "old-host-failed" { await host.setDesktopPrepareReason("failed") }
+    let address = DirectAddress(host: "192.168.1.10", port: 47123)
+    let opened = Mutex(0)
+    let control = RemoteChannel(
+      host: KnownHost(name: "Studio", publicKey: host.key.publicKey, addresses: [address]),
+      client: ClientInfo(version: "1", platform: "iOS"), deviceKey: { key },
+      relay: RemoteChannel.RelayAccess(
+        main: cloud.main, token: { _ in nil }, regions: regions,
+        open: { _, _ in throw TransportError.closed }),
+      account: { id },
+      connect: { _ in
+        guard opened.withLock({ $0 += 1; return $0 == 1 }) else { throw TransportError.closed }
+        return await host.connect()
+      })
+    for await message in control.messages() {
+      if case .state(.connected) = message { break }
+    }
+
+    let promptCancelled = Mutex(false)
+    let prompts = Mutex(0)
+
+    if mode == "window-consent-timeout" {
+      do {
+        let connection = try await ClientDataLane.openComputerLive(
+          via: control,
+          viewerId: UUID().uuidString.lowercased(),
+          approveNode: { _ in
+            prompts.withLock { $0 += 1 }
+            return await withTaskCancellationHandler {
+              try? await Task.sleep(for: .seconds(10))
+              return true
+            } onCancel: {
+              promptCancelled.withLock { $0 = true }
+            }
+          },
+          approvalTimeout: .milliseconds(40))
+        connection.lane.close()
+        Issue.record("Timed out approval must end the window dial")
+      } catch let error as HostRequestError {
+        #expect(error.dataLaneFailure?.relay == .approvalTimeout)
+        #expect(error.computerLiveReason == "relay_approval_timeout")
+      }
+      #expect(prompts.withLock { $0 } == 1)
+      #expect(promptCancelled.withLock { $0 })
+      #expect(await host.desktopPreparations.isEmpty)
+    } else {
+      let nodeName = Mutex("")
+      let viewer = RemoteDesktopBinarySession.open(
+        via: control,
+        approvalTimeout: mode == "desktop-consent-timeout" ? .milliseconds(50) : .seconds(10)
+      ) { node in
+        prompts.withLock { $0 += 1 }
+        nodeName.withLock { $0 = node.name }
+        if mode == "desktop-consent-timeout" {
+          return await withTaskCancellationHandler {
+            try? await Task.sleep(for: .seconds(10))
+            return true
+          } onCancel: {
+            promptCancelled.withLock { $0 = true }
+          }
+        }
+        return true
+      }
+      var failure: DataLaneFailure?
+      for await event in viewer.events {
+        if case .error(let e) = event { failure = e.dataLaneFailure }
+        if case .fallbackRpc = event { Issue.record("Unexpected RPC fallback") }
+      }
+      let relay = try #require(failure?.relay)
+      #expect(prompts.withLock { $0 } == 1)
+      switch mode {
+      case "desktop-consent-timeout":
+        #expect(relay == .approvalTimeout)
+        #expect(promptCancelled.withLock { $0 })
+        #expect(await host.desktopPreparations.isEmpty)
+      case "host-approval-timeout":
+        #expect(relay == .approvalTimeout)
+        #expect(await host.desktopPreparations.count == 1)
+      case "old-host-failed":
+        #expect(relay == .nodeFailed(nodeName.withLock { $0 }))
+        #expect(await host.desktopPreparations.count == 1)
+      default:
+        Issue.record("Unexpected mode \(mode)")
+      }
+    }
+    await control.stop()
+  }
 }

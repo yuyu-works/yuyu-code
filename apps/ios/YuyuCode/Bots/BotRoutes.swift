@@ -323,11 +323,19 @@ enum BotV2Labels {
   static func durationText(_ ms: Double?) -> String {
     guard let ms, ms > 0 else { return "" }
     let secs = Int(ms / 1000)
-    if secs < 60 { return "\(secs)s" }
+    if secs < 60 {
+      return Duration.seconds(secs).formatted(
+        .units(allowed: [.seconds], width: .narrow).locale(ShownLanguage.locale))
+    }
     let mins = secs / 60
-    let rem = secs % 60
-    if mins < 60 { return rem == 0 ? "\(mins)m" : "\(mins)m \(rem)s" }
-    return "\(mins / 60)h \(mins % 60)m"
+    if mins < 60 {
+      let rem = secs % 60
+      let units: Set<Duration.UnitsFormatStyle.Unit> = rem == 0 ? [.minutes] : [.minutes, .seconds]
+      return Duration.seconds(secs).formatted(.units(allowed: units, width: .narrow).locale(ShownLanguage.locale))
+    }
+    let remMins = mins % 60
+    let units: Set<Duration.UnitsFormatStyle.Unit> = remMins == 0 ? [.hours] : [.hours, .minutes]
+    return Duration.seconds(mins * 60).formatted(.units(allowed: units, width: .narrow).locale(ShownLanguage.locale))
   }
 
   static func byteSizeText(_ bytes: Int64) -> String {

@@ -141,7 +141,7 @@ export interface LegacyChannelSettings {
   /** The values for these fields, or null while the key store has not been read. */
   read(pluginId: string, fields: readonly PluginSetting[]): Record<string, string> | null
   /** Clears the secrets among them once they moved to a Bot. */
-  clear(pluginId: string, fields: readonly PluginSetting[]): Promise<void>
+  clear(pluginId: string, fields: readonly PluginSetting[], source: 'cleanup'): Promise<void>
 }
 
 export type BotChannelErrorCode =
@@ -1002,12 +1002,14 @@ export class BotChannelManager {
       if (target.channels?.[key]?.enabled !== true) {
         await this.deps.enableChannel?.(target.id, key)
       }
-      await this.deps.legacy?.clear(item.pluginId, spec.fields).catch((error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not clear the shared ${key} credential: ${(error as Error).message}`,
-        )
-      })
+      await this.deps.legacy
+        ?.clear(item.pluginId, spec.fields, 'cleanup')
+        .catch((error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not clear the shared ${key} credential: ${(error as Error).message}`,
+          )
+        })
       movedTo = target.id
     }
     if (spec.ownerIdentity === 'platform' && legacyOwners.length > 0) {

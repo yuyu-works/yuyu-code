@@ -279,6 +279,65 @@ class RdRelayDialTest {
     }
 
     @Test
+    fun `approval timeout reason code maps distinctly and older host reasons fall back`() {
+        assertEquals(120_000L, RD_APPROVAL_TIMEOUT_MS)
+        assertEquals(RelayResult.APPROVAL_TIMEOUT, rdPreparedRefusal("approval-timeout"))
+        assertEquals(RelayResult.NODE_FAILED, rdPreparedRefusal("failed"))
+        assertEquals(RelayResult.NODE_FAILED, rdPreparedRefusal("unknown-older-reason"))
+
+        val timeoutPrep = RdPreparation(binding) {}
+        timeoutPrep.receive(
+            jsonObj(
+                "type" to "rd.prepared",
+                "regionId" to binding.regionId,
+                "generation" to binding.generation,
+                "viewerId" to binding.viewerId,
+                "reason" to "approval-timeout",
+            ),
+        )
+        assertTrue(timeoutPrep.reply.isCompleted)
+        assertEquals("approval-timeout", timeoutPrep.reply.getCompleted().reason)
+
+        val fallbackPrep = RdPreparation(binding) {}
+        fallbackPrep.receive(
+            jsonObj(
+                "type" to "rd.prepared",
+                "regionId" to binding.regionId,
+                "generation" to binding.generation,
+                "viewerId" to binding.viewerId,
+                "reason" to "unknown-reason",
+            ),
+        )
+        assertFalse(fallbackPrep.reply.isCompleted)
+        fallbackPrep.receive(
+            jsonObj(
+                "type" to "rd.prepared",
+                "regionId" to binding.regionId,
+                "generation" to binding.generation,
+                "viewerId" to binding.viewerId,
+                "reason" to "failed",
+            ),
+        )
+        assertTrue(fallbackPrep.reply.isCompleted)
+        assertEquals("failed", fallbackPrep.reply.getCompleted().reason)
+
+        val attempts = DataLaneAttempts(
+            direct = DataLaneAttempts.Direct.UNREACHABLE,
+            p2p = DataLaneAttempts.P2p.NEGOTIATION_FAILED,
+            relay = RelayResult.APPROVAL_TIMEOUT,
+            nodeName = "Sample",
+        )
+        assertEquals(
+            "relay_approval_timeout",
+            ClientDataLane.officialRelayRestrictedError(attempts = attempts).computerLiveReason,
+        )
+        assertEquals(
+            "host_offline",
+            ClientDataLane.officialRelayRestrictedError(attempts = attempts.copy(relay = RelayResult.NODE_FAILED)).computerLiveReason,
+        )
+    }
+
+    @Test
     fun `joined socket authenticates the paired Noise viewer and preserves a later capacity close`() = runBlocking {
         withTimeout(10_000L) {
             for ((features, user) in listOf(

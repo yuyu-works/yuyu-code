@@ -3478,7 +3478,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
   'sessions.toolStop': {
-    params: { sessionId: string; cascade?: boolean }
+    params: { sessionId: string; cascade?: boolean; routineAccessRevoked?: boolean }
     result: RemoteToolStopResult
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
@@ -3559,6 +3559,10 @@ export interface HostContract {
   'sessions.unqueue': {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
     result: void
+  }
+  'sessions.moveQueued': {
+    params: { sessionId: string; itemId: string; beforeItemId: string | null }
+    result: { moved: boolean }
   }
   'sessions.restoreUnqueued': {
     params: { sessionId: string; itemId: string }
@@ -4831,6 +4835,7 @@ export const HOST_METHODS = [
   'sessions.runCommand',
   'sessions.runProjectScript',
   'sessions.unqueue',
+  'sessions.moveQueued',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
