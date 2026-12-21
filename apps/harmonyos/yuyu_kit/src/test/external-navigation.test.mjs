@@ -247,6 +247,18 @@ test('parseExternalDeepLink routes team, invite, org, and project links to team_
     kind: 'team_unsupported',
     teamTarget: 'project',
   });
+  // Team and project links containing '/pair#' must not fall through to pairing_link or retain fragments.
+  for (const [uri, expectedTarget] of [
+    ['https://company.example/team/invite/pair#secret-v', 'invite'],
+    ['yuyu://team/invite/pair#secret-v', 'invite'],
+    ['yuyu://team/t-1/pair#secret-v', 'team'],
+    ['yuyu://project/pair#secret-v', 'project'],
+    ['com.anzhiyu.yuyucode.harmonyos://team/pair#secret-v', 'team'],
+  ]) {
+    const parsed = parseExternalDeepLink(uri);
+    assert.deepEqual(parsed, { kind: 'team_unsupported', teamTarget: expectedTarget }, uri);
+    assert.equal(parsed?.rawUri, undefined, `must not keep rawUri for ${uri}`);
+  }
   // Unrelated schemes and paths stay null.
   assert.equal(parseExternalDeepLink('yuyu://relay#key=abc'), null);
   assert.equal(parseExternalDeepLink('https://example.com/team/about'), null);

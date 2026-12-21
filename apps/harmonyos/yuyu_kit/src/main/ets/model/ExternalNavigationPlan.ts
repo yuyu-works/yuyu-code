@@ -559,9 +559,6 @@ function classifyHttpTeamInvite(uri: string): TeamUnsupportedTarget | null {
 // the app's notification button registry can supply an action.
 export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepLink | null {
   const uri = (rawUri ?? '').trim();
-  if (uri.includes('/pair#')) {
-    return { kind: 'pairing_link', rawUri: uri };
-  }
 
   const httpTeamTarget = classifyHttpTeamInvite(uri);
   if (httpTeamTarget !== null) {
@@ -593,6 +590,10 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
   if (teamTarget !== null) {
     // Strip rawUri and fragment so invite verification secrets never enter AppStorage or UI state.
     return { kind: 'team_unsupported', teamTarget };
+  }
+
+  if (uri.includes('/pair#')) {
+    return { kind: 'pairing_link', rawUri: uri };
   }
 
   const read = (key: string, fallbackKey: string): string | undefined => {

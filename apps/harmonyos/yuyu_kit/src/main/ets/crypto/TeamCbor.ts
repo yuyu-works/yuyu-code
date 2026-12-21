@@ -129,13 +129,13 @@ export class TeamCborValue {
   ): Map<number, TeamCborValue> {
     teamCryptoCheck(this.kind === 'map' && this.mapVal !== null, 'invalid_format');
     const entries = this.mapVal as Map<number, TeamCborValue>;
-    if (requiredKeys !== undefined) {
-      for (let i = 0; i < requiredKeys.length; i++) {
-        teamCryptoCheck(entries.has(requiredKeys[i]), 'invalid_format');
-      }
+    if (requiredKeys !== undefined || optionalKeys !== undefined) {
       const allowed = new Set<number>();
-      for (let i = 0; i < requiredKeys.length; i++) {
-        allowed.add(requiredKeys[i]);
+      if (requiredKeys !== undefined) {
+        for (let i = 0; i < requiredKeys.length; i++) {
+          teamCryptoCheck(entries.has(requiredKeys[i]), 'invalid_format');
+          allowed.add(requiredKeys[i]);
+        }
       }
       if (optionalKeys !== undefined) {
         for (let i = 0; i < optionalKeys.length; i++) {

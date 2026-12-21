@@ -8,7 +8,40 @@ export * from './crypto/Primitives';
 export * from './crypto/Noise';
 export * from './crypto/TeamCbor';
 export * from './crypto/TeamEd25519';
-export * from './crypto/TeamHpke';
+export {
+  decryptTeamObject,
+  deriveTeamRecoveryKeys,
+  encryptTeamObject,
+  formatTeamNumericCode,
+  hkdfSha256,
+  hkdfSha256Expand,
+  hkdfSha256Extract,
+  hpkeOpenBase,
+  hpkeSealBase,
+  isValidTeamKemKey,
+  openTeamEnvelope,
+  padIso7816,
+  sealTeamEnvelope,
+  teamDeriveKey,
+  teamDeviceId,
+  teamDomainDigest,
+  teamDomainMessage,
+  teamEnvelopeInfo,
+  teamFingerprint,
+  teamKeyCheck,
+  teamObjectAad,
+  teamRecipientsHash,
+  teamWrapAad,
+  unpadIso7816,
+  unwrapTeamDek,
+  wrapTeamDek,
+} from './crypto/TeamHpke';
+export type {
+  TeamDerivedRecoveryKeys,
+  TeamEnvelopeContext,
+  TeamObjectContext,
+  TeamScope,
+} from './crypto/TeamHpke';
 export * from './protocol/ProtocolTypes';
 export * from './protocol/Relay';
 export * from './protocol/RelayDial';
