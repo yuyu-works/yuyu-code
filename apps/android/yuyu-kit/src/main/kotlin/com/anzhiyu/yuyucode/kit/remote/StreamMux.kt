@@ -441,14 +441,26 @@ class StreamMux(
         val deferred = CompletableDeferred<MuxStream>()
         val streamId: UInt = synchronized(lock) {
             if (closed) {
-                throw closeError ?: HostRpcException("unavailable", "Data lane is closed")
+                throw closeError ?: HostRpcException(
+                    "unavailable",
+                    "Data lane is closed",
+                    reason = HostRpcException.REASON_DATA_LANE_CLOSED,
+                )
             }
             if (streams.size + pendingOpens.size >= DataLaneConstants.MAX_STREAMS) {
-                throw HostRpcException("busy", "Maximum concurrent data lane streams reached")
+                throw HostRpcException(
+                    "busy",
+                    "Maximum concurrent data lane streams reached",
+                    reason = HostRpcException.REASON_STREAM_LIMIT_REACHED,
+                )
             }
             val id = nextLocalId
             if (id < 1u || id > UInt.MAX_VALUE - 2u) {
-                throw HostRpcException("unavailable", "Stream ID space exhausted")
+                throw HostRpcException(
+                    "unavailable",
+                    "Stream ID space exhausted",
+                    reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                )
             }
             nextLocalId = id + 2u
 
@@ -486,7 +498,11 @@ class StreamMux(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                val err = HostRpcException("unavailable", "Failed sending lane.open")
+                val err = HostRpcException(
+                    "unavailable",
+                    "Failed sending lane.open",
+                    reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                )
                 if (!failPendingOpen(id = streamId, error = err, sendCancel = false)) {
                     val opened = synchronized(lock) { streams[streamId] }
                     if (opened != null) {
@@ -544,7 +560,11 @@ class StreamMux(
                     pending.timer.cancel()
                     notifyActiveCount()
                     pending.deferred.completeExceptionally(
-                        message.error ?: HostRpcException("unavailable", "Stream ${message.stream} cancelled by peer"),
+                        message.error ?: HostRpcException(
+                            "unavailable",
+                            "Stream ${message.stream} cancelled by peer",
+                            reason = HostRpcException.REASON_DATA_LANE_CLOSED,
+                        ),
                     )
                     return
                 }
@@ -564,7 +584,11 @@ class StreamMux(
             if (closed) return@synchronized null
             closed = true
             closeError = error
-            val err = error ?: HostRpcException("unavailable", "Data lane closed")
+            val err = error ?: HostRpcException(
+                "unavailable",
+                "Data lane closed",
+                reason = HostRpcException.REASON_DATA_LANE_CLOSED,
+            )
             val activeStreams = streams.values.toList()
             val opens = pendingOpens.values.toList()
             streams.clear()
@@ -717,7 +741,11 @@ class StreamMux(
         pending.timer.cancel()
         notifyActiveCount()
         pending.deferred.completeExceptionally(
-            error ?: HostRpcException("unavailable", "Stream $streamId rejected by host"),
+            error ?: HostRpcException(
+                "unavailable",
+                "Stream $streamId rejected by host",
+                reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+            ),
         )
     }
 

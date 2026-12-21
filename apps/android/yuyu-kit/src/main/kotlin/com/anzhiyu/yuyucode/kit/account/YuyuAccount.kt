@@ -775,14 +775,14 @@ class YuyuAccount(
         }
     }
 
-    /** 提交问题诊断报告并返回报告编号（如 `KR-XXXXXX`）。 */
+    /** Submits a diagnostic report bundle and returns its report id (e.g. `KR-XXXXXX`). */
     suspend fun submitReport(
         bundle: ByteArray,
         description: String,
         version: String,
         platform: String,
     ): String = authorized { token ->
-        service.submitReport(token, bundle, description, version, platform)
+        service.submitReport(token, bundle, description, version, platform, language = language())
     }
 
     /**

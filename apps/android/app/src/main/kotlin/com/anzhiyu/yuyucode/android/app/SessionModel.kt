@@ -358,15 +358,15 @@ data class SessionUiState(
         get() = retryingTurn || resumingTurn
     /** The message that hands the session to the staged agent is on its way; nothing else can go before it. */
     val handingOver: Boolean
-        get() = sending.any { it.message.switchAgentId != null }
+        get() = sending.any { !it.message.switchAgentId.isNullOrBlank() }
 
     /** A message took the staged switch along, which cannot change until the computer answers it. */
     val switchTaken: Boolean
-        get() = handingOver || unsent.any { it.switchAgentId != null && it.failure == null }
+        get() = handingOver || unsent.any { !it.switchAgentId.isNullOrBlank() && it.failure == null }
 
     /** The staged switch waits for a message to take it along. */
     val switchWaits: Boolean
-        get() = pendingSwitchAgentId != null && !switchTaken && !switched
+        get() = !pendingSwitchAgentId.isNullOrBlank() && !switchTaken && !switched
 
     /** Messages on their way to say over the box: the others show in the thread, or only just went. */
     val slowSends: List<UnsentMessage>
@@ -1718,13 +1718,14 @@ class SessionModel(
     }
 
     /** A message from this device, which takes the staged switch along when it starts a turn. */
-    private fun messageOf(cur: SessionUiState, text: String, content: List<UserContent>): UnsentMessage {
+    internal fun messageOf(cur: SessionUiState, text: String, content: List<UserContent>): UnsentMessage {
         val message = UnsentMessage(text = text, content = content, createdAt = nowMs())
-        if (cur.pendingSwitchAgentId == null || cur.switchTaken || cur.switched || cur.shouldQueueDelivery) {
+        val switchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
+        if (switchAgentId == null || cur.switchTaken || cur.switched || cur.shouldQueueDelivery) {
             return message
         }
         return message.copy(
-            switchAgentId = cur.pendingSwitchAgentId,
+            switchAgentId = switchAgentId,
             switchOptions = cur.pendingSwitchOptions,
             switchProvider = (cur.pendingSwitchProvider as? SessionProviderArg.Provider)?.view,
             switchProviderOfficial = cur.pendingSwitchProvider is SessionProviderArg.Official,
@@ -1906,7 +1907,7 @@ class SessionModel(
             if (bot != null) host.app?.showToast(YuyuStrings.tf("Handed off to %@ (@%@)", bot.name, bot.handle))
             return false
         }
-        val switchTo = message.switchAgentId
+        val switchTo = message.switchAgentId?.takeIf { it.isNotBlank() }
         if (switchTo != null && !_state.value.hasAgent(switchTo, message.resolveSwitchProviderArg())) {
             host.client.switchAgent(
                 sessionId = ref.sessionId,
@@ -1940,7 +1941,7 @@ class SessionModel(
             it.copy(
                 sending = it.sending.filterNot { m -> m.message.id in ids },
                 unsent = it.unsent.filterNot { m -> m.id in ids },
-                switched = it.switched || messages.any { m -> m.switchAgentId != null },
+                switched = it.switched || messages.any { m -> !m.switchAgentId.isNullOrBlank() },
             )
         }
         settleSwitch()
@@ -2141,7 +2142,7 @@ class SessionModel(
                     val waiting = _state.value.unsent.filter { it.failure == null }
                     if (waiting.any { it.id == next.id }) break
                     // What waits behind a switch that failed was written for the agent it was to.
-                    if (next.switchAgentId != null) fail(waiting, YuyuStrings.t("Not sent yet"))
+                    if (!next.switchAgentId.isNullOrBlank()) fail(waiting, YuyuStrings.t("Not sent yet"))
                 }
             } finally {
                 flushing = false
@@ -2182,7 +2183,7 @@ class SessionModel(
         editDraft { cur ->
             val currentSwitchAgentId = cur.pendingSwitchAgentId?.takeIf { it.isNotBlank() }
             val messageSwitchAgentId = message.switchAgentId?.takeIf { it.isNotBlank() }
-            val restoresSwitch = currentSwitchAgentId == null && messageSwitchAgentId != null
+            val restoresSwitch = !cur.switched && currentSwitchAgentId == null && messageSwitchAgentId != null
             cur.copy(
                 unsent = cur.unsent.filterNot { it.id == id },
                 draft = when {

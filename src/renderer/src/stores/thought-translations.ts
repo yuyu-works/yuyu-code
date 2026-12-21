@@ -1,8 +1,9 @@
+import type { TFunction } from 'i18next'
 import { create } from 'zustand'
 import { errorMessage, host } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
 
 export type ThoughtViewMode = 'original' | 'translation'
+export type ThoughtTranslationErrorCode = 'empty'
 
 export interface ThoughtTranslationRecord {
   status: 'idle' | 'loading' | 'translated' | 'error'
@@ -12,6 +13,16 @@ export interface ThoughtTranslationRecord {
   model: string | null
   fallbackFrom: string | null
   error: string | null
+  errorCode: ThoughtTranslationErrorCode | null
+}
+
+/** Resolves a thought translation error record into display text in the active language. */
+export function thoughtTranslationErrorText(
+  record: Pick<ThoughtTranslationRecord, 'error' | 'errorCode'>,
+  t: TFunction<['session', 'common']>,
+): string {
+  if (record.errorCode === 'empty') return t('thoughtTranslation.empty')
+  return record.error || t('thoughtTranslation.failed')
 }
 
 /** Stable idle record returned by selectors when no translation exists for the current key. */
@@ -23,6 +34,7 @@ export const IDLE_THOUGHT_TRANSLATION: Readonly<ThoughtTranslationRecord> = Obje
   model: null,
   fallbackFrom: null,
   error: null,
+  errorCode: null,
 })
 
 /** Maximum number of cached thinking summary translations kept in memory. */
@@ -141,6 +153,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
           model: null,
           fallbackFrom: null,
           error: null,
+          errorCode: null,
         },
       }),
     }))
@@ -159,7 +172,8 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
                 agent: null,
                 model: null,
                 fallbackFrom: null,
-                error: i18n.t('session:thoughtTranslation.empty'),
+                error: null,
+                errorCode: 'empty',
               },
             },
           }))
@@ -176,6 +190,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
               model: result.model ?? null,
               fallbackFrom: result.fallbackFrom ?? null,
               error: null,
+              errorCode: null,
             },
           }),
         }))
@@ -192,6 +207,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
               model: null,
               fallbackFrom: null,
               error: errorMessage(error),
+              errorCode: null,
             },
           },
         }))
