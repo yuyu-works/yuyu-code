@@ -6,14 +6,19 @@ import { vibrator } from '@kit.SensorServiceKit';
 import {
   beginQueueDrag,
   canReorderQueuedMessages,
+  clampQueueDragTargetIndex,
   commitQueueDrag,
+  isHorizontalLeftSwipe,
   isQueuedMessageSendable,
+  isQueueRowDraggable,
+  partitionQueueForSending,
   planQueueActionMove,
   QUEUE_REORDER_FEATURE,
   queueCardPlacement,
   queuedPromptSnippet,
   queueRowReorderOptions,
   reconcileQueueDrag,
+  shouldCancelLeftSwipe,
   updateQueueDragTarget,
   YUYU_BUNDLE_NAME,
 } from '@yuyu/kit';
@@ -21,20 +26,29 @@ import type {
   QueueDragState,
   QueuedMessage,
   QueuedPromptSnippet,
+  QueueMoveOutcome,
   QueueReorderAction,
   QueueReorderPlan,
   QueueRowReorderOptions,
+  QueueSendingPartition,
 } from '@yuyu/kit';
+import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
 import type { HeldMessage } from '../state/DraftStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import { formatQueueMovedAnnouncement, yuyuQueueStrings } from '../yuyu/YuyuQueueText';
+import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
+
+const QUEUE_REORDER_HINT_SEEN_KEY: string = 'queue_reorder_hint_seen';
+const DRAG_SWIPE_COOLDOWN_MS: number = 300;
+const POST_MOVE_A11Y_DELAY_MS: number = 100;
 
 @Component
 export struct ComposerQueue {
+  @Prop @Watch('onSessionChanged') sessionId: string = '';
   @Prop @Watch('onQueuedStateChanged') queuedMessages: QueuedMessage[] = [];
   @Prop heldMessages: HeldMessage[] = [];
   @Prop queuePaused: boolean = false;
@@ -48,39 +62,69 @@ export struct ComposerQueue {
   @Prop textSizeIndex: number = 2;
   @State expanded: boolean = false;
   @State private draggingItemId: string = '';
+  @State private dragOriginIndex: number = -1;
+  @State private reduceMotionInsertIndex: number = -1;
   @State private highlightedItemId: string = '';
+  @State private reorderHintSeen: boolean = false;
 
+  private mounted: boolean = false;
   private activeDrag: QueueDragState | null = null;
-  private activeDragSeq: number = 0;
+  private dragDropped: boolean = false;
+  private longPressActive: boolean = false;
+  private dragCooldownUntil: number = 0;
   private suppressNextMoveCommit: boolean = false;
-  private dragCleanupTimer: number = -1;
+  private swipeItemId: string = '';
   private highlightTimer: number = -1;
+  private a11yTimer: number = -1;
 
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
-  onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<boolean> = async () => false;
+  onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
   onResume: () => Promise<void> = async () => {};
 
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.reorderHintSeen = loadStoredStringPref(QUEUE_REORDER_HINT_SEEN_KEY, '') === '1';
+  }
+
   aboutToDisappear(): void {
-    this.clearDragCleanupTimer();
+    this.mounted = false;
     this.clearHighlightTimer();
+    this.clearA11yTimer();
     this.activeDrag = null;
+    this.dragDropped = false;
+    this.longPressActive = false;
+    this.dragCooldownUntil = 0;
+    this.swipeItemId = '';
     this.draggingItemId = '';
+    this.dragOriginIndex = -1;
+    this.reduceMotionInsertIndex = -1;
     this.highlightedItemId = '';
     this.suppressNextMoveCommit = false;
   }
 
-  private clearDragCleanupTimer(): void {
-    if (this.dragCleanupTimer >= 0) {
-      clearTimeout(this.dragCleanupTimer);
-      this.dragCleanupTimer = -1;
-    }
+  onSessionChanged(): void {
+    this.clearHighlightTimer();
+    this.clearA11yTimer();
+    this.expanded = false;
+    this.highlightedItemId = '';
+    this.reduceMotionInsertIndex = -1;
+    this.swipeItemId = '';
+    this.dragCooldownUntil = 0;
+    this.cancelActiveDrag(true);
   }
 
   private clearHighlightTimer(): void {
     if (this.highlightTimer >= 0) {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = -1;
+    }
+  }
+
+  private clearA11yTimer(): void {
+    if (this.a11yTimer >= 0) {
+      clearTimeout(this.a11yTimer);
+      this.a11yTimer = -1;
     }
   }
 
@@ -117,7 +161,7 @@ export struct ComposerQueue {
     this.highlightedItemId = itemId;
     this.highlightTimer = setTimeout((): void => {
       this.highlightTimer = -1;
-      if (this.highlightedItemId !== itemId) {
+      if (!this.mounted || this.highlightedItemId !== itemId) {
         return;
       }
       if (this.reduceMotion) {
@@ -139,14 +183,19 @@ export struct ComposerQueue {
   }
 
   private cancelActiveDrag(suppressCommit: boolean): void {
-    this.clearDragCleanupTimer();
     this.activeDrag = null;
+    this.dragDropped = false;
+    this.longPressActive = false;
     this.draggingItemId = '';
+    this.dragOriginIndex = -1;
+    this.reduceMotionInsertIndex = -1;
+    this.swipeItemId = '';
+    this.dragCooldownUntil = Date.now() + DRAG_SWIPE_COOLDOWN_MS;
     this.suppressNextMoveCommit = suppressCommit;
   }
 
   onQueuedStateChanged(): void {
-    if (this.activeDrag === null) {
+    if (this.activeDrag === null || this.dragDropped) {
       return;
     }
     if (!this.online) {
@@ -163,6 +212,7 @@ export struct ComposerQueue {
       this.cancelActiveDrag(true);
     } else {
       this.activeDrag = nextDrag;
+      this.dragOriginIndex = nextDrag.currentIndex;
     }
   }
 
@@ -174,12 +224,64 @@ export struct ComposerQueue {
     return this.online && canReorderQueuedMessages(this.queuedMessages.length, this.effectiveFeatures());
   }
 
+  private isRowSending(itemId: string): boolean {
+    return this.queuedSend.length > 0 && this.queuedSend === itemId;
+  }
+
+  private isRowDraggable(item: QueuedMessage): boolean {
+    return this.online && isQueueRowDraggable(this.queuedIds(), item.id, this.effectiveFeatures(), this.queuedSend);
+  }
+
+  private isRowMenuReorderable(item: QueuedMessage): boolean {
+    if (!this.canReorder()) {
+      return false;
+    }
+    const opts = this.rowReorderOptions(item.id);
+    return opts.canMoveUp || opts.canMoveDown || opts.canMoveToFront;
+  }
+
+  private isDragGuardActive(now: number): boolean {
+    return this.longPressActive
+      || this.draggingItemId.length > 0
+      || (this.activeDrag !== null && !this.dragDropped)
+      || now < this.dragCooldownUntil;
+  }
+
   private queuedIds(): string[] {
     const ids: string[] = [];
     for (let i = 0; i < this.queuedMessages.length; i++) {
       ids.push(this.queuedMessages[i].id);
     }
     return ids;
+  }
+
+  private queuedItemKey(item: QueuedMessage): string {
+    return `${item.id}:${item.sendable}:${item.textOnly}:${item.text.length}`;
+  }
+
+  private moreButtonId(itemId: string): string {
+    return `queue-more-${itemId}`;
+  }
+
+  private sendingPartition(): QueueSendingPartition<QueuedMessage> {
+    return partitionQueueForSending(this.queuedMessages, this.queuedSend);
+  }
+
+  private sendingPrefix(): QueuedMessage[] {
+    return this.sendingPartition().prefix;
+  }
+
+  private sendingSingleton(): QueuedMessage[] {
+    const item = this.sendingPartition().sending;
+    return item !== null ? [item] : [];
+  }
+
+  private sendingSuffix(): QueuedMessage[] {
+    return this.sendingPartition().suffix;
+  }
+
+  private sendingSuffixOffset(): number {
+    return this.sendingPartition().sendingIndex + 1;
   }
 
   private queuedIndexOf(itemId: string): number {
@@ -195,11 +297,33 @@ export struct ComposerQueue {
     return queueRowReorderOptions(this.queuedIds(), itemId, this.effectiveFeatures(), this.queuedSend);
   }
 
-  private announceMoved(position: number): void {
+  private markReorderHintSeen(): void {
+    if (this.reorderHintSeen) {
+      return;
+    }
+    this.reorderHintSeen = true;
+    writeAppearancePref(QUEUE_REORDER_HINT_SEEN_KEY, '1');
+  }
+
+  private focusMovedRowControl(itemId: string): void {
+    try {
+      const focusEvent: accessibility.EventInfo = new accessibility.EventInfo(
+        'requestFocusForAccessibility',
+        YUYU_BUNDLE_NAME,
+        'common',
+      );
+      focusEvent.customId = this.moreButtonId(itemId);
+      void accessibility.sendAccessibilityEvent(focusEvent).catch((): void => {});
+    } catch {
+      // Accessibility service may be unavailable outside a device runtime.
+    }
+  }
+
+  private announceMoved(position: number, nonInterrupting: boolean): void {
     const announcement = formatQueueMovedAnnouncement(this.language, position);
     try {
       const eventInfo: accessibility.EventInfo = new accessibility.EventInfo(
-        'announceForAccessibility',
+        nonInterrupting ? 'announceForAccessibilityNotInterrupt' : 'announceForAccessibility',
         YUYU_BUNDLE_NAME,
         'common',
       );
@@ -210,34 +334,75 @@ export struct ComposerQueue {
     }
   }
 
-  private async performMove(plan: QueueReorderPlan, withHaptic: boolean): Promise<void> {
-    const moved = await this.onMoveQueued(plan.itemId, plan.beforeItemId);
-    if (!moved) {
+  private schedulePostMoveAccessibility(
+    moveSessionId: string,
+    itemId: string,
+    fallbackToIndex: number,
+    restoreFocus: boolean,
+  ): void {
+    this.clearA11yTimer();
+    this.a11yTimer = setTimeout((): void => {
+      this.a11yTimer = -1;
+      if (!this.mounted || this.sessionId !== moveSessionId) {
+        return;
+      }
+      const currentIndex = this.queuedIndexOf(itemId);
+      const position = (currentIndex >= 0 ? currentIndex : fallbackToIndex) + 1;
+      if (restoreFocus) {
+        this.focusMovedRowControl(itemId);
+      }
+      this.announceMoved(position, restoreFocus);
+    }, POST_MOVE_A11Y_DELAY_MS);
+  }
+
+  private async performMove(plan: QueueReorderPlan, fromMenu: boolean): Promise<void> {
+    const moveSessionId = this.sessionId;
+    const outcome = await this.onMoveQueued(plan.itemId, plan.beforeItemId);
+    if (!this.mounted || this.sessionId !== moveSessionId) {
       return;
     }
-    if (withHaptic) {
+    if (outcome === 'failed') {
+      showAppToast(yuyuQueueStrings(this.language).moveFailed, '', undefined, 'alert');
+      return;
+    }
+    if (outcome !== 'moved') {
+      return;
+    }
+    this.markReorderHintSeen();
+    if (fromMenu) {
       this.triggerHaptic('haptic.effect.soft');
     }
     this.flashMovedRow(plan.itemId);
-    const currentIndex = this.queuedIndexOf(plan.itemId);
-    const position = (currentIndex >= 0 ? currentIndex : plan.toIndex) + 1;
-    this.announceMoved(position);
+    this.schedulePostMoveAccessibility(moveSessionId, plan.itemId, plan.toIndex, fromMenu);
+  }
+
+  private handleDragLongPress(_index: number): void {
+    this.longPressActive = true;
+    this.swipeItemId = '';
   }
 
   private handleDragStart(index: number): void {
-    this.clearDragCleanupTimer();
     this.clearHighlightTimer();
     this.highlightedItemId = '';
-    this.activeDragSeq += 1;
+    this.swipeItemId = '';
+    this.longPressActive = true;
+    this.dragDropped = false;
     this.suppressNextMoveCommit = false;
     this.activeDrag = beginQueueDrag(this.queuedIds(), index, this.effectiveFeatures(), this.queuedSend);
-    this.draggingItemId = this.activeDrag !== null ? this.activeDrag.itemId : '';
-    if (this.activeDrag !== null) {
-      this.triggerHaptic('haptic.effect.sharp');
+    if (this.activeDrag === null) {
+      this.suppressNextMoveCommit = true;
+      this.draggingItemId = '';
+      this.dragOriginIndex = -1;
+      this.longPressActive = false;
+      return;
     }
+    this.draggingItemId = this.activeDrag.itemId;
+    this.dragOriginIndex = this.activeDrag.currentIndex;
+    this.triggerHaptic('haptic.effect.sharp');
   }
 
   private handleDragMoveThrough(_from: number, to: number): void {
+    this.swipeItemId = '';
     if (this.activeDrag === null || this.activeDrag.cancelled) {
       return;
     }
@@ -252,42 +417,55 @@ export struct ComposerQueue {
       this.cancelActiveDrag(true);
     } else {
       this.activeDrag = nextDrag;
+      this.dragOriginIndex = nextDrag.currentIndex;
     }
   }
 
   private handleDragDrop(): void {
     const wasDragging = this.draggingItemId.length > 0;
     this.draggingItemId = '';
+    this.dragOriginIndex = -1;
+    this.reduceMotionInsertIndex = -1;
+    this.longPressActive = false;
+    this.dragDropped = true;
+    this.swipeItemId = '';
+    this.dragCooldownUntil = Date.now() + DRAG_SWIPE_COOLDOWN_MS;
     if (wasDragging) {
       this.triggerHaptic('haptic.effect.soft');
     }
-    const seq = this.activeDragSeq;
-    this.clearDragCleanupTimer();
-    this.dragCleanupTimer = setTimeout((): void => {
-      this.dragCleanupTimer = -1;
-      if (this.activeDragSeq === seq) {
-        this.activeDrag = null;
-        this.suppressNextMoveCommit = false;
-      }
-    }, 0);
   }
 
   private handleDragMove(from: number, to: number): void {
-    this.clearDragCleanupTimer();
+    this.longPressActive = false;
+    this.dragDropped = false;
+    this.swipeItemId = '';
+    this.dragCooldownUntil = Date.now() + DRAG_SWIPE_COOLDOWN_MS;
     if (this.suppressNextMoveCommit) {
       this.suppressNextMoveCommit = false;
       this.activeDrag = null;
       this.draggingItemId = '';
+      this.dragOriginIndex = -1;
       return;
     }
     const drag = this.activeDrag;
     this.activeDrag = null;
     this.draggingItemId = '';
+    this.dragOriginIndex = -1;
     const plan = commitQueueDrag(drag, this.queuedIds(), from, to, this.effectiveFeatures(), this.queuedSend);
     if (plan === null) {
       return;
     }
     void this.performMove(plan, false);
+  }
+
+  private canStartReduceMotionDrag(itemIndex: number): boolean {
+    if (!this.reduceMotion || !this.canReorder()) {
+      return false;
+    }
+    if (itemIndex < 0 || itemIndex >= this.queuedMessages.length) {
+      return false;
+    }
+    return this.isRowDraggable(this.queuedMessages[itemIndex]);
   }
 
   private handleMenuMove(item: QueuedMessage, action: QueueReorderAction): void {
@@ -381,20 +559,51 @@ export struct ComposerQueue {
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .responseRegion({ x: -8, y: -4, width: 44, height: 44 })
-    .accessibilityText(yuyuQueueStrings(this.language).reorderHandle);
+    .accessibilityLevel('no-hide-descendants');
+  }
+
+  @Builder
+  private StaticClockLead() {
+    Column() {
+      YuyuIcon({
+        icon: 'clock',
+        iconSize: 14,
+        tint: this.palette.ink3,
+      });
+    }
+    .width(28)
+    .height(36)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .accessibilityLevel('no-hide-descendants');
+  }
+
+  @Builder
+  private ReduceMotionDragPreview(item: QueuedMessage) {
+    Row({ space: 6 }) {
+      this.DragGripHandle(true);
+      Text(this.snippetText(item))
+        .fontColor(this.palette.ink2)
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+    }
+    .width('90%')
+    .constraintSize({ minHeight: 44, maxWidth: 340 })
+    .padding({ left: 6, right: 12, top: 4, bottom: 4 })
+    .backgroundColor(this.palette.raised)
+    .borderRadius(12)
+    .border({ width: 1, color: this.palette.control });
   }
 
   @Builder
   private QueuedRow(item: QueuedMessage) {
     Row({ space: 6 }) {
-      if (this.canReorder()) {
+      if (this.isRowDraggable(item)) {
         this.DragGripHandle(this.draggingItemId === item.id);
       } else {
-        YuyuIcon({
-          icon: 'clock',
-          iconSize: 14,
-          tint: this.palette.ink3,
-        });
+        this.StaticClockLead();
       }
       Text(this.snippetText(item))
         .fontColor(this.palette.ink2)
@@ -418,6 +627,7 @@ export struct ComposerQueue {
       Button() {
         YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink3 });
       }
+      .id(this.moreButtonId(item.id))
       .width(36)
       .height(36)
       .backgroundColor(Color.Transparent)
@@ -428,7 +638,7 @@ export struct ComposerQueue {
     }
     .width('100%')
     .constraintSize({ minHeight: 44 })
-    .padding({ left: this.canReorder() ? 6 : 11, right: 4, top: 4, bottom: 4 })
+    .padding({ left: 6, right: 4, top: 4, bottom: 4 })
     .backgroundColor(this.draggingItemId === item.id
       ? this.palette.raised
       : (this.highlightedItemId === item.id ? this.palette.controlTint : this.palette.subtle))
@@ -444,11 +654,41 @@ export struct ComposerQueue {
       ? { radius: 10, color: '#24000000', offsetY: 4 }
       : { radius: 0, color: Color.Transparent })
     .animation({ duration: this.reduceMotion ? 0 : 180, curve: Curve.EaseOut })
-    .accessibilityDescription(this.canReorder() ? yuyuQueueStrings(this.language).reorderHandle : '')
+    .accessibilityDescription(this.isRowMenuReorderable(item)
+      ? yuyuQueueStrings(this.language).reorderRowAccessibilityHint
+      : '')
     .gesture(
       PanGesture({ direction: PanDirection.Left, distance: 45 })
-        .onActionEnd((): void => {
-          if (this.online && this.draggingItemId.length === 0) void this.onQueue(item, 'remove');
+        .onActionStart((_event: GestureEvent): void => {
+          if (this.online && !this.isRowSending(item.id) && !this.isDragGuardActive(Date.now())) {
+            this.swipeItemId = item.id;
+          } else {
+            this.swipeItemId = '';
+          }
+        })
+        .onActionUpdate((event: GestureEvent): void => {
+          if (this.swipeItemId !== item.id) {
+            return;
+          }
+          if (this.isDragGuardActive(Date.now()) || shouldCancelLeftSwipe(event.offsetX, event.offsetY)) {
+            this.swipeItemId = '';
+          }
+        })
+        .onActionEnd((event: GestureEvent): void => {
+          const armed = this.swipeItemId === item.id;
+          this.swipeItemId = '';
+          if (
+            armed
+            && this.online
+            && !this.isRowSending(item.id)
+            && !this.isDragGuardActive(Date.now())
+            && isHorizontalLeftSwipe(event.offsetX, event.offsetY, 45)
+          ) {
+            void this.onQueue(item, 'remove');
+          }
+        })
+        .onActionCancel((): void => {
+          this.swipeItemId = '';
         }),
     );
   }
@@ -613,54 +853,218 @@ export struct ComposerQueue {
           }
 
           if (this.totalCount() > 0) {
-            List({ space: 5 }) {
-              if (this.canReorder()) {
-                ForEach(this.queuedMessages, (item: QueuedMessage) => {
+            if (this.reduceMotion) {
+              // Under Reduce Motion, avoid ForEach.onMove's built-in spring shuffle/placement animation
+              // and use static insertion lines via List item-drag callbacks instead.
+              List({ space: 5 }) {
+                ForEach(this.queuedMessages, (item: QueuedMessage, index: number) => {
                   ListItem() {
-                    this.QueuedRow(item);
+                    Column({ space: 3 }) {
+                      if (this.reduceMotionInsertIndex === index
+                        && this.draggingItemId.length > 0
+                        && this.dragOriginIndex > index) {
+                        Row()
+                          .width('100%')
+                          .height(2)
+                          .borderRadius(1)
+                          .backgroundColor(this.palette.control);
+                      }
+                      this.QueuedRow(item);
+                      if (this.reduceMotionInsertIndex === index
+                        && this.draggingItemId.length > 0
+                        && this.dragOriginIndex >= 0
+                        && this.dragOriginIndex < index) {
+                        Row()
+                          .width('100%')
+                          .height(2)
+                          .borderRadius(1)
+                          .backgroundColor(this.palette.control);
+                      }
+                    }
+                    .width('100%');
                   }
-                }, (item: QueuedMessage): string => `${item.id}:${item.sendable}:${item.textOnly}:${item.text.length}`)
-                  .onMove(
-                    (from: number, to: number): void => {
-                      this.handleDragMove(from, to);
-                    },
-                    {
-                      onDragStart: (index: number): void => {
-                        this.handleDragStart(index);
-                      },
-                      onMoveThrough: (from: number, to: number): void => {
-                        this.handleDragMoveThrough(from, to);
-                      },
-                      onDrop: (_index: number): void => {
-                        this.handleDragDrop();
-                      },
-                    },
-                  );
-              } else {
-                ForEach(this.queuedMessages, (item: QueuedMessage) => {
+                }, (item: QueuedMessage): string => this.queuedItemKey(item));
+
+                ForEach(this.heldMessages, (item: HeldMessage) => {
                   ListItem() {
-                    this.QueuedRow(item);
+                    this.HeldRow(item);
                   }
-                }, (item: QueuedMessage): string => `${item.id}:${item.sendable}:${item.textOnly}:${item.text.length}`);
+                }, (item: HeldMessage): string => item.id);
               }
-
-              ForEach(this.heldMessages, (item: HeldMessage) => {
-                ListItem() {
-                  this.HeldRow(item);
+              .width('100%')
+              .constraintSize({ maxHeight: 196 })
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.None)
+              .chainAnimation(false)
+              .onItemDragStart((_event: ItemDragInfo, itemIndex: number): CustomBuilder => {
+                if (!this.canStartReduceMotionDrag(itemIndex)) {
+                  this.suppressNextMoveCommit = true;
+                  return;
                 }
-              }, (item: HeldMessage): string => item.id);
-            }
-            .width('100%')
-            .constraintSize({ maxHeight: 196 })
-            .scrollBar(BarState.Off)
-            .edgeEffect(this.reduceMotion ? EdgeEffect.None : EdgeEffect.Spring);
+                const previewItem = this.queuedMessages[itemIndex];
+                this.handleDragStart(itemIndex);
+                this.reduceMotionInsertIndex = itemIndex;
+                return (): void => {
+                  this.ReduceMotionDragPreview(previewItem);
+                };
+              })
+              .onItemDragMove((_event: ItemDragInfo, _itemIndex: number, insertIndex: number): void => {
+                if (this.activeDrag === null || this.activeDrag.cancelled) {
+                  return;
+                }
+                const target = clampQueueDragTargetIndex(insertIndex, this.queuedMessages.length);
+                if (target < 0) {
+                  return;
+                }
+                this.reduceMotionInsertIndex = target;
+                this.handleDragMoveThrough(this.activeDrag.currentIndex, target);
+              })
+              .onItemDragLeave((_event: ItemDragInfo, _itemIndex: number): void => {
+                this.reduceMotionInsertIndex = -1;
+              })
+              .onItemMove((_from: number, _to: number): boolean =>
+                this.reduceMotion && this.activeDrag !== null && !this.activeDrag.cancelled)
+              .onItemDrop((_event: ItemDragInfo, itemIndex: number, insertIndex: number, isSuccess: boolean): void => {
+                const target = clampQueueDragTargetIndex(insertIndex, this.queuedMessages.length);
+                this.handleDragDrop();
+                if (isSuccess && target >= 0) {
+                  this.handleDragMove(itemIndex, target);
+                } else {
+                  this.cancelActiveDrag(false);
+                }
+              });
+            } else {
+              List({ space: 5 }) {
+                if (this.canReorder()) {
+                  if (this.sendingSingleton().length === 0) {
+                    ForEach(this.queuedMessages, (item: QueuedMessage) => {
+                      ListItem() {
+                        this.QueuedRow(item);
+                      }
+                    }, (item: QueuedMessage): string => this.queuedItemKey(item))
+                      .onMove(
+                        (from: number, to: number): void => {
+                          this.handleDragMove(from, to);
+                        },
+                        {
+                          onLongPress: (index: number): void => {
+                            this.handleDragLongPress(index);
+                          },
+                          onDragStart: (index: number): void => {
+                            this.handleDragStart(index);
+                          },
+                          onMoveThrough: (from: number, to: number): void => {
+                            this.handleDragMoveThrough(from, to);
+                          },
+                          onDrop: (_index: number): void => {
+                            this.handleDragDrop();
+                          },
+                        },
+                      );
+                  } else {
+                    if (this.sendingPrefix().length >= 2) {
+                      ForEach(this.sendingPrefix(), (item: QueuedMessage) => {
+                        ListItem() {
+                          this.QueuedRow(item);
+                        }
+                      }, (item: QueuedMessage): string => this.queuedItemKey(item))
+                        .onMove(
+                          (from: number, to: number): void => {
+                            this.handleDragMove(from, to);
+                          },
+                          {
+                            onLongPress: (index: number): void => {
+                              this.handleDragLongPress(index);
+                            },
+                            onDragStart: (index: number): void => {
+                              this.handleDragStart(index);
+                            },
+                            onMoveThrough: (from: number, to: number): void => {
+                              this.handleDragMoveThrough(from, to);
+                            },
+                            onDrop: (_index: number): void => {
+                              this.handleDragDrop();
+                            },
+                          },
+                        );
+                    } else {
+                      ForEach(this.sendingPrefix(), (item: QueuedMessage) => {
+                        ListItem() {
+                          this.QueuedRow(item);
+                        }
+                      }, (item: QueuedMessage): string => this.queuedItemKey(item));
+                    }
 
-            if (this.canReorder()) {
+                    // Keep the item currently being sent outside ForEach.onMove so long press cannot lift it.
+                    ForEach(this.sendingSingleton(), (item: QueuedMessage) => {
+                      ListItem() {
+                        this.QueuedRow(item);
+                      }
+                    }, (item: QueuedMessage): string => this.queuedItemKey(item));
+
+                    if (this.sendingSuffix().length >= 2) {
+                      ForEach(this.sendingSuffix(), (item: QueuedMessage) => {
+                        ListItem() {
+                          this.QueuedRow(item);
+                        }
+                      }, (item: QueuedMessage): string => this.queuedItemKey(item))
+                        .onMove(
+                          (from: number, to: number): void => {
+                            const offset = this.sendingSuffixOffset();
+                            this.handleDragMove(from + offset, to + offset);
+                          },
+                          {
+                            onLongPress: (index: number): void => {
+                              this.handleDragLongPress(index + this.sendingSuffixOffset());
+                            },
+                            onDragStart: (index: number): void => {
+                              this.handleDragStart(index + this.sendingSuffixOffset());
+                            },
+                            onMoveThrough: (from: number, to: number): void => {
+                              const offset = this.sendingSuffixOffset();
+                              this.handleDragMoveThrough(from + offset, to + offset);
+                            },
+                            onDrop: (_index: number): void => {
+                              this.handleDragDrop();
+                            },
+                          },
+                        );
+                    } else {
+                      ForEach(this.sendingSuffix(), (item: QueuedMessage) => {
+                        ListItem() {
+                          this.QueuedRow(item);
+                        }
+                      }, (item: QueuedMessage): string => this.queuedItemKey(item));
+                    }
+                  }
+                } else {
+                  ForEach(this.queuedMessages, (item: QueuedMessage) => {
+                    ListItem() {
+                      this.QueuedRow(item);
+                    }
+                  }, (item: QueuedMessage): string => this.queuedItemKey(item));
+                }
+
+                ForEach(this.heldMessages, (item: HeldMessage) => {
+                  ListItem() {
+                    this.HeldRow(item);
+                  }
+                }, (item: HeldMessage): string => item.id);
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 196 })
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.Spring)
+              .chainAnimation(false);
+            }
+
+            if (this.canReorder() && !this.reorderHintSeen) {
               Text(yuyuQueueStrings(this.language).reorderHandle)
                 .fontSize(scaledFont(11.5, this.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .width('100%')
-                .padding({ left: 4, right: 4, top: 1 });
+                .padding({ left: 4, right: 4, top: 1 })
+                .accessibilityLevel('no');
             }
           }
         }

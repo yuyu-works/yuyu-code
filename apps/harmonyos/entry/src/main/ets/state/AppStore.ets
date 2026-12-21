@@ -11,8 +11,10 @@ import {
   applyAgentInboxList,
   applyAgentInboxMarkAllRead,
   applyOptimisticQueueMove,
-  createOptimisticQueueOrder,
+  chainOptimisticQueueOrder,
   OptimisticQueueOrder,
+  queueIdsEqual,
+  QueueMoveOutcome,
   queueOrderIds,
   reconcileOptimisticQueueOrder,
   resolveDisplayedQueue,
@@ -1163,6 +1165,9 @@ export class AppStore {
   private inFlightHeld: Set<string> = new Set();
   private queueSends: Map<string, string> = new Map();
   private optimisticQueueBySession: Map<string, OptimisticQueueOrder> = new Map();
+  private queueMoveChains: Map<string, Promise<boolean>> = new Map();
+  private queueMoveEpochs: Map<string, number> = new Map();
+  private queueMoveGlobalEpoch: number = 0;
   private queueMoveSeq: number = 0;
   private configOverrides: Map<string, Map<string, DeferredConfig>> = new Map();
   private loadingPage: Set<string> = new Set();
@@ -6753,54 +6758,106 @@ export class AppStore {
     }
   }
 
-  async moveQueued(id: string, itemId: string, beforeItemId: string | null): Promise<boolean> {
-    if (!this.isLive(id)) return false;
+  private bumpQueueMoveEpoch(id: string): void {
+    this.queueMoveEpochs.set(id, (this.queueMoveEpochs.get(id) ?? 0) + 1);
+  }
+
+  async moveQueued(id: string, itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> {
+    if (!this.isLive(id)) return 'unchanged';
     const target = this.target(id);
-    if (target === undefined) return false;
+    if (target === undefined) return 'unchanged';
     const slash = id.indexOf('/');
     const hostId = this.findSession(id)?.hostId ?? (slash > 0 ? id.substring(0, slash) : '');
-    if (!this.isHostQueueReorderSupported(hostId)) return false;
-    if (this.queueSends.get(id) === itemId) return false;
+    if (!this.isHostQueueReorderSupported(hostId)) return 'unchanged';
+    if (this.queueSends.get(id) === itemId) return 'unchanged';
     const currentThread = this.threads[id];
-    if (currentThread === undefined) return false;
+    if (currentThread === undefined) return 'unchanged';
     const serverQueue = currentThread.queuedMessages;
-    const visibleQueue = resolveDisplayedQueue(serverQueue, this.optimisticQueueBySession.get(id) ?? null);
+    const existingOptimistic = this.optimisticQueueBySession.get(id) ?? null;
+    const visibleQueue = resolveDisplayedQueue(serverQueue, existingOptimistic);
     const nextQueue = applyOptimisticQueueMove(visibleQueue, itemId, beforeItemId);
-    if (nextQueue === null) return false;
-    const optimistic = createOptimisticQueueOrder(
+    if (nextQueue === null) return 'unchanged';
+
+    const token = ++this.queueMoveSeq;
+    const globalEpoch = this.queueMoveGlobalEpoch;
+    const sessionEpoch = this.queueMoveEpochs.get(id) ?? 0;
+    const priorChain = this.queueMoveChains.get(id) ?? null;
+    const optimistic = chainOptimisticQueueOrder(
+      existingOptimistic,
       id,
-      ++this.queueMoveSeq,
+      token,
       queueOrderIds(serverQueue),
       queueOrderIds(nextQueue),
     );
     this.optimisticQueueBySession.set(id, optimistic);
     if (id === this.activeSessionId) this.syncActiveThread(id);
+
+    let resolveStep: (ok: boolean) => void = (): void => {};
+    const stepDone: Promise<boolean> = new Promise<boolean>((resolve: (ok: boolean) => void): void => {
+      resolveStep = resolve;
+    });
+    this.queueMoveChains.set(id, stepDone);
+
+    let outcome: QueueMoveOutcome = 'unchanged';
     try {
-      const update = await target.client.call(target.client.wire.moveQueued(target.id, itemId, beforeItemId));
+      if (priorChain !== null) {
+        const priorOk = await priorChain;
+        if (!priorOk) {
+          return 'unchanged';
+        }
+        if (this.queueMoveGlobalEpoch !== globalEpoch || (this.queueMoveEpochs.get(id) ?? 0) !== sessionEpoch) {
+          return 'unchanged';
+        }
+        if (!this.isLive(id) || !this.isHostQueueReorderSupported(hostId) || this.queueSends.get(id) === itemId) {
+          this.optimisticQueueBySession.delete(id);
+          this.bumpQueueMoveEpoch(id);
+          if (id === this.activeSessionId) this.syncActiveThread(id);
+          return 'unchanged';
+        }
+      }
+      const liveTarget = this.target(id);
+      if (liveTarget === undefined) {
+        this.optimisticQueueBySession.delete(id);
+        this.bumpQueueMoveEpoch(id);
+        if (id === this.activeSessionId) this.syncActiveThread(id);
+        return 'unchanged';
+      }
+      const update = await liveTarget.client.call(liveTarget.client.wire.moveQueued(liveTarget.id, itemId, beforeItemId));
       const moved = update.moveQueuedResult?.moved === true;
       const latestServer = this.threads[id]?.queuedMessages ?? [];
       const nextState = settleOptimisticQueueOrder(
         this.optimisticQueueBySession.get(id) ?? null,
-        optimistic.token,
+        token,
         moved,
         queueOrderIds(latestServer),
       );
       if (nextState === null) this.optimisticQueueBySession.delete(id);
       else this.optimisticQueueBySession.set(id, nextState);
+      if (!moved) {
+        this.bumpQueueMoveEpoch(id);
+      }
       if (id === this.activeSessionId) this.syncActiveThread(id);
-      return moved;
+      outcome = moved ? 'moved' : 'unchanged';
+      return outcome;
     } catch {
       const latestServer = this.threads[id]?.queuedMessages ?? [];
       const nextState = settleOptimisticQueueOrder(
         this.optimisticQueueBySession.get(id) ?? null,
-        optimistic.token,
+        token,
         false,
         queueOrderIds(latestServer),
       );
       if (nextState === null) this.optimisticQueueBySession.delete(id);
       else this.optimisticQueueBySession.set(id, nextState);
+      this.bumpQueueMoveEpoch(id);
       if (id === this.activeSessionId) this.syncActiveThread(id);
-      return false;
+      outcome = 'failed';
+      return outcome;
+    } finally {
+      if (this.queueMoveChains.get(id) === stepDone) {
+        this.queueMoveChains.delete(id);
+      }
+      resolveStep(outcome === 'moved');
     }
   }
 
@@ -6891,6 +6948,9 @@ export class AppStore {
     for (const client of this.clients.values()) { client.close(); }
     this.clients.clear();
     this.optimisticQueueBySession.clear();
+    this.queueMoveChains.clear();
+    this.queueMoveEpochs.clear();
+    this.queueMoveGlobalEpoch++;
     this.artifactRequests.clear();
     this.artifactLoading = [];
     this.artifactFailures = [];
@@ -7291,13 +7351,17 @@ export class AppStore {
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
       const resumeHeld = id === this.activeSessionId && this.activeDraft.held.length > 0 && !this.canSend(id);
-      const nextOptimistic = reconcileOptimisticQueueOrder(
-        this.optimisticQueueBySession.get(id) ?? null,
-        id,
-        queueOrderIds(thread.queuedMessages),
-      );
-      if (nextOptimistic === null) this.optimisticQueueBySession.delete(id);
-      else this.optimisticQueueBySession.set(id, nextOptimistic);
+      const prevOptimistic = this.optimisticQueueBySession.get(id) ?? null;
+      const incomingIds = queueOrderIds(thread.queuedMessages);
+      const nextOptimistic = reconcileOptimisticQueueOrder(prevOptimistic, id, incomingIds);
+      if (nextOptimistic === null) {
+        this.optimisticQueueBySession.delete(id);
+        if (prevOptimistic !== null && !prevOptimistic.settled && !queueIdsEqual(prevOptimistic.orderedIds, incomingIds)) {
+          this.bumpQueueMoveEpoch(id);
+        }
+      } else {
+        this.optimisticQueueBySession.set(id, nextOptimistic);
+      }
       this.installThread(id, thread);
       if (resumeHeld && this.canSend(id)) this.scheduleHeld(id);
       this.saveThreadToCache(hostId, thread.sessionId);
@@ -7405,6 +7469,7 @@ export class AppStore {
     clearTimeout(this.heldTimer);
     if (id === null) { return; }
     this.optimisticQueueBySession.delete(id);
+    this.bumpQueueMoveEpoch(id);
     if (this.draftTimers.has(id)) void this.persistDraft(id);
     const hostId = id.split('/')[0];
     const client = this.clients.get(hostId);
@@ -9544,17 +9609,29 @@ export class AppStore {
         host.name,
         async (raw: string, _upload?: Uint8Array): Promise<void> => {
           const reply = responder.handle(raw);
-          if (reply !== null) {
+          const pushes = responder.drainPushEvents();
+          if (reply !== null || pushes.length > 0) {
             setTimeout((): void => {
               const activeClient = this.clients.get(host.id);
               if (activeClient !== client) return;
-              try {
-                const parsed = JSON.parse(reply) as Record<string, Object>;
-                if (this.usageFeed?.receive(host.id, parsed)) return;
-                this.usageLimitsFeed?.receive(host.id, parsed);
-                activeClient.receive(parsed);
-              } catch {
-                // Ignore malformed demo payload.
+              if (reply !== null) {
+                try {
+                  const parsed = JSON.parse(reply) as Record<string, Object>;
+                  if (!this.usageFeed?.receive(host.id, parsed)) {
+                    this.usageLimitsFeed?.receive(host.id, parsed);
+                    activeClient.receive(parsed);
+                  }
+                } catch {
+                  // Ignore malformed demo payload.
+                }
+              }
+              for (let j = 0; j < pushes.length; j++) {
+                try {
+                  const eventParsed = JSON.parse(pushes[j]) as Record<string, Object>;
+                  activeClient.receive(eventParsed);
+                } catch {
+                  // Ignore malformed demo push payload.
+                }
               }
             }, 0);
           }

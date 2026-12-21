@@ -38,6 +38,7 @@ import type {
   MentionQuery,
   PromptSuggestionVisibilityInput,
   QueuedMessage,
+  QueueMoveOutcome,
   RunningSendMode,
   SessionBrowserTab,
   SessionCommand,
@@ -158,7 +159,7 @@ export struct ComposerBar {
   onPutBack: () => Promise<void> = async () => {};
   onStop: () => Promise<void> = async () => {};
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
-  onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<boolean> = async () => false;
+  onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
   onRemoveAttachment: (key: string) => void = () => {};
   onAttachProjectFile: (path: string) => Promise<void> = async () => {};
@@ -877,6 +878,7 @@ export struct ComposerBar {
 
       // Desktop-aligned periscope message queue stack
       ComposerQueue({
+        sessionId: this.session.id,
         queuedMessages: this.thread.queuedMessages,
         heldMessages: this.draft.held,
         queuePaused: this.thread.queuePaused === true,

@@ -7,15 +7,20 @@ import {
   buildMoveQueuedParams,
   buildMoveQueuedRequest,
   canReorderQueuedMessages,
+  chainOptimisticQueueOrder,
+  clampQueueDragTargetIndex,
   commitQueueDrag,
   createOptimisticQueueOrder,
   currentCryptoPrimitives,
   encodeBase64Url,
   EncryptedChannel,
   HostLink,
+  isHorizontalLeftSwipe,
+  isQueueRowDraggable,
   MOVE_QUEUED_METHOD,
   NoiseHandshake,
   parseMoveQueuedResult,
+  partitionQueueForSending,
   planQueueActionMove,
   planQueueDragMove,
   QUEUE_REORDER_FEATURE,
@@ -24,6 +29,7 @@ import {
   reconcileQueueDrag,
   resolveDisplayedQueue,
   settleOptimisticQueueOrder,
+  shouldCancelLeftSwipe,
   supportsQueueReorder,
   updateQueueDragTarget,
 } from '../main/ets/index.ts';
@@ -393,4 +399,98 @@ test('mid-drag reconciliation cancels when dragged item disappears and recompute
     WITH_FEATURE,
   );
   assert.equal(commitQueueDrag(dragLatePop, ['q2', 'q3'], 0, 1, WITH_FEATURE), null);
+
+  // 7) Rejected/null drag state must NEVER fall back to moving an unrelated sibling.
+  assert.equal(commitQueueDrag(null, ['q2', 'q3'], 0, 1, WITH_FEATURE), null);
+
+  // 8) Sibling pops right before drop without an intervening reconcileQueueDrag:
+  //    [q1, q2, q3, q4], drag q4 (3) over index 1 (q2), then q1 pops -> [q2, q3, q4] with stale drop (3, 1).
+  //    Must land q4 before q2 (not before q3).
+  let dragPrePopBefore = beginQueueDrag(['q1', 'q2', 'q3', 'q4'], 3, WITH_FEATURE);
+  dragPrePopBefore = updateQueueDragTarget(dragPrePopBefore, ['q1', 'q2', 'q3', 'q4'], 1, WITH_FEATURE);
+  assert.deepEqual(
+    commitQueueDrag(dragPrePopBefore, ['q2', 'q3', 'q4'], 3, 1, WITH_FEATURE),
+    { itemId: 'q4', beforeItemId: 'q2', fromIndex: 2, toIndex: 0 },
+  );
+
+  // 9) Middle sibling vanishes right before drop while dragging q1 (0) over index 2 (q3, before q4):
+  //    [q1, q2, q3, q4] -> [q1, q3, q4] with stale drop (0, 2). Must land q1 before q4 (not null).
+  let dragPrePopAfter = beginQueueDrag(['q1', 'q2', 'q3', 'q4'], 0, WITH_FEATURE);
+  dragPrePopAfter = updateQueueDragTarget(dragPrePopAfter, ['q1', 'q2', 'q3', 'q4'], 2, WITH_FEATURE);
+  assert.deepEqual(
+    commitQueueDrag(dragPrePopAfter, ['q1', 'q3', 'q4'], 0, 2, WITH_FEATURE),
+    { itemId: 'q1', beforeItemId: 'q4', fromIndex: 0, toIndex: 1 },
+  );
+
+  // 10) Even without an intermediate onMoveThrough event, snapshotIds resolves the intended slot on late sibling pop.
+  const dragNoMoveThrough = beginQueueDrag(['q1', 'q2', 'q3', 'q4'], 0, WITH_FEATURE);
+  assert.deepEqual(
+    commitQueueDrag(dragNoMoveThrough, ['q1', 'q3', 'q4'], 0, 2, WITH_FEATURE),
+    { itemId: 'q1', beforeItemId: 'q4', fromIndex: 0, toIndex: 1 },
+  );
+});
+
+test('chained optimistic queue orders advance through intermediate host pushes without snap-back and clear on failure', () => {
+  const step1 = createOptimisticQueueOrder('s1', 1, ['q1', 'q2', 'q3'], ['q3', 'q1', 'q2']);
+  const chained = chainOptimisticQueueOrder(step1, 's1', 2, ['q1', 'q2', 'q3'], ['q2', 'q3', 'q1']);
+  assert.deepEqual(chained.intermediateIds, [['q3', 'q1', 'q2']]);
+
+  // Move 1 push arrives while Move 2 is still pending -> advances baseIds and keeps [q2, q3, q1] displayed.
+  const advanced = reconcileOptimisticQueueOrder(chained, 's1', ['q3', 'q1', 'q2']);
+  assert.ok(advanced !== null);
+  assert.deepEqual(advanced.baseIds, ['q3', 'q1', 'q2']);
+  assert.deepEqual(advanced.intermediateIds, []);
+  const afterMove1Items = [{ id: 'q3' }, { id: 'q1' }, { id: 'q2' }];
+  assert.deepEqual(resolveDisplayedQueue(afterMove1Items, advanced).map(i => i.id), ['q2', 'q3', 'q1']);
+
+  // Settling Move 1 (token 1) as moved:true keeps Move 2 (token 2) alive; settling token 1 as moved:false clears all.
+  assert.ok(settleOptimisticQueueOrder(advanced, 1, true, ['q3', 'q1', 'q2']) !== null);
+  assert.equal(settleOptimisticQueueOrder(chained, 1, false, ['q1', 'q2', 'q3']), null);
+
+  // Unexpected host divergence clears the chain immediately.
+  assert.equal(reconcileOptimisticQueueOrder(chained, 's1', ['q2', 'q3']), null);
+});
+
+test('sending-item partition, row draggability, target clamping, and swipe-vs-drag guards behave consistently', () => {
+  const items = [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }, { id: 'q4' }];
+  const ids = items.map(i => i.id);
+
+  // No sending item -> whole list in prefix, every row draggable.
+  const none = partitionQueueForSending(items, '');
+  assert.equal(none.sendingIndex, -1);
+  assert.equal(none.sending, null);
+  assert.deepEqual(none.prefix.map(i => i.id), ids);
+  assert.deepEqual(none.suffix, []);
+  for (const id of ids) {
+    assert.equal(isQueueRowDraggable(ids, id, WITH_FEATURE, ''), true);
+  }
+
+  // Head item q1 sending -> q1 excluded; suffix [q2, q3, q4] remains draggable.
+  const head = partitionQueueForSending(items, 'q1');
+  assert.equal(head.sendingIndex, 0);
+  assert.equal(head.sending?.id, 'q1');
+  assert.deepEqual(head.prefix, []);
+  assert.deepEqual(head.suffix.map(i => i.id), ['q2', 'q3', 'q4']);
+  assert.equal(isQueueRowDraggable(ids, 'q1', WITH_FEATURE, 'q1'), false);
+  assert.equal(isQueueRowDraggable(ids, 'q2', WITH_FEATURE, 'q1'), true);
+
+  // Middle item q2 sending in 3-item queue [q1, q2, q3] -> neither singleton side nor q2 shows drag grip.
+  const three = ['q1', 'q2', 'q3'];
+  assert.equal(isQueueRowDraggable(three, 'q1', WITH_FEATURE, 'q2'), false);
+  assert.equal(isQueueRowDraggable(three, 'q2', WITH_FEATURE, 'q2'), false);
+  assert.equal(isQueueRowDraggable(three, 'q3', WITH_FEATURE, 'q2'), false);
+
+  // Target index clamping for List item-drag callbacks.
+  assert.equal(clampQueueDragTargetIndex(-2, 3), 0);
+  assert.equal(clampQueueDragTargetIndex(1, 3), 1);
+  assert.equal(clampQueueDragTargetIndex(5, 3), 2);
+  assert.equal(clampQueueDragTargetIndex(0, 1), -1);
+
+  // Swipe-vs-drag gesture arbitration.
+  assert.equal(isHorizontalLeftSwipe(-48, 4), true);
+  assert.equal(isHorizontalLeftSwipe(-44, 0), false);
+  assert.equal(isHorizontalLeftSwipe(-60, 50), false);
+  assert.equal(shouldCancelLeftSwipe(15, 0), true);
+  assert.equal(shouldCancelLeftSwipe(-30, 30), true);
+  assert.equal(shouldCancelLeftSwipe(-30, 6), false);
 });

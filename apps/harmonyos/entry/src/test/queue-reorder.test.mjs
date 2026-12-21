@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { DEMO_HERO_SESSION_RAW_ID, DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { formatQueueMovedAnnouncement, yuyuQueueStrings } from '../main/ets/yuyu/YuyuQueueText.ts';
@@ -268,7 +269,7 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
     },
   });
   hold1.resolve({ moveQueuedResult: { moved: true } });
-  assert.equal(await move1, true);
+  assert.equal(await move1, 'moved');
   assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q3', 'q2', 'q1']);
   assert.equal(store.sessionIssue, '');
   assert.equal(toasts.length, 0);
@@ -302,13 +303,19 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
     },
   });
 
-  // 2) moved: false without a host push reverts optimistic order and raises no error
+  // 2) moved: false without a host push reverts optimistic order and returns 'unchanged' with no error
   nextReply = async () => ({ moveQueuedResult: { moved: false } });
   const movedFalse = await store.moveQueued(sessionId, 'q1', 'q3');
-  assert.equal(movedFalse, false);
+  assert.equal(movedFalse, 'unchanged');
   assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q3', 'q2', 'q1']);
   assert.equal(store.sessionIssue, '');
   assert.equal(toasts.length, 0);
+
+  // 2b) Transport/timeout throw reverts optimistic order and returns 'failed' so the UI can notify the user
+  nextReply = async () => { throw new Error('request timed out'); };
+  const movedFailed = await store.moveQueued(sessionId, 'q1', 'q3');
+  assert.equal(movedFailed, 'failed');
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q3', 'q2', 'q1']);
 
   // 3) moved: false AFTER a newer host push arrived must NOT overwrite the host's newer queue
   const hold3 = gate();
@@ -328,7 +335,7 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
     },
   });
   hold3.resolve({ moveQueuedResult: { moved: false } });
-  assert.equal(await move3, false);
+  assert.equal(await move3, 'unchanged');
   assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q2', 'q1']);
   assert.equal(store.sessionIssue, '');
   assert.equal(toasts.length, 0);
@@ -359,7 +366,7 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
   });
   nextReply = async () => ({ moveQueuedResult: { moved: true } });
   const botMoved = await store.moveQueued(botSessionId, 'b1', null);
-  assert.equal(botMoved, true);
+  assert.equal(botMoved, 'moved');
   assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['b2', 'b1']);
   assert.deepEqual(moveCalls[moveCalls.length - 1].params, {
     sessionId: 'bot-s1', itemId: 'b1', beforeItemId: null,
@@ -381,8 +388,130 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
   }, 'connected');
   assert.equal(store.hosts.find(h => h.id === hostId)?.queueReorderSupported, false);
   const callsBefore = moveCalls.length;
-  assert.equal(await store.moveQueued(sessionId, 'q1', 'q2'), false);
+  assert.equal(await store.moveQueued(sessionId, 'q1', 'q2'), 'unchanged');
   assert.equal(moveCalls.length, callsBefore);
+});
+
+test('AppStore.moveQueued serializes back-to-back moves, aborts follow-ups on rejection or host divergence, and avoids mid-flight snap-back', async () => {
+  const { store } = queueStoreFixture();
+  const hostId = 'host-serial';
+  const sessionId = `${hostId}/s1`;
+  const live = new LiveSessions(hostId, 'Studio');
+  const sent = [];
+  const gates = [];
+
+  const link = store.newLink(hostId);
+  link.queueReorderSupported = true;
+  store.connections.set(hostId, link);
+  store.clients.set(hostId, {
+    wire: live,
+    async call(request) {
+      if (request.method === 'sessions.moveQueued') {
+        sent.push(request.params);
+        const g = gate();
+        gates.push(g);
+        return await g.promise;
+      }
+      return {};
+    },
+  });
+  store.connected({
+    id: hostId,
+    hostKey: hostId,
+    name: 'Studio',
+    platform: 'darwin',
+    version: '0.2.5',
+    route: 'direct',
+    addresses: [{ host: '127.0.0.1', port: 9001 }],
+  }, false, 'dev-1');
+  store.sessions = [{
+    id: sessionId,
+    hostId,
+    title: 'Queue serial',
+    agentId: 'claude-code',
+    projectPath: '/repo/app',
+    phase: 'running',
+    updatedAt: 1000,
+  }];
+  store.activeSessionId = sessionId;
+  store.readySession = sessionId;
+  store.syncSelection();
+
+  const makeItems = ids => ids.map(id => ({ id, text: id, textOnly: true, sendable: true }));
+
+  // Path 1: Turn ends and pops q1 while two rapid drags happen -> RPC 2 must NOT run when RPC 1 returns moved:false.
+  store.installThread(sessionId, { sessionId, entries: [], queuePaused: false, queuedMessages: makeItems(['q1', 'q2', 'q3', 'q4']) });
+  const m1 = store.moveQueued(sessionId, 'q4', 'q1');
+  const m2 = store.moveQueued(sessionId, 'q2', 'q4');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0], { sessionId: 's1', itemId: 'q4', beforeItemId: 'q1' });
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q2', 'q4', 'q1', 'q3']);
+
+  // Host popped q1 before RPC 1 arrived -> RPC 1 returns moved:false.
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: false, queuedMessages: makeItems(['q2', 'q3', 'q4']) } });
+  gates[0].resolve({ moveQueuedResult: { moved: false } });
+  assert.equal(await m1, 'unchanged');
+  assert.equal(await m2, 'unchanged');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q2', 'q3', 'q4']);
+
+  // Path 2: Move 1 rejected by sendNext/steering + rapid Move 2 -> RPC 2 never fires.
+  sent.length = 0;
+  gates.length = 0;
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: false, queuedMessages: makeItems(['q1', 'q2', 'q3', 'q4']) } });
+  const r1 = store.moveQueued(sessionId, 'q2', 'q1');
+  const r2 = store.moveQueued(sessionId, 'q4', 'q2');
+  assert.equal(sent.length, 1);
+  gates[0].resolve({ moveQueuedResult: { moved: false } });
+  assert.equal(await r1, 'unchanged');
+  assert.equal(await r2, 'unchanged');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q1', 'q2', 'q3', 'q4']);
+
+  // Path 3: Both rapid moves succeed -> serialized, zero mid-flight snap-back on Move 1 host push.
+  sent.length = 0;
+  gates.length = 0;
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: true, queuedMessages: makeItems(['q1', 'q2', 'q3']) } });
+  const s1 = store.moveQueued(sessionId, 'q3', 'q1');
+  const s2 = store.moveQueued(sessionId, 'q2', 'q3');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q2', 'q3', 'q1']);
+
+  // Move 1's host push [q3, q1, q2] arrives while Move 2 is still queued -> displayed list stays [q2, q3, q1].
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: true, queuedMessages: makeItems(['q3', 'q1', 'q2']) } });
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q2', 'q3', 'q1']);
+
+  // Move 1 settles -> Move 2 now dispatches RPC 2.
+  gates[0].resolve({ moveQueuedResult: { moved: true } });
+  assert.equal(await s1, 'moved');
+  for (let i = 0; i < 10 && sent.length < 2; i++) {
+    await Promise.resolve();
+  }
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], { sessionId: 's1', itemId: 'q2', beforeItemId: 'q3' });
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: true, queuedMessages: makeItems(['q2', 'q3', 'q1']) } });
+  gates[1].resolve({ moveQueuedResult: { moved: true } });
+  assert.equal(await s2, 'moved');
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q2', 'q3', 'q1']);
+
+  // Returning to original order [q1, q2, q3] later must NEVER resurrect stale optimistic state.
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: true, queuedMessages: makeItems(['q1', 'q2', 'q3']) } });
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q1', 'q2', 'q3']);
+
+  // Path 4: Host diverges externally right between Move 1 settling and Move 2 sending -> Move 2 aborts.
+  sent.length = 0;
+  gates.length = 0;
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: false, queuedMessages: makeItems(['q1', 'q2', 'q3', 'q4']) } });
+  const d1 = store.moveQueued(sessionId, 'q4', 'q2');
+  const d2 = store.moveQueued(sessionId, 'q3', 'q4');
+  assert.equal(sent.length, 1);
+  // Turn ends and pops q1 unexpectedly before d1 settles.
+  store.receiveUpdate(hostId, { thread: { sessionId: 's1', entries: [], queuePaused: false, queuedMessages: makeItems(['q4', 'q2', 'q3']) } });
+  gates[0].resolve({ moveQueuedResult: { moved: true } });
+  assert.equal(await d1, 'moved');
+  assert.equal(await d2, 'unchanged');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(store.activeThread.queuedMessages.map(m => m.id), ['q4', 'q2', 'q3']);
 });
 
 test('YuyuQueueText holds Yuyu-only queue reorder strings without importing @yuyu/kit', () => {
@@ -393,16 +522,20 @@ test('YuyuQueueText holds Yuyu-only queue reorder strings without importing @yuy
   assert.equal(zh.moveUp, '上移');
   assert.equal(zh.moveDown, '下移');
   assert.equal(zh.moveToFront, '移到最前');
+  assert.equal(zh.moveFailed, '没能调整顺序，请重试。');
+  assert.equal(zh.reorderRowAccessibilityHint, '可通过更多菜单调整顺序');
   assert.equal(formatQueueMovedAnnouncement('zh-CN', 2), '已移到第 2 条');
 
   const en = yuyuQueueStrings('en');
   assert.equal(en.moveUp, 'Move up');
   assert.equal(en.moveDown, 'Move down');
   assert.equal(en.moveToFront, 'Move to front');
+  assert.equal(en.moveFailed, "Couldn't move the message. Try again.");
+  assert.equal(en.reorderRowAccessibilityHint, 'Use More menu to reorder');
   assert.equal(formatQueueMovedAnnouncement('en', 2), 'Moved to position 2');
 });
 
-test('ComposerQueue, ComposerBar, SessionDetailPage, and BotChatPage wire drag reorder, menu actions, and announcements', () => {
+test('ComposerQueue, ComposerBar, SessionDetailPage, and BotChatPage wire drag reorder, menu actions, accessibility, and reduceMotion', () => {
   const queueSrc = read('components/ComposerQueue.ets');
   const barSrc = read('components/ComposerBar.ets');
   const detailSrc = read('pages/SessionDetailPage.ets');
@@ -410,19 +543,39 @@ test('ComposerQueue, ComposerBar, SessionDetailPage, and BotChatPage wire drag r
 
   assert.match(queueSrc, /List\(\{\s*space:\s*5\s*\}\)/);
   assert.match(queueSrc, /\.onMove\(\s*\(from:\s*number,\s*to:\s*number\):\s*void\s*=>/);
+  assert.match(queueSrc, /onLongPress:\s*\(index:\s*number\):\s*void\s*=>/);
   assert.match(queueSrc, /onDragStart:\s*\(index:\s*number\):\s*void\s*=>/);
   assert.match(queueSrc, /onMoveThrough:\s*\(from:\s*number,\s*to:\s*number\):\s*void\s*=>/);
   assert.match(queueSrc, /onDrop:\s*\(_index:\s*number\):\s*void\s*=>/);
+  assert.match(queueSrc, /@Watch\('onSessionChanged'\)\s+sessionId:\s*string/);
   assert.match(queueSrc, /@Watch\('onQueuedStateChanged'\)/);
   assert.match(queueSrc, /reconcileQueueDrag/);
   assert.match(queueSrc, /commitQueueDrag/);
+  assert.match(queueSrc, /partitionQueueForSending/);
+  assert.match(queueSrc, /isQueueRowDraggable/);
+  assert.match(queueSrc, /isHorizontalLeftSwipe/);
+  assert.match(queueSrc, /shouldCancelLeftSwipe/);
   assert.match(queueSrc, /DragGripHandle/);
+  assert.match(queueSrc, /StaticClockLead/);
+  assert.match(queueSrc, /\.padding\(\{\s*left:\s*6,\s*right:\s*4,\s*top:\s*4,\s*bottom:\s*4\s*\}\)/);
+  assert.doesNotMatch(queueSrc, /left:\s*this\.canReorder\(\)\s*\?\s*6\s*:\s*11/);
+  assert.match(queueSrc, /\.accessibilityLevel\('no-hide-descendants'\)/);
+  assert.doesNotMatch(queueSrc, /\.accessibilityText\(yuyuQueueStrings\(this\.language\)\.reorderHandle\)/);
+  assert.doesNotMatch(queueSrc, /\.accessibilityDescription\([^)]*reorderHandle/);
+  assert.match(queueSrc, /reorderRowAccessibilityHint/);
+  assert.match(queueSrc, /requestFocusForAccessibility/);
+  assert.match(queueSrc, /announceForAccessibilityNotInterrupt/);
+  assert.match(queueSrc, /showAppToast\(yuyuQueueStrings\(this\.language\)\.moveFailed/);
+  assert.match(queueSrc, /QUEUE_REORDER_HINT_SEEN_KEY/);
+  assert.match(queueSrc, /!this\.reorderHintSeen/);
+  assert.match(queueSrc, /if \(this\.reduceMotion\)/);
+  assert.match(queueSrc, /\.onItemDragStart\(/);
+  assert.match(queueSrc, /\.onItemDrop\(/);
   assert.match(queueSrc, /vibrator\.startVibration/);
   assert.match(queueSrc, /haptic\.effect\.sharp/);
   assert.match(queueSrc, /haptic\.effect\.soft/);
   assert.match(queueSrc, /flashMovedRow/);
   assert.match(queueSrc, /highlightedItemId/);
-  assert.match(queueSrc, /reduceMotion/);
   assert.match(queueSrc, /minHeight:\s*44/);
   assert.match(queueSrc, /responseRegion/);
   assert.match(queueSrc, /yuyuQueueStrings\(this\.language\)\.moveUp/);
@@ -432,6 +585,7 @@ test('ComposerQueue, ComposerBar, SessionDetailPage, and BotChatPage wire drag r
   assert.match(queueSrc, /formatQueueMovedAnnouncement/);
   assert.match(queueSrc, /canReorderQueuedMessages/);
 
+  assert.match(barSrc, /sessionId:\s*this\.session\.id/);
   assert.match(barSrc, /queueReorderSupported:\s*this\.queueReorderSupported/);
   assert.match(barSrc, /reduceMotion:\s*this\.reduceMotion/);
   assert.match(barSrc, /onMoveQueued:\s*this\.onMoveQueued/);
@@ -439,4 +593,51 @@ test('ComposerQueue, ComposerBar, SessionDetailPage, and BotChatPage wire drag r
   assert.match(detailSrc, /queueReorderSupported:\s*this\.supportsQueueReorderNow\(\)/);
   assert.match(detailSrc, /this\.store\.moveQueued\(this\.sessionId,\s*itemId,\s*beforeItemId\)/);
   assert.match(botChatSrc, /SessionDetailPage\(/);
+});
+
+test('DemoHostResponder mutates demo session queue on sessions.moveQueued and emits session.patches', () => {
+  const responder = new DemoHostResponder(DEMO_MAC_HOST_ID);
+  // Empty queue -> moved:false and no push
+  const emptyReply = JSON.parse(responder.handle(JSON.stringify({
+    id: 1,
+    method: 'sessions.moveQueued',
+    params: { sessionId: DEMO_HERO_SESSION_RAW_ID, itemId: 'missing', beforeItemId: null },
+  })));
+  assert.deepEqual(emptyReply.result, { moved: false });
+  assert.equal(responder.drainPushEvents().length, 0);
+
+  // Queue two items and reorder them
+  const q1 = JSON.parse(responder.handle(JSON.stringify({
+    id: 2,
+    method: 'sessions.queue',
+    params: { sessionId: DEMO_HERO_SESSION_RAW_ID, text: 'First demo' },
+  }))).result.id;
+  const q2 = JSON.parse(responder.handle(JSON.stringify({
+    id: 3,
+    method: 'sessions.queue',
+    params: { sessionId: DEMO_HERO_SESSION_RAW_ID, text: 'Second demo' },
+  }))).result.id;
+  responder.drainPushEvents();
+
+  const moveReply = JSON.parse(responder.handle(JSON.stringify({
+    id: 4,
+    method: 'sessions.moveQueued',
+    params: { sessionId: DEMO_HERO_SESSION_RAW_ID, itemId: q2, beforeItemId: q1 },
+  })));
+  assert.deepEqual(moveReply.result, { moved: true });
+
+  const pushes = responder.drainPushEvents().map(raw => JSON.parse(raw));
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(
+    pushes[0].event.batch.patches[0].changes.queue.map(i => i.id),
+    [q2, q1],
+  );
+
+  // Subsequent snapshot preserves the reordered demo queue
+  const snap = JSON.parse(responder.handle(JSON.stringify({
+    id: 5,
+    method: 'sessions.snapshot',
+    params: { sessionId: DEMO_HERO_SESSION_RAW_ID },
+  }))).result;
+  assert.deepEqual(snap.session.queue.map(i => i.id), [q2, q1]);
 });

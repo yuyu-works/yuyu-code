@@ -23,6 +23,8 @@ export interface MoveQueuedResult {
 
 export type QueueReorderAction = 'up' | 'down' | 'front';
 
+export type QueueMoveOutcome = 'moved' | 'unchanged' | 'failed';
+
 export interface QueueReorderPlan {
   itemId: string;
   beforeItemId: string | null;
@@ -41,11 +43,19 @@ export interface QueueOrderItem {
   id: string;
 }
 
+export interface QueueSendingPartition<T extends QueueOrderItem> {
+  sendingIndex: number;
+  prefix: T[];
+  sending: T | null;
+  suffix: T[];
+}
+
 export interface OptimisticQueueOrder {
   sessionId: string;
   token: number;
   baseIds: string[];
   orderedIds: string[];
+  intermediateIds: string[][];
   settled: boolean;
 }
 
@@ -58,6 +68,7 @@ export interface QueueDragState {
   placement: QueueDragPlacement;
   anchorItemId: string | null;
   beforeItemId: string | null;
+  snapshotIds: string[];
   mutatedDuringDrag: boolean;
   movedAfterMutation: boolean;
   cancelled: boolean;
@@ -307,15 +318,50 @@ export function createOptimisticQueueOrder(
     token,
     baseIds: baseIds.slice(),
     orderedIds: orderedIds.slice(),
+    intermediateIds: [],
     settled: false,
   };
 }
 
 /**
+ * Appends a serialized move onto an existing optimistic overlay for the same session so
+ * intermediate host pushes from earlier in-flight moves advance `baseIds` without snapping back.
+ */
+export function chainOptimisticQueueOrder(
+  existing: OptimisticQueueOrder | null,
+  sessionId: string,
+  token: number,
+  serverIds: ReadonlyArray<string>,
+  orderedIds: ReadonlyArray<string>,
+): OptimisticQueueOrder {
+  if (
+    existing !== null
+    && existing.sessionId === sessionId
+    && queueIdsEqual(existing.baseIds, serverIds)
+  ) {
+    const intermediates: string[][] = [];
+    for (let i = 0; i < existing.intermediateIds.length; i++) {
+      intermediates.push(existing.intermediateIds[i].slice());
+    }
+    intermediates.push(existing.orderedIds.slice());
+    return {
+      sessionId,
+      token,
+      baseIds: existing.baseIds.slice(),
+      orderedIds: orderedIds.slice(),
+      intermediateIds: intermediates,
+      settled: false,
+    };
+  }
+  return createOptimisticQueueOrder(sessionId, token, serverIds, orderedIds);
+}
+
+/**
  * Reconciles pending optimistic queue order against an authoritative host queue update.
- * Clears optimistic state as soon as the session changes, the host queue order diverges from
- * `baseIds`, or a previously settled move receives any new host snapshot so a later return to
- * the prior order can never resurrect a stale optimistic reorder.
+ * Advances through expected intermediate orders from earlier serialized moves; otherwise clears
+ * optimistic state as soon as the session changes, the host queue order diverges from `baseIds`,
+ * or a previously settled move receives any new host snapshot so a later return to the prior
+ * order can never resurrect a stale optimistic reorder.
  */
 export function reconcileOptimisticQueueOrder(
   state: OptimisticQueueOrder | null,
@@ -331,16 +377,33 @@ export function reconcileOptimisticQueueOrder(
   if (state.settled) {
     return null;
   }
-  if (!queueIdsEqual(state.baseIds, serverIds)) {
-    return null;
+  if (queueIdsEqual(state.baseIds, serverIds)) {
+    return state;
   }
-  return state;
+  for (let i = 0; i < state.intermediateIds.length; i++) {
+    if (queueIdsEqual(state.intermediateIds[i], serverIds)) {
+      const remaining: string[][] = [];
+      for (let j = i + 1; j < state.intermediateIds.length; j++) {
+        remaining.push(state.intermediateIds[j].slice());
+      }
+      return {
+        sessionId: state.sessionId,
+        token: state.token,
+        baseIds: serverIds.slice(),
+        orderedIds: state.orderedIds.slice(),
+        intermediateIds: remaining,
+        settled: state.settled,
+      };
+    }
+  }
+  return null;
 }
 
 /**
  * Updates pending optimistic queue order when `sessions.moveQueued` settles.
- * Clears immediately on `moved: false` / error or when the host already pushed a new order;
- * marks `settled: true` if `moved: true` beat the host push so the very next host update clears it.
+ * Clears immediately on `moved: false` / error (including when an earlier serialized move fails)
+ * or when the host already pushed a new order; marks `settled: true` when the latest move returns
+ * `moved: true` ahead of the host push so the very next host update clears it.
  */
 export function settleOptimisticQueueOrder(
   state: OptimisticQueueOrder | null,
@@ -351,11 +414,14 @@ export function settleOptimisticQueueOrder(
   if (state === null) {
     return null;
   }
-  if (state.token !== token) {
+  if (!moved) {
+    if (token <= state.token) {
+      return null;
+    }
     return state;
   }
-  if (!moved) {
-    return null;
+  if (state.token !== token) {
+    return state;
   }
   if (!queueIdsEqual(state.baseIds, currentServerIds)) {
     return null;
@@ -363,8 +429,9 @@ export function settleOptimisticQueueOrder(
   return {
     sessionId: state.sessionId,
     token: state.token,
-    baseIds: state.baseIds,
-    orderedIds: state.orderedIds,
+    baseIds: state.baseIds.slice(),
+    orderedIds: state.orderedIds.slice(),
+    intermediateIds: [],
     settled: true,
   };
 }
@@ -406,6 +473,7 @@ function cancelledDragState(drag: QueueDragState): QueueDragState {
     placement: 'none',
     anchorItemId: null,
     beforeItemId: null,
+    snapshotIds: [],
     mutatedDuringDrag: true,
     movedAfterMutation: false,
     cancelled: true,
@@ -443,6 +511,7 @@ export function beginQueueDrag(
     placement: 'none',
     anchorItemId: null,
     beforeItemId: null,
+    snapshotIds: ids.slice(),
     mutatedDuringDrag: false,
     movedAfterMutation: false,
     cancelled: false,
@@ -479,6 +548,7 @@ export function updateQueueDragTarget(
       placement: 'none',
       anchorItemId: null,
       beforeItemId: null,
+      snapshotIds: ids.slice(),
       mutatedDuringDrag: drag.mutatedDuringDrag,
       movedAfterMutation: true,
       cancelled: false,
@@ -493,6 +563,7 @@ export function updateQueueDragTarget(
       placement: 'none',
       anchorItemId: null,
       beforeItemId: null,
+      snapshotIds: ids.slice(),
       mutatedDuringDrag: drag.mutatedDuringDrag,
       movedAfterMutation: true,
       cancelled: false,
@@ -506,6 +577,7 @@ export function updateQueueDragTarget(
     placement,
     anchorItemId: ids[plan.toIndex],
     beforeItemId: plan.beforeItemId,
+    snapshotIds: ids.slice(),
     mutatedDuringDrag: drag.mutatedDuringDrag,
     movedAfterMutation: true,
     cancelled: false,
@@ -541,6 +613,7 @@ export function reconcileQueueDrag(
       placement: 'none',
       anchorItemId: null,
       beforeItemId: null,
+      snapshotIds: ids.slice(),
       mutatedDuringDrag: true,
       movedAfterMutation: false,
       cancelled: false,
@@ -577,6 +650,7 @@ export function reconcileQueueDrag(
       placement: 'none',
       anchorItemId: null,
       beforeItemId: null,
+      snapshotIds: ids.slice(),
       mutatedDuringDrag: true,
       movedAfterMutation: false,
       cancelled: false,
@@ -590,6 +664,7 @@ export function reconcileQueueDrag(
     placement: nextPlacement,
     anchorItemId: ids[plan.toIndex],
     beforeItemId: plan.beforeItemId,
+    snapshotIds: ids.slice(),
     mutatedDuringDrag: true,
     movedAfterMutation: false,
     cancelled: false,
@@ -598,7 +673,8 @@ export function reconcileQueueDrag(
 
 /**
  * Validates and resolves the final move plan right before submitting on drag release.
- * Returns `null` if the drag was cancelled, the dragged item vanished, or the live slot is a no-op.
+ * Returns `null` when there is no active uncancelled drag, the dragged item vanished or became
+ * busy, or the reconciled live slot is a no-op.
  */
 export function commitQueueDrag(
   drag: QueueDragState | null,
@@ -608,10 +684,7 @@ export function commitQueueDrag(
   features: ReadonlyArray<string> | null | undefined,
   busyItemId?: string,
 ): QueueReorderPlan | null {
-  if (drag === null) {
-    return planQueueDragMove(ids, dropFrom, dropTo, features, busyItemId);
-  }
-  if (drag.cancelled) {
+  if (drag === null || drag.cancelled) {
     return null;
   }
   const liveFrom = ids.indexOf(drag.itemId);
@@ -621,12 +694,138 @@ export function commitQueueDrag(
   if (busyItemId !== undefined && busyItemId.length > 0 && drag.itemId === busyItemId) {
     return null;
   }
-  if (drag.mutatedDuringDrag && !drag.movedAfterMutation) {
-    const reconciled = reconcileQueueDrag(drag, ids, features, busyItemId);
+  const snapshotDiverged = !queueIdsEqual(drag.snapshotIds, ids);
+  if ((drag.mutatedDuringDrag && !drag.movedAfterMutation) || snapshotDiverged || liveFrom !== dropFrom) {
+    let effectiveDrag: QueueDragState = drag;
+    if (drag.placement === 'none' && snapshotDiverged && drag.snapshotIds.length >= 2) {
+      const snapFrom = drag.snapshotIds.indexOf(drag.itemId);
+      const snapPlan = snapFrom >= 0
+        ? planQueueDragMove(drag.snapshotIds, snapFrom, dropTo, features, busyItemId)
+        : null;
+      if (snapPlan !== null) {
+        const snapPlacement: QueueDragPlacement = snapPlan.toIndex < snapFrom ? 'before' : 'after';
+        effectiveDrag = {
+          itemId: drag.itemId,
+          currentIndex: snapFrom,
+          targetIndex: snapPlan.toIndex,
+          placement: snapPlacement,
+          anchorItemId: drag.snapshotIds[snapPlan.toIndex],
+          beforeItemId: snapPlan.beforeItemId,
+          snapshotIds: drag.snapshotIds.slice(),
+          mutatedDuringDrag: drag.mutatedDuringDrag,
+          movedAfterMutation: drag.movedAfterMutation,
+          cancelled: false,
+        };
+      }
+    }
+    const reconciled = reconcileQueueDrag(effectiveDrag, ids, features, busyItemId);
     if (reconciled.cancelled || reconciled.placement === 'none') {
       return null;
     }
     return planQueueDragMove(ids, reconciled.currentIndex, reconciled.targetIndex, features, busyItemId);
   }
   return planQueueDragMove(ids, liveFrom, dropTo, features, busyItemId);
+}
+
+/**
+ * Splits a queue around the item currently being sent (`sendingItemId`) so the sending item
+ * can be rendered outside `ForEach.onMove` and never lifted by a long-press drag.
+ */
+export function partitionQueueForSending<T extends QueueOrderItem>(
+  items: ReadonlyArray<T>,
+  sendingItemId: string,
+): QueueSendingPartition<T> {
+  if (sendingItemId.length === 0) {
+    return {
+      sendingIndex: -1,
+      prefix: items.slice(),
+      sending: null,
+      suffix: [],
+    };
+  }
+  let sendingIndex = -1;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].id === sendingItemId) {
+      sendingIndex = i;
+      break;
+    }
+  }
+  if (sendingIndex < 0) {
+    return {
+      sendingIndex: -1,
+      prefix: items.slice(),
+      sending: null,
+      suffix: [],
+    };
+  }
+  return {
+    sendingIndex,
+    prefix: items.slice(0, sendingIndex),
+    sending: items[sendingIndex],
+    suffix: items.slice(sendingIndex + 1),
+  };
+}
+
+/**
+ * Returns true when `itemId` can actually be lifted by a drag gesture right now.
+ * Mirrors the sending-item partition so a grip handle is never shown on a non-draggable row.
+ */
+export function isQueueRowDraggable(
+  ids: ReadonlyArray<string>,
+  itemId: string,
+  features: ReadonlyArray<string> | null | undefined,
+  sendingItemId?: string,
+): boolean {
+  if (!canReorderQueuedMessages(ids.length, features)) {
+    return false;
+  }
+  const index = ids.indexOf(itemId);
+  if (index < 0) {
+    return false;
+  }
+  if (sendingItemId === undefined || sendingItemId.length === 0) {
+    return true;
+  }
+  if (itemId === sendingItemId) {
+    return false;
+  }
+  const sendingIndex = ids.indexOf(sendingItemId);
+  if (sendingIndex < 0) {
+    return true;
+  }
+  if (index < sendingIndex) {
+    return sendingIndex >= 2;
+  }
+  return ids.length - sendingIndex - 1 >= 2;
+}
+
+/** Clamps a List `insertIndex` from `onItemDragMove`/`onItemDrop` into `[0, queueLength - 1]`. */
+export function clampQueueDragTargetIndex(insertIndex: number, queueLength: number): number {
+  if (queueLength < 2 || !Number.isFinite(insertIndex)) {
+    return -1;
+  }
+  const raw = Math.trunc(insertIndex);
+  if (raw < 0) {
+    return 0;
+  }
+  if (raw >= queueLength) {
+    return queueLength - 1;
+  }
+  return raw;
+}
+
+/** Returns true when a pan gesture moved predominantly horizontally left past `thresholdVp`. */
+export function isHorizontalLeftSwipe(offsetX: number, offsetY: number, thresholdVp: number = 45): boolean {
+  if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY) || !Number.isFinite(thresholdVp)) {
+    return false;
+  }
+  return offsetX <= -thresholdVp && Math.abs(offsetX) > Math.abs(offsetY) * 1.5;
+}
+
+/** Returns true when an active pan drifted right or vertically enough to cancel swipe-to-remove. */
+export function shouldCancelLeftSwipe(offsetX: number, offsetY: number): boolean {
+  if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) {
+    return true;
+  }
+  return offsetX > 12 || Math.abs(offsetY) > Math.max(18, Math.abs(offsetX) * 0.75);
 }

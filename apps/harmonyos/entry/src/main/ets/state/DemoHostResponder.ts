@@ -180,6 +180,10 @@ export class DemoHostResponder {
   private memoryDefaultBackend: string = 'builtin';
   private memoryLayerOverrides: Record<string, string | null> = {};
   private fileTexts: Record<string, string> = {};
+  private sessionQueues: Map<string, JsonObj[]> = new Map();
+  private sessionSeqs: Map<string, number> = new Map();
+  private pendingEvents: string[] = [];
+  private demoQueueCounter: number = 0;
 
   constructor(hostId: string) {
     this.hostId = hostId;
@@ -196,6 +200,13 @@ export class DemoHostResponder {
     if (env === null) return null;
     const result = this.dispatch(env.method, env.params);
     return okResponse(env.id, result);
+  }
+
+  drainPushEvents(): string[] {
+    if (this.pendingEvents.length === 0) return [];
+    const out = this.pendingEvents.slice();
+    this.pendingEvents = [];
+    return out;
   }
 
   private dispatch(method: string, params: JsonObj): unknown {
@@ -314,12 +325,15 @@ export class DemoHostResponder {
       case 'sessions.snapshot':
         return this.sessionSnapshot(String(params['sessionId'] ?? DEMO_HERO_SESSION_RAW_ID));
       case 'sessions.send':
-      case 'sessions.queue':
       case 'sessions.config':
       case 'sessions.read':
         return { ok: true };
+      case 'sessions.queue':
+        return this.enqueueDemoMessage(params);
+      case 'sessions.unqueue':
+        return this.unqueueDemoMessage(params);
       case 'sessions.moveQueued':
-        return { moved: true };
+        return this.moveDemoQueued(params);
       case 'permissions.respond':
         return this.respondPermission(params);
       case 'sessions.outline':
@@ -1921,7 +1935,7 @@ export class DemoHostResponder {
     }
 
     return {
-      seq: 12,
+      seq: this.sessionSeqs.get(rawSessionId) ?? 12,
       older: 0,
       plan: {
         entries: [
@@ -1958,10 +1972,123 @@ export class DemoHostResponder {
         },
         worktree: { path: DEMO_PROJECT_HARMONY, branch: isDoneSwarm ? 'feat/acp-stream-v2' : 'feat/acp-stream-parser', base: 'dev', baseOid: 'c51aea3', state: 'active' },
         pullRequests: [{ url: 'https://github.com/yuyu-works/yuyu-code/pull/248', owner: 'yuyu-works', repo: 'yuyu-code', number: 248, state: 'OPEN', failing: false }],
+        queue: this.sessionQueues.get(rawSessionId) ?? [],
         swarm: isHero ? this.swarmSnapshot() : (isDoneSwarm ? this.doneSwarmSnapshot() : undefined),
       },
       entries,
     };
+  }
+
+  private pushDemoQueuePatch(sessionId: string): void {
+    const nextSeq = (this.sessionSeqs.get(sessionId) ?? 12) + 1;
+    this.sessionSeqs.set(sessionId, nextSeq);
+    const queue = this.sessionQueues.get(sessionId) ?? [];
+    this.pendingEvents.push(JSON.stringify({
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId,
+          seq: nextSeq,
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                queue,
+              },
+            },
+          ],
+        },
+      },
+    }));
+  }
+
+  private enqueueDemoMessage(params: JsonObj): JsonObj {
+    const sessionId = typeof params['sessionId'] === 'string' ? (params['sessionId'] as string) : '';
+    if (sessionId.length === 0) return { ok: true };
+    const existing = this.sessionQueues.get(sessionId) ?? [];
+    const text = typeof params['text'] === 'string' ? (params['text'] as string) : '';
+    const rawContent = params['content'];
+    const content = Array.isArray(rawContent) ? rawContent : [{ type: 'text', text }];
+    const itemId = `demo-q-${++this.demoQueueCounter}`;
+    const next = existing.concat([{ id: itemId, content }]);
+    this.sessionQueues.set(sessionId, next);
+    this.pushDemoQueuePatch(sessionId);
+    return { ok: true, id: itemId };
+  }
+
+  private unqueueDemoMessage(params: JsonObj): JsonObj {
+    const sessionId = typeof params['sessionId'] === 'string' ? (params['sessionId'] as string) : '';
+    const itemId = typeof params['itemId'] === 'string' ? (params['itemId'] as string) : '';
+    if (sessionId.length === 0 || itemId.length === 0) return { ok: true };
+    const existing = this.sessionQueues.get(sessionId);
+    if (existing === undefined) return { ok: true };
+    const next: JsonObj[] = [];
+    for (let i = 0; i < existing.length; i++) {
+      if (String(existing[i]['id'] ?? '') !== itemId) next.push(existing[i]);
+    }
+    if (next.length !== existing.length) {
+      this.sessionQueues.set(sessionId, next);
+      this.pushDemoQueuePatch(sessionId);
+    }
+    return { ok: true };
+  }
+
+  private moveDemoQueued(params: JsonObj): JsonObj {
+    const sessionId = typeof params['sessionId'] === 'string' ? (params['sessionId'] as string) : '';
+    const itemId = typeof params['itemId'] === 'string' ? (params['itemId'] as string) : '';
+    const rawBefore = params['beforeItemId'];
+    const beforeItemId = typeof rawBefore === 'string' ? rawBefore : null;
+    if (sessionId.length === 0 || itemId.length === 0 || beforeItemId === itemId) {
+      return { moved: false };
+    }
+    const queue = this.sessionQueues.get(sessionId);
+    if (queue === undefined || queue.length < 2) {
+      return { moved: false };
+    }
+    let fromIndex = -1;
+    for (let i = 0; i < queue.length; i++) {
+      if (String(queue[i]['id'] ?? '') === itemId) {
+        fromIndex = i;
+        break;
+      }
+    }
+    if (fromIndex < 0) {
+      return { moved: false };
+    }
+    if (beforeItemId === null) {
+      if (fromIndex === queue.length - 1) return { moved: false };
+    } else {
+      let targetIndex = -1;
+      for (let i = 0; i < queue.length; i++) {
+        if (String(queue[i]['id'] ?? '') === beforeItemId) {
+          targetIndex = i;
+          break;
+        }
+      }
+      if (targetIndex < 0 || fromIndex + 1 === targetIndex) return { moved: false };
+    }
+    const moved = queue[fromIndex];
+    const remaining: JsonObj[] = [];
+    for (let i = 0; i < queue.length; i++) {
+      if (i !== fromIndex) remaining.push(queue[i]);
+    }
+    if (beforeItemId === null) {
+      remaining.push(moved);
+      this.sessionQueues.set(sessionId, remaining);
+      this.pushDemoQueuePatch(sessionId);
+      return { moved: true };
+    }
+    const reordered: JsonObj[] = [];
+    for (let i = 0; i < remaining.length; i++) {
+      if (String(remaining[i]['id'] ?? '') === beforeItemId) {
+        reordered.push(moved);
+      }
+      reordered.push(remaining[i]);
+    }
+    this.sessionQueues.set(sessionId, reordered);
+    this.pushDemoQueuePatch(sessionId);
+    return { moved: true };
   }
 
   private answerDecision(params: JsonObj): JsonObj {

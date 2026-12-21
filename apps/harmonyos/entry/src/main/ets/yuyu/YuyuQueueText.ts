@@ -7,6 +7,8 @@ export interface YuyuQueueStrings {
   moveToFront: string;
   movedAnnouncement: string;
   reorderHandle: string;
+  reorderRowAccessibilityHint: string;
+  moveFailed: string;
 }
 
 const EN: YuyuQueueStrings = {
@@ -15,6 +17,8 @@ const EN: YuyuQueueStrings = {
   moveToFront: 'Move to front',
   movedAnnouncement: 'Moved to position {n}',
   reorderHandle: 'Hold and drag to reorder',
+  reorderRowAccessibilityHint: 'Use More menu to reorder',
+  moveFailed: "Couldn't move the message. Try again.",
 };
 
 const ZH: YuyuQueueStrings = {
@@ -23,6 +27,8 @@ const ZH: YuyuQueueStrings = {
   moveToFront: '移到最前',
   movedAnnouncement: '已移到第 {n} 条',
   reorderHandle: '长按拖动排序',
+  reorderRowAccessibilityHint: '可通过更多菜单调整顺序',
+  moveFailed: '没能调整顺序，请重试。',
 };
 
 export function yuyuQueueStrings(language: string): YuyuQueueStrings {

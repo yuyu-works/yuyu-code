@@ -14,6 +14,7 @@ import type {
   OutlineEntry,
   QuestionAnswer,
   QueuedMessage,
+  QueueMoveOutcome,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -2136,7 +2137,7 @@ export struct SessionDetailPage {
             onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
             onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
               this.store.queueAction(this.sessionId, item, action),
-            onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<boolean> =>
+            onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
             onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
