@@ -401,4 +401,80 @@ class TaskScreenStateTest {
         assertEquals(0, computeTimelineTargetRevealDeltaPx(itemOffsetPx = 100, itemSizePx = 0, visibleBottomPx = 560))
         assertEquals(0, computeTimelineTargetRevealDeltaPx(itemOffsetPx = 100, itemSizePx = 250, visibleBottomPx = 0))
     }
+
+    // ------------------------------------------------------------------------
+    // TaskTimelineKeys uniqueness & index alignment tests (#377)
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `TaskTimelineKeys keeps LazyColumn keys strictly unique when steps reuse static names like brief`() {
+        val view = buildTaskView(
+            status = TaskStatus.RUNNING,
+            stepIds = listOf(
+                "brief",
+                "deliverables",
+                "steps_head",
+                "notes_head",
+                "note_0",
+                "section:brief",
+                "note:0",
+                "brief",
+                "",
+            ),
+            deliverables = listOf(TaskDeliveryEntry.Deliverable.File(title = "Spec", path = "spec.md")),
+            notes = listOf(
+                TaskNote(at = 1.0, text = "First note"),
+                TaskNote(at = 2.0, text = "Second note"),
+            ),
+        )
+
+        val keys = TaskTimelineKeys.allKeysFor(view)
+        // brief + deliverables + steps_head + 9 steps + notes_head + 2 notes + bottom_spacer = 16
+        assertEquals(16, keys.size)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(TaskTimelineKeys.BRIEF, keys[0])
+        assertEquals(TaskTimelineKeys.DELIVERABLES, keys[1])
+        assertEquals(TaskTimelineKeys.STEPS_HEAD, keys[2])
+        assertEquals("step:brief", keys[3])
+        assertEquals("step:brief#2", keys[10])
+        assertEquals(TaskTimelineKeys.NOTES_HEAD, keys[12])
+        assertEquals("note:0", keys[13])
+        assertEquals("note:1", keys[14])
+        assertEquals(TaskTimelineKeys.BOTTOM_SPACER, keys[15])
+    }
+
+    @Test
+    fun `TaskTimelineKeys item indices stay aligned with resolveInitialTimelineScrollTarget`() {
+        val withoutDeliverables = buildTaskView(
+            status = TaskStatus.RUNNING,
+            stepIds = listOf("brief", "design", "build"),
+            stepSummaries = listOf(
+                TaskStepSummary("brief", "Brief", StepState.DONE, rounds = 1),
+                TaskStepSummary("design", "Design", StepState.RUNNING, rounds = 1),
+                TaskStepSummary("build", "Build", StepState.NOT_REACHED, rounds = 0),
+            ),
+        )
+        val targetNoDeliv = resolveInitialTimelineScrollTarget(withoutDeliverables) as TimelineInitialScrollTarget.Item
+        val keysNoDeliv = TaskTimelineKeys.allKeysFor(withoutDeliverables)
+        assertEquals("step:design", keysNoDeliv[targetNoDeliv.index])
+
+        val withDeliverables = withoutDeliverables.copy(
+            deliverables = listOf(TaskDeliveryEntry.Deliverable.PullRequest("https://example.com/pr/377")),
+        )
+        val targetWithDeliv = resolveInitialTimelineScrollTarget(withDeliverables) as TimelineInitialScrollTarget.Item
+        val keysWithDeliv = TaskTimelineKeys.allKeysFor(withDeliverables)
+        assertEquals("step:design", keysWithDeliv[targetWithDeliv.index])
+
+        val briefRunning = buildTaskView(
+            status = TaskStatus.RUNNING,
+            stepIds = listOf("brief", "build"),
+            stepSummaries = listOf(
+                TaskStepSummary("brief", "Brief", StepState.RUNNING, rounds = 1),
+                TaskStepSummary("build", "Build", StepState.NOT_REACHED, rounds = 0),
+            ),
+        )
+        val targetBrief = resolveInitialTimelineScrollTarget(briefRunning) as TimelineInitialScrollTarget.Item
+        val keysBrief = TaskTimelineKeys.allKeysFor(briefRunning)
+        assertEquals("step:brief", keysBrief[targetBrief.index])
+    }
 }

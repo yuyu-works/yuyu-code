@@ -480,10 +480,12 @@ class HostClientProtocolTest {
         val total = client.usageTotal(0.0, 1000.0)
         assertEquals(1200, total.total)
 
-        // Plugins unknown_method 转为可读提示
+        // Plugins unknown_method returns structured reason and English diagnostic text.
         val pluginErr = runCatching { client.plugins() }.exceptionOrNull()
         assertTrue(pluginErr is HostRpcException)
-        assertEquals(PluginsUnavailable.MESSAGE, pluginErr!!.message)
+        val pluginRpcErr = pluginErr as HostRpcException
+        assertEquals(PluginsUnavailable.MESSAGE, pluginRpcErr.message)
+        assertEquals(PluginsUnavailable.REASON, pluginRpcErr.reason)
 
         val plugin = client.setPluginSetting("p-1", "enabled", PluginSettingValue.BoolVal(true))
         assertEquals("p-1", plugin.id)

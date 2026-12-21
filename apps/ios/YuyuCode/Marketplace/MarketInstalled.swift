@@ -532,7 +532,7 @@ private struct InstalledNeedsAttentionSection: View {
               id: "wf-err:\(entry.id)",
               art: art,
               title: entry.shownName,
-              warning: String(localized: "Has problems"),
+              warning: block == .unavailable ? String(localized: "Unavailable") : String(localized: "Has problems"),
               detail: String(localized: "Fix the workflow file to use it"),
               isError: true,
               actionTitle: "Open",
@@ -869,11 +869,14 @@ private struct InstalledWorkflowRowView: View {
 
   @ViewBuilder private var subtitle: some View {
     if let block = entry.block {
-      inlineWarning(
-        block == .changed
-          ? "Changed"
-          : block == .pending ? "Needs approval" : "Has problems",
-        isError: !block.waits)
+      let warning: LocalizedStringKey =
+        switch block {
+        case .changed: "Changed"
+        case .pending: "Needs approval"
+        case .unavailable: "Unavailable"
+        case .unreadable, .problems: "Has problems"
+        }
+      inlineWarning(warning, isError: !block.waits)
     } else if !entry.isEnabled {
       Text("Off")
         .font(Typography.scaled(12.5, relativeTo: .caption))

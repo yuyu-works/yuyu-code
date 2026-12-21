@@ -40,6 +40,9 @@ final class ArtifactThumbnails {
   /// Active on-screen card references per thumbnail key, preventing one disappearing card from
   /// cancelling a render still needed by another card for the same artifact version.
   @ObservationIgnored private var activeCounts: [String: Int] = [:]
+  /// Coalesced staggered pump task so opening an Artifacts list never allocates multiple
+  /// `WKWebView` instances back-to-back in the same main-thread frame.
+  @ObservationIgnored private var pumpTask: Task<Void, Never>?
 
   /// About two screens of cards; older ones render again when asked for.
   private static let kept = 48
@@ -95,18 +98,30 @@ final class ArtifactThumbnails {
   }
 
   private func pump() {
-    while running < Self.parallel, !waiting.isEmpty {
-      let next = waiting.removeFirst()
-      running += 1
-      let key = next.key
-      inFlight[key] = Task {
-        let (thumbnail, boxes) = await render(client: next.client, summary: next.summary, dark: next.dark)
-        inFlight.removeValue(forKey: key)
-        if !Task.isCancelled {
-          settle(key, thumbnail, boxes)
+    guard pumpTask == nil, running < Self.parallel, !waiting.isEmpty else { return }
+    pumpTask = Task { [weak self] in
+      defer { self?.pumpTask = nil }
+      // Let the current SwiftUI layout/paint frame commit before instantiating offscreen WebViews.
+      await Task.yield()
+      while let self, !Task.isCancelled, self.running < Self.parallel, !self.waiting.isEmpty {
+        let shouldStagger = self.running > 0
+        if shouldStagger {
+          try? await Task.sleep(for: .milliseconds(25))
+          guard !Task.isCancelled, self.running < Self.parallel, !self.waiting.isEmpty else { break }
         }
-        running -= 1
-        pump()
+        let next = self.waiting.removeFirst()
+        self.running += 1
+        let key = next.key
+        self.inFlight[key] = Task { [weak self] in
+          guard let self else { return }
+          let (thumbnail, boxes) = await self.render(client: next.client, summary: next.summary, dark: next.dark)
+          self.inFlight.removeValue(forKey: key)
+          if !Task.isCancelled {
+            self.settle(key, thumbnail, boxes)
+          }
+          self.running -= 1
+          self.pump()
+        }
       }
     }
   }

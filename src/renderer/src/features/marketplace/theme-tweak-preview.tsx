@@ -125,6 +125,7 @@ export function ThemeTweakPreview({
   headerExtra,
   quietOk = false,
   className,
+  initialScreen = 'session',
 }: {
   themeId: string
   effectiveTheme: Theme | null
@@ -139,9 +140,10 @@ export function ThemeTweakPreview({
   /** When true, hide the passing-contrast banner so clean themes stay quiet. */
   quietOk?: boolean
   className?: string
+  initialScreen?: PreviewScreen
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
-  const [screen, setScreen] = useState<PreviewScreen>('session')
+  const [screen, setScreen] = useState<PreviewScreen>(initialScreen)
 
   const variant = useMemo(
     () => (effectiveTheme ? themeVariant(effectiveTheme, editMode) : undefined),
@@ -332,7 +334,9 @@ export function ThemeTweakPreview({
                           &quot;{effectiveTheme?.name ?? PRODUCT_NAME}&quot;
                         </span>
                       </div>
-                      <div className="mx-tweak-mock__tok-comment">{'// Live syntax tokens'}</div>
+                      <div className="mx-tweak-mock__tok-comment">
+                        {t('marketplace:themes.preview.mock.syntaxComment')}
+                      </div>
                     </div>
                   </div>
                   <div className="mx-tweak-mock__terminal">
@@ -365,7 +369,9 @@ export function ThemeTweakPreview({
                       </div>
                     </div>
                     <div className="mx-tweak-mock__btn-row">
-                      <span className="mx-tweak-mock__btn-sec">Reset</span>
+                      <span className="mx-tweak-mock__btn-sec">
+                        {t('marketplace:themes.preview.mock.reset')}
+                      </span>
                       <span className="mx-tweak-mock__btn-pri">
                         {t('marketplace:themes.preview.mock.apply')}
                       </span>
@@ -387,13 +393,13 @@ export function ThemeTweakPreview({
                     </div>
                     <div className="mx-tweak-mock__subagents">
                       <span className="mx-tweak-mock__subagent mx-tweak-mock__subagent--done">
-                        Done
+                        {t('marketplace:themes.preview.mock.statusDone')}
                       </span>
                       <span className="mx-tweak-mock__subagent mx-tweak-mock__subagent--stopped">
-                        Stopped
+                        {t('marketplace:themes.preview.mock.statusStopped')}
                       </span>
                       <span className="mx-tweak-mock__subagent mx-tweak-mock__subagent--failed">
-                        Failed
+                        {t('marketplace:themes.preview.mock.statusFailed')}
                       </span>
                     </div>
                   </div>

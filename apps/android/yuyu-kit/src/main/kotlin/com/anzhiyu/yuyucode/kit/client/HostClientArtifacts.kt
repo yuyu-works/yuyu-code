@@ -57,7 +57,11 @@ suspend fun HostClient.artifactFile(id: String, version: Int, path: String): Byt
         },
     ) as? JsonObject
     return result.bytes("bytes")
-        ?: throw HostRpcException("failed", "主机未返回有效的文件字节内容: $path")
+        ?: throw HostRpcException(
+            "failed",
+            "Host returned invalid file bytes for $path",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
 }
 
 suspend fun HostClient.artifactVersions(id: String): List<VersionSummary> {
@@ -147,6 +151,11 @@ suspend fun HostClient.markSent(id: String, threadIds: List<String>, sessionId: 
 // 导出 PDF / docx / md / pptx
 // ----------------------------------------------------------------------------
 
+/**
+ * Requests a typed artifact (`document`, `slides`, or `sheet`) printed as PDF bytes by a desktop
+ * host. Plain `WEB` and `CANVAS` artifacts are not supported by `artifacts.printPdf` and must be
+ * printed locally by the client's WebView.
+ */
 suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
     val raw = channel.request(
         "artifacts.printPdf",
@@ -156,7 +165,11 @@ suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
         },
     )
     return raw.bytesVal()
-        ?: throw HostRpcException("internal", "主机对 artifacts.printPdf 返回了无效数据")
+        ?: throw HostRpcException(
+            "internal",
+            "Host returned invalid data for artifacts.printPdf",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
 }
 
 suspend fun HostClient.exportArtifact(id: String, version: Int, format: String): ArtifactExportFiles {
@@ -167,7 +180,11 @@ suspend fun HostClient.exportArtifact(id: String, version: Int, format: String):
             put("version", version)
             put("format", format)
         },
-    ) as? JsonObject ?: throw HostRpcException("internal", "主机对 artifacts.export 返回了无效响应")
+    ) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Host returned invalid response for artifacts.export",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     val filesArr = result["files"] as? JsonArray ?: JsonArray(emptyList())
     val files = filesArr.mapNotNull { el ->
         val obj = el as? JsonObject ?: return@mapNotNull null
@@ -193,7 +210,11 @@ suspend fun HostClient.revokeConsent(artifactId: String) {
 
 suspend fun HostClient.openFrame(artifactId: String): String {
     val result = channel.request("artifacts.openFrame", buildJsonObject { put("id", artifactId) }) as? JsonObject
-    return result?.str("path") ?: throw HostRpcException("invalid", "主机未能打开 Artifact 运行帧")
+    return result?.str("path") ?: throw HostRpcException(
+        "invalid",
+        "Host could not open artifact frame",
+        reason = HostRpcException.REASON_ARTIFACT_FRAME_UNAVAILABLE,
+    )
 }
 
 suspend fun HostClient.closeFrame(path: String) {

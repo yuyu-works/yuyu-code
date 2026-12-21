@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotTargetRef
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -102,7 +103,7 @@ internal fun BotProjectsSheet(
 
     val appState by app.state.collectAsState()
     val hostState by host.state.collectAsState()
-    val allHostPairs = appState.hosts.map { it to it.state.collectAsState().value }
+    val allHostPairs = collectKeyedHostStates(appState.hosts)
     val isOnline = hostState.linkVisual == HostLinkVisual.Online
     val liveBot = when (mode) {
         is BotProjectsSheetMode.Live -> hostState.bots.firstOrNull { it.id == mode.bot.id } ?: mode.bot

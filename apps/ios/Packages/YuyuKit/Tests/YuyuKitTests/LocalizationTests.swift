@@ -31,9 +31,14 @@ import Testing
   @Test func localizesSamplePendingCommandTitle() async {
     await withShownLanguage("zh-Hans") {
       #expect(Sample.pending["title"]?.stringValue == "运行 pnpm test streak")
+      #expect(
+        ComposerSummarizeFirst.localizedInstructionPrefix == "请先简洁总结之前的对话，再处理以下请求：\n\n")
     }
     await withShownLanguage("en") {
       #expect(Sample.pending["title"]?.stringValue == "Run pnpm test streak")
+      #expect(
+        ComposerSummarizeFirst.localizedInstructionPrefix
+          == "First summarize the earlier conversation concisely, then handle this request:\n\n")
     }
   }
 

@@ -551,7 +551,7 @@ function SshImportDialogBody({
                     if (submitError) setSubmitError(null)
                   }}
                   onKeyDown={handleManualInputKeyDown}
-                  placeholder="10.0.1.11 or host.example.com"
+                  placeholder={t('sshServers.fields.hostPlaceholder')}
                   className={`${inputClass} font-mono`}
                   disabled={saving}
                 />

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { FlashIcon } from '@hugeicons/core-free-icons'
 import { isAutoFixEligible } from '@shared/autofix'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
+import { referenceNumberLabel } from '@renderer/features/git/gh-reference-data'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -32,12 +33,6 @@ const LONG_PRESS_MS = 320
 const LONG_PRESS_MOVE_PX = 8
 const DESKTOP_DRAG_PX = 6
 
-function formatRefNumber(entry: BoardStatusEntry): string {
-  return entry.reference.kind === 'stack'
-    ? `Stack #${entry.reference.number}`
-    : `#${entry.reference.number}`
-}
-
 /**
  * A single GitHub PR / Issue / Stack status item rendered with the unified `StatusRow` grammar:
  * - Click opens the reference externally (no inline accordion).
@@ -55,6 +50,7 @@ export const BoardStatusRow = memo(function BoardStatusRow({
   entry: BoardStatusEntry
 }) {
   const { t } = useTranslation('board')
+  const { t: tGit } = useTranslation('git')
   const phone = usePhoneWindow()
   const { reference, pr, issue, stack, classified } = entry
   const [hoverOpen, setHoverOpen] = useState(false)
@@ -86,7 +82,7 @@ export const BoardStatusRow = memo(function BoardStatusRow({
     [],
   )
 
-  const refNum = formatRefNumber(entry)
+  const refNum = referenceNumberLabel(reference, tGit)
   const title =
     pr?.title || issue?.title || stack?.title || `${reference.owner}/${reference.repo} ${refNum}`
 

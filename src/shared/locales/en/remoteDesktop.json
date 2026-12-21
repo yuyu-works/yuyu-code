@@ -120,6 +120,27 @@
       "idle_timeout": "Disconnected after 5 minutes of background inactivity."
     },
     "errorTitle": "Couldn’t start Remote Desktop",
+    "errors": {
+      "connect_timeout": "Connection timed out.",
+      "ice_failed": "Could not establish a direct P2P connection.",
+      "host_unsupported": "Remote Desktop is not supported on this computer.",
+      "plugin_not_installed": "Install the Remote Desktop plugin on this computer first.",
+      "host_disabled": "Remote Desktop is disabled on this computer. Enable it locally first.",
+      "permissions_missing": "Screen Recording and Accessibility permissions are not granted on this computer.",
+      "control_permission_missing": "The Remote Desktop plugin does not have desktop control permission.",
+      "window_viewer_busy": "Another window viewer currently holds control.",
+      "too_many_requests": "Too many Remote Desktop requests are in flight. Try again shortly.",
+      "bot_forbidden": "External bot sessions cannot access Remote Desktop.",
+      "viewer_not_active": "This Remote Desktop session is no longer active.",
+      "viewer_not_owned": "You can only control your own Remote Desktop session.",
+      "helper_not_running": "The Remote Desktop helper is not running.",
+      "helper_start_timeout": "The Remote Desktop helper timed out while starting.",
+      "helper_stream_timeout": "Timed out waiting for the Remote Desktop helper to connect.",
+      "helper_rpc_timeout": "Timed out waiting for a response from the Remote Desktop helper.",
+      "helper_stream_refused": "The Remote Desktop helper declined the video stream.",
+      "host_offline": "The host computer is offline or unreachable.",
+      "failed": "Couldn’t connect to Remote Desktop."
+    },
     "canvasLabel": "Remote desktop screen of {{host}}"
   },
   "hub": {

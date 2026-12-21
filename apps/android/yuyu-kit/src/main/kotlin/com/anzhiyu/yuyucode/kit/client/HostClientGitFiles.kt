@@ -1,5 +1,9 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -33,6 +37,11 @@ import com.anzhiyu.yuyucode.kit.model.PullRequest
 import com.anzhiyu.yuyucode.kit.model.PullRequestDraft
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 // ============================================================================
 // 项目管理、Git 仓库操作、项目文件与媒体读取 RPC
@@ -159,7 +168,11 @@ private fun gitWatchParams(projectPath: String, watcher: String?): JsonObject = 
 private suspend fun HostClient.gitOperation(method: String, params: JsonObject): GitStatus {
     val result = channel.request(method, params) as? JsonObject
     val statusEl = result?.get("status")
-        ?: throw HostRpcException("internal", "主机对 $method 缺少 status 字段")
+        ?: throw HostRpcException(
+            "internal",
+            "Host response for $method is missing status",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(statusEl)
 }
 
@@ -324,7 +337,11 @@ suspend fun HostClient.readMedia(
         if (sessionId != null) put("sessionId", sessionId)
         if (offset != null) put("offset", offset)
         if (length != null) put("length", length)
-    }) as? JsonObject ?: throw HostRpcException("internal", "主机对 media.read 返回了无效响应")
+    }) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Host returned invalid response for media.read",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     return MediaRead.fromJson(result)
 }
 
@@ -359,59 +376,111 @@ suspend fun HostClient.readMediaWithFallback(
     return bestFailure
 }
 
+private fun MediaRead.requireGranted(): MediaRead.Granted = when (this) {
+    is MediaRead.Granted -> this
+    MediaRead.NotFound -> throw HostRpcException("media_read_failed", "File not found", reason = "not_found")
+    MediaRead.Forbidden -> throw HostRpcException("media_read_failed", "Access denied", reason = "forbidden")
+    MediaRead.NotMedia -> throw HostRpcException("media_read_failed", "Unsupported media type", reason = "not_media")
+    is MediaRead.Unsupported -> throw HostRpcException(
+        "media_read_failed",
+        "Unsupported media response ($kind)",
+        reason = "unsupported",
+    )
+}
+
 /**
  * Streams a remote media file (including session-authorized out-of-project media) into a local cache
- * directory via `media.read`, returning `(file, mediaFile)` on success or throwing if denied/missing.
+ * directory via `media.read`, returning `(file, mediaFile)` on success or throwing if denied/missing,
+ * truncated, mutated mid-transfer, or cancelled. Any failure or cancellation removes the temporary
+ * cache directory before rethrowing.
  */
 suspend fun HostClient.downloadMediaToDir(
-    cacheRoot: java.io.File,
+    cacheRoot: File,
     projectPath: String,
     path: String,
     sessionId: String? = null,
     chunkSize: Int = 1024 * 1024,
-): Pair<java.io.File, MediaFile> {
+): Pair<File, MediaFile> {
+    require(chunkSize > 0) { "chunkSize must be positive: $chunkSize" }
     val first = readMediaWithFallback(
         projectPath = projectPath,
         path = path,
         sessionId = sessionId,
         offset = 0,
         length = chunkSize,
-    )
-    if (first !is MediaRead.Granted) {
-        val reason = when (first) {
-            MediaRead.NotFound -> "File not found"
-            MediaRead.Forbidden -> "Access denied"
-            MediaRead.NotMedia -> "Unsupported media type"
-            is MediaRead.Unsupported -> "Unsupported media response (${first.kind})"
-            is MediaRead.Granted -> ""
-        }
-        throw HostRpcException("media_read_failed", reason)
-    }
+    ).requireGranted()
     val media = first.media
-    val safeName = media.name.replace('/', '_').replace('\\', '_').ifBlank { "media" }
-    val outFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val dir = java.io.File(cacheRoot, "kettu-media-${java.util.UUID.randomUUID()}").apply { mkdirs() }
-        java.io.File(dir, safeName)
+    val expectedSize = media.size.toLong()
+    if (expectedSize < 0L) {
+        throw IOException("Invalid remote media size: ${media.size}")
     }
-    var received = first.bytes.size
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        java.io.FileOutputStream(outFile).use { fos ->
-            if (first.bytes.isNotEmpty()) fos.write(first.bytes)
-            while (received < media.size) {
-                val next = readMediaWithFallback(
-                    projectPath = projectPath,
-                    path = path,
-                    sessionId = sessionId,
-                    offset = received,
-                    length = chunkSize,
-                )
-                if (next !is MediaRead.Granted || next.bytes.isEmpty()) break
-                fos.write(next.bytes)
-                received += next.bytes.size
+    val safeName = media.name
+        .replace('/', '_')
+        .replace('\\', '_')
+        .replace('\u0000', '_')
+        .trim()
+        .takeUnless { it.isEmpty() || it == "." || it == ".." }
+        ?: "media"
+    if (expectedSize > 0L && first.bytes.isEmpty()) {
+        throw IOException("Incomplete media download for $safeName: expected $expectedSize bytes, received 0")
+    }
+    if (first.bytes.size.toLong() > expectedSize) {
+        throw IOException(
+            "Media download exceeded expected size for $safeName: expected $expectedSize bytes, received ${first.bytes.size}",
+        )
+    }
+
+    val dir = File(cacheRoot, "kettu-media-${UUID.randomUUID()}")
+    val outFile = File(dir, safeName)
+    var received = first.bytes.size.toLong()
+    try {
+        withContext(Dispatchers.IO) {
+            if (!dir.mkdirs() && !dir.isDirectory) {
+                throw IOException("Failed to create media cache directory: ${dir.path}")
+            }
+            FileOutputStream(outFile).use { fos ->
+                if (first.bytes.isNotEmpty()) fos.write(first.bytes)
+                while (received < expectedSize) {
+                    coroutineContext.ensureActive()
+                    val next = readMediaWithFallback(
+                        projectPath = projectPath,
+                        path = path,
+                        sessionId = sessionId,
+                        offset = received.toInt(),
+                        length = chunkSize,
+                    ).requireGranted()
+                    if (next.media.size != media.size) {
+                        throw IOException(
+                            "Remote media changed during download for $safeName: expected $expectedSize bytes, got ${next.media.size}",
+                        )
+                    }
+                    if (next.bytes.isEmpty()) {
+                        throw IOException(
+                            "Incomplete media download for $safeName: expected $expectedSize bytes, received $received",
+                        )
+                    }
+                    val nextTotal = received + next.bytes.size.toLong()
+                    if (nextTotal > expectedSize) {
+                        throw IOException(
+                            "Media download exceeded expected size for $safeName: expected $expectedSize bytes, received $nextTotal",
+                        )
+                    }
+                    fos.write(next.bytes)
+                    received = nextTotal
+                }
+                fos.flush()
             }
         }
+        if (received != expectedSize) {
+            throw IOException("Incomplete media download for $safeName: expected $expectedSize bytes, received $received")
+        }
+        return outFile to media
+    } catch (t: Throwable) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { dir.deleteRecursively() }
+        }
+        throw t
     }
-    return outFile to media
 }
 
 suspend fun HostClient.createFile(projectPath: String, path: String, folder: Boolean) {

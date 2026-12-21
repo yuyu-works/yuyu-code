@@ -20,6 +20,7 @@ import {
   createDynamicIslandManifestEntry,
   type ManagedNativeProcess,
 } from '../main/native-plugins/host'
+import { setLocale } from '../main/i18n'
 import {
   exportRawEd25519PublicKey,
   pluginRootDir,
@@ -37,6 +38,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  setLocale('en')
   vi.useRealTimers()
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
@@ -189,8 +191,18 @@ describe('守护进程无头模式过滤桌面专属插件', () => {
       expect(daemonPlugins.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
       expect(daemonPlugins.get(desktopImplicit.id)).toBeNull()
 
+      setLocale('en')
+      await expect(daemonPlugins.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow(
+        /headless daemon mode/,
+      )
+      await expect(daemonPlugins.install(desktopImplicit.id)).rejects.toThrow(
+        /headless daemon mode/,
+      )
+
+      setLocale('zh-CN')
       await expect(daemonPlugins.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow(/无头守护进程/)
       await expect(daemonPlugins.install(desktopImplicit.id)).rejects.toThrow(/无头守护进程/)
+      setLocale('en')
 
       await daemonPlugins.dispose()
     }

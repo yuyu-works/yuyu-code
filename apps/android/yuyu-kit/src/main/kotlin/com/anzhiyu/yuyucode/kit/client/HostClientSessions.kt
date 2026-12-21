@@ -641,7 +641,11 @@ suspend fun HostClient.runCommand(sessionId: String, command: String, notify: Bo
         },
     ) as? JsonObject
     val terminalId = result?.str("terminalId")
-        ?: throw HostRpcException("internal", "主机对 sessions.runCommand 返回了无效响应")
+        ?: throw HostRpcException(
+            "internal",
+            "Host returned an invalid response for sessions.runCommand",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return RunCommandResult(terminalId = terminalId, notified = result.bool("notified") ?: false)
 }
 
@@ -766,7 +770,11 @@ suspend fun HostClient.readAttachment(id: String): SessionBlob {
     val mimeType = result?.str("mimeType")
     val bytes = result.bytes("bytes")
     if (mimeType == null || bytes == null) {
-        throw HostRpcException("internal", "Host returned malformed data for attachments.read")
+        throw HostRpcException(
+            "internal",
+            "Host returned malformed data for attachments.read",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     }
     return SessionBlob(mimeType = mimeType, bytes = bytes)
 }
@@ -782,7 +790,11 @@ suspend fun HostClient.blob(sessionId: String, hash: String): SessionBlob {
     val mimeType = result?.str("mimeType")
     val bytes = result.bytes("bytes")
     if (mimeType == null || bytes == null) {
-        throw HostRpcException("internal", "主机对 sessions.blob 返回了损坏的数据")
+        throw HostRpcException(
+            "internal",
+            "Host returned malformed data for sessions.blob",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     }
     return SessionBlob(mimeType = mimeType, bytes = bytes)
 }

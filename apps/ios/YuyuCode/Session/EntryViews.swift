@@ -212,6 +212,9 @@ struct ConversationItemView: View, Equatable {
 extension EnvironmentValues {
   /// Leading inset for right-aligned user bubbles, adapting smoothly on narrow outer displays.
   @Entry var sessionUserBubbleLeadingInset: CGFloat = CGFloat(SessionViewportLayout.standardUserBubbleLeadingInset)
+  /// Available width for right-aligned user bubbles and sent-attachment grids inside the active
+  /// session thread row, or `0` when the enclosing container has not measured it yet.
+  @Entry var sessionUserBubbleAvailableWidth: CGFloat = 0
 }
 
 /// The user's message: a bubble on the right, its Markdown drawn with each line break kept, any
@@ -245,6 +248,7 @@ struct UserMessage: View {
         }
         if !attachments.isEmpty {
           SentAttachments(attachments: attachments, model: model, contextMenu: optionalMenu)
+            .padding(.leading, bubbleLeadingInset)
         }
         if let botPrompt {
           QuotedMessage(entry: entry, model: model, botPrompt: botPrompt)
@@ -261,6 +265,7 @@ struct UserMessage: View {
       if isRoutinePrompt, let routine = model.session?.routine { RoutineSentLine(routine: routine, host: model.host) }
       if entry.steered == true { note(icon: .subsession, Text("Steered")) }
     }
+    .frame(maxWidth: .infinity, alignment: .trailing)
     .sheet(isPresented: $full) { FullMessage(text: text, projectPath: model.folder) }
   }
 
@@ -1948,20 +1953,10 @@ extension ToolEntry {
     }
   }
 
-  /// What the step acted on: a file's name alone, a command as typed, or the tool's own title.
+  /// What the step acted on: a file's name alone, a command as typed, a parsed search/fetch target,
+  /// or the tool's own title.
   var target: String {
-    switch toolKind {
-    case .read, .edit, .delete, .move:
-      if let path { return (path as NSString).lastPathComponent }
-      // A title such as "Read File" says no more than the verb.
-      return title.lowercased().hasPrefix(verb.lowercased()) ? "" : title
-    case .execute:
-      // Without the input, the title is the agent's own label and may already say "Run".
-      return (rawInput ?? title.replacingOccurrences(of: "^[Rr]un\\s+", with: "", options: .regularExpression))
-        .replacingOccurrences(of: "\n", with: " ")
-    case .switchMode, .other: return ""
-    default: return rawInput ?? title
-    }
+    stepTarget(verb: verb)
   }
 }
 

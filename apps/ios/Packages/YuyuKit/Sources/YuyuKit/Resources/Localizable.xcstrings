@@ -876,6 +876,16 @@
           }
         }
       }
+    },
+    "First summarize the earlier conversation concisely, then handle this request:\n\n": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先简洁总结之前的对话，再处理以下请求：\n\n"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

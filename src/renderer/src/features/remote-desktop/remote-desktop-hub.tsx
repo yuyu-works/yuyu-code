@@ -52,8 +52,8 @@ import { openMarketplace, openRemoteDesktop } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useLocalRemoteDesktopPluginInstalled } from './remote-desktop-availability'
 import {
+  disconnectLocalRemoteDesktopViewers,
   refreshRemoteDesktopHostStatus,
-  requestRemoteDesktop,
   retainRemoteDesktopStatusSubscription,
   useCachedRemoteDesktopStatuses,
   useRemoteDesktopHostStatus,
@@ -195,10 +195,9 @@ export function RemoteDesktopHub() {
   const handleDisconnectLocalViewers = async (): Promise<void> => {
     setDisconnectingLocal(true)
     try {
-      await requestRemoteDesktop(null, 'remoteDesktop.disconnectAll', {})
-      void refreshRemoteDesktopHostStatus(null)
-    } catch (err) {
-      toast(errorMessage(err), undefined, { tone: 'warning' })
+      await disconnectLocalRemoteDesktopViewers(t, (message) => {
+        toast(message, undefined, { tone: 'warning' })
+      })
     } finally {
       setDisconnectingLocal(false)
     }

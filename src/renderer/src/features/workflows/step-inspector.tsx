@@ -49,6 +49,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { NoDrag } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
+import { defaultOutcomeName } from './outcome-name'
 
 export type InspectorTab = 'step' | 'workflow'
 
@@ -220,7 +221,7 @@ export function StepInspector({
   const addOutcome = () => {
     if (!step) return
     const nextTarget = allSteps[stepIndex + 1]?.id ?? allSteps[0]?.id
-    const name = `Branch ${step.outcomes.length + 1}`
+    const name = defaultOutcomeName(step.outcomes.length, t)
     const outcome: WorkflowAstOutcome =
       nextTarget && nextTarget !== step.id
         ? { name, to: [nextTarget], end: null, limit: null }

@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { syncReleaseToCnb } from '../../tools/workflow/sync-cnb-release.mjs'
+
+let earlyTimeouts: string[] = []
+
+afterEach(() => {
+  vi.useRealTimers()
+  const unexpected = earlyTimeouts
+  earlyTimeouts = []
+  expect(unexpected).toEqual([])
+})
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -22,6 +31,34 @@ function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
   })
 }
 
+function advanceToTimeout(timeoutMs: number, signal?: AbortSignal | null): void {
+  if (signal?.aborted) {
+    earlyTimeouts.push(`aborted before advancing ${timeoutMs}ms timer`)
+    return
+  }
+  // Advance to timeoutMs - 1 first so an early timeout is caught, then advance the final 1 ms
+  // to trigger the timeout without letting real disk I/O race against a wall-clock timer.
+  setImmediate(() => {
+    if (signal?.aborted) {
+      earlyTimeouts.push(`aborted before advancing ${timeoutMs}ms timer`)
+      return
+    }
+    if (timeoutMs > 1) {
+      vi.advanceTimersByTime(timeoutMs - 1)
+      if (signal?.aborted) {
+        earlyTimeouts.push(`aborted early at ${timeoutMs - 1}ms (expected ${timeoutMs}ms)`)
+        return
+      }
+    }
+    vi.advanceTimersByTime(1)
+  })
+}
+
+function stallUntilTimeout(timeoutMs: number, signal?: AbortSignal | null): Promise<Response> {
+  advanceToTimeout(timeoutMs, signal)
+  return stalledRequest(signal)
+}
+
 function makeAsset(name: string, payload: Buffer) {
   const sha256 = createHash('sha256').update(payload).digest('hex')
   return {
@@ -34,6 +71,7 @@ function makeAsset(name: string, payload: Buffer) {
 
 describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
   it('aborts stalled PUT uploads, backs off exponentially, re-requests a fresh presigned URL, and recovers on retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const payload = Buffer.from('kettu-dmg-binary-payload-'.repeat(8))
     const asset = makeAsset('Kettu-0.1.65-arm64.dmg', payload)
     const backoffDelays: number[] = []
@@ -97,7 +135,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
             },
             { once: true },
           )
-          return stalledRequest(init?.signal)
+          return stallUntilTimeout(30, init?.signal)
         }
         return new Response('', { status: 200 })
       }
@@ -162,6 +200,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
   })
 
   it('fails with a TimeoutError after maxAttempts stalled uploads without publishing the draft release', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const payload = Buffer.from('stalled-asset-payload')
     const asset = makeAsset('Kettu-0.1.65-arm64-mac.zip', payload)
     const backoffDelays: number[] = []
@@ -208,6 +247,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       if (url.startsWith('https://cos.cnb.test/upload/') && method === 'PUT') {
         putAttempts++
         // Intentionally never resolves even if a transport ignores AbortSignal.
+        advanceToTimeout(25, init?.signal)
         return new Promise<Response>(() => {})
       }
       if (method === 'PATCH') {
@@ -245,6 +285,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
   })
 
   it('retries stalled API and asset download requests on timeout and succeeds once recovered', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const payload = Buffer.from('download-recovery-payload')
     const asset = makeAsset('latest-mac.yml', payload)
     let ghReleaseCalls = 0
@@ -256,7 +297,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
 
       if (url === 'https://api.github.test/repos/KettuAI/Kettu/releases/tags/v0.1.65') {
         ghReleaseCalls++
-        if (ghReleaseCalls === 1) return stalledRequest(init?.signal)
+        if (ghReleaseCalls === 1) return stallUntilTimeout(25, init?.signal)
         return jsonResponse({
           tag_name: 'v0.1.65',
           target_commitish: 'main',
@@ -270,7 +311,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       }
       if (url === asset.url) {
         downloadCalls++
-        if (downloadCalls === 1) return stalledRequest(init?.signal)
+        if (downloadCalls === 1) return stallUntilTimeout(25, init?.signal)
         return new Response(payload, { status: 200 })
       }
       if (url === 'https://api.cnb.test/kettu/mirror/-/releases/tags/v0.1.65') {

@@ -818,7 +818,7 @@ function StepActionComposer({
               <span className="max-w-36 truncate">{att.name}</span>
               <button
                 type="button"
-                aria-label="Remove attachment"
+                aria-label={tc('attachments.remove', { name: att.name })}
                 onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
                 className="text-tertiary hover:text-danger"
               >

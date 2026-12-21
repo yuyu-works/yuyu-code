@@ -77,6 +77,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { resolveAttachmentError, resolveAttachmentName } from '@renderer/stores/attachments'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -1343,6 +1344,7 @@ function SideDraftImages({
 
   const preview = (img: SideDraftImage, from: HTMLElement) => {
     if (img.status !== 'ready' || !img.mimeType) return
+    const name = resolveAttachmentName(img, tComposer)
     if (img.data !== null) {
       openViewer({
         sessionId,
@@ -1351,7 +1353,7 @@ function SideDraftImages({
         item: {
           key: `side-draft:${sessionId}:${img.key}`,
           source: { kind: 'bytes', media: 'image', mimeType: img.mimeType, data: img.data },
-          name: img.name,
+          name,
           alt: '',
         },
         from,
@@ -1364,7 +1366,7 @@ function SideDraftImages({
         item: {
           key: `side-draft:${sessionId}:${img.key}`,
           source: { kind: 'stored', hash: img.blob },
-          name: img.name,
+          name,
           alt: '',
         },
         from,
@@ -1377,15 +1379,16 @@ function SideDraftImages({
       {images.map((img) => {
         const failed = img.status === 'failed'
         const adding = img.status === 'adding'
+        const name = resolveAttachmentName(img, tComposer)
         const facts = [
-          img.name,
+          name,
           img.size !== null ? bytes(img.size) : null,
           img.pixels ? `${img.pixels.width} × ${img.pixels.height}` : null,
         ]
           .filter(Boolean)
           .join(' · ')
         const note = failed
-          ? (img.error ?? tComposer('attachments.cannotRead'))
+          ? (resolveAttachmentError(img.error, tComposer) ?? tComposer('attachments.cannotRead'))
           : adding
             ? tComposer('attachments.adding')
             : unsupported
@@ -1407,7 +1410,7 @@ function SideDraftImages({
                     data-warn={img.status === 'ready' && unsupported ? '' : undefined}
                     role={img.status === 'ready' ? 'button' : undefined}
                     tabIndex={img.status === 'ready' ? 0 : -1}
-                    aria-label={img.name}
+                    aria-label={name}
                     onClick={(event) => preview(img, event.currentTarget)}
                     onKeyDown={(event) => {
                       if (event.key !== 'Enter' && event.key !== ' ') return
@@ -1422,9 +1425,9 @@ function SideDraftImages({
                     <PaneIcon icon={Alert02Icon} size={16} />
                   </span>
                 ) : img.thumb ? (
-                  <img src={img.thumb} alt={img.name} draggable={false} className="kc-img__pic" />
+                  <img src={img.thumb} alt={name} draggable={false} className="kc-img__pic" />
                 ) : img.blob ? (
-                  <SideStoredThumb sessionId={sessionId} blob={img.blob} alt={img.name} />
+                  <SideStoredThumb sessionId={sessionId} blob={img.blob} alt={name} />
                 ) : (
                   <Skeleton className="size-full rounded-[inherit]" />
                 )}
@@ -1439,7 +1442,7 @@ function SideDraftImages({
             <button
               type="button"
               className="kc-img__rm"
-              aria-label={t('sideChat.images.remove', { name: img.name })}
+              aria-label={t('sideChat.images.remove', { name })}
               onClick={() => onRemove(img.key)}
             >
               <PaneIcon icon={Cancel01Icon} size={10} />

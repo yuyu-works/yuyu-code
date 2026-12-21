@@ -1023,31 +1023,42 @@ struct ArtifactViewer: View {
   }
 
   /// A page's or a canvas's PDF, a canvas page's PNG, a document's Word and Markdown, a deck's
-  /// PowerPoint, each handed to the share sheet once it is made.
+  /// PowerPoint, and a sheet's Excel, CSV, and PDF, each handed to the share sheet once it is made.
   @ViewBuilder private func exports(_ summary: ArtifactSummary) -> some View {
     let version = model.shown?.version ?? summary.version
     switch summary.kind {
     case .document:
       exportRow(
-        ArtifactConversion(client: host.client, id: model.id, version: version, format: .word), summary,
-        Text("Export as Word…"), .file)
+        ArtifactConversion(
+          client: host.client, id: model.id, version: version, kind: summary.kind, format: .word,
+          title: summary.title),
+        summary, Text("Export as Word…"), .file)
       exportRow(
-        ArtifactConversion(client: host.client, id: model.id, version: version, format: .markdown), summary,
-        Text("Export as Markdown…"), .file)
+        ArtifactConversion(
+          client: host.client, id: model.id, version: version, kind: summary.kind, format: .markdown,
+          title: summary.title),
+        summary, Text("Export as Markdown…"), .file)
     case .slides:
       exportRow(
-        ArtifactConversion(client: host.client, id: model.id, version: version, format: .powerPoint), summary,
-        Text("Export as PowerPoint…"), .slides)
+        ArtifactConversion(
+          client: host.client, id: model.id, version: version, kind: summary.kind, format: .powerPoint,
+          title: summary.title),
+        summary, Text("Export as PowerPoint…"), .slides)
     case .sheet:
       exportRow(
-        ArtifactConversion(client: host.client, id: model.id, version: version, format: .excel), summary,
-        Text("Export as Excel…"), .table)
+        ArtifactConversion(
+          client: host.client, id: model.id, version: version, kind: summary.kind, format: .excel,
+          title: summary.title),
+        summary, Text("Export as Excel…"), .table)
       exportRow(
-        ArtifactConversion(client: host.client, id: model.id, version: version, format: .csv), summary,
-        Text("Export as CSV…"), .file)
+        ArtifactConversion(
+          client: host.client, id: model.id, version: version, kind: summary.kind, format: .csv,
+          title: summary.title),
+        summary, Text("Export as CSV…"), .file)
       exportRow(
-        ArtifactConversion(client: host.client, id: model.id, version: version, format: .pdf), summary,
-        Text("Export as PDF…"), .pdf)
+        ArtifactTypedPDF(
+          client: host.client, id: model.id, version: version, kind: summary.kind, title: summary.title),
+        summary, Text("Export as PDF…"), .pdf)
     case .web, .canvas:
       if let png = selectedPNG(summary) {
         exportRow(png, summary, Text("Save as PNG…"), .image)

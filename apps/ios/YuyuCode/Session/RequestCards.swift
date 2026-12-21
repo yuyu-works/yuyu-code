@@ -387,6 +387,6 @@ struct AnsweredLine: View {
     let details = answer?.details
     if details?.questions != nil || tool.planVersion != nil { return nil }
     if let note = details?.note { return note }
-    return tool.toolKind == .execute ? tool.rawInput ?? tool.target : tool.target
+    return tool.target
   }
 }

@@ -97,6 +97,74 @@ describe('project-scripts 安全校验与容错解析', () => {
     expect(ok.ok).toBe(true)
   })
 
+  it('returns structured error codes for invalid project scripts and lists', () => {
+    expect(validateProjectScript(null)).toMatchObject({ ok: false, code: 'not_object' })
+    expect(validateProjectScript({ id: '../bad', name: 'A', command: 'ls' })).toMatchObject({
+      ok: false,
+      code: 'id_invalid',
+    })
+    expect(validateProjectScript({ id: 'ok', name: 123, command: 'ls' })).toMatchObject({
+      ok: false,
+      code: 'name_not_string',
+    })
+    expect(validateProjectScript({ id: 'ok', name: '   ', command: 'ls' })).toMatchObject({
+      ok: false,
+      code: 'name_empty',
+    })
+    expect(
+      validateProjectScript({
+        id: 'ok',
+        name: 'x'.repeat(PROJECT_SCRIPT_NAME_MAX + 1),
+        command: 'ls',
+      }),
+    ).toMatchObject({ ok: false, code: 'name_too_long' })
+    expect(validateProjectScript({ id: 'ok', name: 'Bad\nName', command: 'ls' })).toMatchObject({
+      ok: false,
+      code: 'name_invalid_chars',
+    })
+    expect(validateProjectScript({ id: 'ok', name: 'Safe', command: 42 })).toMatchObject({
+      ok: false,
+      code: 'command_not_string',
+    })
+    expect(validateProjectScript({ id: 'ok', name: 'Safe', command: '   ' })).toMatchObject({
+      ok: false,
+      code: 'command_empty',
+    })
+    expect(
+      validateProjectScript({
+        id: 'ok',
+        name: 'Safe',
+        command: 'a'.repeat(PROJECT_SCRIPT_COMMAND_MAX + 1),
+      }),
+    ).toMatchObject({ ok: false, code: 'command_too_long' })
+    expect(
+      validateProjectScript({ id: 'ok', name: 'Safe', command: 'echo\x1b[31m' }),
+    ).toMatchObject({
+      ok: false,
+      code: 'command_control_chars',
+    })
+    expect(
+      validateProjectScript({ id: 'ok', name: 'Safe', command: 'pnpm\u200b dev' }),
+    ).toMatchObject({ ok: false, code: 'command_invisible_chars' })
+    expect(
+      validateProjectScript({ id: 'ok', name: 'Test', command: 'pnpm test', icon: 'invalid' }),
+    ).toMatchObject({ ok: false, code: 'icon_invalid' })
+
+    expect(validateProjectScripts('not-a-list')).toMatchObject({ ok: false, code: 'not_list' })
+    expect(
+      validateProjectScripts([
+        { id: 'dup', name: 'A', command: 'pnpm dev' },
+        { id: 'dup', name: 'B', command: 'pnpm test' },
+      ]),
+    ).toMatchObject({ ok: false, code: 'id_duplicate' })
+    const tooMany = Array.from({ length: MAX_PROJECT_SCRIPTS + 1 }, (_, i) => ({
+      id: `s_${i}`,
+      name: `Script ${i}`,
+      command: `echo ${i}`,
+    }))
+    expect(validateProjectScripts(tooMany)).toMatchObject({ ok: false, code: 'limit_exceeded' })
+  })
+
   it('parseProjectScripts 读取持久化数据时容错丢弃损坏项并保留有效脚本', () => {
     const parsed = parseProjectScripts([
       { id: 'a', name: 'Dev', command: 'pnpm dev', icon: 'play' },

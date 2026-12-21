@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -107,7 +108,7 @@ class TcpTransport private constructor(
 
     override fun send(message: ByteArray) {
         if (message.size > MAX_NOISE_MESSAGE) {
-            throw TransportException(TransportException.Reason.TOO_LONG, "Noise 消息超过 65535 字节")
+            throw TransportException(TransportException.Reason.TOO_LONG, "Noise message exceeds 65535 bytes")
         }
         val framed = ByteArray(headerBytes + message.size)
         if (headerBytes == 2) {
@@ -128,18 +129,18 @@ class TcpTransport private constructor(
             }
         }
         if (!accepted) {
-            throw TransportException(TransportException.Reason.CLOSED, "TCP 连接已关闭")
+            throw TransportException(TransportException.Reason.CLOSED, "TCP connection is closed")
         }
         val result = sendQueue.trySend(framed)
         if (result.isFailure) {
             releaseUnsent(framed.size)
-            throw TransportException(TransportException.Reason.CLOSED, "TCP 发送队列已关闭")
+            throw TransportException(TransportException.Reason.CLOSED, "TCP send queue is closed")
         }
     }
 
     override suspend fun receive(): ByteArray = suspendCancellableCoroutine { cont ->
         if (synchronized(lock) { closed }) {
-            cont.resumeWithException(TransportException(TransportException.Reason.CLOSED, "TCP 连接已关闭"))
+            cont.resumeWithException(TransportException(TransportException.Reason.CLOSED, "TCP connection is closed"))
             return@suspendCancellableCoroutine
         }
         cont.invokeOnCancellation {
@@ -164,7 +165,7 @@ class TcpTransport private constructor(
                     close()
                     if (cont.isActive) {
                         cont.resumeWithException(
-                            TransportException(TransportException.Reason.TOO_LONG, "收到非法长度前缀: $length"),
+                            TransportException(TransportException.Reason.TOO_LONG, "Invalid length prefix: $length"),
                         )
                     }
                     return@launch
@@ -181,7 +182,7 @@ class TcpTransport private constructor(
             } catch (e: Throwable) {
                 close()
                 if (cont.isActive) {
-                    cont.resumeWithException(TransportException(TransportException.Reason.CLOSED, "TCP 读取失败", e))
+                    cont.resumeWithException(TransportException(TransportException.Reason.CLOSED, "TCP read failed", e))
                 }
             }
         }
@@ -249,7 +250,7 @@ class TcpTransport private constructor(
         var offset = 0
         while (offset < count) {
             val read = input.read(buf, offset, count - offset)
-            if (read < 0) throw EOFException("对端关闭 TCP 流")
+            if (read < 0) throw EOFException("Peer closed TCP stream")
             offset += read
         }
         return buf
@@ -282,9 +283,9 @@ class TcpTransport private constructor(
             socketFactory: () -> Socket,
         ): TcpTransport {
             if (address.host.isBlank() || address.port !in 1..65535) {
-                throw TransportException(TransportException.Reason.INVALID_ADDRESS, "无效直连地址: $address")
+                throw TransportException(TransportException.Reason.INVALID_ADDRESS, "Invalid direct address: $address")
             }
-            require(headerBytes == 2 || headerBytes == 4) { "headerBytes 仅支持 2 或 4" }
+            require(headerBytes == 2 || headerBytes == 4) { "headerBytes must be 2 or 4" }
             return suspendCancellableCoroutine { cont ->
                 val socket = socketFactory()
                 val cancelled = AtomicBoolean(false)
@@ -301,7 +302,7 @@ class TcpTransport private constructor(
                         }
                         val endpoint = InetSocketAddress(address.host, address.port)
                         if (endpoint.isUnresolved) {
-                            throw UnknownHostException("无法解析主机地址: ${address.host}")
+                            throw UnknownHostException("Could not resolve host address: ${address.host}")
                         }
                         if (cancelled.get() || !cont.isActive) {
                             runCatching { socket.close() }
@@ -329,7 +330,7 @@ class TcpTransport private constructor(
                             cont.resumeWithException(
                                 TransportException(
                                     TransportException.Reason.CLOSED,
-                                    "TCP 连接失败: ${address.host}:${address.port}",
+                                    "TCP connection failed: ${address.host}:${address.port}",
                                     e,
                                 ),
                             )
@@ -341,7 +342,7 @@ class TcpTransport private constructor(
 
         /** 将已连接的底层 [Socket] 包装为 [TcpTransport]（便于服务端/测试回环使用）。 */
         fun wrap(socket: Socket, headerBytes: Int = DEFAULT_HEADER_BYTES): TcpTransport {
-            require(headerBytes == 2 || headerBytes == 4) { "headerBytes 仅支持 2 或 4" }
+            require(headerBytes == 2 || headerBytes == 4) { "headerBytes must be 2 or 4" }
             socket.tcpNoDelay = true
             return TcpTransport(socket, headerBytes)
         }
@@ -409,22 +410,22 @@ object RelayPin {
         val trustManager = object : X509ExtendedTrustManager() {
             private fun verifyLeaf(chain: Array<out X509Certificate>?) {
                 val leaf = chain?.firstOrNull()
-                    ?: throw CertificateException("服务端未返回证书链")
+                    ?: throw CertificateException("Server returned no certificate chain")
                 if (!matches(leaf, pin)) {
-                    throw CertificateException("服务端证书 SPKI 指纹与期望 pin 不匹配")
+                    throw CertificateException("Server certificate SPKI pin mismatch")
                 }
             }
 
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                throw CertificateException("不支持客户端证书校验")
+                throw CertificateException("Client certificate validation is not supported")
             }
 
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {
-                throw CertificateException("不支持客户端证书校验")
+                throw CertificateException("Client certificate validation is not supported")
             }
 
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) {
-                throw CertificateException("不支持客户端证书校验")
+                throw CertificateException("Client certificate validation is not supported")
             }
 
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -671,6 +672,48 @@ class OkHttpRelaySocket(
         @Volatile
         private var clientInitialized: Boolean = false
 
+        /**
+         * Ensures RFC 6455 WebSocket upgrade compatibility behind reverse proxies and mobile
+         * carrier middleboxes on OkHttp 4.12:
+         * - Omits `Sec-WebSocket-Extensions` on the wire (matching `kettu-relay`'s disabled
+         *   compression on already-encrypted Noise frames so proxies never negotiate unsupported
+         *   `permessage-deflate` parameters rejected by OkHttp);
+         * - Normalizes HTTP 101 `Connection` / `Upgrade` token lists or repeated headers (for
+         *   example `Connection: keep-alive, Upgrade`) before OkHttp 4.12's exact-equality check.
+         */
+        internal val webSocketUpgradeCompatInterceptor: Interceptor = Interceptor { chain ->
+            val original = chain.request()
+            val request = if (original.header("Upgrade").equals("websocket", ignoreCase = true) &&
+                original.header("Sec-WebSocket-Extensions") != null
+            ) {
+                original.newBuilder().removeHeader("Sec-WebSocket-Extensions").build()
+            } else {
+                original
+            }
+            val response = chain.proceed(request)
+            if (response.code != 101) return@Interceptor response
+            val rawConnection = response.header("Connection")
+            val normalizeConnection = !"Upgrade".equals(rawConnection, ignoreCase = true) &&
+                headerContainsToken(response.headers("Connection"), "upgrade")
+            val rawUpgrade = response.header("Upgrade")
+            val normalizeUpgrade = !"websocket".equals(rawUpgrade, ignoreCase = true) &&
+                headerContainsToken(response.headers("Upgrade"), "websocket")
+            if (!normalizeConnection && !normalizeUpgrade) return@Interceptor response
+            val builder = response.newBuilder()
+            if (normalizeConnection) builder.header("Connection", "Upgrade")
+            if (normalizeUpgrade) builder.header("Upgrade", "websocket")
+            builder.build()
+        }
+
+        internal fun headerContainsToken(values: List<String>, token: String): Boolean {
+            for (value in values) {
+                for (part in value.split(',')) {
+                    if (part.trim().equals(token, ignoreCase = true)) return true
+                }
+            }
+            return false
+        }
+
         internal val defaultOkHttpClient: OkHttpClient by lazy {
             clientInitialized = true
             val dispatcher = okhttp3.Dispatcher().apply {
@@ -679,6 +722,7 @@ class OkHttpRelaySocket(
             }
             OkHttpClient.Builder()
                 .dispatcher(dispatcher)
+                .addInterceptor(webSocketUpgradeCompatInterceptor)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
@@ -704,7 +748,7 @@ class WebSocketTransport(
 ) : Transport {
     override fun send(message: ByteArray) {
         if (message.size > MAX_NOISE_MESSAGE) {
-            throw TransportException(TransportException.Reason.TOO_LONG, "Noise 消息超过 65535 字节")
+            throw TransportException(TransportException.Reason.TOO_LONG, "Noise message exceeds 65535 bytes")
         }
         socket.send(RelaySocketMessage.Data(message))
     }
@@ -716,14 +760,14 @@ class WebSocketTransport(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                throw TransportException(TransportException.Reason.CLOSED, "WebSocket 已关闭", e)
+                throw TransportException(TransportException.Reason.CLOSED, "WebSocket closed", e)
             }
             when (msg) {
                 is RelaySocketMessage.Text -> onText(msg.text)
                 is RelaySocketMessage.Data -> {
                     if (msg.data.size > MAX_NOISE_MESSAGE) {
                         socket.close()
-                        throw TransportException(TransportException.Reason.TOO_LONG, "收到超长二进制帧")
+                        throw TransportException(TransportException.Reason.TOO_LONG, "Received oversized binary frame")
                     }
                     return msg.data
                 }
@@ -806,7 +850,7 @@ class MemoryTransport private constructor() : Transport {
 
     override fun send(message: ByteArray) {
         val target = synchronized(lock) {
-            if (closed) throw TransportException(TransportException.Reason.CLOSED, "MemoryTransport 已关闭")
+            if (closed) throw TransportException(TransportException.Reason.CLOSED, "MemoryTransport is closed")
             peer
         }
         target?.deliver(message.copyOf())
