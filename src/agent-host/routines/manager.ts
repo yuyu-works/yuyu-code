@@ -1828,6 +1828,22 @@ export class RoutinesManager {
     }
   }
 
+  /** Only the same Bot's live workspace run may use a choice made before it started. */
+  allowsFullBotDispatch(sessionId: string, botId: string): boolean {
+    const live = this.liveOfSession(sessionId)
+    const start = live?.botRecordPending
+    if (!live || live.intent || !start?.workspace || start.botId !== botId) return false
+    const current = this.routines.get(live.run.routineId)
+    return (
+      start.routine.allowSubsessions === true &&
+      allowsBotFullAccess(start.routine) &&
+      current?.botId === botId &&
+      current.allowSubsessions === true &&
+      allowsBotFullAccess(current) &&
+      this.isPresent(current.id)
+    )
+  }
+
   private liveOfSession(sessionId: string): LiveRun | null {
     const runId = this.bySession.get(sessionId)
     return runId ? (this.runs.get(runId) ?? null) : null

@@ -346,20 +346,24 @@ function setup(overrides?: {
 describe('RoutinesManager', () => {
   describe.each(['schedule', 'manual'] as const)('Bot routine via %s', (trigger) => {
     it.each([
-      ['opt-in', 'commands', true, 'full', 'full'],
-      ['lower grant', 'commands', true, 'write', 'write'],
-      ['read grant', 'commands', true, 'read', 'read'],
-      ['commands grant', 'commands', true, 'commands', 'commands'],
-      ['no opt-in', 'commands', false, 'full', 'commands'],
-      ['legacy preset only', 'commands', undefined, 'full', 'commands'],
-      ['read-only scope', 'read', true, 'full', 'read'],
-      ['edit scope', 'edit', true, 'full', 'write'],
-      ['revoked grant', 'commands', true, 'full', null],
+      ['opt-in', 'commands', true, 'full', 'full', false],
+      ['lower grant', 'commands', true, 'write', 'write', false],
+      ['read grant', 'commands', true, 'read', 'read', false],
+      ['commands grant', 'commands', true, 'commands', 'commands', false],
+      ['no opt-in', 'commands', false, 'full', 'commands', false],
+      ['legacy preset only', 'commands', undefined, 'full', 'commands', false],
+      ['read-only scope', 'read', true, 'full', 'read', false],
+      ['edit scope', 'edit', true, 'full', 'write', false],
+      ['revoked grant', 'commands', true, 'full', null, false],
+      ['opt-out during run', 'commands', true, 'full', 'commands', false],
+      ['late opt-in', 'commands', false, 'full', 'commands', false],
+      ['changed Bot', 'commands', true, 'full', 'commands', false],
+      ['finished run', 'commands', true, 'full', 'commands', false],
       ['direct project', 'commands', true, 'full', 'full', true],
       ['direct project with lower grant', 'commands', true, 'commands', 'commands', true],
     ] as const)(
       'caps project work with %s',
-      async (_, level, optIn, grant, expected, directProject) => {
+      async (scenario, level, optIn, grant, expected, directProject) => {
         const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-access-'))
         const createWorkSession = vi.fn(async () => ({ sessionId: 'local', branch: null }))
         const remote: BotRemoteCall[] = []
@@ -368,6 +372,8 @@ describe('RoutinesManager', () => {
           homeDir: dir,
           platform: 'darwin',
           hostName: () => 'Home',
+          allowsFullRoutineDispatch: (sessionId, botId): boolean =>
+            h.manager.allowsFullBotDispatch(sessionId, botId),
           settings: () =>
             ({
               ...DEFAULT_SETTINGS,
@@ -472,10 +478,21 @@ describe('RoutinesManager', () => {
             title: 'Review',
             prompt: 'Review the changes',
           }
+          if (scenario === 'opt-out during run' || scenario === 'late opt-in') {
+            await h.manager.update(routine.id, { botFullAccess: !optIn })
+          }
+          if (scenario === 'changed Bot') {
+            await h.manager.update(routine.id, { botId: 'another-bot' })
+          }
+          if (scenario === 'finished run') h.manager.hooks.turnEnded('s-1', ENDED)
           if (expected === null) {
             await bots.update(bot.id, { grants: [] })
             await expect(bots.dispatch(dispatch)).rejects.toMatchObject({ code: 'forbidden' })
+            await expect(
+              bots.dispatch({ ...dispatch, targetHostId: 'remote', projectPath: '/srv/p' }),
+            ).rejects.toMatchObject({ code: 'forbidden' })
             expect(createWorkSession).not.toHaveBeenCalled()
+            expect(remote).toHaveLength(0)
             return
           }
           await bots.dispatch(dispatch)

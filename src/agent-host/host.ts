@@ -4057,6 +4057,8 @@ export class AgentHost {
     })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      allowsFullRoutineDispatch: (sessionId, botId) =>
+        this.routines.allowsFullBotDispatch(sessionId, botId),
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       hostName: () => this.localHostName(),

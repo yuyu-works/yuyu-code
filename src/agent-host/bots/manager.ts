@@ -894,6 +894,7 @@ export interface BotWebhookDeps {
 
 export interface BotManagerDeps {
   userDataPath: string
+  allowsFullRoutineDispatch?(sessionId: string, botId: string): boolean
   platform: Platform
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
@@ -1567,8 +1568,6 @@ export class BotManager {
   private readonly bots = new Map<string, Bot>()
   private readonly roles = new Map<string, BotRoleSnapshot>()
   private readonly requests = new Map<string, BotRequest>()
-  // A live run may dispatch above its workspace level without elevating the workspace itself.
-  private readonly fullRoutineDispatches = new WeakSet<BotRequest>()
   /** Consecutive unattended report wakeups since the last user message. */
   private readonly unattendedRounds = new WatchedMap<string, number>(() => this.saveRuntimeSoon())
   /** Bots that already posted the visible pause notice for the current unattended streak. */
@@ -10727,12 +10726,17 @@ export class BotManager {
     // read-only) so BotRequest.level, receipts, worktree isolation, and writer serialization stay
     // consistent with the session's actual permission policy.
     const modeLevel = requestedModeGrantLevel(agentId, params.mode)
+    // A live run may dispatch above its workspace level without elevating the workspace itself.
+    const fullRoutine =
+      parent?.source.kind === 'routine' &&
+      parent.sessionId &&
+      this.deps.allowsFullRoutineDispatch?.(parent.sessionId, bot.id)
     const level = minGrantLevel(
       effectiveGrant,
       entryCeiling(entry),
       params.level,
       modeLevel,
-      parent && !this.fullRoutineDispatches.has(parent) ? effectiveBotRequestLevel(parent) : null,
+      parent && !fullRoutine ? effectiveBotRequestLevel(parent) : null,
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
@@ -13804,9 +13808,6 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
-    if (isWorkspace && params.routine.allowSubsessions && allowsBotFullAccess(params.routine)) {
-      this.fullRoutineDispatches.add(request)
-    }
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
     await this.persistRequests()
@@ -13838,7 +13839,6 @@ export class BotManager {
     if (req) {
       const prevStatus = req.status
       // What the Bot asks of this session from here on is work of its own, not the run.
-      this.fullRoutineDispatches.delete(req)
       req.dedupKey = null
       if (run.status === 'succeeded') {
         req.status = 'delivered'
