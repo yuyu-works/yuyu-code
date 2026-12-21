@@ -7,11 +7,13 @@ import { connection, socket, webSocket } from '@kit.NetworkKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { HostClosedError } from '../protocol/RelayDial';
-import { connectMessage, connectSocketPath, isRelayDrainMessage, MAX_RELAY_MESSAGE, RELAY_URL, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
+import type { RdGrant } from '../protocol/RdCatalog';
+import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
+import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
 import { buildPinnedGetRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
 import { concatBytes, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
-import type { CancelSignal, DirectDialOptions, FrameTransport, RelayDialOptions, TransportDialer } from './Transport';
+import type { CancelSignal, DirectDialOptions, FrameTransport, RdDialOptions, RdTransport, RelayDialOptions, TransportDialer } from './Transport';
 
 async function socketAddress(host: string, port: number): Promise<socket.NetAddress> {
   if (literalAddress(host)) {
@@ -213,12 +215,14 @@ class PinnedSocket {
     });
   }
 
-  write(bytes: Uint8Array): Promise<void> {
+  write(bytes: Uint8Array, beforeWrite?: () => void): Promise<void> {
     const next = this.writeChain.then(async (): Promise<void> => {
       if (this.closed) {
         throw this.failure ?? new Error('pinned TLS closed');
       }
       const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      // A desktop grant can be withdrawn while earlier TLS writes drain.
+      beforeWrite?.();
       await this.tls.send(buffer);
     });
     this.writeChain = next.catch((): void => {});
@@ -318,7 +322,8 @@ export async function pinnedHttpGet(
   path: string,
   pin: string,
   headers?: Record<string, string>,
-  timeoutMs: number = 10000
+  timeoutMs: number = 10000,
+  signal?: CancelSignal
 ): Promise<PinnedHttpResponse | null> {
   const target = pinnedTarget(origin);
   if (target === null || !isValidPin(pin)) {
@@ -392,7 +397,7 @@ export async function pinnedHttpGet(
         }
         buffer = concatBytes([buffer, more]);
       }
-    });
+    }, signal);
   } catch {
     return null;
   } finally {
@@ -478,7 +483,8 @@ function readFrame(bytes: Uint8Array): SplitFrame | null {
   return { frame: { opcode, final, payload }, rest: bytes.slice(offset + length) };
 }
 
-async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array): Promise<void> {
+async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
+  beforeWrite?: () => void): Promise<void> {
   // Clients must mask every frame.
   const mask = currentCryptoPrimitives().randomBytes(4);
   const header: number[] = [0x80 | opcode];
@@ -501,7 +507,45 @@ async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Ar
   for (let i = 0; i < payload.length; i++) {
     body[i] = payload[i] ^ mask[i % 4];
   }
-  await stream.write(concatBytes([head, body]));
+  await stream.write(concatBytes([head, body]), beforeWrite);
+}
+
+class RdRelayClosed extends Error {
+  readonly code: number;
+
+  constructor(code: number) {
+    super('Desktop relay closed');
+    this.code = code;
+  }
+}
+
+interface RdGrantMessage {
+  type: string;
+  token: string;
+}
+
+interface RdSession {
+  grant: RdGrant;
+  options: RdDialOptions;
+  origin: string;
+  pin: string;
+}
+
+function checkRdAccess(session: RdSession, grant: RdGrant): void {
+  if (session.options.signal.aborted || grant.node.origin !== session.origin || grant.node.pin !== session.pin ||
+      grant.expiresAtMs <= Date.now() || !session.options.current(grant)) {
+    throw new Error('Desktop relay permission expired');
+  }
+}
+
+function supportsRd(response: PinnedHttpResponse | null): boolean {
+  if (response === null || response.status !== 200 || utf8Encode(response.body).length > 16384) return false;
+  try {
+    const info = JSON.parse(response.body) as Record<string, Object>;
+    return Array.isArray(info['regions']) && parseRelayInfo(info)?.features.includes('rd-relay-v1') === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -509,13 +553,17 @@ async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Ar
  * the relay's JSON control text. Fragmented messages are reassembled; close codes map to the
  * same refusal reasons the Network Kit transport reports.
  */
-class PinnedRelayTransport extends BufferedTransport {
+class PinnedRelayTransport extends BufferedTransport implements RdTransport {
   private readonly stream: PinnedSocket;
   private readonly target: PinnedTarget;
   private drainHandler: ((origin: string) => void) | null = null;
   private origin: string = '';
   private upgraded: boolean = false;
   private closed: boolean = false;
+  private desktop?: RdSession;
+  private unwatch?: () => void;
+  private expiry: number = -1;
+  private renewing: boolean = false;
 
   private constructor(stream: PinnedSocket, target: PinnedTarget) {
     super();
@@ -529,8 +577,9 @@ class PinnedRelayTransport extends BufferedTransport {
     pin: string,
     token: string | null,
     onDrain?: (origin: string) => void,
-    options?: RelayDialOptions
-  ): Promise<FrameTransport> {
+    options?: RelayDialOptions,
+    desktop?: RdSession
+  ): Promise<PinnedRelayTransport> {
     const target = pinnedTarget(relayOrigin);
     if (target === null) {
       throw new Error('pinned relay origin unreadable');
@@ -542,17 +591,23 @@ class PinnedRelayTransport extends BufferedTransport {
     }
     const stream = new PinnedSocket();
     try {
-      return await stream.withDeadline(timeoutMs, async (): Promise<FrameTransport> => {
+      return await stream.withDeadline(timeoutMs, async (): Promise<PinnedRelayTransport> => {
         await stream.connect(target, pin, timeoutMs);
         const transport = new PinnedRelayTransport(stream, target);
         transport.origin = relayOrigin;
+        transport.desktop = desktop;
         transport.drainHandler = onDrain !== undefined ? onDrain : null;
-        await transport.handshake(connectSocketPath(hostId));
+        await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
         transport.upgraded = true;
         await transport.awaitJoin(token);
+        if (desktop) {
+          checkRdAccess(desktop, desktop.grant);
+          transport.watchExpiry(desktop.grant);
+          transport.unwatch = desktop.options.signal.onCancel((): void => transport.stopDesktop());
+        }
         void transport.pump().catch((): void => {
           transport.ended(1006);
-          stream.close();
+          transport.close();
         });
         return transport;
       }, signal);
@@ -604,25 +659,78 @@ class PinnedRelayTransport extends BufferedTransport {
 
   private leftover: Uint8Array = new Uint8Array(0);
 
+  private stopDesktop(): void {
+    this.ended(1006);
+    this.close();
+  }
+
+  private watchExpiry(grant: RdGrant): void {
+    clearTimeout(this.expiry);
+    this.expiry = setTimeout((): void => this.stopDesktop(), grant.expiresAtMs - Date.now());
+  }
+
+  private async writeGrant(session: RdSession, type: string, grant: RdGrant): Promise<void> {
+    const message: RdGrantMessage = { type, token: grant.token };
+    const body = utf8Encode(JSON.stringify(message));
+    await writeFrame(this.stream, WS_TEXT, body, (): void => {
+      checkRdAccess(session, grant);
+      if (message.token !== grant.token || session.grant.expiresAtMs <= Date.now() || !validRdGrant(grant, Date.now()) ||
+          !sameRdRoute(session.grant, grant)) throw new Error('Invalid desktop relay grant');
+    });
+  }
+
+  async renew(grant: RdGrant): Promise<void> {
+    const session = this.desktop;
+    if (!session || this.closed || this.renewing || grant.token === session.grant.token ||
+        grant.expiresAtMs <= session.grant.expiresAtMs) throw new Error('Invalid desktop relay renewal');
+    this.renewing = true;
+    try {
+      const timeout = Math.min(session.options.timeoutMs, session.grant.expiresAtMs - Date.now());
+      await this.stream.withDeadline(timeout, (): Promise<void> => this.writeGrant(session, 'token', grant),
+        session.options.signal);
+      checkRdAccess(session, grant);
+      if (this.closed || session.grant.expiresAtMs <= Date.now()) throw new Error('Desktop relay closed');
+      session.grant = grant;
+      this.watchExpiry(grant);
+    } catch (error) {
+      this.stopDesktop();
+      throw error instanceof Error ? error : new Error('Desktop relay renewal failed');
+    } finally {
+      this.renewing = false;
+    }
+  }
+
   private async awaitJoin(token: string | null): Promise<void> {
-    await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))));
+    if (this.desktop) {
+      await this.writeGrant(this.desktop, 'connect', this.desktop.grant);
+    } else {
+      await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))));
+    }
     for (;;) {
       const message = await this.nextMessage();
-      if (message.opcode !== WS_TEXT) continue;
-      try {
-        const control = JSON.parse(utf8Decode(message.payload)) as Record<string, Object>;
-        if (control['type'] === 'joined') return;
-      } catch {
-        // Ignore unrecognized control text until the join deadline.
+      if (message.opcode === WS_TEXT) {
+        try {
+          const control = JSON.parse(utf8Decode(message.payload)) as Record<string, Object>;
+          if (control['type'] === 'joined') return;
+        } catch {
+          // Never surface the relay's raw response in parser errors.
+        }
       }
+      // Ordinary relays may send other messages before the join acknowledgement.
+      if (this.desktop) throw new Error('Desktop relay did not accept the viewer');
     }
   }
 
   private async pump(): Promise<void> {
     for (;;) {
       const message = await this.nextMessage();
+      if (this.closed) return;
+      if (this.desktop) checkRdAccess(this.desktop, this.desktop.grant);
       if (message.opcode === WS_BINARY) this.received(message.payload);
-      else if (isRelayDrainMessage(utf8Decode(message.payload))) this.drainHandler?.(this.origin);
+      else if (isRelayDrainMessage(utf8Decode(message.payload))) {
+        if (this.desktop) throw new Error('Desktop relay draining');
+        this.drainHandler?.(this.origin);
+      }
     }
   }
 
@@ -647,6 +755,7 @@ class PinnedRelayTransport extends BufferedTransport {
       if (frame.opcode === WS_CLOSE) {
         const code = frame.payload.length >= 2 ? (frame.payload[0] << 8) | frame.payload[1] : 1005;
         this.ended(code);
+        if (this.desktop) throw new RdRelayClosed(code);
         await writeFrame(this.stream, WS_CLOSE, frame.payload).catch((): void => {});
         throw new HostClosedError(relayRefusal(code) ?? 'offline');
       }
@@ -675,7 +784,8 @@ class PinnedRelayTransport extends BufferedTransport {
     if (frame.length === 0 || frame.length > 65535) {
       throw new Error('Invalid Noise frame size');
     }
-    await writeFrame(this.stream, WS_BINARY, frame);
+    const session = this.desktop;
+    await writeFrame(this.stream, WS_BINARY, frame, session ? (): void => checkRdAccess(session, session.grant) : undefined);
   }
 
   close(code?: number, _reason?: string): void {
@@ -683,6 +793,9 @@ class PinnedRelayTransport extends BufferedTransport {
       return;
     }
     this.closed = true;
+    clearTimeout(this.expiry);
+    this.unwatch?.();
+    this.unwatch = undefined;
     try {
       const payload = new Uint8Array(2);
       payload[0] = ((code ?? 1000) >>> 8) & 0xff;
@@ -1049,6 +1162,26 @@ export class HarmonyTransportDialer implements TransportDialer {
   /** Resolves the SPKI pin of a certificate-pinned relay origin, from the verified region list. */
   pinOf: ((origin: string) => string | null) | null = null;
 
+  async dialRdRelay(hostId: string, grant: RdGrant, options: RdDialOptions): Promise<RdTransport> {
+    const node = grant.node;
+    const session: RdSession = { grant, options, origin: node.origin, pin: node.pin };
+    const target = pinnedTarget(node.origin);
+    const ordinary = pinnedTarget(node.ordinary);
+    if (!isRelayHostId(hostId) || !validRdGrant(grant, Date.now()) || !target || !ordinary ||
+        !literalAddress(target.host) || target.host !== ordinary.host || target.port === ordinary.port ||
+        target.port < 1024) throw new Error('Invalid desktop relay target');
+    checkRdAccess(session, grant);
+    const timeout = Math.min(options.timeoutMs, grant.expiresAtMs - Date.now());
+    const response = await pinnedHttpGet(session.origin, relayInfoPath(), session.pin, undefined, timeout, options.signal);
+    if (!supportsRd(response)) throw new Error('Missing desktop relay capability');
+    checkRdAccess(session, grant);
+    const joinOptions: RelayDialOptions = {
+      signal: options.signal,
+      timeoutMs: Math.min(options.timeoutMs, grant.expiresAtMs - Date.now()),
+    };
+    return PinnedRelayTransport.join(session.origin, hostId, session.pin, null, undefined, joinOptions, session);
+  }
+
   /** @throws If the TCP connection cannot be established. */
   async dialDirect(host: string, port: number, options?: DirectDialOptions): Promise<FrameTransport> {
     const signal = options?.signal;
@@ -1103,6 +1236,7 @@ export class HarmonyTransportDialer implements TransportDialer {
     expectedPin?: string,
     options?: RelayDialOptions
   ): Promise<FrameTransport> {
+    if (token?.startsWith('kr2.')) throw new Error('Node grants cannot join an ordinary relay');
     const pin = expectedPin ?? this.pinOf?.(relayOrigin) ?? options?.officialPin ?? null;
     if (pin !== null) {
       // A pinned node takes the relay token only; the access token never leaves trusted domains.

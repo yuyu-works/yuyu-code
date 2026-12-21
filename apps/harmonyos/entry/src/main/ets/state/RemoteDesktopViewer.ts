@@ -19,6 +19,8 @@ export class DesktopViewState {
   failure?: DataLaneFailure;
   control = false;
   owner = '';
+  nodeName = '';
+  approval = '';
   operator = false;
   screens: number[] = [];
   screen = 0;
@@ -33,6 +35,7 @@ export class DesktopViewState {
 }
 
 export interface DesktopOutput {
+  language?: string;
   update(state: DesktopViewState): void;
   cursor(x: number, y: number, visible: boolean): void;
   video(packet: RemoteDesktopVideoPacket): void;
@@ -104,6 +107,7 @@ export class RemoteDesktopViewer {
   private early: DesktopEvent[] = [];
   private earlyVideo: RemoteDesktopVideoPacket[] = [];
   private earlyBytes = 0;
+  private awaiting?: (accepted: boolean) => void;
   private timeout?: ReturnType<typeof setTimeout>;
   private ping?: ReturnType<typeof setInterval>;
   private pingId = 0;
@@ -118,6 +122,28 @@ export class RemoteDesktopViewer {
 
   private publish(): void {
     this.output.update({ ...this.state });
+  }
+
+  private approve(name: string): Promise<boolean> {
+    if (this.closed || this.awaiting || !name) return Promise.resolve(false);
+    clearTimeout(this.timeout);
+    return new Promise(resolve => {
+      this.awaiting = resolve;
+      this.state.approval = name;
+      this.publish();
+    });
+  }
+
+  answer(accepted: boolean): void {
+    const respond = this.awaiting;
+    if (!respond) return;
+    this.awaiting = undefined;
+    this.state.approval = '';
+    if (!this.closed) {
+      this.deadline(90000);
+      this.publish();
+    }
+    respond(accepted && !this.closed);
   }
 
   private deadline(ms: number): void {
@@ -145,15 +171,16 @@ export class RemoteDesktopViewer {
       if (jpeg) params.codec = 'jpeg';
       const options = binding.options;
       options.bypassPeerBackoff = retry;
-      options.onStage = (route: DataLaneRoute): void => {
+      options.onStage = (route: DataLaneRoute, nodeName?: string): void => {
         if (this.closed) return;
         this.state.route = route;
+        this.state.nodeName = nodeName ?? '';
         this.publish();
       };
       this.deadline(60000);
       if (!binding.link.features.includes(DATA_LANE_FEATURE)) {
         if (binding.link.route !== 'direct' && binding.link.route !== 'ownRelay') {
-          throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'unavailable');
+          throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, options.rd ? 'unsupported' : 'unavailable');
         }
         this.legacy = true;
         this.state.route = binding.link.route;
@@ -168,7 +195,14 @@ export class RemoteDesktopViewer {
       } else {
         const session = await client.open(options, params, {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
-          onClose: () => this.close('disconnected'), decoderQueueDepth: () => this.output.depth(),
+          language: this.output.language,
+          consent: name => this.approve(name),
+          onClose: error => {
+            if (this.closed) return;
+            if (error instanceof DataLaneFailure) this.state.failure = error;
+            this.close(this.state.failure ? 'restricted' : 'disconnected');
+          },
+          decoderQueueDepth: () => this.output.depth(),
           nowUs: () => Math.floor(this.output.nowMs() * 1000), pluginVersion: this.version,
         });
         if (this.closed) { session.close(); return; }
@@ -440,6 +474,7 @@ export class RemoteDesktopViewer {
     if (this.closed) return;
     this.release();
     this.closed = true;
+    this.answer(false);
     clearTimeout(this.timeout);
     clearInterval(this.ping);
     this.early = [];

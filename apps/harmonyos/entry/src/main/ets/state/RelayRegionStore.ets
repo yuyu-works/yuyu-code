@@ -19,6 +19,7 @@ import {
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
   regionListRegionByOrigin, REGIONS_PATH, PING_PATH, RelayPreference, relayPreferenceRaw, RelayRegionsMessage,
   relayHostId, RELAY_URL, serializeRegionCache, SignedRegionList, verifySignedRegionList,
+  RdGrant, RdGrantStore, RdNode, RdRead, verifyRdSponsors,
 } from '@yuyu/kit';
 import { pinnedHttpGet, pinnedPing } from '@yuyu/kit';
 import { accountSession } from './AccountState';
@@ -27,6 +28,8 @@ export const RELAY_REGION_STATE_KEY: string = 'kettu_relay_region_state';
 
 const PREFS_NAME: string = 'kettu-relay';
 const KEY_RELAY_ON: string = 'relayOn';
+const KEY_RD_HISTORY: string = 'rdHistory';
+const KEY_OFFICIAL_ONLY: string = 'officialOnly';
 const KEY_PREFERRED: string = 'preferredRelay';
 const CACHE_FILE: string = 'relay-regions.json';
 
@@ -56,12 +59,15 @@ export interface RelayRegionSnapshot {
   relayOn: boolean;
   /** The preference in its stored form: `auto` or `official:<id>`. */
   preference: string;
+  officialOnly: boolean;
+  rdNodes: RdNode[];
   rows: RelayRegionRow[];
   ownRows: RelayRegionRow[];
 }
 
 export function emptyRelaySnapshot(): RelayRegionSnapshot {
-  return { loaded: false, measuring: false, relayOn: true, preference: 'auto', rows: [], ownRows: [] };
+  return { loaded: false, measuring: false, relayOn: true, preference: 'auto', officialOnly: false, rdNodes: [],
+    rows: [], ownRows: [] };
 }
 
 export interface RelayHostStatus {
@@ -188,6 +194,29 @@ class RelayRegionStore {
   private pendingMeasurements: Map<string, MeasureTarget> = new Map();
   private measuringOrigins: Set<string> = new Set();
   relayOn: boolean = true;
+  officialOnly: boolean = false;
+  private readonly rdListeners: Set<() => void> = new Set();
+  private readonly rd: RdGrantStore = new RdGrantStore({
+    account: (): string => this.rdAccount(),
+    session: (): number => accountSession.sessionGeneration,
+    now: (): number => Date.now(),
+    ready: async (): Promise<void> => {
+      await this.loading;
+      if (this.refreshing) await this.refreshing;
+    },
+    exchange: () => accountSession.rdRelayToken(),
+    refresh: (read: RdRead): Promise<boolean> => this.tryRefreshFromOrigin(RELAY_URL, null, read.etag, true, read),
+    latency: (origin: string): number | null => this.rttForOrigin(origin),
+    persist: async (history: string): Promise<void> => {
+      if (!this.prefs) throw new Error('Missing relay preferences');
+      this.prefs.putSync(KEY_RD_HISTORY, history);
+      await this.prefs.flush();
+    },
+    changed: (): void => {
+      this.notifyRd();
+      this.publish();
+    },
+  });
   preference: RelayPreference = { kind: 'auto' };
 
   initialize(filesDir: string, context: common.Context): void {
@@ -200,6 +229,8 @@ class RelayRegionStore {
       this.prefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
       this.relayOn = this.readBool(KEY_RELAY_ON, true);
       this.preference = parseRelayPreference(this.readString(KEY_PREFERRED, 'auto'));
+      this.officialOnly = this.readBool(KEY_OFFICIAL_ONLY, false);
+      this.rd.restore(this.readString(KEY_RD_HISTORY, ''));
     } catch {
       this.prefs = undefined;
     }
@@ -340,6 +371,7 @@ class RelayRegionStore {
 
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
+    this.rd.sync();
     if (foreground) {
       void this.tick();
     }
@@ -347,6 +379,7 @@ class RelayRegionStore {
 
   /** Syncs official relay activity when the user signs in, switches account, or signs out. */
   accountChanged(): void {
+    this.rd.sync();
     this.publish();
     if (this.officialActive() && this.foreground) {
       void this.tick();
@@ -358,11 +391,70 @@ class RelayRegionStore {
       return;
     }
     this.relayOn = on;
+    this.rd.sync();
     this.writePref(KEY_RELAY_ON, on);
     this.publish();
     if (on) {
       void this.tick();
     }
+  }
+
+  private rdAccount(): string {
+    return this.foreground && this.officialActive() && !this.officialOnly && this.regionsFeature !== false &&
+      this.relayTokensFeature !== false ? accountSession.state.reading?.account.id ?? '' : '';
+  }
+
+  rdAccountCurrent(account: string): boolean {
+    return !!account && accountSession.state.status === 'signedIn' && accountSession.state.reading?.account.id === account;
+  }
+
+  setOfficialOnly(value: boolean): void {
+    if (value === this.officialOnly) return;
+    this.officialOnly = value;
+    this.writePref(KEY_OFFICIAL_ONLY, value);
+    this.rd.sync();
+    this.publish();
+    if (!value && this.rdAccount()) void this.refreshList();
+  }
+
+  allowsRdRelay(hostId: string, relay: HostRelay): boolean {
+    if (!this.rdAccount() || this.hostRoutePreference(hostId) === 'own') return false;
+    const groups = this.hostGroups.get(relay.id) ?? relay.groups;
+    return groups ? groups.includes('community') : !isOwnRelay(relay, RELAY_URL);
+  }
+
+  isSponsorOrigin(origin: string): boolean {
+    return this.rd.isSponsor(origin);
+  }
+
+  onRdChange(callback: () => void): () => void {
+    this.rdListeners.add(callback);
+    return (): void => { this.rdListeners.delete(callback); };
+  }
+
+  private notifyRd(): void {
+    for (const callback of this.rdListeners) callback();
+  }
+
+  isRdGrantCurrent(grant: RdGrant): boolean {
+    return this.rd.current(grant);
+  }
+
+  async rdGrant(previous?: RdGrant): Promise<RdGrant | null> {
+    return this.rd.acquire(previous);
+  }
+
+  async renewRdGrant(previous: RdGrant, rejected: boolean): Promise<RdGrant | null> {
+    return this.rd.acquire(previous, true, rejected);
+  }
+
+  async adoptHostSponsors(raw: Object): Promise<void> {
+    await this.loading;
+    const message = raw as Record<string, Object>;
+    if (message?.['type'] !== 'relay.sponsors') return;
+    const signed = parseSignedRegionList(message['list']);
+    const catalog = signed && await verifyRdSponsors(signed, RELAY_URL);
+    if (catalog) await this.rd.remember(catalog);
   }
 
   setPreference(preference: RelayPreference): void {
@@ -385,6 +477,7 @@ class RelayRegionStore {
     } else {
       this.hostRoutePreferences.set(hostId, normalized);
     }
+    this.notifyRd();
   }
 
   hostRoutePreference(hostId: string): HostRelayRoutePreference {
@@ -1232,6 +1325,7 @@ class RelayRegionStore {
       this.recordForwardedList(message.list, forwarded);
       if (this.list === null || forwarded.serial > this.list.serial) {
         this.etag = null;
+        this.rd.narrowOfficial(forwarded);
       }
       this.saveCache();
       if (this.list === null || forwarded.serial > this.list.serial) {
@@ -1319,6 +1413,7 @@ class RelayRegionStore {
       if (!activeIds.has(id)) this.hostPolicies.delete(id);
     }
     this.registeredRelays = next;
+    this.notifyRd();
     this.updateOwnRelays();
     await this.measureOwn();
   }
@@ -1420,6 +1515,7 @@ class RelayRegionStore {
         registered.policy = { mode: message.policy.mode, order: message.policy.order.slice() };
       }
     }
+    this.notifyRd();
     this.updateOwnRelays();
     await this.measureOwn();
   }
@@ -1525,8 +1621,12 @@ class RelayRegionStore {
       return;
     }
     this.lastListAttempt = this.now();
-    const mainEtag = this.etag !== null && this.list !== null ? this.etag : null;
-    if (await this.tryRefreshFromOrigin(RELAY_URL, null, mainEtag, true)) {
+    const session = accountSession.sessionGeneration;
+    const credential = this.rdAccount() && accountSession.hasRelayToken ? await accountSession.relayToken() : null;
+    if (session !== accountSession.sessionGeneration || !this.foreground || !this.officialActive()) return;
+    const read = this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.expiresAt } : null);
+    const mainEtag = read ? read.etag : this.list !== null ? this.etag : null;
+    if (await this.tryRefreshFromOrigin(RELAY_URL, null, mainEtag, true, read ?? undefined)) {
       return;
     }
     if (!this.foreground || !this.officialActive()) {
@@ -1607,55 +1707,76 @@ class RelayRegionStore {
     origin: string,
     pin: string | null,
     ifNoneMatch: string | null,
-    isMain: boolean
+    isMain: boolean,
+    read?: RdRead,
   ): Promise<boolean> {
-    const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch);
-    if (answer === null || !this.foreground || !this.officialActive()) {
-      return false;
-    }
+    const generation = accountSession.sessionGeneration;
+    if (read?.viewer) this.lastListAttempt = this.now();
+    const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch, read);
+    const current = (): boolean => this.foreground && this.officialActive() &&
+      generation === accountSession.sessionGeneration && (!read || this.rd.live(read));
+    if (answer === null || !current()) return false;
     if (isMain && answer.status === 304 && this.list !== null && this.list.serial >= this.serial) {
       this.lastListSuccess = this.now();
-      return true;
+      return !read || this.rd.accept(read, this.list, null, answer.etag);
     }
     if (answer.status !== 200) {
+      if (read && answer.status !== 429 && answer.status < 500) this.rd.invalidate(read);
       return false;
     }
-    let signed: SignedRegionList | null = null;
+    let body: Record<string, Object>;
     try {
-      signed = parseSignedRegionList(JSON.parse(answer.body));
+      body = JSON.parse(answer.body) as Record<string, Object>;
     } catch {
+      if (read) this.rd.invalidate(read);
       return false;
     }
-    if (signed === null) {
+    const signed = parseSignedRegionList(body);
+    const offered = parseSignedRegionList(body?.['sponsors']);
+    const sponsors = offered && await verifyRdSponsors(offered, RELAY_URL);
+    if (!current()) return false;
+    const fresh = sponsors !== null && await this.rd.remember(sponsors);
+    const verified = signed && await verifySignedRegionList(signed, RELAY_URL);
+    if (!signed || !verified || verified.serial < this.serial || !current()) {
+      if (read) this.rd.invalidate(read);
       return false;
     }
-    const verified = await verifySignedRegionList(signed, RELAY_URL);
-    if (verified === null || verified.serial < this.serial || !this.foreground || !this.officialActive()) {
-      return false;
+    let authorized = false;
+    if (read) {
+      if (fresh && sponsors) authorized = this.rd.accept(read, verified, sponsors, answer.etag);
+      else this.rd.invalidate(read);
     }
     const changed = this.signed?.payload !== signed.payload || this.signed?.signature !== signed.signature ||
       this.signed?.key !== signed.key;
     this.serial = verified.serial;
     this.signed = signed;
     this.list = verified;
+    if (!read && changed) this.rd.narrowOfficial(verified);
     this.pruneStaleForwardedLists();
     this.rememberRegions(verified);
-    this.etag = isMain ? answer.etag : null;
+    // An authenticated view's validator lives only in this login's in-memory grant store.
+    this.etag = isMain && !read ? answer.etag : null;
     this.lastListSuccess = this.now();
     this.saveCache();
     this.publish();
     if (changed && this.manualMeasurement === null) {
-      await this.measureOrigins(this.measurableOrigins(), true);
+      const measurement = this.measureOrigins(this.measurableOrigins(), true);
+      if (!read?.viewer) await measurement;
     }
-    return true;
+    return !read?.viewer || authorized;
   }
 
   private async fetchSignedRegionsFrom(
     origin: string,
     pin: string | null,
-    ifNoneMatch: string | null
+    ifNoneMatch: string | null,
+    read?: RdRead,
   ): Promise<RegionsFetchAnswer | null> {
     const headers: Record<string, string> = { 'Accept': 'application/json' };
+    if (read) {
+      if (origin !== RELAY_URL || pin !== null || !this.rd.live(read)) return null;
+      headers['Authorization'] = 'Bearer ' + read.credential.token;
+    }
     if (ifNoneMatch !== null) {
       headers['If-None-Match'] = ifNoneMatch;
     }
@@ -1732,6 +1853,7 @@ class RelayRegionStore {
           const previous = this.relayTokensFeature;
           this.relayTokensFeature = info.features.includes(RELAY_TOKENS_FEATURE);
           this.regionsFeature = info.features.includes(REGIONS_FEATURE);
+          this.rd.sync();
           if (previous !== this.relayTokensFeature) {
             this.publish();
           }
@@ -1971,6 +2093,8 @@ class RelayRegionStore {
       loaded: this.list !== null || this.forwardedLists.length > 0,
       measuring: this.measuring !== null || this.manualMeasurement !== null,
       relayOn: this.relayOn,
+      officialOnly: this.officialOnly,
+      rdNodes: this.rd.visible(),
       preference: relayPreferenceRaw(this.preference),
       rows,
       ownRows,

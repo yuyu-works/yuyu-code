@@ -1,6 +1,8 @@
 // Regression tests for HarmonyTransport.ets socket/WebSocket/TLS failure and teardown paths.
 
 import test from 'node:test';
+import * as kit from '../main/ets/index.ts';
+import { sameRdRoute, validRdGrant } from '../main/ets/protocol/RdCatalog.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -538,4 +540,314 @@ test('PinnedSocket.close() is exception-safe, detaches listeners, and is idempot
   assert.doesNotThrow(() => pinnedTransport.close(1000));
   assert.equal(streamWrites, 1);
   assert.equal(streamCloses, 1);
+});
+
+// Android and iOS use this same synthetic, signed device-grant vector.
+const rd = JSON.parse(readFileSync(new URL('../../../../../src/shared/remote/rd-relay-vectors.json', import.meta.url)));
+const rdRegion = JSON.parse(Buffer.from(rd.sponsors.payload, 'base64url')).regions[0];
+const rdClaims = JSON.parse(Buffer.from(rd.token.split('.')[1], 'base64url'));
+const rdOrigin = rdRegion.url.replace(/:\d+$/, ':' + rdRegion.rd.port);
+const rdInfo = { relay: 'yuyu', protocol: 1, regions: [], features: ['rd-relay-v1'] };
+
+function deviceGrant() {
+  return {
+    node: {
+      id: rdRegion.id, name: rdRegion.name, names: {}, origin: rdOrigin, ordinary: rdRegion.url,
+      pin: rdRegion.pin, generation: rdRegion.rd.generation, maxStreams: rdRegion.rd.maxStreams,
+      load: 0, penaltyMs: 0,
+    },
+    token: rd.token, expiresAtMs: rdClaims.e, account: rd.a, family: rd.f, authorization: {},
+  };
+}
+
+function renewed(grant) {
+  const claims = { ...rdClaims, i: rd.now + 3_540_000, e: rdClaims.e + 3_540_000 };
+  const token = 'kr2.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + Buffer.alloc(64).toString('base64url');
+  return { ...grant, token, expiresAtMs: claims.e };
+}
+
+function closeFrame(code) {
+  return Buffer.from([0x88, 2, code >> 8, code & 255]);
+}
+
+function textFrame(text) {
+  return Buffer.concat([Buffer.from([0x81, text.length]), Buffer.from(text)]);
+}
+
+// Run the real pinned HTTP and WebSocket parsers. Only the native TLS and crypto calls are fakes.
+function desktopDialer({ status = 200, info = rdInfo, mismatch, refused, onStage, hang, joined = '{"type":"joined"}' } = {}) {
+  const controller = new CancelController();
+  const options = { signal: controller.signal, timeoutMs: 500, current: () => true };
+  const addresses = [];
+  const requests = [];
+  const sent = [];
+  const closed = [];
+  const accept = Buffer.alloc(20).toString('base64');
+  let inject;
+  let created = 0;
+  function constructTLSSocketInstance() {
+    const id = created++;
+    const listeners = new Map();
+    function reply(bytes) {
+      const data = new Uint8Array(bytes);
+      listeners.get('message')?.({ message: data.buffer });
+    }
+    inject = reply;
+    return {
+      async bind() {},
+      on(event, handler) { listeners.set(event, handler); },
+      off(event) { listeners.delete(event); },
+      async connect({ address }) { addresses.push(address); },
+      async getRemoteCertificate() { return { data: mismatch === id ? 'wrong' : rdRegion.pin }; },
+      close(cb) { closed.push(id); cb?.(null); },
+      async send(buffer) {
+        const bytes = Buffer.from(buffer);
+        if (bytes[0] === 0x47) {
+          requests.push(bytes.toString());
+          if (id === 0) {
+            const data = JSON.stringify(info);
+            onStage?.('probe', options, controller);
+            if (hang !== 'probe') reply(Buffer.from(
+              'HTTP/1.1 ' + status + ' Test\r\nContent-Length: ' + Buffer.byteLength(data) + '\r\n\r\n' + data,
+            ));
+          } else {
+            onStage?.('upgrade', options, controller);
+            if (hang !== 'upgrade') reply(Buffer.from('HTTP/1.1 101 Switching Protocols\r\n' +
+              'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n'));
+          }
+          return;
+        }
+        const mask = bytes[1] === 0xfe ? 4 : 2;
+        assert.ok(bytes[1] & 0x80);
+        const body = bytes.subarray(mask + 4).map((value, i) => value ^ bytes[mask + (i % 4)]);
+        if (bytes[0] === 0x81) {
+          const message = JSON.parse(body);
+          sent.push(message);
+          if (message.type === 'token' && hang === 'renew') return new Promise(() => {});
+          if (message.type === 'connect') {
+            onStage?.('join', options, controller);
+            if (hang !== 'join') reply(refused ? closeFrame(refused) : textFrame(joined));
+          }
+        } else if (bytes[0] === 0x82) {
+          sent.push([...body]);
+        }
+      },
+    };
+  }
+  const deps = {
+    ...kit,
+    sameRdRoute,
+    validRdGrant,
+    socket: { constructTLSSocketInstance, Protocol: { TLSv12: 'TLSv1.2', TLSv13: 'TLSv1.3' } },
+    util: { Base64Helper: class { encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); } } },
+    cryptoFramework: { createMd: () => ({ async update() {}, async digest() { return { data: Buffer.alloc(20) }; } }) },
+    currentCryptoPrimitives: () => ({ randomBytes: n => Buffer.alloc(n, 3) }),
+    certificateMatchesPin: async (cert, pin) => cert === pin,
+    hilog: { info() {}, warn() {} },
+  };
+  const create = new Function(...Object.keys(deps), transportSource + '\nreturn new HarmonyTransportDialer();');
+  const dialer = create(...Object.values(deps));
+  return {
+    addresses, requests, sent, closed, options, controller, dialer,
+    inject: bytes => inject(bytes),
+    dial: (grant = deviceGrant(), id = TEST_HOST_ID) => dialer.dialRdRelay(id, grant, options),
+  };
+}
+
+test('RD checks both SPKI pins, probes without credentials and sends only the bound grant on the dedicated socket', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  const peer = desktopDialer();
+  const socket = await peer.dial();
+  t.after(() => socket.close());
+  assert.equal(peer.addresses.length, 2);
+  for (const addr of peer.addresses) {
+    assert.equal(addr.address, new URL(rdOrigin).hostname);
+    assert.equal(addr.port, rdRegion.rd.port);
+  }
+  assert.deepEqual(peer.requests.map(r => r.split('\r\n')[0]), [
+    'GET /v1 HTTP/1.1', 'GET /v1/rd/hosts/' + TEST_HOST_ID + '/connect HTTP/1.1',
+  ]);
+  for (const request of peer.requests) assert.doesNotMatch(request, /Authorization|kr[12]\.|Cookie/i);
+  assert.deepEqual(peer.sent, [{ type: 'connect', token: rd.token }]);
+  await socket.send(Uint8Array.of(1, 2));
+  assert.deepEqual(peer.sent.at(-1), [1, 2]);
+  const packet = new Promise(resolve => socket.onFrame(value => resolve([...value])));
+  peer.inject([0x82, 1, 3]);
+  assert.deepEqual(await packet, [3]);
+  socket.close();
+  assert.deepEqual(peer.closed, [0, 1]);
+});
+
+test('RD rejects unbound credentials and never sends a desktop grant through an ordinary relay', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  const peer = desktopDialer();
+  const grant = deviceGrant();
+  const node = grant.node;
+  for (const overrides of [
+    { token: rd.ordinary }, { token: rd.secondToken }, { token: 'kr1.' + rd.token.slice(4) },
+    { token: 'account-token' }, { family: '0'.repeat(32) }, { node: { ...node, generation: node.generation + 1 } },
+    { node: { ...node, origin: 'https://node.invalid:2345' } }, { node: { ...node, origin: node.ordinary } },
+  ]) {
+    await assert.rejects(peer.dial({ ...grant, ...overrides }));
+  }
+  await assert.rejects(peer.dial(grant, TEST_HOST_ID + '/extra'));
+  await assert.rejects(peer.dialer.dialRelay(node.ordinary, TEST_HOST_ID, grant.token, undefined, undefined,
+    { officialPin: node.pin }));
+  assert.deepEqual(peer.addresses, []);
+  assert.deepEqual(peer.sent, []);
+});
+
+test('RD does not disclose a grant on redirect, absent capability, bad protocol, or either pin mismatch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  for (const input of [
+    { status: 307 }, { info: { ...rdInfo, features: [] } }, { info: { ...rdInfo, protocol: 2 } },
+    { info: { ...rdInfo, relay: 'foreign' } }, { info: { ...rdInfo, regions: undefined } },
+    { info: { ...rdInfo, data: 'x'.repeat(16384) } }, { mismatch: 0 }, { mismatch: 1 },
+  ]) {
+    const peer = desktopDialer(input);
+    await assert.rejects(peer.dial());
+    assert.equal(peer.closed.length, input.mismatch === 1 ? 2 : 1);
+    assert.equal(peer.requests.length, input.mismatch === 0 ? 0 : 1);
+    assert.deepEqual(peer.sent, []);
+  }
+});
+
+test('RD invalidates pending joins at the probe, upgrade and acknowledgement boundaries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  for (const stage of ['probe', 'upgrade', 'join']) {
+    for (const abort of [false, true]) {
+      const peer = desktopDialer({ onStage(name, options, controller) {
+        if (stage !== name) return;
+        if (abort) controller.abort();
+        else options.current = () => false;
+      } });
+      await assert.rejects(peer.dial());
+      assert.equal(peer.sent.length, stage === 'join' ? 1 : 0);
+      assert.equal(peer.closed.length, stage === 'probe' ? 1 : 2);
+    }
+  }
+  const wrongReply = desktopDialer({ joined: '{"type":"unrelated"}' });
+  await assert.rejects(wrongReply.dial());
+  assert.deepEqual(wrongReply.closed, [0, 1]);
+  const malformed = desktopDialer({ joined: 'untrusted-response' });
+  await assert.rejects(malformed.dial(), /Desktop relay did not accept the viewer/);
+});
+
+test('RD preserves dedicated refusal codes at join and after connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  for (const code of [4401, 4403, 4429, 4430, 4431]) {
+    const denied = desktopDialer({ refused: code });
+    await assert.rejects(denied.dial(), { code });
+    assert.deepEqual(denied.closed, [0, 1]);
+    const peer = desktopDialer();
+    const socket = await peer.dial();
+    const result = new Promise(resolve => socket.onClose(resolve));
+    peer.inject(closeFrame(code));
+    assert.equal(await result, code);
+    socket.close();
+  }
+});
+
+test('RD renewal must extend this session on the existing socket before its old expiry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  const grant = deviceGrant();
+  const peer = desktopDialer();
+  const socket = await peer.dial(grant);
+  t.after(() => socket.close());
+  t.mock.timers.tick(3_540_000);
+  const next = renewed(grant);
+  await socket.renew(next);
+  assert.deepEqual(peer.sent, [{ type: 'connect', token: grant.token }, { type: 'token', token: next.token }]);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(peer.closed, [0]);
+  const ended = new Promise(resolve => socket.onClose(resolve));
+  t.mock.timers.tick(next.expiresAtMs - Date.now());
+  await ended;
+  assert.deepEqual(peer.closed, [0, 1]);
+  await assert.rejects(socket.send(Uint8Array.of(1)));
+});
+
+test('RD blocks mixed, stale and revoked renewals, including a revocation before queued writes flush', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now + 3_540_000 });
+  const grant = deviceGrant();
+  const next = renewed(grant);
+  for (const invalid of [grant, { ...next, authorization: {} }, { ...next, token: rd.ordinary },
+    { ...next, node: { ...next.node, pin: Buffer.alloc(32).toString('base64url') } }]) {
+    const peer = desktopDialer();
+    const socket = await peer.dial(grant);
+    await assert.rejects(socket.renew(invalid));
+    socket.close();
+    assert.equal(peer.sent.length, 1);
+  }
+  const peer = desktopDialer();
+  const socket = await peer.dial(grant);
+  const pending = socket.renew(next);
+  peer.options.current = () => false;
+  await assert.rejects(pending);
+  assert.equal(peer.sent.length, 1);
+  socket.close();
+});
+
+test('RD cancellation owns a stalled probe and remains active on a joined transport', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  for (const hang of ['probe', 'upgrade', 'join']) {
+    const peer = desktopDialer({ hang });
+    const pending = peer.dial();
+    await new Promise(resolve => setImmediate(resolve));
+    peer.controller.abort();
+    await assert.rejects(pending);
+    assert.equal(peer.closed.length, hang === 'probe' ? 1 : 2);
+  }
+  const peer = desktopDialer();
+  const socket = await peer.dial();
+  const ended = new Promise(resolve => socket.onClose(resolve));
+  peer.controller.abort();
+  await ended;
+  await assert.rejects(socket.send(Uint8Array.of(1)));
+  assert.deepEqual(peer.closed, [0, 1]);
+});
+
+test('RD refuses a capability observed on a different port and rejects revoked live frames', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rd.now });
+  const grant = deviceGrant();
+  const stale = desktopDialer({ onStage(stage) {
+    if (stage === 'probe') grant.node.origin = rdOrigin.replace(/:\d+$/, ':45678');
+  } });
+  await assert.rejects(stale.dial(grant));
+  assert.equal(stale.addresses.length, 1);
+  assert.deepEqual(stale.sent, []);
+
+  const peer = desktopDialer();
+  const socket = await peer.dial();
+  t.after(() => socket.close());
+  const frames = [];
+  socket.onFrame(frame => frames.push(frame));
+  const ended = new Promise(resolve => socket.onClose(resolve));
+  peer.options.current = () => false;
+  await assert.rejects(socket.send(Uint8Array.of(9)));
+  peer.inject([0x82, 1, 9]);
+  await ended;
+  assert.equal(peer.sent.length, 1);
+  assert.deepEqual(frames, []);
+});
+
+test('RD never waits past the old expiry during a stalled join or renewal write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: rdClaims.e - 250 });
+  const joining = desktopDialer({ hang: 'join' });
+  const pending = assert.rejects(joining.dial());
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(250);
+  await pending;
+  assert.deepEqual(joining.closed, [0, 1]);
+
+  t.mock.timers.setTime(rdClaims.e - 200);
+  const peer = desktopDialer({ hang: 'renew' });
+  const grant = deviceGrant();
+  const socket = await peer.dial(grant);
+  const attempt = assert.rejects(socket.renew(renewed(grant)));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(200);
+  const settled = await Promise.race([attempt.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))]);
+  assert.equal(settled, true, 'Renewal is still pending after expiry');
+  assert.deepEqual(peer.closed, [0, 1]);
 });

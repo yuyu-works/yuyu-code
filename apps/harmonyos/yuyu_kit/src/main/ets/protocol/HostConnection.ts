@@ -1,5 +1,6 @@
 import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
 import { NoiseHandshake } from '../crypto/Noise';
+import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
@@ -116,6 +117,7 @@ export interface PairedHost {
 }
 
 export interface LiveHostOptions {
+  rdAccess?: RdRelayAccess;
   appVersion: string;
   osVersion: string;
   device: DeviceDescriptor;
@@ -397,6 +399,9 @@ export class HostConnection {
   private compared: boolean = false;
   private codeShown: boolean = false;
   private welcome: PairedHost | null = null;
+  private sentLogin?: string;
+
+  get helloAccount(): string | undefined { return this.sentLogin; }
   private resolveWelcome: ((host: PairedHost) => void) | null = null;
   private rejectWelcome: ((error: Error) => void) | null = null;
   private candidates: Set<FrameReader> = new Set();
@@ -1433,6 +1438,7 @@ export class HostConnection {
       }, { compression: this.compression });
       this.channel = channel;
       const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
+      this.sentLogin = account;
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
         this.pairing ? this.options.device : undefined, account, this.helloFeatures);
       if (this.resume !== undefined) {

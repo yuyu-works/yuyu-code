@@ -13,6 +13,8 @@ import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import { DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from './DataLane';
 import type { LaneTarget } from './DataLane';
+import { RD_PLUGIN_ID, RD_RELAY_FEATURE, RdDenied, RdSession } from './RdRelay';
+import type { RdControl, RdFailure, RdRequest } from './RdRelay';
 import { StreamMux } from './StreamMux';
 import type { MuxStream, OpenStreamOptions } from './StreamMux';
 import { P2P_DATA_FEATURE, P2P_OPEN_TIMEOUT_MS, P2pPunchError } from './P2PProtocol';
@@ -21,18 +23,23 @@ import type { P2pFailureReason } from './P2PProtocol';
 export type DirectFailure = 'noAddresses' | 'cellular' | 'localNetworkDenied' | 'unreachable' | 'timedOut' | 'handshake';
 export type PeerFailure = { kind: 'offline' | 'unsupported' | 'handshake' }
   | { kind: 'negotiation'; reason: P2pFailureReason; retryAfterMs?: number; localDiagnosis?: P2pFailureReason };
-export type DataLaneRoute = 'direct' | 'p2p' | 'ownRelay';
+export type DataLaneRoute = 'direct' | 'p2p' | 'ownRelay' | 'rdRelay';
 
 export class DataLaneFailure extends Error {
   readonly direct: DirectFailure;
   readonly peer: PeerFailure;
-  readonly relay: 'unavailable' | 'failed';
+  readonly relay: 'unavailable' | 'failed' | RdFailure;
+  readonly nodeName: string;
+  readonly maxStreams: number;
 
-  constructor(direct: DirectFailure, peer: PeerFailure, relay: 'unavailable' | 'failed') {
+  constructor(direct: DirectFailure, peer: PeerFailure, relay: 'unavailable' | 'failed' | RdFailure,
+    nodeName: string = '', maxStreams: number = 0) {
     super('No permitted desktop data route connected');
     this.direct = direct;
     this.peer = peer;
     this.relay = relay;
+    this.nodeName = nodeName;
+    this.maxStreams = maxStreams;
   }
 }
 
@@ -57,7 +64,8 @@ export interface DataLaneOptions {
   // Already ranked by local policy. Only explicit owner entries also advertised by the host qualify.
   relayTargets?: readonly RelayEndpoint[];
   signal?: CancelSignal;
-  onStage?: (route: DataLaneRoute) => void;
+  rd?: RdControl;
+  onStage?: (route: DataLaneRoute, name?: string) => void;
   onEnded?: (error: Error) => void;
   dialTimeoutMs?: number;
   welcomeTimeoutMs?: number;
@@ -188,6 +196,10 @@ function checkRetry(error: unknown, signal?: CancelSignal): void {
 export class ClientDataLane {
   readonly route: DataLaneRoute;
   private readonly reader: FrameReader;
+  private readonly rd?: RdSession;
+  private readonly rdFailure?: (reason: RdFailure) => DataLaneFailure;
+  private rdStreams = 0;
+  private stopRd?: () => void;
   private readonly channel: EncryptedChannel;
   private readonly mux: StreamMux;
   private readonly idleMs: number;
@@ -199,7 +211,7 @@ export class ClientDataLane {
   private greet?: () => void;
   private rejectGreeting?: (error: Error) => void;
 
-  static async dial(options: DataLaneOptions): Promise<ClientDataLane> {
+  static async dial(options: DataLaneOptions, viewer?: RdRequest): Promise<ClientDataLane> {
     checkCancelled(options.signal);
     const key = decodeBase64Url(options.host.hostKey);
     if (!key || key.length !== 32 || encodeBase64Url(key) !== options.host.id) {
@@ -251,10 +263,36 @@ export class ClientDataLane {
         checkRetry(error, options.signal);
       }
     }
+    if (options.rd && viewer) {
+      const rd = new RdSession(options.rd);
+      const failure = (reason: RdFailure): DataLaneFailure =>
+        new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams);
+      try {
+        if (!options.controlFeatures?.includes(DATA_LANE_FEATURE) ||
+          !options.controlFeatures.includes(RD_RELAY_FEATURE)) throw new RdDenied('unsupported');
+        const transport = await rd.connect(options.host.relay?.id ?? '', viewer, options.dialer,
+          options.signal, options.dialTimeoutMs);
+        rd.check();
+        const selected = await authenticate(async () => transport, options, key, rd.signal,
+          options.dialTimeoutMs ?? 6000);
+        const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure);
+        rd.check();
+        options.onStage?.('rdRelay', rd.name);
+        return lane;
+      } catch (error) {
+        rd.close();
+        checkCancelled(options.signal);
+        throw failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
+          error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
+      }
+    }
     throw new DataLaneFailure(direct, peer, relays.length ? 'failed' : 'unavailable');
   }
 
-  private constructor(selected: Authenticated, options: DataLaneOptions, route: DataLaneRoute) {
+  private constructor(selected: Authenticated, options: DataLaneOptions, route: DataLaneRoute,
+    rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure) {
+    this.rd = rd;
+    this.rdFailure = failure;
     this.route = route;
     this.reader = selected.reader;
     this.idleMs = options.idleTimeoutMs ?? DATA_LANE_IDLE_MS;
@@ -273,19 +311,22 @@ export class ClientDataLane {
   }
 
   private static async open(selected: Authenticated, options: DataLaneOptions,
-    route: DataLaneRoute): Promise<ClientDataLane> {
-    const lane = new ClientDataLane(selected, options, route);
+    route: DataLaneRoute, rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure): Promise<ClientDataLane> {
+    const lane = new ClientDataLane(selected, options, route, rd, failure);
+    if (rd) lane.stopRd = rd.signal.onCancel(() => lane.close(new DataLaneCancelled()));
     const timer = setTimeout((): void => lane.close(new AuthenticationFailed()), options.welcomeTimeoutMs ?? 10000);
     const cancel = options.signal?.onCancel((): void => lane.close(new DataLaneCancelled()));
     try {
       checkCancelled(options.signal);
+      rd?.check();
       await new Promise<void>((resolve, reject): void => {
         lane.greet = resolve;
         lane.rejectGreeting = reject;
         void lane.channel.send({ kind: 'json', value: {
           type: 'hello', role: 'data', protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
           client: { kind: 'harmonyos', version: options.appVersion, platform: options.osVersion },
-          features: [BYTES_FEATURE, DATA_LANE_FEATURE],
+          features: rd ? [BYTES_FEATURE, DATA_LANE_FEATURE, RD_RELAY_FEATURE] : [BYTES_FEATURE, DATA_LANE_FEATURE],
+          ...(rd ? { rd: rd.binding, account: rd.account } : {}),
         } }).catch((): void => lane.close(new AuthenticationFailed()));
         void lane.read();
       });
@@ -330,6 +371,10 @@ export class ClientDataLane {
       this.close(new AuthenticationFailed());
       return;
     }
+    if (this.rd && (value.account !== this.rd.account || !value.features.includes(RD_RELAY_FEATURE))) {
+      this.close(value.account !== this.rd.account ? new DataLaneForbidden() : new AuthenticationFailed());
+      return;
+    }
     parseHostWelcome(value, host);
     this.online = true;
     this.updateIdle(0);
@@ -347,6 +392,7 @@ export class ClientDataLane {
 
   private updateIdle(count: number): void {
     clearTimeout(this.idle);
+    if (this.rd && this.rdStreams > count) { this.close(); return; }
     if (!this.ended && count === 0) this.idle = setTimeout((): void => this.close(), this.idleMs);
   }
 
@@ -354,12 +400,25 @@ export class ClientDataLane {
 
   openStream(target: LaneTarget, options: OpenStreamOptions): Promise<MuxStream> {
     if (this.ended) return Promise.reject(new Error('Data lane closed'));
-    return this.mux.openStream(target, options);
+    if (!this.rd) return this.mux.openStream(target, options);
+    const channel = this.rdStreams === 0 ? 'rd/control' : 'rd/video';
+    if (this.rdStreams >= 2 || target.kind !== 'plugin' || target.pluginId !== RD_PLUGIN_ID ||
+      target.channel !== channel || options.meta?.viewerId !== this.rd.binding?.viewerId) {
+      return Promise.reject(new DataLaneForbidden('Stream outside this desktop viewer'));
+    }
+    this.rdStreams++;
+    return this.mux.openStream(target, options).catch((error: Error) => {
+      this.close(error);
+      throw error;
+    });
   }
 
   close(error: Error = new Error('Data lane closed')): void {
     if (this.ended) return;
     this.ended = true;
+    if (this.rd?.failure && this.rdFailure) error = this.rdFailure(this.rd.failure);
+    this.stopRd?.();
+    this.rd?.close();
     clearTimeout(this.idle);
     clearTimeout(this.heartbeat);
     this.rejectGreeting?.(error instanceof DataLaneForbidden || error instanceof DataLaneCancelled

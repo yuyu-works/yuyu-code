@@ -82,6 +82,7 @@ function setup() {
   f.verify = verify;
   const overrides = {
     verifySignedRegionList: signed => f.verify(signed),
+    verifyRdSponsors: signed => f.verifySponsors(signed),
     relayHostId: key => {
       const pending = f.identifyHost(key);
       f.identities.push(pending);
@@ -1477,3 +1478,361 @@ test('RelayRegionStore tracks 90s/15m failure cooldowns, 3-tier ordering, penalt
   assert.equal(f.store.isCoolingDown(sg.origin), true);
   assert.equal(f.store.recentFailureCount(sg.origin), 1);
 });
+
+// Use the same signed sponsor catalog and grants as Android and iOS.
+const rd = JSON.parse(readFileSync(new URL('../../../../../src/shared/remote/rd-relay-vectors.json', import.meta.url)));
+const encoded = body => Buffer.from(JSON.stringify(body)).toString('base64url');
+const issued = JSON.parse(Buffer.from(rd.token.split('.')[1], 'base64url'));
+const catalog = JSON.parse(Buffer.from(rd.sponsors.payload, 'base64url'));
+
+function desktopFixture() {
+  const f = setup();
+  f.wall = rd.now;
+  const initialize = f.initialize;
+  f.initialize = async () => {
+    await initialize();
+    f.account.state = { status: 'signedIn', reading: { account: { id: 'alice' } } };
+  };
+  f.answer.sponsors = rd.sponsors;
+  f.exchangeCount = 0;
+  f.tokens = new Map([[rd.regionId, { token: rd.token, expiresAtMs: issued.e }]]);
+  f.rotate = (changes = {}) => {
+    const body = { ...issued, i: f.wall, e: f.wall + 3600000, ...changes };
+    f.tokens.set(rd.regionId, { token: 'kr2.' + encoded(body) + '.' + rd.token.split('.')[2], expiresAtMs: body.e });
+  };
+  f.access = (a = 'alice', family = 'login') => {
+    const e = f.wall + 3600000;
+    const token = 'kr1.' + encoded({ a, f: family, e }) + '.' + Buffer.alloc(64).toString('base64url');
+    return { token, expiresAtMs: e, nodeTokens: new Map(f.tokens) };
+  };
+  f.account.rdRelayToken = async () => { f.exchangeCount++; return f.access(); };
+  f.account.relayToken = async () => ({ token: f.access().token, expiresAt: f.access().expiresAtMs });
+  f.verifySponsors = async signed => kit.verifyRdSponsors(signed, main, { [rd.sponsors.key]: rd.regionKey });
+  f.fakeCatalog = async (serial, change = {}) => {
+    const signed = f.signed(serial, []);
+    const valid = await kit.verifyRdSponsors(rd.sponsors, main, { [rd.sponsors.key]: rd.regionKey });
+    const before = f.verifySponsors;
+    f.verifySponsors = async value => value.payload !== signed.payload ? before(value) :
+      { serial, origins: valid.origins, nodes: change === null ? [] : [{ ...valid.nodes[0], ...change }] };
+    return signed;
+  };
+  return f;
+}
+
+test('RD grants require both verified lists from an authenticated main read, with a login-scoped ETag', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const grant = await f.store.rdGrant();
+  assert.equal(grant?.token === rd.token, true);
+  assert.equal(f.snapshot().rdNodes[0].id, rd.regionId);
+  assert.ok(f.snapshot().rows.every(r => r.id !== rd.regionId));
+  assert.equal(JSON.stringify(f.snapshot()).includes('kr2.'), false);
+  assert.ok([...f.files.values()].every(v => !v.includes('kr2.') && !v.includes('kr1.')));
+  assert.ok(f.listRequests().length);
+  const first = f.listRequests().at(-1);
+  assert.equal(first.url, main + '/v1/regions');
+  assert.equal(first.options.header.Authorization === 'Bearer ' + f.access().token, true);
+  assert.equal(first.options.maxRedirects, 0);
+  assert.equal(first.options.header['If-None-Match'], undefined);
+  assert.ok(await f.store.rdGrant(grant));
+  assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], f.etag);
+  assert.equal(f.exchangeCount, 1);
+  f.account.sessionGeneration++;
+  f.store.accountChanged();
+  assert.equal(f.store.isRdGrantCurrent(grant), false);
+  await f.store.rdGrant();
+  assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], undefined);
+});
+
+for (const cause of ['missing', 'forged', 'ordinary signature', 'sponsor rollback', 'official conflict', 'generation',
+  'pin', 'limit', 'etag mismatch']) {
+  test('RD main refresh withdraws a grant on ' + cause, async () => {
+    const f = desktopFixture();
+    await f.initialize();
+    const first = await f.store.rdGrant();
+    assert.ok(first);
+    let revoked = false;
+    const stop = f.store.onRdChange(() => { if (!f.store.isRdGrantCurrent(first)) revoked = true; });
+    f.etag = '"changed"';
+    if (cause === 'missing') delete f.answer.sponsors;
+    if (cause === 'forged') f.answer.sponsors = { ...rd.sponsors, signature: 'AA' };
+    if (cause === 'ordinary signature') f.answer.payload = 'unverified';
+    if (cause === 'sponsor rollback') f.answer.sponsors = await f.fakeCatalog(catalog.serial - 1);
+    if (cause === 'official conflict') {
+      f.answer = { ...f.signed(2, [region('official', { origin: first.node.origin })]), sponsors: rd.sponsors };
+    }
+    if (cause === 'generation') f.answer.sponsors = await f.fakeCatalog(catalog.serial + 1, { generation: 8 });
+    if (cause === 'pin') f.answer.sponsors = await f.fakeCatalog(catalog.serial + 1, { pin: Buffer.alloc(32).toString('base64url') });
+    if (cause === 'limit') f.answer.sponsors = await f.fakeCatalog(catalog.serial + 1, { maxStreams: 2 });
+    if (cause === 'etag mismatch') {
+      const regular = f.respond;
+      f.respond = (url, opts) => url.endsWith('/regions') ? { responseCode: 304, header: { etag: '"different"' } } : regular(url, opts);
+    }
+    await f.store.refreshList();
+    assert.equal(f.store.isRdGrantCurrent(first), false);
+    assert.equal(revoked, true);
+    stop();
+  });
+}
+
+test('RD never takes grants from mirrors, a forwarded list or disk, even after an unavailable main', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const grant = await f.store.rdGrant();
+  assert.ok(grant);
+  const normal = f.respond;
+  f.respond = (url, opts) => url === main + '/v1/regions' ? { responseCode: 503 } : normal(url, opts);
+  assert.equal(await f.store.rdGrant(), null);
+  assert.equal(f.store.isRdGrantCurrent(grant), true);
+  const withdrawal = await f.fakeCatalog(catalog.serial + 1, null);
+  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: withdrawal, regions: [] });
+  assert.equal(f.store.isRdGrantCurrent(grant), false);
+  assert.equal(f.store.isSponsorOrigin(grant.node.ordinary), true);
+  assert.equal(f.store.isSponsorOrigin(grant.node.origin), true);
+  const newList = await f.fakeCatalog(catalog.serial + 2);
+  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: newList, regions: [] });
+  assert.deepEqual(f.snapshot().rdNodes, []);
+  f.answer.sponsors = newList;
+  await f.store.refreshList();
+  assert.ok(f.listRequests().some(req => req.url !== main + '/v1/regions'));
+  assert.ok(f.listRequests().filter(req => req.url !== main + '/v1/regions')
+    .every(req => !req.options.header.Authorization && !req.options.header['If-None-Match']));
+  assert.equal(await f.store.rdGrant(), null);
+  const next = desktopFixture();
+  for (const [k, v] of f.files) next.files.set(k, v);
+  for (const [k, v] of f.prefs) next.prefs.set(k, v);
+  await next.initialize();
+  assert.deepEqual(next.snapshot().rdNodes, []);
+  assert.equal(next.store.isSponsorOrigin(grant.node.origin), true);
+  assert.equal(await next.store.rdGrant(), null);
+  assert.equal(next.listRequests()[0].options.header['If-None-Match'], undefined);
+});
+
+test('RD grants require the signed-in account, a main token and the same uninterrupted login', async () => {
+  for (const cause of ['account', 'access', 'session', 'disabled', 'official-only']) {
+    const f = desktopFixture();
+    await f.initialize();
+    const started = deferred();
+    const gate = deferred();
+    f.account.rdRelayToken = async () => { started.resolve(); return gate.promise; };
+    const pending = f.store.rdGrant();
+    await started.promise;
+    const reply = f.access();
+    if (cause === 'account') reply.token = f.access('bob').token;
+    if (cause === 'access') reply.token = 'account';
+    if (cause === 'session') f.account.sessionGeneration++;
+    if (cause === 'disabled') f.store.setRelayOn(false);
+    if (cause === 'official-only') f.store.setOfficialOnly(true);
+    gate.resolve(reply);
+    assert.equal(await pending, null, cause);
+    assert.equal(f.listRequests().length, 0, cause);
+  }
+});
+
+test('RD official-only and live host policy changes invalidate active and pending viewers', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const grant = await f.store.rdGrant();
+  const relay = { id: 'host-rd', urls: [main], groups: ['community'] };
+  assert.equal(f.store.allowsRdRelay('host', relay), true);
+  let stopped = false;
+  f.store.onRdChange(() => { if (!f.store.allowsRdRelay('host', relay)) stopped = true; });
+  await f.store.adoptHostOwn(relay.id, { type: 'relay.own', own: null, groups: ['official'] });
+  assert.equal(stopped, true);
+  f.store.setOfficialOnly(true);
+  assert.equal(f.store.isRdGrantCurrent(grant), false);
+  assert.equal(await f.store.rdGrant(), null);
+  assert.equal(f.snapshot().officialOnly, true);
+  assert.deepEqual(f.snapshot().rdNodes, []);
+  f.store.setOfficialOnly(false);
+  assert.equal(f.store.isRdGrantCurrent(grant), false);
+  assert.ok(await f.store.rdGrant());
+  f.store.setRelayOn(false);
+  assert.equal(await f.store.rdGrant(), null);
+  assert.deepEqual(f.snapshot().rdNodes, []);
+});
+
+test('RD missing grants coalesce one retry per minute and reject an ordinary token', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  f.tokens.clear();
+  const missing = await Promise.all([f.store.rdGrant(), f.store.rdGrant()]);
+  assert.deepEqual(missing, [null, null]);
+  assert.equal(f.exchangeCount, 2);
+  assert.equal(await f.store.rdGrant(), null);
+  assert.equal(f.exchangeCount, 2);
+  f.wall += 60001;
+  f.tokens.set(rd.regionId, { token: rd.ordinary, expiresAtMs: issued.e });
+  assert.equal(await f.store.rdGrant(), null);
+  assert.equal(f.exchangeCount, 3);
+});
+
+test('RD scheduled renewal needs a later expiry, while rejected grants can rotate at the same expiry', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  assert.ok(first);
+  f.wall += 1;
+  f.rotate({ e: issued.e });
+  const rotations = await Promise.all([f.store.renewRdGrant(first, true), f.store.renewRdGrant(first, true)]);
+  assert.ok(rotations[0] && rotations[0].token !== first.token);
+  assert.equal(rotations[0].token === rotations[1].token, true);
+  assert.equal(f.exchangeCount, 2);
+  assert.equal(await f.store.renewRdGrant(rotations[0], true), null);
+  assert.equal(await f.store.renewRdGrant(first, false), null);
+  f.wall += 60001;
+  f.rotate();
+  const renewed = await f.store.renewRdGrant(rotations[0], false);
+  assert.ok(renewed.expiresAtMs > rotations[0].expiresAtMs);
+  assert.equal(f.store.isRdGrantCurrent(first), true);
+  f.wall = first.expiresAtMs;
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+  assert.equal(await f.store.renewRdGrant(first, true), null);
+});
+
+test('RD cannot renew across a family replacement or revive a withdrawn grant', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  f.wall += 1000;
+  f.rotate({ f: 'f'.repeat(32) });
+  assert.equal(await f.store.renewRdGrant(first, false), null);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+  f.tokens.set(rd.regionId, { token: rd.token, expiresAtMs: issued.e });
+  const next = await f.store.rdGrant();
+  assert.ok(next);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+  f.account.rdRelayToken = async () => f.access('alice', 'replacement');
+  f.wall += 60001;
+  assert.equal(await f.store.renewRdGrant(next, false), null);
+  assert.equal(f.store.isRdGrantCurrent(next), false);
+});
+
+test('RD permissions distinguish a local policy change from the end of a login', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const relay = { id: 'host-rd', urls: [main] };
+  assert.equal(f.store.rdAccountCurrent('alice'), true);
+  f.store.setHostRoutePreference('host', 'own');
+  assert.equal(f.store.allowsRdRelay('host', relay), false);
+  f.store.setHostRoutePreference('host', 'follow');
+  assert.equal(f.store.allowsRdRelay('host', relay), true);
+  f.store.setOfficialOnly(true);
+  assert.equal(f.store.rdAccountCurrent('alice'), true);
+  assert.equal(f.store.allowsRdRelay('host', relay), false);
+  f.account.state.status = 'signedOut';
+  assert.equal(f.store.rdAccountCurrent('alice'), false);
+});
+
+test('RD does not start a queued grant under a replacement login', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const pending = f.store.rdGrant();
+  f.account.sessionGeneration++;
+  assert.equal(await pending, null);
+  assert.equal(f.exchangeCount, 0);
+});
+
+test('a withdrawn RD node must obtain a new grant before it can be used again', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  assert.ok(first);
+  const withdrawal = await f.fakeCatalog(catalog.serial + 1, null);
+  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: withdrawal, regions: [] });
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+  f.account.rdRelayToken = async () => null;
+  f.answer.sponsors = await f.fakeCatalog(catalog.serial + 2);
+  f.etag = '"re-added"';
+  assert.equal(await f.store.rdGrant() === null, true);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+});
+
+test('RD settings do not expose mutable destinations used for authenticated dialing', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  const original = first.node.origin;
+  f.snapshot().rdNodes[0].origin = 'https://192.0.2.1:45454';
+  assert.equal(first.node.origin, original);
+});
+
+test('a transport failure cannot turn an unverifiable or unsolicited 304 into an RD grant', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  f.respond = async () => ({ responseCode: 304, header: { ETag: '"fresh"' } });
+  assert.equal(await f.store.rdGrant(), null);
+  assert.deepEqual(f.snapshot().rdNodes, []);
+});
+
+test('an ordinary authenticated main read can display RD nodes but cannot issue credentials', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  await f.store.refreshList();
+  assert.equal(f.snapshot().rdNodes[0].id, rd.regionId);
+  assert.equal(f.exchangeCount, 0);
+  f.account.rdRelayToken = async () => null;
+  assert.equal(await f.store.rdGrant(), null);
+});
+
+test('RD rejects an invalid main credential and revokes previously issued grants', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  f.account.rdRelayToken = async () => f.access('someone-else');
+  assert.equal(await f.store.renewRdGrant(first, true), null);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+});
+
+test('RD main revalidation remains authenticated when the ordinary exchange is not cached', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  assert.ok(first);
+  f.account.scoped = false;
+  f.etag = '"withdrawal"';
+  delete f.answer.sponsors;
+  await f.store.refreshList();
+  assert.equal(f.listRequests().at(-1).options.header.Authorization === 'Bearer ' + f.access().token, true);
+  assert.equal(f.store.isRdGrantCurrent(first), false);
+});
+
+test('RD settings omit nodes unavailable to this account after the dedicated exchange', async () => {
+  const f = desktopFixture();
+  f.answer.sponsors = rd.multiSponsors;
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  assert.deepEqual(f.snapshot().rdNodes.map(node => node.id), [first.node.id]);
+});
+
+test('a higher official serial forwarded by a host forces a new unconditioned RD main read', async () => {
+  const f = desktopFixture();
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  const newer = f.signed(2, [region('eu')]);
+  await f.store.adoptHostRegions('host', f.message(newer, []));
+  f.answer = { ...newer, sponsors: rd.sponsors };
+  assert.ok(await f.store.rdGrant(first));
+  assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], undefined);
+});
+
+for (const via of ['mirror', 'forwarded list']) {
+  test('a newer official ' + via + ' withdraws conflicting RD routes and validators', async () => {
+    const f = desktopFixture();
+    await f.initialize();
+    const first = await f.store.rdGrant();
+    const newer = f.signed(2, [region('official', { origin: first.node.ordinary })]);
+    f.answer = { ...newer, sponsors: rd.sponsors };
+    if (via === 'mirror') {
+      const normal = f.respond;
+      f.respond = (url, opts) => url === main + '/v1/regions' ? { responseCode: 503 } : normal(url, opts);
+      await f.store.refreshList();
+      f.respond = normal;
+    } else {
+      await f.store.adoptHostRegions('host', f.message(newer, []));
+    }
+    assert.equal(f.store.isRdGrantCurrent(first), false);
+    assert.equal(await f.store.rdGrant(), null);
+    assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], undefined);
+  });
+}

@@ -100,6 +100,7 @@ struct DesktopStage {
     this.visible = true;
     this.trackpad = this.windowWidth < 600;
     const output: DesktopOutput = {
+      language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible) return;
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
@@ -203,6 +204,7 @@ struct DesktopStage {
   private route(): string {
     if (this.info.route === 'p2p') return 'P2P';
     if (this.info.route === 'direct') return this.copy().direct;
+    if (this.info.route === 'rdRelay') return this.copy().rdVia.replace('%s', () => this.info.nodeName);
     if (this.info.route === 'ownRelay') return this.copy().own;
     return '';
   }
@@ -261,6 +263,28 @@ struct DesktopStage {
     return copy.ice;
   }
 
+  private relayReason(): string {
+    const copy = this.copy();
+    const failure = this.info.failure;
+    if (!failure) return copy.noRelay;
+    const node = failure.nodeName || copy.rdNode;
+    switch (failure.relay) {
+      case 'busy': return copy.rdBusy.replace('%s', () => node);
+      case 'account-limit': return copy.rdLimit.replace('%s', failure.maxStreams.toString());
+      case 'signed-out': return copy.rdSignIn;
+      case 'host-signed-out': return copy.rdHostSignIn;
+      case 'forbidden': return copy.rdMismatch;
+      case 'policy': return copy.rdPolicy;
+      case 'host-policy': return copy.rdHostPolicy;
+      case 'unsupported': return copy.rdUpdate;
+      case 'declined': return copy.rdDeclined;
+      case 'no-node': return copy.rdUnavailable;
+      case 'node-failed': return copy.rdFailed.replace('%s', () => node);
+      case 'failed': return copy.relayFailed;
+      default: return copy.noRelay;
+    }
+  }
+
   private notice(): string {
     if (this.info.notice === 'encoder_fallback') return this.copy().compatibility;
     if (this.info.notice === 'uipi_blocked') return this.copy().limited;
@@ -277,6 +301,25 @@ struct DesktopStage {
         Text(reason).fontSize(14).fontColor(this.palette.ink2).lineHeight(21);
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
     }.alignItems(VerticalAlign.Top).padding(15).width('100%');
+  }
+
+  @Builder
+  private RelayNotice() {
+    Scroll() {
+      Column({ space: 18 }) {
+        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.control });
+        Text(this.copy().rdAsk.replace('%s', () => this.info.approval))
+          .fontSize(21).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.palette.ink);
+        Text(this.copy().rdPrivacy).fontSize(15).fontColor(this.palette.ink2).lineHeight(23);
+        Button(this.copy().rdAllow).height(46).width('100%')
+          .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk)
+          .onClick((): void => {
+            if (this.visible && this.foreground && !this.security.locked && !this.inactive) this.viewer?.answer(true);
+          });
+        Button(this.copy().rdDecline).height(46).width('100%')
+          .backgroundColor(this.palette.card).fontColor(this.palette.ink).onClick((): void => this.viewer?.answer(false));
+      }.width('100%').constraintSize({ maxWidth: 460 }).padding(26);
+    }.width('100%').height('100%').backgroundColor(this.palette.app);
   }
 
   @Builder
@@ -298,8 +341,7 @@ struct DesktopStage {
             Divider().color(this.palette.line);
             this.StageReason(this.copy().peer, this.peerReason());
             Divider().color(this.palette.line);
-            this.StageReason(this.copy().relay, this.info.failure?.relay === 'failed' ?
-              this.copy().relayFailed : this.copy().noRelay);
+            this.StageReason(this.copy().relay, this.relayReason());
           }.backgroundColor(this.palette.card).borderRadius(18).border({ width: 0.5, color: this.palette.line });
         }
         Text(this.statusText()).fontSize(15).fontColor(this.palette.ink2).lineHeight(23).textAlign(TextAlign.Center);
@@ -350,7 +392,8 @@ struct DesktopStage {
             .fontSize(14).fontWeight(FontWeight.Medium).fontColor(Color.White).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.route()) {
-            Text(this.route()).fontSize(11).fontColor('#BBE5D5').padding({ left: 7, right: 7, top: 3, bottom: 3 })
+            Text(this.route()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: '45%' }).fontSize(11).fontColor('#BBE5D5').padding({ left: 7, right: 7, top: 3, bottom: 3 })
               .backgroundColor('#2445CFA6').borderRadius(8);
           }
           if (this.info.phase === 'live') {
@@ -407,7 +450,9 @@ struct DesktopStage {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.info.phase === 'stopped') {
+      if (this.info.approval) {
+        this.RelayNotice();
+      } else if (this.info.phase === 'stopped') {
         this.StatusPanel();
       } else {
         RemoteDesktopCanvas({

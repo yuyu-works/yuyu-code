@@ -947,3 +947,74 @@ test('a byte upload uses the idle heartbeat interval while its transport is busy
   await f.rounds[0].send({ type: 'response', id: 1, result: {} });
   await pending;
 });
+
+test('RD node negotiation belongs to one paired control path and never carries credentials', async t => {
+  const id = 'a'.repeat(26);
+  const relay = { id, urls: ['https://owner.invalid'] };
+  const account = 'signed-in';
+  const rdAccess = {
+    rdAccountCurrent: value => value === account,
+    allowsRdRelay: () => true,
+    isSponsorOrigin: () => false,
+  };
+  const f = await fixture(t, () => ({ role: 'owner', features: ['rd-relay-v1', 'data-lane'], relay, account }),
+    { account, rdAccess });
+  const round = f.rounds[0];
+  assert.ok(round.hello.features.includes('rd-relay-v1'));
+  assert.ok(round.hello.features.includes('relay-sponsors'));
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const control = binding.options.rd;
+  const info = { regionId: 's-test', generation: 7, viewerId: 'rd_one' };
+  assert.equal(control.check(), undefined);
+  await assert.rejects(f.link.sendControl(JSON.stringify({ type: 'rd.prepare', ...info })));
+  const reply = control.prepare({ ...info, url: 'https://example.invalid', token: 'not-a-credential' });
+  await until(() => round.messages.some(m => m.type === 'rd.prepare'));
+  assert.deepEqual(round.messages.filter(m => m.type === 'rd.prepare'), [{ type: 'rd.prepare', ...info }]);
+  for (const patch of [{ purpose: 'computer-live-v1' }, { reason: null }, { reason: 'unknown' },
+    { generation: 6 }, { viewerId: 'other' }, { regionId: 's-other' }]) {
+    await round.send({ type: 'rd.prepared', ...info, ...patch });
+  }
+  await round.send({ type: 'rd.prepared', ...info, reason: 'busy' });
+  assert.equal(await reply, 'busy');
+  control.cancel(info);
+  assert.equal(f.received.some(m => m.type === 'rd.prepared'), false);
+  await until(() => round.messages.some(m => m.type === 'rd.cancel'));
+  binding.dispose();
+  assert.ok(control.check());
+});
+
+test('RD node availability tracks both welcome accounts, relay policy and foreground lock', async t => {
+  const account = 'signed-in';
+  const relay = { id: 'a'.repeat(26), urls: ['https://owner.invalid'] };
+  let active = account;
+  let allowed = true;
+  const rdAccess = { rdAccountCurrent: v => v === active, allowsRdRelay: () => allowed, isSponsorOrigin: () => false };
+  const f = await fixture(t, () => ({ role: 'owner', features: ['data-lane', 'rd-relay-v1'], account, relay }),
+    { getAccount: () => active, rdAccess });
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const rd = binding.options.rd;
+  assert.equal(rd.check(), undefined);
+  allowed = false;
+  assert.equal(rd.check(), 'policy');
+  allowed = true;
+  active = undefined;
+  assert.equal(rd.check(), 'signed-out');
+  active = 'other';
+  assert.equal(rd.check(), 'forbidden');
+  active = account;
+  const pending = rd.prepare({ viewerId: 'rd_one', regionId: 's-test', generation: 2 });
+  await until(() => f.rounds[0].messages.some(m => m.type === 'rd.prepare'));
+  f.link.setDesktopLocked(true);
+  assert.equal(await pending, 'failed');
+  assert.ok(rd.check());
+  assert.ok(binding.options.signal.aborted);
+});
+
+test('RD node excludes listed sponsor origins even when a peer advertises them as owner relays', async t => {
+  const origin = 'https://192.0.2.10:35443';
+  const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin } };
+  const f = await fixture(t, () => ({ role: 'owner', features: ['data-lane', 'rd-relay-v1'], relay }),
+    { rdAccess: { isSponsorOrigin: value => value === origin } });
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  assert.deepEqual(binding.options.relayTargets, []);
+});

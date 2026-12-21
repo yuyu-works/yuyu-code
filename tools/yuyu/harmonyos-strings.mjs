@@ -92,19 +92,16 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/RelayComboStrings.ets:en:pickerCommunitySection', 'Community nodes'],
   [
     'entry/src/main/ets/theme/RelayComboStrings.ets:en:previewRdSkipsCommunity',
-    'Community relay skipped',
+    'Ordinary cloud relays skipped',
   ],
   [
     'entry/src/main/ets/theme/RelayComboStrings.ets:en:communityNoRdNote',
-    'Community nodes carry sessions and tools only.',
+    'Video requires a separately approved desktop node.',
   ],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdDirectP2pOnly',
-    'Direct / P2P only (community nodes excluded)',
-  ],
+  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdDirectP2pOnly', 'Direct / P2P only'],
   [
     'entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdCommunitySkipped',
-    'Community nodes skipped for video',
+    'Ordinary cloud relays do not carry video',
   ],
   ['entry/src/main/ets/theme/RelayComboStrings.ets:en:officialDescPro', 'Managed high-speed nodes'],
   [
@@ -115,14 +112,8 @@ const OWN_BY_KEY = new Map([
     'entry/src/main/ets/theme/RelayComboStrings.ets:en:pickerOfficialSectionSub',
     'Managed high-speed nodes',
   ],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:previewRdLabel',
-    'Remote Desktop on other clients',
-  ],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdPathTitle',
-    'Remote Desktop path on other clients',
-  ],
+  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:previewRdLabel', 'Remote Desktop'],
+  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdPathTitle', 'Remote Desktop path'],
   ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:officialDescPro', '官方托管高速节点'],
   [
     'entry/src/main/ets/theme/RelayComboStrings.ets:zh:officialDescFreeLocked',
@@ -132,14 +123,11 @@ const OWN_BY_KEY = new Map([
     'entry/src/main/ets/theme/RelayComboStrings.ets:zh:pickerOfficialSectionSub',
     '官方托管高速节点',
   ],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:previewRdLabel', '其他客户端的远程桌面'],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:zh:routeRdPathTitle',
-    '其他客户端的远程桌面通道',
-  ],
+  ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:previewRdLabel', '远程桌面'],
+  ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:routeRdPathTitle', '远程桌面通道'],
   [
     'entry/src/main/ets/theme/RelayComboStrings.ets:zh:communityNoRdNote',
-    '公益节点仅支持会话和工具调用。',
+    '只有获批的画面节点可通过专用入口转发远程桌面。',
   ],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:origamiTab', 'Monsters'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:zh:origamiTab', '几何小怪'],

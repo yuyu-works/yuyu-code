@@ -1,5 +1,7 @@
 // Platform-agnostic transport contracts for direct LAN TCP and relay WebSockets.
 
+import type { RdGrant } from '../protocol/RdCatalog';
+
 /** Pure ArkTS cancellation token (no DOM AbortSignal dependency). */
 export interface CancelSignal {
   readonly aborted: boolean;
@@ -86,8 +88,21 @@ export interface FrameTransport {
   onClose(handler: (code: number, reason: string) => void): void;
 }
 
+export interface RdDialOptions {
+  /** Cancellation covers the entire viewer, including the joined socket. */
+  signal: CancelSignal;
+  timeoutMs: number;
+  /** Recheck the authenticated caller and the live catalog before sending. */
+  current: (grant: RdGrant) => boolean;
+}
+
+export interface RdTransport extends FrameTransport {
+  renew(grant: RdGrant): Promise<void>;
+}
+
 export interface TransportDialer {
   dialDirect(host: string, port: number, options?: DirectDialOptions): Promise<FrameTransport>;
+  dialRdRelay?(hostId: string, grant: RdGrant, options: RdDialOptions): Promise<RdTransport>;
   dialRelay(relayOrigin: string, hostId: string, token: string | null, onDrain?: (origin: string) => void,
     expectedPin?: string, options?: RelayDialOptions): Promise<FrameTransport>;
 }

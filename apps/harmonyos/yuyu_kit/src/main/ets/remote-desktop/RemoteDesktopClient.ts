@@ -15,7 +15,13 @@ import {
 } from './RemoteDesktopInput';
 import type { RemoteDesktopInputEvent, RemoteDesktopMode } from './RemoteDesktopInput';
 
-export const REMOTE_DESKTOP_PLUGIN_ID = 'sh.kettu.remote-desktop';
+import { RD_PLUGIN_ID } from './RdRelay';
+
+export const REMOTE_DESKTOP_PLUGIN_ID = RD_PLUGIN_ID;
+
+function newViewerId(): string {
+  return 'rd_' + encodeHex(currentCryptoPrimitives().randomBytes(8));
+}
 export type RemoteDesktopQuality = 'auto' | 'smooth' | 'crisp' | 'native';
 
 export interface RemoteDesktopOpenParams {
@@ -49,6 +55,8 @@ function displayIndex(value: unknown): value is number {
 export type DesktopEvent = Record<string, unknown>;
 
 export interface RemoteDesktopSink {
+  language?: string;
+  consent?: (node: string) => Promise<boolean>;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onClose: (error?: Error) => void;
@@ -100,16 +108,17 @@ export class RemoteDesktopClient {
     sink: RemoteDesktopSink): Promise<RemoteDesktopBinarySession> {
     if (this.link.hostId !== options.host.id) throw new Error('Different desktop host');
     const meta = openParams(params);
+    const viewerId = newViewerId();
     let lane: ClientDataLane;
     try {
-      lane = await ClientDataLane.dial(options);
+      lane = await ClientDataLane.dial(options, { viewerId, consent: sink.consent, language: sink.language });
     } catch (error) {
       if (error instanceof DataLaneFailure && await this.confirmsDisabled()) {
         throw new RemoteDesktopDisabled('Desktop sharing is disabled on this host');
       }
       throw error;
     }
-    return RemoteDesktopBinarySession.attach(lane, meta, sink, options.signal);
+    return RemoteDesktopBinarySession.attach(lane, meta, sink, options.signal, viewerId);
   }
 
   private legacy(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -179,7 +188,7 @@ export class RemoteDesktopClient {
 }
 
 export class RemoteDesktopBinarySession {
-  readonly viewerId = 'rd_' + encodeHex(currentCryptoPrimitives().randomBytes(8));
+  readonly viewerId: string;
   readonly keys = new RemoteDesktopKeyTracker();
   private readonly sink: RemoteDesktopSink;
   private readonly lane: ClientDataLane;
@@ -194,7 +203,8 @@ export class RemoteDesktopBinarySession {
   private previousUs = 0;
   private unsubscribe?: () => void;
 
-  private constructor(lane: ClientDataLane, sink: RemoteDesktopSink) {
+  private constructor(lane: ClientDataLane, sink: RemoteDesktopSink, viewerId: string) {
+    this.viewerId = viewerId;
     this.lane = lane;
     this.sink = sink;
   }
@@ -202,8 +212,8 @@ export class RemoteDesktopBinarySession {
   get closed(): boolean { return this.ended; }
 
   static async attach(lane: ClientDataLane, params: Record<string, unknown>, sink: RemoteDesktopSink,
-    signal?: DataLaneOptions['signal']): Promise<RemoteDesktopBinarySession> {
-    const session = new RemoteDesktopBinarySession(lane, sink);
+    signal?: DataLaneOptions['signal'], viewerId: string = newViewerId()): Promise<RemoteDesktopBinarySession> {
+    const session = new RemoteDesktopBinarySession(lane, sink, viewerId);
     session.unsubscribe = signal?.onCancel((): void => session.close(new DataLaneCancelled()));
     try {
       if (signal?.aborted) throw new DataLaneCancelled();

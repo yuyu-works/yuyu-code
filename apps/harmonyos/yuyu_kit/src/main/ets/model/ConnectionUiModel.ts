@@ -1374,7 +1374,7 @@ export function buildRelayChainEntries(input: BuildRelayChainInput): RelayChainE
         enabled,
         lockedReason: officialLock,
         rank: null,
-        supportsRemoteDesktop: true,
+        supportsRemoteDesktop: false,
         connected,
         connecting,
         failed,
@@ -1755,7 +1755,7 @@ export function buildHostRelayChain(
         rtt: officialBestRtt,
         active: activeCloudTier === 'official',
         rank,
-        supportsRemoteDesktop: true,
+        supportsRemoteDesktop: false,
       });
       continue;
     }
@@ -1903,18 +1903,20 @@ export function classifyHostActiveRoute(
 }
 
 export interface HostRemoteDesktopPath {
+  desktopNode: boolean;
   relayFallbacks: HostRelayChainItem[];
   skipsCommunity: boolean;
   directOrP2pOnly: boolean;
 }
 
-/** Computes a host's effective Remote Desktop data path (Direct/P2P first, strictly skipping community/main relays). */
+/** Ordinary cloud routes never carry video. Authorized desktop nodes have their own entrance. */
 export function hostRemoteDesktopPath(
   host: HostSummary,
   relay: HostRelay | undefined,
   cloudRows: ReadonlyArray<OfficialRegionRowLike>,
   ownRows: ReadonlyArray<OfficialRegionRowLike>,
   liveStatus?: HostLiveRelayStatus | null,
+  desktopNode: boolean = false,
 ): HostRemoteDesktopPath {
   const chain = buildHostRelayChain(host, relay, cloudRows, ownRows, liveStatus);
   const relayFallbacks: HostRelayChainItem[] = [];
@@ -1929,7 +1931,8 @@ export function hostRemoteDesktopPath(
   return {
     relayFallbacks,
     skipsCommunity,
-    directOrP2pOnly: relayFallbacks.length === 0,
+    desktopNode,
+    directOrP2pOnly: relayFallbacks.length === 0 && !desktopNode,
   };
 }
 

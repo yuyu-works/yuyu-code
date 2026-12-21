@@ -40,6 +40,7 @@ import {
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
+import { desktopStrings } from '../theme/RemoteDesktopStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -736,7 +737,8 @@ export struct HostsView {
     const live = typeof relayRegions.hostRelayStatus === 'function'
       ? relayRegions.hostRelayStatus(host.id)
       : null;
-    return hostRemoteDesktopPath(host, relay, this.regions.rows, this.regions.ownRows, live);
+    const eligible = !!relay && this.regions.rdNodes.length > 0 && relayRegions.allowsRdRelay(host.id, relay);
+    return hostRemoteDesktopPath(host, relay, this.regions.rows, this.regions.ownRows, live, eligible);
   }
 
   private hostRouteUiFor(host: HostSummary): HostRelayPreferenceUi {
@@ -774,6 +776,7 @@ export struct HostsView {
     for (let i = 0; i < rd.relayFallbacks.length; i++) {
       labels.push(this.chainItemShortLabel(rd.relayFallbacks[i]));
     }
+    if (rd.desktopNode) labels.push(desktopStrings(this.strings.language).rdNode);
     return c.routeRdViaRelays.replace('%s', labels.join(' → '));
   }
 

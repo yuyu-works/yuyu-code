@@ -1,6 +1,8 @@
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { P2P_DATA_FEATURE, P2P_FEATURE, P2pPunchError, PeerOffer } from '../remote-desktop/P2P';
 import type { P2pMessage, PeerSystem } from '../remote-desktop/P2P';
+import { RdControl, RD_RELAY_FEATURE } from '../remote-desktop/RdRelay';
+import type { RdFailure } from '../remote-desktop/RdRelay';
 import { DATA_LANE_FEATURE } from '../remote-desktop/DataLane';
 import type { DataLaneOptions } from '../remote-desktop/ClientDataLane';
 import type { DesktopControlLink, DesktopEvent } from '../remote-desktop/RemoteDesktopClient';
@@ -44,6 +46,7 @@ interface DesktopCall {
 interface DesktopBinding {
   connection: HostConnection;
   retiring?: boolean;
+  rd?: RdControl;
   cancel: CancelController;
   legacy: boolean;
   legacyViewer?: string;
@@ -61,6 +64,7 @@ const LEGACY_DESKTOP_METHODS = [
 ];
 
 function requireOrdinaryMessage(message: DesktopEvent): void {
+  if (typeof message.type === 'string' && message.type.startsWith('rd.')) throw new Error('Reserved desktop control');
   if (message.type === 'request' && typeof message.method === 'string' && message.method.startsWith('remoteDesktop.')) {
     throw new Error('Desktop requests require an active viewer binding');
   }
@@ -256,6 +260,31 @@ export class HostLink {
       appVersion: this.options.appVersion, osVersion: this.options.osVersion, cellularOnly: this.cellularOnly,
       controlFeatures: features, signal: binding.cancel.signal,
     };
+    const access = this.options.rdAccess;
+    if (access && !legacy) {
+      const account = connection.helloAccount;
+      const check = (): RdFailure | undefined => {
+        if (this.desktop !== binding || this.connection !== connection || binding.retiring || connection.failure ||
+          this.stopped || this.moving || !this.foreground || this.desktopLocked) return 'node-failed';
+        const local = this.options.getAccount ? this.options.getAccount() : this.options.account;
+        if (!local || !/^[!-~]{1,64}$/.test(local) || !access.rdAccountCurrent(local)) return 'signed-out';
+        if (!features.includes(DATA_LANE_FEATURE) || !features.includes(RD_RELAY_FEATURE)) return 'unsupported';
+        if (!host.account) return 'host-signed-out';
+        if (local !== account || host.account !== local) return 'forbidden';
+        if (!host.relay || host.relay.id !== binding.relayId) return 'no-node';
+        if (!access.allowsRdRelay(hostId, host.relay) || this.options.isOfficialRelayAllowed?.() === false) return 'policy';
+        return undefined;
+      };
+      binding.rd = new RdControl(access, account ?? '', check, raw => connection.send(raw));
+      options.rd = binding.rd;
+      dialer.dialRdRelay = (id, grant, opts) => {
+        if (check() || id !== binding.relayId || !this.dialer.dialRdRelay || !access.isRdGrantCurrent(grant)) {
+          return Promise.reject(new Error('Desktop relay unavailable'));
+        }
+        binding.owner = undefined;
+        return this.dialer.dialRdRelay(id, grant, opts);
+      };
+    }
     if (this.peerSystem) {
       options.openPeer = async (signal: CancelSignal, bypass: boolean): Promise<FrameTransport> => {
         if (this.desktop !== binding || this.connection !== connection) throw new P2pPunchError('closed');
@@ -277,7 +306,7 @@ export class HostLink {
     if (!relay || (!relay.own && !relay.owns)) return [];
     const owners = hostOwnRelays(relay, RELAY_URL).filter(ep =>
       (relay.own?.url === ep.url || relay.owns?.some(item => item.url === ep.url)) &&
-      (this.options.getRelayPin?.(ep.url) ?? null) === null);
+      !this.options.rdAccess?.isSponsorOrigin(ep.url) && (this.options.getRelayPin?.(ep.url) ?? null) === null);
     const ranked = this.options.resolveRelayTargets?.(relay, {
       includeOfficial: false, hostId: host.id, lastRelay: host.lastRelay, routePreference: host.relayPreference,
     }) ?? owners.map((ep): RelayEndpoint => ({ origin: ep.url, pin: ep.pin ?? null, sendsToken: false }));
@@ -293,6 +322,7 @@ export class HostLink {
   }
 
   private checkDesktopRelay(): void {
+    if (this.desktop?.rd?.bindingActive && this.desktop.rd.check()) this.retireDesktop();
     const owner = this.desktop?.owner;
     if (!owner) return;
     const host = this.host;
@@ -348,6 +378,7 @@ export class HostLink {
       binding.retiring = true;
       try { binding.onDisconnect(); } catch { /* Viewer teardown cannot interrupt host recovery. */ }
     }
+    binding?.rd?.cancel();
     this.desktop = undefined;
     this.peer?.close();
     this.peer = null;
@@ -774,6 +805,8 @@ export class HostLink {
   }
 
   private makeConnection(): HostConnection {
+    const features = this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : [];
+    if (this.options.rdAccess) features.push(RD_RELAY_FEATURE, 'relay-sponsors');
     const link = new HostConnection(this.dialer, this.options, {
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
@@ -806,7 +839,7 @@ export class HostLink {
       onPathFailed: (pathKey: string, origin?: string): void => {
         this.recordPathFailure(pathKey, origin);
       },
-    }, this.compression, this.times, this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : []);
+    }, this.compression, this.times, features);
     return link;
   }
 
@@ -1321,6 +1354,10 @@ export class HostLink {
   private receive(raw: string): void {
     const message = JSON.parse(raw) as Record<string, unknown>;
     // HostConnection advances the outbox cursor even for unknown or stale signaling.
+    if (typeof message.type === 'string' && message.type.startsWith('rd.')) {
+      this.desktop?.rd?.receive(message);
+      return;
+    }
     if (typeof message.type === 'string' && message.type.startsWith('p2p.')) {
       this.peer?.receive(message);
       return;

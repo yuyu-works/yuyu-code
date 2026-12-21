@@ -165,6 +165,7 @@ export class LiveHost {
         device: this.options.device,
         account: this.options.account,
         getAccount: this.options.getAccount,
+        rdAccess: relayRegions,
         getRelayToken: this.options.getRelayToken,
         getMainRelayToken: this.options.getMainRelayToken,
         getRelayPin: this.options.getRelayPin,
