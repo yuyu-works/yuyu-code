@@ -403,6 +403,13 @@ function emptyGlyph(): GlyphFrame {
   return { opacity: 0, translateX: 0, translateY: 18, scale: 0.86 };
 }
 
+// The first animation step reveals the localized name. The next four reveal Code.
+export function splashWordmarkPart(name: string, step: number): string {
+  const start = name.lastIndexOf(' ') + 1;
+  if (step === 0) return name.slice(0, start);
+  return name.charAt(start + step - 1);
+}
+
 function evaluateGlyph(sec: number, index: number, reduceMotion: boolean): GlyphFrame {
   if (reduceMotion) {
     const fadeIn = easeOutCubic(windowUnit(sec, 0.04, 0.20));

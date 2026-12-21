@@ -14,6 +14,7 @@ import {
   planExternalSession,
   resolveAdaptiveLayout,
   resolvedColorModeIsDark,
+  yuyuShownName,
 } from '@yuyu/kit';
 import type {
   AdaptiveLayoutMetrics,
@@ -2916,6 +2917,7 @@ struct Index {
 
       if (this.splashActive) {
         LaunchSplash({
+          wordmark: yuyuShownName(this.strings().language === 'zh-CN'),
           tagline: this.strings().welcomeTagline,
           dark: this.isDark(),
           landsInSnow: this.store.showsOnboarding,
