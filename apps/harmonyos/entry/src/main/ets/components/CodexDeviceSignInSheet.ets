@@ -117,7 +117,6 @@ export struct CodexDeviceSignInSheet {
     const succeeded = await ctrl.start(this.isOnline(), supported);
     if (!succeeded || this.controller !== ctrl) return;
     showAppToast(this.copy().signedInToast, '', undefined, 'check-circle');
-    void this.store.refreshHostAgents(this.hostId);
     this.onSignedIn();
     this.onClose();
   }

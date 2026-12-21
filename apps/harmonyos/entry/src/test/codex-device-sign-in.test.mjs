@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import {
   classifyCodexSignInError,
   CODEX_DEVICE_METHOD_ID,
@@ -514,4 +517,186 @@ test('HarmonyOS Codex device sign-in copy stays bilingual and brand-clean', () =
   });
   assert.ok(parsed);
   assert.equal(offersCodexDeviceSignIn(parsed), true);
+});
+
+function createAppStoreSignInHarness() {
+  const source = stripTypeScriptTypes(
+    readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8').replace(/^@Observed\r?\n/gm, ''),
+  )
+    .replace(/^import[\s\S]*?;\r?\n/gm, '')
+    .replace(/^export /gm, '');
+
+  class StubLiveHost {
+    constructor(options, callbacks) {
+      this.options = options;
+      this.callbacks = callbacks;
+    }
+    setForeground() {}
+    setDesktopLocked() {}
+    networkChanged() {}
+    disconnect() {}
+  }
+
+  const deps = {
+    ...kit,
+    HostCallError,
+    HostSessions,
+    LiveHost: StubLiveHost,
+    accountSession: { state: { status: 'signedOut', reading: null }, relayToken: async () => null },
+    relayRegions: {
+      relayOn: false,
+      failed() {},
+      officialPinOf: () => null,
+      mainCredential: async () => null,
+      token: async () => null,
+      resolveTargets: () => [],
+      dialed() {},
+      regionPenalty: () => 0,
+      resolveEndpoints: () => [],
+      noteDrain() {},
+    },
+    getAppVersionName: () => '0.2.5',
+    deviceInfo: { marketName: 'Mate 70', osFullName: 'HarmonyOS' },
+    i18n: { System: { getSystemLanguage: () => 'en' } },
+  };
+  const Store = new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
+  const store = new Store();
+  const hostId = 'h1';
+  const host = {
+    id: hostId,
+    hostKey: hostId,
+    name: 'Studio Mac',
+    platform: 'darwin',
+    version: '0.2.5',
+    route: 'direct',
+    addresses: [],
+  };
+  const sent = [];
+  const client = new HostSessions(
+    hostId,
+    host.name,
+    async (raw) => { sent.push(JSON.parse(raw)); },
+    (update) => store.receiveUpdate(hostId, update),
+  );
+  const link = store.newLink(hostId);
+  store.savedHosts.set(hostId, host);
+  store.connections.set(hostId, link);
+  store.clients.set(hostId, client);
+  store.showHost(host, 'connected');
+  store.scheduleNotificationSync = () => {};
+  for (const method of [
+    'refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
+    'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshBots',
+    'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
+    'refreshStarState', 'reconcileHostUpdateOnConnect', 'refreshDevices',
+  ]) {
+    store[method] = async () => {};
+  }
+  return { store, hostId, host, link, client, sent };
+}
+
+test('AppStore onState offline/unreachable cancels pending agents.authenticate while reconnecting preserves it', async () => {
+  // 1. Both offline and unreachable clear HostSessions.calls immediately and leave nothing dangling across resumed reconnects.
+  for (const signal of ['offline', 'unreachable']) {
+    const { store, hostId, host, link, client, sent } = createAppStoreSignInHarness();
+    const controller = new CodexDeviceSignInController(
+      'codex',
+      {
+        authenticate: (agentId, methodId, signInId) => store.authenticateHostAgent(hostId, agentId, methodId, signInId),
+        cancelSignIn: (agentId, signInId) => store.cancelHostAgentSignIn(hostId, agentId, signInId),
+        subscribeSignInLink: (listener) => store.subscribeAgentSignInLink(hostId, listener),
+      },
+      () => {},
+      () => `attempt-${signal}`,
+    );
+
+    const run = controller.start(true, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].method, 'agents.authenticate');
+    assert.equal(client.calls.size, 1);
+
+    link.callbacks.onState(signal);
+    controller.handleConnectionChange(false);
+
+    assert.equal(client.calls.size, 0, `${signal} must clear pending agents.authenticate from HostSessions.calls`);
+    assert.equal(await run, false);
+    assert.equal(controller.snapshot().phase, 'offline');
+    assert.equal(sent.length, 1, `${signal} must not send agents.cancelSignIn while offline`);
+
+    // A later resumed reconnect must not find any lingering agents.authenticate call.
+    link.callbacks.onConnected(host, true, 'dev-1');
+    assert.equal(client.calls.size, 0);
+  }
+
+  // 2. Brief reconnecting keeps the pending agents.authenticate call alive so resumed reconnect can complete sign-in.
+  {
+    const { store, hostId, host, link, client, sent } = createAppStoreSignInHarness();
+    const pending = store.authenticateHostAgent(hostId, 'codex', CODEX_DEVICE_METHOD_ID, 'attempt-resume');
+    assert.equal(client.calls.size, 1);
+    link.callbacks.onState('reconnecting');
+    assert.equal(client.calls.size, 1, 'reconnecting should keep pending authenticate call for session resume');
+    link.callbacks.onConnected(host, true, 'dev-1');
+    client.receive({ type: 'response', id: sent[0].id, result: null });
+    await pending;
+    assert.equal(client.calls.size, 0);
+  }
+});
+
+test('AppStore cancelHostAgentSignIn clears pending agents.authenticate while reconnecting, on cancel failure, and without aborting retries', async () => {
+  // 1. Cancel / dismiss while reconnecting (host not online): clears local pending authenticate without sending cancelSignIn.
+  {
+    const { store, hostId, link, client, sent } = createAppStoreSignInHarness();
+    const authPromise = store.authenticateHostAgent(hostId, 'codex', CODEX_DEVICE_METHOD_ID, 'attempt-reconn');
+    assert.equal(client.calls.size, 1);
+    link.callbacks.onState('reconnecting');
+    assert.equal(store.hostOnline(hostId), false);
+
+    await store.cancelHostAgentSignIn(hostId, 'codex', 'attempt-reconn');
+    assert.equal(client.calls.size, 0, 'cancel while reconnecting must clear pending agents.authenticate');
+    assert.equal(sent.length, 1);
+    await assert.rejects(authPromise, /offline/);
+  }
+
+  // 2. Online cancel when older host rejects agents.cancelSignIn: pending agents.authenticate is still cleared.
+  {
+    const { store, hostId, client, sent } = createAppStoreSignInHarness();
+    const authPromise = store.authenticateHostAgent(hostId, 'codex', CODEX_DEVICE_METHOD_ID, 'attempt-legacy-cancel');
+    assert.equal(client.calls.size, 1);
+
+    const cancelPromise = store.cancelHostAgentSignIn(hostId, 'codex', 'attempt-legacy-cancel');
+    // Local authenticate call is already cleared synchronously while cancelSignIn is in flight.
+    await assert.rejects(authPromise, /offline/);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].method, 'agents.cancelSignIn');
+
+    client.receive({
+      type: 'error',
+      id: sent[1].id,
+      error: { code: 'unknown_method', message: 'Unknown method: agents.cancelSignIn' },
+    });
+    await assert.rejects(cancelPromise, HostCallError);
+    assert.equal(client.calls.size, 0);
+  }
+
+  // 3. Immediate retry while an earlier agents.cancelSignIn is still in flight keeps the new authenticate call intact.
+  {
+    const { store, hostId, client, sent } = createAppStoreSignInHarness();
+    const first = store.authenticateHostAgent(hostId, 'codex', CODEX_DEVICE_METHOD_ID, 'attempt-1');
+    const cancelFirst = store.cancelHostAgentSignIn(hostId, 'codex', 'attempt-1');
+    await assert.rejects(first, /offline/);
+
+    const retry = store.authenticateHostAgent(hostId, 'codex', CODEX_DEVICE_METHOD_ID, 'attempt-2');
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2].method, 'agents.authenticate');
+    assert.equal(sent[2].params.signInId, 'attempt-2');
+
+    // Earlier cancelSignIn completes after retry started; retry must stay pending until its own response arrives.
+    client.receive({ type: 'response', id: sent[1].id, result: null });
+    await cancelFirst;
+    assert.equal(client.calls.size, 1);
+
+    client.receive({ type: 'response', id: sent[2].id, result: null });
+    await retry;
+    assert.equal(client.calls.size, 0);
+  }
 });

@@ -8689,6 +8689,9 @@ export class AppStore {
         this.deviceListWatchersByHost.get(id)?.disconnected();
         this.clearHostPairingRequests(id);
         if (this.usageFeed !== null) this.clients.get(id)?.cancelCalls('usage.');
+        if (signal === 'unreachable' || signal === 'offline') {
+          this.clients.get(id)?.cancelCalls('agents.authenticate');
+        }
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
@@ -10260,7 +10263,11 @@ export class AppStore {
 
   async cancelHostAgentSignIn(hostId: string, agentId: string, signInId: string): Promise<void> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return;
+    if (client === undefined) return;
+    // Clear the local pending authenticate RPC immediately so it cannot linger in HostSessions
+    // when offline/reconnecting, on older hosts without agents.cancelSignIn, or race with a retry.
+    client.cancelCalls('agents.authenticate');
+    if (!this.hostOnline(hostId)) return;
     await client.call(client.wire.cancelAgentSignIn(agentId, signInId));
   }
 

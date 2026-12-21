@@ -380,7 +380,7 @@ test('phone sign-in and reconnect never attempt to sign in a paired computer', a
   const f = daemonFixture();
   const id = f.host.id;
   f.store.connections.set(id, f.link);
-  f.store.clients.set(id, { wire: { identify() {} } });
+  f.store.clients.set(id, { wire: { identify() {} }, cancelCalls() {} });
   f.store.savedHosts.set(id, f.host);
   f.store.hosts = [f.host];
   f.store.hostOnline = () => true;
@@ -640,7 +640,7 @@ test('store forwards host relay information and resends preferences on every con
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, cancelCalls() {}, async call() {} });
   link.callbacks.onReceive(JSON.stringify({ type: 'relay.own', own: null }));
   assert.equal(f.notices[0][0], 'hostOwn');
   for (let round = 0; round < 2; round++) {
@@ -657,7 +657,7 @@ function listHost(f, id, answer) {
   const link = f.store.newLink(id);
   f.store.connections.set(id, link);
   let requests = 0;
-  const client = { wire: { identify() {}, listSessions: () => ({ id: ++requests }) }, call: answer };
+  const client = { wire: { identify() {}, listSessions: () => ({ id: ++requests }) }, cancelCalls() {}, call: answer };
   f.store.clients.set(id, client);
   return { link, client, host, requests: () => requests };
 }
@@ -822,7 +822,7 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] }, lastRelay: 'https://hk.yuyu-code-relay.anzhiyu.com' };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, cancelCalls() {}, async call() {} });
   f.store.connected(host, true, 'phone');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(link.controls.length, 0);
@@ -1074,7 +1074,7 @@ test('AppStore sets authoritative relayIsOwn, preserves load metrics in refreshH
   const link = f.store.newLink('host-ip');
   link.loadSupported = true;
   f.store.connections.set('host-ip', link);
-  f.store.clients.set('host-ip', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host-ip', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, cancelCalls() {}, async call() {} });
 
   // 1) Official bare-IP connection has relayIsOwn === false even without a loaded region name yet.
   const host = {
