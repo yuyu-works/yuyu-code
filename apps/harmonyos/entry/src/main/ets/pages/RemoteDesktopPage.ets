@@ -14,7 +14,7 @@ import type { AppStore } from '../state/AppStore';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
-import { desktopStrings, DesktopStrings } from '../theme/RemoteDesktopStrings';
+import { desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
 import {
   p2pAcrossNetworksText,
   rdApprovalRetryText,
