@@ -406,7 +406,10 @@ struct MarketPublishFlowSheet: View {
   private func checksSection(ask: MarketPublishEntry, problems: [MarketPublishEntry.Problem]) -> some View {
     Section {
       if problems.isEmpty {
-        checkRow(ok: true, text: String(localized: "Manifest (\(ask.manifest ?? "valid"))"))
+        let fallbackValid = String(
+          localized: "valid (manifest)", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+        checkRow(ok: true, text: String(localized: "Manifest (\(ask.manifest ?? fallbackValid))"))
         checkRow(
           ok: true,
           text: String(
@@ -444,7 +447,10 @@ struct MarketPublishFlowSheet: View {
         }
       }
       Button {
-        openFixSession(problems: problems, name: (selectedPath as NSString?)?.lastPathComponent ?? "this folder")
+        let fallbackFolder = String(
+          localized: "this folder", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+        openFixSession(problems: problems, name: (selectedPath as NSString?)?.lastPathComponent ?? fallbackFolder)
       } label: {
         Label("Fix in a session", image: .chat)
       }

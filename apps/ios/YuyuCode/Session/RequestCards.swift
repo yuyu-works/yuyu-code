@@ -136,41 +136,11 @@ struct PermissionCard: View {
 
   private var risk: PermissionRisk { tool.effectivePermissionRisk }
 
-  private static func yuyuText(_ key: String.LocalizationValue) -> String {
-    String(
-      localized: key, table: "Yuyu",
-      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
-  }
-
-  private static func localizedOptionTitle(_ option: PendingPermission.Option, fallback: String) -> String {
-    switch option.id {
-    case kettuAllowBotMcpOptionId:
-      String(localized: "Always allow for this Bot")
-    case kettuAllowSessionOptionId:
-      String(localized: "Always allow in this session")
-    case "allow_for_session", "allow_permissions_session":
-      String(localized: "Allow for this session")
-    case "allow_permissions_turn":
-      yuyuText("Allow for this turn")
-    case "decline", "reject_permissions":
-      yuyuText("Deny, and keep going")
-    case "cancel":
-      yuyuText("Deny, and say what to do instead")
-    case "exit-plan-auto":
-      String(localized: "Auto")
-    case "exit-plan-accept-edits":
-      String(localized: "Accept edits")
-    case "exit-plan-default":
-      String(localized: "Ask before edits")
-    default:
-      fallback
-    }
-  }
-
   /// The agent's options as the three answers; options of other kinds each get their own.
   /// Destructive permissions drop Always allow and style Allow once as an outlined danger action.
   private var answers: [AnswerButtons.Answer] {
     let destructive = risk == .destructive
+    let isEdit = tool.toolKind == .edit
     let options = tool.permission?.options ?? []
     let deny = options.first { !$0.kind.allows }
     let once = options.first { $0.kind == .allowOnce }
@@ -178,29 +148,33 @@ struct PermissionCard: View {
     let hasMultipleRejects = options.filter { !$0.kind.allows }.count > 1
     var answers: [AnswerButtons.Answer] = []
     if let deny {
-      let denyTitle =
-        hasMultipleRejects
-        ? Self.localizedOptionTitle(deny, fallback: String(localized: "Deny"))
-        : String(localized: "Deny")
+      let denyTitle = PermissionOptionCopy.title(
+        for: deny, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects, fallback: String(localized: "Deny"))
       answers.append(.init(id: deny.id, title: denyTitle, look: .deny))
     }
     let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
     for option in options where !shown.contains(option.id) {
       if destructive && option.kind == .allowAlways { continue }
-      let title = Self.localizedOptionTitle(option, fallback: option.name)
+      let title = PermissionOptionCopy.title(for: option, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects)
       answers.append(.init(id: option.id, title: title, look: option.kind.allows ? .always : .deny))
     }
     if let always {
       answers.append(
         .init(
-          id: always.id, title: Self.localizedOptionTitle(always, fallback: String(localized: "Always allow")),
+          id: always.id,
+          title: PermissionOptionCopy.title(
+            for: always, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects,
+            fallback: String(localized: "Always allow")),
           look: .always
         ))
     }
     if let once {
       answers.append(
         .init(
-          id: once.id, title: Self.localizedOptionTitle(once, fallback: String(localized: "Allow once")),
+          id: once.id,
+          title: PermissionOptionCopy.title(
+            for: once, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects,
+            fallback: String(localized: "Allow once")),
           look: destructive ? .destructiveAllow : .allow))
     }
     return answers
@@ -386,6 +360,10 @@ struct AnsweredLine: View {
       words = String(localized: "Always allowed for this Bot")
     } else if answer?.optionId == kettuAllowSessionOptionId {
       words = String(localized: "Always allowed in this session")
+    } else if let localized = PermissionOptionCopy.settledTitle(
+      optionId: answer?.optionId, isEdit: tool.toolKind == .edit, hasDetailsName: answer?.details?.name != nil)
+    {
+      words = localized
     } else if let name = answer?.details?.name {
       words = name
     } else {
@@ -401,12 +379,8 @@ struct AnsweredLine: View {
 
   /// The mode a plan was approved into, from the host's option ids.
   static func planMode(_ optionId: String?) -> String? {
-    switch optionId {
-    case "exit-plan-auto": String(localized: "Auto")
-    case "exit-plan-accept-edits": String(localized: "Accept edits")
-    case "exit-plan-default": String(localized: "Ask before edits")
-    default: nil
-    }
+    guard let optionId, optionId.hasPrefix("exit-plan-") else { return nil }
+    return PermissionOptionCopy.title(optionId: optionId)
   }
 
   private var subject: String? {

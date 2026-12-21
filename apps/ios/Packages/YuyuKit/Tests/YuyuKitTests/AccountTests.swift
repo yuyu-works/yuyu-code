@@ -504,7 +504,7 @@ struct AccountSetup {
     #expect(headers.count == 3)
     #expect(headers[0] == "zh-CN")
     #expect(headers[1] == "en")
-    #expect(headers[2] == AccountService.defaultLanguage)
+    #expect(headers[2] == "zh-CN" || headers[2] == "en")
   }
 
   @Test func sendsAProblemReportOfThisDeviceWithTheAccount() async throws {

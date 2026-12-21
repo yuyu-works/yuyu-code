@@ -453,7 +453,9 @@ struct SessionDelegateSheet: View {
     if let title, !title.isEmpty { lead.append(title) }
     if let project, !project.isEmpty { lead.append(yuyuText("In project \(project)")) }
     if let branch = model.summary?.branch, !branch.isEmpty { lead.append(yuyuText("On branch \(branch)")) }
-    if !lead.isEmpty { parts.append(lead.joined(separator: " ") + ".") }
+    if !lead.isEmpty {
+      parts.append(lead.joined(separator: yuyuText("delegate.leadSeparator")) + yuyuText("delegate.leadEnding"))
+    }
 
     let recentUsers = model.entries.compactMap { entry -> String? in
       guard case .user(let u) = entry, u.approval != true, u.kettu != true, u.kettuEvent?.isKettuDivider != true else {

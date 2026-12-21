@@ -44,19 +44,10 @@ const MARKET_ZH = new Map([
   ['Since %@', '%@ 加入'],
   ["Couldn't load listings: %@", '无法加载作品，%@'],
   ['Nothing public listed here yet.', '暂时没有公开作品。'],
-  ['All your agents', '你的所有智能体'],
   ['In Kettu', '在鱼鱼 Code 中'],
   ['Prompt instructions only', '仅包含提示词'],
-  [
-    'Agents read this skill when a task calls for it; no background process runs.',
-    '智能体会按需读取这个 Skill，不会启动后台进程。',
-  ],
   ['No sign-in needed', '无需登录'],
   ['When agents use it', '何时使用'],
-  [
-    'Your agents automatically load %@ whenever your request matches what it helps with.',
-    '当你的请求符合 %@ 的用途时，智能体会自动加载它。',
-  ],
   ['Runs automatically through all steps', '自动执行所有步骤'],
   ['Pauses for your review at %@', '在 %@ 暂停，等你审核'],
   [
@@ -84,10 +75,6 @@ const MARKET_ZH = new Map([
     '请修复 %1$@ 的检查问题（%2$@），然后发布到鱼鱼 Code 市场。',
   ],
   ['No listings yet', '还没有作品'],
-  [
-    'Publish a skill, plugin, MCP server, workflow, or theme from %@.',
-    '从 %@ 发布 Skill、插件、MCP 服务器、工作流或主题。',
-  ],
   ['Your listings', '你的作品'],
   ['Only you', '仅自己'],
   [
@@ -95,7 +82,6 @@ const MARKET_ZH = new Map([
     '请选择包含 plugin.json、SKILL.md、workflow.yaml、server.json 或 theme.json 的文件夹。',
   ],
   ['Choose a folder on %@…', '选择 %@ 上的文件夹…'],
-  ['Ask an agent to publish', '请智能体帮你发布'],
   ['Other ways', '其他方式'],
   [
     'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, server.json, or theme.json before uploading anything.',
@@ -176,6 +162,7 @@ const STALE_APP_KEYS = [
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  ['%lldh (compact)', '%lldh'],
   ['Official Relay (Pro)', 'Official Relay'],
   [
     'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',

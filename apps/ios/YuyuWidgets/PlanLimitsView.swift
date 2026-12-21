@@ -347,7 +347,7 @@ struct LimitCardModel: Identifiable {
       return String(localized: "\(max(1, Int(apart / 60)))m")
     }
     if apart < 86_400 {
-      return String(localized: "\(max(1, Int((apart / 3600).rounded())))h")
+      return String(localized: "\(max(1, Int((apart / 3600).rounded())))h (compact)")
     }
     if apart < 7 * 86_400 {
       return date.formatted(.dateTime.weekday(.abbreviated))
@@ -670,6 +670,7 @@ struct CompactAccountBarRow: View {
           }
         }
       }
+      .frame(minWidth: 32, maxWidth: .infinity)
       .frame(height: 5)
       .widgetAccentable()
 
@@ -682,7 +683,9 @@ struct CompactAccountBarRow: View {
         .font(.system(size: 10).monospacedDigit())
         .foregroundStyle(Palette.ink3)
         .lineLimit(1)
-        .frame(width: 48, alignment: .trailing)
+        .minimumScaleFactor(0.8)
+        .frame(minWidth: 54, alignment: .trailing)
+        .layoutPriority(1)
     }
     .accessibilityElement(children: .combine)
   }
@@ -936,7 +939,7 @@ private struct WindowMetricRow: View {
           .font(.system(size: fontSize - 0.5).monospacedDigit())
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
-          .minimumScaleFactor(0.8)
+          .minimumScaleFactor(0.7)
       }
     }
     .font(.system(size: fontSize).monospacedDigit())
@@ -1106,8 +1109,9 @@ private struct LockWindowBarRow: View {
         Text(verbatim: reset)
           .font(.system(size: 9.5).monospacedDigit())
           .foregroundStyle(.secondary)
-          .frame(minWidth: 22, alignment: .trailing)
           .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .frame(minWidth: 22, alignment: .trailing)
       }
     }
   }

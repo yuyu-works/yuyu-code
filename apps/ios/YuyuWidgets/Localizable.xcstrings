@@ -2100,6 +2100,22 @@
           }
         }
       }
+    },
+    "%lldh (compact)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lldh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld时"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

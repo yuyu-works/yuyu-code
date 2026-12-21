@@ -3948,6 +3948,35 @@
         }
       }
     },
+    "valid (manifest)": {
+      "comment": "Fallback label when a publishable manifest name is omitted.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "valid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有效"
+          }
+        }
+      }
+    },
+    "this folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件夹"
+          }
+        }
+      }
+    },
     "%@’s workspace · %@": {
       "extractionState": "manual",
       "localizations": {
@@ -4222,6 +4251,42 @@
         }
       }
     },
+    "delegate.leadSeparator": {
+      "comment": "Separator between title, project, and branch clauses in delegate handoff prompt.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " "
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "，"
+          }
+        }
+      }
+    },
+    "delegate.leadEnding": {
+      "comment": "Sentence-ending punctuation for delegate handoff lead line.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "。"
+          }
+        }
+      }
+    },
     "Latest request: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -4291,94 +4356,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "本轮对话失败"
-          }
-        }
-      }
-    },
-    "Allow for this turn": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这一轮内都允许"
-          }
-        }
-      }
-    },
-    "Allow this edit": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "允许这次修改"
-          }
-        }
-      }
-    },
-    "Deny, and keep going": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拒绝，并继续"
-          }
-        }
-      }
-    },
-    "Deny, and say what to do instead": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拒绝，并说明该怎么做"
-          }
-        }
-      }
-    },
-    "Keep planning": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续规划"
-          }
-        }
-      }
-    },
-    "Claude handles permission decisions": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "由 Claude 决定是否授权"
-          }
-        }
-      }
-    },
-    "Edits files freely; still asks before commands": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可直接修改文件；运行命令前仍会询问"
-          }
-        }
-      }
-    },
-    "Asks before it changes a file or runs a command": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改文件、运行命令前先询问"
           }
         }
       }
