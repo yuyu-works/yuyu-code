@@ -31,6 +31,7 @@ import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 function setDraftMap(src: Record<string, string>, key: string, val: string): Record<string, string> {
   const next: Record<string, string> = {};
@@ -691,7 +692,7 @@ export struct MarketplacePluginPage {
         Column({ space: 12 }) {
           if (p.contents.commands.length > 0) {
             Column({ space: 6 }) {
-              Text(this.ms().pluginCommandsCount.replace('{n}', String(p.contents.commands.length)))
+              Text(yuyuUiCopy(this.strings.language).pluginCommandsCount.replace('{n}', String(p.contents.commands.length)))
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3);
@@ -718,7 +719,7 @@ export struct MarketplacePluginPage {
 
           if (p.contents.roles.length > 0) {
             Column({ space: 6 }) {
-              Text(this.ms().pluginRolesCount.replace('{n}', String(p.contents.roles.length)))
+              Text(yuyuUiCopy(this.strings.language).pluginRolesCount.replace('{n}', String(p.contents.roles.length)))
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3);
@@ -761,17 +762,17 @@ export struct MarketplacePluginPage {
           .padding({ left: 4 });
         Column({ space: 8 }) {
           if (p.contents.skills.length > 0) {
-            Text(`${this.ms().pluginSkillsPrefix}${p.contents.skills.map((s: PluginItem): string => s.title ?? s.name).join(', ')}`)
+            Text(`${yuyuUiCopy(this.strings.language).pluginSkillsPrefix}${p.contents.skills.map((s: PluginItem): string => s.title ?? s.name).join(', ')}`)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2);
           }
           if (p.contents.workflows.length > 0) {
-            Text(`${this.ms().pluginWorkflowsPrefix}${p.contents.workflows.map((w: PluginItem): string => w.title ?? w.name).join(', ')}`)
+            Text(`${yuyuUiCopy(this.strings.language).pluginWorkflowsPrefix}${p.contents.workflows.map((w: PluginItem): string => w.title ?? w.name).join(', ')}`)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2);
           }
           if (p.contents.servers.length > 0) {
-            Text(`${this.ms().pluginMcpServersPrefix}${p.contents.servers.map((s: PluginServer): string => s.name).join(', ')}`)
+            Text(`${yuyuUiCopy(this.strings.language).pluginMcpServersPrefix}${p.contents.servers.map((s: PluginServer): string => s.name).join(', ')}`)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2);
           }

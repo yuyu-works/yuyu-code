@@ -90,6 +90,10 @@ export function resolvePermissionOptionLabel(
     return zh ? '本会话始终允许' : 'Always allow in this session';
   }
 
+  if (kind === 'cancelled') {
+    return zh ? '取消' : 'Cancel';
+  }
+
   switch (optionId) {
     case 'allow_permissions_turn':
       return zh ? '这一轮内都允许' : 'Allow for this turn';
@@ -112,13 +116,15 @@ export function resolvePermissionOptionLabel(
       break;
   }
 
-  if (kind === 'cancelled') {
-    return zh ? '取消' : 'Cancel';
-  }
   if (kind === 'allow_once') {
     return zh ? '允许一次' : 'Allow once';
   }
   if (kind === 'allow_always') {
+    if ((optionId === 'accept_execpolicy_amendment' ||
+      optionId.startsWith('apply_network_policy_amendment:') ||
+      optionId === 'allow-with-updates') && rawLabel.trim().length > 0) {
+      return rawLabel;
+    }
     return zh ? '始终允许' : 'Always allow';
   }
   if (kind === 'reject_once') {
@@ -131,6 +137,25 @@ export function resolvePermissionOptionLabel(
     return zh ? '始终拒绝' : 'Always deny';
   }
   return rawLabel;
+}
+
+/** Localizes known exit-plan mode IDs; preserves raw host labels for any other plan option. */
+export function resolvePlanOptionLabel(
+  optionId: string,
+  rawLabel: string,
+  language: string,
+): string {
+  const zh = isZh(language);
+  switch (optionId) {
+    case 'exit-plan-auto':
+      return zh ? '自动' : 'Auto';
+    case 'exit-plan-accept-edits':
+      return zh ? '接受编辑' : 'Accept edits';
+    case 'exit-plan-default':
+      return zh ? '默认' : 'Default';
+    default:
+      return rawLabel;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,11 +320,11 @@ export function formatSharingFailure(
     if (mappedFromMsg !== null) return mappedFromMsg;
     return fallbackMessage;
   }
-  if (reason !== undefined && reason.trim().length > 0) {
-    return reason;
-  }
   if (genericFallback !== undefined && genericFallback.length > 0) {
     return genericFallback;
+  }
+  if (reason !== undefined && reason.trim().length > 0) {
+    return reason;
   }
   return isZh(language) ? '出了点问题，请重试。' : 'Something went wrong. Try again.';
 }
@@ -363,10 +388,11 @@ export function formatRpcFailure(
   const cleanCode = (code ?? '').trim().toLowerCase();
   const cleanReason = (reason ?? '').trim().toLowerCase();
   const cleanMessage = (message ?? '').trim();
+  const lowerMessage = cleanMessage.toLowerCase();
   const hasComputer = computerName !== undefined && computerName.trim().length > 0;
   const host = hasComputer ? computerName!.trim() : '';
 
-  if (cleanCode === 'offline' || cleanMessage.toLowerCase() === 'offline') {
+  if (cleanCode === 'offline' || lowerMessage === 'offline' || lowerMessage === 'host is offline') {
     if (hasComputer) {
       return zh
         ? `未连接到 ${host}，恢复连接后再试。`
@@ -421,11 +447,17 @@ export function formatRpcFailure(
     return zh ? '当前连接不允许此操作。' : 'This action is not allowed on this connection.';
   }
 
-  if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE) {
+  const messageIsSnakeReason = cleanReason.length > 0 &&
+    lowerMessage === cleanReason &&
+    /^[a-z][a-z0-9_]*$/.test(cleanReason);
+  if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE && !messageIsSnakeReason) {
     return cleanMessage;
   }
   if (fallback !== undefined && fallback.length > 0) {
     return fallback;
+  }
+  if (cleanMessage.length > 0 && cleanMessage !== DEFAULT_WIRE_ERROR_MESSAGE) {
+    return cleanMessage;
   }
   return zh ? '请求失败，请重试。' : 'Request failed. Try again.';
 }

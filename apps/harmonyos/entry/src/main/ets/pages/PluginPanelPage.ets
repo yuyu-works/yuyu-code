@@ -50,6 +50,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { PluginPanelMark } from '../components/PluginPanelMark';
 import { TurnDots } from '../components/TurnDots';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 interface PluginViewNavEntry {
   viewId: string;
@@ -642,7 +643,7 @@ export struct PluginPanelPage {
           }.width('100%').alignItems(HorizontalAlign.Start);
         }, (field: PluginFormField): string => field.key);
 
-        Button(form.submit.label.length > 0 ? form.submit.label : workbenchSwarmCopy(this.language).pluginSubmit)
+        Button(form.submit.label.length > 0 ? form.submit.label : yuyuUiCopy(this.language).pluginSubmit)
           .height(42)
           .width('100%')
           .fontSize(14.5)

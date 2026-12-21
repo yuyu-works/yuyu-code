@@ -232,7 +232,6 @@ export interface ProjectStrings {
   undo: string;
   subSessionOf: string;
   archivedReadOnlyBar: string;
-  planFallback: string;
 }
 
 const EN_PROJECT_STRINGS: ProjectStrings = {
@@ -454,7 +453,6 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   undo: 'Undo',
   subSessionOf: 'Sub-session of “{parent}”',
   archivedReadOnlyBar: 'Archived · read-only',
-  planFallback: 'Plan',
 };
 
 const ZH_PROJECT_STRINGS: ProjectStrings = {
@@ -676,7 +674,6 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   undo: '撤销',
   subSessionOf: '「{parent}」的子会话',
   archivedReadOnlyBar: '已归档 · 只读',
-  planFallback: '套餐',
 };
 
 export function projectStrings(lang: AppLanguage): ProjectStrings {

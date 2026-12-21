@@ -73,6 +73,7 @@ import {
 } from '../theme/MarketplaceStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -1175,7 +1176,7 @@ export struct InstalledThemesSection {
     const author = m !== null ? (m.author ?? '') : (theme.author ?? '');
     const ver = theme.version !== undefined && theme.version.length > 0 ? ` \u00B7 v${theme.version}` : '';
     if (theme.source === 'plugin' || theme.plugin !== undefined) {
-      return ms.themeSourcePlugin.replace('{name}', theme.plugin?.title ?? theme.plugin?.id ?? ms.themePluginFallback);
+      return ms.themeSourcePlugin.replace('{name}', theme.plugin?.title ?? theme.plugin?.id ?? yuyuUiCopy(this.lang).themePluginFallback);
     }
     if (theme.source === 'marketplace') {
       const pub: string = theme.marketplace?.handle ?? author;
@@ -1303,7 +1304,7 @@ export struct InstalledThemesSection {
         const stat = fileIo.statSync(file.fd);
         if (lower.endsWith('.zip')) {
           if (stat.size > THEME_PACKAGE_MAX_BYTES) {
-            this.importError = this.ms().themeImportZipTooLarge;
+            this.importError = yuyuUiCopy(this.lang).themeImportZipTooLarge;
             return;
           }
           const buf = new ArrayBuffer(stat.size);
@@ -1315,7 +1316,7 @@ export struct InstalledThemesSection {
           this.importJsonText = '';
         } else {
           if (stat.size > KETTU_THEME_MAX_BYTES) {
-            this.importError = this.ms().themeImportJsonTooLarge;
+            this.importError = yuyuUiCopy(this.lang).themeImportJsonTooLarge;
             return;
           }
           const buf = new ArrayBuffer(stat.size);
@@ -1331,7 +1332,7 @@ export struct InstalledThemesSection {
         fileIo.closeSync(file);
       }
     } catch (err) {
-      this.importError = rpcFailureWords(err, this.lang, this.ms().themeImportFailed);
+      this.importError = rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).themeImportFailed);
     }
   }
 
@@ -1361,10 +1362,10 @@ export struct InstalledThemesSection {
           'check',
         );
       } else {
-        this.importError = formatThemeInstallError(res, this.lang, this.ms().themeImportFailed);
+        this.importError = formatThemeInstallError(res, this.lang, yuyuUiCopy(this.lang).themeImportFailed);
       }
     } catch (err) {
-      this.importError = rpcFailureWords(err, this.lang, this.ms().themeImportFailed);
+      this.importError = rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).themeImportFailed);
     } finally {
       this.importBusy = false;
       this.syncMirror();

@@ -56,6 +56,7 @@ import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY, scaledFont } from '../theme/Typogr
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 // MARK: - 1. Native Document Viewer (`DocumentViewer.swift`)
 
@@ -512,7 +513,7 @@ export struct ArtifactSlidesViewer {
               } else {
                 Column() {
                   YuyuIcon({ icon: 'artifacts', iconSize: compact ? 14 : 28, tint: pal.muted });
-                  Text(slide.alt ?? slide.image ?? this.copy().imageFallback)
+                  Text(slide.alt ?? slide.image ?? yuyuUiCopy(this.language).imageFallback)
                     .fontSize(compact ? 5 : 12)
                     .fontColor(pal.muted)
                     .margin({ top: 4 })

@@ -7,12 +7,16 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { scaledFont } from '../theme/Typography';
-import { resolvePermissionOptionLabel } from '../yuyu/YuyuServerCopy';
+import { resolvePermissionOptionLabel, resolvePlanOptionLabel } from '../yuyu/YuyuServerCopy';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
   return resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
+}
+
+export function planOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
+  return resolvePlanOptionLabel(opt.optionId, opt.label, lang);
 }
 
 @Component

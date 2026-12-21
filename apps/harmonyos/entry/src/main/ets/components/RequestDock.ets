@@ -78,7 +78,7 @@ import { McpChangeDock, ProjectSettingsDock } from './McpChangeCards';
 import { RoutineChangeDock } from './RoutineChangeCards';
 import { SshAccessDock, SshExecDock, SshRolloutDock } from './SshSessionCards';
 import { TurnDots } from './TurnDots';
-import { permissionOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
+import { permissionOptionLabel, planOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
 
 interface DockActionSpec {
   id: string;
@@ -1145,7 +1145,7 @@ export struct RequestDock {
             if (planBuildOptions(this.current()!.entry!.permission!.options).length > 1) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(planBuildOptions(this.current()!.entry!.permission!.options), (opt: PermissionOption) => {
-                  Text(permissionOptionLabel(opt, this.lang))
+                  Text(planOptionLabel(opt, this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(this.planOptionId === opt.optionId ? FontWeight.Medium : FontWeight.Normal)
                     .fontColor(this.planOptionId === opt.optionId ? this.palette.control : this.palette.ink2)

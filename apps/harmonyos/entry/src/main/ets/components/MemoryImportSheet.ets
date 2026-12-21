@@ -27,6 +27,7 @@ import { memoryStateSuffix } from './MemoryProviderParts';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct MemoryImportSheet {
@@ -196,7 +197,7 @@ export struct MemoryImportSheet {
       this.onImported();
       this.onClose();
     } catch (err) {
-      this.errorText = rpcFailureWords(err, this.language, hostAdminStrings(this.language).importFailed);
+      this.errorText = rpcFailureWords(err, this.language, yuyuUiCopy(this.language).importFailed);
     } finally {
       this.importing = false;
     }

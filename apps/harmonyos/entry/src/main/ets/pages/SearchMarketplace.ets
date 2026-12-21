@@ -101,7 +101,9 @@ import {
   THEME_SELECTED_ID_KEY,
   themeStore,
 } from '../state/ThemeStore';
-import { parseHostThemes } from '../state/ThemesProtocol';
+import { formatThemeInstallError, parseHostThemes } from '../state/ThemesProtocol';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
   MarketplaceStrings,
   discoverSectionSubtitle,
@@ -840,10 +842,20 @@ export struct SearchMarketplace {
             'check',
           );
         } else if (res.error !== undefined) {
-          this.store.showToast(res.error, '', undefined, 'alert');
+          this.store.showToast(
+            formatThemeInstallError(res, this.strings.language, yuyuUiCopy(this.strings.language).themeImportFailed),
+            '',
+            undefined,
+            'alert',
+          );
         }
       } catch (err) {
-        this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+        this.store.showToast(
+          rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).themeImportFailed),
+          '',
+          undefined,
+          'alert',
+        );
       } finally {
         this.oneTapInstallingId = '';
       }
@@ -1114,7 +1126,12 @@ export struct SearchMarketplace {
           'check',
         );
       } else if (res.error !== undefined) {
-        this.store.showToast(res.error, '', undefined, 'alert');
+        this.store.showToast(
+          formatThemeInstallError(res, this.strings.language, yuyuUiCopy(this.strings.language).themeImportFailed),
+          '',
+          undefined,
+          'alert',
+        );
       }
     } finally {
       this.themeConflictBusy = false;
@@ -1916,21 +1933,21 @@ export struct SearchMarketplace {
   // MARK: - Rebuilt Installed Space (matching m-hos-installed.png, m-hos-add.png, i5-empty.png)
 
   private attentionTagText(item: MarketplaceInstalledItem): string {
-    const ms = this.ms();
+    const yc = yuyuUiCopy(this.strings.language);
     switch (item.attentionKind) {
-      case 'sign_in_expired': return ms.attentionSignInExpired;
-      case 'connection_error': return ms.attentionConnectionError;
+      case 'sign_in_expired': return yc.attentionSignInExpired;
+      case 'connection_error': return yc.attentionConnectionError;
       case 'tools_changed': {
         const count = item.changedToolsCount ?? 1;
         return count === 1
-          ? ms.attentionToolsChangedOne
-          : ms.attentionToolsChangedMany.replace('{n}', String(count));
+          ? yc.attentionToolsChangedOne
+          : yc.attentionToolsChangedMany.replace('{n}', String(count));
       }
-      case 'found_elsewhere': return ms.attentionFoundElsewhere;
-      case 'script_disabled': return ms.attentionScriptDisabled;
-      case 'needs_setup': return ms.attentionNeedsSetup;
-      case 'update_needs_approval': return ms.attentionUpdateNeedsApproval;
-      case 'needs_approval': return ms.attentionNeedsApproval;
+      case 'found_elsewhere': return yc.attentionFoundElsewhere;
+      case 'script_disabled': return yc.attentionScriptDisabled;
+      case 'needs_setup': return yc.attentionNeedsSetup;
+      case 'update_needs_approval': return yc.attentionUpdateNeedsApproval;
+      case 'needs_approval': return yc.attentionNeedsApproval;
       default: break;
     }
     const raw = item.attentionReason ?? item.statusDetail ?? '';

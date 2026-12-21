@@ -120,8 +120,6 @@ export interface ArtifactCopy {
   couldNotCompleteChange: string;
   shareEllipsis: string;
   deleteSelectedBody: string;
-  versionNumber: string;
-  imageFallback: string;
 }
 
 const EN: ArtifactCopy = {
@@ -240,8 +238,6 @@ const EN: ArtifactCopy = {
   couldNotCompleteChange: 'The computer could not complete the change',
   shareEllipsis: 'Share…',
   deleteSelectedBody: 'They move to Recently deleted and stay there for 30 days before being removed for good.',
-  versionNumber: 'Version {n}',
-  imageFallback: 'Image',
 };
 
 const ZH: ArtifactCopy = {
@@ -360,8 +356,6 @@ const ZH: ArtifactCopy = {
   couldNotCompleteChange: '电脑未能完成操作',
   shareEllipsis: '分享…',
   deleteSelectedBody: '它们将移至最近删除并保留 30 天，之后将被永久移除。',
-  versionNumber: '第 {n} 版',
-  imageFallback: '图片',
 };
 
 export function artifactCopy(language: AppLanguage): ArtifactCopy {

@@ -25,6 +25,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { sharingErrorWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
@@ -408,7 +409,7 @@ export struct ArtifactVersionsSheet {
 
                 Column({ space: 2 }) {
                   Row({ space: 6 }) {
-                    Text(v.note ?? this.copy().versionNumber.replace('{n}', String(v.version)))
+                    Text(v.note ?? yuyuUiCopy(this.language).versionNumber.replace('{n}', String(v.version)))
                       .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                     if (v.version === this.headVersion) {

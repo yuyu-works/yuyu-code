@@ -17,6 +17,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DiffBlock } from './DiffBlock';
 import { YuyuIcon } from './YuyuIcon';
@@ -81,7 +82,7 @@ export struct ApprovalCard {
 
   private headingText(): string {
     const s = requestStrings(this.strings.language);
-    const agent = this.agentName.length > 0 ? this.agentName : (this.agentId.length > 0 ? this.agentId : 'Agent');
+    const agent = this.agentName.length > 0 ? this.agentName : (this.agentId.length > 0 ? this.agentId : yuyuUiCopy(this.strings.language).agentFallback);
     return s.wantsTo.replace('{agent}', agent).replace('{what}', this.wantsVerb());
   }
 

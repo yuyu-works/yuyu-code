@@ -20,6 +20,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings';
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 
@@ -212,7 +213,7 @@ export function openRequestHeadline(
     }
     case 'genui': {
       const title = req.entry?.genUi?.title ?? '';
-      return title.length > 0 ? title : s.genUiFallbackTitle;
+      return title.length > 0 ? title : yuyuUiCopy(lang).genUiFallbackTitle;
     }
     case 'decision': {
       const d = decisionEntryOf(req.entry);

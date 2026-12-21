@@ -61,6 +61,7 @@ import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
 import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 function buildUnifiedDiff(result: GitFileDiffResult): DiffFile {
   const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
@@ -1033,7 +1034,7 @@ export struct SessionPanelSheet {
                   .fontSize(scaledFont(16, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette.ink);
-                Text(sessionStrings(this.strings.language).tokensLabel)
+                Text(yuyuUiCopy(this.strings.language).tokensLabel)
                   .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
               }
@@ -1082,7 +1083,7 @@ export struct SessionPanelSheet {
 
                   Row({ space: 12 }) {
                     if ((req.input ?? 0) + (req.cacheRead ?? 0) > 0) {
-                      Text(sessionStrings(this.strings.language).tokensInputShort.replace(
+                      Text(yuyuUiCopy(this.strings.language).tokensInputShort.replace(
                         '{count}',
                         UsageFormat.count((req.input ?? 0) + (req.cacheRead ?? 0) + (req.cacheWrite ?? 0), this.strings.language),
                       ))
@@ -1090,7 +1091,7 @@ export struct SessionPanelSheet {
                         .fontColor(this.palette.ink3);
                     }
                     if ((req.output ?? 0) > 0) {
-                      Text(sessionStrings(this.strings.language).tokensOutputShort.replace(
+                      Text(yuyuUiCopy(this.strings.language).tokensOutputShort.replace(
                         '{count}',
                         UsageFormat.count(req.output ?? 0, this.strings.language),
                       ))
@@ -1270,7 +1271,7 @@ export struct PullRequestPreviewSheet {
           }
 
           if (this.detail.checksState !== 'none') {
-            Text(sessionStrings(this.strings.language).prChecksSummary
+            Text(yuyuUiCopy(this.strings.language).prChecksSummary
               .replace('{passed}', String(this.detail.checksPassed))
               .replace('{failed}', String(this.detail.checksFailed))
               .replace('{pending}', String(this.detail.checksPending)))

@@ -16,6 +16,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct HostGeneralSettingsPage {
@@ -258,7 +259,7 @@ export struct HostGeneralSettingsPage {
                     Text(hostAdminStrings(this.strings.language).generalIdleRelease)
                       .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
                     if (this.idleState !== null) {
-                      Text(hostAdminStrings(this.strings.language).generalIdleReleaseSummary
+                      Text(yuyuUiCopy(this.strings.language).generalIdleReleaseSummary
                         .replace('{live}', String(this.idleState.liveCount))
                         .replace('{released}', String(this.idleState.releasedCount))
                         .replace('{minutes}', String(this.idleState.minutes)))

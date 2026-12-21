@@ -24,6 +24,7 @@ import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -727,7 +728,7 @@ export struct GenUiCard {
   }
 
   private displayTitle(): string {
-    return this.entry.title.length > 0 ? this.entry.title : requestStrings(this.lang).genUiFallbackTitle;
+    return this.entry.title.length > 0 ? this.entry.title : yuyuUiCopy(this.lang).genUiFallbackTitle;
   }
 
   private settledLineText(): string {

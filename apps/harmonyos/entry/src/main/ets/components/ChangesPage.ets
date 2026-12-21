@@ -41,6 +41,7 @@ import {
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 function buildMultiHunkDiff(result: GitFileDiffResult): DiffFile {
   const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
@@ -780,7 +781,7 @@ export struct ChangesPage {
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
                   YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
                 }.width('100%').alignItems(VerticalAlign.Center);
-                Text(`${pullRequestStateLabel(this.pr.state, this.language)} · ${this.copy().prChecksSummary
+                Text(`${pullRequestStateLabel(this.pr.state, this.language)} · ${yuyuUiCopy(this.language).prChecksCompact
                   .replace('{passed}', String(this.pr.checks.passed))
                   .replace('{failed}', String(this.pr.checks.failed))}`)
                   .fontSize(12).fontColor(this.palette.ink3);

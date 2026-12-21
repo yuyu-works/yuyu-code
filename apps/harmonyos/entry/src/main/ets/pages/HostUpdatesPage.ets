@@ -23,6 +23,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct HostUpdatesPage {
@@ -220,7 +221,7 @@ export struct HostUpdatesPage {
                     }
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'error') {
-                  Text(this.status()!.errorMessage ?? hostAdminStrings(this.strings.language).updateFailed)
+                  Text(this.status()!.errorMessage ?? yuyuUiCopy(this.strings.language).updateFailed)
                     .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
                 } else {
                   Text(hostAdminStrings(this.strings.language).updateUpToDate)

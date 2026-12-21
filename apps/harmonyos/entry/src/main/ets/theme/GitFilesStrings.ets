@@ -128,7 +128,6 @@ export interface GitFilesCopy {
   expandCommitFiles: string;
   collapseCommitFiles: string;
   viewFullCommit: string;
-  prChecksSummary: string;
 }
 
 const EN: GitFilesCopy = {
@@ -254,7 +253,6 @@ const EN: GitFilesCopy = {
   expandCommitFiles: 'Show files',
   collapseCommitFiles: 'Hide files',
   viewFullCommit: 'View commit',
-  prChecksSummary: '{passed} passed / {failed} failed',
 };
 
 const ZH: GitFilesCopy = {
@@ -380,7 +378,6 @@ const ZH: GitFilesCopy = {
   expandCommitFiles: '展开文件',
   collapseCommitFiles: '收起文件',
   viewFullCommit: '查看提交',
-  prChecksSummary: '{passed} 项通过 / {failed} 项失败',
 };
 
 export function gitFilesCopy(language: AppLanguage): GitFilesCopy {

@@ -27,6 +27,7 @@ import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { formatSharingFailure, sharingErrorWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct HostSharingSettingsPage {
@@ -54,7 +55,11 @@ export struct HostSharingSettingsPage {
     try {
       await this.store.loadHostSharingStatus(this.hostId);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).olderHostNotice;
+      this.errorText = sharingErrorWords(
+        err,
+        this.strings.language,
+        hostAdminStrings(this.strings.language).olderHostNotice,
+      );
     } finally {
       this.loading = false;
     }
@@ -88,14 +93,14 @@ export struct HostSharingSettingsPage {
           res.failedReason,
           res.failedMessage,
           this.strings.language,
-          hostAdminStrings(this.strings.language).connectionFailed,
+          yuyuUiCopy(this.strings.language).connectionFailed,
         );
       }
     } catch (err) {
       this.errorText = sharingErrorWords(
         err,
         this.strings.language,
-        hostAdminStrings(this.strings.language).connectionFailed,
+        yuyuUiCopy(this.strings.language).connectionFailed,
       );
     } finally {
       this.busy = false;

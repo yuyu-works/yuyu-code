@@ -33,10 +33,12 @@ import {
   mcpBackupSummaryText,
   modelRequestStatusLabel,
   resolvePermissionOptionLabel,
+  resolvePlanOptionLabel,
   rpcFailureWords,
   sharingErrorWords,
   sharingFailureCodeText,
 } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
 function readEts(relPath) {
   return readFileSync(new URL(`../main/ets/${relPath}`, import.meta.url), 'utf8');
@@ -173,8 +175,14 @@ test('H-02: buildInstalledSummary emits structured attentionKind for all 8 insta
 
   const searchPage = readEts('pages/SearchMarketplace.ets');
   assert.match(searchPage, /private attentionTagText\(item: MarketplaceInstalledItem\): string/);
-  assert.match(searchPage, /case 'sign_in_expired': return ms\.attentionSignInExpired;/);
-  assert.match(searchPage, /case 'needs_approval': return ms\.attentionNeedsApproval;/);
+  assert.match(searchPage, /case 'sign_in_expired': return yc\.attentionSignInExpired;/);
+  assert.match(searchPage, /case 'needs_approval': return yc\.attentionNeedsApproval;/);
+  assert.match(searchPage, /formatThemeInstallError\(res, this\.strings\.language/);
+  assert.match(searchPage, /rpcFailureWords\(err, this\.strings\.language/);
+
+  const itemPage = readEts('pages/MarketplaceItemPage.ets');
+  assert.match(itemPage, /formatThemeInstallError\(res, this\.lang/);
+  assert.match(itemPage, /rpcFailureWords\(err, this\.lang/);
 });
 
 test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded English literals', () => {
@@ -208,15 +216,19 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
 
   const changesPage = readEts('components/ChangesPage.ets');
   assert.match(changesPage, /pullRequestStateLabel\(this\.pr\.state, this\.language\)/);
-  assert.match(changesPage, /this\.copy\(\)\.prChecksSummary/);
+  assert.match(changesPage, /yuyuUiCopy\(this\.language\)\.prChecksCompact/);
+
+  const gitSheets = readEts('components/GitSheets.ets');
+  assert.ok(!gitSheets.includes('this.pr.state.toUpperCase()'));
+  assert.match(gitSheets, /pullRequestStateLabel\(this\.pr\.state, this\.language\)/);
 
   const panelSheets = readEts('components/SessionPanelSheets.ets');
   assert.ok(!panelSheets.includes("Text('Tokens')"));
   assert.ok(!panelSheets.includes("|| 'Model'"));
   assert.match(panelSheets, /modelRequestStatusLabel\(req\.status, this\.strings\.language\)/);
-  assert.match(panelSheets, /tokensInputShort/);
-  assert.match(panelSheets, /tokensOutputShort/);
-  assert.match(panelSheets, /prChecksSummary/);
+  assert.match(panelSheets, /yuyuUiCopy\(this\.strings\.language\)\.tokensInputShort/);
+  assert.match(panelSheets, /yuyuUiCopy\(this\.strings\.language\)\.tokensOutputShort/);
+  assert.match(panelSheets, /yuyuUiCopy\(this\.strings\.language\)\.prChecksSummary/);
 
   const botAddRes = readEts('components/BotAddResourceSheet.ets');
   assert.ok(!botAddRes.includes("Text('PROD')"));
@@ -224,14 +236,14 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
 
   const botChan = readEts('components/BotChannelConfigSheet.ets');
   assert.ok(!botChan.includes("placeholder: 'e.g. yuyu-works/yuyu-code'"));
-  assert.match(botChan, /botStrings\(this\.lang\)\.scopePlaceholder/);
+  assert.match(botChan, /yuyuUiCopy\(this\.lang\)\.scopePlaceholder/);
 
   const hostGen = readEts('pages/HostGeneralSettingsPage.ets');
-  assert.match(hostGen, /generalIdleReleaseSummary/);
+  assert.match(hostGen, /yuyuUiCopy\(this\.strings\.language\)\.generalIdleReleaseSummary/);
 
   const providersPage = readEts('pages/ModelProvidersPage.ets');
   assert.ok(!providersPage.includes("|| 'Ctx'"));
-  assert.match(providersPage, /providerContextShort/);
+  assert.match(providersPage, /yuyuUiCopy\(this\.lang\)\.providerContextShort/);
 
   const mcpTerm = readEts('components/McpTerminalSheet.ets');
   assert.ok(!mcpTerm.includes('servers`)'));
@@ -239,8 +251,12 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
 
   const artSheets = readEts('components/ArtifactSheets.ets');
   assert.ok(!artSheets.includes('`Version ${v.version}`'));
-  assert.match(artSheets, /this\.copy\(\)\.versionNumber/);
+  assert.match(artSheets, /yuyuUiCopy\(this\.language\)\.versionNumber/);
   assert.match(artSheets, /sharingErrorWords\(/);
+
+  const sharingPage = readEts('pages/HostSharingSettingsPage.ets');
+  assert.ok(!sharingPage.includes('err instanceof Error ? err.message'));
+  assert.match(sharingPage, /sharingErrorWords\(/);
 
   const welcome = readEts('pages/WelcomeView.ets');
   assert.ok(!welcome.includes("placeholder: 'K7M9-P4X2 / https://code.anzhiyu.com/pair#...'"));
@@ -252,16 +268,24 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
 
   const homeTabs = readEts('pages/HomeSessionsTab.ets');
   assert.ok(!homeTabs.includes("?? 'Plan'"));
-  assert.match(homeTabs, /ps\.planFallback/);
+  assert.match(homeTabs, /yuyuUiCopy\(this\.lang\(\)\)\.planFallback/);
 
   const nativeViewers = readEts('components/ArtifactNativeViewers.ets');
   assert.ok(!nativeViewers.includes("?? 'Image'"));
-  assert.match(nativeViewers, /this\.copy\(\)\.imageFallback/);
+  assert.match(nativeViewers, /yuyuUiCopy\(this\.language\)\.imageFallback/);
 
   const accessCards = readEts('components/AccessRequestCards.ets');
   assert.ok(!accessCards.includes("'Agent'"));
   const sysCards = readEts('components/SystemRequestCards.ets');
   assert.ok(!sysCards.includes("'Agent'"));
+  const approvalCard = readEts('components/ApprovalCard.ets');
+  assert.ok(!approvalCard.includes("'Agent'"));
+  assert.match(approvalCard, /yuyuUiCopy\(this\.strings\.language\)\.agentFallback/);
+
+  const planCard = readEts('components/PlanApprovalCard.ets');
+  assert.match(planCard, /planOptionLabel\(opt, this\.strings\.language\)/);
+  const reqDock = readEts('components/RequestDock.ets');
+  assert.match(reqDock, /planOptionLabel\(opt, this\.lang\)/);
 });
 
 test('H-06: parseBotRoutines preserves structured schedule and formatBotRoutineScheduleText localizes it', () => {
@@ -448,6 +472,53 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   assert.equal(strZh.get('ovModeInbox'), '收件箱');
   assert.equal(strZh.get('ovModeFlow'), '流程');
   assert.equal(strZh.get('ovModeTimeline'), '时间线');
+
+  // Verify all 21 zh-CN overrides are registered in tools/yuyu/harmonyos-strings.mjs OWN_BY_KEY
+  // so upstream syncs preserve them, and Yuyu-only UI copy lives in YuyuUiCopy.ts (outside TABLES).
+  const brandScript = readFileSync(
+    new URL('../../../../../tools/yuyu/harmonyos-strings.mjs', import.meta.url),
+    'utf8',
+  );
+  const expectedOwnKeys = [
+    'entry/src/main/ets/theme/BotStrings.ets:zh:agentLabel',
+    'entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder',
+    'entry/src/main/ets/theme/BotV2Strings.ets:zh:roleDeliveryFooter',
+    'entry/src/main/ets/theme/BotV2Strings.ets:zh:folderPathPlaceholder',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:pageTitle',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:searchDiscoverPlaceholder',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:catSkills',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:catWorkflows',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:addFolderPathPlaceholder',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:importAllSubtitle',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:importAllSkillsGroup',
+    'entry/src/main/ets/theme/MarketplaceStrings.ets:zh:youEditHandlePlaceholder',
+    'entry/src/main/ets/theme/ProjectStrings.ets:zh:worktreesTitle',
+    'entry/src/main/ets/theme/ProjectStrings.ets:zh:agentFilter',
+    'entry/src/main/ets/theme/ProjectStrings.ets:zh:allAgentsCount',
+    'entry/src/main/ets/theme/RoutineStrings.ets:zh:fieldAgent',
+    'entry/src/main/ets/theme/SshSessionStrings.ets:zh:prodBadge',
+    'entry/src/main/ets/theme/Strings.ets:zh:ovModeInbox',
+    'entry/src/main/ets/theme/Strings.ets:zh:ovModeFlow',
+    'entry/src/main/ets/theme/Strings.ets:zh:ovModeTimeline',
+    'entry/src/main/ets/theme/WorkflowStrings.ets:zh:worktreeChipNew',
+  ];
+  for (const ownKey of expectedOwnKeys) {
+    assert.ok(brandScript.includes(ownKey), `missing OWN_BY_KEY entry for ${ownKey}`);
+  }
+
+  const enOwn = yuyuUiCopy('en');
+  const zhOwn = yuyuUiCopy('zh-CN');
+  assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
+  assert.equal(Object.keys(enOwn).length, 50);
+  for (const key of Object.keys(enOwn)) {
+    const enVal = enOwn[key];
+    const zhVal = zhOwn[key];
+    assert.ok(enVal.length > 0 && zhVal.length > 0, `empty YuyuUiCopy value for ${key}`);
+    const enTokens = [...enVal.matchAll(/\{[a-zA-Z0-9_]+\}/g)].map((m) => m[0]).sort();
+    const zhTokens = [...zhVal.matchAll(/\{[a-zA-Z0-9_]+\}/g)].map((m) => m[0]).sort();
+    assert.deepEqual(zhTokens, enTokens, `placeholder mismatch in YuyuUiCopy.${key}`);
+    assert.match(zhVal, /[\u4e00-\u9fff]/, `missing Chinese characters in YuyuUiCopy.${key}: ${zhVal}`);
+  }
 });
 
 test('S-02: LiveSessions preserves notice metadata and turn_failed title re-localizes cleanly', () => {
@@ -526,7 +597,22 @@ test('S-05: fixed permission option IDs localize in zh-CN/en while dynamic & unk
     assert.equal(resolvePermissionOptionLabel(id, kind, raw, 'en'), expectedEn, `EN failed for ${id}`);
     assert.equal(resolvePermissionOptionLabel(id, kind, raw, 'zh-CN'), expectedZh, `ZH failed for ${id}`);
   }
-  // Dynamic network rule and unknown option preserve host text.
+  // Genuine cancelled kind takes precedence over cancel optionId.
+  assert.equal(resolvePermissionOptionLabel('cancel', 'cancelled', 'Cancel', 'en'), 'Cancel');
+  assert.equal(resolvePermissionOptionLabel('cancel', 'cancelled', 'Cancel', 'zh-CN'), '取消');
+  // Dynamic allow_always and reject_always rule options preserve host text.
+  assert.equal(
+    resolvePermissionOptionLabel('accept_execpolicy_amendment', 'allow_always', 'Always allow `git status`', 'zh-CN'),
+    'Always allow `git status`',
+  );
+  assert.equal(
+    resolvePermissionOptionLabel('apply_network_policy_amendment:0', 'allow_always', 'Always allow api.example.com', 'zh-CN'),
+    'Always allow api.example.com',
+  );
+  assert.equal(
+    resolvePermissionOptionLabel('allow-with-updates', 'allow_always', 'Allow and remember directory', 'zh-CN'),
+    'Allow and remember directory',
+  );
   assert.equal(
     resolvePermissionOptionLabel('apply_network_policy_amendment:0', 'reject_always', 'Always block api.example.com', 'zh-CN'),
     'Always block api.example.com',
@@ -535,6 +621,11 @@ test('S-05: fixed permission option IDs localize in zh-CN/en while dynamic & unk
     resolvePermissionOptionLabel('future_custom_id', 'future_kind', 'Custom Option', 'zh-CN'),
     'Custom Option',
   );
+  // Plan mode picker only maps known exit-plan-* IDs and preserves custom plan choices.
+  assert.equal(resolvePlanOptionLabel('exit-plan-auto', 'Auto', 'zh-CN'), '自动');
+  assert.equal(resolvePlanOptionLabel('exit-plan-accept-edits', 'Accept edits', 'zh-CN'), '接受编辑');
+  assert.equal(resolvePlanOptionLabel('exit-plan-default', 'Default', 'zh-CN'), '默认');
+  assert.equal(resolvePlanOptionLabel('custom-plan-mode', 'Review before edits', 'zh-CN'), 'Review before edits');
 });
 
 test('S-09: PR states, model request statuses, and MCP backup reasons localize with raw fallback', () => {
@@ -606,6 +697,14 @@ test('S-11: Page Sharing failure mapper covers all 17 codes + failed with Yuyu C
     formatSharingFailure('unknown_future_code', 'Server detail', 'zh-CN'),
     'Server detail',
   );
+  assert.equal(
+    formatSharingFailure('unknown_future_code', undefined, 'zh-CN', '连接失败'),
+    '连接失败',
+  );
+  assert.equal(
+    formatSharingFailure('unknown_future_code', undefined, 'zh-CN'),
+    'unknown_future_code',
+  );
   const hostErr = new HostCallError('sharing_failed', 'Raw English', 'storage_full');
   assert.match(sharingErrorWords(hostErr, 'zh-CN'), /云端存储已满/);
   assert.match(sharingErrorWords(hostErr, 'en'), /cloud storage is full/);
@@ -613,6 +712,7 @@ test('S-11: Page Sharing failure mapper covers all 17 codes + failed with Yuyu C
 
 test('S-12: rpcFailureWords maps known RPC codes and keeps custom server messages verbatim', () => {
   assert.match(rpcFailureWords(new Error('offline'), 'zh-CN', undefined, 'Studio Mac'), /未连接到 Studio Mac/);
+  assert.match(rpcFailureWords(new Error('Host is offline'), 'zh-CN'), /电脑已离线/);
   assert.match(rpcFailureWords(new Error('offline'), 'en', undefined, 'Studio Mac'), /Studio Mac isn't connected/);
   assert.match(formatRpcFailure('host_restarted', undefined, '', 'zh-CN', undefined, 'Studio Mac'), /连接已断开/);
   assert.match(formatRpcFailure('timeout', undefined, '', 'zh-CN'), /超时/);
@@ -622,6 +722,10 @@ test('S-12: rpcFailureWords maps known RPC codes and keeps custom server message
   assert.match(
     rpcFailureWords(new HostCallError('internal', 'Host request failed'), 'zh-CN', '保存失败'),
     /保存失败/,
+  );
+  assert.equal(
+    rpcFailureWords(new HostCallError('internal', 'Host request failed', 'some_reason'), 'zh-CN', '保存失败'),
+    '保存失败',
   );
   // Unknown / custom server messages pass through unchanged.
   assert.equal(

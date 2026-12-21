@@ -249,7 +249,6 @@ export interface OverviewStrings {
   resolvedDayYesterday: string;
   resolvedNotePrefix: string;
   resolvedViewSession: string;
-  requestFailed: string;
 }
 
 const OVERVIEW_EN: OverviewStrings = {
@@ -487,7 +486,6 @@ const OVERVIEW_EN: OverviewStrings = {
   resolvedDayYesterday: 'Yesterday',
   resolvedNotePrefix: 'Note: ',
   resolvedViewSession: 'Open session',
-  requestFailed: 'Request failed',
 };
 
 const OVERVIEW_ZH: OverviewStrings = {
@@ -725,7 +723,6 @@ const OVERVIEW_ZH: OverviewStrings = {
   resolvedDayYesterday: '昨天',
   resolvedNotePrefix: '附言：',
   resolvedViewSession: '查看会话',
-  requestFailed: '请求失败',
 };
 
 export function overviewStrings(lang: AppLanguage): OverviewStrings {

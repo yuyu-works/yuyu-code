@@ -82,6 +82,7 @@ import { QuestionCard } from '../components/QuestionCard';
 import { RequestDock } from '../components/RequestDock';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOptions {
   return {
@@ -466,7 +467,7 @@ export struct OverviewDetailPage {
       this.store.showToast(s.toastBotDeliveryDone, '', undefined, 'check-circle', 3);
       this.advanceAfterResolve(item.key);
     } catch (err) {
-      this.store.showToast(rpcFailureWords(err, this.lang, s.requestFailed, item.hostName));
+      this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName));
     } finally {
       this.submitting = false;
     }
@@ -514,7 +515,7 @@ export struct OverviewDetailPage {
       );
       this.advanceAfterResolve(item.key);
     } catch (err) {
-      this.store.showToast(rpcFailureWords(err, this.lang, s.requestFailed, item.hostName));
+      this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName));
     } finally {
       this.submitting = false;
     }
@@ -530,7 +531,7 @@ export struct OverviewDetailPage {
         this.store.showToast(s.toastMovedToEnd);
         this.advanceAfterResolve(item.key);
       } catch (err) {
-        this.store.showToast(rpcFailureWords(err, this.lang, s.requestFailed, item.hostName));
+        this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName));
       } finally {
         this.submitting = false;
       }

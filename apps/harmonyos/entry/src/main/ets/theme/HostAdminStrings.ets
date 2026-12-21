@@ -476,19 +476,6 @@ export interface HostAdminStrings {
   folderThisPc: string;
   folderMountedHint: string;
   folderNoDrives: string;
-  generalIdleReleaseSummary: string;
-  testFailed: string;
-  saveFailed: string;
-  removeFailed: string;
-  connectionFailed: string;
-  updateFailed: string;
-  reportBuildFailed: string;
-  reportSendFailed: string;
-  deleteFailed: string;
-  moveFailed: string;
-  saveKeyFailed: string;
-  addAgentFailed: string;
-  importFailed: string;
 }
 
 const EN: HostAdminStrings = {
@@ -952,19 +939,6 @@ const EN: HostAdminStrings = {
   folderThisPc: 'This PC',
   folderMountedHint: 'External volume — ensure the drive stays mounted.',
   folderNoDrives: 'No ready drives reported by this computer.',
-  generalIdleReleaseSummary: '{live} live · {released} released · {minutes}m',
-  testFailed: 'Test failed',
-  saveFailed: 'Save failed',
-  removeFailed: 'Failed to remove',
-  connectionFailed: 'Connection failed',
-  updateFailed: 'Update failed',
-  reportBuildFailed: 'Failed to prepare report',
-  reportSendFailed: 'Failed to send report',
-  deleteFailed: 'Delete failed',
-  moveFailed: 'Move failed',
-  saveKeyFailed: 'Failed to save key',
-  addAgentFailed: 'Failed to add agent',
-  importFailed: 'Import failed',
 };
 
 const ZH: HostAdminStrings = {
@@ -1428,19 +1402,6 @@ const ZH: HostAdminStrings = {
   folderThisPc: '此电脑',
   folderMountedHint: '外置磁盘卷 — 请确保磁盘保持挂载状态。',
   folderNoDrives: '此电脑未返回可用磁盘驱动器。',
-  generalIdleReleaseSummary: '{live} 个活跃 · {released} 个已释放 · {minutes} 分钟',
-  testFailed: '测试失败',
-  saveFailed: '保存失败',
-  removeFailed: '移除失败',
-  connectionFailed: '连接失败',
-  updateFailed: '更新失败',
-  reportBuildFailed: '准备问题报告失败',
-  reportSendFailed: '发送问题报告失败',
-  deleteFailed: '删除失败',
-  moveFailed: '移动失败',
-  saveKeyFailed: '保存密钥失败',
-  addAgentFailed: '添加智能体失败',
-  importFailed: '导入失败',
 };
 
 export function hostAdminStrings(language: AppLanguage): HostAdminStrings {

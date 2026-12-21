@@ -18,7 +18,7 @@ import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
-import { permissionOptionLabel, RequestChoiceMark, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
+import { planOptionLabel, RequestChoiceMark, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
 
 @Component
 export struct PlanApprovalCard {
@@ -372,7 +372,7 @@ export struct PlanApprovalCard {
                   palette: this.palette,
                 });
                 Column({ space: 2 }) {
-                  Text(permissionOptionLabel(opt, this.strings.language))
+                  Text(planOptionLabel(opt, this.strings.language))
                     .fontSize(scaledFont(14, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
