@@ -1,3 +1,4 @@
+import { template } from '@shared/message-templates'
 import { randomUUID as mcpId } from 'node:crypto'
 import { githubReferenceOf } from '@shared/git'
 import type {
@@ -470,7 +471,7 @@ import { LoadMonitor } from './load/monitor'
 import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
-import { PortHub, type Handlers, type RequestContext } from './rpc'
+import { marketRequestLocale, PortHub, type Handlers, type RequestContext } from './rpc'
 import {
   Attachments,
   materializeStepAttachment,
@@ -504,7 +505,7 @@ import {
   type FinalStepOutcome,
 } from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
-import type { RoutineSessionHooksRef } from './routines/hooks'
+import { routineAccessRevokedNotice, type RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
 import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
@@ -4166,6 +4167,8 @@ export class AgentHost {
               sessionId,
               kind,
               ...(agentId ? { agentId } : {}),
+              ...(meta?.titleTemplate ? { titleTemplate: meta.titleTemplate } : {}),
+              ...(meta?.bodyTemplate ? { bodyTemplate: meta.bodyTemplate } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               title,
@@ -4209,7 +4212,11 @@ export class AgentHost {
           if (params.worktree || params.bot) await this.env.ready()
           return this.sessions.createRun(params)
         },
-        cancel: (sessionId) => this.sessions.cancel(sessionId),
+        cancel: async (sessionId, routineAccessRevoked) => {
+          if (!routineAccessRevoked) return this.sessions.cancel(sessionId)
+          await this.sessions.stopFromTool(sessionId).catch(() => this.sessions.cancel(sessionId))
+        },
+        addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         summary: (sessionId) =>
@@ -4226,6 +4233,7 @@ export class AgentHost {
       bots: {
         resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
         prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
+        stopRevokedWork: (id, skip) => this.bots.stopRevokedRoutineWork(id, skip),
         recordRun: (params) => this.bots.recordRoutineRun(params),
         notifyRunEnded: (botId, routine, run) =>
           this.bots.notifyRoutineRunEnded(botId, routine, run),
@@ -4241,21 +4249,33 @@ export class AgentHost {
         removed: (routineId) => this.broadcast({ type: 'routine.removed', routineId }),
         run: (run) => this.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
-        attention: (kind, sessionId, title, body) =>
+        attention: (kind, sessionId, title, body, templates) =>
           this.attend({
             type: 'host:attention',
             sessionId,
             kind,
             title,
             body,
+            ...templates,
             front: this.front(sessionId),
           }),
-        paused: (agentId, title, body) =>
-          this.attend({ type: 'host:attention', kind: 'routine-paused', agentId, title, body }),
+        paused: (agentId, title, body, templates) =>
+          this.attend({
+            type: 'host:attention',
+            kind: 'routine-paused',
+            agentId,
+            title,
+            body,
+            ...templates,
+          }),
       },
     })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      allowsFullRoutineDispatch: (sessionId, botId) =>
+        this.routines.allowsFullBotDispatch(sessionId, botId),
+      allowsFullRoutineWork: (routineId, botId, child) =>
+        this.routines.allowsFullBotWork(routineId, botId, child),
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       hostName: () => this.localHostName(),
@@ -5457,20 +5477,27 @@ export class AgentHost {
     const steps = [...task.steps].reverse()
     const step = steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
-    const title =
+    const titleKey =
       kind === 'needs-you'
-        ? t('tasks.needsYou', { title: task.title })
+        ? 'tasks.needsYou'
         : task.status === 'cancelled'
-          ? t('tasks.cancelled', { title: task.title })
+          ? 'tasks.cancelled'
           : task.end === 'done'
-            ? t('tasks.done', { title: task.title })
-            : t('tasks.dropped', { title: task.title })
-    const body =
-      kind === 'needs-you'
-        ? t('tasks.needsYouBody', { step: step?.name ?? '', workflow: task.workflowName })
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+            ? 'tasks.done'
+            : 'tasks.dropped'
+    const titleParams = { title: task.title }
+    const bodyKey = kind === 'needs-you' ? 'tasks.needsYouBody' : 'tasks.endedBody'
+    const bodyParams = {
+      step: step?.name ?? '',
+      workflow: task.workflowName,
+      steps: task.steps.length,
+    }
+    const title = t(titleKey, titleParams)
+    const body = t(bodyKey, bodyParams)
     this.attend({
       type: 'host:attention',
+      titleTemplate: template(titleKey, titleParams),
+      bodyTemplate: template(bodyKey, bodyParams),
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
       taskId: task.id,
       title,
@@ -6227,7 +6254,12 @@ export class AgentHost {
     const callId = this.nextMarketCall++
     return new Promise<MarketCallAnswer>((resolve) => {
       this.marketCalls.set(callId, resolve)
-      this.options.send({ type: 'host:market-call', callId, call })
+      const locale = marketRequestLocale()
+      this.options.send({
+        type: 'host:market-call',
+        callId,
+        call: locale ? { ...call, locale } : call,
+      })
     }).then((answer) => {
       if ('error' in answer) throw new MarketCallError(answer.error)
       return answer.result as MarketResults[K]
@@ -11307,7 +11339,7 @@ export class AgentHost {
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },
-      'sessions.toolStop': async ({ sessionId, cascade }) => {
+      'sessions.toolStop': async ({ sessionId, cascade, routineAccessRevoked }) => {
         const effectiveCascade = cascade !== false
         const stopId = this.bots.beginSessionStop({
           callerSessionId: '',
@@ -11329,6 +11361,10 @@ export class AgentHost {
           sessionIds: [sessionId, ...outcome.stoppedSessions.map((item) => item.id)],
           cascade: effectiveCascade,
         })
+        if (routineAccessRevoked && sessions.botRefOf(sessionId)?.sourceKind === 'routine') {
+          sessions.dismissInterrupted(sessionId)
+          await sessions.addBotNotice(sessionId, routineAccessRevokedNotice())
+        }
         return outcome
       },
       'sessions.toolArchive': ({ sessionId, subSessions }) =>

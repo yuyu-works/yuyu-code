@@ -859,6 +859,13 @@ export interface BotManagedProjectsSummary {
   isAny: boolean;
 }
 
+export interface BotRoutineSchedule {
+  every: string;
+  hours?: number;
+  hour?: number;
+  minute?: number;
+}
+
 export interface BotRoutineSummary {
   id: string;
   hostId: string;
@@ -868,6 +875,7 @@ export interface BotRoutineSummary {
   botId?: string;
   projectPath?: string;
   scheduleSummary: string;
+  schedule?: BotRoutineSchedule;
 }
 
 export interface BotRef {

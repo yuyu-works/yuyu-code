@@ -6,6 +6,7 @@
 // trip report, sent once it is over.
 
 import { AccountApi } from '@shared/account-api'
+import { SPONSOR_NODES } from '@shared/yuyu/features'
 import type {
   ClientRelayNodes,
   ClientRelayOfficialNode,
@@ -21,6 +22,7 @@ import {
   hostOwnRelays,
   parseAccountRelayGroups,
   parseRelayInfo,
+  regionsPath,
   relayInfoPath,
   relayTokenGroups,
   reportsPath,
@@ -33,19 +35,26 @@ import {
 import type { RelayAttempt, RelayEndpoint } from '@shared/remote/relay-device'
 import {
   REGIONS_CHANNEL_FEATURE,
+  SPONSOR_HANDICAP_MS,
   parseRelayOwn,
   parseRelayPreference,
   parseRelayRegions,
   regionGroupOf,
   serializeRelayPreference,
   sortOfficialRelayNodes,
+  type ListedRegion,
   type RelayOwnEntry,
   type RelayPreferMessage,
   type RelayPreference,
   type RelayRegionsMessage,
 } from '@shared/remote/relay-regions'
 import { RelayStats, parseRelayStats } from '@shared/remote/relay-report'
-import { DeviceRegions, RegionSource, RegionTimes } from '@shared/remote/region-source'
+import {
+  DeviceRegions,
+  RegionSource,
+  RegionTimes,
+  SponsorSource,
+} from '@shared/remote/region-source'
 import type { HostLink } from '@shared/remote/link'
 import { HOSTED_STORE, run } from '../storage'
 import type { HostedAccount } from './account'
@@ -102,6 +111,7 @@ function saveStoredPreference(
 
 export class HostedRelay {
   readonly source: RegionSource
+  readonly sponsors: SponsorSource | null
   readonly times: RegionTimes
   readonly devices: DeviceRegions
   private stats: RelayStats | null = null
@@ -109,6 +119,7 @@ export class HostedRelay {
   private featuresAt = -Infinity
   private relay: { token: string; expiresAt: number; relayGroups?: RelayGroup[] } | null = null
   private relayAccountId: string | null | undefined = undefined
+  private poolAccountId: string | null | undefined = undefined
   private relayOnly = false
   private readonly api: AccountApi
   private readonly links = new Map<string, HostLink>()
@@ -127,21 +138,37 @@ export class HostedRelay {
     storage: Pick<Storage, 'getItem' | 'setItem'> | null = defaultStorage(),
   ) {
     this.storage = storage
+    this.poolAccountId = account.accountId
     this.api = new AccountApi(accountUrl, (url, init) => fetch(url, init))
+    this.sponsors = SPONSOR_NODES ? new SponsorSource({ main, keys }) : null
     this.source = new RegionSource({
+      ...(this.sponsors ? { sponsors: this.sponsors } : {}),
       main,
       keys,
-      // The browser revalidates with the ETag itself, which a header of the page's own would
-      // turn into a preflight.
-      fetchList: async (url) => {
+      // The main relay alone hears who asks, to order the list for the account's plan.
+      fetchList: async (url, etag) => {
+        const accountId = this.account.accountId
+        const relayToken =
+          url === `${this.main}${regionsPath()}` && this.relayOnly
+            ? (this.relay?.token ?? null)
+            : null
+        const headers: Record<string, string> = {}
+        if (relayToken) headers.authorization = `Bearer ${relayToken}`
+        if (etag) headers['if-none-match'] = etag
         const response = await fetch(url, {
-          cache: 'no-cache',
+          cache: relayToken ? 'no-store' : 'no-cache',
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         })
         return {
           status: response.status,
           etag: response.headers.get('etag'),
           body: await response.json().catch(() => null),
+          personalized: () =>
+            this.relayOnly &&
+            relayToken !== null &&
+            relayToken === this.relay?.token &&
+            accountId === this.account.accountId,
         }
       },
       changed: () => {
@@ -150,6 +177,12 @@ export class HostedRelay {
         this.notify()
       },
       log: (level, message) => console[level](message),
+    })
+    this.account.onChanged?.((status) => {
+      const nextAccountId = status.state === 'signed-in' ? status.account.id : null
+      if (status.state === 'signed-out' || nextAccountId !== this.poolAccountId) {
+        this.resetAccountRelay(nextAccountId)
+      }
     })
     this.times = new RegionTimes({
       ping: async (_region, url) => {
@@ -182,6 +215,7 @@ export class HostedRelay {
       save: (state) => void run('readwrite', (store) => store.put(state, STATS), HOSTED_STORE),
     })
     await this.readFeatures()
+    if (this.features?.includes(RELAY_TOKENS_FEATURE)) await this.token()
     if (this.features?.includes(REGIONS_FEATURE)) this.source.start()
     setInterval(() => {
       void this.readFeatures()
@@ -216,6 +250,7 @@ export class HostedRelay {
   /** Re-probes latency across all usable official regions and known non-pinned own relays. */
   async refreshSpeeds(): Promise<void> {
     if (this.features === null) await this.readFeatures()
+    if (this.features?.includes(RELAY_TOKENS_FEATURE) && !this.relayOnly) await this.token()
     if (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null) {
       this.source.start()
       await this.source.refresh()
@@ -303,19 +338,39 @@ export class HostedRelay {
       : null
   }
 
+  /** Pro routing pool for a verified sponsor node from this account's signed view. */
+  proPool(url: string): ListedRegion['proPool'] {
+    return this.sponsors?.proPool(url)
+  }
+
+  /** Whether `url` is a verified sponsor node. */
+  isSponsor(url: string): boolean {
+    return this.source.regionByUrl(url)?.operator === 'sponsor'
+  }
+
+  private resetAccountRelay(nextAccountId: string | null | undefined): void {
+    this.poolAccountId = nextAccountId
+    this.relay = null
+    this.relayAccountId = undefined
+    this.relayOnly = false
+    if (this.sponsors) {
+      const hadPool = this.sponsors.list?.regions.some((region) => region.proPool !== undefined)
+      this.sponsors.clearPoolPreference()
+      this.sponsors.needsPoolRefresh = true
+      if (hadPool) this.notify()
+    }
+  }
+
   /** What the relays get: the relay token once the main relay takes them, else the access token. */
   async token(): Promise<string | null> {
     const access = await this.account.accessToken()
     if (!access) {
-      this.relay = null
-      this.relayAccountId = undefined
-      this.relayOnly = false
+      this.resetAccountRelay(null)
       return null
     }
     const accountId = this.account.accountId
-    if (this.relay && this.relayAccountId !== accountId) {
-      this.relay = null
-      this.relayAccountId = undefined
+    if (accountId !== this.poolAccountId || (this.relay && this.relayAccountId !== accountId)) {
+      this.resetAccountRelay(accountId)
     }
     await this.readFeatures()
     if (!this.features?.includes(RELAY_TOKENS_FEATURE)) {
@@ -323,17 +378,18 @@ export class HostedRelay {
       return access
     }
     const now = Date.now()
+    const hadRelay = this.relay !== null
     if (!this.relay || this.relay.expiresAt - now < RENEW_MS) {
       try {
         const fetched = await this.api.relayToken(access)
         if (this.account.accountId !== accountId) {
-          this.relay = null
-          this.relayAccountId = undefined
-          this.relayOnly = false
+          this.resetAccountRelay(this.account.accountId)
           return null
         }
         this.relay = fetched
         this.relayAccountId = accountId
+        this.poolAccountId = accountId
+        if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
         const groups =
           parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
         if (groups) {
@@ -375,6 +431,25 @@ export class HostedRelay {
             : 'community'
       return activeGroups.includes(resolvedGroup === 'official' ? 'official' : 'community')
     }
+    const poolOf = (url: string): ListedRegion['proPool'] => this.proPool(url)
+    const isSponsorUrl = (url: string, operator?: 'sponsor'): boolean =>
+      operator === 'sponsor' || this.isSponsor(url)
+    const scoreOf = (
+      url: string,
+      rtt: number | null,
+      penalty: number,
+      failPenalty: number,
+      operator?: 'sponsor',
+    ): number | null => {
+      if (rtt === null) return null
+      const handicap =
+        isSponsorUrl(url, operator) && poolOf(url) !== 'premium' ? SPONSOR_HANDICAP_MS : 0
+      return effectiveRtt(rtt + handicap) + penalty + failPenalty
+    }
+    const endpointOf = (url: string, operator?: 'sponsor'): RelayEndpoint => {
+      const sponsor = isSponsorUrl(url, operator) && poolOf(url) !== 'premium'
+      return sponsor ? { url, sponsor: true } : { url }
+    }
     const ranked =
       this.relayOnly && cloudPermitted
         ? (this.devices.ranked(hostId) ?? []).filter((region) =>
@@ -385,19 +460,21 @@ export class HostedRelay {
       endpoint: RelayEndpoint
       slot: RelayGroup
       tier: number
+      fallback: boolean
       score: number | null
       unknownPenalty: number
       order: number
-    }[] = ranked.map(({ url, id, group, rtt, penaltyMs }, order) => {
+    }[] = ranked.map(({ url, id, group, operator, rtt, penaltyMs }, order) => {
       const penalty = penaltyMs ?? this.devices.regionPenalty(url)
       const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
       const slotGroup: RelayGroup =
         regionGroupOf({ id, group }) === 'official' ? 'official' : 'community'
       return {
-        endpoint: { url } as RelayEndpoint,
+        endpoint: endpointOf(url, operator),
         slot: slotGroup,
         tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-        score: rtt !== null ? effectiveRtt(rtt) + penalty + failPenalty : null,
+        fallback: poolOf(url) === 'sponsor',
+        score: scoreOf(url, rtt, penalty, failPenalty, operator),
         unknownPenalty: penalty + failPenalty,
         order,
       }
@@ -427,13 +504,15 @@ export class HostedRelay {
               : this.devices.isCoolingDown(region.url)
                 ? 1
                 : 0,
-            score: rtt !== null ? effectiveRtt(rtt) + region.penaltyMs + failPenalty : null,
+            fallback: poolOf(region.url) === 'sponsor',
+            score: scoreOf(region.url, rtt, region.penaltyMs, failPenalty, region.operator),
             unknownPenalty: region.penaltyMs + failPenalty,
             order: idx,
           }
         })
       candidates.sort((a, b) => {
         if (a.tier !== b.tier) return a.tier - b.tier
+        if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
         if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
         if (a.score === null && b.score !== null) return 1
         if (a.score !== null && b.score === null) return -1
@@ -450,9 +529,10 @@ export class HostedRelay {
           communityCount++
         }
         official.push({
-          endpoint: { url: candidate.region.url },
+          endpoint: endpointOf(candidate.region.url, candidate.region.operator),
           slot: candidate.slot,
           tier: candidate.tier,
+          fallback: candidate.fallback,
           score: candidate.score,
           unknownPenalty: candidate.unknownPenalty,
           order: official.length,
@@ -470,20 +550,34 @@ export class HostedRelay {
         const slotGroup: RelayGroup =
           listed && regionGroupOf(listed) === 'official' ? 'official' : 'community'
         official.push({
-          endpoint: { url },
+          endpoint: endpointOf(url, listed?.operator),
           slot: slotGroup,
           tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-          score: rtt !== null ? effectiveRtt(rtt) + penalty + failPenalty : null,
+          fallback: poolOf(url) === 'sponsor',
+          score: scoreOf(url, rtt, penalty, failPenalty, listed?.operator),
           unknownPenalty: penalty + failPenalty,
           order: official.length,
         })
       }
     }
     const compare = (
-      a: { tier: number; score: number | null; unknownPenalty: number; order: number },
-      b: { tier: number; score: number | null; unknownPenalty: number; order: number },
+      a: {
+        tier: number
+        fallback: boolean
+        score: number | null
+        unknownPenalty: number
+        order: number
+      },
+      b: {
+        tier: number
+        fallback: boolean
+        score: number | null
+        unknownPenalty: number
+        order: number
+      },
     ): number => {
       if (a.tier !== b.tier) return a.tier - b.tier
+      if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
       if (a.score !== null && b.score === null) return -1
@@ -502,6 +596,7 @@ export class HostedRelay {
         endpoint: { url: own.url, token: null } as RelayEndpoint,
         slot: `own:${own.url}`,
         tier: 0,
+        fallback: false,
         score: ownTotalRtt !== null ? effectiveRtt(ownTotalRtt) : null,
         unknownPenalty: 0,
         order: official.length + idx,
@@ -554,14 +649,14 @@ export class HostedRelay {
     return combined.map((entry) => entry.endpoint)
   }
 
-  /** Server-reported load penalty in ms for an official region URL, or 0. */
+  /** Server-reported load penalty in ms for a cloud region URL, or 0. */
   regionPenalty(url: string): number {
-    return this.isOfficialUrl(url) ? this.devices.regionPenalty(url) : 0
+    return this.isOfficialUrl(url) || this.isSponsor(url) ? this.devices.regionPenalty(url) : 0
   }
 
-  /** Records a connection drop or dial failure on an official relay and updates preferences if needed. */
+  /** Records a connection drop or dial failure on a cloud relay and updates preferences if needed. */
   failed(url: string): void {
-    if (!this.isOfficialUrl(url)) return
+    if (!this.isOfficialUrl(url) && !this.isSponsor(url)) return
     this.devices.recordFailure(url)
     this.timesChanged()
   }
@@ -685,7 +780,7 @@ export class HostedRelay {
 
   /** A region that drains is tried last for a while, and left by connecting again. */
   drained(url: string, leave: () => void): void {
-    if (this.isOfficialUrl(url)) {
+    if (this.isOfficialUrl(url) || this.isSponsor(url)) {
       this.devices.drain(url)
       this.source.failed()
     }

@@ -370,7 +370,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks, type Served } from './hosted-run'
-import { t, tYuyu } from './i18n'
+import { t, tYuyu, type HostKey, type YuyuKey } from './i18n'
 import {
   installOffer,
   installsOnStart,
@@ -716,7 +716,9 @@ interface UpdateCheck {
 
 /** What a harness's agents share: its program and installs, and the updates found for them. */
 class Harness {
-  detection: Detection | null = null
+  detection:
+    (Detection & { detailTemplate?: import('@shared/message-templates').MessageTemplate }) | null =
+    null
   /** In-flight `detect(h)` call, awaited before reading `detection` for a new process. */
   detecting: Promise<void> | null = null
   /** Configured `binaryPath` setting that produced the current `detection`. */
@@ -1777,7 +1779,11 @@ export class AgentManager {
       }
       for (const h of harnesses) {
         if (!h.detection) {
-          this.undetected(h, tYuyu('detect.slow', { seconds: firstDetectionMs / 1000 }))
+          this.undetected(
+            h,
+            tYuyu('detect.slow', { seconds: firstDetectionMs / 1000 }),
+            firstDetectionMs / 1000,
+          )
         }
       }
       this.noteStartMoves()
@@ -1800,11 +1806,19 @@ export class AgentManager {
    * yuyu: A detection of `h` found nothing out, for the reason in `why`. What an earlier one found
    * holds; without one the harness says why it cannot run, as it would pass for one that can.
    */
-  private undetected(h: Harness, why: string): void {
+  private undetected(h: Harness, why: string, seconds?: number): void {
     this.deps.diagnostics.log('warn', `${h.def.name}: not detected: ${why}`)
     if (h.detection) return
     const detail = tYuyu('detect.failed', { agent: h.def.name, reason: why })
-    h.detection = { state: 'not-installed', detail, reason: { kind: 'cannot-run', why } }
+    h.detection = {
+      state: 'not-installed',
+      detail,
+      reason: { kind: 'cannot-run', why },
+      detailTemplate:
+        seconds === undefined
+          ? { key: 'detect.failed', params: { agent: h.def.name, reason: why } }
+          : { key: 'detect_slow', params: { agent: h.def.name, seconds } },
+    }
     for (const slot of this.agentsOf(h)) {
       slot.state = h.detection.state
       slot.detail = detail
@@ -13551,9 +13565,18 @@ export class AgentManager {
       ...(!officialDisabled && slot.resets ? { resets: slot.resets } : {}),
       ...(!officialDisabled && slot.resetsError ? { resetsError: slot.resetsError } : {}),
       detail: slot.detail ?? h.adapterNote,
+      ...(detection?.detailTemplate &&
+      detection.state !== 'available' &&
+      detection.detail === slot.detail
+        ? { detailTemplate: detection.detailTemplate }
+        : {}),
       reason:
         unavailable(slot.state) && detection?.state !== 'available' ? detection?.reason : null,
-      installNotice: slot.def.install.notice ? t(slot.def.install.notice) : null,
+      installNotice: slot.def.install.notice
+        ? slot.def.install.notice.startsWith('yuyu:')
+          ? tYuyu(slot.def.install.notice.slice('yuyu:'.length) as YuyuKey)
+          : t(slot.def.install.notice as HostKey)
+        : null,
       installUrl: unavailable(slot.state) ? slot.def.install.url : null,
       progress:
         slot.state === 'starting' || slot.state === 'installing' ? slot.progress.lastLines(5) : [],

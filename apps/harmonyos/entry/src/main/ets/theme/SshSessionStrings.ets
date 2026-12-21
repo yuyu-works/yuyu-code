@@ -195,7 +195,7 @@ const ZH: SshSessionStrings = {
   levelExec: '只读 + 执行',
   durationMinutes: '{minutes} 分钟',
   durationSession: '本次会话',
-  prodBadge: 'PROD',
+  prodBadge: '生产',
   viaJump: '经 {jump}',
   showMoreOne: '展开其余 {count} 台服务器',
   showMoreMany: '展开其余 {count} 台服务器',

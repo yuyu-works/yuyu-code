@@ -6,6 +6,9 @@
     <string name="widget_plan_limits_desc">Tightest rate-limit windows across your coding agents</string>
     <string name="widget_sessions">Sessions</string>
     <string name="widget_sessions_desc">Requests waiting for you and running agent sessions</string>
+    <string name="widget_overview">Overview</string>
+    <string name="widget_overview_desc">Lead waiting request and plan limits</string>
+    <!-- Retained from upstream syncs; Kotlin UI strings are served by YuyuStrings.kt. -->
     <string name="genui_interactive_ui">Interactive UI</string>
     <string name="genui_waiting">Waiting</string>
     <string name="genui_submitted">Submitted</string>

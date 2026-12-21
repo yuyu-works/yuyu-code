@@ -78,8 +78,12 @@ test('RD requires explicit sponsor, active state, exact pinned IP and complete n
   ]) {
     const bad = { ...entry, rd: { ...entry.rd, ...patch } };
     assert.deepEqual(await nodes([bad]), [], Object.keys(patch).join());
-    assert.equal(parseRegionListPayload({ ...decode(sponsors.payload), regions: [bad] }, main).regions.length, 1);
+    assert.equal(parseRegionListPayload({ ...decode(sponsors.payload), regions: [bad] }, main, 'sponsors').regions.length, 1);
   }
+  // Pro pool metadata alone does not relax RD requirements and preserves valid RD entries.
+  const proPremium = { ...entry, pool: 'premium', pro: true };
+  assert.equal((await nodes([proPremium])).length, 1);
+  assert.deepEqual(await nodes([{ ...proPremium, rd: undefined }]), []);
   const ipv6 = { ...entry, url: 'https://[2001:db8::1]:34443', names: { en: 'North' },
     rd: { ...entry.rd, generation: Number.MAX_SAFE_INTEGER, load: 100 } };
   const [result] = await nodes([ipv6]);

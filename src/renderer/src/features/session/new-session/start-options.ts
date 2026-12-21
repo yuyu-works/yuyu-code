@@ -5,6 +5,7 @@ import {
   providerEffortOptionId,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
+import { harnessSearchAliases } from '@shared/harness-list'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { shouldFillModelPickerList } from '@shared/model-picker-fill'
 import type { ModelProvider } from '@shared/providers'
@@ -19,6 +20,7 @@ import { harnessReason, programHere, sharedReason } from '@renderer/features/age
 import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agents/readiness'
 import {
   modelLists,
+  modelSearchAliases,
   moreInOrder,
   resolveProviderModelName,
   type KeptModels,
@@ -625,7 +627,10 @@ export function menuGroups(
       if (!q) groups.push({ agentId: agent.agentId, items: [] })
       continue
     }
-    const byName = !!q && namedBy(agent.name, q)
+    const byName =
+      !!q &&
+      (namedBy(agent.name, q) ||
+        harnessSearchAliases(harnessOf(agent.agentId)).some((alias) => namedBy(alias, q)))
     if (!agent.model?.choices?.length) {
       if (!q || byName)
         groups.push({ agentId: agent.agentId, items: [itemKey(agent.agentId, null)] })
@@ -660,8 +665,9 @@ export function menuGroups(
         if (byName) return true
         const decoded = decodeProviderModelChoice(c.value)
         const searchableId = decoded ? decoded.modelId : c.value
+        const aliases = modelSearchAliases(c.modelId || searchableId)
         return contains(
-          `${c.name} ${searchableId} ${c.modelId ?? ''} ${c.description ?? ''} ${c.group ?? ''}`,
+          `${c.name} ${searchableId} ${c.modelId ?? ''} ${c.description ?? ''} ${c.group ?? ''} ${aliases}`,
           q,
         )
       })

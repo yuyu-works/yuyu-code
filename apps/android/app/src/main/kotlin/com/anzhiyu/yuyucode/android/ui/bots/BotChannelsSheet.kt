@@ -54,6 +54,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -67,6 +68,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.model.BotChannelBinding
 import com.anzhiyu.yuyucode.kit.model.BotChannelConnectionState
@@ -101,7 +103,7 @@ fun BotChannelsSheet(
     }
     val channels = hostState.botChannels
     val isOnline = host.isOnline
-    val activeLocale = if (YuyuStrings.isChinese()) "zh-CN" else Locale.getDefault().toLanguageTag()
+    val activeLocale = YuyuStrings.activeLocale().toLanguageTag()
 
     val testingKeys = remember { mutableStateMapOf<String, Boolean>() }
     val testResults = remember { mutableStateMapOf<String, BotChannelTestResult>() }
@@ -185,7 +187,7 @@ fun BotChannelsSheet(
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(channels, key = { it.channelKey }) { channel ->
+                    items(LazyListKeyUtils.deduplicateByKey(channels) { it.channelKey }, key = { "channel:${it.channelKey}" }) { channel ->
                         val binding = liveBot.channels?.get(channel.channelKey) ?: BotChannelBinding()
                         val defaultBotName = channel.config.defaultBotId?.let { defId ->
                             hostState.bots.firstOrNull { it.id == defId }?.name

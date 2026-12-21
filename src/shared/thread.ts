@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import type { MessageTemplate, NoticeTemplateFields } from './message-templates'
 import { stripLegacyBotContext } from './bot-prompts'
 import { isAgentId, type AgentId } from './agents'
 import type { PublishThemeCheckSummary } from './market-inspect'
@@ -319,6 +320,8 @@ export interface SessionView {
 
 /** Ephemeral model-wait / stream-retry progress for the currently running turn. */
 export interface TurnWaitState {
+  errorTemplate?: MessageTemplate
+  httpStatus?: number
   /** Epoch ms of the last substantive turn activity (prompt dispatch, last chunk, or tool end). */
   since: number
   /** 1-based retry attempt count when upstream retry/timeout events are known. */
@@ -1383,7 +1386,7 @@ export type ThreadEntry =
   | { kind: 'session_started'; id: string; sessionId: string; after: string | null }
   | { kind: 'session_message'; id: string; senderId: string | null; content: UserContent[] }
   | { kind: 'plan'; id: string; items: PlanItem[] }
-  | {
+  | (NoticeTemplateFields & {
       kind: 'notice'
       id: string
       severity: 'info' | 'warning' | 'error'
@@ -1409,7 +1412,7 @@ export type ThreadEntry =
       configWarning?: ConfigWarningDetail
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
-    }
+    })
   | {
       kind: 'compaction'
       id: string
@@ -2968,6 +2971,7 @@ export type ToolContent =
   | {
       type: 'markdown'
       markdown: string
+      permissionLines?: MessageTemplate[]
       /**
        * 流式命令输出增量拼接时记录原文本末尾是否带 `\n`（围栏代码块会剥离末尾单个换行），
        * 避免多段 `entry.appendOutput` 拼接丢失换行；终态覆盖或向旧设备降级时会清除。
@@ -3024,6 +3028,10 @@ export interface PendingPermission {
 }
 
 export interface PermissionOption {
+  ruleMeta?: {
+    label: MessageTemplate
+    changes?: { label: MessageTemplate; place?: MessageTemplate; items?: string[] }[]
+  }
   id: string
   name: string // may hold `code` spans
   kind: PermissionKind

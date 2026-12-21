@@ -2457,6 +2457,7 @@ describe('approvals', () => {
       { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
       {
         id: 'accept_execpolicy_amendment',
+        ruleMeta: { label: { key: 'codex.approval.allowPrefix', params: { command: 'touch' } } },
         name: 'Always allow `touch`',
         kind: 'allow_always',
       },

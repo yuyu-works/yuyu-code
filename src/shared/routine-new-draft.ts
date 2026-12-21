@@ -47,6 +47,7 @@ export interface NewRoutineFormState {
   timeLimit: TimeLimitMinutes
   kept: KeptRunSessions
   scope: PermissionScope
+  botFullAccess?: boolean
   readRoots: string[]
   permissionMode: WorkflowPermissionMode | null
   allowSubsessions: boolean
@@ -485,6 +486,7 @@ export function resolveInitialNewRoutineForm(
         timeLimit: scopedDraft.timeLimit,
         kept: scopedDraft.kept,
         scope: { ...scopedDraft.scope },
+        botFullAccess: draftHostMatches && botId !== null && scopedDraft.botFullAccess === true,
         readRoots,
         permissionMode: scopedDraft.permissionMode,
         allowSubsessions: scopedDraft.allowSubsessions,
@@ -567,6 +569,7 @@ export function resolveInitialNewRoutineForm(
       timeLimit: copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
       kept: copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
       scope: copy ? { ...copy.draft.scope } : { ...(seed?.scope ?? DEFAULT_SCOPE) },
+      botFullAccess: false,
       readRoots,
       permissionMode: copy?.draft.permissionMode ?? null,
       allowSubsessions: copy?.draft.allowSubsessions === true,

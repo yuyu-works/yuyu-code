@@ -2,6 +2,7 @@
 // account's access token. Main and the daemon make the calls the agent host asks for, so the token
 // never leaves them.
 
+import { isLocale, type Locale } from '@shared/locale'
 import {
   AVATAR_PACK_IMAGE_MIMES,
   AVATAR_PACK_MAX_IMAGE_BYTES,
@@ -739,6 +740,7 @@ function version(value: string): string {
 }
 
 export interface MarketApiDeps {
+  locale?: Locale
   /** The account service's base, which serves `/api/v1/marketplace`. */
   base: string
   /** Access token, or null for anonymous read-only directory and listing requests. */
@@ -950,7 +952,7 @@ export class MarketApi {
   private async send(path: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> {
     const headers: Record<string, string> = {
       // The service words what its checks found in this language.
-      'accept-language': locale(),
+      'accept-language': this.deps.locale ?? locale(),
       ...Object.fromEntries(new Headers(init.headers)),
       ...(this.deps.token ? { authorization: `Bearer ${this.deps.token}` } : {}),
     }
@@ -1060,7 +1062,7 @@ const isText = (value: unknown, max: number): value is string =>
  */
 export function marketCallOf(value: unknown): MarketCall | null {
   const call = record(value)
-  if (!call) return null
+  if (!call || (call.locale !== undefined && !isLocale(call.locale))) return null
   const id = (): boolean => isText(call.id, 64)
   const at = (): boolean => isText(call.version, 64)
   switch (call.kind) {
@@ -1139,7 +1141,10 @@ export async function runMarketCall(
 ): Promise<MarketCallAnswer> {
   try {
     const result = await deps.withToken((token) =>
-      perform(new MarketApi({ base: deps.base, token, fetch: deps.fetch }), call),
+      perform(
+        new MarketApi({ base: deps.base, locale: call.locale, token, fetch: deps.fetch }),
+        call,
+      ),
     )
     return { result }
   } catch (error) {
@@ -1151,6 +1156,7 @@ export async function runMarketCall(
           const result = await perform(
             new MarketApi({
               base: deps.base,
+              locale: call.locale,
               token: null,
               fetch: deps.anonymousFetch ?? deps.fetch,
             }),

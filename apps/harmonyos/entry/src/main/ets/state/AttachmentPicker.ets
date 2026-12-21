@@ -95,13 +95,23 @@ export function attachmentName(uri: string): string {
   return new fileUri.FileUri(uri).name;
 }
 
+export function isImageAttachment(uri: string, source: AttachmentSource): boolean {
+  if (source !== 'files') return true;
+  const name = attachmentName(uri);
+  const dot = name.lastIndexOf('.');
+  const typeId = dot >= 0 && dot < name.length - 1 ?
+    uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(name.slice(dot).toLowerCase()) : '';
+  const named = typeId ? uniformTypeDescriptor.getTypeDescriptor(typeId) : null;
+  return named !== null && named.belongsTo(uniformTypeDescriptor.UniformDataType.IMAGE);
+}
+
 export async function prepareAttachment(uri: string, source: AttachmentSource): Promise<PreparedAttachment> {
   const name = attachmentName(uri);
   const dot = name.lastIndexOf('.');
   const typeId = dot >= 0 && dot < name.length - 1 ?
     uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(name.slice(dot).toLowerCase()) : '';
   const named = typeId ? uniformTypeDescriptor.getTypeDescriptor(typeId) : null;
-  const isImage = source !== 'files' || (named !== null && named.belongsTo(uniformTypeDescriptor.UniformDataType.IMAGE));
+  const isImage = isImageAttachment(uri, source);
   const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
   try {
     const size = (await fileIo.stat(file.fd)).size;

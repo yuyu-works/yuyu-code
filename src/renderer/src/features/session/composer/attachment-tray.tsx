@@ -9,6 +9,8 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import {
+  resolveAttachmentError,
+  resolveAttachmentName,
   selectDraft,
   useAttachmentsStore,
   type DraftAttachment,
@@ -86,7 +88,9 @@ export function AttachmentTray({
     seen.current = new Set(items.map((item) => item.key))
     if (added.length === 0) return
     setAnnouncement(
-      added.map((item) => t('attachments.announceAdded', { name: item.name })).join(' '),
+      added
+        .map((item) => t('attachments.announceAdded', { name: resolveAttachmentName(item, t) }))
+        .join(' '),
     )
     requestAnimationFrame(() => {
       const el = row.current
@@ -106,6 +110,7 @@ export function AttachmentTray({
   const open = (item: DraftAttachment, from: HTMLElement) => {
     const attachment = item.attachment
     if (!attachment || item.status !== 'ready') return
+    const name = resolveAttachmentName(item, t)
     if (attachment.type === 'image') {
       openViewer({
         sessionId,
@@ -114,18 +119,18 @@ export function AttachmentTray({
         item: {
           key: draftKey(draft, item.key),
           source: { kind: 'attachment', attachment },
-          name: item.name,
+          name,
           alt: '',
         },
         from,
       })
     } else if (attachment.type === 'text') {
       onOpen({
-        name: item.name,
+        name,
         read: () => host('attachments.read', { id: attachment.id }),
         pasteAsText: (text) => {
           onPasteAsText(item.key, text)
-          setAnnouncement(t('attachments.announceRemoved', { name: item.name }))
+          setAnnouncement(t('attachments.announceRemoved', { name }))
         },
       })
     } else {
@@ -138,8 +143,9 @@ export function AttachmentTray({
   const remove = (i: number) => {
     const item = items[i]
     if (!item) return
+    const name = resolveAttachmentName(item, t)
     removeAttachment(draft, item.key)
-    setAnnouncement(t('attachments.announceRemoved', { name: item.name }))
+    setAnnouncement(t('attachments.announceRemoved', { name }))
     // The next tile takes focus, or the text after the last one.
     if (i === items.length - 1) onLeave()
     else focusTile(items[i + 1]!.key, i)
@@ -213,12 +219,12 @@ export function AttachmentTray({
                   data-key={item.key}
                   data-viewer-key={item.kind === 'image' ? draftKey(draft, item.key) : undefined}
                   aria-selected={i === index}
-                  aria-label={`${item.name}, ${view(item).tooltip.split('\n').at(-1)}`}
+                  aria-label={`${resolveAttachmentName(item, t)}, ${view(item).tooltip.split('\n').at(-1)}`}
                   tabIndex={i === index ? 0 : -1}
                   onFocus={() => setActive(i)}
                   onClick={(event) => open(item, event.currentTarget)}
                   onRemove={() => remove(i)}
-                  removeLabel={t('attachments.remove', { name: item.name })}
+                  removeLabel={t('attachments.remove', { name: resolveAttachmentName(item, t) })}
                 />
               </motion.div>
             ))}
@@ -240,12 +246,13 @@ function draftView(
   agentName: string,
   t: T,
 ): TileView {
+  const name = resolveAttachmentName(item, t)
   const size =
     item.kind === 'folder' ? t('attachments.folder') : item.size !== null ? bytes(item.size) : null
   const preview = item.kind === 'text' ? readTextThumb(item.thumb) : null
   const lines = preview ? t('attachments.lines', { count: preview.count }) : null
   const facts = [
-    item.name,
+    name,
     lines,
     size,
     item.pixels ? `${item.pixels.width} × ${item.pixels.height}` : null,
@@ -255,7 +262,7 @@ function draftView(
   const noImages = item.kind === 'image' && !takes.images
   const note =
     item.status === 'failed'
-      ? (item.error ?? t('attachments.cannotRead'))
+      ? (resolveAttachmentError(item.error, t) ?? t('attachments.cannotRead'))
       : item.status === 'adding'
         ? t('attachments.adding')
         : item.kind === 'text'
@@ -276,7 +283,7 @@ function draftView(
                   })
                 : t('attachments.sentAsImage')
   return {
-    name: item.name,
+    name,
     kind: item.kind,
     thumb: item.thumb,
     status: item.status,

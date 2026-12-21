@@ -957,6 +957,7 @@ export interface WorktreeFailure {
   stage: 'copy' | 'setup'
   exitCode: number | null // null when the command did not exit on its own
   message: string
+  reason?: Extract<import('./message-templates').TemplateKey, 'worktree.setupStopped'>
 }
 
 /** One linked repository worktree inside a multi-repository session task folder. */

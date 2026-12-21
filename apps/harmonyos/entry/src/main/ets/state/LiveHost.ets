@@ -306,6 +306,10 @@ export class LiveHost {
     await this.link.send(rawJson, upload);
   }
 
+  cancelRequest(id: number): void {
+    this.link?.cancelRequest(id);
+  }
+
   async sendControl(rawJson: string): Promise<void> {
     if (this.link === null) throw new Error('offline');
     await this.link.sendControl(rawJson);

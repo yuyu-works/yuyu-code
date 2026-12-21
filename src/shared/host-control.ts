@@ -1,3 +1,4 @@
+import type { MessageTemplate } from './message-templates'
 import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
@@ -646,6 +647,8 @@ export type HostToMain =
   | { type: 'host:auth-commands'; commands: string[] } // terminal sign-in commands it built
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       sessionId: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       /** 触发通知的智能体标识，供移动端通知副标题展示。 */
@@ -664,6 +667,8 @@ export type HostToMain =
   // An agent's routines paused at a plan limit; it has no session and opens the Routines page.
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       kind: 'routine-paused'
       agentId: AgentId
       title: string
@@ -672,6 +677,8 @@ export type HostToMain =
   // A plan limit window of an agent's account reached 90%, was used up, or reset after that.
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       kind: 'plan-limit'
       agentId: AgentId
       level: PlanLimitNoticeLevel
@@ -686,6 +693,8 @@ export type HostToMain =
   // A workflow task starts to need the user, or it ended or was cancelled; it opens the task.
   | {
       type: 'host:attention'
+      titleTemplate?: MessageTemplate
+      bodyTemplate?: MessageTemplate
       kind: 'task-needs-you' | 'task-ended'
       taskId: string
       title: string

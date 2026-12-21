@@ -194,7 +194,7 @@ object AppUpdateHelper {
         return actualHex.equals(expectedHex, ignoreCase = true)
     }
 
-    /** 构造符合 download.kettu.sh 统计规范的客户端 User-Agent，避免命中爬虫过滤并区分应用内升级统计。 */
+    /** Builds the client User-Agent for Android in-app update checks and APK downloads. */
     fun buildUserAgent(version: String, abi: String): String {
         val cleanVersion = version.trim().removePrefix("v").ifEmpty { "0.0.0" }
         val cleanArch = abi.lowercase(Locale.ROOT)
@@ -202,7 +202,7 @@ object AppUpdateHelper {
             .replace(Regex("[^a-z0-9_]"), "")
             .take(16)
             .ifEmpty { "arm64_v8a" }
-        return "Kettu/$cleanVersion (android; $cleanArch)"
+        return "Yuyu-Code/$cleanVersion (android; $cleanArch)"
     }
 
     private const val HEX = "0123456789abcdef"

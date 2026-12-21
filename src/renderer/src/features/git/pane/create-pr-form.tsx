@@ -39,6 +39,7 @@ import {
   clearPullRequestForm,
   createPullRequest,
   EMPTY_PULL_REQUEST_FORM,
+  gitFailureText,
   runGitOperation,
   setGitPaneTab,
   updatePullRequestForm,
@@ -257,7 +258,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
         setGuidePhase(null)
         setGuideFailedStep('createBranch')
         setGuideError(
-          useGitStore.getState().failed[projectPath]?.log ||
+          gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')) ||
             t('dialog.createPr.guide.failedBranch'),
         )
         return
@@ -286,7 +287,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
             setGuidePhase(null)
             setGuideFailedStep('commit')
             setGuideError(
-              useGitStore.getState().failed[projectPath]?.log ||
+              gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')) ||
                 t('dialog.createPr.guide.failedCommit'),
             )
             return
@@ -313,7 +314,8 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
         setGuidePhase(null)
         setGuideFailedStep('push')
         setGuideError(
-          useGitStore.getState().failed[projectPath]?.log || t('dialog.createPr.guide.failedPush'),
+          gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')) ||
+            t('dialog.createPr.guide.failedPush'),
         )
         return
       }
@@ -337,7 +339,7 @@ function CreatePullRequestForm({ status, panel }: { status: GitStatus; panel: st
       if (pushesFirst) {
         const request = pushRequest(status)
         if (!request || !(await runGitOperation(projectPath, request))) {
-          setError(useGitStore.getState().failed[projectPath]?.log ?? '')
+          setError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
           return
         }
       }

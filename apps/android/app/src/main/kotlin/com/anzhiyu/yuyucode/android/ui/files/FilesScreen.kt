@@ -95,7 +95,9 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.FileViewerTarget
 import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -110,6 +112,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.formatApkSize
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
+import com.anzhiyu.yuyucode.android.ui.common.resolveFileViewerTarget
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.hosts.shareArchiveBytes
@@ -622,7 +625,7 @@ fun FilesPanelScreen(
                                 }
                             }
                             groupedContentMatches.forEach { (matchPath, fileMatches) ->
-                                item(key = "hdr_$matchPath") {
+                                item(key = "hdr:$matchPath") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -658,7 +661,7 @@ fun FilesPanelScreen(
                                         YuyuTag(text = fileMatches.size.toString(), color = colors.ink2, background = colors.subtle)
                                     }
                                 }
-                                itemsIndexed(fileMatches, key = { idx, m -> "${m.path}:${m.line}:$idx" }) { _, match ->
+                                itemsIndexed(fileMatches, key = { idx, m -> "match:${m.path}:${m.line}:$idx" }) { _, match ->
                                     ContentMatchLineRow(
                                         match = match,
                                         query = contentQuery,
@@ -683,7 +686,7 @@ fun FilesPanelScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 4.dp),
                     ) {
-                        items(hits, key = { it.path }) { hit ->
+                        items(LazyListKeyUtils.deduplicateByKey(hits) { it.path }, key = { "hit:${it.path}" }) { hit ->
                             var menuOpen by remember(hit.path) { mutableStateOf(false) }
                             val target = PendingFileTarget(hit.path, isFolder = false)
                             Box {
@@ -743,7 +746,7 @@ fun FilesPanelScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    items(changedPaths, key = { "chg_$it" }) { relPath ->
+                    items(LazyListKeyUtils.deduplicateByKey(changedPaths) { it }, key = { "chg:$it" }) { relPath ->
                         val status = gitStatusByPath[relPath]
                         var menuOpen by remember(relPath) { mutableStateOf(false) }
                         val target = PendingFileTarget(relPath, isFolder = false)
@@ -833,11 +836,16 @@ fun FilesPanelScreen(
                 }
             }
             else -> {
+                val visibleRowKeys = remember(visibleRows) {
+                    LazyListKeyUtils.uniqueScopedKeys("tree", visibleRows) {
+                        "${if (it.isFolder) "d" else "f"}:${it.id}"
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    items(visibleRows, key = { it.id }) { row ->
+                    itemsIndexed(visibleRows, key = { idx, _ -> visibleRowKeys[idx] }) { _, row ->
                         val isOpen = row.isFolder && row.path in openFolders
                         var menuOpen by remember(row.id) { mutableStateOf(false) }
                         val target = PendingFileTarget(row.path, row.isFolder)
@@ -1414,22 +1422,32 @@ fun FileViewerScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var content by remember(host.id, projectPath, filePath) { mutableStateOf<FileContent?>(null) }
-    var imageBitmap by remember(host.id, projectPath, filePath) { mutableStateOf<ImageBitmap?>(null) }
-    var imageBytes by remember(host.id, projectPath, filePath) { mutableStateOf<ByteArray?>(null) }
-    var localMediaFile by remember(host.id, projectPath, filePath) { mutableStateOf<File?>(null) }
-    var svgMediaText by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
-    var codeChanges by remember(host.id, projectPath, filePath) { mutableStateOf(CodeChanges()) }
-    var hasGitDiff by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
-    var loading by remember(host.id, projectPath, filePath) { mutableStateOf(true) }
-    var downloadingFile by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
-    var downloadedApk by remember(host.id, projectPath, filePath) { mutableStateOf<DownloadedApkRecord?>(null) }
-    var apkDownloadProgress by remember(host.id, projectPath, filePath) { mutableStateOf<Pair<Long, Long>?>(null) }
-    var apkError by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
-    var errorText by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
-    var editing by remember(host.id, projectPath, filePath) { mutableStateOf(startInEditMode) }
+    val viewerTarget = remember(projectPath, filePath) {
+        resolveFileViewerTarget(projectPath = projectPath, filePath = filePath)
+    }
+    val effectiveProjectPath = (viewerTarget as? FileViewerTarget.Valid)?.projectPath ?: projectPath
+    val effectiveFilePath = (viewerTarget as? FileViewerTarget.Valid)?.relativePath ?: filePath
+
+    var content by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<FileContent?>(null) }
+    var imageBitmap by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ImageBitmap?>(null) }
+    var imageBytes by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ByteArray?>(null) }
+    var localMediaFile by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<File?>(null) }
+    var svgMediaText by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
+    var codeChanges by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(CodeChanges()) }
+    var hasGitDiff by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(false) }
+    var loading by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(true) }
+    var downloadingFile by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(false) }
+    var downloadedApk by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<DownloadedApkRecord?>(null) }
+    var apkDownloadProgress by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<Pair<Long, Long>?>(null) }
+    var apkError by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
+    var errorText by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
+    var editing by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(startInEditMode) }
 
     fun shareExistingOrDownloadFile(preferOpen: Boolean) {
+        if (viewerTarget is FileViewerTarget.Invalid) {
+            app.showToast(YuyuStrings.t(viewerTarget.messageKey))
+            return
+        }
         if (downloadingFile) return
         val existingApk = downloadedApk
         if (!preferOpen && existingApk != null && existingApk.file.isFile) {
@@ -1445,8 +1463,8 @@ fun FileViewerScreen(
             runCatching {
                 val (file, _, mime) = host.client.downloadFileToDir(
                     cacheRoot = context.cacheDir,
-                    path = filePath,
-                    projectPath = projectPath,
+                    path = effectiveFilePath,
+                    projectPath = effectiveProjectPath,
                     hostId = host.id,
                 )
                 shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
@@ -1460,6 +1478,12 @@ fun FileViewerScreen(
     fun downloadAndShareFile(preferOpen: Boolean) = shareExistingOrDownloadFile(preferOpen)
 
     fun downloadApkForInstallOrShare() {
+        if (viewerTarget is FileViewerTarget.Invalid) {
+            val message = YuyuStrings.t(viewerTarget.messageKey)
+            apkError = message
+            app.showToast(message)
+            return
+        }
         if (downloadingFile) return
         scope.launch {
             downloadingFile = true
@@ -1468,8 +1492,8 @@ fun FileViewerScreen(
             runCatching {
                 val (file, name, mime) = host.client.downloadFileToDir(
                     cacheRoot = context.cacheDir,
-                    path = filePath,
-                    projectPath = projectPath,
+                    path = effectiveFilePath,
+                    projectPath = effectiveProjectPath,
                     hostId = host.id,
                     onProgress = { received, total ->
                         scope.launch { apkDownloadProgress = received to total }
@@ -1526,32 +1550,32 @@ fun FileViewerScreen(
         )
     }
 
-    val previewKind = remember(filePath) { filePreviewKind(filePath) }
-    var showPreview by remember(filePath, initialLine, previewKind) {
+    val previewKind = remember(effectiveFilePath) { filePreviewKind(effectiveFilePath) }
+    var showPreview by remember(effectiveFilePath, initialLine, previewKind) {
         mutableStateOf(
             previewKind != null && initialLine == null && app.preferFilePreview(previewKind),
         )
     }
-    var previewFailureReason by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
+    var previewFailureReason by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var viewingImages by remember(host.id, projectPath, filePath) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingImages by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
 
     fun handlePreviewLink(url: String) {
         when (
             val decision = routeLinkTap(
                 rawUrl = url,
-                projectPath = projectPath,
-                relativeToFile = filePath,
+                projectPath = effectiveProjectPath,
+                relativeToFile = effectiveFilePath,
                 allowOutOfProjectMedia = false,
             )
         ) {
             is LinkTapDecision.OpenProjectFile -> {
-                onNavigate(AppRoute.FileViewer(host.id, projectPath, decision.relativePath, decision.line))
+                onNavigate(AppRoute.FileViewer(host.id, decision.projectPath ?: effectiveProjectPath, decision.relativePath, decision.line))
             }
             is LinkTapDecision.OpenMediaImage -> {
                 val viewerImage = createRemoteMediaViewerImage(
                     host = host,
-                    projectPath = projectPath,
+                    projectPath = decision.projectPath ?: effectiveProjectPath,
                     path = decision.path,
                     title = decision.title,
                     sessionId = null,
@@ -1575,6 +1599,13 @@ fun FileViewerScreen(
     }
 
     suspend fun loadFile(silent: Boolean = false) {
+        if (viewerTarget is FileViewerTarget.Invalid) {
+            if (!silent) {
+                errorText = YuyuStrings.t(viewerTarget.messageKey)
+            }
+            loading = false
+            return
+        }
         if (!silent) {
             loading = true
             errorText = null
@@ -1586,7 +1617,7 @@ fun FileViewerScreen(
             apkError = null
         }
         runCatching {
-            val loaded = host.client.readFile(projectPath, filePath)
+            val loaded = host.client.readFile(effectiveProjectPath, effectiveFilePath)
             if (silent && loaded != content) {
                 downloadedApk = null
                 apkError = null
@@ -1595,7 +1626,7 @@ fun FileViewerScreen(
             if (loaded is FileContent.Media) {
                 when (loaded.media.kind) {
                     MediaKind.IMAGE -> {
-                        val read = runCatching { host.client.readMedia(projectPath, filePath) }.getOrNull()
+                        val read = runCatching { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
                         if (read is MediaRead.Granted) {
                             imageBytes = read.bytes
                             if (previewKind == FilePreviewKind.SVG || loaded.media.mimeType.equals("image/svg+xml", ignoreCase = true)) {
@@ -1616,8 +1647,8 @@ fun FileViewerScreen(
                         val downloaded = runCatching {
                             host.client.downloadFileToDir(
                                 cacheRoot = context.cacheDir,
-                                path = filePath,
-                                projectPath = projectPath,
+                                path = effectiveFilePath,
+                                projectPath = effectiveProjectPath,
                                 hostId = host.id,
                             ).first
                         }.getOrNull()
@@ -1627,7 +1658,7 @@ fun FileViewerScreen(
                 }
             }
             if (loaded is FileContent.Text) {
-                val diff = runCatching { host.client.fileDiff(projectPath, filePath, oldPath = null) }.getOrNull()
+                val diff = runCatching { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
                 if (diff != null && !diff.binary && !diff.tooLarge && diff.oldText != diff.newText) {
                     val computed = withContext(Dispatchers.Default) {
                         LineDiff.compute(diff.oldText, diff.newText, context = 0)
@@ -1645,13 +1676,13 @@ fun FileViewerScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, projectPath, filePath) {
+    LaunchedEffect(host.id, effectiveProjectPath, effectiveFilePath) {
         loadFile(silent = false)
     }
 
     // Auto-reload when the file changes externally on the computer while viewing (not editing)
-    LaunchedEffect(host.id, projectPath, filePath, editing) {
-        if (editing) return@LaunchedEffect
+    LaunchedEffect(host.id, effectiveProjectPath, effectiveFilePath, editing) {
+        if (editing || viewerTarget is FileViewerTarget.Invalid) return@LaunchedEffect
         host.channel.events.collect { raw ->
             val type = raw.payload.str("type") ?: raw.name
             if (type == "git.changed" && !editing) {
@@ -1660,14 +1691,14 @@ fun FileViewerScreen(
         }
     }
 
-    var savedWhileEditing by remember(host.id, projectPath, filePath, editing) { mutableStateOf(false) }
+    var savedWhileEditing by remember(host.id, effectiveProjectPath, effectiveFilePath, editing) { mutableStateOf(false) }
     val textContent = content as? FileContent.Text
     if (editing && textContent != null) {
         FileEditorScreen(
             app = app,
             host = host,
-            projectPath = projectPath,
-            filePath = filePath,
+            projectPath = effectiveProjectPath,
+            filePath = effectiveFilePath,
             initialText = textContent.text,
             initialVersion = textContent.version,
             codeChanges = codeChanges,
@@ -1696,11 +1727,14 @@ fun FileViewerScreen(
         return
     }
 
-    val fileName = remember(filePath) { FilePath.name(filePath) }
-    val folderSubtitle = remember(filePath) { FilePath.folder(filePath).ifEmpty { projectPath.substringAfterLast('/') } }
+    val fileName = remember(effectiveFilePath) { FilePath.name(effectiveFilePath.replace('\\', '/')) }
+    val folderSubtitle = remember(effectiveFilePath, effectiveProjectPath) {
+        FilePath.folder(effectiveFilePath.replace('\\', '/'))
+            .ifEmpty { effectiveProjectPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
+    }
     val mediaContent = content as? FileContent.Media
-    val isApkFile = remember(filePath, mediaContent) {
-        ApkInstaller.isApkFile(filePath, mediaContent?.media?.mimeType)
+    val isApkFile = remember(effectiveFilePath, mediaContent) {
+        ApkInstaller.isApkFile(effectiveFilePath, mediaContent?.media?.mimeType)
     }
     val effectiveSourceText = textContent?.text ?: svgMediaText
     val effectiveSizeBytes = textContent?.size ?: mediaContent?.media?.size
@@ -1777,7 +1811,7 @@ fun FileViewerScreen(
         )
 
         // Compact metadata bar
-        val detectedLang = remember(filePath) { CodeLanguage.fromPath(filePath) }
+        val detectedLang = remember(effectiveFilePath) { CodeLanguage.fromPath(effectiveFilePath) }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1787,7 +1821,7 @@ fun FileViewerScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = detectedLang?.id?.uppercase(Locale.ROOT) ?: FilePath.name(filePath).substringAfterLast('.', "FILE").uppercase(Locale.ROOT),
+                text = detectedLang?.id?.uppercase(Locale.ROOT) ?: FilePath.name(effectiveFilePath.replace('\\', '/')).substringAfterLast('.', "FILE").uppercase(Locale.ROOT),
                 style = YuyuType.tag,
                 color = colors.ink3,
             )
@@ -1806,7 +1840,7 @@ fun FileViewerScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable {
-                        val fullPath = FilePath.joinHostPath(projectPath, filePath)
+                        val fullPath = FilePath.joinHostPath(effectiveProjectPath, effectiveFilePath)
                         clipboard.setText(AnnotatedString(fullPath))
                         app.showToast(YuyuStrings.t("Path copied"))
                     }
@@ -1875,13 +1909,13 @@ fun FileViewerScreen(
                         FilePreviewWebView(
                             kind = previewKind,
                             host = host,
-                            projectPath = projectPath,
-                            filePath = filePath,
+                            projectPath = effectiveProjectPath,
+                            filePath = effectiveFilePath,
                             sourceText = effectiveSourceText,
                             onNavigateLink = { nav ->
                                 when (nav) {
                                     is PreviewNavigationDecision.OpenProjectFile -> {
-                                        onNavigate(AppRoute.FileViewer(host.id, projectPath, nav.relativePath, null))
+                                        onNavigate(AppRoute.FileViewer(host.id, effectiveProjectPath, nav.relativePath, null))
                                     }
                                     is PreviewNavigationDecision.OpenYuyuUri -> {
                                         app.handleIncomingUri(Uri.parse(nav.uri), preferredHostId = host.id)
@@ -1943,7 +1977,7 @@ fun FileViewerScreen(
                                             if (bytes != null) {
                                                 viewingImages = listOf(
                                                     ViewerImage(
-                                                        id = filePath,
+                                                        id = effectiveFilePath,
                                                         mimeType = media.mimeType,
                                                         title = media.name,
                                                         bytes = bytes,
@@ -2091,7 +2125,7 @@ fun FileViewerScreen(
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable { onNavigate(AppRoute.DiffViewer(host.id, projectPath, filePath)) }
+                                .clickable { onNavigate(AppRoute.DiffViewer(host.id, effectiveProjectPath, effectiveFilePath)) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

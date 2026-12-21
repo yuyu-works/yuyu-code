@@ -716,6 +716,236 @@ describe("a device's notifications", () => {
     })
   })
 
+  async function patchHost(hold?: (id: number) => boolean) {
+    const snapshots: number[] = []
+    const t = await setup()
+    const ports: PortChannel[] = []
+    t.server.options.openAgentPort = async () => {
+      const [remote, agent] = memoryPorts()
+      ports.push(agent)
+      agent.onMessage((message) => {
+        const { id, method } = message as { id: number; method: string }
+        if (method === 'sessions.show' && hold?.(id)) return
+        if (method === 'sessions.snapshot') {
+          snapshots.push(id)
+          return
+        }
+        agent.send({ type: 'response', id })
+      })
+      return remote
+    }
+    return {
+      connect: t.connect,
+      devices: t.devices,
+      server: t.server,
+      phone: t.phone,
+      ports,
+      snapshots,
+    }
+  }
+
+  const patch = (seq: number, size: number) => ({
+    type: 'event',
+    event: {
+      type: 'session.patches',
+      batch: {
+        sessionId: 'a',
+        seq,
+        patches: [{ op: 'entry.appendText', id: 'e', text: 'x'.repeat(size) }],
+      },
+    },
+  })
+
+  const mobileHello = { protocol: { min: 1, max: PROTOCOL_VERSION } }
+  const show = (device: TestDevice, sessionIds: string[]) =>
+    call(device)('sessions.show', { sessionIds, patchResync: true })
+
+  it('keeps large patches for phones that report visibility without opting in', async () => {
+    const { connect, ports } = await patchHost()
+    const phone = await connect(undefined, mobileHello)
+    await phone.first
+    await phone.port.request('sessions.show', { sessionIds: [] })
+    ports[0]!.send(patch(1, 90 * 1024))
+    await phone.port.request('sessions.show', { sessionIds: ['a'] })
+    ports[0]!.send(patch(2, 300 * 1024))
+    await phone.port.request('sessions.show', { sessionIds: ['a'] })
+    expect(phone.port.events.map((event) => event.type)).toEqual([
+      'session.patches',
+      'session.patches',
+    ])
+    expect(phone.messages).not.toContainEqual(expect.objectContaining({ type: 'resync' }))
+  })
+
+  it('reports the last skipped sequence even while a snapshot is in flight', async () => {
+    const { connect, ports, snapshots } = await patchHost()
+    const phone = await connect(undefined, mobileHello)
+    await phone.first
+    await show(phone, ['a'])
+    ports[0]!.send(patch(1, 300 * 1024))
+    await expect
+      .poll(() => phone.messages.some((m) => (m as { type: string }).type === 'resync'))
+      .toBe(true)
+    const read = phone.port.request('sessions.snapshot', { sessionId: 'a' })
+    await expect.poll(() => snapshots.length).toBe(1)
+    ports[0]!.send(patch(2, 300 * 1024))
+    ports[0]!.send({ type: 'response', id: snapshots[0], result: { seq: 1 } })
+    expect(await read).toMatchObject({ seq: 1 })
+    expect(phone.messages.filter((m) => (m as { type: string }).type === 'resync')).toEqual([
+      { type: 'resync', sessionId: 'a', seq: 1 },
+      { type: 'resync', sessionId: 'a', seq: 2 },
+    ])
+  })
+
+  it('repairs hidden gaps on resume and delivers patches until visibility is confirmed', async () => {
+    const { connect, ports } = await patchHost()
+    const phone = await connect(undefined, mobileHello)
+    const { resume: token } = (await phone.first) as { resume: string }
+    await show(phone, ['a'])
+    await show(phone, [])
+    ports[0]!.send(patch(1, 90 * 1024))
+    ports[0]!.send(patch(2, 1))
+    await show(phone, [])
+    phone.close()
+    const back = await connect(undefined, {
+      ...mobileHello,
+      resume: { token, received: phone.received() },
+    })
+    expect(await back.first).toMatchObject({ resumed: { request: 3 } })
+    ports[0]!.send(patch(3, 90 * 1024))
+    ports[0]!.send(patch(4, 1))
+    await back.port.request('sessions.watch', { sessionId: 'a' })
+    expect(back.messages).toContainEqual({ type: 'resync', sessionId: 'a', seq: 2 })
+    expect(back.port.events.map((e) => e.type === 'session.patches' && e.batch.seq)).toEqual([3, 4])
+    await show(back, [])
+    ports[0]!.send(patch(5, 90 * 1024))
+    await show(back, ['a'])
+    expect(back.messages).toContainEqual({ type: 'resync', sessionId: 'a', seq: 5 })
+  })
+
+  it('keeps late show replies for focus without restoring a stale patch budget', async () => {
+    let waiting = false
+    const t = await patchHost((id) => {
+      if (id === 42) waiting = true
+      return id === 42
+    })
+    const first = await t.connect(undefined, mobileHello)
+    const { resume: token } = (await first.first) as { resume: string }
+    await show(first, ['a'])
+    await first.send({
+      type: 'request',
+      id: 42,
+      method: 'sessions.show',
+      params: { sessionIds: ['b'], patchResync: true },
+    })
+    await expect.poll(() => waiting).toBe(true)
+    first.close()
+    const back = await t.connect(undefined, {
+      ...mobileHello,
+      resume: { token, received: first.received() },
+    })
+    expect(await back.first).toMatchObject({ resumed: { request: 42 } })
+    t.ports[0]!.send({ type: 'response', id: 42 })
+    t.ports[0]!.send(patch(1, 90 * 1024))
+    await back.port.request('sessions.watch', { sessionId: 'a' })
+    expect(t.server.focusedSessions(t.phone.id)).toEqual(['b'])
+    expect(back.port.events.map((event) => event.type)).toEqual(['session.patches'])
+  })
+
+  it('retains the gap after a transport ACK and a failed snapshot', async () => {
+    const { connect, ports, snapshots } = await patchHost()
+    const phone = await connect(undefined, mobileHello)
+    const { resume: token } = (await phone.first) as { resume: string }
+    await show(phone, [])
+    ports[0]!.send(patch(1, 90 * 1024))
+    await show(phone, ['a'])
+    const gap = { type: 'resync', sessionId: 'a', seq: 1 }
+    expect(phone.messages).toContainEqual(gap)
+    await phone.ack()
+    const read = phone.port.request('sessions.snapshot', { sessionId: 'a' })
+    await expect.poll(() => snapshots.length).toBe(1)
+    ports[0]!.send({
+      type: 'error',
+      id: snapshots[0],
+      error: { code: 'unavailable', message: 'Try again' },
+    })
+    await expect(read).rejects.toMatchObject({ code: 'unavailable' })
+    phone.close()
+    const back = await connect(undefined, {
+      ...mobileHello,
+      resume: { token, received: phone.received() },
+    })
+    expect(await back.first).toMatchObject({ resumed: { request: 3 } })
+    await expect.poll(() => back.messages).toContainEqual(gap)
+  })
+
+  it('keeps the last accepted visibility when sessions.show is rejected', async () => {
+    const t = await setup({ withAgent: true })
+    const phone = await t.connect(undefined, mobileHello)
+    await phone.first
+    await show(phone, ['a'])
+    for (const params of [
+      { sessionIds: Array(10).fill('b') },
+      { sessionIds: [''] },
+      { sessionIds: ['x'.repeat(257)] },
+      { sessionIds: ['b'], focused: 'true' },
+    ]) {
+      await expect(
+        call(phone)('sessions.show', { ...params, patchResync: true }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(t.server.focusedSessions(t.phone.id)).toEqual(['a'])
+      expect(t.server.showing(t.phone.id, 'a')).toBe(true)
+    }
+  })
+
+  it('resyncs a retained watch only when that phone shows it again', async () => {
+    const { devices, ports, connect } = await patchHost()
+    const second = await generateKeyPair()
+    await devices.add({
+      publicKey: base64(second.publicKey),
+      name: 'Second',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone',
+    })
+    const first = await connect(undefined, mobileHello)
+    await first.first
+    const other = await connect(second, mobileHello)
+    await other.first
+    await show(first, ['a'])
+    await show(other, ['a', 'b'])
+    // Leaving a screen can keep the old watch alive without a new open on return.
+    await show(first, ['b'])
+    const summary = { type: 'event', event: { type: 'session.summary', summary: { id: 'a' } } }
+    for (const port of ports) {
+      port.send(patch(1, 90 * 1024))
+      port.send(patch(2, 1))
+      port.send(summary)
+    }
+    await show(first, ['b'])
+    await show(other, ['a', 'b'])
+    expect(first.messages).toContainEqual(summary)
+    expect(first.port.events.filter((event) => event.type === 'session.patches')).toHaveLength(0)
+    expect(other.port.events.filter((event) => event.type === 'session.patches')).toHaveLength(2)
+    expect(first.messages).not.toContainEqual(expect.objectContaining({ type: 'resync' }))
+    await show(first, ['a'])
+    await show(first, ['a'])
+    expect(first.messages.filter((m) => (m as { type: string }).type === 'resync')).toEqual([
+      { type: 'resync', sessionId: 'a', seq: 2 },
+    ])
+    expect(other.messages).not.toContainEqual(expect.objectContaining({ type: 'resync' }))
+
+    // An explicit unwatch ends the retained copy. The next visit reads its own snapshot.
+    await show(other, [])
+    ports[1]!.send(patch(3, 90 * 1024))
+    await other.port.request('sessions.unwatch', { sessionId: 'a' })
+    await other.port.request('sessions.watch', { sessionId: 'a' })
+    await other.port.request('sessions.open', { sessionId: 'a' })
+    await show(other, ['a'])
+    expect(other.messages).not.toContainEqual(expect.objectContaining({ type: 'resync' }))
+  })
+
   it('know which sessions a device shows in front while it is in the foreground', async () => {
     const t = await setup({ push: true, withAgent: true })
     const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })

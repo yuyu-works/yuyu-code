@@ -1482,6 +1482,24 @@ private fun p2pDiagnosisText(reason: P2pFailureReason?): String = when (reason) 
     null -> YuyuStrings.t("The host blocked this route without reporting direct, P2P or relay attempts.")
 }
 
+/** Structured remote desktop failure reasons resolved dynamically on language changes. */
+internal sealed interface RemoteDesktopFailure {
+    data object StartFailed : RemoteDesktopFailure
+    data object FirstFrameTimeout : RemoteDesktopFailure
+    data class HostDisabled(val hostName: String) : RemoteDesktopFailure
+    data class Raw(val message: String) : RemoteDesktopFailure
+
+    fun localizedMessage(): String = when (this) {
+        StartFailed -> YuyuStrings.t("Couldn't start remote desktop")
+        FirstFrameTimeout -> YuyuStrings.t("No new picture arrived. Try again.")
+        is HostDisabled -> YuyuStrings.tf(
+            "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
+            hostName,
+        )
+        is Raw -> message.ifBlank { YuyuStrings.t("Couldn't start remote desktop") }
+    }
+}
+
 internal fun localizedNoticeMessage(code: String, rawMessage: String): String = when (code) {
     "uipi_blocked" -> YuyuStrings.t(
         "Windows blocked input to an elevated administrator window. Interact with it on the computer directly.",
@@ -1492,7 +1510,20 @@ internal fun localizedNoticeMessage(code: String, rawMessage: String): String = 
     "encoder_fallback" -> YuyuStrings.t(
         "Hardware video encoder is unavailable; switched to compatibility encoding.",
     )
+    "display_asleep" -> localizedWithChineseFallback(
+        "Host display is asleep and could not be woken.",
+        "电脑显示器处于休眠状态，无法唤醒。",
+    )
+    "no_active_display" -> localizedWithChineseFallback(
+        "No active display is available on the host computer.",
+        "电脑上没有可用的活动显示器。",
+    )
     else -> rawMessage.ifBlank { code }
+}
+
+private fun localizedWithChineseFallback(key: String, zhFallback: String): String {
+    val translated = YuyuStrings.t(key)
+    return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
 }
 
 private fun localizedClosedReason(reason: String, hostName: String): String = when (reason) {

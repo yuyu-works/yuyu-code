@@ -114,6 +114,10 @@ import { useApply } from './use-apply'
 /** A check the user started counts as just done for this long, then it reads as "checked ago". */
 const JUST_CHECKED_MS = 60_000
 
+const HARNESS_ABOUT: Partial<Record<HarnessId, 'yuyu:harnesses.about.trae'>> = {
+  trae: 'yuyu:harnesses.about.trae',
+}
+
 type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
 
 /**
@@ -343,13 +347,15 @@ export function HarnessListItemById({ harnessId }: { harnessId: HarnessId }) {
 /** One harness in the list: its version and how many agents use it, or what it needs first. */
 export function HarnessListItem({ status }: { status: AgentStatus }) {
   const { useAgentsStore } = useHostScope()
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   const taskError = useAgentsStore((s) => s.taskErrors[status.id])
   const agents = useAgentsStore(
     (s) => usableAgents(s.order, s.byId).filter((a) => a.harnessId === status.harnessId).length,
   )
   const r = readiness(status)
   const problem = harnessProblem(status)
+  const aboutKey = HARNESS_ABOUT[status.harnessId]
+  const about = aboutKey ? t(aboutKey) : null
   const version = harnessVersion(status)
   const kind = installKind(status)
   const summary: ReactNode =
@@ -368,6 +374,8 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
     ) : kind === 'package' && status.package?.isSdk ? (
       // Beside the user's own CLI the SDK installs itself on the first start.
       [version, t('harnesses.sdkOnFirstUse')].filter(Boolean).join(' · ')
+    ) : problem?.reason.kind === 'not-installed' && about ? (
+      `${problem.text} · ${about}`
     ) : problem ? (
       <WithCode text={problem.text} />
     ) : r.kind === 'failed' ? (
@@ -567,13 +575,14 @@ function HarnessPageLine({ status }: { status: AgentStatus }) {
 
 function HarnessPageBody({ status }: { status: AgentStatus }) {
   const { request, useAgentsStore } = useHostScope()
-  const { t } = useTranslation(['settings', 'common'])
+  const { t } = useTranslation(['settings', 'common', 'yuyu'])
   const environment = useAgentsStore((s) => s.environment)
   const [act, busy, error] = useAction()
   const r = readiness(status)
   const problem = harnessProblem(status)
   const installed = isHarnessInstalled(status)
   const kind = installKind(status)
+  const aboutKey = HARNESS_ABOUT[status.harnessId]
   // Installing fixes a missing harness, and the version notices a program too old.
   const ownNotice =
     problem && problem.fix !== 'install' && problem.reason.kind !== 'too-old' ? problem : null
@@ -582,6 +591,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
       <HarnessPageHeader status={status} />
 
       <div>
+        {aboutKey && <p className="ui-sg-hint">{t(aboutKey)}</p>}
         {r.kind !== 'failed' && r.kind !== 'missing' && status.detail && (
           <p className="ui-sg-hint" data-selectable="">
             <WithCode text={status.detail} />

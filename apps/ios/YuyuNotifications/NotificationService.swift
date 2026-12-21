@@ -14,6 +14,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
   ) {
     self.contentHandler = contentHandler
     fallback = request.content
+    ShownLanguage.syncFromAppGroup()
     guard let sealed = request.content.userInfo["sealed"] as? String else { return contentHandler(request.content) }
     guard let opener = PushOpener.shared(), let push = opener.open(sealed),
       let shown = PushPresentation(push, now: .now)

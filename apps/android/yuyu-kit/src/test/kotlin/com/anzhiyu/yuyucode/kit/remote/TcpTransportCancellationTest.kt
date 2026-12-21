@@ -455,19 +455,21 @@ class TcpTransportCancellationTest {
                 }
                 channel.stop()
 
-                withTimeout(15_000L) {
-                    while (openedClients.any { !it.isClosed }) {
+                withTimeoutOrNull(15_000L) {
+                    while (synchronized(openedClients) { openedClients.any { !it.isClosed } }) {
                         delay(10L)
                     }
                 }
-                assertEquals(2, openedClients.size, "Both direct and relay transports should have opened")
+                val clientsSnapshot = synchronized(openedClients) { openedClients.toList() }
+                assertEquals(2, clientsSnapshot.size, "Both direct and relay transports should have opened")
                 assertTrue(
-                    openedClients.all { it.isClosed },
-                    "All winner and loser transports must be closed after stop(), unclosed=${openedClients.count { !it.isClosed }}",
+                    clientsSnapshot.all { it.isClosed },
+                    "All winner and loser transports must be closed after stop(), unclosed=${clientsSnapshot.count { !it.isClosed }}",
                 )
             } finally {
                 channel.stop()
-                for (j in hostJobs) j.cancel()
+                val jobsSnapshot = synchronized(hostJobs) { hostJobs.toList() }
+                for (j in jobsSnapshot) j.cancel()
             }
         } finally {
             dir.deleteRecursively()

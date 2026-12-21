@@ -672,6 +672,8 @@ export class HostAdmin {
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
       }
     }
+    if (message.titleTemplate) attention.titleTemplate = message.titleTemplate
+    if (message.bodyTemplate) attention.bodyTemplate = message.bodyTemplate
     this.deps.send({ type: 'attention', attention }, null)
   }
 

@@ -74,7 +74,7 @@ import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
-import { t, type HostKey } from './i18n'
+import { t, type HostKey, type YuyuKey } from './i18n'
 import {
   CLI_FILES,
   checkCli,
@@ -210,7 +210,7 @@ export interface AgentDefinition {
    * `url` is where a harness that is not installed or lacks Node.js sends the user; `guide` is
    * its vendor's install page, which the install window links whatever the state.
    */
-  install: { hint: HostKey; url: string; notice?: HostKey; guide?: string }
+  install: { hint: HostKey; url: string; notice?: HostKey | `yuyu:${YuyuKey}`; guide?: string }
   /** Pushes `_auth/status_update` as it starts, naming its account. */
   reportsAccount?: boolean
   /**

@@ -19,7 +19,7 @@ import {
   upgradeWorkflowYamlToV2,
 } from '@shared/workflow-ast'
 import { diffWorkflows } from '@shared/workflow-diff'
-import { parseWorkflow, workflowHash, toolProblems } from './format'
+import { parseWorkflow, problemText, workflowHash, toolProblems } from './format'
 import { sameFlow } from './graph'
 
 const STEPS = `
@@ -255,6 +255,25 @@ steps:
     expect(read.workflow!.steps[0]!.outcomes[0]!.to).toEqual(['a', 'b'])
   })
 
+  it('keeps workflow problem codes and parameters across the wire', () => {
+    const read = parseWorkflow(workflow(STEPS.replace('to: review', 'to: nowhere')))
+    expect(JSON.parse(JSON.stringify(read.problems))).toContainEqual(
+      expect.objectContaining({ code: 'workflowFile.noStep', params: { id: 'nowhere' } }),
+    )
+  })
+
+  it('falls back to the workflow message for unknown codes and missing parameters', () => {
+    const problem = { at: 'steps', message: 'Original problem' }
+    expect(problemText({ ...problem, code: 'workflowFile.newer' as never })).toBe(problem.message)
+    expect(problemText({ ...problem, code: 'workflowFile.noStep' })).toBe(problem.message)
+    expect(problemText({ ...problem, code: 'workflowFile.noOutcome', params: { id: 'a' } })).toBe(
+      problem.message,
+    )
+    expect(
+      problemText({ ...problem, code: 'workflowFile.noStep', params: { id: '{{literal}}' } }),
+    ).toBe('no step "{{literal}}"')
+  })
+
   it('names where each problem is', () => {
     expect(problemsOf(workflow(STEPS.replace('to: review', 'to: nowhere')))).toContain(
       'steps[0].outcomes[0].to: no step "nowhere"',
@@ -357,7 +376,12 @@ steps:
     expect(read.problems).toEqual([])
     const problems = toolProblems(read.workflow!, { mcp: new Set(['figma']), skills: new Set() })
     expect(problems).toEqual([
-      { at: 'steps[0].tools.skills[0]', message: 'no Skill "pdf" is installed in Yuyu Code' },
+      {
+        at: 'steps[0].tools.skills[0]',
+        code: 'workflowFile.noSkill',
+        params: { name: 'pdf' },
+        message: 'no Skill "pdf" is installed in Yuyu Code',
+      },
     ])
   })
 

@@ -20,6 +20,7 @@ import {
   StarIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
+import i18next from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { blockTag, blockWords, plainWords } from '@shared/artifact-document-anchors'
 import { imagePathOf, isImagePath } from '@shared/artifact-document'
@@ -57,6 +58,7 @@ import {
   NO_MARKS,
   pictures,
   redrawPictures,
+  refreshCodeBlockHeads,
   REMOTE,
   setMarks,
   type AgentCursor,
@@ -342,7 +344,7 @@ function setBase(r: Run, editor: Editor, base: Base): void {
 }
 
 export function DocumentViewer({ config, view }: { config: ViewerConfig; view: ViewerView }) {
-  const { t } = useTranslation('viewers')
+  const { t, i18n } = useTranslation('viewers')
   const asks = useRef<(ask: DocAsk) => void>(() => {})
   const state = useDrive((ask) => asks.current(ask))
   const source = useSource(config, state?.version ?? null)
@@ -383,7 +385,10 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   // Bumped when the document changes, for what is worked out from it.
   const [tick, setTick] = useState(0)
 
-  const label = useCallback((command: BlockCommand) => t(`document.blocks.${command}`), [t])
+  const label = useCallback(
+    (command: BlockCommand) => i18next.t(`viewers:document.blocks.${command}`),
+    [],
+  )
   const driven = state !== null
   useEffect(() => {
     live.driven = driven
@@ -399,7 +404,10 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         heads: Object.fromEntries(
           CALLOUT_KINDS.map((kind) => [
             kind,
-            { label: t(`document.callout.${kind}`), icon: iconSpec(CALLOUT_ICONS[kind]) },
+            {
+              label: () => i18next.t(`viewers:document.callout.${kind}`),
+              icon: iconSpec(CALLOUT_ICONS[kind]),
+            },
           ]),
         ),
         onMaths: (_node, pos) => {
@@ -422,19 +430,19 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       }),
       Placeholder.configure({
         placeholder: ({ node }) =>
-          node.type.name === 'paragraph' ? t('document.placeholder') : '',
+          node.type.name === 'paragraph' ? i18next.t('viewers:document.placeholder') : '',
       }),
       DocMarks,
       codeHighlight(highlight),
       codeBlockHeads({
-        label: t('document.code.copy'),
-        copiedLabel: t('document.code.copied'),
+        label: () => i18next.t('viewers:document.code.copy'),
+        copiedLabel: () => i18next.t('viewers:document.code.copied'),
         write: copyThroughWindow,
       }),
       pictures(drawDiagram, () => document.documentElement.dataset.theme ?? 'light', {
         openDiagram: {
-          label: t('document.diagram.openLarger'),
-          editLabel: t('document.diagram.editSource'),
+          label: () => i18next.t('viewers:document.diagram.openLarger'),
+          editLabel: () => i18next.t('viewers:document.diagram.editSource'),
           canClick: () => live.driven && live.mode !== 'comment',
           onOpen: (code) => {
             if (!live.driven) return
@@ -446,7 +454,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
           },
         },
         openImage: {
-          label: t('document.diagram.openLarger'),
+          label: () => i18next.t('viewers:document.diagram.openLarger'),
           canSingleClick: () => live.driven && live.mode === 'view',
           canDoubleClick: () => live.driven && live.mode !== 'comment',
           onOpen: (src, alt) => {
@@ -473,9 +481,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         }),
       }),
     ],
-    // The editor is made once; its words follow the page's language, which never changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [label],
   )
 
   const editor = useEditor({
@@ -493,6 +499,21 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   useEffect(() => {
     live.editor = editor
   })
+  const language = i18n.language
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    for (const node of editor.view.dom.querySelectorAll<HTMLElement>(
+      'div[data-callout]:not([data-title])',
+    )) {
+      const kind = node.dataset.callout as (typeof CALLOUT_KINDS)[number] | undefined
+      const span = node.querySelector<HTMLElement>(':scope > .kd-callout-head > span')
+      if (kind && span && (CALLOUT_KINDS as readonly string[]).includes(kind)) {
+        span.textContent = t(`document.callout.${kind}`)
+      }
+    }
+    refreshCodeBlockHeads(editor.view)
+    redrawPictures(editor.view)
+  }, [editor, language, t])
 
   /** `kept` is what did not save, for the window to keep; null once nothing waits. */
   const tell = useCallback(

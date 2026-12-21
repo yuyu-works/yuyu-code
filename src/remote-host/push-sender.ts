@@ -4,6 +4,7 @@
 // replaces one still waiting; a gateway or network that fails is tried again later. The log says
 // which device and why, never the content, the tokens or the target.
 
+import type { NotificationTemplates } from '@shared/message-templates'
 import {
   LIVE_ACTIVITY_V1,
   LIVE_ACTIVITY_V2,
@@ -188,6 +189,22 @@ type Failure = { retry: true; afterMs: number | null; reason: string } | { retry
 
 export function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/** Hide parameters with hidden or clipped text. Drop templates before legacy content or actions. */
+export function pushVariants(
+  content: PushContent,
+  source: NotificationTemplates & { title?: string | null; body?: string },
+  details: boolean,
+): PushContent[] {
+  if (!details) return [content]
+  const titleTemplate =
+    content.title && content.title === source.title ? source.titleTemplate : undefined
+  const bodyTemplate =
+    content.body && content.body === source.body ? source.bodyTemplate : undefined
+  return titleTemplate || bodyTemplate
+    ? [{ ...content, titleTemplate, bodyTemplate }, content]
+    : [content]
 }
 
 const REFUSALS: readonly string[] = [
@@ -514,6 +531,16 @@ export class PushSender {
       const sealed = encodeSealed(await sealPush(content, recipientKey, key))
       return sealed.length <= MAX_SEALED ? sealed : null
     }
+    const sealWithTemplates = async (
+      content: PushContent,
+      source: NotificationTemplates & { title?: string | null; body?: string },
+    ) => {
+      for (const variant of pushVariants(content, source, details)) {
+        const sealed = await seal(variant)
+        if (sealed) return sealed
+      }
+      return null
+    }
     switch (job.type) {
       case 'alert': {
         // Answering from a notification asks to see what it answers.
@@ -523,7 +550,8 @@ export class PushSender {
           : {}
         // A text too long once sealed goes without it, as with details off.
         const sealed =
-          (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
+          (await sealWithTemplates({ ...base, ...text, ...event }, job)) ??
+          (await seal({ ...base, ...event }))
         return sealed
           ? { type: 'alert', sealed, collapse: tag, ttl: alertTtlSeconds(job.event) }
           : null
@@ -666,7 +694,10 @@ export class PushSender {
         }
         let sealed: string | null = null
         for (const tier of [0, 1, 2, 3, 4, 5] as const) {
-          sealed = await seal(buildState(tier))
+          sealed =
+            job.payload && job.payload.kind !== 'limit'
+              ? await sealWithTemplates(buildState(tier), job.payload)
+              : await seal(buildState(tier))
           if (sealed) break
         }
         if (!sealed) return null

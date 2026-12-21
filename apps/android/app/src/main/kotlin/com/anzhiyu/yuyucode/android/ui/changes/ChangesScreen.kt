@@ -37,7 +37,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -62,6 +61,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,12 +75,14 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
@@ -106,10 +108,8 @@ import com.anzhiyu.yuyucode.kit.client.gitPublishRepository
 import com.anzhiyu.yuyucode.kit.client.gitPull
 import com.anzhiyu.yuyucode.kit.client.gitPullRequestDraft
 import com.anzhiyu.yuyucode.kit.client.gitPush
-import com.anzhiyu.yuyucode.kit.client.gitStatus
 import com.anzhiyu.yuyucode.kit.client.gitSwitchBranch
 import com.anzhiyu.yuyucode.kit.client.gitTools
-import com.anzhiyu.yuyucode.kit.client.gitUnwatch
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.BranchInfo
@@ -142,7 +142,6 @@ import com.anzhiyu.yuyucode.kit.model.unpushedCount
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -173,23 +172,23 @@ fun ChangesPanelScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val watcherId = remember(host.id, projectPath) { "android-changes-${UUID.randomUUID()}" }
+    val gitWatch = rememberChangesGitWatch(host = host, projectPath = projectPath)
 
-    var status by remember(host.id, projectPath) { mutableStateOf<GitStatus?>(null) }
-    var files by remember(host.id, projectPath) { mutableStateOf<List<ChangedFile>>(emptyList()) }
-    var unticked by remember(host.id, projectPath) { mutableStateOf<Set<String>>(emptySet()) }
-    var pullRequest by remember(host.id, projectPath) { mutableStateOf<PullRequest?>(null) }
-    var tools by remember(host.id, projectPath) { mutableStateOf<GitTools?>(null) }
-    var branches by remember(host.id, projectPath) { mutableStateOf<List<BranchInfo>>(emptyList()) }
-    var loading by remember(host.id, projectPath) { mutableStateOf(true) }
-    var loadError by remember(host.id, projectPath) { mutableStateOf<String?>(null) }
+    var status by remember(host, projectPath) { mutableStateOf<GitStatus?>(null) }
+    var files by remember(host, projectPath) { mutableStateOf<List<ChangedFile>>(emptyList()) }
+    var unticked by remember(host, projectPath) { mutableStateOf<Set<String>>(emptySet()) }
+    var pullRequest by remember(host, projectPath) { mutableStateOf<PullRequest?>(null) }
+    var tools by remember(host, projectPath) { mutableStateOf<GitTools?>(null) }
+    var branches by remember(host, projectPath) { mutableStateOf<List<BranchInfo>>(emptyList()) }
+    var loading by remember(host, projectPath) { mutableStateOf(true) }
+    var loadError by remember(host, projectPath) { mutableStateOf<String?>(null) }
     var busyAction by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var copiedContinue by remember { mutableStateOf(false) }
 
-    var showAllCommits by remember(host.id, projectPath) { mutableStateOf(false) }
-    val expandedCommits = remember(host.id, projectPath) { mutableStateMapOf<String, Boolean>() }
-    val commitDetailsMap = remember(host.id, projectPath) { mutableStateMapOf<String, CommitDetails>() }
+    var showAllCommits by remember(host, projectPath) { mutableStateOf(false) }
+    val expandedCommits = remember(host, projectPath) { mutableStateMapOf<String, Boolean>() }
+    val commitDetailsMap = remember(host, projectPath) { mutableStateMapOf<String, CommitDetails>() }
 
     // Modals & confirmation dialogs
     var commitSheetAndPush by remember { mutableStateOf<Boolean?>(null) }
@@ -205,8 +204,8 @@ fun ChangesPanelScreen(
     suspend fun loadAll(silent: Boolean = false) {
         if (!silent) loading = true
         loadError = null
-        runCatching {
-            val st = host.client.gitStatus(projectPath, watcher = watcherId)
+        try {
+            val st = gitWatch.loadStatus()
             status = st
             if (st.repo != null) {
                 val changedList = host.client.gitChanges(projectPath)
@@ -220,17 +219,20 @@ fun ChangesPanelScreen(
                 files = emptyList()
                 pullRequest = null
             }
-        }.onFailure { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             loadError = err.message ?: YuyuStrings.t("Couldn't load the changes")
+        } finally {
+            loading = false
         }
-        loading = false
     }
 
-    LaunchedEffect(host.id, projectPath) {
+    LaunchedEffect(gitWatch) {
         loadAll(silent = false)
     }
 
-    LaunchedEffect(host.id, projectPath) {
+    LaunchedEffect(gitWatch) {
         host.channel.events.collect { raw ->
             val type = raw.payload.str("type") ?: raw.name
             if (type == "git.changed") {
@@ -239,26 +241,23 @@ fun ChangesPanelScreen(
         }
     }
 
-    DisposableEffect(host.id, projectPath) {
-        onDispose {
-            scope.launch { runCatching { host.client.gitUnwatch(projectPath, watcher = watcherId) } }
-        }
-    }
-
     fun performGitAction(label: String, successToast: String? = null, block: suspend () -> GitStatus) {
         if (busyAction != null) return
         busyAction = label
         actionError = null
         scope.launch {
-            runCatching {
+            try {
                 val updated = block()
                 status = updated
                 loadAll(silent = true)
                 if (successToast != null) app.showToast(successToast)
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
                 actionError = err.message ?: YuyuStrings.t("Operation failed")
+            } finally {
+                busyAction = null
             }
-            busyAction = null
         }
     }
 
@@ -673,7 +672,7 @@ fun ChangesPanelScreen(
                     val needsPublish = currentStatus.upstream == null
                     scope.launch {
                         busyAction = if (pushAfter) "push" else "commit"
-                        runCatching {
+                        try {
                             host.client.gitCommitChanges(projectPath, message, paths)
                             if (pushAfter) {
                                 val target = currentStatus.pushTarget
@@ -686,10 +685,13 @@ fun ChangesPanelScreen(
                             commitSheetAndPush = null
                             loadAll(silent = true)
                             app.showToast(if (pushAfter) YuyuStrings.t("Committed and pushed") else YuyuStrings.t("Committed"))
-                        }.onFailure { err ->
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (err: Throwable) {
                             actionError = err.message ?: YuyuStrings.t("Commit failed")
+                        } finally {
+                            busyAction = null
                         }
-                        busyAction = null
                     }
                 },
             )
@@ -1017,7 +1019,8 @@ fun DiffViewerScreen(
     val language = remember(currentPath) { CodeLanguage.fromPath(currentPath) }
     val diff = lineDiff
 
-    val subtitle = remember(currentPath, currentIndex, allChangedFiles.size) {
+    val langVersion = LocalLanguageVersion.current
+    val subtitle = remember(currentPath, currentIndex, allChangedFiles.size, langVersion) {
         val folder = FilePath.folder(currentPath)
         val place = if (currentIndex >= 0 && allChangedFiles.size > 1) {
             YuyuStrings.tf("%lld of %lld", currentIndex + 1, allChangedFiles.size)
@@ -2565,7 +2568,7 @@ private fun SwitchBranchModalSheet(
                 item(key = "sec_session") {
                     YuyuSectionHeader(title = YuyuStrings.t("This session"))
                 }
-                item(key = "own_${ownBranch.name}") {
+                item(key = "own:${ownBranch.name}") {
                     BranchListRow(ownBranch, defaultBranch, busy) { onSwitch(ownBranch.name, false) }
                 }
             }
@@ -2573,7 +2576,7 @@ private fun SwitchBranchModalSheet(
                 item(key = "sec_recent") {
                     YuyuSectionHeader(title = YuyuStrings.t("Recent"))
                 }
-                items(recentBranches, key = { it.name }) { b ->
+                items(LazyListKeyUtils.deduplicateByKey(recentBranches) { it.name }, key = { "recent:${it.name}" }) { b ->
                     BranchListRow(b, defaultBranch, busy) { onSwitch(b.name, false) }
                 }
             }

@@ -34,6 +34,7 @@ export const tYuyu = i18n.getFixedT(null, 'yuyu') // yuyu: our own words
 export const tEnglish = i18n.getFixedT('en', 'host')
 
 export type HostKey = ParseKeys<'host'>
+export type YuyuKey = ParseKeys<'yuyu'>
 
 type Loose = (key: string, params?: Record<string, string | number>) => string
 

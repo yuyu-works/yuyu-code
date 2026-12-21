@@ -3,6 +3,7 @@
 // the drafts a host keeps of what was not published.
 
 import type { MarketAvatarPackSummary } from './avatar-packs'
+import type { Locale } from './locale'
 
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
@@ -415,7 +416,7 @@ export interface PublishFileData {
 }
 
 /** A call of the Marketplace API that the agent host asks main or the daemon to make. */
-export type MarketCall =
+export type MarketCall = { locale?: Locale } & (
   | { kind: 'publisher' }
   | { kind: 'set-publisher'; handle: string }
   | { kind: 'mine' }
@@ -440,6 +441,7 @@ export type MarketCall =
   | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | { kind: 'report'; id: string; message: string }
+)
 
 /** What each call answers; a file's bytes in base64. */
 export interface MarketResults {

@@ -5,8 +5,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import { decodeRelayBytes, encodeRelayBytes, importRelayKey } from '@shared/remote/relay'
-import { REGIONS_CHANNEL_FEATURE, REGION_KEYS } from '@shared/remote/relay-regions'
+import {
+  REGIONS_CHANNEL_FEATURE,
+  REGION_KEYS,
+  SPONSOR_LIST_CONTEXT,
+  type ListedRegion,
+} from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
+import nodeVectors from '@shared/remote/node-vectors.json'
 import { HostedAccount, type AccountEnv } from './account'
 import { HostedRelay, RELAY_PREFERENCE_STORAGE_KEY } from './relay-regions'
 
@@ -603,5 +609,348 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     )
     expect(await racedRelay.token()).toBeNull()
     expect(racedUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('HostedRelay signed sponsor pools and Pro ranking', () => {
+  async function signList(
+    body: Record<string, unknown>,
+    context: string = vectors.regions.context,
+  ) {
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const payload = encodeRelayBytes(new TextEncoder().encode(JSON.stringify(body)))
+    const signature = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(`${context}${payload}`)),
+    )
+    return { key: vectors.regions.key.id, payload, signature }
+  }
+
+  function sponsorCatalogBody(
+    serial: number,
+    entries: Array<{ id: string; url: string; pool?: string; pro?: unknown }>,
+  ) {
+    return {
+      v: 1,
+      serial,
+      issuedAt: 1763300000000,
+      place: { country: 'CN', asn: 4134 },
+      regions: entries.map((entry) => ({
+        id: entry.id,
+        name: entry.id,
+        country: 'CN',
+        url: entry.url,
+        pin: PIN,
+        state: 'active',
+        group: 'community',
+        operator: 'sponsor',
+        ...(entry.pool !== undefined ? { pool: entry.pool } : {}),
+        ...(entry.pro !== undefined ? { pro: entry.pro } : {}),
+      })),
+      stun: [],
+    }
+  }
+
+  it('sends Authorization only to main, verifies signed sponsor pools for Pro, and keeps non-Pro and legacy views unchanged', async () => {
+    const PREMIUM_URL = 'https://203.0.113.10:7443'
+    const ORDINARY_URL = 'https://203.0.113.11:7443'
+    const FUTURE_URL = 'https://203.0.113.12:7443'
+    const OMITTED_POOL_URL = 'https://203.0.113.13:7443'
+
+    const proSponsors = await signList(
+      sponsorCatalogBody(10, [
+        { id: 's-prem', url: PREMIUM_URL, pool: 'premium', pro: true },
+        { id: 's-ord', url: ORDINARY_URL, pool: 'sponsor', pro: true },
+        { id: 's-fut', url: FUTURE_URL, pool: 'future', pro: true },
+        { id: 's-none', url: OMITTED_POOL_URL, pro: true },
+      ]),
+      SPONSOR_LIST_CONTEXT,
+    )
+    const freeSponsors = await signList(
+      sponsorCatalogBody(11, [
+        { id: 's-prem', url: PREMIUM_URL, pool: 'premium', pro: false },
+        { id: 's-ord', url: ORDINARY_URL, pool: 'sponsor', pro: 'true' },
+        { id: 's-fut', url: FUTURE_URL, pool: 'premium' },
+      ]),
+      SPONSOR_LIST_CONTEXT,
+    )
+    const legacySponsors = await signList(
+      sponsorCatalogBody(12, [
+        { id: 's-prem', url: PREMIUM_URL },
+        { id: 's-ord', url: ORDINARY_URL },
+      ]),
+      SPONSOR_LIST_CONTEXT,
+    )
+
+    let currentResponse: Record<string, unknown> = {
+      ...vectors.regions.signed,
+      sponsors: proSponsors,
+    }
+    let currentEtag = '"pro-v10"'
+    const regionRequests: Array<{ url: string; auth: string | null; ifNoneMatch: string | null }> =
+      []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const { pathname } = new URL(url)
+      const headers = new Headers(init?.headers)
+      if (pathname === '/v1') {
+        return new Response(
+          JSON.stringify({
+            relay: 'kettu',
+            protocol: 1,
+            regions: [],
+            features: ['regions', 'relay-tokens'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (pathname === '/api/v1/relay/token') {
+        return new Response(
+          JSON.stringify({ token: 'kr1.pro-token.sig', expiresAt: Date.now() + 3_600_000 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (pathname === '/v1/regions') {
+        regionRequests.push({
+          url,
+          auth: headers.get('authorization'),
+          ifNoneMatch: headers.get('if-none-match'),
+        })
+        return new Response(JSON.stringify(currentResponse), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: currentEtag },
+        })
+      }
+      if (pathname === '/v1/ping') return new Response(null, { status: 204 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    let currentAccountId: string | null = 'acct-pro'
+    let access: string | null = 'access-pro'
+    const listeners = new Set<(status: ReturnType<HostedAccount['status']>) => void>()
+    const account = {
+      get accountId() {
+        return currentAccountId
+      },
+      accessToken: async () => access,
+      onChanged: (fn: (status: ReturnType<HostedAccount['status']>) => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+    } as unknown as HostedAccount
+
+    const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+    await relay.refreshSpeeds()
+
+    expect(regionRequests).toHaveLength(1)
+    expect(regionRequests[0]).toEqual({
+      url: `${MAIN}/v1/regions`,
+      auth: 'Bearer kr1.pro-token.sig',
+      ifNoneMatch: null,
+    })
+    expect(relay.proPool(PREMIUM_URL)).toBe('premium')
+    expect(relay.proPool(ORDINARY_URL)).toBe('sponsor')
+    expect(relay.proPool(FUTURE_URL)).toBe('sponsor')
+    expect(relay.proPool(OMITTED_POOL_URL)).toBe('sponsor')
+    expect(relay.isSponsor(PREMIUM_URL)).toBe(true)
+    expect(relay.isSponsor(MAIN)).toBe(false)
+    expect(relay.proPool(MAIN)).toBeUndefined()
+
+    // Signing out immediately clears pool preferences without losing verified sponsor nodes,
+    // and clears ETag so the next login fetches its own view without reusing the prior ETag.
+    currentAccountId = null
+    access = null
+    for (const listener of listeners) {
+      listener({ state: 'signed-out', reason: null, failure: null })
+    }
+    expect(relay.proPool(PREMIUM_URL)).toBeUndefined()
+    expect(relay.proPool(ORDINARY_URL)).toBeUndefined()
+    expect(relay.sponsors?.list?.regions).toHaveLength(4)
+
+    // Unauthenticated refresh keeps verified nodes but NEVER restores proPool.
+    currentEtag = '"unauth-v10"'
+    await relay.refreshSpeeds()
+    expect(regionRequests.at(-1)).toEqual({
+      url: `${MAIN}/v1/regions`,
+      auth: null,
+      ifNoneMatch: null,
+    })
+    expect(relay.proPool(PREMIUM_URL)).toBeUndefined()
+
+    // Non-Pro account (pro: false / string 'true' / omitted) leaves proPool undefined.
+    currentAccountId = 'acct-free'
+    access = 'access-free'
+    currentResponse = { ...vectors.regions.signed, sponsors: freeSponsors }
+    currentEtag = '"free-v11"'
+    for (const listener of listeners) {
+      listener({
+        state: 'signed-in',
+        account: { id: 'acct-free', email: 'free@example.com', name: 'Free', avatar: null },
+        subscription: 'free',
+        plan: null,
+        usage: null,
+        points: null,
+        manageUrl: '',
+        pointsUrl: '',
+        plainText: false,
+      })
+    }
+    await relay.refreshSpeeds()
+    expect(regionRequests.at(-1)?.ifNoneMatch).toBeNull()
+    expect(relay.proPool(PREMIUM_URL)).toBeUndefined()
+    expect(relay.proPool(ORDINARY_URL)).toBeUndefined()
+    expect(relay.proPool(FUTURE_URL)).toBeUndefined()
+
+    // Legacy sponsor catalog without pool/pro fields still verifies cleanly with no proPool.
+    currentResponse = { ...vectors.regions.signed, sponsors: legacySponsors }
+    currentEtag = '"legacy-v12"'
+    await relay.refreshSpeeds()
+    expect(relay.sponsors?.list?.regions.map((r) => r.id)).toEqual(['s-prem', 's-ord'])
+    expect(relay.proPool(PREMIUM_URL)).toBeUndefined()
+  })
+
+  it('rejects tampered, wrong-key, and cross-context sponsor lists without parsing premium pools', async () => {
+    const PREMIUM_URL = 'https://203.0.113.20:7443'
+    const validPro = await signList(
+      sponsorCatalogBody(20, [{ id: 's-prem', url: PREMIUM_URL, pool: 'premium', pro: true }]),
+      SPONSOR_LIST_CONTEXT,
+    )
+    const tamperedPayload = {
+      ...validPro,
+      payload: encodeRelayBytes(
+        new TextEncoder().encode(
+          JSON.stringify(
+            sponsorCatalogBody(20, [
+              { id: 's-prem', url: PREMIUM_URL, pool: 'premium', pro: true },
+              { id: 's-evil', url: 'https://203.0.113.99:7443', pool: 'premium', pro: true },
+            ]),
+          ),
+        ),
+      ),
+    }
+    const tamperedSig = {
+      ...validPro,
+      signature: (validPro.signature[0] === 'A' ? 'B' : 'A') + validPro.signature.slice(1),
+    }
+    const unknownKey = { ...validPro, key: 'yr9' }
+    // Official list signed with REGION_LIST_CONTEXT placed into `sponsors` must be rejected.
+    const crossContext = vectors.regions.signed
+
+    for (const badSponsors of [tamperedPayload, tamperedSig, unknownKey, crossContext]) {
+      mockNetwork({ signedRegions: { ...vectors.regions.signed, sponsors: badSponsors } })
+      const account = {
+        accountId: 'acct-1',
+        accessToken: async () => 'access-1',
+      } as unknown as HostedAccount
+      const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      await relay.refreshSpeeds()
+      expect(relay.source.list).not.toBeNull()
+      expect(relay.sponsors?.list).toBeNull()
+      expect(relay.proPool(PREMIUM_URL)).toBeUndefined()
+    }
+
+    // Shared cross-client node-vectors: tampered sponsors never replace a valid sponsor list.
+    const vectorKeys = { [nodeVectors.key.id]: nodeVectors.key.publicKey }
+    const badCase = nodeVectors.lists.cases.find(
+      (c) => c.name === "a bit of the sponsors' signature changed",
+    )!
+    mockNetwork({
+      signedRegions: { ...nodeVectors.lists.response, sponsors: badCase.signed },
+    })
+    const account = {
+      accountId: 'acct-vec',
+      accessToken: async () => 'access-vec',
+    } as unknown as HostedAccount
+    const relay = new HostedRelay(
+      account,
+      nodeVectors.lists.main,
+      'https://account.test',
+      vectorKeys,
+      memoryStorage(),
+    )
+    await relay.refreshSpeeds()
+    expect(relay.source.list?.regions.map((r) => r.id)).toEqual(['gz-1', 'jp-1', 'main'])
+    expect(relay.sponsors?.list).toBeNull()
+  })
+
+  it('orders Pro endpoints with preferred pool ahead of fast ordinary sponsors while preserving health, manual pick, priority slot, and non-Pro behavior', async () => {
+    const S_PREM = 'https://s-prem.relay.kettu.sh'
+    const S_ORD = 'https://s-ord.relay.kettu.sh'
+
+    mockNetwork()
+    const account = {
+      accountId: 'acct-1',
+      accessToken: async () => 'access-1',
+    } as unknown as HostedAccount
+    const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('relay-token')
+
+    const rankedRegions = [
+      {
+        id: 's-ord',
+        url: S_ORD,
+        rtt: 5,
+        group: 'community' as const,
+        operator: 'sponsor' as const,
+      },
+      {
+        id: 's-prem',
+        url: S_PREM,
+        rtt: 80,
+        group: 'community' as const,
+        operator: 'sponsor' as const,
+      },
+      { id: 'main', url: MAIN, rtt: 120 },
+    ]
+    vi.spyOn(relay.devices, 'ranked').mockReturnValue(rankedRegions)
+
+    // Non-Pro (no proPool): fastest RTT wins, both sponsors carry sponsor: true (late-start handicap).
+    expect(relay.endpoints('host-pro', [MAIN])).toEqual([
+      { url: S_ORD, sponsor: true },
+      { url: S_PREM, sponsor: true },
+      { url: MAIN },
+    ])
+
+    // Pro view: premium sponsor (0ms handicap, no late-start) and main sort ahead of much faster ordinary sponsor.
+    const proMap: Record<string, ListedRegion['proPool']> = {
+      [S_PREM]: 'premium',
+      [S_ORD]: 'sponsor',
+    }
+    vi.spyOn(relay, 'proPool').mockImplementation((url) => proMap[url])
+    expect(relay.endpoints('host-pro', [MAIN])).toEqual([
+      { url: S_PREM },
+      { url: MAIN },
+      { url: S_ORD, sponsor: true },
+    ])
+
+    // Draining premium yields to healthy main and healthy ordinary sponsor (health beats pool order).
+    relay.drained(S_PREM, () => {})
+    expect(relay.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([MAIN, S_ORD, S_PREM])
+
+    // Fresh relay to verify manual preference and priority policy slot isolation.
+    const relay2 = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay2.token()).toBe('relay-token')
+    vi.spyOn(relay2.devices, 'ranked').mockReturnValue(rankedRegions)
+    vi.spyOn(relay2, 'proPool').mockImplementation((url) => proMap[url])
+
+    // Manual pick of an ordinary sponsor beats pool order when healthy.
+    relay2.setPreference('official:s-ord')
+    expect(relay2.endpoints('host-pro', [MAIN]).map((e) => e.url)).toEqual([S_ORD, S_PREM, MAIN])
+
+    // Priority policy keeps ordinary sponsor inside the community slot, ahead of a lower-priority own relay.
+    relay2.setPreference('auto')
+    const { link, connect, emit } = fakeLink()
+    relay2.attach(link, { id: 'host-prio', urls: [MAIN] })
+    connect()
+    emit({
+      type: 'relay.own',
+      own: { url: OWN_DOMAIN, rtt: 1 },
+      policy: { mode: 'priority', order: ['community', `own:${OWN_DOMAIN}`] },
+    })
+    expect(relay2.endpoints('host-prio', [MAIN])).toEqual([
+      { url: S_PREM },
+      { url: MAIN },
+      { url: S_ORD, sponsor: true },
+      { url: OWN_DOMAIN, token: null },
+    ])
   })
 })

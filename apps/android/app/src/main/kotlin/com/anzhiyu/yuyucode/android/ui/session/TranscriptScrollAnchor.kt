@@ -198,15 +198,7 @@ internal fun findTranscriptIndexForEntry(
     entryId: String,
     headerCount: Int,
 ): Int {
-    val idx = items.indexOfFirst { item ->
-        when (item) {
-            is SessionTimelineItem.Entry -> item.entry.id == entryId
-            is SessionTimelineItem.WorkGroup -> item.steps.any { it.id == entryId }
-            is SessionTimelineItem.WorkflowCard -> item.suggestion.id == entryId
-            is SessionTimelineItem.Changes -> item.id == entryId
-            is SessionTimelineItem.TurnFooter -> item.id == entryId || item.reply.id == entryId
-        }
-    }
+    val idx = items.indexOfFirst { timelineItemMatchesEntryId(it, entryId) }
     return if (idx >= 0) idx + headerCount else -1
 }
 

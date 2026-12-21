@@ -86,6 +86,8 @@ export interface Routine {
   options: RoutineOption[] // model, model_config and thought_level values
   trigger: { kind: 'schedule'; schedule: Schedule }
   scope: PermissionScope
+  /** Separate from standalone presets, which older Bot routines could store but never used. */
+  botFullAccess?: boolean
   /**
    * Optional cross-harness session permission preset applied when runs start (reusing the 4-tier
    * workflow permission model). Null or omitted keeps the legacy scope-gated asking mode.
@@ -141,6 +143,31 @@ export type RoutineDraft = Omit<
 
 /** What `routines.update` changes: any field of the draft, and the switch. */
 export type RoutineChanges = Partial<RoutineDraft> & { enabled?: boolean }
+
+export const ROUTINE_SCOPE_LEVELS = ['read', 'edit', 'commands'] as const
+export const BOT_ROUTINE_LEVELS = [...ROUTINE_SCOPE_LEVELS, 'full'] as const
+type RoutineLevel = (typeof BOT_ROUTINE_LEVELS)[number]
+
+export function selectedRoutineLevel(
+  scope: PermissionScope,
+  botFullAccess?: boolean,
+): RoutineLevel {
+  return botFullAccess === true && scope.level === 'commands' ? 'full' : scope.level
+}
+
+/** A change back to commands must clear the opt-in even though the scope stays the same. */
+export function routineLevelChange(scope: PermissionScope, level: RoutineLevel) {
+  return {
+    scope: { ...scope, level: level === 'full' ? ('commands' as const) : level },
+    botFullAccess: level === 'full',
+  }
+}
+
+export function allowsBotFullAccess(
+  routine: Pick<Routine, 'botId' | 'botFullAccess' | 'scope'>,
+): boolean {
+  return !!routine.botId && selectedRoutineLevel(routine.scope, routine.botFullAccess) === 'full'
+}
 
 export type RunStatus =
   | 'queued' // due, waiting for a free slot

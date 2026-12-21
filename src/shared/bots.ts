@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import type { ErrorTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import { cleanBotLabel } from './bot-prompts'
 import type { BotDelivery } from './bot-delivery'
@@ -1989,7 +1990,7 @@ export function appendIgnoredRemoteSessionId(
 }
 
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
-export interface BotRequest {
+export interface BotRequest extends ErrorTemplate {
   id: string
   botId: string
   title: string
@@ -2029,6 +2030,8 @@ export interface BotRequest {
   permissionMode?: WorkflowPermissionMode | null
   /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
   level?: BotGrantLevel
+  /** A paired computer has not acknowledged stopping this revoked run yet. */
+  pendingRoutineStop?: true
   /** True when the user allowed this target just this once from a card. */
   once?: true
   /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
@@ -2665,7 +2668,7 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
-  | { kind: 'stop_session'; hostId: string; sessionId: string }
+  | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {

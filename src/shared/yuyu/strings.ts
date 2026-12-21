@@ -271,6 +271,8 @@ export const YUYU_STRINGS: Strings = {
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
       'about.wechat.name': 'QQ group',
       'about.wechat.keywords': 'qq group chat community qr code contact',
+      'providers.keywords':
+        'model provider api key proxy custom endpoint deepseek kimi openrouter anthropic openai volcengine ark doubao local magpie cliproxy ollama',
       'remote.relay.own.docsUrl': siteUrl('/docs/relay/', 'en'),
     },
   },
@@ -481,6 +483,8 @@ export const YUYU_STRINGS: Strings = {
       'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
       'about.wechat.name': 'QQ 群',
       'about.wechat.keywords': 'QQ QQ群 群聊 社区 交流 二维码 qq group community',
+      'providers.keywords':
+        '模型 API 模型服务商 服务商 API key 反代 自定义 接口 DeepSeek Kimi OpenRouter Anthropic OpenAI 火山方舟 方舟 豆包 Volcengine Ark Doubao 本机反代 Magpie CLIProxy Ollama',
       'remote.relay.own.docsUrl': siteUrl('/docs/relay/', 'zh-CN'),
     },
   },

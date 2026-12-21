@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
+import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
+import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
+import com.anzhiyu.yuyucode.kit.account.AccountServiceException
+import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.answerBrowserOrigin
 import com.anzhiyu.yuyucode.kit.client.answerBotChange
@@ -69,7 +73,13 @@ import com.anzhiyu.yuyucode.kit.model.SshRolloutDecision
 import com.anzhiyu.yuyucode.kit.model.SurfaceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.remote.NoiseChannel
+import com.anzhiyu.yuyucode.kit.remote.NoiseException
+import com.anzhiyu.yuyucode.kit.remote.P2pPunchException
+import com.anzhiyu.yuyucode.kit.remote.PairingException
+import com.anzhiyu.yuyucode.kit.remote.TransportException
 
 /** What one session's requests look like after the answers given on this device. */
 data class SessionAnswers(
@@ -567,6 +577,10 @@ private fun permissionCall(
     return { client -> client.respondToPermission(sessionId, permission.requestId, optionId, note) }
 }
 
+internal fun themeCacheErrorWords(code: ThemeCacheError): String = when (code) {
+    ThemeCacheError.CORRUPT_SNAPSHOT -> YuyuStrings.t("Cached theme snapshot could not be read.")
+}
+
 /**
  * What went wrong with a request to [computer], as the page that asked says it: what happened and
  * what to do next for the failures this device meets on its own, the computer's own words for its
@@ -576,10 +590,91 @@ internal fun failureWords(error: Throwable, computer: String): String {
     if (error is SerializationException) {
         return YuyuStrings.tf("%@ sent an answer this phone can't read. Updating Kettu on both may fix it.", computer)
     }
+    if (error is AccountNetworkException) {
+        return YuyuStrings.t("Couldn't reach Kettu. Try again.")
+    }
+    if (error is AccountNotSignedInException) {
+        return YuyuStrings.t("Sign in to your Yuyu Code account to continue.")
+    }
+    if (error is SignInCancelledException) {
+        return YuyuStrings.t("Sign-in was cancelled.")
+    }
+    if (error is AccountServiceException) {
+        return when {
+            error.code == "device_limit" ->
+                YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
+            error.code == "server_error" && (error.reason == "http_status" || error.reason == "invalid_response") ->
+                YuyuStrings.t("Account service returned an unexpected error. Try again.")
+            else -> error.message.takeIf { it.isNotBlank() }
+                ?: YuyuStrings.t("Account service returned an unexpected error. Try again.")
+        }
+    }
+    if (error is PairingException) {
+        return when (error) {
+            is PairingException.Unreachable ->
+                YuyuStrings.t("Couldn't reach the computer. Check that both devices are on the same network or relay is on.")
+            is PairingException.CodeNotValid ->
+                YuyuStrings.t("This pairing code expired or was replaced. Show a new code on the computer.")
+            is PairingException.SignedOut ->
+                YuyuStrings.t("Sign in to your Kettu account to pair over the Kettu relay.")
+            is PairingException.WrongAccount ->
+                YuyuStrings.t("This computer belongs to a different Kettu account.")
+            is PairingException.DeviceLimit ->
+                YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
+            is PairingException.Dropped ->
+                YuyuStrings.t("Connection dropped while waiting for confirmation.")
+            is PairingException.Closing ->
+                YuyuStrings.t("Computer declined pairing.")
+            is PairingException.Handoff ->
+                YuyuStrings.t("Something went wrong on this phone. Try again.")
+        }
+    }
+    if (error is P2pPunchException) {
+        return YuyuStrings.t("Peer-to-peer connection failed. Try again.")
+    }
+    if (error is TransportException || error is NoiseChannel.Failure || error is NoiseException) {
+        return YuyuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
+    }
     if (error !is HostRpcException) return YuyuStrings.t("Something went wrong on this phone. Try again.")
     return when {
-        error.code == "offline" -> YuyuStrings.tf("%@ isn't connected. Try again once it's back.", computer)
-        error.code == "host_restarted" -> YuyuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
+        error.reason == HostRpcException.REASON_PLUGINS_UNAVAILABLE ->
+            YuyuStrings.t("Yuyu Code on this computer does not support plugins yet. Update Yuyu Code on the host and try again.")
+        error.reason == HostRpcException.REASON_MALFORMED_RESPONSE ->
+            YuyuStrings.tf("%@ sent an answer this phone can't read. Updating Kettu on both may fix it.", computer)
+        error.reason == HostRpcException.REASON_UPDATE_HOST ->
+            YuyuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
+        error.reason == HostRpcException.REASON_ATTACHMENT_TOO_LARGE ->
+            YuyuStrings.t("Attachment exceeds the 20 MB limit.")
+        error.reason == HostRpcException.REASON_REQUEST_TOO_LARGE ->
+            YuyuStrings.t("Request is too large to send.")
+        error.reason == HostRpcException.REASON_INVALID_REQUEST ->
+            YuyuStrings.t("Something went wrong on this phone. Try again.")
+        error.reason == HostRpcException.REASON_EMPTY_DEVICE_NAME ->
+            YuyuStrings.t("Device name can't be empty.")
+        error.reason == HostRpcException.REASON_HOST_ONLY_SETTING ->
+            YuyuStrings.t("Change remote access, permissions, direct connections and relays on the host computer.")
+        error.reason == HostRpcException.REASON_FILE_NOT_FOUND ->
+            YuyuStrings.t("File not found on the host.")
+        error.reason == HostRpcException.REASON_FILE_ACCESS_DENIED ->
+            YuyuStrings.t("Access to this file was refused.")
+        error.reason == HostRpcException.REASON_PATH_IS_DIRECTORY ->
+            YuyuStrings.t("That path is a folder.")
+        error.reason == HostRpcException.REASON_ARTIFACT_FRAME_UNAVAILABLE ->
+            YuyuStrings.t("Couldn't open this page. Try again.")
+        error.reason == HostRpcException.REASON_DATA_LANE_CLOSED ->
+            YuyuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
+        error.reason == HostRpcException.REASON_DATA_LANE_UNAVAILABLE ->
+            YuyuStrings.tf("Couldn't connect to %@. Try again.", computer)
+        error.reason == HostRpcException.REASON_DATA_LANE_FORBIDDEN ->
+            YuyuStrings.t("This device isn't allowed to open that connection.")
+        error.reason == HostRpcException.REASON_STREAM_LIMIT_REACHED ->
+            YuyuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
+        error.code == "offline" || error.code == "host_offline" || error.reason == HostRpcException.REASON_HOST_OFFLINE ->
+            YuyuStrings.tf("%@ isn't connected. Try again once it's back.", computer)
+        error.code == "host_restarted" || error.reason == HostRpcException.REASON_CONNECTION_DROPPED ->
+            YuyuStrings.tf("The connection to %@ dropped. Try again once it's back.", computer)
+        error.code == "timeout" ->
+            YuyuStrings.tf("%@ took too long to answer. Try again.", computer)
         error.code == "unknown_method" || error.code == "method_not_found" ->
             YuyuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
         error.code == "busy" && (error.message.isBlank() || error.message.equals("busy", ignoreCase = true)) ->

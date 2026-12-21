@@ -3,6 +3,7 @@
 // step hands in is there, and never judges the content. Who does a step is pinned by the user or
 // picked by the agent that hands off to it; the engine only checks that a pick holds.
 
+import type { ErrorTemplate } from '@shared/message-templates'
 import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -548,7 +549,7 @@ interface PrecheckedReport {
     baseFolder: string
     items: PrecheckedDeliverable[]
   }
-  uncommitted?: {
+  uncommitted?: ErrorTemplate & {
     key: string
     left: string[]
     error: string | null
@@ -1906,6 +1907,8 @@ export class TaskEngine implements TaskSessionHooks {
         return {
           by: pick,
           pickedBy: base.pickedBy,
+          reasonKind: 'review_agent',
+          reasonParams: { agent: candidate.name },
           reason: `Cross-review switched to ${candidate.name} to avoid reviewing with the same model`,
         }
       }
@@ -1921,6 +1924,8 @@ export class TaskEngine implements TaskSessionHooks {
           return {
             by: pick,
             pickedBy: base.pickedBy,
+            reasonKind: 'review_model',
+            reasonParams: { agent: candidate.name, model: m.value },
             reason: `Cross-review switched to ${candidate.name} (${m.value}) to avoid reviewing with the same model`,
           }
         }
@@ -1928,6 +1933,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
     return {
       ...base,
+      reasonKind: 'review_only',
       reason:
         'Only one usable model is available on this host; allowing cross-review with same model',
     }
@@ -2288,9 +2294,21 @@ export class TaskEngine implements TaskSessionHooks {
           delete task.ahead[step.id]
           return this.pickFromAutoPool(task, step, agents, pool, { ...held.pickedBy }, concrete)
         }
-        return { by: concrete, pickedBy: { ...held.pickedBy }, reason: held.reason }
+        return {
+          by: concrete,
+          pickedBy: { ...held.pickedBy },
+          reason: held.reason,
+          reasonKind: held.reasonKind,
+          reasonParams: held.reasonParams,
+        }
       }
-      return { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
+      return {
+        by: { ...held.by },
+        pickedBy: { ...held.pickedBy },
+        reason: held.reason,
+        reasonKind: held.reasonKind,
+        reasonParams: held.reasonParams,
+      }
     }
     const defaultPick = this.resolveDefaultStepPick(task, step, workflowPins, agents)
     if (defaultPick) return defaultPick
@@ -2553,7 +2571,7 @@ export class TaskEngine implements TaskSessionHooks {
         const held = task.ahead[step.id] ?? null
         let explicitPick: StepPick | null = null
         let pickedBy: PickedBy
-        let reason: string | null = null
+        let review: HeldPick | null = null
 
         if (taskPin) {
           explicitPick = taskPin
@@ -2567,7 +2585,7 @@ export class TaskEngine implements TaskSessionHooks {
         } else if (held) {
           explicitPick = held.by
           pickedBy = { ...held.pickedBy }
-          reason = held.reason
+          review = held
         } else if (task.stepModel?.mode === 'locked') {
           explicitPick = task.stepModel.pick
           pickedBy = { kind: 'default_pinned' }
@@ -2606,7 +2624,9 @@ export class TaskEngine implements TaskSessionHooks {
           state: 'queued',
           by: chosen,
           pickedBy,
-          reason,
+          reason: review?.reason ?? null,
+          reasonKind: review?.reasonKind,
+          reasonParams: review?.reasonParams,
           sessionId: resumeRemote,
           hostId: targetInfo.hostId,
           hostName: targetInfo.hostName,
@@ -2656,6 +2676,8 @@ export class TaskEngine implements TaskSessionHooks {
         by: who.by,
         pickedBy: who.pickedBy,
         reason: who.reason,
+        reasonKind: who.reasonKind,
+        reasonParams: who.reasonParams,
         sessionId: resume,
       })
       delete task.ahead[step.id]
@@ -3177,19 +3199,23 @@ export class TaskEngine implements TaskSessionHooks {
   private async worktreeUncommitted(
     worktree: WorktreeRecord,
     signal?: AbortSignal,
-  ): Promise<{ left: string[]; error: string | null }> {
+  ): Promise<ErrorTemplate & { left: string[]; error: string | null }> {
     const opts = signal ? { signal } : undefined
     if (!isMultiRepoWorktree(worktree)) {
       try {
         return { left: await this.deps.git.uncommitted(worktree.path, opts), error: null }
       } catch (error) {
-        return { left: [], error: (error as Error).message || 'git status failed' }
+        return {
+          left: [],
+          errorCode: 'git_status_failed',
+          error: (error as Error).message || 'git status failed',
+        }
       }
     }
     const left: string[] = []
     for (const entry of worktree.repositories) {
       if (signal?.aborted) {
-        return { left: [], error: 'The command was aborted' }
+        return { left: [], errorCode: 'command_aborted' as const, error: 'The command was aborted' }
       }
       let files: string[]
       try {
@@ -3197,7 +3223,11 @@ export class TaskEngine implements TaskSessionHooks {
       } catch (error) {
         const prefix = repoLabel(worktree.path, entry.path)
         const detail = (error as Error).message || 'git status failed'
-        return { left: [], error: prefix ? `${prefix}: ${detail}` : detail }
+        return {
+          left: [],
+          errorCode: 'git_status_failed',
+          error: prefix ? `${prefix}: ${detail}` : detail,
+        }
       }
       for (const file of files) {
         left.push(scopeRepoPath(worktree.path, entry.path, file))
@@ -3246,12 +3276,22 @@ export class TaskEngine implements TaskSessionHooks {
     const branch = source.branch
     for (let i = 0; i < targets.length; i++) {
       if (signal?.aborted) {
-        return { merged: false, conflicts: [], error: 'The command was aborted' }
+        return {
+          merged: false,
+          conflicts: [],
+          errorCode: 'command_aborted' as const,
+          error: 'The command was aborted',
+        }
       }
       const target = targets[i]!
       if (await this.deps.git.contains(target.path, branch, opts)) continue
       if (signal?.aborted) {
-        return { merged: false, conflicts: [], error: 'The command was aborted' }
+        return {
+          merged: false,
+          conflicts: [],
+          errorCode: 'command_aborted' as const,
+          error: 'The command was aborted',
+        }
       }
       const result = await this.deps.git.merge(target.path, branch, message, opts)
       if (!result.merged) {
@@ -3423,6 +3463,7 @@ export class TaskEngine implements TaskSessionHooks {
           if (!initialized) {
             round.merge.conflicts = []
             round.merge.error = null
+            round.merge.errorCode = undefined
             initialized = true
           }
           while (round.merge.lanes.length > 0) {
@@ -3496,6 +3537,7 @@ export class TaskEngine implements TaskSessionHooks {
         // Keep the conflicting lane open and queued until its merge commit is verified.
         round.merge.conflicts = result.conflicts
         round.merge.error = result.error
+        round.merge.errorCode = result.errorCode
         if (result.error !== null) {
           this.stick(round, 'merge_failed', result.error)
           this.save(task)
@@ -3526,6 +3568,7 @@ export class TaskEngine implements TaskSessionHooks {
     const lockKey = worktreeKey(targetWorktree)
     round.merge.conflicts = []
     round.merge.error = null
+    round.merge.errorCode = undefined
     for (const laneId of [...round.merge.lanes]) {
       if (signal?.aborted) return false
       const lane = task.lanes.find((l) => l.id === laneId)
@@ -3540,6 +3583,7 @@ export class TaskEngine implements TaskSessionHooks {
           return Promise.resolve({
             merged: false,
             conflicts: [],
+            errorCode: 'command_aborted' as const,
             error: 'The command was aborted',
           })
         }
@@ -3557,6 +3601,7 @@ export class TaskEngine implements TaskSessionHooks {
       // Keep the conflicting lane open and queued until its merge commit is verified.
       round.merge.conflicts = result.conflicts
       round.merge.error = result.error
+      round.merge.errorCode = result.errorCode
       if (result.error !== null) {
         this.stick(round, 'merge_failed', result.error)
         this.save(task)
@@ -5328,6 +5373,7 @@ export class TaskEngine implements TaskSessionHooks {
               key: worktreeKey(snapWorktree),
               left: checked.left,
               error: checked.error,
+              errorCode: checked.errorCode,
             }
           }
         }
@@ -5461,8 +5507,12 @@ export class TaskEngine implements TaskSessionHooks {
     const deadline = mode.deadline
     const step = stepOf(task.workflow, round.stepId)!
     const checks: CheckLine<ReportCheck>[] = []
-    const line = (check: ReportCheck, ok: boolean, detail: string | null = null) =>
-      checks.push({ check, ok, detail: ok ? null : detail })
+    const line = (
+      check: ReportCheck,
+      ok: boolean,
+      detail: string | null = null,
+      errorCode?: ErrorTemplate['errorCode'],
+    ) => checks.push({ check, ok, detail: ok ? null : detail, ...(errorCode ? { errorCode } : {}) })
     const refused = (): ReportResult => ({
       accepted: false,
       checks,
@@ -5650,6 +5700,7 @@ export class TaskEngine implements TaskSessionHooks {
           'committed',
           false,
           `Could not check uncommitted changes (${checked.error}). Resolve the git status error and retry reporting.`,
+          checked.errorCode,
         )
       } else {
         line(
@@ -6225,12 +6276,14 @@ export class TaskEngine implements TaskSessionHooks {
           if (round.merge) {
             round.merge.conflicts = mergeState.conflicts
             round.merge.error = error
+            round.merge.errorCode = error ? 'merge_uncommitted' : undefined
           }
           task.ending = {
             roundId: round.id,
             end,
             lane: activeLane,
             conflicts: mergeState.conflicts,
+            errorCode: error ? 'merge_uncommitted' : undefined,
             error,
           }
           return
@@ -6266,12 +6319,14 @@ export class TaskEngine implements TaskSessionHooks {
             if (round.merge) {
               round.merge.conflicts = result.conflicts
               round.merge.error = result.error
+              round.merge.errorCode = result.errorCode
             }
             task.ending = {
               roundId: round.id,
               end,
               lane: lane.id,
               conflicts: result.conflicts,
+              errorCode: result.errorCode,
               error: result.error,
             }
             return
@@ -7018,7 +7073,7 @@ export class TaskEngine implements TaskSessionHooks {
           pool !== null &&
           (this.isAutoModeTask(task) || step.role !== undefined)
         let retryBy = round.by ? { ...round.by } : null
-        let retryReason = round.reason
+        let review: Pick<HeldPick, 'reason' | 'reasonKind' | 'reasonParams'> = round
         if (enforcePool && pool !== null && step && retryBy) {
           const agents = this.deps.agents()
           const prevAgent = agents.find((a) => a.id === retryBy!.agentId)
@@ -7068,7 +7123,7 @@ export class TaskEngine implements TaskSessionHooks {
               return this.view(task)
             }
             retryBy = picked.by
-            retryReason = picked.reason
+            review = picked
           } else {
             const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
             task.waiting.push({
@@ -7100,7 +7155,9 @@ export class TaskEngine implements TaskSessionHooks {
           n: round.n + 1,
           state: 'queued',
           by: retryBy,
-          reason: retryReason,
+          reason: review.reason,
+          reasonKind: review.reasonKind,
+          reasonParams: review.reasonParams,
           pickedBy: { kind: 'previous', roundId: round.id },
           sessionId: reason === 'merge_failed' ? sessionId : null,
           queuedAt: this.now(),

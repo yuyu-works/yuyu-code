@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { matchesHarnessQuery, sortHarnessesByName, type HarnessListEntry } from './harness-list'
+import {
+  harnessSearchAliases,
+  matchesHarnessQuery,
+  sortHarnessesByName,
+  type HarnessListEntry,
+} from './harness-list'
 
 describe('sortHarnessesByName', () => {
   it('sorts harnesses A-Z by display name without mutating the input', () => {
@@ -99,5 +104,17 @@ describe('matchesHarnessQuery', () => {
     expect(matchesHarnessQuery(claudeCode, 'code')).toBe(true)
     expect(matchesHarnessQuery(claudeCode, 'claude-code')).toBe(true)
     expect(matchesHarnessQuery(claudeCode, 'qoder')).toBe(false)
+  })
+
+  it('matches known brand aliases such as Doubao for TRAE CLI', () => {
+    const trae: HarnessListEntry = { harnessId: 'trae', harnessName: 'TRAE CLI' }
+    expect(harnessSearchAliases('trae')).toEqual(expect.arrayContaining(['doubao', '豆包']))
+    expect(harnessSearchAliases('claude-code')).toEqual([])
+    expect(matchesHarnessQuery(trae, 'doubao')).toBe(true)
+    expect(matchesHarnessQuery(trae, 'Doubao')).toBe(true)
+    expect(matchesHarnessQuery(trae, '豆包')).toBe(true)
+    expect(matchesHarnessQuery(trae, 'ByteDance')).toBe(true)
+    expect(matchesHarnessQuery(claudeCode, 'doubao')).toBe(false)
+    expect(matchesHarnessQuery(claudeCode, '豆包')).toBe(false)
   })
 })

@@ -4517,32 +4517,70 @@ export function resolveThemeSyntaxPalette(
 // Human-readable error formatting & offline cache serialization
 // ---------------------------------------------------------------------------
 
-export function formatThemeFileError(err: ThemeFileError): string {
+export function formatThemeFileError(err: ThemeFileError, language: string = 'en'): string {
+  const zh = language.toLowerCase().startsWith('zh');
   const loc = err.file !== undefined ? ` (${err.file}${err.line !== undefined ? `:${err.line}` : ''})` : '';
-  if (err.code === 'too-large') return `Theme package exceeds maximum size${loc}.`;
-  if (err.code === 'file-too-large') return `File exceeds theme size limit${loc}.`;
-  if (err.code === 'not-json') return `Invalid JSON syntax${loc}.`;
-  if (err.code === 'not-theme') return `Not a valid Yuyu Code theme file${loc}.`;
-  if (err.code === 'not-package') return `Theme package is missing theme.json.`;
-  if (err.code === 'newer-format') return `This theme requires a newer version of Yuyu Code.`;
-  if (err.code === 'reserved-name') return `"Yuyu Code" is reserved for the built-in theme.`;
-  if (err.code === 'missing-variant') return `Missing required ${err.variant ?? 'light/dark'} variant${loc}.`;
-  if (err.code === 'invalid-color') return `Invalid color value at ${err.path ?? 'colors'}${loc}.`;
-  if (err.code === 'invalid-field') return `Invalid theme field at ${err.path ?? 'theme.json'}${loc}.`;
-  if (err.code === 'unsafe-path') return `Unsafe file path in theme package${loc}.`;
-  if (err.code === 'disallowed-file') return `Disallowed file in theme package${loc}.`;
-  if (err.code === 'invalid-font') return `Invalid or unsupported font file${loc}.`;
-  if (err.code === 'invalid-asset') return `Invalid theme asset${loc}.`;
-  if (err.code === 'unsafe-svg') return `Unsafe SVG asset in theme package${loc}.`;
-  if (err.code === 'missing-asset') return `Missing referenced asset ${err.asset ?? ''}${loc}.`;
-  return `Theme error (${err.code})${loc}.`;
+  if (err.code === 'too-large') {
+    return zh ? `主题包体积超出上限${loc}。` : `Theme package exceeds maximum size${loc}.`;
+  }
+  if (err.code === 'file-too-large') {
+    return zh ? `文件体积超出主题限制${loc}。` : `File exceeds theme size limit${loc}.`;
+  }
+  if (err.code === 'not-json') {
+    return zh ? `JSON 语法无效${loc}。` : `Invalid JSON syntax${loc}.`;
+  }
+  if (err.code === 'not-theme') {
+    return zh ? `不是有效的鱼鱼 Code 主题文件${loc}。` : `Not a valid Yuyu Code theme file${loc}.`;
+  }
+  if (err.code === 'not-package') {
+    return zh ? '主题包缺少 theme.json。' : 'Theme package is missing theme.json.';
+  }
+  if (err.code === 'newer-format') {
+    return zh ? '此主题需要更新版本的鱼鱼 Code。' : 'This theme requires a newer version of Yuyu Code.';
+  }
+  if (err.code === 'reserved-name') {
+    return zh ? '“鱼鱼 Code”为内置主题保留名称。' : '"Yuyu Code" is reserved for the built-in theme.';
+  }
+  if (err.code === 'missing-variant') {
+    const variantLabel = zh
+      ? (err.variant === 'dark' ? '深色' : (err.variant === 'light' ? '浅色' : (err.variant ?? '浅色/深色')))
+      : (err.variant ?? 'light/dark');
+    return zh ? `缺少必需的${variantLabel}配色变体${loc}。` : `Missing required ${variantLabel} variant${loc}.`;
+  }
+  if (err.code === 'invalid-color') {
+    return zh ? `${err.path ?? 'colors'} 处的颜色值无效${loc}。` : `Invalid color value at ${err.path ?? 'colors'}${loc}.`;
+  }
+  if (err.code === 'invalid-field') {
+    return zh ? `${err.path ?? 'theme.json'} 处的主题字段无效${loc}。` : `Invalid theme field at ${err.path ?? 'theme.json'}${loc}.`;
+  }
+  if (err.code === 'unsafe-path') {
+    return zh ? `主题包中包含不安全的文件路径${loc}。` : `Unsafe file path in theme package${loc}.`;
+  }
+  if (err.code === 'disallowed-file') {
+    return zh ? `主题包中包含不允许的文件类型${loc}。` : `Disallowed file in theme package${loc}.`;
+  }
+  if (err.code === 'invalid-font') {
+    return zh ? `字体文件无效或不受支持${loc}。` : `Invalid or unsupported font file${loc}.`;
+  }
+  if (err.code === 'invalid-asset') {
+    return zh ? `主题资源文件无效${loc}。` : `Invalid theme asset${loc}.`;
+  }
+  if (err.code === 'unsafe-svg') {
+    return zh ? `主题包中包含不安全的 SVG 资源${loc}。` : `Unsafe SVG asset in theme package${loc}.`;
+  }
+  if (err.code === 'missing-asset') {
+    const assetText = err.asset !== undefined && err.asset.length > 0 ? ` ${err.asset}` : '';
+    return zh ? `缺少引用的资源文件${assetText}${loc}。` : `Missing referenced asset${assetText}${loc}.`;
+  }
+  return zh ? `主题错误（${err.code}）${loc}。` : `Theme error (${err.code})${loc}.`;
 }
 
-export function formatThemeLoadFailure(failure: ThemeLoadFailure): string {
-  if (failure.code === 'missing') return 'Theme file is missing.';
-  if (failure.code === 'unreadable') return 'Theme file could not be read.';
-  if (failure.error !== undefined) return formatThemeFileError(failure.error);
-  return 'Theme could not be validated.';
+export function formatThemeLoadFailure(failure: ThemeLoadFailure, language: string = 'en'): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (failure.code === 'missing') return zh ? '主题文件丢失。' : 'Theme file is missing.';
+  if (failure.code === 'unreadable') return zh ? '无法读取主题文件。' : 'Theme file could not be read.';
+  if (failure.error !== undefined) return formatThemeFileError(failure.error, language);
+  return zh ? '主题校验失败。' : 'Theme could not be validated.';
 }
 
 export function serializeThemeSelection(rec: ThemeSelectionRecord): string {

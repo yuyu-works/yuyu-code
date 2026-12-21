@@ -37,7 +37,7 @@ import {
 import { validateProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import { invalidParams, notFound } from './errors'
+import { HostError, invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
@@ -89,6 +89,11 @@ export interface ProjectUpdate {
 export interface ProjectActivitySnapshot {
   byProject: ReadonlyMap<string, number>
   noProject: number
+}
+
+function missingProject(path: string): HostError {
+  const reason = 'project.noProject'
+  return new HostError('not_found', t(reason, { path }), { reason, params: { path } })
 }
 
 /** How long a list waits for the projects' first scans before it goes without them. */
@@ -844,7 +849,7 @@ export class Projects {
    */
   async matchOpen(value: string): Promise<ProjectRecord> {
     const record = this.find(value) ?? (await this.matchRepository(value))
-    if (!record) throw notFound(t('project.noProject', { path: value }))
+    if (!record) throw missingProject(value)
     return record
   }
 
@@ -1029,7 +1034,7 @@ export class Projects {
     }
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
     const record = this.findPrimary(api.resolve(value))
-    if (!record) throw notFound(t('project.noProject', { path: value }))
+    if (!record) throw missingProject(value)
     return record
   }
 
@@ -1040,7 +1045,7 @@ export class Projects {
     }
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
     const record = this.find(api.resolve(value))
-    if (!record) throw notFound(t('project.noProject', { path: value }))
+    if (!record) throw missingProject(value)
     return record
   }
 
@@ -1161,7 +1166,8 @@ export class Projects {
     let nextScripts: ProjectScript[] | undefined
     if (changes.scripts !== undefined) {
       const checked = validateProjectScripts(changes.scripts)
-      if (!checked.ok) throw invalidParams(checked.reason)
+      if (!checked.ok)
+        throw invalidParams(checked.reason, { reason: checked.code, params: checked.params })
       nextScripts = checked.scripts
     }
 
@@ -1288,7 +1294,7 @@ export class Projects {
   /** Stores only what differs from the defaults; a project that is not listed is refused. */
   setWorktreeSettings(value: string, settings: ProjectWorktreeSettings): void {
     const record = this.find(value)
-    if (!record) throw notFound(t('project.noProject', { path: value }))
+    if (!record) throw missingProject(value)
     const differs: Partial<ProjectWorktreeSettings> = {}
     for (const key of Object.keys(DEFAULT_WORKTREE_SETTINGS) as (keyof ProjectWorktreeSettings)[]) {
       if (JSON.stringify(settings[key]) !== JSON.stringify(DEFAULT_WORKTREE_SETTINGS[key])) {

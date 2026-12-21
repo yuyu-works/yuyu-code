@@ -32,7 +32,6 @@ import {
   type StashEntry,
 } from '@shared/git'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from './projects'
 import {
@@ -1536,6 +1535,16 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next
 }
 
+/** Display text for a failed git operation, resolving busy refusals in the caller's language. */
+export function gitFailureText(
+  failed: Pick<FailedOperation, 'log' | 'busy'> | null | undefined,
+  busyMessage: string,
+): string {
+  if (!failed) return ''
+  if (failed.busy && !failed.log) return busyMessage
+  return failed.log
+}
+
 /**
  * Runs a write in the project and returns its result, or null when it failed, which then shows
  * with its log until the next operation starts.
@@ -1548,7 +1557,7 @@ export async function runGitOperation(
   if (useGitStore.getState().running[projectPath]) {
     // Said like the host's own refusal, so a dialog or toast shows why nothing happened.
     useGitStore.setState((s) => ({
-      failed: { ...s.failed, [projectPath]: { kind, log: i18n.t('git:failure.busy'), busy: true } },
+      failed: { ...s.failed, [projectPath]: { kind, log: '', busy: true } },
     }))
     return null
   }

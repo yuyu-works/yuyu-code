@@ -532,6 +532,9 @@ export struct BotOriginBadge {
           avatar: this.bot.avatar,
           avatarSize: 15,
           fallbackName: this.bot.name,
+          botHostId: this.bot.hostId,
+          botId: this.bot.id,
+          botUpdatedAt: this.bot.updatedAt,
           palette: this.palette,
           isDark: this.isDark,
         });

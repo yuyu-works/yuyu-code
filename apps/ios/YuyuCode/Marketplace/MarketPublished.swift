@@ -1010,7 +1010,7 @@ struct VersionFilesSheet: View {
             Section {
               ForEach(read.files, id: \.path) { file in
                 LabeledContent {
-                  Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                  Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
                     .monospacedDigit()
                 } label: {
                   Text(verbatim: file.path).font(Typography.mono(13.5, relativeTo: .footnote)).lineLimit(2)
@@ -1537,7 +1537,7 @@ struct MineListingPage: View {
         (
           String(
             localized:
-              "\(version.files) files, \(ByteCountFormatter.string(fromByteCount: Int64(version.bytes), countStyle: .file))"
+              "\(version.files) files, \(Int64(version.bytes).formatted(.byteCount(style: .file)))"
           ), false
         ))
     }

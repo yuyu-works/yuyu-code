@@ -301,9 +301,10 @@ export interface Pace {
  * From version 2, the host dropped session patches for the device, which fell too far behind: the
  * device fetches the snapshots of the sessions it shows again.
  */
-export interface Resync {
-  type: 'resync'
-}
+export type Resync =
+  | { type: 'resync' }
+  // Only for phones that opt in via sessions.show. A snapshot may already be in flight.
+  | { type: 'resync'; sessionId: string; seq: number }
 
 /**
  * The host moves to another relay, or to none: sent to each welcomed device before it signs out of

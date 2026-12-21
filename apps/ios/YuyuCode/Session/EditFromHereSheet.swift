@@ -40,7 +40,7 @@ struct EditFromHereSheet: View {
             dismiss()
             model.editFromMessage(facts.entryId)
           } label: {
-            Text(LocalizedStringResource("Edit from here: confirm", defaultValue: "Edit"))
+            Text(LocalizedStringResource("Edit from here: confirm", defaultValue: "Edit").shown)
           }
           .buttonStyle(.primary(.large, fill: true))
           Button {

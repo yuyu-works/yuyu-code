@@ -82,6 +82,20 @@ describe('host-admin-cloud', () => {
     return { admin, events }
   }
 
+  it('forwards both attention templates without exposing internal fields', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const attention = {
+      kind: 'permission',
+      sessionId: 's1',
+      title: 'Review',
+      body: 'Run tests',
+      titleTemplate: { key: 'attention.done', params: { title: 'Review' } },
+      bodyTemplate: { key: 'attention.wantsToRun', params: { command: 'pnpm test' } },
+    } as const
+    admin.attention({ type: 'host:attention', ...attention, agentId: 'claude-code' })
+    expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
+  })
+
   describe('HostAdmin cloud.enabled exposure', () => {
     it('exposes cloud.enabled in settings.get for both on and off states', async () => {
       const settings = await SettingsStore.load(dir)

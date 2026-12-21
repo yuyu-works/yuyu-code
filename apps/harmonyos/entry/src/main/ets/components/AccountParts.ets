@@ -1,25 +1,46 @@
 // Reusable account presentation primitives ported 1:1 from Kettu for iOS:
 // AccountAvatar (Controls.swift), AccountPill (KitParts.swift Pill), and AccountLimitBar (YouView.swift).
 
+import { image } from '@kit.ImageKit';
 import { accountInitialLetter } from '@yuyu/kit';
-import type { AccountLimitTone } from '@yuyu/kit';
+import type { AccountLimitTone, AccountViewState } from '@yuyu/kit';
+import { ACCOUNT_AVATAR_REV_KEY, accountAvatarStore } from '../state/AccountAvatarStore';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 
 /**
- * The account's round avatar: its remote picture when available, else its initial on the
- * iOS slate gradient (#3B4552 -> #1A212A), or a user silhouette when signed out.
+ * The account's round avatar: its cached PixelMap rendered synchronously when available, a neutral
+ * slate circle while loading, and its initial or user silhouette only when absent or unavailable.
  */
 @Component
 export struct AccountAvatar {
+  @StorageProp(ACCOUNT_STATE_KEY) private accountState: AccountViewState | undefined = undefined;
+  @StorageProp(ACCOUNT_AVATAR_REV_KEY) private avatarRev: number = 0;
+  @Prop accountId: string = '';
   @Prop name: string = '';
-  @Prop @Watch('onUrlChange') url: string = '';
+  @Prop url: string = '';
   @Prop avatarSize: number = 56;
-  @State private imageFailed: boolean = false;
 
-  onUrlChange(): void {
-    this.imageFailed = false;
+  private resolvedAccountId(): string {
+    const explicit = this.accountId.trim();
+    if (explicit.length > 0) return explicit;
+    if (this.accountState?.status === 'signedIn') {
+      return this.accountState.reading?.account.id ?? '';
+    }
+    return '';
+  }
+
+  private readyImage(): image.PixelMap | undefined {
+    if (this.avatarRev < 0) return undefined;
+    const display = accountAvatarStore.resolve(this.resolvedAccountId(), this.url);
+    return display.kind === 'ready' ? display.image : undefined;
+  }
+
+  private showFallback(): boolean {
+    if (this.avatarRev < 0) return true;
+    return accountAvatarStore.resolve(this.resolvedAccountId(), this.url).kind === 'fallback';
   }
 
   private initial(): string {
@@ -28,24 +49,23 @@ export struct AccountAvatar {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.initial().length > 0) {
-        Text(this.initial())
-          .fontSize(this.avatarSize * 0.42)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
-          .maxLines(1);
-      } else {
-        YuyuIcon({ icon: 'user', iconSize: Math.round(this.avatarSize * 0.46), tint: '#FFFFFF' });
-      }
-      if (this.url.length > 0 && !this.imageFailed) {
-        Image(this.url)
+      if (this.readyImage() !== undefined) {
+        Image(this.readyImage()!)
+          .syncLoad(true)
           .width(this.avatarSize)
           .height(this.avatarSize)
           .borderRadius(this.avatarSize / 2)
-          .objectFit(ImageFit.Cover)
-          .onError((): void => {
-            this.imageFailed = true;
-          });
+          .objectFit(ImageFit.Cover);
+      } else if (this.showFallback()) {
+        if (this.initial().length > 0) {
+          Text(this.initial())
+            .fontSize(this.avatarSize * 0.42)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .maxLines(1);
+        } else {
+          YuyuIcon({ icon: 'user', iconSize: Math.round(this.avatarSize * 0.46), tint: '#FFFFFF' });
+        }
       }
     }
     .width(this.avatarSize)

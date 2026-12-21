@@ -23,6 +23,7 @@ import {
   EMPTY_BOX,
   generateCommitMessage,
   ghStateOf,
+  gitFailureText,
   setLeftOut,
   setGitPaneTab,
   updateCommitBox,
@@ -116,7 +117,7 @@ export function CommitBox({
     if (alive.current) setBusy(null)
     if (!done) {
       updateCommitBox(projectPath, {
-        problem: useGitStore.getState().failed[projectPath]?.log ?? '',
+        problem: gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')),
       })
       return
     }

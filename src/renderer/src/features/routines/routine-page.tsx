@@ -555,7 +555,15 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             kept={routine.keptRunSessions}
             onKept={saveKept}
             scope={routine.scope}
-            onScope={(scope) => save({ scope })}
+            botFullAccess={routine.botFullAccess === true}
+            onScope={(scope, full) =>
+              save({
+                scope,
+                ...(full !== undefined && (full || routine.botFullAccess)
+                  ? { botFullAccess: full }
+                  : {}),
+              })
+            }
             readRoots={routine.readRoots ?? []}
             onReadRoots={(readRoots) => save({ readRoots })}
             onReadRootsError={setNonDraftError}
@@ -751,6 +759,7 @@ function NewRoutineForm({
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(initial.form.timeLimit)
   const [kept, setKept] = useState<KeptRunSessions>(initial.form.kept)
   const [scope, setScope] = useState<PermissionScope>(initial.form.scope)
+  const [botFullAccess, setBotFullAccess] = useState(initial.form.botFullAccess === true)
   const [readRoots, setReadRoots] = useState<string[]>(initial.form.readRoots)
   const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(
     initial.form.permissionMode,
@@ -782,6 +791,7 @@ function NewRoutineForm({
       timeLimit,
       kept,
       scope,
+      botFullAccess,
       readRoots,
       permissionMode,
       allowSubsessions,
@@ -804,6 +814,7 @@ function NewRoutineForm({
     timeLimit,
     kept,
     scope,
+    botFullAccess,
     readRoots,
     permissionMode,
     allowSubsessions,
@@ -887,6 +898,7 @@ function NewRoutineForm({
           options: routineOptions(entry, values, agentId),
           trigger: { kind: 'schedule', schedule },
           scope,
+          ...(botId && botFullAccess ? { botFullAccess: true } : {}),
           ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(botId ? { botId } : {}),
@@ -1015,6 +1027,7 @@ function NewRoutineForm({
                 setValues(next.values)
                 setReadRoots(next.readRoots)
                 setBotId(next.botId)
+                setBotFullAccess(false)
               }
             }}
             onProjectError={setError}
@@ -1046,9 +1059,11 @@ function NewRoutineForm({
               setKept(nextKept)
             }}
             scope={scope}
-            onScope={(nextScope) => {
+            botFullAccess={botFullAccess}
+            onScope={(nextScope, full) => {
               markDirty()
               setScope(nextScope)
+              if (full !== undefined) setBotFullAccess(full)
             }}
             readRoots={readRoots}
             onReadRoots={(nextReadRoots) => {
@@ -1071,6 +1086,7 @@ function NewRoutineForm({
               if (nextBotId !== null && resolveBotHome(nextBotId) !== hostId) return
               markDirty()
               setBotId(nextBotId)
+              if (nextBotId !== botId) setBotFullAccess(false)
             }}
             schedule={schedule}
             savedSchedule={null}
@@ -1172,6 +1188,7 @@ function RoutineFields({
   kept,
   onKept,
   scope,
+  botFullAccess,
   onScope,
   readRoots,
   onReadRoots,
@@ -1216,7 +1233,8 @@ function RoutineFields({
   kept: KeptRunSessions
   onKept: (kept: KeptRunSessions) => void
   scope: PermissionScope
-  onScope: (scope: PermissionScope) => void
+  botFullAccess: boolean
+  onScope: (scope: PermissionScope, botFullAccess?: boolean) => void
   readRoots: readonly string[]
   onReadRoots: (roots: string[]) => void
   onReadRootsError: (message: string | null) => void
@@ -1362,6 +1380,7 @@ function RoutineFields({
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
       <PermissionField
         scope={scope}
+        botFullAccess={botFullAccess}
         agentId={agentId}
         onChange={onScope}
         readRoots={readRoots}

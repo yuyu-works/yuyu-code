@@ -1,4 +1,5 @@
 import type { AvatarPackProblem, InstalledAvatarPack, MarketAvatarPackAsset } from './avatar-packs'
+import type { ErrorTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -987,6 +988,7 @@ export interface AgentStatus {
   resets?: PlanResets
   resetsError?: ResetsError
   detail: string | null // install hint or error message
+  detailTemplate?: import('./message-templates').MessageTemplate
   // Why it cannot run while `state` is `not-installed`, `node-missing` or `node-outdated`; null
   // otherwise, and absent on older hosts, which say it in `detail` alone.
   reason?: HarnessReason | null
@@ -2842,7 +2844,7 @@ export interface HostContract {
    */
   'bots.channelTest': {
     params: { channelKey: string; botId?: string }
-    result: { ok: boolean; label?: string; error?: string; conflict?: boolean }
+    result: ErrorTemplate & { ok: boolean; label?: string; error?: string; conflict?: boolean }
   }
   /** Makes a 6-digit `/pair <code>` code for that Bot's own connection, or for a shared app. */
   'bots.channelPairStart': {
@@ -3572,7 +3574,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
   'sessions.toolStop': {
-    params: { sessionId: string; cascade?: boolean }
+    params: { sessionId: string; cascade?: boolean; routineAccessRevoked?: boolean }
     result: RemoteToolStopResult
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
@@ -4683,6 +4685,15 @@ export interface HostContract {
 }
 
 export type HostMethod = keyof HostContract
+/** Only attach locale to market calls with parameters. Older hosts reject nonempty void calls. */
+export type HostRequestParams<M extends HostMethod> =
+  | HostParams<M>
+  | (M extends `market.${string}`
+      ? (HostParams<M> extends void ? never : HostParams<M>) & {
+          locale: import('./locale').Locale
+        }
+      : never)
+
 export type HostParams<M extends HostMethod> = HostContract[M]['params']
 export type HostResult<M extends HostMethod> = HostContract[M]['result']
 /** What a paired device's port gets: a method's `deviceResult` where it has one, else its result. */
@@ -5557,7 +5568,7 @@ export interface TaskLogResult {
 }
 
 export interface AgentsApi {
-  request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
+  request<M extends HostMethod>(method: M, params: HostRequestParams<M>): Promise<HostResult<M>>
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void

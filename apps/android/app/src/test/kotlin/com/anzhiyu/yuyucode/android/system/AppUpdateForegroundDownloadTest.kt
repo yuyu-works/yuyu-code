@@ -512,7 +512,7 @@ class AppUpdateForegroundDownloadTest {
     fun `process restart recovers verified ReadyToInstall APK and notification tap launches installer`(@TempDir tempDir: File) {
         val apkBytes = ByteArray(16 * 1024) { 0x33 }
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
-        val apkFile = File(tempDir, "Kettu-0.0.36.apk").apply { writeBytes(apkBytes) }
+        val apkFile = File(tempDir, "YuyuCode-0.0.36.apk").apply { writeBytes(apkBytes) }
         val prefs = InMemoryUpdatePrefs().apply {
             putString(
                 AppUpdateController.KEY_PERSISTED_RECORD,
@@ -551,7 +551,7 @@ class AppUpdateForegroundDownloadTest {
     fun `process restart after unknown-source permission grant auto-resumes installer`(@TempDir tempDir: File) {
         val apkBytes = ByteArray(16 * 1024) { 0x44 }
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
-        File(tempDir, "Kettu-0.0.36.apk").writeBytes(apkBytes)
+        File(tempDir, "YuyuCode-0.0.36.apk").writeBytes(apkBytes)
         val prefs = InMemoryUpdatePrefs().apply {
             putString(
                 AppUpdateController.KEY_PERSISTED_RECORD,
@@ -588,7 +588,7 @@ class AppUpdateForegroundDownloadTest {
     fun `process restart cleans interrupted DOWNLOADING state and removes stale records after upgrade`(@TempDir tempDir: File) {
         val apkBytes = ByteArray(8 * 1024) { 0x55 }
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
-        val partFile = File(tempDir, "Kettu-0.0.36-1.apk.part").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val partFile = File(tempDir, "YuyuCode-0.0.36-1.apk.part").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val prefs = InMemoryUpdatePrefs().apply {
             putString(
                 AppUpdateController.KEY_PERSISTED_RECORD,
@@ -612,8 +612,11 @@ class AppUpdateForegroundDownloadTest {
         assertNull(prefs.getString(AppUpdateController.KEY_PERSISTED_RECORD, null))
         awaitCondition { !partFile.exists() }
 
-        // When current version is already >= persisted version, persisted record and old APK are cleaned up.
-        val oldApk = File(tempDir, "Kettu-0.0.36.apk").apply { writeBytes(apkBytes) }
+        // When current version is already >= persisted version, persisted record, old APK, and legacy Kettu APK are cleaned up.
+        val oldApk = File(tempDir, "YuyuCode-0.0.36.apk").apply { writeBytes(apkBytes) }
+        val legacyOldApk = File(tempDir, "Kettu-0.0.35.apk").apply { writeBytes(apkBytes) }
+        val legacyNewerApk = File(tempDir, "Kettu-0.0.99.apk").apply { writeBytes(apkBytes) }
+        val keptNewerApk = File(tempDir, "YuyuCode-0.0.99.apk").apply { writeBytes(apkBytes) }
         prefs.putString(
             AppUpdateController.KEY_PERSISTED_RECORD,
             PersistedUpdateRecordCodec.encode(
@@ -631,7 +634,8 @@ class AppUpdateForegroundDownloadTest {
         assertNull(upgraded.availableRelease.value)
         assertEquals(AppUpdateState.Idle, upgraded.state.value)
         assertNull(prefs.getString(AppUpdateController.KEY_PERSISTED_RECORD, null))
-        awaitCondition { !oldApk.exists() }
+        awaitCondition { !oldApk.exists() && !legacyOldApk.exists() && !legacyNewerApk.exists() }
+        assertTrue(keptNewerApk.exists())
     }
 
     @Test
@@ -742,6 +746,7 @@ class AppUpdateForegroundDownloadTest {
         awaitCondition { mismatchController.state.value is AppUpdateState.Failed }
         assertTrue(mismatchHost.stopCount.get() >= 1)
         assertEquals(0, launchedCount.get())
+        assertFalse(File(tempDir, "YuyuCode-0.0.36.apk").exists())
         assertFalse(File(tempDir, "Kettu-0.0.36.apk").exists())
     }
 
@@ -920,7 +925,7 @@ class AppUpdateForegroundDownloadTest {
     fun `headless cold-start restorePersistedState defers auto-launch until Activity resumes`(@TempDir tempDir: File) {
         val apkBytes = ByteArray(16 * 1024) { 0x4E }
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
-        File(tempDir, "Kettu-0.0.36.apk").writeBytes(apkBytes)
+        File(tempDir, "YuyuCode-0.0.36.apk").writeBytes(apkBytes)
         val prefs = InMemoryUpdatePrefs().apply {
             putString(
                 AppUpdateController.KEY_PERSISTED_RECORD,
@@ -1136,7 +1141,7 @@ class AppUpdateForegroundDownloadTest {
     fun `checkForUpdates skips while cold-start restoreInFlight is verifying cached APK`(@TempDir tempDir: File) {
         val apkBytes = ByteArray(16 * 1024) { 0x62 }
         val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
-        File(tempDir, "Kettu-0.0.36.apk").writeBytes(apkBytes)
+        File(tempDir, "YuyuCode-0.0.36.apk").writeBytes(apkBytes)
         val prefs = InMemoryUpdatePrefs().apply {
             putString(
                 AppUpdateController.KEY_PERSISTED_RECORD,
@@ -1179,6 +1184,34 @@ class AppUpdateForegroundDownloadTest {
         assertEquals(release, (controller.state.value as AppUpdateState.ReadyToInstall).release)
     }
 
+    @Test
+    fun `downloadAndInstall saves branded YuyuCode APK filename`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(16 * 1024) { 0x2A }
+        val release = sampleRelease(version = "0.2.5", bytes = apkBytes)
+        val launched = CopyOnWriteArrayList<File>()
+        val controller = buildController(
+            updatesDir = tempDir,
+            callFactory = FakeCallFactory { req ->
+                streamingResponse(req, apkBytes.inputStream(), apkBytes.size.toLong())
+            },
+            prefs = InMemoryUpdatePrefs(),
+            foregroundHost = FakeUpdateForegroundHost(),
+            isAppInForeground = { true },
+            canInstallPackages = { true },
+            launchInstaller = { _, file ->
+                launched.add(file)
+                Result.success(Unit)
+            },
+        )
+
+        controller.downloadAndInstall(release)
+        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        val expectedApk = File(tempDir, "YuyuCode-0.2.5.apk")
+        assertTrue(expectedApk.isFile)
+        assertFalse(File(tempDir, "Kettu-0.2.5.apk").exists())
+        assertEquals(listOf(expectedApk), launched)
+    }
+
     // --- Test fixtures ---
 
     private fun sampleRelease(version: String, bytes: ByteArray): AndroidReleaseInfo =
@@ -1186,7 +1219,7 @@ class AppUpdateForegroundDownloadTest {
             version = version,
             tag = "v$version",
             publishedAtMs = 1_797_000_000_000L,
-            url = "https://yuyu-code-download.anzhiyu.com/android/Kettu-$version.apk",
+            url = "https://yuyu-code-download.anzhiyu.com/android/YuyuCode-$version.apk",
             sizeBytes = bytes.size.toLong(),
             sha256 = AppUpdateHelper.sha256Hex(bytes),
             notes = "## English\n- Foreground update download",
@@ -1214,7 +1247,7 @@ class AppUpdateForegroundDownloadTest {
         canInstallPackages = canInstallPackages,
         launchInstaller = launchInstaller,
         openPermissionSettingsAction = {},
-        userAgentProvider = { "Kettu/$currentVersion (android; arm64_v8a)" },
+        userAgentProvider = { "Yuyu-Code/$currentVersion (android; arm64_v8a)" },
         currentVersionProvider = { currentVersion },
         foregroundHost = foregroundHost,
         isAppInForeground = isAppInForeground,

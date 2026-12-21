@@ -4,7 +4,7 @@
 import { GFM, parser } from '@lezer/markdown'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import type { Attachment, ContentRef, ThreadEntry, ThreadState, UserContent } from '@shared/thread'
-import type { DraftAttachment } from '@renderer/stores/attachments'
+import { resolveAttachmentName, type DraftAttachment } from '@renderer/stores/attachments'
 import { isLocalImage, spacedImages } from '../markdown/local-images'
 import { isLocalLink } from '../markdown/local-links'
 import { mediaCollector, sameFile, toolMedia } from './named'
@@ -299,7 +299,7 @@ export function draftItems(draft: string, attachments: readonly DraftAttachment[
           {
             key: draftKey(draft, item.key),
             source: { kind: 'attachment', attachment: item.attachment },
-            name: item.name,
+            name: resolveAttachmentName(item),
             alt: '',
           } satisfies ViewerItem,
         ]

@@ -5,7 +5,7 @@
 import { access, chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { SessionSummary } from '@shared/agent-host'
 import { AcpConnection, inProcessTransport } from './acp/connection'
@@ -207,6 +207,15 @@ async function manager(
   return { agents, authenticated, checks, opened, signedIn, signIn, root, program }
 }
 
+const managers: SessionManager[] = []
+
+afterEach(async () => {
+  const created = managers.splice(0)
+  for (const sessions of created) sessions.shutdown()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  for (const sessions of created) await sessions.flush()
+})
+
 /** New session's window over `agents`, with the prepared sessions' summaries it is sent. */
 async function newSession({ agents, root, program }: Awaited<ReturnType<typeof manager>>) {
   const summaries: SessionSummary[] = []
@@ -234,6 +243,7 @@ async function newSession({ agents, root, program }: Awaited<ReturnType<typeof m
     events,
     settings: () => settings(program),
   })
+  managers.push(sessions)
   await sessions.load()
   const ready = () => summaries.filter((s) => s.prepared && s.status === 'ready')
   return { sessions, ready }
@@ -516,7 +526,8 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
       expect(afterMissingToken?.signIn).toBe('required')
     } finally {
       for (const conn of activeConns) conn.close()
-      await sessions.shutdown()
+      sessions.shutdown()
+      await sessions.flush()
     }
   })
 })

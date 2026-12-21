@@ -32,14 +32,18 @@ import {
   AgentCapabilities,
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
+  AgentSignInLinkEvent,
   ArtifactSummary,
   AutoCompactSettings,
   BoundModelProvider,
   boundProvidersFor,
   classifyProviderSwitch,
+  CodexDeviceSignInTransport,
+  CodexSignInTransportError,
   defaultProviderViewFor,
   HostModelProvider,
   isOfficialDisabledFor,
+  offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   SessionProviderView,
   appendLiveLoad,
@@ -372,7 +376,16 @@ import {
   parseSkillUpdatesResult,
   parseVersionFilesResult,
 } from '@yuyu/kit';
-import { accountSession, accountTransport, daemonRequests } from './AccountState';
+import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
+import {
+  appStoreFallbackError,
+  AppStoreFallbackErrorKind,
+  effectiveAppLanguageTag,
+  EffectiveAppLanguage,
+  effectiveLocaleTag,
+  preferredSystemLanguageTag,
+} from './LanguagePreferenceSync';
+import { themeStore } from './ThemeStore';
 import {
   listAllAgentProviders,
   listModelProviders,
@@ -417,6 +430,7 @@ import {
   ListingChangePayload,
 } from './MarketplaceProtocol';
 import { getAppVersionName } from './AppVersion';
+import type { BotAvatarFetchResult, BotAvatarImageBridge } from './BotAvatarImageCache';
 import { deviceKey } from './DeviceKey';
 import { refreshAccountComputers, refreshOwnRelayComputers } from './AccountComputers';
 import { ownRelayDiscoveryStore, SaveOwnRelayDiscoveryResult } from './OwnRelayDiscoveryStore';
@@ -427,7 +441,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
-import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
+import { pickAttachments, prepareAttachment, attachmentName, isImageAttachment, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
@@ -646,6 +660,7 @@ import { i18n } from '@kit.LocalizationKit';
 
 export type HostEventListener = (hostId: string, event: HostWireEvent) => void;
 export type HostEventUnsubscribe = () => void;
+type AgentSignInLinkListener = (hostId: string, event: AgentSignInLinkEvent) => void;
 
 export interface AppTurnCompletedEvent {
   hostId: string;
@@ -718,6 +733,19 @@ export interface PairingFlowState {
 interface LiveSessionTarget {
   client: HostSessions;
   id: string;
+}
+
+interface PendingSessionShow {
+  client: HostSessions;
+  sessionId: string | null;
+  request?: LiveSessionRequest;
+  timer: number;
+  delay: number;
+}
+
+interface SessionRead {
+  client: HostSessions;
+  requests: LiveSessionRequest[];
 }
 
 interface DeferredConfig {
@@ -926,12 +954,23 @@ export class AppStore {
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
   private gitPanelWatches: Map<string, number> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
+  private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
 
   onHostEvent(listener: HostEventListener): HostEventUnsubscribe {
     this.hostEventListeners.add(listener);
     return (): void => {
       this.hostEventListeners.delete(listener);
+    };
+  }
+
+  subscribeAgentSignInLink(hostId: string, listener: (event: AgentSignInLinkEvent) => void): () => void {
+    const wrapped: AgentSignInLinkListener = (eventHostId: string, event: AgentSignInLinkEvent): void => {
+      if (eventHostId === hostId) listener(event);
+    };
+    this.agentSignInLinkListeners.add(wrapped);
+    return (): void => {
+      this.agentSignInLinkListeners.delete(wrapped);
     };
   }
 
@@ -1064,6 +1103,10 @@ export class AppStore {
   pairingRequestDismissed: boolean = false;
   newlyPairedHostId: string = '';
   remoteAccessStatusByHost: Record<string, RemoteAccessStatusData> = {};
+  private remoteStatusRawByHost: Map<string, Object> = new Map();
+  private routinesFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
+  private workflowsFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
+  private hostUpdateFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
   remoteAccessSettingsByHost: Record<string, RemoteAccessSettingsData> = {};
   remoteAccessRevision: number = 0;
 
@@ -1125,6 +1168,13 @@ export class AppStore {
   private preferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
   private openGeneration: number = 0;
+  private sessionRead: SessionRead | null = null;
+  private sessionShows: Map<string, PendingSessionShow> = new Map();
+  // Only the active session is watched. A null target means there is no outstanding gap.
+  private resyncSeq: number | null = null;
+  private resyncAgain: boolean = false;
+  private resyncTimer: number = -1;
+  private resyncDelay: number = 1000;
   threadError: string | null = null;
   readySession: string | null = null;
   hostStorageError: boolean = false;
@@ -1163,6 +1213,51 @@ export class AppStore {
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
+  // Decoded PixelMap + disk cache bridge for Bot photo avatars. Null in isolated unit tests.
+  botAvatarImages: BotAvatarImageBridge | null = null;
+
+  attachBotAvatarImages(bridge: BotAvatarImageBridge): void {
+    this.botAvatarImages = bridge;
+    bridge.setFetcher(async (hostId: string, botId: string): Promise<BotAvatarFetchResult> => {
+      const client = this.clients.get(hostId);
+      if (!client || !this.hostOnline(hostId)) {
+        const offline: BotAvatarFetchResult = { kind: 'transient' };
+        return offline;
+      }
+      try {
+        const res = await client.call(client.wire.readBotAvatar(botId));
+        if (typeof res.botAvatarDataUrl === 'string' && res.botAvatarDataUrl.length > 0) {
+          const key = `${hostId}/${botId}`;
+          if (this.botAvatars[key] !== res.botAvatarDataUrl) {
+            this.botAvatars = recordSet(this.botAvatars, key, res.botAvatarDataUrl);
+          }
+          const ok: BotAvatarFetchResult = { kind: 'ok', dataUrl: res.botAvatarDataUrl };
+          return ok;
+        }
+        const missing: BotAvatarFetchResult = { kind: 'missing' };
+        return missing;
+      } catch (error) {
+        if (this.isMethodUnavailable(error as Error)) {
+          const missing: BotAvatarFetchResult = { kind: 'missing' };
+          return missing;
+        }
+        const transient: BotAvatarFetchResult = { kind: 'transient' };
+        return transient;
+      }
+    });
+  }
+
+  private syncBotAvatarForBot(bot: BotView): void {
+    if (bot.avatar.kind === 'image') {
+      this.botAvatarImages?.prefetch(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
+    } else {
+      this.botAvatarImages?.evictBot(bot.hostId, bot.id);
+      const avatarKey = `${bot.hostId}/${bot.id}`;
+      if (this.botAvatars[avatarKey] !== undefined) {
+        this.botAvatars = recordDropKey(this.botAvatars, avatarKey);
+      }
+    }
+  }
   // Integration hooks registered by Index.ets (null in isolated unit tests).
   onHostConnected: ((hostId: string) => void) | null = null;
   onNotificationStateChanged: ((
@@ -1252,8 +1347,10 @@ export class AppStore {
       this.usageFeed = new UsageFeed(
         (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
         (state: UsageState): void => { this.usage = state; this.usageLimitsFeed?.setUsed(state.used); },
-        (): UsageCalendar => new UsageCalendar(i18n.getCalendar(i18n.System.getSystemLocale()).getFirstDayOfWeek() - 1,
-          i18n.getTimeZone().getID()));
+        (): UsageCalendar => new UsageCalendar(
+          i18n.getCalendar(this.effectiveUsageLocale()).getFirstDayOfWeek() - 1,
+          i18n.getTimeZone().getID(),
+        ));
     }
     this.usageFeed.open(this.usageHosts(), this.allUsageHosts());
     const limitsFeed = this.ensureUsageLimitsFeed();
@@ -1341,6 +1438,8 @@ export class AppStore {
     if (prefs.language === 'zh-CN' || prefs.language === 'en') {
       this.languagePreference = prefs.language;
     }
+    this.applyPreferredSystemLanguage(this.languagePreference);
+    themeStore.refreshLanguage(this.effectiveAppLanguage());
     const steps = TEXT_SCALE_STEPS.length;
     // Following the system always draws at the neutral step; the fp scale carries the size alone.
     this.textSizeIndex = prefs.textSizeFollowsSystem ? 2 :
@@ -2761,6 +2860,7 @@ export class AppStore {
         this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+        this.routinesFallbackErrorByHost.delete(hostId);
         this.refreshPendingAsks();
       }
     } catch (error) {
@@ -2768,7 +2868,13 @@ export class AppStore {
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         return;
       }
-      const msg = error instanceof Error ? error.message : 'Failed to load routines';
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      const msg = hasMsg ? error.message : this.fallbackError('load_routines');
+      if (hasMsg) {
+        this.routinesFallbackErrorByHost.delete(hostId);
+      } else {
+        this.routinesFallbackErrorByHost.set(hostId, 'load_routines');
+      }
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
   }
@@ -3006,13 +3112,20 @@ export class AppStore {
         this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
         this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+        this.workflowsFallbackErrorByHost.delete(hostId);
       }
     } catch (error) {
       if (this.isMethodUnavailable(error)) {
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
         return;
       }
-      const msg = error instanceof Error ? error.message : 'Failed to load workflows';
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      const msg = hasMsg ? error.message : this.fallbackError('load_workflows');
+      if (hasMsg) {
+        this.workflowsFallbackErrorByHost.delete(hostId);
+      } else {
+        this.workflowsFallbackErrorByHost.set(hostId, 'load_workflows');
+      }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
     }
   }
@@ -3178,13 +3291,113 @@ export class AppStore {
   setLanguagePreference(pref: LanguagePreference): void {
     this.languagePreference = pref;
     writeAppearancePref(APPEARANCE_KEY_LANGUAGE, pref);
+    this.applyPreferredSystemLanguage(pref);
+    this.syncLanguageDerivedState();
+  }
+
+  onSystemLanguageChanged(): void {
+    if (this.languagePreference !== 'system') {
+      return;
+    }
+    this.syncLanguageDerivedState();
+  }
+
+  private syncLanguageDerivedState(): void {
+    const effectiveLang = this.effectiveAppLanguage();
+    accountSession.setLanguage(effectiveLang);
+    if (accountSession.state.status === 'signedIn') {
+      void refreshAccount(effectiveLang);
+    }
+    themeStore.refreshLanguage(effectiveLang);
     this.refreshHostRelayLabels();
+    this.refreshRemoteStatusLabels();
+    this.refreshLocalizedFallbackErrors();
+    this.syncNotificationsNow();
+    this.usageFeed?.tick();
+  }
+
+  private applyPreferredSystemLanguage(pref: LanguagePreference): void {
+    try {
+      i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref));
+    } catch {
+      // Ignore on runtimes where setAppPreferredLanguage is unsupported.
+    }
+  }
+
+  private effectiveAppLanguage(): EffectiveAppLanguage {
+    let sysLang = 'zh-Hans';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'zh-Hans';
+    }
+    return effectiveAppLanguageTag(this.languagePreference, sysLang);
+  }
+
+  private effectiveUsageLocale(): string {
+    let sysLocale = '';
+    try {
+      sysLocale = i18n.System.getSystemLocale();
+    } catch {
+      sysLocale = '';
+    }
+    return effectiveLocaleTag(this.languagePreference, sysLocale);
+  }
+
+  private fallbackError(kind: AppStoreFallbackErrorKind): string {
+    return appStoreFallbackError(kind, this.effectiveAppLanguage());
+  }
+
+  private refreshLocalizedFallbackErrors(): void {
+    const lang = this.effectiveAppLanguage();
+    const staleRoutines: string[] = [];
+    this.routinesFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.routinesErrorByHost[hostId] === undefined) {
+        staleRoutines.push(hostId);
+        return;
+      }
+      this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, appStoreFallbackError(kind, lang));
+    });
+    for (let i = 0; i < staleRoutines.length; i++) {
+      this.routinesFallbackErrorByHost.delete(staleRoutines[i]);
+    }
+    const staleWorkflows: string[] = [];
+    this.workflowsFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.workflowsErrorByHost[hostId] === undefined) {
+        staleWorkflows.push(hostId);
+        return;
+      }
+      this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, appStoreFallbackError(kind, lang));
+    });
+    for (let i = 0; i < staleWorkflows.length; i++) {
+      this.workflowsFallbackErrorByHost.delete(staleWorkflows[i]);
+    }
+    const staleHostUpdates: string[] = [];
+    let updatedHostError = false;
+    this.hostUpdateFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.hostUpdateErrorByHost[hostId] === undefined) {
+        staleHostUpdates.push(hostId);
+        return;
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, appStoreFallbackError(kind, lang));
+      updatedHostError = true;
+    });
+    for (let i = 0; i < staleHostUpdates.length; i++) {
+      this.hostUpdateFallbackErrorByHost.delete(staleHostUpdates[i]);
+    }
+    if (updatedHostError) {
+      this.hostUpdatesRevision++;
+    }
+  }
+
+  private refreshRemoteStatusLabels(): void {
+    this.remoteStatusRawByHost.forEach((raw: Object, hostId: string): void => {
+      this.applyRemoteStatusRaw(hostId, raw);
+    });
   }
 
   private relayLanguage(): string {
-    const language = this.languagePreference === 'system'
-      ? i18n.System.getSystemLanguage() : this.languagePreference;
-    return language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en';
+    return this.effectiveAppLanguage() === 'zh-CN' ? 'zh-cn' : 'en';
   }
 
   private resolveHostRelayIsOwn(host: PairedHost | undefined, origin: string | undefined): boolean {
@@ -3626,6 +3839,7 @@ export class AppStore {
           target.id, agentId, trimmed, options, summarize, attachments, refs, resolvedProvider,
         ),
       );
+      box?.releaseTiles(tiles);
       return true;
     } catch {
       box?.putBack(tiles);
@@ -3938,6 +4152,7 @@ export class AppStore {
     const normalized = this.normalizeVisibleBot(bot);
     const filtered = this.bots.filter((b: BotView): boolean => !(b.hostId === normalized.hostId && b.id === normalized.id));
     this.bots = sortBotsHomeOrder(filtered.concat([normalized]));
+    this.syncBotAvatarForBot(normalized);
     this.saveListsToCache(normalized.hostId);
   }
 
@@ -3953,6 +4168,7 @@ export class AppStore {
       }
       this.botAvatars = nextAvatars;
     }
+    this.botAvatarImages?.evictBot(hostId, botId);
     this.saveListsToCache(hostId);
   }
 
@@ -3997,12 +4213,35 @@ export class AppStore {
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
             }
+            const prevHostBots = this.bots.filter((b: BotView): boolean => b.hostId === id);
             const normalizedBots = list.bots.map((b: BotView): BotView => this.normalizeVisibleBot(b));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
             this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== id).concat(list.channels);
+            this.botAvatarImages?.retryHost(id);
+            const liveBotIds = new Set<string>();
+            const liveImageBotIds: string[] = [];
+            for (let i = 0; i < normalizedBots.length; i++) {
+              liveBotIds.add(normalizedBots[i].id);
+              if (normalizedBots[i].avatar.kind === 'image') {
+                liveImageBotIds.push(normalizedBots[i].id);
+              }
+            }
+            this.botAvatarImages?.reconcileHost(id, liveImageBotIds);
+            for (let i = 0; i < normalizedBots.length; i++) {
+              this.syncBotAvatarForBot(normalizedBots[i]);
+            }
+            for (let i = 0; i < prevHostBots.length; i++) {
+              if (!liveBotIds.has(prevHostBots[i].id)) {
+                this.botAvatarImages?.evictBot(id, prevHostBots[i].id);
+                const droppedKey = `${id}/${prevHostBots[i].id}`;
+                if (this.botAvatars[droppedKey] !== undefined) {
+                  this.botAvatars = recordDropKey(this.botAvatars, droppedKey);
+                }
+              }
+            }
             this.saveListsToCache(id);
           } catch (error) {
             if (!this.isMethodUnavailable(error as Error)) {
@@ -4474,7 +4713,14 @@ export class AppStore {
     const res = await client.call(client.wire.uploadBotAvatar(botId, mimeType, dataBase64, crop));
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     const avatarKey = `${hostId}/${botId}`;
-    this.botAvatars = recordDropKey(this.botAvatars, avatarKey);
+    await this.botAvatarImages?.seedFromBase64(
+      hostId,
+      botId,
+      res.botChanged.avatar.file ?? '',
+      res.botChanged.updatedAt,
+      dataBase64,
+    );
+    this.botAvatars = recordSet(this.botAvatars, avatarKey, `data:${mimeType};base64,${dataBase64}`);
     this.upsertBot(res.botChanged);
     return res.botChanged;
   }
@@ -4504,7 +4750,7 @@ export class AppStore {
       return snapshot;
     } catch (error) {
       if (this.isMethodUnavailable(error as Error)) return emptySshVaultSnapshot();
-      throw error instanceof Error ? error : new Error('Failed to load SSH vault');
+      throw error instanceof Error ? error : new Error(this.fallbackError('load_ssh_vault'));
     }
   }
 
@@ -5028,6 +5274,11 @@ export class AppStore {
   }
 
   loadBotAvatar(hostId: string, botId: string): void {
+    const bot = this.botById(hostId, botId);
+    if (this.botAvatarImages !== null) {
+      this.botAvatarImages.prefetch(hostId, botId, bot?.avatar.file ?? '', bot?.updatedAt ?? 0);
+      return;
+    }
     const key = `${hostId}/${botId}`;
     if (this.botAvatars[key] !== undefined || this.botAvatarPending.has(key)) return;
     const client = this.clients.get(hostId);
@@ -5406,7 +5657,7 @@ export class AppStore {
     const slash = primaryFullId.indexOf('/');
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
-      return 'Computer is offline';
+      return this.fallbackError('computer_offline');
     }
     this.clearIssue(sessionId);
     try {
@@ -5435,7 +5686,7 @@ export class AppStore {
               }
               this.issue(sessionId, 'action');
               const fbMsg = (fallbackErr as Error)?.message;
-              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : 'Request failed';
+              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : this.fallbackError('request_failed');
             }
           }
         }
@@ -5443,7 +5694,7 @@ export class AppStore {
       }
       this.issue(sessionId, 'action');
       const msg = (error as Error)?.message;
-      return msg !== undefined && msg.length > 0 ? msg : 'Request failed';
+      return msg !== undefined && msg.length > 0 ? msg : this.fallbackError('request_failed');
     }
   }
 
@@ -6086,6 +6337,9 @@ export class AppStore {
         if (result.heldAttachments === undefined) throw new Error('Invalid held attachments');
         return result.heldAttachments;
       },
+      releaseLocalUri: (uri: string): void => {
+        void releaseCameraCapture(uri).catch((): void => {});
+      },
     }, changed);
   }
 
@@ -6134,15 +6388,20 @@ export class AppStore {
     language: AppLanguage, current: () => boolean): Promise<void> {
     if (box.room === 0) return;
     const uris = await pickAttachments(source, box.room, context);
+    const retained = new Set<string>();
     try {
       if (!current()) return;
       await Promise.all(uris.slice(0, box.room).map((uri: string): Promise<void> => {
         const name = source === 'files' ? attachmentName(uri) : box.nextName(language === 'en' ? 'Image' : '图片');
-        return box.add({ key: util.generateRandomUUID(), name }, (): Promise<UploadData> => prepareAttachment(uri, source));
+        const localUri = isImageAttachment(uri, source) ? uri : undefined;
+        if (localUri !== undefined) retained.add(localUri);
+        return box.add({ key: util.generateRandomUUID(), name, localUri }, (): Promise<UploadData> => prepareAttachment(uri, source));
       }));
     } finally {
       if (source === 'camera') {
-        for (const uri of uris) await releaseCameraCapture(uri);
+        for (const uri of uris) {
+          if (!retained.has(uri)) await releaseCameraCapture(uri);
+        }
       }
     }
   }
@@ -6307,6 +6566,7 @@ export class AppStore {
     if (taken.trim() === trimmed) this.setDraft(sessionId, '');
     if (!this.isLive(sessionId) || this.loadDraft(sessionId).held.length > 0) {
       const saved = await this.queueHeld(sessionId, trimmed, attachments);
+      box?.releaseTiles(tiles);
       if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
       return saved;
     }
@@ -6330,7 +6590,10 @@ export class AppStore {
     try {
       if (reject !== undefined && option !== undefined) {
         await client.call(wire.respond(target.id, reject.requestId, option.optionId, option.takesNote && attachments.length === 0 ? trimmed : undefined));
-        if (option.takesNote && attachments.length === 0) return true;
+        if (option.takesNote && attachments.length === 0) {
+          box?.releaseTiles(tiles);
+          return true;
+        }
       }
       if (running || action !== 'send') {
         const update = await client.call(wire.queueText(target.id, trimmed, attachments, refs));
@@ -6339,6 +6602,7 @@ export class AppStore {
       } else {
         await client.call(wire.sendText(target.id, trimmed, attachments, refs));
       }
+      box?.releaseTiles(tiles);
       return true;
     } catch (error) {
       if (optimisticId !== undefined) wire.rollbackOptimistic(target.id, optimisticId);
@@ -6346,10 +6610,14 @@ export class AppStore {
       if (thread !== undefined) this.installThread(sessionId, thread);
       if (!receipt.echoed && !accepted) {
         if ((error as Error).message === 'offline' && this.canSend(sessionId) && !this.isLive(sessionId)) {
-          return await this.queueHeld(sessionId, trimmed, attachments);
+          const queued = await this.queueHeld(sessionId, trimmed, attachments);
+          box?.releaseTiles(tiles);
+          return queued;
         }
         box?.putBack(tiles);
         this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
+      } else {
+        box?.releaseTiles(tiles);
       }
       this.issue(sessionId, 'send');
       return false;
@@ -6690,6 +6958,8 @@ export class AppStore {
     const active = this.activeSessionId;
     this.scheduleNotificationSync();
     if (active === null) return;
+    if (returning && this.resyncSeq !== null && this.resyncTimer === -1 &&
+        this.signal(this.activeHost) === 'connected') void this.loadSession(active);
     if (foreground) this.scheduleHeld(active);
     else if (this.draftTimers.has(active)) void this.persistDraft(active);
   }
@@ -6720,8 +6990,7 @@ export class AppStore {
     this.clearAllPairingRequests();
     this.closeSession();
     this.deviceCache?.flush();
-    for (const client of this.clients.values()) { client.close(); }
-    this.clients.clear();
+    for (const id of this.clients.keys()) this.closeClient(id);
     this.artifactRequests.clear();
     this.artifactLoading = [];
     this.artifactFailures = [];
@@ -6732,6 +7001,10 @@ export class AppStore {
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
     this.remoteAccessStatusByHost = {};
+    this.remoteStatusRawByHost.clear();
+    this.routinesFallbackErrorByHost.clear();
+    this.workflowsFallbackErrorByHost.clear();
+    this.hostUpdateFallbackErrorByHost.clear();
     this.remoteAccessSettingsByHost = {};
     this.cloudEnabledByHost = {};
     this.promptSuggestionsByHost = {};
@@ -6899,6 +7172,7 @@ export class AppStore {
       this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(update.fullRoutines);
       this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
       this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+      this.routinesFallbackErrorByHost.delete(hostId);
       listsDirty = true;
     }
     if (update.routineChanged !== undefined) {
@@ -6918,6 +7192,7 @@ export class AppStore {
       this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(update.workflows);
       this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
       this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+      this.workflowsFallbackErrorByHost.delete(hostId);
     }
     if (update.workflowEntry !== undefined) {
       this.upsertWorkflowLocal(update.workflowEntry);
@@ -7006,6 +7281,16 @@ export class AppStore {
     if (update.agentInboxEvent !== undefined) {
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, update.agentInboxEvent);
       this.agentInboxRevision++;
+    }
+    if (update.agentSignInLink !== undefined) {
+      const linkEvent = update.agentSignInLink;
+      this.agentSignInLinkListeners.forEach((listener: AgentSignInLinkListener): void => {
+        try {
+          listener(hostId, linkEvent);
+        } catch {
+          // Keep dispatching to remaining listeners.
+        }
+      });
     }
     if (update.hostEvent !== undefined) {
       const ev = update.hostEvent;
@@ -7133,10 +7418,8 @@ export class AppStore {
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
       this.closeSession();
     }
-    if (update.resyncSessionId && !update.error?.requestId &&
-        this.activeSessionId === hostId + '/' + update.resyncSessionId && this.readySession === this.activeSessionId) {
-      this.readySession = null;
-      void this.loadSession(this.activeSessionId, true);
+    if (update.resyncSessionId && !update.error?.requestId) {
+      this.requestResync(hostId + '/' + update.resyncSessionId);
     }
   }
 
@@ -7208,8 +7491,75 @@ export class AppStore {
     }, this.foreground, this.activeSessionId);
   }
 
+  private closeClient(hostId: string): void {
+    this.cancelSessionShow(hostId);
+    this.clients.get(hostId)?.close();
+    this.clients.delete(hostId);
+  }
+
+  private cancelSessionShow(hostId: string): void {
+    const pending = this.sessionShows.get(hostId);
+    if (pending === undefined) return;
+    this.sessionShows.delete(hostId);
+    clearTimeout(pending.timer);
+    if (pending.request !== undefined) pending.client.cancelRequest(pending.request.id);
+  }
+
+  private reportSession(hostId: string, sessionId: string | null): void {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    let pending = this.sessionShows.get(hostId);
+    if (pending === undefined) {
+      pending = { client, sessionId, timer: -1, delay: 1000 };
+      this.sessionShows.set(hostId, pending);
+    } else {
+      if (pending.sessionId === sessionId) return;
+      pending.sessionId = sessionId;
+      pending.delay = 1000;
+      clearTimeout(pending.timer);
+      if (pending.request !== undefined) return;
+    }
+    void this.sendSessionShow(hostId, pending);
+  }
+
+  private async sendSessionShow(hostId: string, pending: PendingSessionShow): Promise<void> {
+    const sessionId = pending.sessionId;
+    const client = pending.client;
+    pending.request = client.wire.show(sessionId === null ? [] : [sessionId]);
+    let retry = false;
+    try {
+      await client.call(pending.request);
+    } catch (error) {
+      retry = !this.isMethodUnavailable(error as Error);
+    }
+    if (this.sessionShows.get(hostId) !== pending) return;
+    pending.request = undefined;
+    // Never replay a failed report after a newer screen has replaced it.
+    if (pending.sessionId !== sessionId) {
+      void this.sendSessionShow(hostId, pending);
+    } else if (retry && this.hostOnline(hostId)) {
+      pending.timer = setTimeout((): void => {
+        if (this.sessionShows.get(hostId) === pending && this.hostOnline(hostId)) {
+          void this.sendSessionShow(hostId, pending);
+        }
+      }, pending.delay);
+      pending.delay = Math.min(30000, pending.delay * 2);
+    } else {
+      this.sessionShows.delete(hostId);
+    }
+  }
+
+  private clearSessionRead(): void {
+    const read = this.sessionRead;
+    this.sessionRead = null;
+    if (read === null) return;
+    for (const request of read.requests) read.client.cancelRequest(request.id);
+  }
+
   closeSession(): void {
     this.openGeneration++;
+    this.clearSessionRead();
+    this.clearResync();
     const id = this.activeSessionId;
     this.activeSessionId = null;
     this.readySession = null;
@@ -7232,7 +7582,7 @@ export class AppStore {
     const client = this.clients.get(hostId);
     if (client) {
       void client.call(client.wire.unwatchSession(id.substring(hostId.length + 1))).catch(() => {});
-      void client.call(client.wire.show([])).catch(() => {});
+      this.reportSession(hostId, null);
     }
     this.scheduleNotificationSync();
   }
@@ -7265,34 +7615,88 @@ export class AppStore {
     this.threads = withThread(this.threads, id, cached.thread);
   }
 
-  private async loadSession(id: string, snapshotOnly: boolean = false): Promise<void> {
+  get sessionSyncPending(): boolean {
+    return this.resyncSeq !== null;
+  }
+
+  private requestResync(id: string, seq?: number): void {
     if (this.activeSessionId !== id) return;
-    this.threadError = null;
-    const generation = this.openGeneration;
+    if (seq !== undefined) {
+      const target = this.target(id);
+      if (target !== undefined && (target.client.wire.threadSequence(target.id) ?? -1) >= seq) return;
+    } else {
+      // A legacy invalidation has no sequence to compare with an in-flight snapshot.
+      this.resyncAgain = true;
+    }
+    this.resyncSeq = Math.max(this.resyncSeq ?? 0, seq ?? 0);
+    if (this.resyncTimer === -1) void this.loadSession(id, this.readySession === id);
+  }
+
+  private clearResync(): void {
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = -1;
+    this.resyncDelay = 1000;
+    this.resyncSeq = null;
+    this.resyncAgain = false;
+  }
+
+  private async loadSession(id: string, snapshotOnly: boolean = false): Promise<void> {
+    if (this.activeSessionId !== id || this.sessionRead !== null) return;
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = -1;
+    if (this.resyncSeq === null) this.threadError = null;
+    this.readySession = null;
     const target = this.target(id);
     if (target === undefined) {
       this.threadError = id;
       return;
     }
+    const generation = this.openGeneration;
     const client = target.client;
     try {
-      const requests = snapshotOnly ? [client.wire.snapshotSession(target.id)] : client.wire.openSession(target.id);
-      await Promise.all(requests.map((request) => client.call(request)));
-      if (generation === this.openGeneration && this.activeSessionId === id) {
-        this.readySession = id;
+      while (true) {
+        const requestedSeq = this.resyncSeq;
+        this.resyncAgain = false;
+        const requests = snapshotOnly ? [client.wire.snapshotSession(target.id)] : client.wire.openSession(target.id);
+        this.sessionRead = { client, requests };
+        await Promise.all(requests.map((request) => client.call(request)));
+        if (generation !== this.openGeneration || this.activeSessionId !== id) return;
         if (!snapshotOnly) {
-          void client.call(client.wire.show([target.id])).catch((): void => {});
+          snapshotOnly = true;
+          this.reportSession(id.split('/')[0], target.id);
           void this.refreshWorkflowSuggestions(id);
           void this.refreshBrowserTabs(id);
         }
-        if (threadHasGrantedSshLease(this.activeThread.entries)) {
-          const slash = id.indexOf('/');
-          if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
+        if (this.resyncSeq === null) break;
+        const applied = client.wire.threadSequence(target.id) ?? -1;
+        if (!this.resyncAgain && applied >= this.resyncSeq) break;
+        // A newer notification can overtake the answer. Back off if even the original gap remains.
+        if (requestedSeq !== null && applied < requestedSeq) {
+          throw new Error('Snapshot does not cover the missing patches');
         }
-        this.scheduleHeld(id);
       }
+      this.clearResync();
+      this.threadError = null;
+      this.readySession = id;
+      if (threadHasGrantedSshLease(this.activeThread.entries)) {
+        const slash = id.indexOf('/');
+        if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
+      }
+      this.scheduleHeld(id);
     } catch {
-      if (generation === this.openGeneration && this.signal(this.activeHost) === 'connected') this.threadError = id;
+      if (generation !== this.openGeneration || this.activeSessionId !== id) return;
+      if (this.signal(this.activeHost) !== 'connected') return;
+      this.threadError = id;
+      if (this.resyncSeq === null) return;
+      this.resyncTimer = setTimeout((): void => {
+        this.resyncTimer = -1;
+        if (generation === this.openGeneration && this.foreground && this.signal(this.activeHost) === 'connected') {
+          void this.loadSession(id, snapshotOnly);
+        }
+      }, this.resyncDelay);
+      this.resyncDelay = Math.min(this.resyncDelay * 2, 30000);
+    } finally {
+      if (generation === this.openGeneration) this.clearSessionRead();
     }
   }
 
@@ -7792,10 +8196,14 @@ export class AppStore {
       const current = this.loadDraft(NEW_SESSION_DRAFT);
       if (current.text.trim() === (promptText ?? '')) this.setDraft(NEW_SESSION_DRAFT, '');
       await this.persistDraft(NEW_SESSION_DRAFT);
+      box.releaseTiles(taken);
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (this.attachmentDrafts.get(NEW_SESSION_DRAFT) === box) box.putBack(taken);
-      else for (const record of attachments) this.discardAttachment(hostId, record.id);
+      else {
+        box.releaseTiles(taken);
+        for (const record of attachments) this.discardAttachment(hostId, record.id);
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }
@@ -8083,8 +8491,7 @@ export class AppStore {
     const existing = this.connections.get(host.id);
     this.connections.delete(host.id);
     existing?.disconnect();
-    this.clients.get(host.id)?.close();
-    this.clients.delete(host.id);
+    this.closeClient(host.id);
     this.deviceListWatchersByHost.get(host.id)?.disconnected();
     this.savedHosts.set(host.id, host);
     this.showHost(host, 'connecting');
@@ -8312,6 +8719,9 @@ export class AppStore {
       knownRows,
     );
     if (parsed !== null) {
+      if (raw !== null && raw !== undefined) {
+        this.remoteStatusRawByHost.set(hostId, raw);
+      }
       this.remoteAccessStatusByHost = recordSet(this.remoteAccessStatusByHost, hostId, parsed);
       this.remoteAccessRevision++;
     }
@@ -8350,7 +8760,7 @@ export class AppStore {
     }).catch(captureError);
     await Promise.all([statusTask, settingsTask]);
     if (!loadedAny) {
-      throw firstError ?? new Error('Failed to load remote access');
+      throw firstError ?? new Error(this.fallbackError('load_remote_access'));
     }
   }
 
@@ -8380,7 +8790,10 @@ export class AppStore {
     const payload: RemoteDeviceIdParams = { id: deviceId };
     await this.requestHost(hostId, 'remote.removeDevice', payload);
     const removedSelf = deviceId.length > 0 && deviceId === this.deviceIdForHost(hostId);
-    if (!removedSelf) {
+    if (removedSelf) {
+      this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
+      this.botAvatarImages?.evictHost(hostId);
+    } else {
       await this.loadHostRemoteAccess(hostId).catch((): void => {});
     }
     return removedSelf;
@@ -8524,6 +8937,10 @@ export class AppStore {
     } else {
       this.hosts = this.applyHostOrder(this.hosts.concat([next]));
     }
+    if (signal !== 'connected' && (reason === 'removed' || reason === 'rejected' || reason === 'other_account')) {
+      this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
+      this.botAvatarImages?.evictHost(host.id);
+    }
     if (signal !== 'connected' && this.artifactLoading.includes(host.id)) {
       this.artifactRequests.delete(host.id);
       this.artifactLoading = this.artifactLoading.filter(id => id !== host.id);
@@ -8628,9 +9045,13 @@ export class AppStore {
           return;
         }
         const active = this.activeSessionId;
-        if (value['type'] === 'resync' && active?.startsWith(id + '/') && this.readySession === active) {
-          this.readySession = null;
-          void this.loadSession(active, true);
+        if (value['type'] === 'resync' && active?.startsWith(id + '/')) {
+          const sessionId = value['sessionId'];
+          const seq = value['seq'];
+          if (sessionId === undefined) this.requestResync(active);
+          else if (typeof sessionId === 'string' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
+            this.requestResync(id + '/' + sessionId, seq);
+          }
         } else {
           this.clients.get(id)?.receive(value);
         }
@@ -8640,8 +9061,7 @@ export class AppStore {
         this.connections.delete(id);
         this.preferSent.delete(id);
         this.clearLegacyBotAvatarHost(id);
-        this.clients.get(id)?.close();
-        this.clients.delete(id);
+        this.closeClient(id);
         this.sessionViewers = recordDropPrefix(this.sessionViewers, id + '/');
         this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, id);
         this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, id + '\n');
@@ -8659,10 +9079,14 @@ export class AppStore {
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
         this.deviceListWatchersByHost.get(id)?.disconnected();
         this.clearHostPairingRequests(id);
         if (this.usageFeed !== null) this.clients.get(id)?.cancelCalls('usage.');
+        if (signal === 'unreachable' || signal === 'offline') {
+          this.clients.get(id)?.cancelCalls('agents.authenticate');
+        }
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
@@ -8731,6 +9155,9 @@ export class AppStore {
       this.hostDeviceIds.set(host.id, deviceId);
     }
     client.wire.identify(host.name, deviceId, resumed);
+    if (!resumed) {
+      client.cancelCalls('agents.authenticate');
+    }
     this.showHost(host, 'connected');
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
@@ -8753,10 +9180,16 @@ export class AppStore {
       if (box.hostId === host.id) void box.confirm().catch((): void => { this.issue(draftId, 'draft'); });
     });
     const active = this.activeSessionId;
+    this.cancelSessionShow(host.id);
+    if (resumed) {
+      this.reportSession(host.id, active?.startsWith(host.id + '/') ? active.substring(host.id.length + 1) : null);
+    }
     if (active?.startsWith(host.id + '/')) {
-      if (!resumed || this.readySession !== active) {
+      if (!resumed || (this.sessionRead === null && this.readySession !== active)) {
         this.openGeneration++;
-        this.readySession = null;
+        this.clearSessionRead();
+        // A restarted host can begin a new sequence for this session.
+        if (!resumed && this.resyncSeq !== null) this.resyncSeq = 0;
         void this.loadSession(active);
       } else {
         this.scheduleHeld(active);
@@ -8826,6 +9259,12 @@ export class AppStore {
     if (cached.artifacts) this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
     if (cached.bots && !this.bots.some((b: BotView): boolean => b.hostId === hostId)) {
       this.bots = sortBotsHomeOrder(this.bots.concat(cached.bots));
+      for (let i = 0; i < cached.bots.length; i++) {
+        const bot = cached.bots[i];
+        if (bot.avatar.kind === 'image') {
+          this.botAvatarImages?.warmFromDisk(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
+        }
+      }
     }
     if (cached.botRequests && !this.botRequests.some((r: BotRequest): boolean => r.hostId === hostId)) {
       this.botRequests = this.botRequests.concat(cached.botRequests)
@@ -8902,14 +9341,14 @@ export class AppStore {
     this.sshLeasesLoadedHosts.delete(id);
     this.sshLeasesInFlight.delete(id);
     this.clients.set(id, new HostSessions(id, host.name, (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
-      (update: LiveSessionUpdate): void => this.receiveUpdate(id, update)));
+      (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
+      (requestId: number): void => link.cancelRequest(requestId)));
     try {
       await link.connect(host);
     } catch {
       if (this.connections.get(id) === link) {
         this.connections.delete(id);
-        this.clients.get(id)?.close();
-        this.clients.delete(id);
+        this.closeClient(id);
         link.disconnect();
         this.clearHostPairingRequests(id);
         this.showHost(host, 'unreachable');
@@ -9046,8 +9485,7 @@ export class AppStore {
       const existing = this.connections.get(host.id);
       this.connections.delete(host.id);
       existing?.disconnect();
-      this.clients.get(host.id)?.close();
-      this.clients.delete(host.id);
+      this.closeClient(host.id);
       this.deviceListWatchersByHost.get(host.id)?.disconnected();
       this.savedHosts.set(host.id, host);
       this.showHost(host, 'connecting');
@@ -9106,6 +9544,10 @@ export class AppStore {
     this.sessionTerminalsByHost = recordDropKey(this.sessionTerminalsByHost, hostId);
     this.sessionDevicesByHost = recordDropKey(this.sessionDevicesByHost, hostId);
     this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, hostId);
+    this.remoteStatusRawByHost.delete(hostId);
+    this.routinesFallbackErrorByHost.delete(hostId);
+    this.workflowsFallbackErrorByHost.delete(hostId);
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.remoteAccessSettingsByHost = recordDropKey(this.remoteAccessSettingsByHost, hostId);
     this.cloudEnabledByHost = recordDropKey(this.cloudEnabledByHost, hostId);
     this.promptSuggestionsByHost = recordDropKey(this.promptSuggestionsByHost, hostId);
@@ -9130,13 +9572,14 @@ export class AppStore {
     this.agentInboxRevision++;
     this.listRequests.delete(hostId);
     this.clearLegacyBotAvatarHost(hostId);
+    this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
+    this.botAvatarImages?.evictHost(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     relayRegions.setHostRoutePreference(hostId, 'auto');
     const link = this.connections.get(hostId);
     this.connections.delete(hostId);
-    this.clients.get(hostId)?.close();
-    this.clients.delete(hostId);
+    this.closeClient(hostId);
     link?.disconnect();
     this.clearHostPairingRequests(hostId);
     const retained: Record<string, SessionThread> = {};
@@ -9366,8 +9809,7 @@ export class AppStore {
   /** Debug-only reset to inspect onboarding flows on an emulator even after demo hosts loaded. */
   resetForDemoOnboarding(): void {
     for (const id of Array.from(this.demoHosts)) {
-      this.clients.get(id)?.close();
-      this.clients.delete(id);
+      this.closeClient(id);
       this.savedHosts.delete(id);
       this.demoResponders.delete(id);
       this.deviceListWatchersByHost.delete(id);
@@ -9409,6 +9851,33 @@ export class AppStore {
 
   hostRichAgents(hostId: string): RichAgentStatus[] {
     return this.hostRichAgentsByHost[hostId] ?? [];
+  }
+
+  hostRichAgent(hostId: string, agentId: string): RichAgentStatus | undefined {
+    const list = this.hostRichAgentsByHost[hostId] ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === agentId) return list[i];
+    }
+    return undefined;
+  }
+
+  offersCodexDeviceSignInFor(hostId: string, agent: RichAgentStatus | undefined): boolean {
+    if (agent === undefined) return false;
+    return offersCodexDeviceSignIn(agent, this.isOfficialDisabled(hostId, agent.id));
+  }
+
+  createCodexDeviceSignInTransport(hostId: string): CodexDeviceSignInTransport {
+    return {
+      authenticate: async (agentId: string, methodId: string, signInId: string): Promise<void> => {
+        await this.authenticateHostAgent(hostId, agentId, methodId, signInId);
+      },
+      cancelSignIn: async (agentId: string, signInId: string): Promise<void> => {
+        await this.cancelHostAgentSignIn(hostId, agentId, signInId);
+      },
+      subscribeSignInLink: (listener: (event: AgentSignInLinkEvent) => void): (() => void) => {
+        return this.subscribeAgentSignInLink(hostId, listener);
+      },
+    };
   }
 
   hostPlugins(hostId: string): InstalledYuyuPlugin[] {
@@ -9644,6 +10113,7 @@ export class AppStore {
     if (this.hostUpdateErrorByHost[hostId] !== undefined) {
       this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
     }
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.hostUpdatesRevision++;
 
     // Fleet batch auto-confirmation (never auto-confirms when unsavedFiles > 0)
@@ -9733,11 +10203,18 @@ export class AppStore {
   async checkHostUpdate(hostId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     try {
       const res = await client.call(client.wire.updatesCheck());
       if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Check failed';
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('check_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'check_update');
+      }
       this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
       throw err instanceof Error ? err : new Error(msg);
@@ -9753,11 +10230,19 @@ export class AppStore {
       const res = await client.call(client.wire.updatesDownload());
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, false, Date.now()));
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
       this.hostUpdatesRevision++;
     } catch (err) {
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, err instanceof Error ? err.message : 'Download failed');
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('download_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'download_update');
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
     }
   }
@@ -9771,11 +10256,19 @@ export class AppStore {
       const res = await client.call(client.wire.updatesRestart());
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, true, Date.now()));
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
       this.hostUpdatesRevision++;
     } catch (err) {
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, err instanceof Error ? err.message : 'Restart failed');
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('restart_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'restart_update');
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
     }
   }
@@ -9989,7 +10482,7 @@ export class AppStore {
   async checkHostOwnRelay(hostId: string, url: string, accessKey?: string, pin?: string, insecure?: boolean): Promise<OwnRelayCheck> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.remoteCheckOwnRelay(url, accessKey, pin, insecure));
-    return res.ownRelayCheck ?? { ok: false, error: 'Check failed' };
+    return res.ownRelayCheck ?? { ok: false, error: this.fallbackError('check_failed') };
   }
 
   async useHostOwnRelay(hostId: string, url: string | null, accessKey?: string | null, pin?: string | null, insecure?: boolean): Promise<void> {
@@ -10188,6 +10681,28 @@ export class AppStore {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.unskipAgentUpdate(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
+  }
+
+  async authenticateHostAgent(hostId: string, agentId: string, methodId: string, signInId: string): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    try {
+      await client.call(client.wire.authenticateAgent(agentId, methodId, signInId));
+    } catch (err) {
+      if (err instanceof HostCallError) {
+        throw new CodexSignInTransportError(err.code, err.message);
+      }
+      throw err instanceof Error ? err : new Error('Sign-in failed');
+    }
+  }
+
+  async cancelHostAgentSignIn(hostId: string, agentId: string, signInId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined) return;
+    // Clear the local pending authenticate RPC immediately so it cannot linger in HostSessions
+    // when offline/reconnecting, on older hosts without agents.cancelSignIn, or race with a retry.
+    client.cancelCalls('agents.authenticate');
+    if (!this.hostOnline(hostId)) return;
+    await client.call(client.wire.cancelAgentSignIn(agentId, signInId));
   }
 
   async logoutHostAgent(hostId: string, agentId: string): Promise<void> {
