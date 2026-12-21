@@ -90,6 +90,7 @@ import {
   queryProtectedEntryControl,
   queryProtectedOverlayLayers,
 } from '@renderer/lib/protected-surface'
+import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
@@ -223,7 +224,7 @@ function categoryOfMessage(item: AgentInboxItem): ReviewCategory {
 }
 
 export default function OverviewPage() {
-  const { t, i18n } = useTranslation('overview')
+  const { t, i18n } = useTranslation(['overview', 'yuyu'])
   const { t: ts } = useTranslation('sidebar')
   const now = useNow()
   const namesHosts = useNamesHosts()
@@ -406,17 +407,27 @@ export default function OverviewPage() {
 
   const openMessagesRaw = useMemo(
     () =>
-      selectOpenAgentInboxItems(agentInboxById, now, { tasksById, sessionsById }).filter((item) =>
-        matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
-      ),
-    [agentInboxById, agentInboxHosts, effectiveHostFilter, now, tasksById, sessionsById],
+      selectOpenAgentInboxItems(agentInboxById, now, { tasksById, sessionsById })
+        .filter((item) =>
+          matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
+        )
+        .map((item) => localizeAutoFailedInboxItem(item, i18n.language)),
+    [
+      agentInboxById,
+      agentInboxHosts,
+      effectiveHostFilter,
+      i18n.language,
+      now,
+      tasksById,
+      sessionsById,
+    ],
   )
 
   const openMessages = useMemo(() => {
     if (!messageSentHold) return openMessagesRaw
     if (openMessagesRaw.some((m) => m.id === messageSentHold.item.id)) return openMessagesRaw
-    return [messageSentHold.item, ...openMessagesRaw]
-  }, [openMessagesRaw, messageSentHold])
+    return [localizeAutoFailedInboxItem(messageSentHold.item, i18n.language), ...openMessagesRaw]
+  }, [openMessagesRaw, messageSentHold, i18n.language])
 
   const archivableReportsCount = useMemo(
     () => openMessagesRaw.filter((item) => isArchivableInboxReport(item, false)).length,
@@ -500,10 +511,12 @@ export default function OverviewPage() {
   // ---- Resolved history items (View 3) ----
   const doneMessages = useMemo(
     () =>
-      selectDoneAgentInboxItems(agentInboxById).filter((item) =>
-        matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
-      ),
-    [agentInboxById, agentInboxHosts, effectiveHostFilter],
+      selectDoneAgentInboxItems(agentInboxById)
+        .filter((item) =>
+          matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
+        )
+        .map((item) => localizeAutoFailedInboxItem(item, i18n.language)),
+    [agentInboxById, agentInboxHosts, effectiveHostFilter, i18n.language],
   )
 
   const doneItems = useMemo<ResolvedHistoryEntry[]>(() => {
@@ -2479,7 +2492,7 @@ export default function OverviewPage() {
                         onOpen={() => openMessageSession(messageSentHold.item)}
                       />
                       <h2 ref={headRef} className="k-ov-detail-title" tabIndex={-1} dir="auto">
-                        {messageSentHold.item.title}
+                        {localizeAutoFailedInboxItem(messageSentHold.item, i18n.language).title}
                       </h2>
                       <HomeSentView title={messageSentHold.title} detail={messageSentHold.detail} />
                     </div>

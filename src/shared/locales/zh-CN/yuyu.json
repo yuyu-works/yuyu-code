@@ -57,6 +57,13 @@
       "title": "{{provider}} 出错了",
       "next": "多半是暂时的，过一会儿点「重试」，或者换一个型号。"
     },
+    "inbox": {
+      "errorLabel": "错误",
+      "exitCodeLabel": "退出码",
+      "branchLabel": "分支",
+      "retryTitle": "重试本轮",
+      "retrySummary": "让智能体重新尝试中断的工作。"
+    },
     "openSettings": "服务商设置"
   },
   "pair": {
