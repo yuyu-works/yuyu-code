@@ -2720,6 +2720,7 @@ export class RemoteDesktopHostService {
     startMsg.mode = viewer.mode
     startMsg.quality = viewer.quality
     startMsg.displayIndex = viewer.displayIndex
+    startMsg.mapPrimaryModifier = viewer.mapPrimaryModifier
     void viewer.pluginStreams.sendControl(startMsg).catch(() => {
       if (!viewer.closing) {
         void this.closeViewer(viewer, 'plugin_stopped', true)
