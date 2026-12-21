@@ -1,4 +1,6 @@
 {
+  "routineAccessRevoked": "完全访问权限已撤销，本轮运行已停止。",
+  "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",

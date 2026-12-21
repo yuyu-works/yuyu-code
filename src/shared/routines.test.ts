@@ -1,10 +1,39 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BOT_ROUTINE_LEVELS,
   countRoutinesByOwnership,
   filterRoutinesByOwnership,
   isRoutineRun,
+  ROUTINE_SCOPE_LEVELS,
+  routineLevelChange,
+  selectedRoutineLevel,
   type RoutineRun,
 } from './routines'
+
+describe('Bot routine permission changes', () => {
+  const scope = { level: 'commands' as const, web: true }
+
+  it('offers Full access for Bot routines and reopens the saved choice', () => {
+    expect(ROUTINE_SCOPE_LEVELS).toEqual(['read', 'edit', 'commands'])
+    expect(BOT_ROUTINE_LEVELS).toEqual([...ROUTINE_SCOPE_LEVELS, 'full'])
+    const choice = routineLevelChange(scope, 'full')
+    expect(choice).toEqual({ scope, botFullAccess: true })
+    expect(selectedRoutineLevel(choice.scope, choice.botFullAccess)).toBe('full')
+  })
+
+  it('distinguishes a stored opt-in from commands and ignores stale flags', () => {
+    expect(selectedRoutineLevel(scope)).toBe('commands')
+    expect(selectedRoutineLevel(scope, true)).toBe('full')
+    expect(selectedRoutineLevel({ ...scope, level: 'read' }, true)).toBe('read')
+  })
+
+  it.each(ROUTINE_SCOPE_LEVELS)('clears the choice when switching directly to %s', (level) => {
+    expect(routineLevelChange(scope, level)).toEqual({
+      scope: { ...scope, level },
+      botFullAccess: false,
+    })
+  })
+})
 
 function makeRun(overrides: Partial<RoutineRun> = {}): RoutineRun {
   return {

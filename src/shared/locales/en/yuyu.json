@@ -1,4 +1,6 @@
 {
+  "routineAccessRevoked": "Full access was revoked. This run has stopped.",
+  "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
