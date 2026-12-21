@@ -47,17 +47,23 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 
 const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/account/plan-ring.test.ts',
+  'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
+  'src/renderer/src/features/board/command-logs-dialog.test.ts',
   'src/renderer/src/features/bots/avatar-picks.test.ts',
   'src/renderer/src/features/bots/yuyu/felt-queue.test.ts',
   'src/renderer/src/features/bots/yuyu/press.test.ts',
   'src/renderer/src/features/files/preview-chat-model.test.ts',
+  'src/renderer/src/features/git/gh-reference-data.test.ts',
+  'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
+  'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
+  'src/renderer/src/features/workflows/step-inspector.test.ts',
 ])
 
 // Only `src/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other
