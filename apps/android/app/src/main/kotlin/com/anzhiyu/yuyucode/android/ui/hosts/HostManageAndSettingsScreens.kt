@@ -156,6 +156,7 @@ import com.anzhiyu.yuyucode.android.ui.artifacts.MakePublicDialog
 import com.anzhiyu.yuyucode.android.ui.artifacts.SHARING_CLOSED_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.TAKEN_DOWN_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.sharingFailureText
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.kit.client.openSharedLink
 import com.anzhiyu.yuyucode.kit.client.refreshSharing
 import com.anzhiyu.yuyucode.kit.client.refreshAccount
@@ -5300,10 +5301,11 @@ private fun MemoryDefaultProviderSection(
     onSelectDefault: (String) -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
+    val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val builtinLabel = memoryBuiltinDisplayName()
     val selectedPlugin = backends.firstOrNull { it.id == providers.defaultBackend }
-    val options = remember(providers.defaultBackend, backends, builtinLabel) {
+    val options = remember(providers.defaultBackend, backends, builtinLabel, langVersion) {
         buildList {
             add(MemoryDropdownOption(id = BUILTIN_MEMORY_BACKEND_ID, label = builtinLabel))
             backends.forEach { backend ->
@@ -7896,7 +7898,7 @@ fun AgentDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = limit.label,
+                                                text = localizedPlanLimitLabel(limit),
                                                 style = YuyuType.facts,
                                                 color = colors.ink,
                                                 maxLines = 1,

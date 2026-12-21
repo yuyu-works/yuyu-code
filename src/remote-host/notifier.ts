@@ -8,6 +8,7 @@
 // Devices joining the host are notices of their own: a device of the account that asks to be
 // added, until it is answered, and a device that joined, to every device that is not in front.
 
+import type { NotificationTemplates } from '@shared/message-templates'
 import type { HostActivitySnapshot } from '@shared/host-control'
 import {
   supportsRichLiveActivity,
@@ -20,69 +21,71 @@ import {
 } from '@shared/remote/push'
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
-export type LiveActivityPayload =
-  | {
-      kind: 'waiting'
-      count: number
-      sessionId: string | null
-      title: string | null
-      body?: string
-      agentId?: string
-      requestId?: string
-      actions?: PushActions
-      since?: number
-      actionKind?: 'execute' | 'edit' | 'review' | 'question'
-      diffAdded?: number
-      diffRemoved?: number
-      quickOptions?: LiveQuickOptions
-    }
-  | {
-      kind: 'error'
-      sessionId: string
-      title: string | null
-      body?: string
-      agentId?: string
-      exitCode?: number
-      project?: string
-    }
-  | {
-      kind: 'running'
-      sessionId: string
-      title: string | null
-      body?: string
-      agentId?: string
-      turnStartedAt?: number
-      phase?: string
-      activityKind?: string
-      runningCount?: number
-      plan?: LiveActivityPlan
-      project?: string
-    }
-  | {
-      kind: 'turn-ended'
-      sessionId: string
-      title: string | null
-      body?: string
-      agentId?: string
-      workedMs?: number
-      changedFiles?: number
-      project?: string
-    }
-  | {
-      kind: 'limit'
-      agentId: string
-      label?: string
-      planLabel?: string
-      resetsAt?: number
-      pausedSessions?: number
-      pausedAt?: number
-    }
+export type LiveActivityPayload = NotificationTemplates &
+  (
+    | {
+        kind: 'waiting'
+        count: number
+        sessionId: string | null
+        title: string | null
+        body?: string
+        agentId?: string
+        requestId?: string
+        actions?: PushActions
+        since?: number
+        actionKind?: 'execute' | 'edit' | 'review' | 'question'
+        diffAdded?: number
+        diffRemoved?: number
+        quickOptions?: LiveQuickOptions
+      }
+    | {
+        kind: 'error'
+        sessionId: string
+        title: string | null
+        body?: string
+        agentId?: string
+        exitCode?: number
+        project?: string
+      }
+    | {
+        kind: 'running'
+        sessionId: string
+        title: string | null
+        body?: string
+        agentId?: string
+        turnStartedAt?: number
+        phase?: string
+        activityKind?: string
+        runningCount?: number
+        plan?: LiveActivityPlan
+        project?: string
+      }
+    | {
+        kind: 'turn-ended'
+        sessionId: string
+        title: string | null
+        body?: string
+        agentId?: string
+        workedMs?: number
+        changedFiles?: number
+        project?: string
+      }
+    | {
+        kind: 'limit'
+        agentId: string
+        label?: string
+        planLabel?: string
+        resetsAt?: number
+        pausedSessions?: number
+        pausedAt?: number
+      }
+  )
 
 export type AttentionKind =
   'permission' | 'turn-ended' | 'error' | 'routine-ended' | 'routine-paused' | 'plan-limit'
 
 /** What the agent host says needs the user, as the remote host hears it from its parent. */
-export interface Attention {
+export interface Attention extends NotificationTemplates {
   kind: AttentionKind
   /** Every kind except `routine-paused` and `plan-limit`, which name their agent instead. */
   sessionId?: string
@@ -118,7 +121,13 @@ export type PushJob = {
   /** What the notification's tag is made of: a session's id, `routines:<agent>` or `activity`. */
   subject: string
 } & (
-  | { type: 'alert'; event: PushEvent; title: string; body: string; occurredAt?: number }
+  | (NotificationTemplates & {
+      type: 'alert'
+      event: PushEvent
+      title: string
+      body: string
+      occurredAt?: number
+    })
   | { type: 'background'; event: PushEvent }
   | {
       type: 'activity'
@@ -171,7 +180,7 @@ export const ACTIVITY_SUBJECT = 'activity'
 export const DEVICE_REQUEST_SUBJECT = 'device-request'
 
 /** A notice about devices, which goes out at once to each device that wants it. */
-export interface DeviceNotice {
+export interface DeviceNotice extends NotificationTemplates {
   subject: string
   event: PushEvent
   title: string
@@ -570,6 +579,8 @@ export class Notifier {
         event,
         title,
         body,
+        titleTemplate: notice.titleTemplate,
+        bodyTemplate: notice.bodyTemplate,
         occurredAt: this.now(),
       })
     }
@@ -724,6 +735,8 @@ export class Notifier {
       event: pushEvent(attention),
       title: attention.title,
       body: attention.body,
+      titleTemplate: attention.titleTemplate,
+      bodyTemplate: attention.bodyTemplate,
       occurredAt,
     })
   }
@@ -873,6 +886,8 @@ export class Notifier {
           count,
           sessionId: latest,
           title: att?.title ?? meta?.title ?? null,
+          titleTemplate: att?.titleTemplate,
+          bodyTemplate: att?.bodyTemplate,
           ...(body ? { body } : {}),
           ...(meta?.agentId
             ? { agentId: meta.agentId }

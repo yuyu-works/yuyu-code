@@ -394,8 +394,13 @@ struct RemoteDesktopView: View {
           if stream.isTakingOver {
             ProgressView().controlSize(.mini).tint(.white)
           }
-          Text(stream.controlledByAnotherDevice ? "Take Over" : "Control")
-            .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          if stream.controlledByAnotherDevice {
+            Text("Take Over")
+              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          } else {
+            Text("Control (remote desktop)", tableName: "Yuyu")
+              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+          }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 12)
@@ -705,9 +710,15 @@ struct RemoteDesktopView: View {
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
-    case .rdRelay: String(localized: "Sponsored", table: "Yuyu")
+    case .rdRelay: yuyuText("Sponsored")
     case nil: nil
     }
+  }
+
+  private func yuyuText(_ key: String.LocalizationValue) -> String {
+    String(
+      localized: key, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
   }
 
   private func routeDisplayName(_ route: RemoteDesktopRouteKind?) -> String {
@@ -716,11 +727,11 @@ struct RemoteDesktopView: View {
     case .direct: String(localized: "Direct")
     case .p2p: String(localized: "P2P Direct")
     case .ownRelay: String(localized: "Self-Hosted Relay")
-    case .officialRelay: String(localized: "Official Relay (Pro)")
+    case .officialRelay: String(localized: "Official Relay")
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
-    case .rdRelay: String(localized: "Sponsored node", table: "Yuyu")
+    case .rdRelay: yuyuText("Sponsored node")
     case nil: "—"
     }
   }
@@ -772,20 +783,21 @@ struct RemoteDesktopView: View {
   private func noticeText(_ notice: RemoteDesktopStream.Notice) -> String {
     switch notice.code {
     case .uipiBlocked:
-      if !notice.message.isEmpty { return notice.message }
       return String(
         localized: "An elevated administrator window is blocking remote input on \(host.displayName)."
       )
     case .permissionLost:
-      if !notice.message.isEmpty { return notice.message }
       return String(
         localized: "Screen Recording or Accessibility permission was revoked on \(host.displayName)."
       )
     case .encoderFallback:
-      if !notice.message.isEmpty { return notice.message }
       return String(localized: "Switched to compatibility video mode.")
+    case .displayAsleep:
+      return yuyuText("The display on \(host.displayName) is asleep and could not be woken.")
+    case .noActiveDisplay:
+      return yuyuText("No active display is available on \(host.displayName).")
     case .unknown:
-      return notice.message
+      return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }
 

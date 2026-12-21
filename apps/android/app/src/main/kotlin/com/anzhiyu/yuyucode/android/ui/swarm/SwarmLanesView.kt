@@ -63,6 +63,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneAgent
@@ -193,8 +194,9 @@ internal fun SwarmLanesCard(
         }
         val compactHeader = tier == LanesWidthTier.Compact
 
+        val langVersion = LocalLanguageVersion.current
         val ticks = remember(spanMs) { computeTimelineTicks(spanMs) }
-        val windowBadgeText = remember(spanMs) {
+        val windowBadgeText = remember(spanMs, langVersion) {
             YuyuStrings.tf("Last %s", formatSpanWindow(spanMs))
         }
 

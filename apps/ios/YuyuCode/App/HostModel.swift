@@ -72,7 +72,6 @@ final class HostModel: Identifiable {
   private(set) var activeSshLeaseIds: Set<String> = []
   @ObservationIgnored private var hasLoadedHostSshLeases = false
   @ObservationIgnored private var loadedSshLeaseSessions: Set<String> = []
-  @ObservationIgnored private var botAvatarImages: [String: UIImage] = [:]
   /// Home's tree, built whole when a session moves in it or the tasks change, and otherwise only
   /// the parents whose sessions changed are built again.
   private(set) var cachedHomeTree: [HomeNode] = []
@@ -267,9 +266,12 @@ final class HostModel: Identifiable {
     if publishedBotsById != cache.bots {
       let before = publishedBotsById
       publishedBotsById = cache.bots
-      for id in Set(before.keys).union(publishedBotsById.keys)
-      where before[id] != publishedBotsById[id] {
-        botById[id] = publishedBotsById[id]
+      for botId in Set(before.keys).union(publishedBotsById.keys)
+      where before[botId] != publishedBotsById[botId] {
+        let oldBot = before[botId]
+        let newBot = publishedBotsById[botId]
+        botById[botId] = newBot
+        syncBotAvatarCache(botId: botId, before: oldBot, after: newBot)
       }
       let nextBots = BotView.homeOrdered(Array(publishedBotsById.values))
       if bots != nextBots { bots = nextBots }
@@ -823,6 +825,7 @@ final class HostModel: Identifiable {
   func stop() {
     task?.cancel()
     task = nil
+    screens.disconnected()
     connectionRecovery.stop()
     reloadTask?.cancel()
     reloadTask = nil
@@ -979,6 +982,17 @@ final class HostModel: Identifiable {
   func releaseThreads(all: Bool = false) {
     let kept = all ? [] : Set(recentSessions)
     for (id, model) in sessionModels where !kept.contains(id) && !screens.isOnScreen(id) && !screens.isWatched(id) {
+      model.releaseThread()
+    }
+  }
+
+  /// Refreshes an Example-mode host's localized name and re-localizes its `SampleChannel`
+  /// without discarding answered permissions or sent messages.
+  func reloadSampleLocalization(info nextInfo: HostInfo) {
+    info = nextInfo
+    (client.channel as? SampleChannel)?.reloadLocalization()
+    for model in sessionModels.values {
+      model.unwatched()
       model.releaseThread()
     }
   }
@@ -1271,6 +1285,7 @@ final class HostModel: Identifiable {
   func moveBotHome(_ botId: String, toHostId hostId: String) async throws {
     try await client.moveBotHome(botId, hostId: hostId)
     cache.apply(.botRemoved(botId: botId))
+    AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     saveLists()
   }
 
@@ -1290,7 +1305,20 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.uploadBotAvatar(
       botId: botId, mimeType: mimeType, dataBase64: dataBase64, crop: crop)
-    botAvatarImages[botId] = nil
+    if case .image(let file, _) = updated.avatar, !file.isEmpty,
+      let raw = Data(base64Encoded: dataBase64, options: .ignoreUnknownCharacters)
+    {
+      let version = AvatarKey.botVersion(updatedAt: updated.updatedAt)
+      let maxPixelSize =
+        crop == nil ? AvatarImageDecoder.defaultMaxPixelSize : AvatarImageDecoder.maxZoomedPixelSize
+      await AvatarImageStore.shared.store(
+        raw,
+        for: .bot(hostId: id, botId: botId, file: file, version: version),
+        maxPixelSize: maxPixelSize,
+        pruneSiblingBotVersions: true)
+    } else {
+      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    }
     cache.apply(.botChanged(updated))
     saveLists()
     return updated
@@ -1585,7 +1613,7 @@ final class HostModel: Identifiable {
   func deleteBot(_ botId: String, keepSessions: Bool = true) async throws {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     cache.apply(.botRemoved(botId: botId))
-    botAvatarImages[botId] = nil
+    AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
     saveLists()
   }
 
@@ -1766,15 +1794,61 @@ final class HostModel: Identifiable {
     return updated
   }
 
-  /// Loads and caches a custom uploaded Bot avatar image via `bots.readAvatar`.
-  func botAvatarImage(_ botId: String) async -> UIImage? {
-    if let cached = botAvatarImages[botId] { return cached }
-    guard state.isConnected, let dataUrl = try? await client.readBotAvatar(botId) else { return nil }
-    guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
-    let base64 = String(dataUrl[dataUrl.index(after: comma)...])
-    guard let data = Data(base64Encoded: base64), let image = UIImage(data: data) else { return nil }
-    botAvatarImages[botId] = image
-    return image
+  /// Keeps cached custom Bot photos synchronized with `.botChanged`, `.botRemoved`, and full
+  /// `bots.list` refreshes, including format switches (`avatar.png` -> `avatar.jpg`), fixed-name
+  /// overwrites (`avatar.<ext>`), and initial `version: nil` -> `updatedAt` transitions.
+  private func syncBotAvatarCache(botId: String, before: BotView?, after: BotView?) {
+    guard let after else {
+      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+      return
+    }
+    guard let before else {
+      if case .image(let newFile, _) = after.avatar, !newFile.isEmpty {
+        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
+          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
+        }
+      }
+      return
+    }
+    switch (before.avatar, after.avatar) {
+    case (.image(let oldFile, _), .image(let newFile, _)):
+      guard !newFile.isEmpty else {
+        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+        return
+      }
+      if oldFile != newFile || before.updatedAt != after.updatedAt {
+        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
+          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
+        }
+      }
+    case (.image, _):
+      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    case (_, .image(let newFile, _)):
+      guard !newFile.isEmpty else { return }
+      let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+      let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+      if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
+        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+      }
+    default:
+      break
+    }
+  }
+
+  /// Fetches raw image bytes for a custom uploaded Bot avatar via `bots.readAvatar`.
+  func readBotAvatarResult(_ botId: String) async -> AvatarFetchResult {
+    guard state.isConnected else { return .failure }
+    do {
+      guard let dataUrl = try await client.readBotAvatar(botId) else { return .missing }
+      guard let data = AvatarCache<UIImage>.dataURLImageData(from: dataUrl) else { return .missing }
+      return .image(data)
+    } catch {
+      return .failure
+    }
   }
   func markUnread(_ id: String, _ unread: Bool) { run { try await self.client.markUnread(id, unread: unread) } }
 
@@ -1837,6 +1911,7 @@ final class HostModel: Identifiable {
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
+        screens.disconnected()
         botScreens.disconnected()
         deviceListWatcher.disconnected()
         daemonBackfillTask?.cancel()
@@ -1865,6 +1940,8 @@ final class HostModel: Identifiable {
           deviceListWatcher.reconnected()
           clearUnreadForVisibleBots()
         } else {
+          screens.resumed()
+          sessionModels.values.forEach { $0.retryPendingResync() }
           if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
             sessionModels.values.forEach { $0.bumpMediaGeneration() }
           }
@@ -1897,13 +1974,16 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.resumed)
       deviceFeed?.yield(.resumed)
       remoteDesktopFeeds.values.forEach { $0.yield(.resumed) }
-    case .resync:
-      // The host dropped patches for this device, which fell behind; the lists were kept.
-      screens.releaseKept()
-      Task {
-        for id in screens.sessionIds { await sessionModels[id]?.resync() }
+    case .resync(let sessionId, let seq):
+      if let sessionId, !sessionId.isEmpty, let seq, seq >= 0 {
+        sessionModels[sessionId]?.resync(through: seq)
+      } else {
+        screens.releaseKept()
+        for id in screens.sessionIds { sessionModels[id]?.resync() }
       }
     case .features(let features):
+      // Quiet resumes and route changes deliver a welcome without a connection state change.
+      if state.isConnected { screens.resumed() }
       welcomeGeneration += 1
       self.features = features
     case .terminal(let allowed):
@@ -2018,6 +2098,8 @@ final class HostModel: Identifiable {
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
+        case .botRemoved(let botId):
+          AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
         default: break

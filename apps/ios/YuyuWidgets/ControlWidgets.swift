@@ -11,7 +11,8 @@ struct RequestsControlWidget: ControlWidget {
 
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: Self.kind, provider: RequestsControlProvider()) { value in
-      ControlWidgetButton("Requests", action: OpenWaitingRequestsControlIntent()) { _ in
+      let _ = ShownLanguage.syncFromAppGroup()
+      ControlWidgetButton(String(localized: "Requests"), action: OpenWaitingRequestsControlIntent()) { _ in
         Label {
           Text(verbatim: value.subtitle)
         } icon: {
@@ -32,9 +33,10 @@ struct NewSessionControlWidget: ControlWidget {
 
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: Self.kind) {
+      let _ = ShownLanguage.syncFromAppGroup()
       ControlWidgetButton(action: OpenNewSessionControlIntent()) {
         Label {
-          Text("New session")
+          Text(verbatim: String(localized: "New session"))
         } icon: {
           Image(icon: .plus)
         }
@@ -62,10 +64,12 @@ nonisolated struct RequestsControlValue: Sendable {
 @available(iOS 18.0, *)
 nonisolated struct RequestsControlProvider: ControlValueProvider {
   var previewValue: RequestsControlValue {
-    RequestsControlValue(needs: 3)
+    ShownLanguage.syncFromAppGroup()
+    return RequestsControlValue(needs: 3)
   }
 
   func currentValue() async throws -> RequestsControlValue {
+    ShownLanguage.syncFromAppGroup()
     let snapshot = AppGroup.container.flatMap { AppGroupFile.sessions(in: $0).read() } ?? SessionsSnapshot()
     return RequestsControlValue(needs: snapshot.needs)
   }

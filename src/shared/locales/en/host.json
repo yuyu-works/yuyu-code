@@ -2166,6 +2166,7 @@
     "noArtifactFile": "This version of the artifact has no file {{path}}",
     "showHere": "Show app works only on this computer.",
     "fileAccessHere": "macOS file access can only be granted on this Mac.",
+    "sessionReadTimeout": "Reading the session took too long. Try again.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping",
     "noticeNotFound": "That notice no longer exists",

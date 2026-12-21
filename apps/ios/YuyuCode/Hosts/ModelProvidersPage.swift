@@ -1166,7 +1166,7 @@ private struct AddModelProviderSheet: View {
                   }
                 }
                 if let ctx = model.contextWindow, ctx > 0 {
-                  Text(verbatim: "\(ProviderFormat.contextTokens(ctx)) context")
+                  Text("\(ProviderFormat.contextTokens(ctx)) context", tableName: "Yuyu")
                     .font(Typography.facts)
                     .foregroundStyle(Palette.ink3)
                 }

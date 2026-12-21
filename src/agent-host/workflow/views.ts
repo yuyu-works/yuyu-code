@@ -140,6 +140,7 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
       stepId: round?.stepId ?? '',
       conflicts: [...task.ending.conflicts],
       error: task.ending.error,
+      errorCode: task.ending.errorCode,
     })
   }
   return needs
@@ -231,6 +232,8 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     by: round.by ? { ...round.by } : null,
     pickedBy: { ...round.pickedBy },
     reason: round.reason,
+    reasonKind: round.reasonKind,
+    reasonParams: round.reasonParams,
     sessionId: round.sessionId,
     ...(round.hostId ? { hostId: round.hostId } : {}),
     ...(round.hostName ? { hostName: round.hostName } : {}),
@@ -256,6 +259,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),
           conflicts: [...round.merge.conflicts],
           error: round.merge.error,
+          errorCode: round.merge.errorCode,
         }
       : null,
   }
@@ -299,7 +303,13 @@ function waitingView(task: TaskRecord): WaitingView[] {
       since: waiting.since,
       blocked: waiting.blocked ? structuredClone(waiting.blocked) : null,
       pick: held
-        ? { by: { ...held.by }, pickedBy: { ...held.pickedBy }, reason: held.reason }
+        ? {
+            by: { ...held.by },
+            pickedBy: { ...held.pickedBy },
+            reason: held.reason,
+            reasonKind: held.reasonKind,
+            reasonParams: held.reasonParams,
+          }
         : null,
     }
   })

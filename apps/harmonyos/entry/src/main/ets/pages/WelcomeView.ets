@@ -1557,7 +1557,7 @@ export struct WelcomeView {
       }
       .width('100%');
 
-      TextArea({ placeholder: 'K7M9-P4X2 / https://code.anzhiyu.com/pair#...', text: this.pairingInput })
+      TextArea({ placeholder: this.strings.pairLinkPlaceholder, text: this.pairingInput })
         .fontFamily(MONO_FONT_FAMILY)
         .fontSize(this.ts(YuyuType.code.size))
         .fontColor(this.palette.ink)

@@ -596,6 +596,17 @@ function createAppStoreSignInHarness() {
 }
 
 test('AppStore onState offline/unreachable cancels pending agents.authenticate while reconnecting preserves it', async () => {
+  const pendingAuthCalls = (client) =>
+    Array.from(client.calls.values()).filter((call) => call.method === 'agents.authenticate').length;
+  const settleSessionShows = async (client, sent) => {
+    for (const req of sent) {
+      if (req.method === 'sessions.show' && client.calls.has(req.id)) {
+        client.receive({ type: 'response', id: req.id, result: null });
+      }
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
   // 1. Both offline and unreachable clear HostSessions.calls immediately and leave nothing dangling across resumed reconnects.
   for (const signal of ['offline', 'unreachable']) {
     const { store, hostId, host, link, client, sent } = createAppStoreSignInHarness();
@@ -625,6 +636,8 @@ test('AppStore onState offline/unreachable cancels pending agents.authenticate w
 
     // A later resumed reconnect must not find any lingering agents.authenticate call.
     link.callbacks.onConnected(host, true, 'dev-1');
+    assert.equal(pendingAuthCalls(client), 0);
+    await settleSessionShows(client, sent);
     assert.equal(client.calls.size, 0);
   }
 
@@ -638,6 +651,8 @@ test('AppStore onState offline/unreachable cancels pending agents.authenticate w
     link.callbacks.onConnected(host, true, 'dev-1');
     client.receive({ type: 'response', id: sent[0].id, result: null });
     await pending;
+    assert.equal(pendingAuthCalls(client), 0);
+    await settleSessionShows(client, sent);
     assert.equal(client.calls.size, 0);
   }
 });

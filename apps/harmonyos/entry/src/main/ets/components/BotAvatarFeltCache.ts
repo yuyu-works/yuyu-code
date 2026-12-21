@@ -25,6 +25,15 @@ export class FeltImagePair<T extends ReleasableImage> {
 }
 
 /**
+ * Whether a character figure's body/beside ops may be painted on this redraw.
+ * Plush presets depend on their felt dye/shade pair; painting before that pair decodes
+ * would flash unbacked eyes and accessories on a bare tile.
+ */
+export function shouldPaintFigureLayers(needsFelt: boolean, hasFelt: boolean): boolean {
+  return !needsFelt || hasFelt;
+}
+
+/**
  * Caches decoded felt pairs per preset. Releases a decoded dye image if decoding its shade fails,
  * and removes failed attempts from the in-flight map so a later redraw can retry.
  */

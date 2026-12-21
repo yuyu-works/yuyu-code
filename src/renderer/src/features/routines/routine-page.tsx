@@ -542,7 +542,15 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             kept={routine.keptRunSessions}
             onKept={saveKept}
             scope={routine.scope}
-            onScope={(scope) => save({ scope })}
+            botFullAccess={routine.botFullAccess === true}
+            onScope={(scope, full) =>
+              save({
+                scope,
+                ...(full !== undefined && (full || routine.botFullAccess)
+                  ? { botFullAccess: full }
+                  : {}),
+              })
+            }
             readRoots={routine.readRoots ?? []}
             onReadRoots={(readRoots) => save({ readRoots })}
             onReadRootsError={setNonDraftError}
@@ -711,6 +719,7 @@ function NewRoutine({
         ? { ...copy.draft.scope }
         : (seed?.scope ?? DEFAULT_SCOPE),
   )
+  const [botFullAccess, setBotFullAccess] = useState(restoredDraft?.botFullAccess === true)
   const [readRoots, setReadRoots] = useState<string[]>(() =>
     restoredDraft
       ? [...restoredDraft.readRoots]
@@ -756,6 +765,7 @@ function NewRoutine({
       timeLimit,
       kept,
       scope,
+      botFullAccess,
       readRoots,
       permissionMode,
       allowSubsessions,
@@ -773,6 +783,7 @@ function NewRoutine({
     timeLimit,
     kept,
     scope,
+    botFullAccess,
     readRoots,
     permissionMode,
     allowSubsessions,
@@ -823,6 +834,7 @@ function NewRoutine({
           options: routineOptions(entry, values, agentId),
           trigger: { kind: 'schedule', schedule },
           scope,
+          ...(botId && botFullAccess ? { botFullAccess: true } : {}),
           ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(botId ? { botId } : {}),
@@ -929,6 +941,7 @@ function NewRoutine({
                 setValues(initialValues(start, on))
                 setReadRoots([])
                 setBotId(null)
+                setBotFullAccess(false)
               }
             }}
             onProjectError={setError}
@@ -952,7 +965,11 @@ function NewRoutine({
             kept={kept}
             onKept={setKept}
             scope={scope}
-            onScope={setScope}
+            botFullAccess={botFullAccess}
+            onScope={(next, full) => {
+              setScope(next)
+              if (full !== undefined) setBotFullAccess(full)
+            }}
             readRoots={readRoots}
             onReadRoots={setReadRoots}
             onReadRootsError={setError}
@@ -961,7 +978,10 @@ function NewRoutine({
             allowSubsessions={allowSubsessions}
             onAllowSubsessions={setAllowSubsessions}
             botId={botId}
-            onBotId={setBotId}
+            onBotId={(next) => {
+              setBotId(next)
+              if (next !== botId) setBotFullAccess(false)
+            }}
             schedule={schedule}
             savedSchedule={null}
             onSchedule={setSchedule}
@@ -1059,6 +1079,7 @@ function RoutineFields({
   kept,
   onKept,
   scope,
+  botFullAccess,
   onScope,
   readRoots,
   onReadRoots,
@@ -1103,7 +1124,8 @@ function RoutineFields({
   kept: KeptRunSessions
   onKept: (kept: KeptRunSessions) => void
   scope: PermissionScope
-  onScope: (scope: PermissionScope) => void
+  botFullAccess: boolean
+  onScope: (scope: PermissionScope, botFullAccess?: boolean) => void
   readRoots: readonly string[]
   onReadRoots: (roots: string[]) => void
   onReadRootsError: (message: string | null) => void
@@ -1232,6 +1254,7 @@ function RoutineFields({
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
       <PermissionField
         scope={scope}
+        botFullAccess={botFullAccess}
         agentId={agentId}
         onChange={onScope}
         readRoots={readRoots}

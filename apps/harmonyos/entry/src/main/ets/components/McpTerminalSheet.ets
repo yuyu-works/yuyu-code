@@ -20,6 +20,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { mcpBackupSummaryText } from '../yuyu/YuyuServerCopy';
 
 export type McpTerminalSheetMode = 'manage' | 'on' | 'off' | 'drift' | 'restore';
 
@@ -626,7 +627,7 @@ export struct McpTerminalSheet {
                         .fontSize(scaledFont(14, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink);
-                      Text(`${b.reason} · ${b.servers} servers`)
+                      Text(mcpBackupSummaryText(b.reason, b.servers, this.lang))
                         .fontSize(scaledFont(12, this.textSizeIndex))
                         .fontColor(this.palette.ink3);
                     }

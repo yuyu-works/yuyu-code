@@ -54,6 +54,9 @@ import {
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { formatThemeInstallError } from '../state/ThemesProtocol';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 interface ItemFactCell {
   label: string;
@@ -178,7 +181,12 @@ export struct MarketplaceItemPage {
           'check',
         );
       } else if (res.error !== undefined) {
-        this.store.showToast(res.error, '', undefined, 'alert');
+        this.store.showToast(
+          formatThemeInstallError(res, this.lang, yuyuUiCopy(this.lang).themeImportFailed),
+          '',
+          undefined,
+          'alert',
+        );
       }
     } finally {
       this.themeConflictBusy = false;
@@ -292,10 +300,20 @@ export struct MarketplaceItemPage {
             'check',
           );
         } else if (res.error !== undefined) {
-          this.store.showToast(res.error, '', undefined, 'alert');
+          this.store.showToast(
+            formatThemeInstallError(res, this.lang, yuyuUiCopy(this.lang).themeImportFailed),
+            '',
+            undefined,
+            'alert',
+          );
         }
       } catch (err) {
-        this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+        this.store.showToast(
+          rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).themeImportFailed),
+          '',
+          undefined,
+          'alert',
+        );
       } finally {
         this.installingOneTap = false;
       }

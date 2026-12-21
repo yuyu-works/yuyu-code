@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
@@ -562,9 +562,13 @@ test('approval timeout copy stays outside upstream string tables and covers both
   const page = readFileSync(new URL('../main/ets/pages/RemoteDesktopPage.ets', import.meta.url), 'utf8');
   assert.match(page, /case 'approval-timeout':\s*return rdApprovalTimeoutText\(this\.language\);/);
   assert.match(page, /relay === 'approval-timeout'[\s\S]*rdApprovalRetryText\(this\.language\)/);
-  const upstreamTable = readFileSync(
-    new URL('../main/ets/theme/RemoteDesktopStrings.ets', import.meta.url),
+  assert.equal(
+    existsSync(new URL('../main/ets/theme/RemoteDesktopStrings.ets', import.meta.url)),
+    false,
+  );
+  const yuyuTable = readFileSync(
+    new URL('../main/ets/yuyu/RemoteDesktopStrings.ets', import.meta.url),
     'utf8',
   );
-  assert.doesNotMatch(upstreamTable, /\brdApprovalTimeout\b|\brdApprovalRetry\b/);
+  assert.doesNotMatch(yuyuTable, /\brdApprovalTimeout\b|\brdApprovalRetry\b/);
 });
