@@ -3,7 +3,16 @@
 // computer that still runs 0.2.0.
 
 import { createHash, randomBytes } from 'node:crypto'
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import type { NetworkInterfaceInfo } from 'node:os'
 import os from 'node:os'
 import path from 'node:path'
@@ -111,6 +120,8 @@ async function setup(
     oldHost?: boolean
     /** The connection goes just as the host says the file is saved. */
     loseAnswer?: boolean
+    /** Runs before each host `pull-file` chunk write; returning `false` drops the link instead. */
+    beforePullWrite?: (sentBytes: number) => Promise<boolean> | boolean
     /** The host is on several nodes, in this order, and `PICKED`, the slowest, is picked here. */
     policy?: RelayPolicy
   } = {},
@@ -157,14 +168,22 @@ async function setup(
   router.registerCore('file-transfer', (request) => {
     const meta = request.meta ?? {}
     asked.push({ ...meta, via: request.via })
+    let pullBytes = 0
     const accept: IncomingLaneRequest['accept'] = (accepted) => {
       const stream = request.accept(accepted)
       const write = stream.write.bind(stream)
-      stream.write = (data, writing) => {
-        if (!loseAnswer || !Buffer.from(data).includes('"done":true')) return write(data, writing)
-        loseAnswer = false
-        client.closeDataLane(host.id)
-        return Promise.reject(new Error('The connection was lost'))
+      stream.write = async (data, writing) => {
+        if (loseAnswer && Buffer.from(data).includes('"done":true')) {
+          loseAnswer = false
+          client.closeDataLane(host.id)
+          throw new Error('The connection was lost')
+        }
+        if (meta.op === 'pull-file' && options.beforePullWrite) {
+          const allow = await options.beforePullWrite(pullBytes)
+          if (!allow) throw new Error('The connection was lost')
+          pullBytes += data.byteLength
+        }
+        return write(data, writing)
       }
       return stream
     }
@@ -378,7 +397,29 @@ describe('a transfer whose connection is lost', () => {
   })
 
   it('keeps what arrived until a try finds the host again', async () => {
-    const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })
+    let cut = false
+    let localDir = ''
+    const env = await setup({
+      direct: { bytesPerSec: 2_000 * KB },
+      beforePullWrite: async (sentBytes) => {
+        if (cut || sentBytes < 200 * KB) return true
+        // Hold remaining chunks until part of the file is flushed to disk so the first attempt
+        // cannot finish before the link drops, instead of racing TransferJobs' progress throttle.
+        await vi.waitFor(
+          async () => {
+            const [part] = await parts(localDir)
+            expect(part).toBeDefined()
+            expect((await stat(path.join(localDir, part!))).size).toBeGreaterThanOrEqual(128 * KB)
+          },
+          { timeout: 5_000, interval: 10 },
+        )
+        cut = true
+        env.network.up = false
+        env.cut()
+        return false
+      },
+    })
+    localDir = env.local
     const content = randomBytes(600 * KB)
     const source = path.join(env.remote, 'a.bin')
     await writeFile(source, content)
@@ -390,9 +431,6 @@ describe('a transfer whose connection is lost', () => {
       routeOf: (lane) => env.client.laneRoute(lane),
       changed: (item) => {
         items.push(item)
-        if (item.bytesDone < 200 * KB || !env.network.up || items.some(({ phase }) => phase)) return
-        env.network.up = false
-        env.cut()
       },
       log: () => {},
       timing: { ...timing, giveUpMs: 300 },

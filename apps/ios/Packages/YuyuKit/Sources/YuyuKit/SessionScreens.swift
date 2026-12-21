@@ -128,6 +128,9 @@ public final class SessionScreens {
   /// Each session's latest request, which its next one waits for.
   private var tails: [String: Task<Void, any Error>] = [:]
   private var showTail: Task<Void, any Error>?
+  private var showRetry: Task<Void, Never>?
+  private var reporting = true
+  private var showEpoch = 0
   /// What the host last heard is in front, so a claim that changes nothing sends nothing.
   private var shown: [String]?
   private var expiry: Task<Void, Never>?
@@ -198,6 +201,8 @@ public final class SessionScreens {
   /// none.
   @discardableResult
   public func reconnected() async -> [String: Result<SessionSnapshot, any Error>] {
+    reporting = true
+    showEpoch += 1
     connectionEpoch += 1
     let epoch = connectionEpoch
     let syncEpoch = resyncEpoch
@@ -285,24 +290,62 @@ public final class SessionScreens {
     }
   }
 
+  /// Claims may keep changing offline. Only report the current set on the next connection.
+  public func disconnected() {
+    reporting = false
+    showEpoch += 1
+    showRetry?.cancel()
+    showRetry = nil
+    showTail?.cancel()
+    showTail = nil
+    shown = nil
+  }
+
+  /// A resumed connection keeps its watches but must confirm visibility, even for an empty set.
+  public func resumed() {
+    reporting = true
+    show(sessionIds.sorted(), force: true)
+  }
+
   /// Reassert the entire visible set before starting a connection-bound window subscription.
   public func confirmShowing(_ sessionId: String) async throws {
-    guard isOnScreen(sessionId) else { throw CancellationError() }
-    shown = nil
-    show(sessionIds.sorted())
+    guard reporting, isOnScreen(sessionId) else { throw CancellationError() }
+    show(sessionIds.sorted(), force: true)
     try await showTail?.value
     try Task.checkCancellation()
     guard isOnScreen(sessionId) else { throw CancellationError() }
   }
 
-  private func show(_ sessionIds: [String]) {
-    guard sessionIds != shown else { return }
-    shown = sessionIds
+  private func show(_ sessionIds: [String], force: Bool = false, retrySeconds: Int = 1) {
+    guard reporting else { return }
+    showRetry?.cancel()
     let previous = showTail
-    let client = client
-    showTail = Task {
+    let epoch = showEpoch
+    showTail = Task { @MainActor [weak self] in
       _ = await previous?.result
-      try await client.show(sessionIds)
+      guard let self, self.showEpoch == epoch else { throw CancellationError() }
+      // Compare after the previous send, so a rapid A -> B -> A cannot suppress the last A.
+      guard force || self.shown != sessionIds else { return }
+      self.shown = nil
+      do {
+        try await self.client.show(sessionIds)
+        if self.showEpoch == epoch { self.shown = sessionIds }
+      } catch {
+        // A busy host can miss the only report for this screen without losing its connection.
+        if self.showEpoch == epoch, self.sessionIds.sorted() == sessionIds,
+          (error as? HostRequestError)?.code != "offline"
+        {
+          self.showRetry?.cancel()
+          self.showRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(retrySeconds))
+            guard !Task.isCancelled, let self, self.showEpoch == epoch, self.shown == nil,
+              self.sessionIds.sorted() == sessionIds
+            else { return }
+            self.show(sessionIds, retrySeconds: min(30, retrySeconds * 2))
+          }
+        }
+        throw error
+      }
     }
   }
 

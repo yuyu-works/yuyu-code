@@ -1042,7 +1042,11 @@ class RemoteDesktopBinarySession private constructor(
         } catch (e: Throwable) {
             closeWithEvent(
                 RemoteDesktopBinaryInbound.Error(
-                    HostRpcException("unavailable", e.message ?: "Data lane dial failed"),
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Data lane dial failed",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
                 ),
             )
             return
@@ -1112,7 +1116,11 @@ class RemoteDesktopBinarySession private constructor(
         } catch (e: Throwable) {
             closeWithEvent(
                 RemoteDesktopBinaryInbound.Error(
-                    HostRpcException("unavailable", e.message ?: "Failed to open rd/control"),
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Failed to open rd/control",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
                 ),
             )
             return
@@ -1156,7 +1164,11 @@ class RemoteDesktopBinarySession private constructor(
         } catch (e: Throwable) {
             closeWithEvent(
                 RemoteDesktopBinaryInbound.Error(
-                    HostRpcException("unavailable", e.message ?: "Failed to open rd/video"),
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Failed to open rd/video",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
                 ),
             )
             return
@@ -1197,6 +1209,7 @@ class RemoteDesktopBinarySession private constructor(
                                 HostRpcException(
                                     "internal",
                                     e.message?.ifBlank { null } ?: "Malformed rd/control frame",
+                                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
                                 ),
                             ),
                         )
@@ -1249,6 +1262,7 @@ class RemoteDesktopBinarySession private constructor(
                                 HostRpcException(
                                     "internal",
                                     e.message?.ifBlank { null } ?: "Malformed rd/video binary packet",
+                                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
                                 ),
                             ),
                         )

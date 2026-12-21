@@ -55,10 +55,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
@@ -1529,9 +1531,11 @@ private fun TaskCommentThreadRow(
                 } else {
                     YuyuStrings.t("You")
                 }
-                val timeLabel = remember(c.createdAt) {
+                val langVersion = LocalLanguageVersion.current
+                val timeLabel = remember(c.createdAt, langVersion) {
                     runCatching {
-                        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(c.createdAt.toLong()))
+                        DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale())
+                            .format(Date(c.createdAt.toLong()))
                     }.getOrDefault("")
                 }
                 Column(

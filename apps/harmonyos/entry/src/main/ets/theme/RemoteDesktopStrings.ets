@@ -15,8 +15,6 @@ export interface DesktopStrings {
   rdUnavailable: string;
   rdFailed: string;
   rdDeclined: string;
-  rdApprovalTimeout: string;
-  rdApprovalRetry: string;
   rdOfficialOnly: string;
   rdDisable: string;
   rdBadge: string;
@@ -96,8 +94,6 @@ const EN_DESKTOP: DesktopStrings = {
   rdUnavailable: 'No desktop node is currently available.',
   rdFailed: 'Could not connect to %s. Try again later.',
   rdDeclined: 'You declined the sponsor route for this session.',
-  rdApprovalTimeout: 'Approval timed out.',
-  rdApprovalRetry: 'Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.',
   rdOfficialOnly: 'Official nodes only',
   rdDisable: 'Do not use sponsor nodes for Remote Desktop. This ends active sponsor routes.',
   rdBadge: 'Sponsor · Remote Desktop',
@@ -177,8 +173,6 @@ const ZH_DESKTOP: DesktopStrings = {
   rdUnavailable: '当前没有可传画面的节点。',
   rdFailed: '连接 %s 失败，请稍后重试。',
   rdDeclined: '本次未允许经赞助节点转发画面。',
-  rdApprovalTimeout: '批准已超时。',
-  rdApprovalRetry: '点按「重试」重新连接。如果需要经节点转发画面，会再次询问你。',
   rdOfficialOnly: '只用官方节点',
   rdDisable: '不经赞助节点传画面。开启后会断开正在使用赞助节点的远程桌面。',
   rdBadge: '赞助 · 可传远程桌面',

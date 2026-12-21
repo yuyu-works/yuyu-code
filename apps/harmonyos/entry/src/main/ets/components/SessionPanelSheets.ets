@@ -60,6 +60,8 @@ import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
 import { TerminalPage } from '../pages/TerminalPage';
+import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 function buildUnifiedDiff(result: GitFileDiffResult): DiffFile {
   const oldLines = result.oldText !== undefined ? result.oldText.split('\n') : [];
@@ -1032,7 +1034,7 @@ export struct SessionPanelSheet {
                   .fontSize(scaledFont(16, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette.ink);
-                Text('Tokens')
+                Text(yuyuUiCopy(this.strings.language).tokensLabel)
                   .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
               }
@@ -1067,13 +1069,13 @@ export struct SessionPanelSheet {
               ForEach(turn.requests, (req: ModelRequestSummaryItem) => {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
-                    Text(req.model || this.reqPage?.source || 'Model')
+                    Text(req.model || this.reqPage?.source || sessionStrings(this.strings.language).model)
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.ink)
                       .maxLines(1)
                       .layoutWeight(1);
-                    Text(req.status)
+                    Text(modelRequestStatusLabel(req.status, this.strings.language))
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                       .fontColor(req.status === 'failed' ? this.palette.dangerStrong : this.palette.ink3);
                   }
@@ -1081,12 +1083,18 @@ export struct SessionPanelSheet {
 
                   Row({ space: 12 }) {
                     if ((req.input ?? 0) + (req.cacheRead ?? 0) > 0) {
-                      Text(`in ${UsageFormat.count((req.input ?? 0) + (req.cacheRead ?? 0) + (req.cacheWrite ?? 0), this.strings.language)}`)
+                      Text(yuyuUiCopy(this.strings.language).tokensInputShort.replace(
+                        '{count}',
+                        UsageFormat.count((req.input ?? 0) + (req.cacheRead ?? 0) + (req.cacheWrite ?? 0), this.strings.language),
+                      ))
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3);
                     }
                     if ((req.output ?? 0) > 0) {
-                      Text(`out ${UsageFormat.count(req.output ?? 0, this.strings.language)}`)
+                      Text(yuyuUiCopy(this.strings.language).tokensOutputShort.replace(
+                        '{count}',
+                        UsageFormat.count(req.output ?? 0, this.strings.language),
+                      ))
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3);
                     }
@@ -1263,7 +1271,10 @@ export struct PullRequestPreviewSheet {
           }
 
           if (this.detail.checksState !== 'none') {
-            Text(`Checks: ${this.detail.checksPassed} passed · ${this.detail.checksFailed} failed · ${this.detail.checksPending} pending`)
+            Text(yuyuUiCopy(this.strings.language).prChecksSummary
+              .replace('{passed}', String(this.detail.checksPassed))
+              .replace('{failed}', String(this.detail.checksFailed))
+              .replace('{pending}', String(this.detail.checksPending)))
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontColor(this.detail.checksFailed > 0 ? this.palette.dangerStrong : this.palette.ink2)
               .width('100%');

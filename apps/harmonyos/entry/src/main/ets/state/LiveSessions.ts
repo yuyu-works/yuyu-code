@@ -1962,8 +1962,21 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     return { id, kind: 'plan', createdAt, planSteps: planSteps(raw.items) };
   }
   if (raw.kind === 'notice') {
-    return { id, kind: 'notice', createdAt, text: [text(raw.title), text(raw.description)].filter(Boolean).join('\n'),
-      severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info' };
+    const noticeTitle = text(raw.title) || undefined;
+    const noticeDescription = text(raw.description) || undefined;
+    const noticeCause = text(raw.cause) || undefined;
+    const noticeAfter = text(raw.after) || undefined;
+    return {
+      id,
+      kind: 'notice',
+      createdAt,
+      text: [noticeTitle ?? '', noticeDescription ?? ''].filter(Boolean).join('\n'),
+      noticeTitle,
+      noticeDescription,
+      noticeCause,
+      noticeAfter,
+      severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
+    };
   }
   if (raw.kind === 'compaction') return { id, kind: 'compaction', createdAt, text: text(raw.summary),
     streaming: raw.status === 'in_progress' };
@@ -3489,7 +3502,9 @@ export class LiveSessions {
     return this.request('sessions.page', { sessionId, before: sequence(before) });
   }
 
-  show(sessionIds: string[]): LiveSessionRequest { return this.request('sessions.show', { sessionIds }); }
+  show(sessionIds: string[]): LiveSessionRequest {
+    return this.request('sessions.show', { sessionIds, patchResync: true });
+  }
 
   sessionAction(method: 'cancel' | 'resumeQueue' | 'retry', sessionId: string): LiveSessionRequest {
     return this.request(`sessions.${method}`, { sessionId });
@@ -4072,6 +4087,10 @@ export class LiveSessions {
   thread(sessionId: string): SessionThread | undefined {
     const thread = this.threads.get(sessionId);
     return thread === undefined ? undefined : this.mapThread(thread);
+  }
+
+  threadSequence(sessionId: string): number | undefined {
+    return this.threads.get(sessionId)?.seq;
   }
 
   private textRequest(

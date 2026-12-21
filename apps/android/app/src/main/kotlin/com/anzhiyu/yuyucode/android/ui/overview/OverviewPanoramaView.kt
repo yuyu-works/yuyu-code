@@ -73,6 +73,7 @@ import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
@@ -727,8 +728,9 @@ private fun PulseLiveCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
-    val breakdown = remember(liveJobs) {
+    val breakdown = remember(liveJobs, langVersion) {
         if (liveJobs.isEmpty()) {
             YuyuStrings.t("All agents are idle")
         } else {

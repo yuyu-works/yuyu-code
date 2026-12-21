@@ -535,7 +535,7 @@ const ZH_WORKFLOW: WorkflowCopy = {
   worktreeUnsupported: '请先选择 Git 项目以创建 Worktree。',
   worktreeNoBranches: '未找到分支',
   worktreeChipLocal: '本地',
-  worktreeChipNew: 'Worktree',
+  worktreeChipNew: '新工作树',
   workflowPickerTitle: '启动方式',
   workflowPickerChat: '普通对话',
   workflowPickerChatDetail: '与单个 Agent 进行单线对话。',

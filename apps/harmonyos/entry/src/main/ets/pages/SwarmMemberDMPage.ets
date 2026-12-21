@@ -146,11 +146,11 @@ export struct SwarmMemberDMPage {
     if (!this.isRemoved()) {
       items.push({
         value: this.copy().swarmActionSwitchModel,
-        action: (): void => this.prefillCoordinatorPrompt(swarmSwitchModelPrompt(this.member.name)),
+        action: (): void => this.prefillCoordinatorPrompt(swarmSwitchModelPrompt(this.member.name, this.language)),
       });
       items.push({
         value: this.copy().swarmActionRemove,
-        action: (): void => this.prefillCoordinatorPrompt(swarmRemoveMemberPrompt(this.member.name)),
+        action: (): void => this.prefillCoordinatorPrompt(swarmRemoveMemberPrompt(this.member.name, this.language)),
       });
     }
     return items;
@@ -342,7 +342,7 @@ export struct SwarmMemberDMPage {
               .fontSize(11.5).fontWeight(600).fontColor(this.palette.control)
               .padding({ left: 9, right: 9, top: 5, bottom: 5 })
               .borderRadius(999).backgroundColor(this.palette.controlTint)
-              .onClick((): void => this.prefillCoordinatorPrompt(swarmSwitchModelPrompt(this.member.name)));
+              .onClick((): void => this.prefillCoordinatorPrompt(swarmSwitchModelPrompt(this.member.name, this.language)));
           }
           .width('100%')
           .padding({ left: 12, right: 10, top: 8, bottom: 8 })

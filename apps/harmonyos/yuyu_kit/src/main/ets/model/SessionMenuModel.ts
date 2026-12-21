@@ -799,7 +799,7 @@ export function buildConversationExportMarkdown(
       const body = (entry.text ?? '').trim();
       if (body.length === 0) continue;
       messages++;
-      lines.push(`## ${agentName.length > 0 ? agentName : 'Assistant'}`);
+      lines.push(`## ${agentName.length > 0 ? agentName : (zh ? '助手' : 'Assistant')}`);
       lines.push('');
       lines.push(body);
       lines.push('');

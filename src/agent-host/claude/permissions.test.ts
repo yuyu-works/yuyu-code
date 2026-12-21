@@ -228,6 +228,16 @@ describe('safeSuggestions', () => {
 
   it('offers and applies only the safe part', () => {
     const options = permissionOptions('Bash', { suggestions }, [])
+    expect(options[1]?.ruleMeta).toEqual({
+      label: { key: 'permission.allowAlways' },
+      changes: [
+        {
+          label: { key: 'permission.addRules' },
+          place: { key: 'permission.place.project' },
+          items: ['`pnpm dev`'],
+        },
+      ],
+    })
     expect(options.map((o) => o.name)).toEqual([
       'Allow once',
       'Always allow `pnpm dev` in this project',

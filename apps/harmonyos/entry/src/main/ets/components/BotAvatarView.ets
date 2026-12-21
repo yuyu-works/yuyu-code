@@ -6,6 +6,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { image } from '@kit.ImageKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
   BOT_FIGURE_DONE_MS,
@@ -29,7 +30,10 @@ import type {
   FigureState,
   YuyuPathSegment,
 } from '@yuyu/kit';
+import { BOT_AVATAR_REV_KEY, botAvatarImageStore } from '../state/BotAvatarImageStore';
+import type { BotAvatarDisplay } from '../state/BotAvatarImageStore';
 import type { ThemePalette } from '../theme/Palette';
+import { FeltImageCache, FeltImageErrorStage, FeltImagePair, shouldPaintFigureLayers } from './BotAvatarFeltCache';
 
 export const BOT_AVATAR_ACTIVE_TAB_KEY = 'yuyu_bot_avatar_active_tab';
 
@@ -62,18 +66,9 @@ function botFigureLibrary(context: common.Context | undefined): BotFigureLibrary
 }
 
 /** The plush set's felt: a mask the body color shows through, and the light and shade over it. */
-class FeltImages {
-  dye: image.PixelMap;
-  shade: image.PixelMap;
+type FeltImages = FeltImagePair<image.PixelMap>;
 
-  constructor(dye: image.PixelMap, shade: image.PixelMap) {
-    this.dye = dye;
-    this.shade = shade;
-  }
-}
-
-const feltReady: Map<string, FeltImages> = new Map<string, FeltImages>();
-const feltLoading: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
+const feltCache: FeltImageCache<image.PixelMap> = new FeltImageCache<image.PixelMap>();
 
 async function decodeRawImage(context: common.Context, path: string): Promise<image.PixelMap> {
   const bytes = await context.resourceManager.getRawFileContent(path);
@@ -87,24 +82,26 @@ async function decodeRawImage(context: common.Context, path: string): Promise<im
   }
 }
 
-async function readFelt(context: common.Context, animal: string): Promise<boolean> {
-  try {
-    const dye = await decodeRawImage(context, `bot-felt/${animal}-dye.png`);
-    const shade = await decodeRawImage(context, `bot-felt/${animal}-shade.png`);
-    feltReady.set(animal, new FeltImages(dye, shade));
-    return true;
-  } catch (error) {
-    return false;
-  }
+function formatFeltError(error: Object): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
-/** Reads a preset's felt in the background, once; true when it is ready to draw. */
+/** Reads a preset's felt in the background; releases partial decode and retries on failure. */
 function loadFelt(context: common.Context, animal: string): Promise<boolean> {
-  const pending = feltLoading.get(animal);
-  if (pending !== undefined) return pending;
-  const load = readFelt(context, animal);
-  feltLoading.set(animal, load);
-  return load;
+  return feltCache.load(
+    animal,
+    (path: string): Promise<image.PixelMap> => decodeRawImage(context, path),
+    (stage: FeltImageErrorStage, preset: string, error: Object): void => {
+      hilog.warn(
+        0x0000,
+        'YuyuCode',
+        'felt image %{public}s failed for %{public}s: %{public}s',
+        stage,
+        preset,
+        formatFeltError(error),
+      );
+    },
+  );
 }
 
 /** Colors and optional felt for a single redraw. */
@@ -616,6 +613,7 @@ export struct BotFigureCanvas {
     const h = ctx.height;
     ctx.resetTransform();
     ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, w, h);
     const side = Math.min(w, h);
     if (side <= 0) return;
@@ -655,7 +653,7 @@ export struct BotFigureCanvas {
     if (this.fade !== fade) this.fade = fade;
     let felt: FeltImages | undefined = undefined;
     if (figure !== null && figure.felt) {
-      felt = feltReady.get(animal);
+      felt = feltCache.get(animal);
       if (felt === undefined && context !== undefined && this.pendingFelt !== animal) {
         // A palette change during decoding only needs the latest color when the mask arrives.
         this.pendingFelt = animal;
@@ -668,11 +666,13 @@ export struct BotFigureCanvas {
         });
       }
     }
+    const canPaintFigure = figure !== null && shouldPaintFigureLayers(figure.felt, felt !== undefined);
+    const drawnFigure = canPaintFigure ? figure : null;
     const paint = library === null ? null : new FigurePaint(library, this.paletteKey, this.mutedInkColor, felt);
-    if (this.bodyReady) this.paintLayers(this.bodyCtx, paint, figure, true);
+    if (this.bodyReady) this.paintLayers(this.bodyCtx, paint, drawnFigure, true);
     // A palette change cannot add marks or layers to a character that has none.
-    if (this.besideReady && (!paletteOnly || this.marksShown() || (figure !== null && figure.beside.length > 0))) {
-      this.paintLayers(this.besideCtx, paint, figure, false);
+    if (this.besideReady && (!paletteOnly || this.marksShown() || (drawnFigure !== null && drawnFigure.beside.length > 0))) {
+      this.paintLayers(this.besideCtx, paint, drawnFigure, false);
     }
   }
 
@@ -714,12 +714,16 @@ export struct BotFigureCanvas {
 
 @Component
 export struct BotAvatarView {
+  @StorageProp(BOT_AVATAR_REV_KEY) private botAvatarRev: number = 0;
   @Prop avatar: BotAvatar;
   @Prop avatarSize: number = 44;
   @Prop status: BotStatus | '' = '';
   @Prop fallbackName: string = '';
   @Prop ground: string = '#FFFFFF';
   @Prop showReadyDot: boolean = false;
+  @Prop botHostId: string = '';
+  @Prop botId: string = '';
+  @Prop botUpdatedAt: number = 0;
   @Prop customImageUrl: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
@@ -744,6 +748,32 @@ export struct BotAvatarView {
 
   private isPreset(): boolean {
     return this.avatar.kind === 'preset';
+  }
+
+  private resolvedCustomDisplay(): BotAvatarDisplay<image.PixelMap> {
+    if (this.botAvatarRev < 0) {
+      const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
+      return fb;
+    }
+    if (this.botHostId.trim().length > 0 && this.botId.trim().length > 0) {
+      return botAvatarImageStore.resolve(this.botHostId, this.botId, this.avatar.file ?? '', this.botUpdatedAt);
+    }
+    if (this.customImageUrl.trim().length > 0) {
+      return botAvatarImageStore.resolveInlineDataUrl(this.customImageUrl);
+    }
+    const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
+    return fb;
+  }
+
+  private readyCustomImage(): image.PixelMap | undefined {
+    if (this.avatar.kind !== 'image') return undefined;
+    const display = this.resolvedCustomDisplay();
+    return display.kind === 'ready' ? display.image : undefined;
+  }
+
+  private showCustomFallback(): boolean {
+    if (this.avatar.kind !== 'image') return false;
+    return this.resolvedCustomDisplay().kind === 'fallback';
   }
 
   private usesCornerMark(): boolean {
@@ -773,24 +803,33 @@ export struct BotAvatarView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (this.avatar.kind === 'image' && this.customImageUrl.length > 0) {
-          Image(this.customImageUrl)
-            .width(this.avatarSize)
-            .height(this.avatarSize)
-            .objectFit(ImageFit.Cover)
-            .scale({
-              x: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
-              y: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
-            })
-            .offset({
-              x: (this.avatar.crop?.x ?? 0) * this.avatarSize,
-              y: (this.avatar.crop?.y ?? 0) * this.avatarSize,
-            });
-        } else if (this.avatar.kind === 'monogram' || this.avatar.kind === 'image') {
+        if (this.avatar.kind === 'image') {
+          if (this.readyCustomImage() !== undefined) {
+            Image(this.readyCustomImage()!)
+              .syncLoad(true)
+              .width(this.avatarSize)
+              .height(this.avatarSize)
+              .objectFit(ImageFit.Cover)
+              .scale({
+                x: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
+                y: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
+              })
+              .offset({
+                x: (this.avatar.crop?.x ?? 0) * this.avatarSize,
+                y: (this.avatar.crop?.y ?? 0) * this.avatarSize,
+              });
+          } else if (this.showCustomFallback()) {
+            Text(this.initials())
+              .fontSize(this.avatarSize * (this.initials().length > 1 ? 0.36 : 0.44))
+              .fontWeight(FontWeight.Bold)
+              .fontColor(botAvatarTileFg('slate', this.isDark))
+              .maxLines(1);
+          }
+        } else if (this.avatar.kind === 'monogram') {
           Text(this.initials())
             .fontSize(this.avatarSize * (this.initials().length > 1 ? 0.36 : 0.44))
             .fontWeight(FontWeight.Bold)
-            .fontColor(botAvatarTileFg(this.avatar.kind === 'image' ? 'slate' : this.paletteKey(), this.isDark))
+            .fontColor(botAvatarTileFg(this.paletteKey(), this.isDark))
             .maxLines(1);
         } else {
           BotFigureCanvas({

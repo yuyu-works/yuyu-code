@@ -61,6 +61,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -157,12 +158,15 @@ fun ArchivedSessionsRedesignScreen(
             agentName = { hostState.agentName(it) },
         )
     }
-    val groups = remember(shown) { ArchivedSessionsModel.groupByDate(shown) }
-    val projectFacets = remember(allArchived, hostState.projects) {
+    val groups = remember(shown, langVersion) {
+        ArchivedSessionsModel.groupByDate(shown, locale = YuyuStrings.activeLocale())
+    }
+    val projectFacets = remember(allArchived, hostState.projects, langVersion) {
         ArchivedSessionsModel.projectFacets(
             sessions = allArchived,
             projectName = { hostState.projectName(it) },
             noProjectLabel = YuyuStrings.t("No project"),
+            locale = YuyuStrings.activeLocale(),
         )
     }
     val agentFacets = remember(allArchived, projectFilter, hostState.projects, hostState.agents) {

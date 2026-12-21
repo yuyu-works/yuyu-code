@@ -3,9 +3,14 @@ import { create } from 'zustand'
 import { SIDE_IMAGE_LIMIT } from '@shared/attachments'
 import type { AgentId, SideChatImage, SideChatView } from '@shared/thread'
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
-import { prepareImage } from '@renderer/features/session/composer/image-work'
+import { PrepareImageError, prepareImage } from '@renderer/features/session/composer/image-work'
 import { errorMessage, host } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
+import {
+  nextGeneratedAttachmentNumber,
+  resolveAttachmentName,
+  type DraftAttachmentError,
+  type GeneratedAttachmentName,
+} from '@renderer/stores/attachments'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { closeSidePanel, toggleSideChat, useViewStore } from '@renderer/stores/view'
 
@@ -13,6 +18,8 @@ import { closeSidePanel, toggleSideChat, useViewStore } from '@renderer/stores/v
 export interface SideDraftImage {
   key: string
   name: string
+  /** Generated default name metadata for pasted images so display updates on language switch. */
+  generatedName?: GeneratedAttachmentName
   status: 'adding' | 'ready' | 'failed'
   mimeType: string | null
   size: number | null
@@ -23,7 +30,7 @@ export interface SideDraftImage {
   data: string | null
   /** Existing session blob hash when restored from a queued item or retried entry. */
   blob: string | null
-  error: string | null
+  error: DraftAttachmentError | null
 }
 
 /** What is being written in a session's side chat: the question, quote, and attached images. */
@@ -154,20 +161,6 @@ function isImageFile(file: File): boolean {
   return file.type.startsWith('image/') || IMAGE_NAME_RE.test(file.name)
 }
 
-function nextSideImageNumber(items: readonly SideDraftImage[]): number {
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const [before = '', after = ''] = i18n
-    .t('composer:attachments.imageName', { number: '\u0000' })
-    .split('\u0000')
-  const pattern = new RegExp(`^${escape(before)}(\\d+)${escape(after)}$`)
-  let highest = 0
-  for (const item of items) {
-    const match = pattern.exec(item.name)
-    if (match) highest = Math.max(highest, Number(match[1]))
-  }
-  return highest + 1
-}
-
 /**
  * Adds pasted, dropped, or picked image files to a session's side-chat draft, reusing the main
  * composer's image worker for scaling and WebP thumbnail generation.
@@ -189,15 +182,14 @@ export function attachSideImages(
   if (taken.length === 0) {
     return { added: 0, skippedNonImages, overflow }
   }
-  let number = nextSideImageNumber(current)
+  let number = nextGeneratedAttachmentNumber(current, 'image')
   const added: SideDraftImage[] = taken.map((file) => {
     const useNumbered =
       options?.pasted === true || file.name === '' || GENERIC_PASTE_NAME_RE.test(file.name)
     return {
       key: `si${nextSideImageKey++}`,
-      name: useNumbered
-        ? i18n.t('composer:attachments.imageName', { number: number++ })
-        : file.name,
+      name: useNumbered ? '' : file.name,
+      ...(useNumbered ? { generatedName: { kind: 'image', number: number++ } } : {}),
       status: 'adding',
       mimeType: file.type || null,
       size: file.size,
@@ -228,7 +220,10 @@ export function attachSideImages(
       (reason: unknown) => {
         patchSideDraftImage(sessionId, item.key, {
           status: 'failed',
-          error: errorMessage(reason),
+          error:
+            reason instanceof PrepareImageError
+              ? { code: reason.code }
+              : { code: 'raw', message: errorMessage(reason) },
         })
       },
     )
@@ -275,18 +270,19 @@ export function sideImageInputs(images: readonly SideDraftImage[]): SideChatImag
   const out: SideChatImageInput[] = []
   for (const img of images) {
     if (img.status !== 'ready' || !img.mimeType) continue
+    const name = resolveAttachmentName(img)
     if (img.data !== null) {
       out.push({
         mimeType: img.mimeType,
         data: img.data,
-        name: img.name,
+        name,
         thumb: img.thumb,
       })
     } else if (img.blob !== null) {
       out.push({
         blob: img.blob,
         mimeType: img.mimeType,
-        name: img.name,
+        name,
         thumb: img.thumb,
       })
     }

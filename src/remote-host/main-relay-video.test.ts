@@ -1153,7 +1153,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
         error: {
           code: 'busy',
           message: 'Too many remote desktop requests in flight',
-          data: { errorReason: 'too_many_requests' },
+          data: { errorReason: 'too_many_requests', reason: 'rd_too_many_requests' },
         },
       },
     ])

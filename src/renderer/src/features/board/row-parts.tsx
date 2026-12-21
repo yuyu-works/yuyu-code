@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { clock, countdown, shortAgo } from '@renderer/lib/format'
 import { useNow, useSeconds } from '@renderer/lib/use-now'
 
@@ -15,6 +16,7 @@ export function Countdown({ until }: { until: number }) {
 }
 
 export function Ago({ at }: { at: number }) {
+  useTranslation('common')
   const now = useNow()
   return <>{shortAgo(at, now)}</>
 }

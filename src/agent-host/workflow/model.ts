@@ -1,6 +1,7 @@
 // A task as the agent host keeps it in the thread database, and the database calls on it. Only the
 // host writes these records; the check on reading guards what the engine relies on.
 
+import type { ErrorTemplate, ReviewReason } from '@shared/message-templates'
 import { isAgentId } from '@shared/agents'
 import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import {
@@ -60,13 +61,13 @@ export interface LaneRecord {
 }
 
 /** A pick held for a step that has not started: made by an agent ahead of it. */
-export interface HeldPick {
+export interface HeldPick extends ReviewReason {
   by: StepPick
   pickedBy: PickedBy
   reason: string | null
 }
 
-export interface RoundRecord {
+export interface RoundRecord extends ReviewReason {
   id: string
   stepId: string
   n: number
@@ -100,7 +101,7 @@ export interface RoundRecord {
   /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
-  merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
+  merge: (ErrorTemplate & { lanes: string[]; conflicts: string[]; error: string | null }) | null
   /** It was reminded once to report or pick after a turn ended without it. */
   reminded: boolean
   /** A turn started in its session since it began or was reminded. */
@@ -197,6 +198,7 @@ export interface TaskRecord {
   notes: TaskNote[]
   /** An end that waits on merging its branch into the task's folder. */
   ending: {
+    errorCode?: ErrorTemplate['errorCode']
     roundId: string
     end: TaskEnd
     lane: string
