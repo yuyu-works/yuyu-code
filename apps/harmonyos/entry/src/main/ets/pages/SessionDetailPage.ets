@@ -237,6 +237,8 @@ export struct SessionDetailPage {
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
+  onAskToRevise?: (prompt: string) => void;
+  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
   onModeFooterAction: () => void = () => {};
   /** Integration hooks for H3 Workbench, Swarm panel, and Computer Use live panel. */
   onOpenWorkbench?: (panel?: SessionPanelKind) => void;
@@ -1701,6 +1703,13 @@ export struct SessionDetailPage {
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onAskToRevise: (prompt: string): void => {
+                      if (this.onAskToRevise !== undefined) {
+                        this.onAskToRevise(prompt);
+                      } else {
+                        this.handoffPromptToComposer(prompt);
+                      }
+                    },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
                     onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -2622,10 +2631,22 @@ export struct SessionDetailPage {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        associatedBotId: this.store.activeSummary?.bot?.botId ?? '',
         palette: this.palette,
         language: this.strings.language,
         isDark: this.isDark,
         onClose: (): void => { this.sheetOpen = false; },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+          if (this.onAskAssistantToRevise !== undefined) {
+            this.onAskAssistantToRevise(hId, bId, prompt);
+          } else if (this.store.activeSummary?.bot?.botId === bId && this.resolvedHostId() === hId) {
+            this.handoffPromptToComposer(prompt);
+          } else {
+            this.onOpenBotChat(hId, bId, 'main', prompt);
+          }
+        },
       });
     }
   }

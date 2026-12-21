@@ -2,12 +2,16 @@
 // accurate published-link resolution, Open in browser, and pasteboard copy.
 
 import { common } from '@kit.AbilityKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { fileIo, picker } from '@kit.CoreFileKit';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
+import { utf8Encode } from '@yuyu/kit';
 import type {
   ArtifactExportFile,
   ArtifactExportFormat,
   ArtifactSummary,
+  BotDeliverableFile,
   PublishedArtifact,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -16,6 +20,7 @@ import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { decodeFlexibleBase64 } from '../state/MediaProtocol';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
 
 export function copyArtifactText(text: string): boolean {
@@ -171,4 +176,167 @@ export async function exportArtifactToDevice(
     fileIo.closeSync(f);
   }
   store.showToast(`${copy.exportSaved}: ${fileName}`);
+}
+
+function writeExportCacheFile(
+  context: common.UIAbilityContext | undefined,
+  fileName: string,
+  bytes: Uint8Array,
+): string {
+  const root = context !== undefined ? context.cacheDir : linkIconCacheRoot().replace(/\/link-icons\/?$/, '');
+  const exportDir = `${root}/exports`;
+  try {
+    if (!fileIo.accessSync(exportDir)) fileIo.mkdirSync(exportDir);
+  } catch {
+    try { fileIo.mkdirSync(exportDir); } catch { /* ignore */ }
+  }
+  const outPath = `${exportDir}/${fileName}`;
+  const exactBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const f = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+  try {
+    fileIo.writeSync(f.fd, exactBuffer);
+  } finally {
+    fileIo.closeSync(f);
+  }
+  return outPath;
+}
+
+function resolveUtdForFileName(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  if (dot >= 0 && dot < fileName.length - 1) {
+    try {
+      const utd = uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(fileName.slice(dot).toLowerCase());
+      if (utd !== undefined && utd.length > 0) return utd;
+    } catch {
+      // Fall back to general file UTD.
+    }
+  }
+  return uniformTypeDescriptor.UniformDataType.FILE;
+}
+
+async function openSystemShareForLocalFile(
+  context: common.UIAbilityContext | undefined,
+  localPath: string,
+  fileName: string,
+): Promise<boolean> {
+  if (context === undefined || !canIUse('SystemCapability.Collaboration.SystemShare')) {
+    return false;
+  }
+  try {
+    const uri = fileUri.getUriFromPath(localPath);
+    const utd = resolveUtdForFileName(fileName);
+    const sharedData = new systemShare.SharedData({
+      utd,
+      uri,
+      title: fileName,
+    });
+    const controller = new systemShare.ShareController(sharedData);
+    await controller.show(context, {
+      previewMode: systemShare.SharePreviewMode.DEFAULT,
+      selectionMode: systemShare.SelectionMode.SINGLE,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Exports an artifact in the requested format and invokes the HarmonyOS system share panel
+ * so the user can send it straight back to WeChat, Feishu, or other apps.
+ * Falls back to DocumentViewPicker save when ShareKit is unavailable.
+ */
+export async function shareArtifactViaSystemShare(
+  store: AppStore,
+  context: common.UIAbilityContext | undefined,
+  art: ArtifactSummary,
+  version: number,
+  format: ArtifactExportFormat | 'pdf',
+  language: AppLanguage,
+): Promise<void> {
+  const copy = artifactCopy(language);
+  const paCopy = personalAgentCopy(language);
+  const safeTitle = sanitizeExportTitle(art.title);
+  let bytes: Uint8Array | null = null;
+  let ext: string = format;
+
+  if (format === 'pdf') {
+    const b64 = await store.printArtifactPdf(art.hostId, art.id, version);
+    if (b64 === null) throw new Error(copy.exportFailed);
+    bytes = decodeFlexibleBase64(b64);
+    ext = 'pdf';
+  } else {
+    const exported = await store.exportArtifact(art.hostId, art.id, version, format);
+    if (exported === null || exported.files.length === 0) throw new Error(copy.exportFailed);
+    const picked = exported.files.find((f: ArtifactExportFile): boolean => f.path.endsWith('.' + format)) ?? exported.files[0];
+    bytes = decodeFlexibleBase64(picked.bytesBase64);
+    ext = format;
+  }
+
+  if (bytes === null || bytes.byteLength === 0) {
+    throw new Error(copy.exportFailed);
+  }
+
+  const fileName = `${safeTitle}.${ext}`;
+  const outPath = writeExportCacheFile(context, `${safeTitle}-v${version}.${ext}`, bytes);
+  const shared = await openSystemShareForLocalFile(context, outPath, fileName);
+  if (!shared) {
+    store.showToast(paCopy.sendBackShareUnavailable);
+    await exportArtifactToDevice(store, context, art, version, format, language);
+  }
+}
+
+/**
+ * Reads a Bot workspace deliverable file and opens the HarmonyOS system share panel
+ * (or saves via DocumentViewPicker when `saveOnly` is true or ShareKit is unavailable).
+ */
+export async function exportOrShareDeliverableFile(
+  store: AppStore,
+  context: common.UIAbilityContext | undefined,
+  hostId: string,
+  botId: string,
+  file: BotDeliverableFile,
+  saveOnly: boolean,
+  language: AppLanguage,
+): Promise<void> {
+  const copy = artifactCopy(language);
+  const paCopy = personalAgentCopy(language);
+  const targetHostId = file.hostId !== null && file.hostId.length > 0 ? file.hostId : hostId;
+  const targetBotId = file.botId !== undefined && file.botId.length > 0 ? file.botId : botId;
+  const loaded = await store.botWorkspaceRead(targetHostId, targetBotId, file.relativePath);
+  const rawBytes = loaded.binary
+    ? (decodeFlexibleBase64(loaded.content) ?? utf8Encode(loaded.content))
+    : utf8Encode(loaded.content);
+  if (rawBytes.byteLength === 0) {
+    throw new Error(paCopy.sendBackExportFailed);
+  }
+  const safeName = sanitizeExportTitle(file.name);
+  const outPath = writeExportCacheFile(context, safeName, rawBytes);
+  if (!saveOnly) {
+    const shared = await openSystemShareForLocalFile(context, outPath, safeName);
+    if (shared) return;
+    store.showToast(paCopy.sendBackShareUnavailable);
+  }
+  const exactBuffer = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength) as ArrayBuffer;
+  if (context !== undefined) {
+    try {
+      const saveOpts = new picker.DocumentSaveOptions();
+      saveOpts.newFileNames = [safeName];
+      const uris = await new picker.DocumentViewPicker(context).save(saveOpts);
+      if (uris.length > 0) {
+        const dest = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        try {
+          await fileIo.write(dest.fd, exactBuffer);
+        } finally {
+          await fileIo.close(dest);
+        }
+        store.showToast(`${copy.exportSaved}: ${safeName}`);
+        return;
+      }
+      return;
+    } catch {
+      // Cache file already written above.
+    }
+  }
+  store.showToast(`${copy.exportSaved}: ${safeName}`);
 }

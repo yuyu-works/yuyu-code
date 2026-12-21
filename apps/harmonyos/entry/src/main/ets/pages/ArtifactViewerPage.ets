@@ -14,6 +14,7 @@ import {
   artifactDaysLeftInTrash,
   buildArtifactCsp,
   buildArtifactFrameUrl,
+  buildRevisionPromptForDeliverable,
   isCanvasArtifactContent,
   isSheetArtifactContent,
   isTextArtifactMime,
@@ -65,7 +66,9 @@ import {
 } from '../components/ArtifactSheets';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
+import { DeliverableSendBackSheet } from '../components/PersonalAgentSheets';
 import { TurnDots } from '../components/TurnDots';
+import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 const NO_PEERS_SCRIPT: string =
   "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
@@ -102,6 +105,7 @@ export struct ArtifactViewerPage {
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop initialSheet: string = '';
+  @Prop associatedBotId: string = '';
   @State private loading: boolean = true;
   @State private errorText: string = '';
   @State private headVersion: number = 1;
@@ -120,6 +124,7 @@ export struct ArtifactViewerPage {
   @State private commentsOpen: boolean = false;
   @State private versionsOpen: boolean = false;
   @State private shareOpen: boolean = false;
+  @State private sendBackOpen: boolean = false;
   @State private consentQueue: ArtifactConsentAsk[] = [];
   @State private consentBusy: boolean = false;
   @State private exporting: boolean = false;
@@ -135,6 +140,7 @@ export struct ArtifactViewerPage {
   private loadGen: number = 0;
   onClose: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
 
   aboutToAppear(): void {
     this.headVersion = this.art.version;
@@ -178,6 +184,60 @@ export struct ArtifactViewerPage {
 
   private zh(): boolean {
     return this.language === 'zh-CN';
+  }
+
+  private paCopy(): YuyuPersonalAgentCopy {
+    return personalAgentCopy(this.language);
+  }
+
+  private revisionTargetBotId(): string {
+    if (this.associatedBotId.length > 0 &&
+      this.store.botById(this.art.hostId, this.associatedBotId) !== undefined) {
+      return this.associatedBotId;
+    }
+    const personalId = this.store.personalBotIdForHost(this.art.hostId);
+    if (personalId !== null && this.store.botById(this.art.hostId, personalId) !== undefined) {
+      return personalId;
+    }
+    return '';
+  }
+
+  private showPersonalAgentActionBar(): boolean {
+    return !this.loading &&
+      this.errorText.length === 0 &&
+      !this.inTrash &&
+      (this.store.hostSupportsPersonalAgent(this.art.hostId) || this.associatedBotId.length > 0);
+  }
+
+  private currentArtifactSummary(): ArtifactSummary {
+    return {
+      id: this.art.id,
+      title: this.displayTitle(),
+      hostId: this.art.hostId,
+      hostName: this.art.hostName,
+      kind: this.art.kind,
+      version: this.shownVersion,
+      project: this.art.project,
+      sessionId: this.art.sessionId,
+      writing: this.art.writing,
+      updatedAt: this.art.updatedAt,
+    };
+  }
+
+  @Builder
+  private SendBackSheetBuilder() {
+    DeliverableSendBackSheet({
+      store: this.store,
+      hostId: this.art.hostId,
+      botId: this.revisionTargetBotId(),
+      jobTitle: this.displayTitle(),
+      standaloneArtifact: this.currentArtifactSummary(),
+      standaloneVersion: this.shownVersion,
+      palette: this.palette,
+      lang: this.language,
+      isDark: this.isDark,
+      onDismiss: (): void => { this.sendBackOpen = false; },
+    });
   }
 
   private loadRuntimeSource(): void {
@@ -946,8 +1006,61 @@ export struct ArtifactViewerPage {
             });
         }
 
-        // Bottom floating Liquid Glass Published / Share pill for page & document artifacts
-        if (!this.loading && this.errorText.length === 0 && !this.inTrash &&
+        // Bottom floating actions: Personal Agent forward/export + revise bar, or legacy Published / Share pill
+        if (this.showPersonalAgentActionBar()) {
+          Row({ space: 8 }) {
+            if (this.revisionTargetBotId().length > 0 && this.onAskAssistantToRevise !== undefined) {
+              Row({ space: 5 }) {
+                YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.ink });
+                Text(this.paCopy().artifactContinueWithAssistant)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1);
+              }
+              .height(38)
+              .padding({ left: 13, right: 13 })
+              .borderRadius(19)
+              .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+                policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                inactiveColor: this.palette.card,
+              })
+              .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
+              .clip(true)
+              .accessibilityText(this.paCopy().artifactContinueWithAssistant)
+              .onClick((): void => {
+                const targetBotId = this.revisionTargetBotId();
+                if (targetBotId.length > 0 && this.onAskAssistantToRevise !== undefined) {
+                  this.onAskAssistantToRevise(
+                    this.art.hostId,
+                    targetBotId,
+                    buildRevisionPromptForDeliverable(this.displayTitle(), this.zh()),
+                  );
+                }
+              });
+            }
+
+            Row({ space: 6 }) {
+              YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.control });
+              Text(this.paCopy().artifactForwardOrExport)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .maxLines(1);
+            }
+            .height(38)
+            .padding({ left: 15, right: 15 })
+            .borderRadius(19)
+            .backgroundColor(this.palette.controlTint)
+            .border({ width: 0.8, color: this.palette.control })
+            .clip(true)
+            .accessibilityText(this.paCopy().artifactForwardOrExport)
+            .onClick((): void => { this.sendBackOpen = true; });
+          }
+          .margin({ bottom: 14, left: 12, right: 12 })
+          .justifyContent(FlexAlign.Center);
+        } else if (!this.loading && this.errorText.length === 0 && !this.inTrash &&
           this.store.isHostCloudEnabled(this.art.hostId) &&
           !this.isCanvasArtifact() && !this.isSheetArtifact() && this.art.kind !== 'slides') {
           Row({ space: 6 }) {
@@ -987,6 +1100,11 @@ export struct ArtifactViewerPage {
       Column().width(0).height(0).bindSheet($$this.shareOpen, this.ShareSheetBuilder, { height: SheetSize.LARGE, showClose: false });
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .bindContentCover(this.sendBackOpen, this.SendBackSheetBuilder(), {
+      modalTransition: ModalTransition.NONE,
+      backgroundColor: Color.Transparent,
+      onDisappear: (): void => { this.sendBackOpen = false; },
+    });
   }
 }

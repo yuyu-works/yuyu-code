@@ -12,6 +12,8 @@ import {
   allBotChats,
   BOT_DEFAULT_CHAT_LEVEL,
   BOT_GRANT_LEVELS,
+  BOT_ROUTING_MAX_SPECIALTIES,
+  BOT_ROUTING_SPECIALTY_CHARS,
   BOT_SSH_GRANT_LEVELS,
   botChannelConnectionFor,
   botChannelEffectiveMode,
@@ -38,6 +40,7 @@ import {
   sanitizeBotHandleInput,
   standardBotCollab,
   standardBotNotify,
+  standardBotRoutingProfile,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
@@ -53,6 +56,7 @@ import type {
   BotLimits,
   BotMemoryProposal,
   BotNotify,
+  BotRoutingProfile,
   BotSshGrantLevel,
   BotView,
   BotWebhook,
@@ -93,6 +97,7 @@ import {
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
+import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { BotNewWebhookSheet, BotWebhookSecretSheet } from './BotWebhookDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
@@ -157,6 +162,9 @@ export struct BotSettingsPage {
   @State roleEditMode: boolean = false;
   @State roleDraft: string = '';
   @State savingRole: boolean = false;
+  @State specialtiesDraft: string = '';
+  @State savingPersonal: boolean = false;
+  @State savingRouting: boolean = false;
 
   @State exporting: boolean = false;
   @State movingHome: boolean = false;
@@ -279,6 +287,85 @@ export struct BotSettingsPage {
     this.handleDraft = b.handle;
     this.descDraft = b.description;
     this.roleDraft = b.roleMarkdown;
+    this.specialtiesDraft = (b.routing?.specialties ?? []).join(this.lang() === 'zh-CN' ? '、' : ', ');
+  }
+
+  private personalCopy(): YuyuPersonalAgentCopy {
+    return personalAgentCopy(this.lang());
+  }
+
+  private parseSpecialtiesInput(raw: string): string[] {
+    const parts = raw.split(/[,，、;\n]+/);
+    const out: string[] = [];
+    for (let i = 0; i < parts.length && out.length < BOT_ROUTING_MAX_SPECIALTIES; i++) {
+      const cleaned = parts[i].trim().slice(0, BOT_ROUTING_SPECIALTY_CHARS);
+      if (cleaned.length > 0 && !out.includes(cleaned)) {
+        out.push(cleaned);
+      }
+    }
+    return out;
+  }
+
+  private async togglePersonalAssistant(bot: BotView, enable: boolean): Promise<void> {
+    if (!this.online() || this.savingPersonal) return;
+    this.savingPersonal = true;
+    const c = this.personalCopy();
+    try {
+      await this.store.setPersonalBot(this.hostId, enable ? bot.id : null);
+      this.store.showToast(
+        enable ? c.personalBotUpdatedToast.replace('{name}', bot.name) : c.personalBotClearedToast,
+        '',
+        undefined,
+        'check-circle',
+      );
+    } catch (error) {
+      this.store.showToast((error as Error).message, '', undefined, 'alert');
+    } finally {
+      this.savingPersonal = false;
+    }
+  }
+
+  private async toggleAutoRoute(bot: BotView, enable: boolean): Promise<void> {
+    if (!this.online() || this.savingRouting) return;
+    this.savingRouting = true;
+    const cur: BotRoutingProfile = bot.routing ?? standardBotRoutingProfile();
+    const next: BotRoutingProfile = {
+      acceptAutoRoute: enable,
+      specialties: cur.specialties.slice(),
+      examples: cur.examples.slice(),
+      defaultTarget: cur.defaultTarget,
+    };
+    try {
+      await this.patchBot({ routing: next });
+    } finally {
+      this.savingRouting = false;
+    }
+  }
+
+  private async saveSpecialties(bot: BotView): Promise<void> {
+    if (!this.online() || this.savingRouting) return;
+    this.savingRouting = true;
+    const parsed = this.parseSpecialtiesInput(this.specialtiesDraft);
+    const cur: BotRoutingProfile = bot.routing ?? standardBotRoutingProfile();
+    const next: BotRoutingProfile = {
+      acceptAutoRoute: cur.acceptAutoRoute,
+      specialties: parsed,
+      examples: cur.examples.slice(),
+      defaultTarget: cur.defaultTarget,
+    };
+    try {
+      await this.patchBot({ routing: next });
+      this.specialtiesDraft = parsed.join(this.lang() === 'zh-CN' ? '、' : ', ');
+      this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+    } finally {
+      this.savingRouting = false;
+    }
+  }
+
+  private specialtiesDirty(bot: BotView): boolean {
+    const saved = (bot.routing?.specialties ?? []).join('|');
+    const draft = this.parseSpecialtiesInput(this.specialtiesDraft).join('|');
+    return saved !== draft;
   }
 
   private async patchBot(changes: BotChanges): Promise<void> {
@@ -1370,6 +1457,119 @@ export struct BotSettingsPage {
       .backgroundColor(this.palette.card)
       .borderRadius(15)
       .border({ width: 0.5, color: this.palette.line });
+
+      // Personal Agent & Routing controls (hidden completely when host lacks personal-agent-v1)
+      if (this.store.hostSupportsPersonalAgent(this.hostId)) {
+        Column({ space: 0 }) {
+          Row({ space: 12 }) {
+            Column({ space: 2 }) {
+              Text(this.personalCopy().settingsPersonalToggleTitle)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+              Text(this.personalCopy().settingsPersonalToggleDesc)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+
+            Toggle({ type: ToggleType.Switch, isOn: this.store.isPersonalBot(bot) })
+              .selectedColor(this.palette.control)
+              .enabled(this.online() && !this.savingPersonal)
+              .accessibilityText(this.personalCopy().settingsPersonalToggleTitle)
+              .onChange((isOn: boolean): void => {
+                if (isOn !== this.store.isPersonalBot(bot)) {
+                  void this.togglePersonalAssistant(bot, isOn);
+                }
+              });
+          }
+          .width('100%')
+          .padding(14)
+          .alignItems(VerticalAlign.Center);
+
+          if (!this.store.isPersonalBot(bot)) {
+            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+
+            Row({ space: 12 }) {
+              Column({ space: 2 }) {
+                Text(this.personalCopy().settingsAutoRouteTitle)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+                Text(this.personalCopy().settingsAutoRouteDesc)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+
+              Toggle({ type: ToggleType.Switch, isOn: (bot.routing?.acceptAutoRoute ?? true) })
+                .selectedColor(this.palette.control)
+                .enabled(this.online() && !this.savingRouting)
+                .accessibilityText(this.personalCopy().settingsAutoRouteTitle)
+                .onChange((isOn: boolean): void => {
+                  const cur = bot.routing?.acceptAutoRoute ?? true;
+                  if (isOn !== cur) {
+                    void this.toggleAutoRoute(bot, isOn);
+                  }
+                });
+            }
+            .width('100%')
+            .padding(14)
+            .alignItems(VerticalAlign.Center);
+
+            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+
+            Column({ space: 7 }) {
+              Row({ space: 8 }) {
+                Text(this.personalCopy().settingsSpecialtiesTitle)
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .layoutWeight(1);
+                if (this.specialtiesDirty(bot)) {
+                  Text(botV2Strings(this.lang()).save)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.control)
+                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                    .backgroundColor(this.palette.controlTint)
+                    .borderRadius(999)
+                    .onClick((): void => { void this.saveSpecialties(bot); });
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
+
+              TextInput({
+                text: this.specialtiesDraft,
+                placeholder: this.personalCopy().settingsSpecialtiesPlaceholder,
+              })
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink)
+                .placeholderColor(this.palette.faint)
+                .backgroundColor(this.palette.subtle)
+                .borderRadius(10)
+                .padding({ left: 11, right: 11, top: 9, bottom: 9 })
+                .enabled(this.online() && !this.savingRouting)
+                .onChange((v: string): void => { this.specialtiesDraft = v; });
+
+              Text(this.personalCopy().settingsSpecialtiesHint)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%');
+            }
+            .width('100%')
+            .padding(14)
+            .alignItems(HorizontalAlign.Start);
+          }
+        }
+        .width('100%')
+        .backgroundColor(this.palette.card)
+        .borderRadius(15)
+        .border({ width: 0.5, color: this.palette.line });
+      }
     }
     .width('100%');
   }

@@ -25,6 +25,7 @@ import type {
   ExternalNavTab,
   ExternalSessionContext,
   HostSummary,
+  IncomingSharePayload,
   MarketplaceCategory,
   MarketplaceSpace,
   PairingQueueNotificationSummary,
@@ -49,6 +50,7 @@ import {
   PENDING_DEEP_LINK_KEY,
   PENDING_NOTIFICATION_ACTION_KEY,
   PENDING_PAIRING_LINK_KEY,
+  PENDING_SYSTEM_SHARE_KEY,
   SYSTEM_BOTTOM_INSET_KEY,
   SYSTEM_DARK_MODE_KEY,
   SYSTEM_LANGUAGE_KEY,
@@ -57,7 +59,12 @@ import {
   WINDOW_HEIGHT_KEY,
   WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
-import type { DemoLaunchConfig, FoldPostureName, PendingDeepLinkEnvelope } from '../entryability/EntryAbility';
+import type {
+  DemoLaunchConfig,
+  FoldPostureName,
+  PendingDeepLinkEnvelope,
+  PendingSystemShareEnvelope,
+} from '../entryability/EntryAbility';
 import {
   DEMO_BOT_PRIMARY_ID,
   DEMO_HERO_SESSION_ID,
@@ -121,6 +128,8 @@ import type {
   WorkbenchSessionAction,
 } from '../components/SessionWorkbenchSheet';
 import { TabTopBar } from '../components/TabTopBar';
+import { SystemShareSheet } from '../components/SystemShareSheet';
+import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
@@ -259,6 +268,7 @@ interface NavRoute {
   artifact?: ArtifactSummary;
   artifactInitialSheet?: string;
   artifactInTrash?: boolean;
+  artifactBotId?: string;
   sessionId?: string;
   entryId?: string;
   botId?: string;
@@ -323,6 +333,7 @@ struct Index {
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
   @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
+  @StorageLink(PENDING_SYSTEM_SHARE_KEY) @Watch('consumeSystemShare') pendingSystemShare: string = '';
   @StorageLink(DEMO_LAUNCH_KEY) @Watch('applyDemoLaunch') demoLaunchJson: string = '';
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
@@ -352,6 +363,10 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
+  @State shareSheetOpen: boolean = false;
+  @State shareSheetLoading: boolean = false;
+  @State shareSheetPayload: IncomingSharePayload | null = null;
+  @State shareSheetError: string = '';
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
@@ -684,6 +699,21 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (this.shareSheetOpen) {
+      if (this.shareSheetPayload !== null) {
+        const uris: string[] = [];
+        for (let i = 0; i < this.shareSheetPayload.fileItems.length; i++) {
+          const u = this.shareSheetPayload.fileItems[i].uri ?? '';
+          if (u.length > 0) uris.push(u);
+        }
+        cleanupStagedShareFiles(uris);
+      }
+      this.shareSheetOpen = false;
+      this.shareSheetLoading = false;
+      this.shareSheetPayload = null;
+      this.shareSheetError = '';
+      return true;
+    }
     if (this.showingShortcuts) {
       this.showingShortcuts = false;
       return true;
@@ -885,7 +915,12 @@ struct Index {
     this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId });
   }
 
-  private openArtifactViewer(art: ArtifactSummary, initialSheet?: string, inTrash: boolean = false): void {
+  private openArtifactViewer(
+    art: ArtifactSummary,
+    initialSheet?: string,
+    inTrash: boolean = false,
+    botId: string = '',
+  ): void {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'artifact_viewer',
@@ -893,6 +928,7 @@ struct Index {
       artifact: art,
       artifactInitialSheet: initialSheet ?? '',
       artifactInTrash: inTrash,
+      artifactBotId: botId,
     });
   }
 
@@ -1354,6 +1390,12 @@ struct Index {
         isRoutine: ev.isRoutine,
         isSubtask: ev.isSubtask,
         isBot: ev.isBot,
+        botId: ev.botId,
+        botName: ev.botName,
+        requestId: ev.requestId,
+        deliverableCount: ev.deliverableCount,
+        primaryDeliverable: ev.primaryDeliverable,
+        supportsPersonalAgent: ev.supportsPersonalAgent,
         sessionOrigin: ev.sessionOrigin,
         parentId: ev.parentId,
         routineId: ev.routineId,
@@ -1367,10 +1409,12 @@ struct Index {
     this.syncHostNetwork();
     this.syncHostAccount();
     this.store.restoreHosts();
+    this.store.loadOfflineBotShares();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
     this.consumeNotificationAction();
+    this.consumeSystemShare();
     this.store.syncNotificationsNow();
     if (this.demoLaunchJson.length === 0) {
       void appUpdateStore.checkForUpdates(false, false);
@@ -1419,6 +1463,7 @@ struct Index {
       this.consumePairingLink();
       this.consumeDeepLink();
       this.consumeNotificationAction();
+      this.consumeSystemShare();
     }
   }
 
@@ -1631,7 +1676,45 @@ struct Index {
     void this.handleNotificationActionLink(link);
   }
 
+  consumeSystemShare(): void {
+    if (this.security.locked || this.pendingSystemShare.length === 0) return;
+    const raw = this.pendingSystemShare;
+    this.pendingSystemShare = '';
+    let envelope: PendingSystemShareEnvelope | null = null;
+    try {
+      envelope = JSON.parse(raw) as PendingSystemShareEnvelope;
+    } catch {
+      return;
+    }
+    if (envelope === null) return;
+    this.shareSheetLoading = envelope.loading === true;
+    this.shareSheetPayload = envelope.payload ?? null;
+    this.shareSheetError = envelope.error ?? '';
+    this.shareSheetOpen = true;
+  }
+
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (link.kind === 'artifact' && link.hostId !== undefined && link.artifactId !== undefined) {
+      const existing = this.store.artifacts.find((a: ArtifactSummary): boolean =>
+        a.hostId === link.hostId && a.id === link.artifactId);
+      const artKind = link.artifactType === 'document'
+        ? 'document'
+        : (link.artifactType === 'slides' ? 'slides' : 'page');
+      const summary: ArtifactSummary = existing ?? {
+        id: link.artifactId,
+        title: (link.artifactTitle ?? '').length > 0 ? link.artifactTitle! : link.artifactId,
+        hostId: link.hostId,
+        hostName: this.store.hostById(link.hostId)?.name ?? link.hostId,
+        kind: artKind,
+        version: link.artifactVersion !== undefined && link.artifactVersion > 0 ? link.artifactVersion : 1,
+        project: '',
+        sessionId: link.sessionId ?? '',
+        writing: false,
+        updatedAt: Date.now(),
+      };
+      this.openArtifactViewer(summary, '', false, link.botId ?? '');
+      return;
+    }
     if (link.kind === 'session') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
       if (fullId.length > 0) {
@@ -1875,6 +1958,7 @@ struct Index {
         store: this.store,
         art: route.artifact,
         inTrash: route.artifactInTrash === true,
+        associatedBotId: route.artifactBotId ?? '',
         palette: this.palette(),
         language: this.strings().language,
         isDark: this.isDark(),
@@ -1883,6 +1967,10 @@ struct Index {
         onOpenSession: (sid: string): void => {
           this.popRoute();
           this.openSessionWithExternalPlan(sid);
+        },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.popRoute();
+          this.openBotChat(hId, bId, 'main', prompt);
         },
       });
     } else if (route.kind === 'archived') {
@@ -2655,6 +2743,9 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.openBotChat(hId, bId, 'main', prompt);
+        },
       });
     }
   }
@@ -2868,6 +2959,34 @@ struct Index {
           }
           .width('100%')
           .height('100%');
+        }
+
+        // System Share intake bottom sheet (#408 Personal Agent)
+        if (this.shareSheetOpen && !this.security.locked) {
+          SystemShareSheet({
+            store: this.store,
+            loading: this.shareSheetLoading,
+            payload: this.shareSheetPayload,
+            loadError: this.shareSheetError,
+            palette: this.palette(),
+            lang: this.strings().language,
+            isDark: this.isDark(),
+            onClose: (): void => {
+              this.shareSheetOpen = false;
+              this.shareSheetLoading = false;
+              this.shareSheetPayload = null;
+              this.shareSheetError = '';
+            },
+            onPairComputer: (): void => {
+              this.store.openPairingSheet();
+            },
+            onOpenBot: (hId: string, bId: string): void => {
+              this.openBotChat(hId, bId, 'main');
+            },
+            onOpenSession: (fullSessionId: string): void => {
+              this.openSessionWithExternalPlan(fullSessionId);
+            },
+          });
         }
 
         ToastOverlay({
@@ -3450,6 +3569,9 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.openBotChat(hId, bId, 'main', prompt);
+        },
       });
     } else if (this.showsNarrowSplitHomeRoot()) {
       this.NarrowSplitHomeDetail();

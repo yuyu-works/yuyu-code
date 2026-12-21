@@ -9,6 +9,7 @@ import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from '
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
+import type { BotDeliverable, BotReassignRef, BotRoutingMeta } from './PersonalAgentModels';
 import type {
   BotAvatar,
   BotChannelConnectionState,
@@ -642,6 +643,9 @@ export interface BotHandoffView {
   endedAt?: number;
   summary?: string;
   error?: string;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  deliverables?: BotDeliverable[];
 }
 
 export interface BotGrantSshAsk {
@@ -1166,6 +1170,12 @@ export interface BotReceiptJob {
   sessionId?: string;
   status: BotRequestStatus;
   waitsFor?: string;
+  targetBotId?: string;
+  targetBotName?: string;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  routingMeta?: BotRoutingMeta;
+  deliverables?: BotDeliverable[];
 }
 
 export interface BotReceiptEntry {
@@ -1212,4 +1222,6 @@ export interface BotDeliveryEntry {
   sessionId?: string;
   delivery: BotDelivery;
   after?: string;
+  deliverables?: BotDeliverable[];
+  routingMeta?: BotRoutingMeta;
 }

@@ -74,6 +74,7 @@ export interface HostSummary {
   terminalAllowed?: boolean;
   pushSupported?: boolean;
   loadSupported?: boolean;
+  personalAgentSupported?: boolean;
   cloudEnabled?: boolean;
   pairedAt: number;
 }

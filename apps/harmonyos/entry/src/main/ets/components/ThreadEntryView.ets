@@ -476,6 +476,7 @@ export struct StoreThreadEntryView {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onAskToRevise?: (prompt: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
@@ -799,6 +800,12 @@ export struct StoreThreadEntryView {
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onAskToRevise: (prompt: string): void => {
+            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
+          },
         });
       } else if (this.row.entries[0].kind === 'bot_change' && this.row.entries[0].botChange !== undefined) {
         BotChangeCard({
@@ -823,6 +830,12 @@ export struct StoreThreadEntryView {
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
           onOpenBotTasks: (hId: string, bId: string): void => this.onOpenBotTasks(hId, bId),
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onAskToRevise: (prompt: string): void => {
+            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
+          },
         });
       } else if (this.row.entries[0].kind === 'bot_delivery' && this.row.entries[0].botDelivery !== undefined) {
         BotDeliveryCard({
@@ -834,6 +847,12 @@ export struct StoreThreadEntryView {
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onAskToRevise: (prompt: string): void => {
+            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
+          },
         });
       } else if (this.row.entries[0].kind === 'bot_notice' && this.row.entries[0].botNotice !== undefined) {
         BotNoticeCard({

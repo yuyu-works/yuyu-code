@@ -18,16 +18,20 @@ import {
   botTargetAccessRequestedLevel,
   botWorkRequestWaits,
   defaultBotChat,
+  deliverablesOfRequest,
   findBotWorkRequest,
   isDestructivePermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   permissionAllows,
   permissionRiskOf,
+  previewableDeliverables,
   resolveBotWorkExecutionLevel,
 } from '@yuyu/kit';
 import type {
+  ArtifactSummary,
   BotChannelReplyEntry,
+  BotDeliverable,
   BotDelivery,
   BotDeliveryAction,
   BotDeliveryEntry,
@@ -50,6 +54,7 @@ import type {
   SessionSummary,
   SessionThread,
 } from '@yuyu/kit';
+import { PersonalAgentDeliverableCard, PersonalAgentReceiptRow } from './PersonalAgentCards';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -87,10 +92,18 @@ export struct BotReceiptCard {
   @Prop isDark: boolean = false;
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBotTasks: (hostId: string, botId: string) => void = () => {};
+  onOpenArtifact: (art: ArtifactSummary) => void = () => {};
+  onAskToRevise: (prompt: string) => void = () => {};
 
   private liveReq(requestId: string): BotRequest | undefined {
     return this.store.botRequests.find((r: BotRequest): boolean =>
       r.hostId === this.hostId && r.id === requestId);
+  }
+
+  private jobDeliverables(job: BotReceiptJob): BotDeliverable[] {
+    const live = deliverablesOfRequest(this.liveReq(job.requestId));
+    if (live.length > 0) return live;
+    return job.deliverables ?? [];
   }
 
   private openJob(job: BotReceiptJob): void {
@@ -172,31 +185,90 @@ export struct BotReceiptCard {
   }
 
   build() {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        YuyuIcon({ icon: 'task-daily', iconSize: 14, tint: this.palette.primaryInk });
-        Text(this.entry.jobs.length === 1
-          ? botV2Strings(this.lang).dispatchedOneTask
-          : botV2Strings(this.lang).dispatchedManyTasks.replace('{n}', String(this.entry.jobs.length)))
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink2);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
-
-      Column({ space: 6 }) {
+    if (this.store.hostSupportsPersonalAgent(this.hostId)) {
+      Column({ space: 8 }) {
         ForEach(this.entry.jobs, (job: BotReceiptJob) => {
-          this.JobRow(job);
-        }, (job: BotReceiptJob): string => `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}`);
+          Column({ space: 8 }) {
+            PersonalAgentReceiptRow({
+              store: this.store,
+              hostId: this.hostId,
+              originBotId: this.entry.botId,
+              targetBotId: job.targetBotId ?? this.entry.botId,
+              targetBotName: job.targetBotName ?? '',
+              isSelfAssigned: job.targetBotId === undefined || job.targetBotId === this.entry.botId,
+              requestId: job.requestId,
+              jobTitle: job.title.length > 0 ? job.title : job.projectName,
+              targetHostName: this.liveReq(job.requestId)?.targetHostName ?? job.targetHostName,
+              projectName: this.liveReq(job.requestId)?.projectName ?? job.projectName,
+              workspace: job.workspace === true,
+              status: this.liveReq(job.requestId)?.status ?? job.status,
+              errorReason: this.liveReq(job.requestId)?.error ?? '',
+              reassignedTo: this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo,
+              routingMeta: this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta,
+              canOpenSession: (this.liveReq(job.requestId)?.sessionId ?? job.sessionId) !== undefined,
+              palette: this.palette,
+              lang: this.lang,
+              isDark: this.isDark,
+              onOpenSession: (): void => this.openJob(job),
+              onRetry: (): void => { void this.store.retryBotRequest(this.hostId, job.requestId).catch(() => {}); },
+              onCancel: (): void => { void this.store.cancelBotRequest(this.hostId, job.requestId).catch(() => {}); },
+            });
+
+            if ((this.liveReq(job.requestId)?.status ?? job.status) === 'delivered' &&
+              previewableDeliverables(this.jobDeliverables(job)).length > 0) {
+              PersonalAgentDeliverableCard({
+                store: this.store,
+                hostId: this.hostId,
+                botId: job.targetBotId ?? this.entry.botId,
+                botName: job.targetBotName ?? '',
+                isSelf: job.targetBotId === undefined || job.targetBotId === this.entry.botId,
+                isFailed: false,
+                title: job.title.length > 0 ? job.title : job.projectName,
+                summary: this.liveReq(job.requestId)?.summary ?? '',
+                tookMs: this.liveReq(job.requestId)?.workedMs ?? job.routingMeta?.tookMs,
+                deliverables: this.jobDeliverables(job),
+                suggestedReply: (this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta)?.suggestedReply ?? '',
+                replyTo: (this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta)?.replyTo ?? '',
+                palette: this.palette,
+                lang: this.lang,
+                isDark: this.isDark,
+                onOpenArtifact: (art: ArtifactSummary): void => this.onOpenArtifact(art),
+                onAskToRevise: (prompt: string): void => this.onAskToRevise(prompt),
+              });
+            }
+          }
+          .width('100%');
+        }, (job: BotReceiptJob): string =>
+          `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}:${this.liveReq(job.requestId)?.reassignedTo?.at ?? 0}:${this.jobDeliverables(job).length}`);
       }
       .width('100%');
+    } else {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          YuyuIcon({ icon: 'task-daily', iconSize: 14, tint: this.palette.primaryInk });
+          Text(this.entry.jobs.length === 1
+            ? botV2Strings(this.lang).dispatchedOneTask
+            : botV2Strings(this.lang).dispatchedManyTasks.replace('{n}', String(this.entry.jobs.length)))
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink2);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+
+        Column({ space: 6 }) {
+          ForEach(this.entry.jobs, (job: BotReceiptJob) => {
+            this.JobRow(job);
+          }, (job: BotReceiptJob): string => `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}`);
+        }
+        .width('100%');
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(this.palette.card)
+      .borderRadius(16)
+      .border({ width: 0.5, color: this.palette.line });
     }
-    .width('100%')
-    .padding(12)
-    .backgroundColor(this.palette.card)
-    .borderRadius(16)
-    .border({ width: 0.5, color: this.palette.line });
   }
 }
 
@@ -215,11 +287,22 @@ export struct BotDeliveryCard {
   @State actionError: string = '';
   onOpenSession: (fullSessionId: string) => void = () => {};
   onAnswered: () => void = () => {};
+  onOpenArtifact: (art: ArtifactSummary) => void = () => {};
+  onAskToRevise: (prompt: string) => void = () => {};
+
+  private liveReq(): BotRequest | undefined {
+    return this.store.botRequests.find((r: BotRequest): boolean =>
+      r.hostId === this.hostId && r.id === this.entry.requestId);
+  }
 
   private liveDelivery(): BotDelivery {
-    const live = this.store.botRequests.find((r: BotRequest): boolean =>
-      r.hostId === this.hostId && r.id === this.entry.requestId);
-    return live?.delivery ?? this.entry.delivery;
+    return this.liveReq()?.delivery ?? this.entry.delivery;
+  }
+
+  private attachedDeliverables(): BotDeliverable[] {
+    const live = deliverablesOfRequest(this.liveReq());
+    if (live.length > 0) return live;
+    return this.entry.deliverables ?? [];
   }
 
   private needsAttention(): boolean {
@@ -299,6 +382,28 @@ export struct BotDeliveryCard {
         reduceMotion: this.store.reduceMotion,
         onAction: (action: BotDeliveryAction): void => { void this.runAction(action); },
       });
+
+      if (this.store.hostSupportsPersonalAgent(this.hostId) &&
+        previewableDeliverables(this.attachedDeliverables()).length > 0) {
+        PersonalAgentDeliverableCard({
+          store: this.store,
+          hostId: this.hostId,
+          botId: this.entry.botId,
+          isSelf: this.store.personalBotIdForHost(this.hostId) === this.entry.botId,
+          isFailed: false,
+          title: this.entry.title.length > 0 ? this.entry.title : this.entry.projectName,
+          summary: this.liveDelivery().summary,
+          tookMs: this.liveReq()?.workedMs ?? this.entry.routingMeta?.tookMs,
+          deliverables: this.attachedDeliverables(),
+          suggestedReply: (this.liveReq()?.routingMeta ?? this.entry.routingMeta)?.suggestedReply ?? '',
+          replyTo: (this.liveReq()?.routingMeta ?? this.entry.routingMeta)?.replyTo ?? '',
+          palette: this.palette,
+          lang: this.lang,
+          isDark: this.isDark,
+          onOpenArtifact: (art: ArtifactSummary): void => this.onOpenArtifact(art),
+          onAskToRevise: (prompt: string): void => this.onAskToRevise(prompt),
+        });
+      }
     }
     .width('100%')
     .padding(13)

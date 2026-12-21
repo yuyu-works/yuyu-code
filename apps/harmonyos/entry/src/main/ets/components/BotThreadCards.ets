@@ -3,13 +3,17 @@
 
 import {
   botGrantDisplayName,
+  deliverablesOfHandoff,
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
+  previewableDeliverables,
 } from '@yuyu/kit';
 import type {
+  ArtifactSummary,
   BotChangeDecision,
   BotChangeEntry,
+  BotDeliverable,
   BotDispatchEntry,
   BotGrant,
   BotHandoffEntry,
@@ -28,6 +32,7 @@ import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { BotRequestStatusPill, BotSourceBadge } from './BotBadges';
 import { BotGrantLevelPill, BotSshLevelPill } from './BotV2Parts';
+import { PersonalAgentDeliverableCard, PersonalAgentReceiptRow } from './PersonalAgentCards';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { RequestWaitingFooter } from './RequestCardParts';
@@ -463,6 +468,8 @@ export struct BotHandoffRow {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenArtifact: (art: ArtifactSummary) => void = () => {};
+  onAskToRevise: (prompt: string) => void = () => {};
 
   private statusWord(): string {
     const s = botStrings(this.lang);
@@ -482,68 +489,145 @@ export struct BotHandoffRow {
     return this.entry.prompt;
   }
 
-  build() {
-    Row({ space: 8 }) {
-      if (this.store.botById(this.hostId, this.entry.botId) !== undefined) {
-        BotAvatarView({
-          avatar: this.store.botById(this.hostId, this.entry.botId)!.avatar,
-          avatarSize: 22,
-          fallbackName: this.entry.botName,
-          botHostId: this.hostId,
-          botId: this.entry.botId,
-          botUpdatedAt: this.store.botById(this.hostId, this.entry.botId)!.updatedAt,
-          customImageUrl: this.store.botAvatars[`${this.hostId}/${this.entry.botId}`] ?? '',
-          palette: this.palette,
-          isDark: this.isDark,
-          quiet: true,
-          reduceMotion: this.store.reduceMotion,
-        });
-      } else {
-        Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.ink2 });
-        }
-        .width(22)
-        .height(22)
-        .borderRadius(6)
-        .backgroundColor(this.palette.card);
-      }
+  private handoffRequestStatus(): BotRequestStatus {
+    if (this.entry.status === 'completed') return 'delivered';
+    if (this.entry.status === 'failed') return 'failed';
+    return 'running';
+  }
 
-      Column({ space: 1 }) {
-        Row({ space: 5 }) {
-          Text(this.entry.botName.length > 0 ? this.entry.botName : `@${this.entry.botHandle}`)
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.threadInk)
-            .maxLines(1);
-          if (this.entry.botHandle.length > 0) {
-            Text(`@${this.entry.botHandle}`)
+  private handoffDeliverables(): BotDeliverable[] {
+    const firstDispatch = this.entry.dispatches !== undefined && this.entry.dispatches.length > 0
+      ? this.entry.dispatches[0]
+      : undefined;
+    const req = firstDispatch !== undefined
+      ? this.store.botRequests.find((r: BotRequest): boolean => r.hostId === this.hostId && r.id === firstDispatch.requestId)
+      : undefined;
+    return deliverablesOfHandoff(this.entry, req);
+  }
+
+  private originBotId(): string {
+    return this.store.personalBotIdForHost(this.hostId) ?? this.entry.botId;
+  }
+
+  private shouldShowPersonalReceipt(): boolean {
+    return this.store.hostSupportsPersonalAgent(this.hostId);
+  }
+
+  build() {
+    if (this.shouldShowPersonalReceipt()) {
+      Column({ space: 8 }) {
+        PersonalAgentReceiptRow({
+          store: this.store,
+          hostId: this.hostId,
+          originBotId: this.originBotId(),
+          targetBotId: this.entry.botId,
+          targetBotName: this.entry.botName,
+          isSelfAssigned: false,
+          handoffId: this.entry.handoffId ?? this.entry.id,
+          jobTitle: (this.entry.title !== undefined && this.entry.title.length > 0)
+            ? this.entry.title
+            : this.entry.prompt,
+          status: this.handoffRequestStatus(),
+          errorReason: this.entry.status === 'failed' ? (this.entry.summary ?? '') : '',
+          reassignedTo: this.entry.reassignedTo,
+          routingMeta: this.entry.routingMeta,
+          canOpenSession: true,
+          palette: this.palette,
+          lang: this.lang,
+          isDark: this.isDark,
+          onOpenSession: (): void => this.onOpenBot(this.hostId, this.entry.botId),
+        });
+
+        if (this.entry.status === 'completed' &&
+          (previewableDeliverables(this.handoffDeliverables()).length > 0 ||
+            (this.entry.routingMeta?.suggestedReply ?? '').length > 0)) {
+          PersonalAgentDeliverableCard({
+            store: this.store,
+            hostId: this.hostId,
+            botId: this.entry.botId,
+            botName: this.entry.botName,
+            isSelf: false,
+            isFailed: false,
+            title: (this.entry.title !== undefined && this.entry.title.length > 0)
+              ? this.entry.title
+              : this.entry.botName,
+            summary: this.entry.summary ?? '',
+            tookMs: this.entry.routingMeta?.tookMs,
+            deliverables: this.handoffDeliverables(),
+            suggestedReply: this.entry.routingMeta?.suggestedReply ?? '',
+            replyTo: this.entry.routingMeta?.replyTo ?? '',
+            palette: this.palette,
+            lang: this.lang,
+            isDark: this.isDark,
+            onOpenArtifact: (art: ArtifactSummary): void => this.onOpenArtifact(art),
+            onAskToRevise: (prompt: string): void => this.onAskToRevise(prompt),
+          });
+        }
+      }
+      .width('100%');
+    } else {
+      Row({ space: 8 }) {
+        if (this.store.botById(this.hostId, this.entry.botId) !== undefined) {
+          BotAvatarView({
+            avatar: this.store.botById(this.hostId, this.entry.botId)!.avatar,
+            avatarSize: 22,
+            fallbackName: this.entry.botName,
+            botHostId: this.hostId,
+            botId: this.entry.botId,
+            botUpdatedAt: this.store.botById(this.hostId, this.entry.botId)!.updatedAt,
+            customImageUrl: this.store.botAvatars[`${this.hostId}/${this.entry.botId}`] ?? '',
+            palette: this.palette,
+            isDark: this.isDark,
+            quiet: true,
+            reduceMotion: this.store.reduceMotion,
+          });
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.ink2 });
+          }
+          .width(22)
+          .height(22)
+          .borderRadius(6)
+          .backgroundColor(this.palette.card);
+        }
+
+        Column({ space: 1 }) {
+          Row({ space: 5 }) {
+            Text(this.entry.botName.length > 0 ? this.entry.botName : `@${this.entry.botHandle}`)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.threadInk)
+              .maxLines(1);
+            if (this.entry.botHandle.length > 0) {
+              Text(`@${this.entry.botHandle}`)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontColor(this.palette.threadFaint)
+                .maxLines(1);
+            }
+            Text(this.statusWord())
               .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.threadFaint)
+              .fontColor(this.statusColor())
               .maxLines(1);
           }
-          Text(this.statusWord())
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.statusColor())
-            .maxLines(1);
+          if (this.preview().length > 0) {
+            Text(this.preview())
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.threadMuted)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
         }
-        if (this.preview().length > 0) {
-          Text(this.preview())
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.palette.threadMuted)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-        }
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start);
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
 
-      YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.threadFaint });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.threadFaint });
+      }
+      .width('100%')
+      .padding({ left: 11, right: 11, top: 8, bottom: 8 })
+      .backgroundColor(this.palette.subtle)
+      .borderRadius(12)
+      .onClick((): void => this.onOpenBot(this.hostId, this.entry.botId));
     }
-    .width('100%')
-    .padding({ left: 11, right: 11, top: 8, bottom: 8 })
-    .backgroundColor(this.palette.subtle)
-    .borderRadius(12)
-    .onClick((): void => this.onOpenBot(this.hostId, this.entry.botId));
   }
 }
 

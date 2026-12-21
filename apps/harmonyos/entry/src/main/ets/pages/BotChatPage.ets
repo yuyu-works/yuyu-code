@@ -61,6 +61,7 @@ import { BotPausedCallsSheet } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
 import { TurnDots } from '../components/TurnDots';
+import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { SessionDetailPage } from './SessionDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
@@ -265,6 +266,7 @@ export struct BotChatPage {
   private syncSessionAndVisibility(): void {
     const raw = this.rawSessionId();
     const fullId = this.resolvedFullSessionId();
+    const pendingSharedDraft = this.store.consumePendingBotDraft(this.hostId, this.botId);
     if (this.screenId.length > 0) {
       const tracked = raw.length > 0 ? raw : undefined;
       this.store.botAppear(this.hostId, this.screenId, this.botId, tracked);
@@ -281,10 +283,47 @@ export struct BotChatPage {
           this.store.setDraft(fullId, current.length > 0 ? `${current}\n${this.draftQuote}` : this.draftQuote);
         }
       }
-    } else if (this.draftQuote.length > 0 && this.appliedDraftQuote !== this.draftQuote) {
-      this.appliedDraftQuote = this.draftQuote;
-      this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${this.draftQuote}` : this.draftQuote;
+      if (pendingSharedDraft.length > 0) {
+        const current: string = this.store.activeSessionId === fullId ? this.store.activeDraft.text : '';
+        if (!current.includes(pendingSharedDraft)) {
+          this.store.setDraft(fullId, current.length > 0 ? `${current}\n${pendingSharedDraft}` : pendingSharedDraft);
+        }
+      }
+    } else {
+      if (this.draftQuote.length > 0 && this.appliedDraftQuote !== this.draftQuote) {
+        this.appliedDraftQuote = this.draftQuote;
+        this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${this.draftQuote}` : this.draftQuote;
+      }
+      if (pendingSharedDraft.length > 0 && !this.firstDraft.includes(pendingSharedDraft)) {
+        this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${pendingSharedDraft}` : pendingSharedDraft;
+      }
     }
+  }
+
+  private isPersonalAssistant(bot: BotView): boolean {
+    return this.store.isPersonalBot(bot);
+  }
+
+  private personalCopy(): YuyuPersonalAgentCopy {
+    return personalAgentCopy(this.lang());
+  }
+
+  private specialistPeers(bot: BotView): BotView[] {
+    return this.store.bots.filter((peer: BotView): boolean =>
+      peer.hostId === this.hostId &&
+      peer.id !== bot.id &&
+      !peer.paused &&
+      peer.collab?.isPrivate !== true &&
+      peer.collab?.acceptHandoffs !== false);
+  }
+
+  private personalStarters(): BotStarterSuggestion[] {
+    const c = this.personalCopy();
+    return [
+      { icon: 'chat', text: c.personalStarterPasteChat },
+      { icon: 'file', text: c.personalStarterSendFile },
+      { icon: 'clock', text: c.personalStarterCheckProgress },
+    ];
   }
 
   private effectiveAgentId(): string {
@@ -787,6 +826,15 @@ export struct BotChatPage {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1);
+            if (this.isPersonalAssistant(bot)) {
+              Text(this.personalCopy().assistantBadge)
+                .fontSize(scaledFont(10.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                .backgroundColor(this.palette.controlTint)
+                .borderRadius(999);
+            }
             YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
           }
           .alignItems(VerticalAlign.Center);
@@ -892,23 +940,87 @@ export struct BotChatPage {
           }
           .grayscale(bot.paused ? 0.85 : 0);
 
-          Text(bot.name)
-            .fontSize(scaledFont(20, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .margin({ top: 12 });
+          Row({ space: 6 }) {
+            Text(bot.name)
+              .fontSize(scaledFont(20, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            if (this.isPersonalAssistant(bot)) {
+              Text(this.personalCopy().assistantBadge)
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                .backgroundColor(this.palette.controlTint)
+                .borderRadius(999);
+            }
+          }
+          .alignItems(VerticalAlign.Center)
+          .margin({ top: 12 });
 
-          Text(botV2Strings(this.lang()).blankChatCleanContext.replace('{name}', bot.name))
+          Text(this.isPersonalAssistant(bot)
+            ? this.personalCopy().personalEmptyHeadline
+            : botV2Strings(this.lang()).blankChatCleanContext.replace('{name}', bot.name))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .textAlign(TextAlign.Center)
-            .constraintSize({ maxWidth: 300 })
+            .constraintSize({ maxWidth: 310 })
             .margin({ top: 6 });
+
+          if (this.isPersonalAssistant(bot)) {
+            if (this.specialistPeers(bot).length > 0) {
+              Column({ space: 8 }) {
+                Text(`${this.personalCopy().personalEmptyDelegatesPrefix}…`)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
+                  ForEach(this.specialistPeers(bot).slice(0, 6), (peer: BotView) => {
+                    Row({ space: 5 }) {
+                      BotAvatarView({
+                        avatar: peer.avatar,
+                        avatarSize: 16,
+                        fallbackName: peer.name,
+                        botHostId: peer.hostId,
+                        botId: peer.id,
+                        botUpdatedAt: peer.updatedAt,
+                        customImageUrl: this.store.botAvatars[`${peer.hostId}/${peer.id}`] ?? '',
+                        palette: this.palette,
+                        isDark: this.isDark,
+                        quiet: true,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                      Text(peer.name)
+                        .fontSize(scaledFont(12, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink2)
+                        .maxLines(1);
+                    }
+                    .padding({ left: 7, right: 9, top: 4, bottom: 4 })
+                    .margin({ right: 6, bottom: 6 })
+                    .borderRadius(999)
+                    .backgroundColor(this.palette.subtle)
+                    .border({ width: 0.5, color: this.palette.line });
+                  }, (p: BotView): string => p.id);
+                }
+                .width('100%');
+              }
+              .width('100%')
+              .padding({ left: 22, right: 22, top: 12 });
+            } else {
+              Text(this.personalCopy().personalEmptyNoOtherBots)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .textAlign(TextAlign.Center)
+                .constraintSize({ maxWidth: 300 })
+                .margin({ top: 8 });
+            }
+          }
 
           Column({ space: 7 }) {
             ForEach(
-              botStarterSuggestions(bot, this.hostName(), botActiveChannels(bot, this.store.botChannels), this.lang()),
-              (item: BotStarterSuggestion) => {
+              this.isPersonalAssistant(bot)
+                ? this.personalStarters()
+                : botStarterSuggestions(bot, this.hostName(), botActiveChannels(bot, this.store.botChannels), this.lang()),
+              (item: BotStarterSuggestion, idx: number) => {
                 Row({ space: 9 }) {
                   YuyuIcon({ icon: item.icon, iconSize: 15, tint: this.palette.ink3 });
                   Text(item.text)
@@ -924,7 +1036,10 @@ export struct BotChatPage {
                 .borderRadius(14)
                 .opacity(!this.sendingFirst && this.hostConnected() && !bot.paused ? 1 : 0.45)
                 .onClick((): void => {
-                  if (!this.sendingFirst && this.hostConnected() && !bot.paused) {
+                  if (this.sendingFirst || !this.hostConnected() || bot.paused) return;
+                  if (this.isPersonalAssistant(bot) && idx < 2) {
+                    this.firstDraft = `${item.text}\n`;
+                  } else {
                     void this.sendFirstMessage(item.text);
                   }
                 });
@@ -1043,7 +1158,9 @@ export struct BotChatPage {
           }
 
           TextArea({
-            placeholder: botV2Strings(this.lang()).botChatPlaceholder.replace('{name}', bot.name),
+            placeholder: this.isPersonalAssistant(bot)
+              ? this.personalCopy().personalComposerPlaceholder
+              : botV2Strings(this.lang()).botChatPlaceholder.replace('{name}', bot.name),
             text: this.firstDraft,
           })
             .fontSize(scaledFont(15, this.store.textSizeIndex))
@@ -1328,6 +1445,28 @@ export struct BotChatPage {
                   onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
                     this.onOpenBotChat(hId, bId, cId, quote),
                   onOpenUsage: (hId: string): void => this.onOpenUsage(hId),
+                  onAskToRevise: (prompt: string): void => {
+                    const sid = this.resolvedFullSessionId();
+                    if (sid.length > 0) {
+                      this.store.setDraft(sid, prompt);
+                      try {
+                        this.getUIContext().getFocusController().requestFocus('session-reply');
+                      } catch { /* ignore */ }
+                    }
+                  },
+                  onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+                    if (hId === this.hostId && bId === this.botId) {
+                      const sid = this.resolvedFullSessionId();
+                      if (sid.length > 0) {
+                        this.store.setDraft(sid, prompt);
+                      } else {
+                        this.firstDraft = prompt;
+                      }
+                    } else {
+                      this.store.setPendingBotDraft(hId, bId, prompt);
+                      this.onOpenBotChat(hId, bId, 'main', prompt);
+                    }
+                  },
                 });
               }
               .width('100%')

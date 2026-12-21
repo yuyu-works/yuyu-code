@@ -68,8 +68,12 @@ import {
   BotMemoryProposal,
   BotNewChatResult,
   BotPairingCode,
+  BotPersonalState,
+  BotReassignParams,
+  BotReassignResult,
   BotRequest,
   BotRoutineSummary,
+  BotRoutingMode,
   BotScreens,
   BotSendMainResult,
   BotShowTransport,
@@ -86,11 +90,14 @@ import {
   BotWorkspaceFileContent,
   BotWorkspaceList,
   defaultBotChat,
+  deliverablesOfRequest,
   emptyBotSpaceList,
   emptySshVaultSnapshot,
+  enqueueOfflineShare,
   findBotWorkRequest,
   hostBotsShowOrigamiSupport,
   hostSupportsOrigamiBotAvatars,
+  isBotPersonalAgent,
   isInvalidBotAvatarError,
   isUnknownMethodError,
   ManagedSshServer,
@@ -105,8 +112,17 @@ import {
   MemoryProvidersConfig,
   MemoryScope,
   MEMORY_QUERY_DEFAULT_LIMIT,
+  pendingOfflineSharesForHost,
+  PERSONAL_AGENT_V1_FEATURE,
+  primaryArtifactDeliverable,
+  primaryFileDeliverable,
+  PushPrimaryDeliverable,
+  QueuedBotShare,
+  removeOfflineShare,
   resolveBotWorkApprovalRoute,
+  SharedItemKind,
   shouldFallbackFromBotWorkDirectError,
+  shouldSuppressBotWorkCompletionNotification,
   SshAccessDecision,
   SshAccessLease,
   SshExecDecision,
@@ -115,6 +131,7 @@ import {
   SshVaultSnapshot,
   sshLeaseIsActive,
   threadHasGrantedSshLease,
+  updateOfflineShareStatus,
   wireBotAvatarForHost,
   withBotUnread,
   buildHarmonyHello,
@@ -605,6 +622,12 @@ import { withSessionChanges, withThread } from './SessionUpdates';
 import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
 import type { HeldMessage, SessionDraft } from './DraftStore';
+import {
+  cleanupStagedShareFiles,
+  readOfflineShares,
+  writeOfflineShares,
+} from './OfflineShareStore';
+import { parsePushTurnEndedPersonalMeta } from './BotProtocol';
 import type { OptimisticReceipt } from './OptimisticSend';
 import type { DeviceCache } from './DeviceCache';
 import {
@@ -676,6 +699,12 @@ export interface AppTurnCompletedEvent {
   sessionOrigin?: string;
   parentId?: string;
   routineId?: string;
+  botId?: string;
+  botName?: string;
+  requestId?: string;
+  deliverableCount?: number;
+  primaryDeliverable?: PushPrimaryDeliverable;
+  supportsPersonalAgent?: boolean;
 }
 
 interface QueueTextPart {
@@ -899,6 +928,14 @@ export class AppStore {
   botChannels: BotChannelView[] = [];
   botSessions: SessionSummary[] = [];
   botTargetsByHost: Record<string, BotHostTarget[]> = {};
+  personalBotIdByHost: Record<string, string | null> = {};
+  personalRoutingModeByHost: Record<string, BotRoutingMode> = {};
+  personalAgentSupportedByHost: Record<string, boolean> = {};
+  personalAgentRevision: number = 0;
+  offlineBotShares: QueuedBotShare[] = [];
+  private pendingBotDraftByKey: Map<string, string> = new Map();
+  private notifiedBotRequestIds: Set<string> = new Set();
+  private flushingOfflineShareHosts: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
   sshLeasesByHost: Record<string, SshAccessLease[]> = {};
   private sshLeasesLoadedHosts: Set<string> = new Set();
@@ -3479,6 +3516,7 @@ export class AppStore {
         terminalAllowed: row.terminalAllowed,
         pushSupported: row.pushSupported,
         loadSupported: row.loadSupported,
+        personalAgentSupported: row.personalAgentSupported,
         cloudEnabled: row.cloudEnabled,
         pairedAt: row.pairedAt,
       };
@@ -3717,7 +3755,8 @@ export class AppStore {
         activeSessions: row.activeSessions, needsYouCount: row.needsYouCount,
         cpuPercent: row.cpuPercent, memoryPercent: row.memoryPercent,
         terminalAllowed: row.terminalAllowed, pushSupported: row.pushSupported,
-        loadSupported: row.loadSupported, cloudEnabled: enabled,
+        loadSupported: row.loadSupported, personalAgentSupported: row.personalAgentSupported,
+        cloudEnabled: enabled,
         pairedAt: row.pairedAt, restoredAt: row.restoredAt,
       };
     });
@@ -4159,6 +4198,10 @@ export class AppStore {
   private removeBotLocal(hostId: string, botId: string): void {
     this.bots = this.bots.filter((b: BotView): boolean => !(b.hostId === hostId && b.id === botId));
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && r.botId === botId));
+    if (this.personalBotIdByHost[hostId] === botId) {
+      this.personalBotIdByHost = recordSet(this.personalBotIdByHost, hostId, null);
+      this.personalAgentRevision++;
+    }
     const avatarKey = `${hostId}/${botId}`;
     this.botMemoryProposalsByKey = recordDropKey(this.botMemoryProposalsByKey, avatarKey);
     if (this.botAvatars[avatarKey] !== undefined) {
@@ -4173,9 +4216,316 @@ export class AppStore {
   }
 
   private upsertBotRequest(req: BotRequest): void {
+    const prev = this.botRequests.find((r: BotRequest): boolean => r.hostId === req.hostId && r.id === req.id);
     const filtered = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === req.hostId && r.id === req.id));
     this.botRequests = filtered.concat([req]).sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+    this.maybeNotifyBotRequestDelivered(prev, req);
     this.saveListsToCache(req.hostId);
+  }
+
+  private maybeNotifyBotRequestDelivered(prev: BotRequest | undefined, req: BotRequest): void {
+    const hook = this.onTurnCompleted;
+    if (hook === null) return;
+    if (!this.hostSupportsPersonalAgent(req.hostId)) return;
+    const becameDone = req.status === 'delivered' && prev !== undefined && prev.status !== 'delivered';
+    if (!becameDone) return;
+    const deliverables = deliverablesOfRequest(req);
+    if (deliverables.length === 0) return;
+    const dedupKey = `${req.hostId}/${req.id}`;
+    if (this.notifiedBotRequestIds.has(dedupKey)) return;
+    this.notifiedBotRequestIds.add(dedupKey);
+    if (this.notifiedBotRequestIds.size > 200) {
+      const first = Array.from(this.notifiedBotRequestIds)[0];
+      this.notifiedBotRequestIds.delete(first);
+    }
+    const bot = this.botById(req.hostId, req.botId);
+    const hostName = this.hostById(req.hostId)?.name ?? req.hostId;
+    const primaryArt = primaryArtifactDeliverable(deliverables);
+    const primaryFile = primaryFileDeliverable(deliverables);
+    let primaryDeliverable: PushPrimaryDeliverable | undefined;
+    if (primaryArt !== undefined) {
+      primaryDeliverable = {
+        kind: 'artifact',
+        title: primaryArt.title,
+        artifactId: primaryArt.artifactId,
+        artifactType: primaryArt.artifactType,
+        version: primaryArt.version,
+        hostId: primaryArt.hostId,
+        projectPath: primaryArt.projectPath,
+      };
+    } else if (primaryFile !== undefined) {
+      primaryDeliverable = {
+        kind: 'file',
+        title: primaryFile.name,
+        relativePath: primaryFile.relativePath,
+        mimeType: primaryFile.mimeType,
+        hostId: primaryFile.hostId,
+      };
+    }
+    const mainSessionId = bot?.mainSessionId !== undefined && bot.mainSessionId.length > 0
+      ? `${req.hostId}/${bot.mainSessionId}`
+      : (req.sessionId !== undefined && req.sessionId.length > 0 ? `${req.hostId}/${req.sessionId}` : '');
+    hook({
+      hostId: req.hostId,
+      hostName,
+      sessionId: mainSessionId,
+      sessionTitle: req.title.length > 0 ? req.title : (bot?.name ?? hostName),
+      summaryText: req.summary ?? '',
+      isError: false,
+      isBot: true,
+      sessionOrigin: 'bot_main',
+      botId: req.botId,
+      botName: bot?.name,
+      requestId: req.id,
+      deliverableCount: deliverables.length,
+      primaryDeliverable,
+      supportsPersonalAgent: true,
+    }, this.foreground, this.activeSessionId);
+  }
+
+  hostSupportsPersonalAgent(hostId: string): boolean {
+    const link = this.connections.get(hostId);
+    if (this.hostOnline(hostId) && link !== undefined) {
+      return link.personalAgentSupported;
+    }
+    return this.personalAgentSupportedByHost[hostId] === true;
+  }
+
+  anyHostSupportsPersonalAgent(): boolean {
+    for (let i = 0; i < this.hosts.length; i++) {
+      if (this.hostSupportsPersonalAgent(this.hosts[i].id)) return true;
+    }
+    return false;
+  }
+
+  personalBotIdForHost(hostId: string): string | null {
+    if (!this.hostSupportsPersonalAgent(hostId)) return null;
+    return this.personalBotIdByHost[hostId] ?? null;
+  }
+
+  isPersonalBot(bot: BotView): boolean {
+    return isBotPersonalAgent(
+      bot,
+      this.personalBotIdByHost[bot.hostId] ?? null,
+      this.hostSupportsPersonalAgent(bot.hostId),
+    );
+  }
+
+  personalBotIdMap(): Map<string, string | null> {
+    const out = new Map<string, string | null>();
+    for (const hostId of Object.keys(this.personalBotIdByHost)) {
+      out.set(hostId, this.personalBotIdByHost[hostId]);
+    }
+    return out;
+  }
+
+  personalAgentSupportedHostSet(): Set<string> {
+    const out = new Set<string>();
+    for (let i = 0; i < this.hosts.length; i++) {
+      if (this.hostSupportsPersonalAgent(this.hosts[i].id)) {
+        out.add(this.hosts[i].id);
+      }
+    }
+    return out;
+  }
+
+  onlineHostSet(): Set<string> {
+    const out = new Set<string>();
+    for (let i = 0; i < this.hosts.length; i++) {
+      if (this.isHostConnected(this.hosts[i].id)) {
+        out.add(this.hosts[i].id);
+      }
+    }
+    return out;
+  }
+
+  private applyPersonalState(hostId: string, state: BotPersonalState): void {
+    this.personalBotIdByHost = recordSet(this.personalBotIdByHost, hostId, state.personalBotId);
+    this.personalRoutingModeByHost = recordSet(this.personalRoutingModeByHost, hostId, state.routingMode);
+    this.personalAgentRevision++;
+    this.saveListsToCache(hostId);
+  }
+
+  setPendingBotDraft(hostId: string, botId: string, text: string): void {
+    const key = `${hostId}/${botId}`;
+    const clean = text.trim();
+    if (clean.length === 0) {
+      this.pendingBotDraftByKey.delete(key);
+    } else {
+      this.pendingBotDraftByKey.set(key, clean);
+    }
+  }
+
+  consumePendingBotDraft(hostId: string, botId: string): string {
+    const key = `${hostId}/${botId}`;
+    const text = this.pendingBotDraftByKey.get(key) ?? '';
+    if (text.length > 0) this.pendingBotDraftByKey.delete(key);
+    return text;
+  }
+
+  loadOfflineBotShares(): void {
+    this.offlineBotShares = readOfflineShares();
+  }
+
+  enqueueOfflineBotShare(item: QueuedBotShare): void {
+    this.offlineBotShares = enqueueOfflineShare(this.offlineBotShares, item, Date.now());
+    void writeOfflineShares(this.offlineBotShares);
+  }
+
+  cancelOfflineBotShare(shareId: string): void {
+    const target = this.offlineBotShares.find((item: QueuedBotShare): boolean => item.id === shareId);
+    if (target !== undefined) {
+      cleanupStagedShareFiles(target.fileUris);
+    }
+    this.offlineBotShares = removeOfflineShare(this.offlineBotShares, shareId);
+    void writeOfflineShares(this.offlineBotShares);
+  }
+
+  async retryOfflineBotShare(shareId: string): Promise<void> {
+    const target = this.offlineBotShares.find((item: QueuedBotShare): boolean => item.id === shareId);
+    if (target === undefined) return;
+    this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, shareId, 'waiting_host', undefined);
+    void writeOfflineShares(this.offlineBotShares);
+    await this.flushOfflineBotShares(target.hostId);
+  }
+
+  async flushOfflineBotShares(hostId: string): Promise<void> {
+    if (!this.hostOnline(hostId) || this.flushingOfflineShareHosts.has(hostId)) return;
+    const due = pendingOfflineSharesForHost(this.offlineBotShares, hostId, Date.now());
+    if (due.length === 0) return;
+    this.flushingOfflineShareHosts.add(hostId);
+    try {
+      for (let i = 0; i < due.length; i++) {
+        const item = due[i];
+        if (!this.hostOnline(hostId)) break;
+        this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, item.id, 'sending', undefined);
+        try {
+          await this.sendSharedToBot(
+            item.hostId,
+            item.botId,
+            item.promptText,
+            item.fileUris,
+            item.fileNames,
+            item.fileKinds,
+          );
+          cleanupStagedShareFiles(item.fileUris);
+          this.offlineBotShares = removeOfflineShare(this.offlineBotShares, item.id);
+          void writeOfflineShares(this.offlineBotShares);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, item.id, 'failed', msg);
+          void writeOfflineShares(this.offlineBotShares);
+        }
+      }
+    } finally {
+      this.flushingOfflineShareHosts.delete(hostId);
+    }
+  }
+
+  async uploadSharedFiles(
+    hostId: string,
+    fileUris: ReadonlyArray<string>,
+    fileNames: ReadonlyArray<string>,
+    fileKinds: ReadonlyArray<SharedItemKind>,
+  ): Promise<AttachmentRecord[]> {
+    const records: AttachmentRecord[] = [];
+    if (fileUris.length === 0) return records;
+    if (!this.canUpload(hostId)) {
+      throw new Error('This computer does not support file uploads.');
+    }
+    const client = this.clientFor(hostId);
+    for (let i = 0; i < fileUris.length; i++) {
+      const uri = fileUris[i];
+      if (uri.length === 0) continue;
+      const isImage = fileKinds[i] === 'image';
+      const prepared = await prepareAttachment(uri, isImage ? 'photos' : 'files');
+      const fallbackName = attachmentName(uri);
+      const name = (fileNames[i] !== undefined && fileNames[i].length > 0) ? fileNames[i] : fallbackName;
+      const uploaded = await client.call(
+        client.wire.addAttachment(name, prepared.mimeType, prepared.thumb),
+        prepared.bytes,
+      );
+      if (uploaded.attachment !== undefined) {
+        records.push(uploaded.attachment);
+      }
+    }
+    return records;
+  }
+
+  async sendSharedToBot(
+    hostId: string,
+    botId: string,
+    promptText: string,
+    fileUris: ReadonlyArray<string>,
+    fileNames: ReadonlyArray<string>,
+    fileKinds: ReadonlyArray<SharedItemKind>,
+  ): Promise<BotSendMainResult> {
+    const bot = this.botById(hostId, botId);
+    const records = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
+    const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
+    if (bot !== undefined && bot.chats !== undefined && bot.chats.length > 0 && defaultChat !== undefined) {
+      return await this.sendBotChat(hostId, botId, defaultChat.id, promptText, records);
+    }
+    return await this.sendBotMain(hostId, botId, promptText, records);
+  }
+
+  async saveSharedToBotDraft(
+    hostId: string,
+    botId: string,
+    promptText: string,
+    fileUris: ReadonlyArray<string>,
+    fileNames: ReadonlyArray<string>,
+    fileKinds: ReadonlyArray<SharedItemKind>,
+  ): Promise<string> {
+    const bot = this.botById(hostId, botId);
+    const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
+    const rawSessionId = defaultChat?.sessionId ?? bot?.mainSessionId ?? '';
+    if (rawSessionId.length > 0) {
+      const fullId = `${hostId}/${rawSessionId}`;
+      const existing = this.loadDraft(fullId);
+      const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
+        ? `${existing.text}\n\n${promptText}`
+        : (promptText.trim().length > 0 ? promptText : existing.text);
+      let attachments = existing.attachments ?? [];
+      if (fileUris.length > 0 && this.hostOnline(hostId) && this.canUpload(hostId)) {
+        const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
+        attachments = attachments.concat(uploaded);
+      }
+      this.updateDraft(fullId, withSessionChanges(existing, {
+        text: nextText,
+        attachments,
+        attachmentHost: attachments.length > 0 ? hostId : existing.attachmentHost,
+      }));
+      this.scheduleDraftWrite(fullId);
+      return fullId;
+    }
+    this.setPendingBotDraft(hostId, botId, promptText);
+    return '';
+  }
+
+  async saveSharedToSessionDraft(
+    fullSessionId: string,
+    promptText: string,
+    fileUris: ReadonlyArray<string>,
+    fileNames: ReadonlyArray<string>,
+    fileKinds: ReadonlyArray<SharedItemKind>,
+  ): Promise<void> {
+    const hostId = fullSessionId.split('/')[0];
+    const existing = this.loadDraft(fullSessionId);
+    const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
+      ? `${existing.text}\n\n${promptText}`
+      : (promptText.trim().length > 0 ? promptText : existing.text);
+    let attachments = existing.attachments ?? [];
+    if (fileUris.length > 0 && this.hostOnline(hostId) && this.canUpload(hostId)) {
+      const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
+      attachments = attachments.concat(uploaded);
+    }
+    this.updateDraft(fullSessionId, withSessionChanges(existing, {
+      text: nextText,
+      attachments,
+      attachmentHost: attachments.length > 0 ? hostId : existing.attachmentHost,
+    }));
+    this.scheduleDraftWrite(fullSessionId);
   }
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {
@@ -4220,6 +4570,15 @@ export class AppStore {
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
             this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== id).concat(list.channels);
+            if (list.personalBotId !== undefined) {
+              this.personalBotIdByHost = recordSet(this.personalBotIdByHost, id, list.personalBotId);
+            } else if (!this.hostSupportsPersonalAgent(id)) {
+              this.personalBotIdByHost = recordSet(this.personalBotIdByHost, id, null);
+            }
+            if (list.routingMode !== undefined) {
+              this.personalRoutingModeByHost = recordSet(this.personalRoutingModeByHost, id, list.routingMode);
+            }
+            this.personalAgentRevision++;
             this.botAvatarImages?.retryHost(id);
             const liveBotIds = new Set<string>();
             const liveImageBotIds: string[] = [];
@@ -4374,6 +4733,7 @@ export class AppStore {
       roleMarkdown: draft.roleMarkdown,
       createdBy: draft.createdBy,
       chatLevel: draft.chatLevel,
+      routing: draft.routing,
     };
   }
 
@@ -4403,6 +4763,8 @@ export class AppStore {
       chatLevel: changes.chatLevel,
       notify: changes.notify,
       collab: changes.collab,
+      routing: changes.routing,
+      clearRouting: changes.clearRouting,
     };
   }
 
@@ -4483,6 +4845,29 @@ export class AppStore {
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     this.upsertBot(res.botChanged);
     return res.botChanged;
+  }
+
+  async setPersonalBot(
+    hostId: string,
+    botId: string | null,
+    routingMode?: BotRoutingMode,
+  ): Promise<BotPersonalState> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.setPersonalBot(botId, routingMode));
+    if (res.botPersonalState === undefined) throw new Error('Missing personal agent state');
+    this.applyPersonalState(hostId, res.botPersonalState);
+    return res.botPersonalState;
+  }
+
+  async reassignBotJob(hostId: string, params: BotReassignParams): Promise<BotReassignResult> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.reassignBot(params));
+    if (res.botReassignResult === undefined) throw new Error('Missing reassign response');
+    if (res.botReassignResult.request !== undefined) {
+      this.upsertBotRequest(res.botReassignResult.request);
+    }
+    void this.refreshBots(hostId);
+    return res.botReassignResult;
   }
 
   async dispatchBot(hostId: string, params: BotDispatchParams): Promise<BotRequest> {
@@ -7044,6 +7429,9 @@ export class AppStore {
       bots: this.bots.filter((b: BotView): boolean => b.hostId === hostId),
       botRequests: this.botRequests.filter((r: BotRequest): boolean => r.hostId === hostId),
       botChannels: this.botChannels.filter((c: BotChannelView): boolean => c.hostId === hostId),
+      personalBotId: this.personalBotIdByHost[hostId] ?? null,
+      personalRoutingMode: this.personalRoutingModeByHost[hostId],
+      personalAgentSupported: this.hostSupportsPersonalAgent(hostId),
     }));
   }
 
@@ -7118,6 +7506,7 @@ export class AppStore {
     }
     if (update.botChanged !== undefined) this.upsertBot(update.botChanged);
     if (update.botRemovedId !== undefined) this.removeBotLocal(hostId, update.botRemovedId);
+    if (update.botPersonalState !== undefined) this.applyPersonalState(hostId, update.botPersonalState);
     if (update.botRequest !== undefined) this.upsertBotRequest(update.botRequest);
     if (update.botRequests !== undefined) this.upsertBotRequests(hostId, update.botRequests);
     if (update.botMemoryProposals !== undefined) {
@@ -7322,6 +7711,7 @@ export class AppStore {
               terminalAllowed: allowedVal,
               pushSupported: h.pushSupported,
               loadSupported: h.loadSupported,
+              personalAgentSupported: h.personalAgentSupported,
               cloudEnabled: h.cloudEnabled,
               relayPreference: h.relayPreference,
               relayOrigin: h.relayOrigin,
@@ -7342,6 +7732,38 @@ export class AppStore {
             registerSwarmFullSnapshot(rawSid, swSnap);
             registerSwarmFullSnapshot(`${hostId}/${rawSid}`, swSnap);
             this.swarmRevision++;
+          }
+        }
+      }
+      if (ev.type === 'host:attention') {
+        const rawObj = ev.raw as Record<string, Object | null | undefined> | null | undefined;
+        if (rawObj !== null && rawObj !== undefined && rawObj['kind'] === 'turn-ended') {
+          const personalMeta = parsePushTurnEndedPersonalMeta(rawObj);
+          if (personalMeta !== undefined && (personalMeta.botId !== undefined || personalMeta.primaryDeliverable !== undefined)) {
+            const hook = this.onTurnCompleted;
+            const dedupKey = personalMeta.requestId !== undefined ? `${hostId}/${personalMeta.requestId}` : '';
+            if (hook !== null && (dedupKey.length === 0 || !this.notifiedBotRequestIds.has(dedupKey))) {
+              if (dedupKey.length > 0) this.notifiedBotRequestIds.add(dedupKey);
+              const rawSid = typeof rawObj['sessionId'] === 'string' ? (rawObj['sessionId'] as string) : '';
+              const titleText = typeof rawObj['title'] === 'string' ? (rawObj['title'] as string) : '';
+              const bodyText = typeof rawObj['body'] === 'string' ? (rawObj['body'] as string) : '';
+              hook({
+                hostId,
+                hostName: this.hostById(hostId)?.name ?? hostId,
+                sessionId: rawSid.length > 0 ? `${hostId}/${rawSid}` : '',
+                sessionTitle: titleText,
+                summaryText: bodyText,
+                isError: rawObj['isError'] === true,
+                isBot: true,
+                sessionOrigin: 'bot_main',
+                botId: personalMeta.botId,
+                botName: personalMeta.botName,
+                requestId: personalMeta.requestId,
+                deliverableCount: personalMeta.deliverableCount,
+                primaryDeliverable: personalMeta.primaryDeliverable,
+                supportsPersonalAgent: this.hostSupportsPersonalAgent(hostId),
+              }, this.foreground, this.activeSessionId);
+            }
           }
         }
       }
@@ -7442,9 +7864,42 @@ export class AppStore {
       if (next.phase !== 'idle' && next.phase !== 'error') continue;
       if (next.lastTurnReason === 'cancelled' || next.lastTurnReason === 'stopped') continue;
       const isError = next.phase === 'error' || next.lastTurnReason === 'error';
+      const supportsPersonal = this.hostSupportsPersonalAgent(hostId);
+      if (shouldSuppressBotWorkCompletionNotification(next.origin, supportsPersonal, isError)) {
+        continue;
+      }
       const isSubtask = next.origin === 'subagent' || next.origin === 'task' || next.origin === 'routine' ||
         next.origin === 'bot_work' || (next.parentId !== undefined && next.parentId.length > 0);
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
+      const botId = next.bot?.botId;
+      const botView = botId !== undefined ? this.botById(hostId, botId) : undefined;
+      const latestReq = botId !== undefined
+        ? this.requestsForBot(hostId, botId).find((r: BotRequest): boolean =>
+          r.status === 'delivered' && deliverablesOfRequest(r).length > 0)
+        : undefined;
+      const reqDeliverables = deliverablesOfRequest(latestReq);
+      const primaryArt = primaryArtifactDeliverable(reqDeliverables);
+      const primaryFile = primaryFileDeliverable(reqDeliverables);
+      let primaryDeliverable: PushPrimaryDeliverable | undefined;
+      if (primaryArt !== undefined) {
+        primaryDeliverable = {
+          kind: 'artifact',
+          title: primaryArt.title,
+          artifactId: primaryArt.artifactId,
+          artifactType: primaryArt.artifactType,
+          version: primaryArt.version,
+          hostId: primaryArt.hostId,
+          projectPath: primaryArt.projectPath,
+        };
+      } else if (primaryFile !== undefined) {
+        primaryDeliverable = {
+          kind: 'file',
+          title: primaryFile.name,
+          relativePath: primaryFile.relativePath,
+          mimeType: primaryFile.mimeType,
+          hostId: primaryFile.hostId,
+        };
+      }
       hook({
         hostId,
         hostName,
@@ -7459,6 +7914,12 @@ export class AppStore {
         sessionOrigin: next.origin,
         parentId: next.parentId,
         routineId: next.routine?.routineId,
+        botId,
+        botName: next.bot?.botName ?? botView?.name,
+        requestId: next.bot?.requestId ?? latestReq?.id,
+        deliverableCount: reqDeliverables.length > 0 ? reqDeliverables.length : undefined,
+        primaryDeliverable,
+        supportsPersonalAgent: supportsPersonal,
       }, this.foreground, this.activeSessionId);
     }
   }
@@ -8899,6 +9360,9 @@ export class AppStore {
       terminalAllowed: link?.terminalAllowed === true,
       pushSupported: link?.pushSupported === true,
       loadSupported: link?.loadSupported === true,
+      personalAgentSupported: link !== undefined && signal === 'connected'
+        ? link.personalAgentSupported
+        : this.personalAgentSupportedByHost[host.id] === true,
       cloudEnabled: this.cloudEnabledByHost[host.id] ?? previous?.cloudEnabled ?? true,
       relayPreference: host.relayPreference ?? 'follow',
     };
@@ -9109,7 +9573,7 @@ export class AppStore {
       account: accountSession.state.reading?.account.id,
       getAccount: (): string | undefined => accountSession.state.status === 'signedIn'
         ? accountSession.state.reading?.account.id : undefined,
-      features: [RELAY_REGIONS_FEATURE],
+      features: [RELAY_REGIONS_FEATURE, PERSONAL_AGENT_V1_FEATURE],
       getRelayToken: async (refused?: string): Promise<string | null> =>
         (await accountSession.relayToken(refused ?? ''))?.token ?? null,
       getMainRelayToken: (refused?: string): Promise<string | null> =>
@@ -9151,6 +9615,18 @@ export class AppStore {
       this.clearLegacyBotAvatarHost(host.id);
     }
     this.savedHosts.set(host.id, host);
+    const liveLink = this.connections.get(host.id);
+    if (liveLink !== undefined) {
+      this.personalAgentSupportedByHost = recordSet(
+        this.personalAgentSupportedByHost,
+        host.id,
+        liveLink.personalAgentSupported,
+      );
+      if (!liveLink.personalAgentSupported) {
+        this.personalBotIdByHost = recordSet(this.personalBotIdByHost, host.id, null);
+      }
+      this.personalAgentRevision++;
+    }
     if (deviceId.length > 0) {
       this.hostDeviceIds.set(host.id, deviceId);
     }
@@ -9200,6 +9676,7 @@ export class AppStore {
     void this.refreshRoutines(host.id);
     void this.refreshWorkflows(host.id);
     void this.refreshBots(host.id);
+    void this.flushOfflineBotShares(host.id);
     void this.refreshSshServers(host.id);
     this.agentInboxUnsupportedHosts.delete(host.id);
     void this.refreshAgentInbox(host.id);
@@ -9272,6 +9749,19 @@ export class AppStore {
     }
     if (cached.botChannels && !this.botChannels.some((c: BotChannelView): boolean => c.hostId === hostId)) {
       this.botChannels = this.botChannels.concat(cached.botChannels);
+    }
+    if (cached.personalAgentSupported !== undefined && this.personalAgentSupportedByHost[hostId] === undefined) {
+      this.personalAgentSupportedByHost = recordSet(
+        this.personalAgentSupportedByHost,
+        hostId,
+        cached.personalAgentSupported,
+      );
+    }
+    if (cached.personalBotId !== undefined && this.personalBotIdByHost[hostId] === undefined) {
+      this.personalBotIdByHost = recordSet(this.personalBotIdByHost, hostId, cached.personalBotId);
+    }
+    if (cached.personalRoutingMode !== undefined && this.personalRoutingModeByHost[hostId] === undefined) {
+      this.personalRoutingModeByHost = recordSet(this.personalRoutingModeByHost, hostId, cached.personalRoutingMode);
     }
     this.syncSelection();
   }
@@ -9642,6 +10132,17 @@ export class AppStore {
     this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId);
     this.botSessions = this.botSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
     this.botTargetsByHost = recordDropKey(this.botTargetsByHost, hostId);
+    this.personalBotIdByHost = recordDropKey(this.personalBotIdByHost, hostId);
+    this.personalRoutingModeByHost = recordDropKey(this.personalRoutingModeByHost, hostId);
+    this.personalAgentSupportedByHost = recordDropKey(this.personalAgentSupportedByHost, hostId);
+    const droppedShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId === hostId);
+    for (let i = 0; i < droppedShares.length; i++) {
+      cleanupStagedShareFiles(droppedShares[i].fileUris);
+    }
+    if (droppedShares.length > 0) {
+      this.offlineBotShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId !== hostId);
+      void writeOfflineShares(this.offlineBotShares);
+    }
     this.sshServersByHost = recordDropKey(this.sshServersByHost, hostId);
     this.sshLeasesByHost = recordDropKey(this.sshLeasesByHost, hostId);
     this.sshLeasesLoadedHosts.delete(hostId);

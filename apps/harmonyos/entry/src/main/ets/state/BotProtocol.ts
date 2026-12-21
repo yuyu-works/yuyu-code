@@ -46,6 +46,10 @@ import type {
   BotCollab,
   BotCreatedBy,
   BotCreatedByKind,
+  BotDeliverable,
+  BotDeliverableArtifact,
+  BotDeliverableArtifactType,
+  BotDeliverableFile,
   BotDelivery,
   BotDeliveryCheck,
   BotDeliveryChoice,
@@ -84,7 +88,11 @@ import type {
   BotPairingCode,
   BotPausedCall,
   BotPausedCallSource,
+  BotPersonalState,
   BotProposerInfo,
+  BotReassignParams,
+  BotReassignRef,
+  BotReassignResult,
   BotReceiptEntry,
   BotReceiptJob,
   BotRequest,
@@ -92,6 +100,10 @@ import type {
   BotRequestStatus,
   BotRoutineSchedule,
   BotRoutineSummary,
+  BotRoutingMeta,
+  BotRoutingMode,
+  BotRoutingProfile,
+  BotRoutingTarget,
   BotSendMainResult,
   BotSessionRef,
   BotSpaceList,
@@ -130,13 +142,23 @@ import type {
   PermissionScopeLevel,
   PluginSetting,
   PluginSettingOption,
+  PushPrimaryDeliverable,
   SessionConfig,
   SshVaultSnapshot,
   ToolKind,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
+  BOT_REASSIGN_RULE_NOTE_CHARS,
+  BOT_ROUTING_EXAMPLE_CHARS,
+  BOT_ROUTING_MAX_EXAMPLES,
+  BOT_ROUTING_MAX_SPECIALTIES,
+  BOT_ROUTING_PATH_CHARS,
+  BOT_ROUTING_SPECIALTY_CHARS,
   cleanBotWebhookAuthHeader,
   isBotAvatarLookId,
+  isBotDeliverableArtifactType,
+  isBotId,
+  isBotRoutingMode,
   isBotWebhookAuthMode,
   parsePermissionRisk,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -591,6 +613,252 @@ function parseBotCollab(value: unknown): BotCollab | undefined {
   };
 }
 
+function normalizeRoutingList(raw: unknown, maxItems: number, maxChars: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.replace(/\s+/g, ' ').trim().slice(0, maxChars);
+    if (clean.length === 0) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function parseBotRoutingProfile(value: unknown): BotRoutingProfile | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  let defaultTarget: BotRoutingTarget | null = null;
+  const rawTarget = asObj(raw.defaultTarget);
+  if (rawTarget !== undefined) {
+    const projectPath = str(rawTarget.projectPath).trim();
+    if (projectPath.length > 0 && projectPath.length <= BOT_ROUTING_PATH_CHARS && !projectPath.includes('\0')) {
+      const hostId = rawTarget.hostId === null
+        ? null
+        : (typeof rawTarget.hostId === 'string' && rawTarget.hostId.trim().length > 0
+          ? rawTarget.hostId.trim().slice(0, 128)
+          : null);
+      defaultTarget = { hostId, projectPath };
+    }
+  }
+  return {
+    acceptAutoRoute: raw.acceptAutoRoute !== false,
+    specialties: normalizeRoutingList(raw.specialties, BOT_ROUTING_MAX_SPECIALTIES, BOT_ROUTING_SPECIALTY_CHARS),
+    examples: normalizeRoutingList(raw.examples, BOT_ROUTING_MAX_EXAMPLES, BOT_ROUTING_EXAMPLE_CHARS),
+    defaultTarget,
+  };
+}
+
+export function parseBotReassignRef(value: unknown): BotReassignRef | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const kind = str(raw.kind);
+  if (kind !== 'bot' && kind !== 'self') return undefined;
+  const botId = str(raw.botId).trim();
+  if (!isBotId(botId)) return undefined;
+  const atRaw = optNum(raw.at);
+  const at = atRaw !== undefined && atRaw > 0 ? atRaw : 0;
+  const botName = optStr(raw.botName)?.trim();
+  const requestId = optStr(raw.requestId)?.trim();
+  const handoffId = optStr(raw.handoffId)?.trim();
+  const ref: BotReassignRef = { kind, botId, at };
+  if (botName !== undefined && botName.length > 0) ref.botName = botName;
+  if (requestId !== undefined && requestId.length > 0) ref.requestId = requestId;
+  if (handoffId !== undefined && handoffId.length > 0) ref.handoffId = handoffId;
+  return ref;
+}
+
+export function parseBotDeliverable(value: unknown): BotDeliverable | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const kind = str(raw.kind);
+  if (kind === 'artifact') {
+    const artifactId = str(raw.artifactId).trim();
+    const title = str(raw.title).trim();
+    if (artifactId.length === 0) return undefined;
+    const rawType = str(raw.artifactType, 'page');
+    const artifactType: BotDeliverableArtifactType = isBotDeliverableArtifactType(rawType) ? rawType : 'page';
+    const rawVer = optNum(raw.version);
+    const version = rawVer !== undefined && rawVer >= 1 ? Math.round(rawVer) : 1;
+    const art: BotDeliverableArtifact = {
+      kind: 'artifact',
+      artifactId,
+      version,
+      title: title.length > 0 ? title : artifactId,
+      artifactType,
+      hostId: raw.hostId === null ? null : (optStr(raw.hostId)?.trim() || null),
+      projectPath: str(raw.projectPath),
+    };
+    const bytes = optNum(raw.bytes);
+    if (bytes !== undefined && bytes >= 0) art.bytes = Math.round(bytes);
+    const summary = optStr(raw.summary)?.trim();
+    if (summary !== undefined && summary.length > 0) art.summary = summary;
+    return art;
+  }
+  if (kind === 'file') {
+    const name = str(raw.name).trim();
+    const relativePath = str(raw.relativePath).trim();
+    if (name.length === 0 && relativePath.length === 0) return undefined;
+    const fallbackName = relativePath.split('/').pop() ?? 'file';
+    const file: BotDeliverableFile = {
+      kind: 'file',
+      name: name.length > 0 ? name : fallbackName,
+      relativePath,
+      bytes: Math.max(0, Math.round(num(raw.bytes, 0))),
+      mimeType: raw.mimeType === null ? null : optStr(raw.mimeType) ?? null,
+      hostId: raw.hostId === null ? null : (optStr(raw.hostId)?.trim() || null),
+    };
+    const botId = optStr(raw.botId)?.trim();
+    if (botId !== undefined && botId.length > 0) file.botId = botId;
+    return file;
+  }
+  if (kind === 'code_change') {
+    const requestId = str(raw.requestId).trim();
+    if (requestId.length === 0) return undefined;
+    return { kind: 'code_change', requestId };
+  }
+  return undefined;
+}
+
+export function parseBotDeliverables(value: unknown): BotDeliverable[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: BotDeliverable[] = [];
+  for (const item of value) {
+    const parsed = parseBotDeliverable(item);
+    if (parsed !== undefined) out.push(parsed);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function parseBotRoutingMeta(value: unknown): BotRoutingMeta | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const reason = optStr(raw.reason)?.trim();
+  const matchedBy = optStr(raw.matchedBy)?.trim();
+  const hostName = optStr(raw.hostName)?.trim();
+  const projectName = optStr(raw.projectName)?.trim();
+  const visibleScope = optStr(raw.visibleScope)?.trim();
+  const suggestedReply = optStr(raw.suggestedReply)?.trim();
+  const replyTo = optStr(raw.replyTo)?.trim();
+  const tookMs = optNum(raw.tookMs);
+  if (
+    (reason === undefined || reason.length === 0) &&
+    (matchedBy === undefined || matchedBy.length === 0) &&
+    (hostName === undefined || hostName.length === 0) &&
+    (projectName === undefined || projectName.length === 0) &&
+    (visibleScope === undefined || visibleScope.length === 0) &&
+    (suggestedReply === undefined || suggestedReply.length === 0) &&
+    (replyTo === undefined || replyTo.length === 0) &&
+    tookMs === undefined
+  ) {
+    return undefined;
+  }
+  const meta: BotRoutingMeta = {};
+  if (reason !== undefined && reason.length > 0) meta.reason = reason;
+  if (matchedBy !== undefined && matchedBy.length > 0) meta.matchedBy = matchedBy;
+  if (hostName !== undefined && hostName.length > 0) meta.hostName = hostName;
+  if (projectName !== undefined && projectName.length > 0) meta.projectName = projectName;
+  if (visibleScope !== undefined && visibleScope.length > 0) meta.visibleScope = visibleScope;
+  if (suggestedReply !== undefined && suggestedReply.length > 0) meta.suggestedReply = suggestedReply;
+  if (replyTo !== undefined && replyTo.length > 0) meta.replyTo = replyTo;
+  if (tookMs !== undefined && tookMs >= 0) meta.tookMs = Math.round(tookMs);
+  return meta;
+}
+
+export function parseBotPersonalState(value: unknown): BotPersonalState | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  let personalBotId: string | null = null;
+  if (typeof raw.personalBotId === 'string' && isBotId(raw.personalBotId)) {
+    personalBotId = raw.personalBotId;
+  }
+  const rawMode = optStr(raw.routingMode);
+  const routingMode: BotRoutingMode = isBotRoutingMode(rawMode) ? rawMode : 'auto';
+  return { personalBotId, routingMode };
+}
+
+export function parseBotReassignResult(value: unknown, hostId: string): BotReassignResult | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const previousRequestId = optStr(raw.previousRequestId);
+  const previousHandoffId = optStr(raw.previousHandoffId);
+  const request = raw.request !== undefined ? parseBotRequest(raw.request, hostId) : undefined;
+  const handoff = raw.handoff !== undefined ? parseBotHandoffView(raw.handoff) : undefined;
+  const rememberedMemoryId = typeof raw.rememberedMemoryId === 'string' && raw.rememberedMemoryId.length > 0
+    ? raw.rememberedMemoryId
+    : null;
+  return {
+    previousRequestId,
+    previousHandoffId,
+    request,
+    handoff,
+    rememberedMemoryId,
+  };
+}
+
+export interface ParsedPushTurnEndedPersonalMeta {
+  botId?: string;
+  botName?: string;
+  requestId?: string;
+  deliverableCount?: number;
+  primaryDeliverable?: PushPrimaryDeliverable;
+}
+
+export function parsePushTurnEndedPersonalMeta(value: unknown): ParsedPushTurnEndedPersonalMeta | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const botId = optStr(raw.botId)?.trim();
+  const botName = optStr(raw.botName)?.trim();
+  const requestId = optStr(raw.requestId)?.trim();
+  const rawCount = optNum(raw.deliverableCount);
+  const deliverableCount = rawCount !== undefined && rawCount >= 0 ? Math.round(rawCount) : undefined;
+  let primaryDeliverable: PushPrimaryDeliverable | undefined;
+  const rawPrimary = asObj(raw.primaryDeliverable);
+  if (rawPrimary !== undefined) {
+    const pKind = str(rawPrimary.kind);
+    const pTitle = str(rawPrimary.title).trim();
+    if ((pKind === 'artifact' || pKind === 'file') && pTitle.length > 0) {
+      const rawArtType = optStr(rawPrimary.artifactType);
+      const artifactType = rawArtType !== undefined && isBotDeliverableArtifactType(rawArtType)
+        ? rawArtType
+        : undefined;
+      const rawVer = optNum(rawPrimary.version);
+      primaryDeliverable = {
+        kind: pKind,
+        title: pTitle,
+        artifactId: optStr(rawPrimary.artifactId)?.trim() || undefined,
+        artifactType,
+        version: rawVer !== undefined && rawVer >= 1 ? Math.round(rawVer) : undefined,
+        relativePath: optStr(rawPrimary.relativePath)?.trim() || undefined,
+        mimeType: rawPrimary.mimeType === null ? null : optStr(rawPrimary.mimeType) ?? null,
+        hostId: rawPrimary.hostId === null ? null : (optStr(rawPrimary.hostId)?.trim() || null),
+        projectPath: optStr(rawPrimary.projectPath),
+      };
+    }
+  }
+  if (
+    (botId === undefined || botId.length === 0) &&
+    (botName === undefined || botName.length === 0) &&
+    (requestId === undefined || requestId.length === 0) &&
+    deliverableCount === undefined &&
+    primaryDeliverable === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    botId: botId !== undefined && botId.length > 0 ? botId : undefined,
+    botName: botName !== undefined && botName.length > 0 ? botName : undefined,
+    requestId: requestId !== undefined && requestId.length > 0 ? requestId : undefined,
+    deliverableCount,
+    primaryDeliverable,
+  };
+}
+
 function parseBotCreatedBy(value: unknown): BotCreatedBy | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -646,6 +914,9 @@ function parseBotHandoffView(value: unknown): BotHandoffView | undefined {
     endedAt: optNum(raw.endedAt),
     summary: optStr(raw.summary),
     error: optStr(raw.error),
+    reassignedTo: parseBotReassignRef(raw.reassignedTo),
+    reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
+    deliverables: parseBotDeliverables(raw.deliverables),
   };
 }
 
@@ -1255,6 +1526,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     chatLevel: optGrantLevel(raw.chatLevel),
     notify: parseBotNotify(raw.notify),
     collab: parseBotCollab(raw.collab),
+    routing: parseBotRoutingProfile(raw.routing),
     roleChangedAt: optNum(raw.roleChangedAt),
     createdBy: parseBotCreatedBy(raw.createdBy),
     lastWorkAt: optNum(raw.lastWorkAt),
@@ -1370,6 +1642,10 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     escalatedEntryId: optStr(raw.escalatedEntryId),
     escalatedSessionId: optStr(raw.escalatedSessionId),
     delivery: parseBotDelivery(raw.delivery),
+    reassignedTo: parseBotReassignRef(raw.reassignedTo),
+    reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
+    deliverables: parseBotDeliverables(raw.deliverables),
+    routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
 
@@ -1391,7 +1667,17 @@ export function parseBotList(value: unknown, hostId: string): BotList {
     const parsed = parseBotChannelView(item, hostId);
     if (parsed !== undefined) channels.push(parsed);
   }
-  return { bots, requests, channels };
+  const list: BotList = { bots, requests, channels };
+  if (raw.personalBotId === null) {
+    list.personalBotId = null;
+  } else if (typeof raw.personalBotId === 'string' && isBotId(raw.personalBotId)) {
+    list.personalBotId = raw.personalBotId;
+  }
+  const rawMode = optStr(raw.routingMode);
+  if (isBotRoutingMode(rawMode)) {
+    list.routingMode = rawMode;
+  }
+  return list;
 }
 
 export function parseBotHostTargets(value: unknown): BotHostTarget[] {
@@ -1603,6 +1889,11 @@ export function parseBotHandoffEntry(raw: WireObj): BotHandoffEntry | undefined 
     title: optStr(raw.title),
     endedAt: optNum(raw.endedAt),
     after: optStr(raw.after),
+    handoffId: optStr(raw.handoffId),
+    reassignedTo: parseBotReassignRef(raw.reassignedTo),
+    reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
+    deliverables: parseBotDeliverables(raw.deliverables),
+    routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
 
@@ -1697,6 +1988,12 @@ function parseBotReceiptJob(value: unknown): BotReceiptJob | undefined {
     sessionId: optStr(raw.sessionId),
     status: str(raw.status, 'queued') as BotRequestStatus,
     waitsFor: optStr(raw.waitsFor),
+    targetBotId: optStr(raw.targetBotId),
+    targetBotName: optStr(raw.targetBotName),
+    reassignedTo: parseBotReassignRef(raw.reassignedTo),
+    reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
+    routingMeta: parseBotRoutingMeta(raw.routingMeta),
+    deliverables: parseBotDeliverables(raw.deliverables),
   };
 }
 
@@ -1732,6 +2029,8 @@ export function parseBotDeliveryEntry(raw: WireObj): BotDeliveryEntry | undefine
     sessionId: optStr(raw.sessionId),
     delivery,
     after: optStr(raw.after),
+    deliverables: parseBotDeliverables(raw.deliverables),
+    routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
 
@@ -2242,6 +2541,46 @@ export function encodeBotCollab(collab: BotCollab): WireObj {
   };
 }
 
+export function encodeBotRoutingProfile(routing: BotRoutingProfile): WireObj {
+  const obj: WireObj = {
+    acceptAutoRoute: routing.acceptAutoRoute,
+    specialties: routing.specialties.slice(0, BOT_ROUTING_MAX_SPECIALTIES),
+    examples: routing.examples.slice(0, BOT_ROUTING_MAX_EXAMPLES),
+    defaultTarget: routing.defaultTarget !== null
+      ? { hostId: routing.defaultTarget.hostId, projectPath: routing.defaultTarget.projectPath }
+      : null,
+  };
+  return obj;
+}
+
+export function encodeBotSetPersonalParams(botId: string | null, routingMode?: BotRoutingMode): WireObj {
+  const obj: WireObj = { botId };
+  if (routingMode !== undefined) obj.routingMode = routingMode;
+  return obj;
+}
+
+export function encodeBotReassignParams(params: BotReassignParams): WireObj {
+  const targetObj: WireObj = params.target.kind === 'bot'
+    ? { kind: 'bot', botId: params.target.botId }
+    : { kind: 'self' };
+  if (params.target.kind === 'self') {
+    if (params.target.hostId !== undefined) targetObj.hostId = params.target.hostId;
+    if (params.target.projectPath !== undefined) targetObj.projectPath = params.target.projectPath;
+  }
+  const obj: WireObj = { target: targetObj };
+  if (params.requestId !== undefined && params.requestId.length > 0) {
+    obj.requestId = params.requestId;
+  } else if (params.handoffId !== undefined && params.handoffId.length > 0) {
+    obj.handoffId = params.handoffId;
+  }
+  if (params.rememberRule !== undefined) obj.rememberRule = params.rememberRule;
+  if (params.ruleNote !== undefined) {
+    const trimmed = params.ruleNote.trim().slice(0, BOT_REASSIGN_RULE_NOTE_CHARS);
+    if (trimmed.length > 0) obj.ruleNote = trimmed;
+  }
+  return obj;
+}
+
 function encodeAuthorizedHosts(hosts: BotAuthorizedHost[]): WireObj[] {
   return hosts.map((h: BotAuthorizedHost): WireObj => {
     const obj: WireObj = {
@@ -2307,6 +2646,7 @@ export function encodeBotDraft(draft: BotDraft): WireObj {
   if (draft.roleMarkdown !== undefined) obj.roleMarkdown = draft.roleMarkdown;
   if (draft.createdBy !== undefined) obj.createdBy = encodeBotCreatedBy(draft.createdBy);
   if (draft.chatLevel !== undefined) obj.chatLevel = draft.chatLevel;
+  if (draft.routing !== undefined) obj.routing = encodeBotRoutingProfile(draft.routing);
   return obj;
 }
 
@@ -2343,6 +2683,11 @@ export function encodeBotChanges(changes: BotChanges): WireObj {
   if (changes.chatLevel !== undefined) obj.chatLevel = changes.chatLevel;
   if (changes.notify !== undefined) obj.notify = encodeBotNotify(changes.notify);
   if (changes.collab !== undefined) obj.collab = encodeBotCollab(changes.collab);
+  if (changes.clearRouting === true || changes.routing === null) {
+    obj.routing = null;
+  } else if (changes.routing !== undefined) {
+    obj.routing = encodeBotRoutingProfile(changes.routing);
+  }
   return obj;
 }
 
