@@ -1151,6 +1151,36 @@ describe('model provider API keys', () => {
     expect(library.getForHost(id)?.endpoints.chat === home + '/v1').toBe(true)
   })
 
+  it('retries an unsaved provider credential removal after the key store recovers', async () => {
+    let available = true
+    const library = await startProviders({
+      cipher: { ...cipher(), available: async () => available },
+    })
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example/api?key=fixture-held-query' },
+      apiKey: 'fixture-api-key',
+    })
+    await library.update(id, { endpoints: { chat: 'https://other.example/api' } })
+
+    available = false
+    await expect(library.remove(id)).rejects.toMatchObject({ code: 'unavailable' })
+    const host = pushed.at(-1)!
+    expect(host.providerKeys?.[id] === undefined && host.providerQueries?.[id] === undefined).toBe(
+      true,
+    )
+    const previous = (await load()).contentsForHost()
+    expect(Boolean(previous.providerKeys?.[id] && previous.providerQueries?.[id])).toBe(true)
+
+    available = true
+    await library.remove(id)
+    const saved = (await load()).contentsForHost()
+    expect.soft(saved.providerKeys?.[id] === undefined).toBe(true)
+    expect.soft(saved.providerQueries?.[id] === undefined).toBe(true)
+    available = false
+    await library.remove(id)
+  })
+
   it('encrypts provider keys on desktop, persists across reloads, and clears cleanly', async () => {
     const keys = await load()
     await keys.setProviderKey('deepseek', 'sk-provider-secret-7f3a')

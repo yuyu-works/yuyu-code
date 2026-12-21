@@ -466,6 +466,7 @@ function changedInputs(
 /** Owns `market-keys.json`. Every change runs in turn, so none is lost to another. */
 export class MarketKeys {
   private queue: Promise<unknown> = Promise.resolve()
+  private readonly pendingProviderRemovals = new Set<string>()
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -756,7 +757,12 @@ export class MarketKeys {
       if (key === null) {
         const providerQueries = new Map(this.contents.providerQueries)
         const cleared = removing && providerQueries.delete(providerId)
-        if (!providerKeys.delete(providerId) && !cleared) return
+        if (!providerKeys.delete(providerId) && !cleared) {
+          // The host already dropped these credentials, but the last write may have failed.
+          if (this.pendingProviderRemovals.has(providerId)) await this.save(this.contents)
+          return
+        }
+        this.pendingProviderRemovals.add(providerId)
         return this.commit({ ...this.contents, providerKeys, providerQueries }, false)
       }
       const trimmed = key.trim()
@@ -1120,6 +1126,7 @@ export class MarketKeys {
       contents.providerQueries.size === 0
     ) {
       await removeEmptiedFile(dirname(file), 'market-keys.json')
+      this.pendingProviderRemovals.clear()
       return
     }
     const plain = contentsObject(contents)
@@ -1131,6 +1138,8 @@ export class MarketKeys {
         : plain,
     }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
+    // Every successful write includes all pending removals in the serialized queue.
+    this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted
   }
 

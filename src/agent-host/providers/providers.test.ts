@@ -545,6 +545,30 @@ describe('provider test credentials', () => {
     }
   })
 
+  it('restores a held sensitive header for each protocol after reload', async () => {
+    const { library, providerId, userDataPath } = await setup()
+    const update = (endpoints: ProviderEndpoints) => library.update(providerId, { endpoints })
+    await update({ chat: home, responses: home })
+    await update({ chat: foreign })
+    expect(library.getForHost(providerId)?.headers['X-Api-Key'] === undefined).toBe(true)
+    await update({ chat: home })
+    expect(library.getForHost(providerId)?.headers['X-Api-Key'] === 'stored-header').toBe(true)
+    await update({ chat: foreign })
+
+    const restarted = new ProviderLibrary({ userDataPath, saveSecretKey: async () => {} })
+    await restarted.load()
+    expect(restarted.getForHost(providerId)?.headers['X-Api-Key'] === undefined).toBe(true)
+    await restarted.update(providerId, { endpoints: { responses: home } })
+    expect(restarted.getForHost(providerId)?.headers['X-Api-Key'] === 'stored-header').toBe(true)
+
+    // Once both protocols are back, clearing the shared header must leave no older copy.
+    await restarted.update(providerId, { endpoints: { chat: home, responses: home } })
+    await restarted.update(providerId, { headers: {} })
+    await restarted.update(providerId, { endpoints: { chat: foreign } })
+    await restarted.update(providerId, { endpoints: { chat: home } })
+    expect(restarted.getForHost(providerId)?.headers['X-Api-Key'] === undefined).toBe(true)
+  })
+
   it.each(['manual', 'sync'])('drops stale probe URLs after a %s edit', async (mode) => {
     const { library, providerId, userDataPath } = await setup(undefined, 'Check ' + home + '/old')
     const provider = await library.update(providerId, {

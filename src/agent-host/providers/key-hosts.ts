@@ -131,19 +131,33 @@ export function holdCredentials(
   // another origin among the other endpoints.
   const current = { values: own.headers, origins, byProtocol: protocolOrigins(own.endpoints) }
   const next = protocolOrigins(endpoints)
-  const matches = (set: HeldHeaders) => {
-    if (!mayGoTo(set.origins, endpoints, preset, known)) return false
-    if (!set.byProtocol) return true
-    return PROVIDER_PROTOCOLS.some((protocol) => {
-      const from = set.byProtocol?.[protocol]
-      const to = next[protocol]
-      return from && to && allowedOrigins([from], preset, known).includes(to)
-    })
-  }
   const sets = [...(own.held?.headers ?? [])]
   if (Object.keys(current.values).length > 0) sets.unshift(current)
-  const used = sets.find(matches)
-  const headers = sets.filter((set) => set !== used)
+  const headers: HeldHeaders[] = []
+  let used: HeldHeaders | undefined
+  for (const set of sets) {
+    if (!mayGoTo(set.origins, endpoints, preset, known)) {
+      headers.push(set)
+      continue
+    }
+    if (!set.byProtocol) {
+      if (used) headers.push(set)
+      else used = set
+      continue
+    }
+    // The first match supplies the shared headers. Keep the other protocols for later
+    // and retire older copies of any origin and protocol now in use.
+    const remaining = { ...set.byProtocol }
+    for (const protocol of PROVIDER_PROTOCOLS) {
+      const from = remaining[protocol]
+      const to = next[protocol]
+      if (from && to && allowedOrigins([from], preset, known).includes(to)) {
+        used ??= set
+        delete remaining[protocol]
+      }
+    }
+    if (Object.keys(remaining).length) headers.push({ ...set, byProtocol: remaining })
+  }
   const held: HeldCredentials = {
     ...(mayGoTo(keyOrigins, endpoints, preset, known) ? {} : { keyOrigins }),
     ...(headers.length ? { headers } : {}),
