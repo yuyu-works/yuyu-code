@@ -2795,6 +2795,11 @@ export class Hosts {
           )
         }
         break
+      case 'host:plugin-media-parse':
+        this.agent.post({ type: 'plugin-media-result', id: message.id, image: null })
+        break
+      case 'host:plugin-media-cancel':
+        break
       case 'host:decision-render':
         if (Number.isSafeInteger(message.callId)) {
           // Headless daemon has no offscreen Electron renderer; reply null immediately.

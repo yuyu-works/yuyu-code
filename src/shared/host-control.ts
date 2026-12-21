@@ -23,6 +23,7 @@ import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
+import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
@@ -359,6 +360,7 @@ export type MainToHost =
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
   // Tells the agent host whether live activity snapshots (`host:live-activity`) are consumed.
   | { type: 'host:live-activity-enabled'; enabled: boolean }
+  | { type: 'plugin-media-result'; id: string; image: ProcessedImage | null }
   // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
   | {
       type: 'decision-render-result'
@@ -819,6 +821,8 @@ export type HostToMain =
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.
   | { type: 'host:ssh-probe-results'; results: SshTestResult[] }
+  | { type: 'host:plugin-media-parse'; id: string; bytes: Uint8Array }
+  | { type: 'host:plugin-media-cancel'; id: string }
   // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
   | {
       type: 'host:decision-render'

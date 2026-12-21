@@ -1,3 +1,4 @@
+import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
@@ -1473,6 +1474,17 @@ export class AgentHost {
         )
         break
       }
+      case 'host:plugin-media-parse': {
+        const { id, bytes } = message
+        if (typeof id !== 'string' || id.length !== 36) break
+        void parsePluginImage(id, bytes)
+          .catch(() => null)
+          .then((image) => this.host.post({ type: 'plugin-media-result', id, image }))
+        break
+      }
+      case 'host:plugin-media-cancel':
+        cancelPluginImage(message.id)
+        break
       case 'host:decision-render': {
         const { callId, target } = message
         if (!Number.isSafeInteger(callId)) break

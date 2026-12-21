@@ -667,6 +667,37 @@ export class PluginHostClient {
     )
   }
 
+  /** The action must still belong to the script that obtained the grant. */
+  mediaGeneration(pluginId: string): number | null {
+    const generation = this.activeGeneration.get(pluginId)
+    return generation !== undefined &&
+      generation === this.generationOf(pluginId) &&
+      this.grants.get(pluginId)?.includes('yuyu.files.pick')
+      ? generation
+      : null
+  }
+
+  /** Only the host's picker action may request this optional permission. */
+  async requestMediaAccess(pluginId: string): Promise<boolean> {
+    if (this.mediaGeneration(pluginId) !== null) return true
+    const generation = this.activeGeneration.get(pluginId)
+    const name = 'yuyu.files.pick'
+    if (
+      generation === undefined ||
+      !this.optional.get(pluginId)?.includes(name) ||
+      !(await this.options.askPermission?.(pluginId, name).catch(() => false))
+    )
+      return false
+    if (
+      this.generationOf(pluginId) !== generation ||
+      this.activeGeneration.get(pluginId) !== generation
+    )
+      return false
+    const current = this.grants.get(pluginId) ?? []
+    if (!current.includes(name)) this.grants.set(pluginId, [...current, name])
+    return true
+  }
+
   private generationOf(pluginId: string): number {
     return this.generations.get(pluginId) ?? 0
   }
