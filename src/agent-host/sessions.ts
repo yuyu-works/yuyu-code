@@ -12139,6 +12139,8 @@ export class SessionManager {
     delete record.botDelivery
     delete record.startedBy
     delete record.remoteStartedBy
+    delete record.ownerDelegatedFullAccess
+    delete record.ownerDelegatedTraeEdits
     this.indexRecordLinks(record)
     const live = this.live.get(record.id)
     if (live) {
@@ -12148,6 +12150,8 @@ export class SessionManager {
         delete live.record.botDelivery
         delete live.record.startedBy
         delete live.record.remoteStartedBy
+        delete live.record.ownerDelegatedFullAccess
+        delete live.record.ownerDelegatedTraeEdits
       }
       live.routineScope = null
       live.routineMode = null
@@ -15085,6 +15089,127 @@ export class SessionManager {
     return this.starterRank(startedBy) === FULL_ACCESS_RANK
   }
 
+  private hasCurrentFullAccess(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || record.origin !== 'user') return false
+    if (record.bot || record.routine || record.task || record.ownerDelegatedTraeEdits) return false
+    if (live) {
+      if (
+        live.channelTurn ||
+        live.botTurn ||
+        live.closing ||
+        live.removing ||
+        live.prepared ||
+        live.routineScope !== null ||
+        live.routineMode !== null ||
+        live.thread.session.config.some((option) => option.category === 'mode' && option.pending)
+      ) {
+        return false
+      }
+    }
+    const harness = harnessOf(record.agentId)
+    if (!isRanked(harness)) return false
+    return this.starterRank(sessionId) === FULL_ACCESS_RANK
+  }
+
+  private hasValidBoundFullAccessGrant(record: SessionRecord, live?: Live): boolean {
+    const grant = record.ownerDelegatedFullAccess
+    if (
+      !grant ||
+      grant.targetId !== record.id ||
+      grant.agentId !== record.agentId ||
+      !grant.starterId ||
+      isPluginStarter(grant.starterId) ||
+      isExternalStarter(grant.starterId) ||
+      record.origin !== 'user' ||
+      record.bot ||
+      record.routine ||
+      record.task ||
+      record.ownerDelegatedTraeEdits ||
+      !supportsDelegatedFullAccessChain(harnessOf(record.agentId))
+    ) {
+      return false
+    }
+    if (live) {
+      if (
+        live.channelTurn ||
+        live.botTurn ||
+        live.routineScope !== null ||
+        live.closing ||
+        live.removing ||
+        live.prepared ||
+        this.live.get(record.id) !== live
+      ) {
+        return false
+      }
+    }
+    if (grant.hostId !== null) {
+      return (
+        record.startedBy === undefined &&
+        record.parentId === null &&
+        record.remoteStartedBy?.hostId === grant.hostId &&
+        record.remoteStartedBy.sessionId === grant.starterId &&
+        record.permissionPolicy?.level === 'full-access' &&
+        (!live?.taskPermission || live.taskPermission.level === 'full-access')
+      )
+    }
+    return (
+      record.remoteStartedBy === undefined &&
+      record.startedBy === grant.starterId &&
+      (record.parentId === null || record.parentId === grant.starterId) &&
+      (!record.permissionPolicy || record.permissionPolicy.level === 'full-access') &&
+      (!live?.taskPermission || live.taskPermission.level === 'full-access')
+    )
+  }
+
+  /**
+   * Walks the local ancestor chain from `startId` and confirms every hop is a live or stored
+   * user-origin session currently in Full access with intact provenance up to an owner-direct
+   * root (or a verified paired remote dispatch).
+   */
+  private verifyOwnerFullAccessChain(startId: string, visited = new Set<string>()): boolean {
+    let currentId: string | null = startId
+    while (currentId !== null) {
+      if (!currentId || isPluginStarter(currentId) || isExternalStarter(currentId)) return false
+      if (visited.has(currentId)) return false
+      visited.add(currentId)
+      const live = this.live.get(currentId)
+      const record = live?.record ?? this.records.get(currentId)
+      if (!record || !this.hasCurrentFullAccess(currentId)) return false
+      if (record.startedBy !== undefined) {
+        if (!this.hasValidBoundFullAccessGrant(record, live)) return false
+        if (record.ownerDelegatedFullAccess?.hostId !== null) return false
+        currentId = record.ownerDelegatedFullAccess.starterId
+        continue
+      }
+      if (record.remoteStartedBy !== undefined) {
+        return this.hasValidBoundFullAccessGrant(record, live)
+      }
+      if (record.ownerDelegatedFullAccess) return false
+      if (record.parentId !== null) {
+        currentId = record.parentId
+        continue
+      }
+      return this.isOwnerDirectSession(currentId)
+    }
+    return false
+  }
+
+  private hasDelegatedAgyFullAccess(live: Live): boolean {
+    if (
+      harnessOf(live.record.agentId) !== 'antigravity' ||
+      live.turn?.interSession !== false ||
+      live.turn.ended ||
+      !this.hasValidBoundFullAccessGrant(live.record, live)
+    ) {
+      return false
+    }
+    const grant = live.record.ownerDelegatedFullAccess!
+    if (grant.hostId !== null) return true
+    return this.verifyOwnerFullAccessChain(grant.starterId, new Set([live.id]))
+  }
+
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
     const view: SessionView = { ...this.closedView(record), status }
     const seq = this.seqs.get(record.id) ?? 0
@@ -15096,10 +15221,7 @@ export class SessionManager {
         live.turn?.interSession === false &&
         (harnessOf(live.record.agentId) === 'trae'
           ? this.hasTraeEditGrant(live)
-          : live.record.ownerDelegatedFullAccess === true &&
-            (live.record.remoteStartedBy
-              ? live.record.permissionPolicy?.level === 'full-access'
-              : live.record.startedBy !== undefined)),
+          : this.hasDelegatedAgyFullAccess(live)),
       context: () => ({
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
@@ -18981,12 +19103,18 @@ export class SessionManager {
     // A remembered default alone does not count as an inherited or explicitly requested mode.
     if (
       ownerInitiated &&
-      targetHarness === 'antigravity' &&
+      supportsDelegatedFullAccessChain(targetHarness) &&
+      params.from &&
       live.startedMode &&
       (live.startedMode.starter === FULL_ACCESS_RANK || live.startedMode.wanted !== null) &&
       this.startsInFullAccess(live, options)
     ) {
-      record.ownerDelegatedFullAccess = true
+      record.ownerDelegatedFullAccess = {
+        targetId: record.id,
+        agentId: record.agentId,
+        starterId: params.from.sessionId,
+        hostId: record.remoteStartedBy?.hostId ?? null,
+      }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -21410,7 +21538,10 @@ export class SessionManager {
    *   their policy ceiling (never exceeding their live effective mode).
    * - Everything else (plugins, external Bot threads, scope-gated routines) stays `cross-scope`.
    */
-  private resolveStarterGrant(starterRecord: SessionRecord | undefined): {
+  private resolveStarterGrant(
+    starterRecord: SessionRecord | undefined,
+    targetAgentId?: AgentId,
+  ): {
     scope: StartedScope
     starter: ModeRank | null
     inheritsFromPolicy: boolean
@@ -21428,6 +21559,19 @@ export class SessionManager {
       return {
         scope: 'same-scope',
         starter: this.starterRank(starterRecord.id),
+        inheritsFromPolicy: false,
+      }
+    }
+    if (
+      targetAgentId !== undefined &&
+      harnessOf(targetAgentId) === 'antigravity' &&
+      starterRecord.origin === 'user' &&
+      (starterRecord.startedBy !== undefined || starterRecord.remoteStartedBy !== undefined) &&
+      this.verifyOwnerFullAccessChain(starterRecord.id)
+    ) {
+      return {
+        scope: 'same-scope',
+        starter: FULL_ACCESS_RANK,
         inheritsFromPolicy: false,
       }
     }
@@ -21501,7 +21645,7 @@ export class SessionManager {
       starterRecord !== undefined &&
       (params.parentId === undefined || params.parentId === starterRecord.id)
     const grant = parentMatches
-      ? this.resolveStarterGrant(starterRecord)
+      ? this.resolveStarterGrant(starterRecord, params.agentId)
       : { scope: 'cross-scope' as StartedScope, starter: null, inheritsFromPolicy: false }
     const scope: StartedScope =
       grant.scope === 'same-scope'
@@ -28579,6 +28723,7 @@ export class SessionManager {
         delete record.systemPromptSentTo
       }
       this.clearPromptPrefix(record)
+      delete record.ownerDelegatedFullAccess
       delete record.ownerDelegatedTraeEdits
       record.agentId = agentId
       if (botPolicy) {
@@ -31571,6 +31716,8 @@ export class SessionManager {
         delete record.botDelivery
         delete record.startedBy
         delete record.remoteStartedBy
+        delete record.ownerDelegatedFullAccess
+        delete record.ownerDelegatedTraeEdits
         delete record.queue
         delete record.rewound
         delete record.noForkRewind
@@ -31708,6 +31855,8 @@ export class SessionManager {
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
+    delete forkRecord.ownerDelegatedFullAccess
+    delete forkRecord.ownerDelegatedTraeEdits
     const attach = await this.attachOptions(sessionId, forkRecord, runtime)
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
@@ -41923,8 +42072,13 @@ export class SessionManager {
   private isOwnerAcpStart(params: Parameters<SessionManager['create']>[0]): boolean {
     const { from, startedBy, remoteStartedBy } = params
     const harness = harnessOf(params.agentId)
-    if ((harness !== 'antigravity' && harness !== 'trae') || params.bot || params.scope)
+    if (
+      (!supportsDelegatedFullAccessChain(harness) && harness !== 'trae') ||
+      params.bot ||
+      params.scope
+    ) {
       return false
+    }
     if (!from || from.bot || from.ended || from.event || from.handoff) return false
     if (isExternalStarter(from.sessionId) || isPluginStarter(from.sessionId)) return false
     if (!remoteStartedBy) {
@@ -41945,19 +42099,23 @@ export class SessionManager {
   /** Check the sender at dispatch time, before a report or follow-up changes the turn. */
   isOwnerDelegationSource(sessionId: string): boolean {
     const live = this.live.get(sessionId)
-    if (!live || live.record.origin !== 'user' || live.channelTurn || live.turn?.interSession) {
+    if (
+      !live ||
+      live.record.origin !== 'user' ||
+      live.channelTurn ||
+      live.botTurn ||
+      live.turn?.interSession ||
+      live.turn?.ended
+    ) {
       return false
     }
-    // Losing the starter metadata cannot promote a delegated edit grant to direct access.
+    // Losing the starter metadata cannot promote a delegated grant to direct access.
     if (live.record.ownerDelegatedTraeEdits) return false
-    const { startedBy, remoteStartedBy, parentId, ownerDelegatedFullAccess } = live.record
-    if (startedBy !== undefined || remoteStartedBy !== undefined) {
-      return ownerDelegatedFullAccess === true
+    const { startedBy, remoteStartedBy } = live.record
+    if (startedBy === undefined && remoteStartedBy === undefined) {
+      if (live.turn && !live.userTurn) return false
     }
-    if (live.turn && !live.userTurn) return false
-    if (parentId === null) return true
-    const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
-    return parent?.origin === 'user' && this.isOwnerDirectSession(parentId)
+    return this.verifyOwnerFullAccessChain(sessionId)
   }
 
   /** A top-level user session or a personal Bot chat, outside channel and inter-session turns. */
@@ -41967,6 +42125,7 @@ export class SessionManager {
     if (!record || live?.channelTurn || live?.turn?.interSession) return false
     return (
       (record.origin === 'user' &&
+        !record.ownerDelegatedFullAccess &&
         !record.ownerDelegatedTraeEdits &&
         !record.parentId &&
         !record.startedBy &&
@@ -42095,6 +42254,18 @@ export class SessionManager {
 
   /** Whether Full access may skip a confirmation card, independently of Strict permissions. */
   isSessionFullAccess(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    if (
+      live?.thread.session.config.some(
+        (option) =>
+          option.category === 'mode' &&
+          option.pending &&
+          typeof option.pending.value === 'string' &&
+          !isFullAccessMode(option.pending.value),
+      )
+    ) {
+      return false
+    }
     return this.isOwnerDirectSession(sessionId) && this.surfaceAccessOf(sessionId).fullAccess
   }
 
@@ -49247,6 +49418,11 @@ function replacedNotice(
     wanted: nameOf(option, wanted, cached),
     actual: nameOf(now, now.value, cached),
   }
+}
+
+/** Harnesses that may participate in an owner-delegated Full access chain to Antigravity. */
+function supportsDelegatedFullAccessChain(harness: HarnessId): boolean {
+  return harness === 'antigravity' || harness === 'codex' || harness === 'claude-code'
 }
 
 /** The id of the permission mode option of a Claude Code or Codex agent; null for any other. */
