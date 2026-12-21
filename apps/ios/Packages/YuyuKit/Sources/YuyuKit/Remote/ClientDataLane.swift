@@ -789,6 +789,21 @@ public final class ClientDataLane: Sendable {
     throw officialRelayRestrictedError(p2pReason: .closed)
   }
 
+  private final class DirectFailureCounter: Sendable {
+    private let count: Mutex<Int>
+
+    init(_ initial: Int) {
+      self.count = Mutex(initial)
+    }
+
+    func failOne() -> Bool {
+      count.withLock { remaining in
+        remaining -= 1
+        return remaining == 0
+      }
+    }
+  }
+
   /// Races direct LAN/VPN TCP addresses and (after a short direct head-start) owner-hosted
   /// self-hosted relays (`sendsToken: false`). Never touches any cloud relay.
   private static func dialNonOfficialTransport(
@@ -816,7 +831,7 @@ public final class ClientDataLane: Sendable {
     let hasOwnRelay = !safeOwns.isEmpty && hostRelayId != nil && relayOpen != nil
     let headStart: Duration = (directCount > 0 && hasOwnRelay) ? DataLaneConstants.directHeadStart : .zero
     let (directFailedStream, directFailedContinuation) = AsyncStream.makeStream(of: Void.self)
-    let remainingDirect = Mutex(directCount)
+    let remainingDirect = DirectFailureCounter(directCount)
 
     return try await withThrowingTaskGroup(of: Event.self) { group in
       group.addTask {
@@ -831,11 +846,7 @@ public final class ClientDataLane: Sendable {
             let kind: DataLaneRouteKind = address.isPrivateLAN ? .lanDirect : .direct
             return .connected(DialOutcome(transport: transport, routeKind: kind))
           } catch {
-            let allFailed = remainingDirect.withLock { count -> Bool in
-              count -= 1
-              return count <= 0
-            }
-            if allFailed {
+            if remainingDirect.failOne() {
               directFailedContinuation.yield(())
               directFailedContinuation.finish()
             }
