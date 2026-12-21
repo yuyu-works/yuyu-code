@@ -6,6 +6,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -101,6 +102,31 @@ class BotTypesTest {
             BotAvatar.Preset(BotAvatarPreset.Other("phoenix"), BotAvatarPalette.FOX),
             unknown,
         )
+    }
+
+    @Test
+    fun `a save keeps the avatar set and outfit, also ones only a newer app draws`() {
+        fun saved(json: String): JsonObject {
+            val avatar = ModelJson.decodeFromString<BotAvatar>(json)
+            return ModelJson.parseToJsonElement(ModelJson.encodeToString(avatar)) as JsonObject
+        }
+        fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.content
+
+        val plush = saved("""{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"glasses"}""")
+        assertEquals("blob", plush.text("set"))
+        assertEquals("glasses", plush.text("outfit"))
+        val newer = saved("""{"kind":"preset","preset":"fox","palette":"fox","set":"robot","outfit":"cape"}""")
+        assertEquals("robot", newer.text("set"))
+        assertEquals("cape", newer.text("outfit"))
+        // Saved before sets: none is added, so the host keeps the look it stores.
+        val before = saved("""{"kind":"preset","preset":"owl","palette":"indigo"}""")
+        assertNull(before["set"])
+        assertNull(before["outfit"])
+        // One that is not an id is dropped, not the whole avatar.
+        val odd = saved("""{"kind":"preset","preset":"fox","palette":"fox","set":42,"outfit":"<b>"}""")
+        assertEquals("fox", odd.text("preset"))
+        assertNull(odd["set"])
+        assertNull(odd["outfit"])
     }
 
     @Test
