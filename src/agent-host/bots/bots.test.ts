@@ -10633,7 +10633,9 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(warnings).toEqual([])
   })
 
-  async function remoteApproval() {
+  async function remoteApproval(otherSession = 'work-other') {
+    const hosts = ['host-mac', 'host-other']
+    const session = (hostId: string) => (hostId === 'host-mac' ? 'work-remote-perm' : otherSession)
     const sessions = makeFakeSessionBridge()
     const post = vi.fn<NonNullable<BotSessionBridge['addBotWorkRequestEntry']>>(
       async () => 'card-entry-1',
@@ -10667,22 +10669,20 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         if (call.kind === 'list_targets') {
           return {
             ok: true,
-            data: [
-              {
-                hostId: 'host-mac',
-                name: 'Mac Studio',
-                platform: 'darwin',
-                online: true,
-                self: false,
-                projects: [{ path: '/Users/dev/app', name: 'app' }],
-                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
-                load: { cpuPct: null, memPct: null, workingSessions: 0 },
-              },
-            ],
+            data: hosts.map((hostId) => ({
+              hostId,
+              name: hostId,
+              platform: 'darwin',
+              online: true,
+              self: false,
+              projects: [{ path: '/Users/dev/app', name: 'app' }],
+              agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              load: { cpuPct: null, memPct: null, workingSessions: 0 },
+            })),
           }
         }
         if (call.kind === 'dispatch_session') {
-          return { ok: true, data: { sessionId: 'work-remote-perm', branch: null } }
+          return { ok: true, data: { sessionId: session(call.hostId), branch: null } }
         }
         if (call.kind === 'read_work_requests') return read()
         if (call.kind === 'respond_permission') return respond(call)
@@ -10695,41 +10695,47 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       name: 'Ops',
       handle: 'ops-remote-perm',
       agentId: 'claude-code',
-      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'write' }],
+      grants: hosts.map((hostId) => ({ kind: 'computer', hostId, level: 'write' })),
     })
     const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Deploy' })
-    const req = await manager.dispatch({
-      botId: bot.id,
-      targetHostId: 'host-mac',
-      projectPath: '/Users/dev/app',
-      title: 'Run remote check',
-      prompt: 'Run remote check',
-    })
+    const dispatch = (targetHostId: string) =>
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId,
+        projectPath: '/Users/dev/app',
+        title: 'Run remote check',
+        prompt: 'Run remote check',
+      })
+    const req = await dispatch('host-mac')
     expect(req.status).toBe('running')
     expect(req.sessionId).toBe('work-remote-perm')
 
-    const update = (permissionCount: number) =>
+    const update = (permissionCount: number, hostId = 'host-mac') =>
       manager.onRemoteEvent({
         kind: 'session_update',
-        hostId: 'host-mac',
-        sessionId: 'work-remote-perm',
+        hostId,
+        sessionId: session(hostId),
         status: permissionCount ? 'awaiting_permission' : 'running',
         permissionCount,
       })
-    const poll = async (ms = 2_000) => {
+    const poll = async (ms = 2_000, hostId = 'host-mac') => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
-        await update(1)
+        await update(1, hostId)
         await vi.advanceTimersByTimeAsync(ms)
       } finally {
         vi.useRealTimers()
       }
     }
-    const answer = (optionId = 'allow-once') =>
-      manager.answerEscalatedWorkRequest(mainId, entry.permission.requestId, { optionId })
+    const cardId = (index = 0) => post.mock.calls[index]![1].permission!.requestId
+    const answer = (optionId = 'allow-once', index = 0) =>
+      manager.answerEscalatedWorkRequest(mainId, cardId(index), { optionId })
     const running = () => update(0)
     return {
       manager,
+      update,
+      dispatch,
+      cardId,
       sessions,
       mainId,
       req,
@@ -10763,7 +10769,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       h.manager.answerWorkRequestFromBot({
         botId: h.req.botId,
         workSessionId: 'work-remote-perm',
-        requestId: 'perm-remote-1',
+        requestId: h.cardId(),
         answer: { optionId: 'allow-once' },
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
@@ -10778,7 +10784,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       requestId: 'perm-remote-1',
       answer: { optionId: 'allow-once' },
     })
-    expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', result]])
+    expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), result]])
   })
 
   it.each([
@@ -10795,7 +10801,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         return { ok: true, data: { permissionResult } }
       })
       await expect(h.answer(optionId)).resolves.toEqual(permissionResult)
-      expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', permissionResult]])
+      expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), permissionResult]])
     },
   )
 
@@ -10830,7 +10836,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(h.post).toHaveBeenCalledTimes(1)
     expect(h.post).toHaveBeenCalledWith(
       h.mainId,
-      expect.objectContaining({ permission: replacement }),
+      expect.objectContaining({ permission: { ...replacement, requestId: h.cardId() } }),
     )
     expect(h.respond).not.toHaveBeenCalled()
   })
@@ -10867,7 +10873,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(h.settle).not.toHaveBeenCalled()
     await h.answer()
     expect(h.settle.mock.calls).toEqual([
-      [h.mainId, 'perm-remote-1', { optionId: 'allow-once', kind: 'allow_once' }],
+      [h.mainId, h.cardId(), { optionId: 'allow-once', kind: 'allow_once' }],
     ])
   })
 
@@ -10879,15 +10885,171 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       return { ok: false, code: 'failed', message: 'No reply' }
     })
     await expect(h.answer()).rejects.toThrow('No reply')
-    expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', 'cancelled']])
+    expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), 'cancelled']])
   })
 
   it('withdraws an unanswered remote approval when the session resumes', async () => {
     const h = await remoteApproval()
     await h.poll()
     await h.running()
-    expect(h.settle.mock.calls).toEqual([[h.mainId, 'perm-remote-1', 'withdrawn']])
+    expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), 'withdrawn']])
   })
+
+  it.each(['waiting', 'reading'])(
+    'recovers a new remote approval after a failed recheck with an update while %s',
+    async (phase) => {
+      const h = await remoteApproval()
+      const replace = async () => {
+        await h.update(2)
+        await h.update(1)
+      }
+      const second = {
+        ...h.entry,
+        title: 'Edit package.json',
+        permission: { ...h.entry.permission, requestId: 'second' },
+      }
+      h.read.mockResolvedValueOnce({ ok: true, data: [h.entry] })
+      h.read.mockImplementationOnce(async () => {
+        if (phase === 'reading') await replace()
+        return { ok: false, code: 'failed', message: 'Read failed' }
+      })
+      h.read.mockResolvedValue({ ok: true, data: [second] })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await h.update(1)
+        await vi.advanceTimersByTimeAsync(1_000)
+        if (phase === 'waiting') await replace()
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(h.post).toHaveBeenCalledTimes(1)
+        await vi.waitFor(
+          async () => {
+            await vi.advanceTimersByTimeAsync(2_000)
+            expect(h.post).toHaveBeenCalledTimes(2)
+          },
+          { timeout: 3_000 },
+        )
+        expect(h.post.mock.calls[1]![1].toolTitle).toBe(second.title)
+        expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), 'withdrawn']])
+        expect(h.respond).not.toHaveBeenCalled()
+        await h.answer('allow-once', 1)
+        expect(h.respond.mock.calls[0]![0]).toMatchObject({ requestId: 'second' })
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('bounds remote approval retries and honors a later waiting update', async () => {
+    const h = await remoteApproval()
+    h.read.mockResolvedValue({ ok: false, code: 'offline', message: 'Offline' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await h.update(1)
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(h.read).toHaveBeenCalledTimes(4)
+      })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(h.read).toHaveBeenCalledTimes(4)
+      expect(h.post).not.toHaveBeenCalled()
+      h.read.mockResolvedValue({ ok: true, data: [h.entry] })
+      await h.update(1)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(h.post).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['work-other', 'work-remote-perm'])(
+    'routes colliding remote approval IDs to the right host and session (%s)',
+    async (otherSession) => {
+      const h = await remoteApproval(otherSession)
+      await h.dispatch('host-other')
+      await h.poll()
+      await h.poll(2_000, 'host-other')
+      expect(h.post).toHaveBeenCalledTimes(2)
+      expect(h.cardId()).not.toBe(h.cardId(1))
+      expect(h.post.mock.calls.map(([, card]) => card.workHostId)).toEqual([
+        'host-mac',
+        'host-other',
+      ])
+      h.respond.mockResolvedValueOnce({
+        ok: true,
+        data: { permissionResult: { optionId: 'reject-once', kind: 'reject_once' } },
+      })
+      await h.answer('reject-once')
+      await h.running()
+      await expect(h.answer()).rejects.toMatchObject({ code: 'not_found' })
+      await h.answer('allow-once', 1)
+      expect(h.respond.mock.calls.map(([call]) => call)).toEqual([
+        {
+          kind: 'respond_permission',
+          hostId: 'host-mac',
+          sessionId: 'work-remote-perm',
+          requestId: 'perm-remote-1',
+          answer: { optionId: 'reject-once' },
+        },
+        {
+          kind: 'respond_permission',
+          hostId: 'host-other',
+          sessionId: otherSession,
+          requestId: 'perm-remote-1',
+          answer: { optionId: 'allow-once' },
+        },
+      ])
+    },
+  )
+
+  it('cancels a remote approval when running follows a failed answer', async () => {
+    const h = await remoteApproval()
+    await h.poll()
+    h.respond.mockResolvedValueOnce({ ok: false, code: 'failed', message: 'No reply' })
+    await expect(h.answer()).rejects.toThrow('No reply')
+    expect(h.settle).not.toHaveBeenCalled()
+    await h.running()
+    expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), 'cancelled']])
+  })
+
+  it('keeps a remote approval when a fresh list contradicts not_found', async () => {
+    const h = await remoteApproval()
+    await h.poll()
+    h.respond.mockResolvedValueOnce({ ok: false, code: 'not_found', message: 'No reply' })
+    await expect(h.answer()).rejects.toMatchObject({ code: 'not_found' })
+    await vi.waitFor(() => expect(h.read).toHaveBeenCalledTimes(3))
+    expect(h.settle).not.toHaveBeenCalled()
+    expect(h.post).toHaveBeenCalledTimes(1)
+    const result = await h.answer()
+    expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), result]])
+  })
+
+  it.each(['not_found', 'reconnect'])(
+    'checks a remote approval after a lost reply on %s',
+    async (event) => {
+      const h = await remoteApproval()
+      await h.poll()
+      h.respond.mockResolvedValueOnce({ ok: false, code: 'offline', message: 'Disconnected' })
+      await expect(h.answer('reject-once')).rejects.toThrow('Disconnected')
+      expect(h.settle).not.toHaveBeenCalled()
+      h.read.mockResolvedValue({ ok: true, data: [] })
+      if (event === 'not_found') {
+        h.respond.mockResolvedValueOnce({
+          ok: false,
+          code: 'not_found',
+          message: 'Already answered',
+        })
+        await expect(h.answer()).rejects.toMatchObject({ code: 'not_found' })
+      } else {
+        await h.manager.onRemoteEvent({ kind: 'host_offline', hostId: 'host-mac' })
+        await h.manager.onRemoteEvent({ kind: 'host_online', hostId: 'host-mac', hostName: 'Mac' })
+      }
+      await vi.waitFor(() => {
+        expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), 'cancelled']])
+      })
+      expect(h.read).toHaveBeenCalledTimes(3)
+      expect(h.respond).toHaveBeenCalledTimes(event === 'not_found' ? 2 : 1)
+    },
+  )
 
   it('caches Bot memoryCount across repeated list() calls and clips oversized request fields in client projections', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-perf-'))
