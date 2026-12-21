@@ -34,6 +34,7 @@ export * from './model/PlanDiff';
 export * from './model/OpenRequests';
 export * from './model/BotModels';
 export * from './model/BotModelsV2';
+export * from './model/BotPrompt';
 export * from './model/BotScreens';
 export * from './model/BotTaskHelpers';
 export * from './model/BotWorkApproval';

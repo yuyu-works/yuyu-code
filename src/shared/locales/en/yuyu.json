@@ -441,5 +441,163 @@
   },
   "remoteDesktop": {
     "frameTimeout": "No new picture arrived. Try again."
+  },
+  "threadNotice": {
+    "untitledSession": "Untitled session",
+    "historyUnavailable": {
+      "title": "Earlier history is not available",
+      "description": "{{agent}} cannot replay sessions, so this one continues without its history."
+    },
+    "signInNeeded": "{{agent}} needs you to sign in",
+    "signedIn": {
+      "title": "Signed in to {{agent}}",
+      "description": "The session carries on."
+    },
+    "closedBeforeSent": {
+      "title": "The session closed before your message was sent",
+      "description": "It waits in the queue until you resume it."
+    },
+    "outOfCredit": {
+      "title": "{{model}} is out of credit",
+      "titleNoModel": "{{agent}}'s model provider is out of credit"
+    },
+    "contextOverflow": {
+      "title": "Context window is full",
+      "description": "This session reached its context limit and cannot continue as is. Run /compact, switch to a model with a larger context window, or start a new session.",
+      "descriptionNoCompact": "This session reached its context limit and {{agent}} cannot compact it automatically. Switch to a model with a larger context window or start a new session.",
+      "descriptionCompactFailed": "This session reached its context limit and automatic compaction did not free enough room. Switch to a model with a larger context window or start a new session.",
+      "descriptionWithDetail": "{{guidance}}\n{{detail}}",
+      "compacting": "Context window reached its limit. Compacting context before continuing…"
+    },
+    "protocolConversionFailed": "Protocol conversion failed",
+    "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
+    "protocolBridgeUpstreamFailed": "Provider returned an error",
+    "protocolBridgeReason": {
+      "network": "Yuyu Code couldn't reach the download server. Check your network or proxy, then retry.",
+      "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
+      "untrusted": "The download's signature couldn't be verified, so it wasn't installed.",
+      "not_found": "This version of Yuyu Code has no protocol converter for this computer.",
+      "invalid": "The protocol converter doesn't run on this computer.",
+      "io": "Yuyu Code couldn't save the protocol converter. Check free disk space, then retry.",
+      "unknown": "Something went wrong while downloading. Retry in a moment."
+    },
+    "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
+    "protocolConversionFallback": "Could not convert the request or response for this provider.",
+    "protocolBridgeUpstreamFallback": "The provider rejected the request.",
+    "pendingModelSwitchFailed": {
+      "title": "Could not switch to the queued model",
+      "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
+    },
+    "archivedByAgent": "{{agent}} archived this session",
+    "notArchivedByAgent": {
+      "title": "{{agent}} did not archive this session",
+      "description": "It asked to once its turn ended, but the turn left work running: {{work}}.",
+      "disabledDescription": "It asked to once its turn ended, but allowing agents to archive sessions is turned off in Settings."
+    },
+    "scheduledJobs_one": "{{count}} scheduled job",
+    "scheduledJobs_other": "{{count}} scheduled jobs",
+    "backgroundWork": "background work",
+    "listSeparator": ", ",
+    "reportsPaused": {
+      "title": "Reports from started sessions are paused",
+      "description": "{{count}} reports woke this session since your last message. Send a message to let them through again."
+    },
+    "botReportsPaused": {
+      "title": "Automatic work reports are paused",
+      "description": "{{count}} consecutive work reports woke this Bot since your last message. Send a message to resume automatic reports."
+    },
+    "diskFull": {
+      "title": "Yuyu Code can't save this session: the disk is full",
+      "description": "Free up space on this computer. Until then the conversation stays in memory, and Yuyu Code saves it once there is room."
+    },
+    "stopped": {
+      "title": "{{agent}} exited before finishing this turn",
+      "diskFull": "The disk is full. Free up space on this computer, then resume.",
+      "diskFullWithDetail": "The disk is full. Free up space on this computer, then resume.\n{{detail}}",
+      "code": "Exited with code {{code}}.",
+      "codeWithDetail": "Exited with code {{code}}: {{detail}}",
+      "signal": "Stopped by signal {{signal}}.",
+      "signalWithDetail": "Stopped by signal {{signal}}: {{detail}}",
+      "closed": "The connection closed unexpectedly.",
+      "closedWithDetail": "The connection closed unexpectedly: {{detail}}"
+    },
+    "cancelUnconfirmed": {
+      "title": "{{agent}} did not confirm the cancellation",
+      "description": "Yuyu Code ended the turn after {{seconds}} seconds. The agent may still be finishing work in the background."
+    },
+    "botReportStalled": {
+      "title": "{{agent}} did not respond to the work report",
+      "description": "No output or tool activity arrived after waking the Bot and retrying once. Click Retry or send a message to continue."
+    },
+    "forkCarried": {
+      "title": "Forked from an earlier reply (carried context)",
+      "description": "This Antigravity CLI version natively forks only from the end of a session. This branch keeps the thread up to here and carries that conversation into a new session on your next message."
+    },
+    "lostValues": {
+      "fork": {
+        "title": "This fork could not keep all of its settings",
+        "missing": "This fork has no {{option}} option, so {{wanted}} is not available.",
+        "cannotTurnOn": "This fork has no {{option}} option, so it cannot be turned on."
+      },
+      "session": {
+        "title": "This session could not keep all of its settings",
+        "missing": "This session has no {{option}} option, so {{wanted}} is not available.",
+        "cannotTurnOn": "This session has no {{option}} option, so it cannot be turned on."
+      },
+      "start": {
+        "title": "This session could not start with all of your settings",
+        "missing": "This session has no {{option}} option, so {{wanted}} is not available.",
+        "cannotTurnOn": "This session has no {{option}} option, so it cannot be turned on."
+      },
+      "differs": "{{option}} is {{actual}} instead of {{wanted}}.",
+      "isOff": "{{option}} is off instead of on.",
+      "isOn": "{{option}} is on instead of off.",
+      "next": "You can change them in the composer.",
+      "held": "Your message was not sent. It waits in the queue until you resume it."
+    },
+    "computerStopped": {
+      "title": "Stopped using the computer",
+      "description": "Agents can use it again after your next message."
+    },
+    "fullAccessNotCarried": {
+      "title": "Full access was not carried over",
+      "description": "This session ran in full access outside Yuyu Code. Yuyu Code does not attach a session in it, so it is in {{mode}} here."
+    },
+    "updateResumed": {
+      "title": "Resumed after update restart",
+      "description": "This session was interrupted when Yuyu Code restarted to update, so Yuyu Code continued it automatically."
+    },
+    "updateResumeBlocked": {
+      "title": "Could not resume automatically after update",
+      "archived": "This session is archived. Restore it and continue manually when ready.",
+      "projectArchived": "This session's project is archived. Restore the project and continue manually when ready.",
+      "awaitingUser": "This session was waiting for your approval or input before the update restart. Review the pending step or continue manually.",
+      "projectMissing": "The project folder {{path}} is no longer available. Restore it and continue manually.",
+      "worktreeMissing": "The session worktree {{path}} is no longer available. Restore it or continue manually.",
+      "agentDisabled": "{{agent}} is currently disabled. Re-enable it in Settings, then continue manually.",
+      "agentUnavailable": "{{agent}} is not installed or unavailable. Reinstall or fix it, then continue manually.",
+      "agentSignIn": "{{agent}} requires you to sign in before this session can continue.",
+      "heldOutside": "This session is open in an external terminal. Close it there, then continue manually.",
+      "failed": "Automatic resume failed: {{reason}}"
+    },
+    "continueColdCachePaused": {
+      "title": "Automatic continue paused (prompt cache expired)",
+      "description": "This session's prompt cache expired while waiting for the limit reset and its context is large ({{tokens}} tokens). Automatic continue was paused to avoid a costly cold-cache rewrite. You can continue manually, compact the session, or start a fresh session."
+    },
+    "antigravityFullAccess": {
+      "enterFailed": "Could not switch to Full access",
+      "leaveFailed": "Could not leave Full access"
+    },
+    "codexConfigWarning": "Codex configuration warning",
+    "codexRerouted": "Codex switched from {{from}} to {{to}}",
+    "modelRetryWithMax": "The model request failed; retrying ({{retry}} of {{max}})",
+    "modelRetryAttempt": "The model request failed; retrying (attempt {{attempt}})",
+    "piExtensionError": "An extension of Pi failed",
+    "commandAdded": {
+      "title": "Added for /{{command}}",
+      "skill": "the skill {{name}}",
+      "mcp": "the MCP server {{name}}"
+    },
+    "roleStarted": "Started as the role {{role}}"
   }
 }

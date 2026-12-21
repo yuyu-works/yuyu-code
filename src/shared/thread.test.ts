@@ -3065,3 +3065,225 @@ describe('isAttachment animated flag validation (#6688)', () => {
     expect(isAttachment({ ...base, animated: 'true' })).toBe(false)
   })
 })
+
+describe('persisted noticeCopy validation and patch updates', () => {
+  it('accepts valid structured noticeCopy metadata and rejects malformed payloads', () => {
+    const validNotices: ThreadEntry[] = [
+      {
+        kind: 'notice',
+        id: 'n:1',
+        severity: 'error',
+        title: 'Relay is out of balance',
+        description: 'Top up, then choose Retry.',
+        cause: 'turn_failed',
+        after: null,
+        noticeCopy: {
+          kind: 'provider_failure',
+          failure: 'balance',
+          provider: 'Relay',
+          model: 'gpt-6.2',
+          link: 'https://example.com/topup',
+          detail: 'HTTP 402 · low balance',
+        },
+      },
+      {
+        kind: 'notice',
+        id: 'n:2',
+        severity: 'error',
+        title: 'Codex exited before finishing this turn',
+        cause: 'agent_stopped',
+        after: null,
+        noticeCopy: {
+          kind: 'agent_stopped',
+          agent: 'Codex',
+          exit: { kind: 'code', code: 137, detail: 'OOM killed', diskFull: false },
+        },
+      },
+      {
+        kind: 'notice',
+        id: 'n:3',
+        severity: 'info',
+        title: 'Claude Code did not archive this session',
+        after: null,
+        noticeCopy: {
+          kind: 'not_archived_by_agent',
+          agent: 'Claude Code',
+          reason: 'busy',
+          work: [
+            { kind: 'untitled' },
+            { kind: 'scheduled', count: 2 },
+            { kind: 'background' },
+            { kind: 'text', text: 'npm test' },
+          ],
+        },
+      },
+      {
+        kind: 'notice',
+        id: 'n:4',
+        severity: 'warning',
+        title: 'This fork could not keep all of its settings',
+        after: null,
+        noticeCopy: {
+          kind: 'lost_values',
+          subject: 'fork',
+          held: true,
+          items: [
+            { type: 'select', option: 'Mode', wanted: 'Plan', actual: 'Code' },
+            { type: 'boolean', option: 'Fast', wanted: true, actual: null },
+          ],
+        },
+      },
+      {
+        kind: 'notice',
+        id: 'n:5',
+        severity: 'warning',
+        title: 'Could not resume automatically after update',
+        cause: 'update_resume_blocked',
+        after: null,
+        noticeCopy: {
+          kind: 'update_resume_blocked',
+          reason: 'worktreeMissing',
+          path: '/repo/.wt',
+        },
+      },
+    ]
+
+    for (const entry of validNotices) {
+      expect(isThreadEntry(entry)).toBe(true)
+    }
+
+    const invalidCopies: unknown[] = [
+      null,
+      'turn_failed',
+      { kind: 'unknown_kind' },
+      { kind: 'provider_failure', failure: 'bogus', provider: 'P', model: 'M' },
+      { kind: 'agent_stopped', agent: 'Codex', exit: { kind: 'code', code: Number.NaN } },
+      { kind: 'reports_paused', scope: 'session', count: -1 },
+      { kind: 'protocol_conversion_failed', stage: 'download', bridgeReason: 'bad_reason' },
+      { kind: 'update_resume_blocked', reason: 'not_a_reason' },
+      {
+        kind: 'lost_values',
+        subject: 'fork',
+        held: false,
+        items: Array.from({ length: 65 }, () => ({
+          type: 'boolean',
+          option: 'X',
+          wanted: true,
+          actual: false,
+        })),
+      },
+      {
+        kind: 'not_archived_by_agent',
+        agent: 'Claude Code',
+        reason: 'busy',
+        work: Array.from({ length: 65 }, (_, index) => ({
+          kind: 'text',
+          text: `job-${index + 1}`,
+        })),
+      },
+    ]
+
+    for (const bad of invalidCopies) {
+      expect(
+        isThreadEntry({
+          kind: 'notice',
+          id: 'n:bad',
+          severity: 'error',
+          title: 'Bad',
+          noticeCopy: bad,
+        }),
+      ).toBe(false)
+    }
+  })
+
+  it('drops stale noticeCopy when entry.update rewrites title or description without a new noticeCopy', () => {
+    const initial: ThreadEntry = {
+      kind: 'notice',
+      id: 'n:update',
+      severity: 'error',
+      title: 'Codex needs you to sign in',
+      description: 'Auth required',
+      after: null,
+      noticeCopy: { kind: 'sign_in_needed', agent: 'Codex' },
+    }
+    const baseState = threadFromSnapshot({
+      session: {
+        id: 's1',
+        agentId: 'codex',
+        projectPath: '/tmp/p',
+        acpSessionId: 'acp-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 1,
+        updatedAt: 1,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [initial],
+      seq: 1,
+    })
+
+    // Dismissing preserves noticeCopy.
+    const dismissed = applyPatches(baseState, [
+      { op: 'entry.update', id: 'n:update', changes: { dismissed: true } },
+    ])
+    const dismissedEntry = dismissed.byId['n:update']
+    expect(dismissedEntry?.kind === 'notice' && dismissedEntry.noticeCopy).toEqual({
+      kind: 'sign_in_needed',
+      agent: 'Codex',
+    })
+
+    // Updating title/description without noticeCopy clears stale noticeCopy in both applyPatches
+    // and applyPatchInPlace, as well as across coalesced updates.
+    const replaced = applyPatches(baseState, [
+      {
+        op: 'entry.update',
+        id: 'n:update',
+        changes: { title: 'Custom raw title', description: 'Raw detail' },
+      },
+    ])
+    const replacedEntry = replaced.byId['n:update']
+    expect(replacedEntry?.kind === 'notice' && replacedEntry.noticeCopy).toBeUndefined()
+
+    const inPlaceState = threadFromSnapshot({
+      session: baseState.session,
+      entries: [{ ...initial }],
+      seq: 1,
+    })
+    applyPatchInPlace(inPlaceState, {
+      op: 'entry.update',
+      id: 'n:update',
+      changes: { title: 'Custom raw title' },
+    })
+    const inPlaceEntry = inPlaceState.byId['n:update']
+    expect(inPlaceEntry?.kind === 'notice' && inPlaceEntry.noticeCopy).toBeUndefined()
+
+    const coalesced = coalescePatches([
+      {
+        op: 'entry.update',
+        id: 'n:update',
+        changes: {
+          title: 'Signed in to Codex',
+          noticeCopy: { kind: 'signed_in', agent: 'Codex' },
+        },
+      },
+      {
+        op: 'entry.update',
+        id: 'n:update',
+        changes: { title: 'Plain override' },
+      },
+    ])
+    expect(coalesced).toHaveLength(1)
+    expect(coalesced[0]?.op === 'entry.update' && 'noticeCopy' in coalesced[0].changes).toBe(false)
+  })
+})

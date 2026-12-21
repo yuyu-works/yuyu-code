@@ -412,6 +412,12 @@ export class SessionMapper {
               max: data.maxRetries ?? '?',
             }),
             description: data.failure.message,
+            noticeCopy: {
+              kind: 'model_retry',
+              style: 'with_max',
+              attempt: data.retry,
+              max: data.maxRetries ?? '?',
+            },
           })
         }
         const cleaned = data.failure.message ? sanitizeModelRetryError(data.failure.message) : ''
