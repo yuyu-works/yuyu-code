@@ -297,6 +297,8 @@ export class RemoteDesktopViewer {
       } else {
         this.state.screen = e.activeDisplayIndex;
         this.id = String(e.viewerId);
+        // Packets that never render would leave a blank screen with no deadline.
+        if (!this.ready) this.awaitPicture();
         this.ready = true;
         const pending = this.earlyVideo;
         this.earlyVideo = [];
@@ -442,6 +444,10 @@ export class RemoteDesktopViewer {
     this.state.screen = index;
     this.state.phase = 'opening';
     this.deadline(15000);
+    this.awaitPicture();
+  }
+
+  private awaitPicture(): void {
     const presented = (): void => {
       if (this.closed || this.presentation !== presented) return;
       this.presentation = undefined;

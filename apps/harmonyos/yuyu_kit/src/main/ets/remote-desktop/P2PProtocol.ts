@@ -11,11 +11,13 @@ const MAX_SDP_BYTES = 16 * 1024;
 const MAX_CANDIDATE_BYTES = 512;
 const MAX_STUN_SERVERS = 3;
 
-export type P2pFailureReason =
-  'symmetric_nat' | 'udp_blocked' | 'timeout' | 'ice_failed' | 'rate_limited' | 'unsupported' | 'closed';
+// `no_stun` is this device's own finding that it had no STUN servers, so only devices on one network
+// can meet.
+export type P2pFailureReason = 'symmetric_nat' | 'udp_blocked' | 'no_stun' | 'timeout' | 'ice_failed' |
+  'rate_limited' | 'unsupported' | 'closed';
 
 function isFailure(reason: unknown): reason is P2pFailureReason {
-  return reason === 'symmetric_nat' || reason === 'udp_blocked' || reason === 'timeout' ||
+  return reason === 'symmetric_nat' || reason === 'udp_blocked' || reason === 'no_stun' || reason === 'timeout' ||
     reason === 'ice_failed' || reason === 'rate_limited' || reason === 'unsupported' || reason === 'closed';
 }
 
@@ -158,7 +160,9 @@ export function diagnoseNatFromCandidates(
     if (mappings.has(base) && mappings.get(base) !== endpoint) return 'symmetric_nat';
     mappings.set(base, endpoint);
   }
-  return !reflected && hadStunServers ? 'udp_blocked' : fallback;
+  // Without STUN servers nothing off this network can answer, which is no fault of the network.
+  if (!reflected) return hadStunServers ? 'udp_blocked' : 'no_stun';
+  return fallback;
 }
 
 export class P2pBackoff {

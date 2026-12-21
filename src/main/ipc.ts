@@ -119,6 +119,8 @@ import {
 } from './daemon-retry'
 import { isDecision, pairingPage } from './pairing-approvals'
 import type { AgentFolders } from './agent-folders'
+import { HARNESSES_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
+import { prepareInstallLocation } from './agent-install-location'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
@@ -835,6 +837,9 @@ export async function appInfo(): Promise<AppInfo> {
     version: app.getVersion(),
     system: await systemNameForRun(),
     userDataPath: app.getPath('userData'),
+    defaultAgentInstallLocation: app.isPackaged
+      ? join(homedir(), YUYU_HOME_FOLDER, HARNESSES_FOLDER)
+      : join(app.getPath('userData'), HARNESSES_FOLDER),
     logsPath: app.getPath('logs'),
     isPackaged: app.isPackaged,
   }
@@ -1172,6 +1177,26 @@ export function registerIpcHandlers({
     const path = await chooseProgram(window, t('dialogs.chooseAgentProgram'))
     if (path) settings.setAgentBinary(harness, path)
     return path
+  })
+
+  handle('dialog:agent-install-location', 1, async ({ window }, action) => {
+    if (action === 'reset') {
+      settings.setAgentInstallLocation(null)
+      return null
+    }
+    if (action !== 'choose') throw new Error('Unknown install location action')
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseAgentInstall'),
+      properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    const [folder] = result.filePaths
+    if (result.canceled || !folder) return null
+    const location = await prepareInstallLocation(folder)
+    settings.setAgentInstallLocation(location)
+    return location
   })
 
   handle('dialog:choose-agent-folder', 0, async ({ window }) => {

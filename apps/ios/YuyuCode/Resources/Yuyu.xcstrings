@@ -1906,6 +1906,17 @@
         }
       }
     },
+    "P2P across networks isn't available right now, so only devices on the same network can connect directly.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
+          }
+        }
+      }
+    },
     "Video via %@": {
       "extractionState": "manual",
       "localizations": {

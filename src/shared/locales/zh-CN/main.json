@@ -53,6 +53,7 @@
     "chooseFolder": "选择文件夹",
     "chooseRepository": "选择仓库目录",
     "chooseAgentProgram": "选择智能体程序",
+    "chooseAgentInstall": "选择智能体安装位置",
     "chooseShell": "选择 Shell",
     "saveReport": "保存问题报告",
     "saveReportWarning": "报告请自己留着：贴进公开的 GitHub issue 的文件谁都能下载。",
@@ -362,6 +363,14 @@
     "pluginItem": "“{{name}}”是随插件装上的，只能随插件一起移除。请移除这个插件。",
     "pluginItemAdded": "“{{name}}”只能由插件添加",
     "agentName": "智能体的名字要在 1 到 {{max}} 个字符之间",
+    "agentInstall": {
+      "network": "智能体不能安装到网络盘。请选择本地磁盘。",
+      "unknown": "无法确认这是不是本地磁盘，请换一个位置。",
+      "invalid": "请选择本地磁盘上的绝对路径。",
+      "characters": "路径中有可能导致命令行程序无法启动的字符，请换一个文件夹。",
+      "write": "无法创建或写入安装文件夹，请检查写入权限或换一个位置。",
+      "occupied": "yuyu-harnesses 文件夹里已有其他文件，请换一个位置。"
+    },
     "scratchRoot": {
       "empty": "无项目会话默认目录必须是有效的绝对路径。",
       "control": "无项目会话默认目录路径不能包含控制字符。",

@@ -1,9 +1,11 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import type { Locale } from '@shared/locale'
-import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
+import { installAdapter, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { BOB } from './agents/bob'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEX } from './agents/codex'
 import { DEEPSEEK } from './agents/deepseek'
@@ -257,6 +259,83 @@ describe('findInstalledCli on Windows', () => {
     expect(codex?.installed.problem).toEqual({ kind: 'unsupported', reason: 'windows-shim' })
     expect(agy?.installed.problem).toEqual({ kind: 'unsupported', reason: 'windows-shim' })
     expect(dsh?.installed.problem).toEqual({ kind: 'unsupported' })
+  })
+})
+
+describe('agent install location', () => {
+  it('finds the previous Bob install and runs the update from the new location', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'agent-roots-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const old = path.join(dir, 'old')
+    const current = path.join(dir, 'new folder')
+    const record = async (root: string, version: string) => {
+      const folder = path.join(root, 'bob', version)
+      const pkg = path.join(folder, 'node_modules', '@ibm', 'bob')
+      await mkdir(pkg, { recursive: true })
+      await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ bin: 'index.js' }))
+      await writeFile(path.join(pkg, 'index.js'), '')
+      await writeFile(
+        path.join(folder, 'installed.json'),
+        JSON.stringify({
+          package: '@ibm/bob',
+          version,
+          installedAt: Date.now(),
+        }),
+      )
+      return path.join(pkg, 'index.js')
+    }
+    const detect = () =>
+      detectAgent(BOB, {
+        platform: process.platform,
+        env: {},
+        nodeRuntime: { command: process.execPath, env: {} },
+        node: { nodePath: process.execPath, nodeVersion: '24.0.0', npmPath: 'npm' },
+        isExecutable: async () => false,
+        binaryOverride: null,
+        versions: { wanted: '2.0.0', ran: '1.0.0' },
+        adaptersDir: current,
+        installDirs: [current, old],
+      })
+    const first = await record(old, '1.0.0')
+    expect(await detect()).toMatchObject({ spec: { args: [first, 'acp'] } })
+    const windows = process.platform === 'win32'
+    const npm = path.join(dir, windows ? 'npm.cmd' : 'npm')
+    const script = windows
+      ? '@echo off\r\nif "%1"=="--version" (echo 10.0.0 & exit /b 0)\r\nmkdir node_modules\\@ibm\\bob\r\necho {"bin":"index.js"}>node_modules\\@ibm\\bob\\package.json\r\ntype nul >node_modules\\@ibm\\bob\\index.js\r\n'
+      : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 10.0.0; exit 0; fi\nmkdir -p node_modules/@ibm/bob\necho \'{"bin":"index.js"}\' >node_modules/@ibm/bob/package.json\ntouch node_modules/@ibm/bob/index.js\n'
+    await writeFile(npm, script, { mode: 0o700 })
+    const updated = await installAdapter({
+      root: current,
+      agentId: 'bob',
+      package: '@ibm/bob',
+      version: '2.0.0',
+      platform: process.platform,
+      npm,
+      nodeVersion: '24.0.0',
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10000,
+      alongside: true,
+    })
+    const second = path.join(current, 'bob', '2.0.0', 'node_modules', '@ibm', 'bob', 'index.js')
+    expect(updated.entry).toBe(second)
+    expect(await detect()).toMatchObject({ spec: { args: [second, 'acp'] } })
+    expect(await readFile(first, 'utf8')).toBe('')
+    const occupied = path.join(current, 'bob', '3.0.0')
+    await mkdir(occupied)
+    await writeFile(path.join(occupied, 'notes.txt'), 'keep')
+    const next = await installAdapter({
+      root: current,
+      agentId: 'bob',
+      package: '@ibm/bob',
+      version: '3.0.0',
+      platform: process.platform,
+      npm,
+      nodeVersion: '24.0.0',
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10000,
+    })
+    expect(next.dir).toBe(occupied + '~' + next.installedAt)
+    expect(await readFile(path.join(occupied, 'notes.txt'), 'utf8')).toBe('keep')
   })
 })
 

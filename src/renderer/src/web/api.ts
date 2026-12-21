@@ -863,6 +863,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
+      agentInstallLocation: () => unsupported('choose a local agent install location'),
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
       choosePublishZip: () => Promise.resolve(null),

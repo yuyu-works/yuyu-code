@@ -1,15 +1,19 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import JSZip from 'jszip'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { AGENT_TIMINGS, agentError, AgentManager } from './agents'
+import { readInstall, removeStaleInstalls, removeStalePartials } from './adapter-install'
+import { INSTALL_FOLDER, ROOT_MARKER } from './agent-install-roots'
+import { AGENT_TIMINGS, agentError, AgentManager, type AgentManagerDeps } from './agents'
+import { installArchive } from './archive-install'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
 import {
   AgentRequestError,
@@ -18,7 +22,7 @@ import {
   type ConnectionHooks,
   type SessionOptions,
 } from './connection'
-import type { Env } from './find-command'
+import { isExecutableFile, type Env } from './find-command'
 import { formatCommand } from './quote'
 import { TextRing } from './ring'
 import { setLocale } from './i18n'
@@ -29,6 +33,7 @@ import { CODEBUDDY } from './agents/codebuddy'
 import { CODEX } from './agents/codex'
 import { CURSOR } from './agents/cursor'
 import { DEVIN } from './agents/devin'
+import { FAST_AGENT } from './agents/fast-agent'
 import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
@@ -52,6 +57,7 @@ import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
 import { tempFolder } from './testing/temp'
+import { readUvxVersion } from './uvx-install'
 
 /** 构造测试用 HostSettings，按需覆盖 agents 配置或禁用列表。 */
 function makeSettings(overrides: Partial<HostSettings> = {}): HostSettings {
@@ -103,6 +109,7 @@ async function createManager(options: {
   settings: () => HostSettings
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (program: string) => Promise<CliVersion>
+  runProgram?: AgentManagerDeps['runProgram']
   isOfficialDisabled?: (agentId: AgentId) => boolean
   hasUsableBoundProvider?: (agentId: AgentId) => boolean
 }) {
@@ -142,6 +149,7 @@ async function createManager(options: {
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
     detect: async (def, ctx) => options.detect(def, ctx),
+    ...(options.runProgram ? { runProgram: options.runProgram } : {}),
     probeCli: options.probeCli ? async (prog) => options.probeCli!(prog) : undefined,
     remember: (file) => rememberedSnapshots.push(file),
     status: (status) => emitted.push(status),
@@ -154,6 +162,318 @@ async function createManager(options: {
   })
   return { agents, program, emitted, rememberedSnapshots }
 }
+
+describe('agent install location', () => {
+  async function windowsFolder() {
+    const drive = await realpath(await tempFolder('agent-drive-d-'))
+    const root = path.join(drive, INSTALL_FOLDER)
+    await mkdir(root)
+    await writeFile(path.join(root, ROOT_MARKER), INSTALL_FOLDER)
+    const local = (file: string) =>
+      path.join(drive, ...path.win32.relative('D:\\', file).split('\\'))
+    return { root, local }
+  }
+
+  const sdk = '@anthropic-ai/claude-agent-sdk'
+  async function install(root: string, version: string, installedAt: number, name = version) {
+    const dir = path.join(root, 'claude-code', name)
+    const moduleDir = path.join(dir, 'node_modules', sdk)
+    await mkdir(moduleDir, { recursive: true })
+    await writeFile(path.join(moduleDir, 'package.json'), JSON.stringify({ main: 'sdk.js' }))
+    await writeFile(path.join(moduleDir, 'sdk.js'), '')
+    await writeFile(
+      path.join(dir, 'installed.json'),
+      JSON.stringify({ package: sdk, version, installedAt }),
+    )
+    return dir
+  }
+
+  it('keeps the Codex profile in a previous location on uninstall', async () => {
+    const { root, local } = await windowsFolder()
+    const work = local('D:\\yuyu-harnesses\\codex\\work')
+    await mkdir(work, { recursive: true })
+    const config = path.join(work, 'config.toml')
+    await writeFile(config, 'personal settings')
+    const settings = makeSettings({
+      agents: { codex: { enabled: true, configDir: work } },
+      agentInstall: { location: null, previous: [root] },
+    })
+    const { agents, program } = await createManager({
+      catalog: [CODEX],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    onTestFinished(() => agents.stopAll())
+    expect(await agents.uninstall('codex')).toEqual({ command: null, error: null })
+    expect(await readFile(config, 'utf8')).toBe('personal settings')
+  })
+
+  it('keeps unknown files beside managed versions during startup cleanup', async () => {
+    const { root, local } = await windowsFolder()
+    const folder = local('D:\\yuyu-harnesses\\claude-code')
+    await install(root, '1.0.0', 1)
+    await install(root, '2.0.0', 2)
+    const current = await readInstall(await install(root, '3.0.0', 3), sdk)
+    await install(root, '1.0.0', 1, 'work')
+    await mkdir(path.join(folder, 'profile'))
+    await writeFile(path.join(folder, 'profile', 'config.json'), 'personal settings')
+    await writeFile(path.join(folder, 'notes.txt'), 'personal notes')
+    await mkdir(path.join(folder, '0.1.0'))
+    await writeFile(path.join(folder, '0.1.0', 'installed.json'), '{')
+    expect(await removeStaleInstalls(root, 'claude-code', sdk, current!)).toEqual(['1.0.0'])
+    expect(await readFile(path.join(folder, 'notes.txt'), 'utf8')).toBe('personal notes')
+    expect(await readFile(path.join(folder, 'profile', 'config.json'), 'utf8')).toBe(
+      'personal settings',
+    )
+    expect(await readdir(folder)).toEqual(
+      expect.arrayContaining(['0.1.0', 'work', '2.0.0', '3.0.0']),
+    )
+  })
+
+  it('uninstalls recorded package versions only, including side-by-side updates', async () => {
+    const { root, local } = await windowsFolder()
+    const folder = local('D:\\yuyu-harnesses\\claude-code')
+    await install(root, '1.0.0', 1)
+    await install(root, '1.0.0', 2, '1.0.0~2')
+    await install(root, '1.0.0', 2, '1.0.0~3')
+    await mkdir(path.join(folder, '4.0.0'))
+    await writeFile(path.join(folder, '4.0.0', 'personal.txt'), 'keep')
+    const settings = makeSettings({
+      agents: { 'claude-code': { enabled: true } },
+      agentInstall: { location: root, previous: [] },
+    })
+    const { agents, program } = await createManager({
+      catalog: [CLAUDE_CODE],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.uninstall('claude-code')
+    expect((await readdir(folder)).sort()).toEqual(['1.0.0~3', '4.0.0'])
+    expect(await readFile(path.join(folder, '4.0.0', 'personal.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('does not infer ownership of partial downloads from their names', async () => {
+    const { root } = await windowsFolder()
+    const personal = path.join(root, '.partial-123456abcdef')
+    await mkdir(personal)
+    await writeFile(path.join(personal, 'notes.txt'), 'keep')
+    await removeStalePartials(root, -1)
+    expect(await readFile(path.join(personal, 'notes.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('skips version links to installs outside the selected folder', async () => {
+    const { root } = await windowsFolder()
+    const target = await install(path.dirname(root), '1.0.0', 1)
+    const current = await readInstall(await install(root, '2.0.0', 2), sdk)
+    const link = path.join(root, 'claude-code', '1.0.0')
+    await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await readInstall(link, sdk)).toBeNull()
+    await removeStaleInstalls(root, 'claude-code', sdk, current!)
+    expect(await realpath(link)).toBe(await realpath(target))
+  })
+
+  it('recognizes a target version in a previous location', async () => {
+    const { root } = await windowsFolder()
+    await install(root, '1.0.0', 1)
+    const settings = makeSettings({ agentInstall: { location: null, previous: [root] } })
+    const { agents, program } = await createManager({
+      catalog: [CLAUDE_CODE],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+    })
+    onTestFinished(() => agents.stopAll())
+    expect(await agents['hasInstall'](agents['slot']('claude-code').h, '1.0.0')).toBe(true)
+  })
+
+  it('records a uvx update where it started even if the location changes', async () => {
+    const { root } = await windowsFolder()
+    const settings = makeSettings({
+      agents: { 'fast-agent': { enabled: true } },
+      agentInstall: { location: root, previous: [] },
+    })
+    const { agents, program } = await createManager({
+      catalog: [FAST_AGENT],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+      runProgram: async () => {
+        settings.agentInstall = { location: null, previous: [root] }
+        return {
+          code: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          output: new TextRing(1024),
+          stdout: '',
+        }
+      },
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.detectAll()
+    await agents['installTarget'](
+      agents['slot']('fast-agent').h,
+      { kind: 'uvx', version: '1.0.0', source: 'bundled' },
+      new AbortController().signal,
+      () => {},
+    )
+    expect(await readUvxVersion(root, 'fast-agent')).toBe('1.0.0')
+    expect(await readUvxVersion(path.dirname(program), 'fast-agent')).toBeNull()
+    const notes = path.join(root, 'fast-agent', 'notes.txt')
+    await writeFile(notes, 'keep')
+    await agents.uninstall('fast-agent')
+    expect(await readUvxVersion(root, 'fast-agent')).toBeNull()
+    expect(await readFile(notes, 'utf8')).toBe('keep')
+  })
+
+  async function cursorArchive() {
+    const { root } = await windowsFolder()
+    const version = '2026.11.13'
+    const executable = process.platform === 'win32' ? 'cursor-agent.cmd' : 'cursor-agent'
+    const cmd = './' + path.join('dist-package', executable)
+    const dir = path.join(root, 'cursor', version)
+    const dist = path.join(dir, 'dist-package')
+    const file = path.join(dir, cmd)
+    const record = {
+      version,
+      cmd,
+      url: 'https://example.org/cursor.zip',
+      sha256: '1'.repeat(64),
+      installedAt: 1,
+    }
+    await mkdir(dist, { recursive: true })
+    await writeFile(file, 'old', { mode: 0o755 })
+    await writeFile(path.join(dir, 'installed.json'), JSON.stringify(record))
+    const settings = makeSettings({ agentInstall: { location: root, previous: [] } })
+    const { agents, program } = await createManager({
+      catalog: [CURSOR],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version }),
+    })
+    onTestFinished(() => agents.stopAll())
+    const zip = new JSZip()
+    zip.file('dist-package/' + executable, 'new', { unixPermissions: 0o100755 })
+    const data = await zip.generateAsync({ type: 'base64', platform: 'UNIX' })
+    const install = () =>
+      installArchive({
+        root,
+        agentId: 'cursor',
+        version,
+        cmd,
+        url: 'data:application/zip;base64,' + data,
+        env: {},
+        platform: process.platform,
+        timeoutMs: 10000,
+      })
+    const hasInstall = () => agents['hasInstall'](agents['slot']('cursor').h, version)
+    return { root, dir, dist, file, record, settings, agents, install, hasInstall }
+  }
+
+  it('reinstalls the same Cursor archive beside a legacy folder after uninstall', async () => {
+    const { root, dir, dist, agents, install, record, hasInstall } = await cursorArchive()
+    await agents.uninstall('cursor')
+    expect(await readdir(dist)).toEqual([])
+    const next = await install()
+    expect(next.dir).toBe(dir + '~' + next.installedAt)
+    expect(await readdir(dist)).toEqual([])
+    expect(await hasInstall()).toBe(true)
+    const detected = await detectAgent(CURSOR, {
+      platform: process.platform,
+      env: {},
+      nodeRuntime: { command: process.execPath, env: {} },
+      node: { nodePath: null, nodeVersion: null, npmPath: null },
+      binaryOverride: null,
+      adaptersDir: root,
+      versions: { wanted: record.version },
+      isExecutable: (file) => isExecutableFile(file, process.platform),
+    })
+    expect(detected).toMatchObject({
+      state: 'available',
+      release: { dir: next.dir },
+      spec: { command: path.join(next.dir, record.cmd) },
+    })
+    expect((await install()).dir).toBe(next.dir)
+  })
+
+  it('finishes an interrupted archive uninstall without removing personal files', async () => {
+    const { dir, dist, file, record, agents } = await cursorArchive()
+    const helper = path.join(dist, 'helper.js')
+    const entries = [path.relative(dir, file), path.relative(dir, helper), 'dist-package']
+    await writeFile(path.join(dir, 'installed.json'), JSON.stringify({ ...record, entries }))
+    await writeFile(helper, 'installed helper')
+    await writeFile(path.join(dist, 'notes.txt'), 'keep')
+    await rm(file)
+    await agents.uninstall('cursor')
+    expect(await readdir(dir)).toEqual(['dist-package'])
+    expect(await readdir(dist)).toEqual(['notes.txt'])
+  })
+
+  it('ignores an unusable archive in a previous location and replaces it alongside', async () => {
+    const { root, dir, dist, file, settings, install, hasInstall, record } = await cursorArchive()
+    settings.agentInstall = { location: null, previous: [root] }
+    expect(await hasInstall()).toBe(true)
+    if (process.platform !== 'win32') {
+      await chmod(file, 0o644)
+      expect.soft(await hasInstall()).toBe(false)
+    }
+    await rm(file)
+    expect.soft(await hasInstall()).toBe(false)
+    await writeFile(path.join(dist, 'notes.txt'), 'keep')
+    settings.agentInstall = { location: root, previous: [] }
+    const next = await install()
+    expect(next.dir).not.toBe(dir)
+    expect(await readFile(path.join(next.dir, record.cmd), 'utf8')).toBe('new')
+    expect(await readFile(path.join(dist, 'notes.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('preserves personal files inside and beside an archive version on uninstall', async () => {
+    const { root } = await windowsFolder()
+    const version = path.join(root, 'devin', '1.0.0')
+    await mkdir(version, { recursive: true })
+    await writeFile(
+      path.join(version, 'installed.json'),
+      JSON.stringify({
+        version: '1.0.0',
+        url: 'https://example.org/devin',
+        sha256: '1'.repeat(64),
+        cmd: 'devin.exe',
+        installedAt: 1,
+        entries: ['devin.exe', '../notes.txt'],
+      }),
+    )
+    await writeFile(path.join(version, 'devin.exe'), '')
+    await writeFile(path.join(version, 'profile.txt'), 'keep')
+    await writeFile(path.join(root, 'devin', 'notes.txt'), 'keep')
+    const legacy = path.join(root, 'devin', '0.9.0')
+    await mkdir(path.join(legacy, 'bin'), { recursive: true })
+    await writeFile(path.join(legacy, 'bin', 'devin.exe'), '')
+    await writeFile(path.join(legacy, 'bin', 'settings.toml'), 'keep')
+    await writeFile(
+      path.join(legacy, 'installed.json'),
+      JSON.stringify({
+        version: '0.9.0',
+        url: 'https://example.org/devin',
+        sha256: '2'.repeat(64),
+        cmd: 'bin/devin.exe',
+        installedAt: 1,
+      }),
+    )
+    const settings = makeSettings({ agentInstall: { location: root, previous: [] } })
+    const { agents, program } = await createManager({
+      catalog: [DEVIN],
+      settings: () => settings,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.uninstall('devin')
+    expect(await readdir(version)).toEqual(['profile.txt'])
+    expect(await readdir(path.join(legacy, 'bin'))).toEqual(['settings.toml'])
+    expect(await readFile(path.join(root, 'devin', 'notes.txt'), 'utf8')).toBe('keep')
+  })
+})
 
 /** The fake that stands in for ACP also stands in for the ACP driver that wraps it. */
 function acpFake(driver: AgentDriver): NonNullable<DriverOverrides['drivers']> {

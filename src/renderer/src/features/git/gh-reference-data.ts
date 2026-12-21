@@ -131,18 +131,37 @@ function sameRepository(ref: GitHubReference, repo: { owner: string; repo: strin
   )
 }
 
+/** `#12` or the localized stack label for a pull request stack. */
+export function referenceNumberLabel(ref: GitHubReference, t: TFunction<'git'>): string {
+  return ref.kind === 'stack' ? t('ref.stackTitle', { number: ref.number }) : `#${ref.number}`
+}
+
+/** Qualified owner/repo and number or localized stack label for hover card headings. */
+export function referenceHeadLabel(ref: GitHubReference, t: TFunction<'git'>): string {
+  return ref.kind === 'stack'
+    ? `${ref.owner}/${ref.repo} · ${t('ref.stackTitle', { number: ref.number })}`
+    : `${ref.owner}/${ref.repo} #${ref.number}`
+}
+
+/** `repo#12` or `repo <stack>` for compact repository-qualified output rows. */
+export function referenceRepoLabel(ref: GitHubReference, t: TFunction<'git'>): string {
+  return ref.kind === 'stack'
+    ? `${ref.repo} ${t('ref.stackTitle', { number: ref.number })}`
+    : `${ref.repo}#${ref.number}`
+}
+
 /**
- * `#12` (or `Stack #12` for a pull request stack, whose numbering is separate from issues/PRs)
- * in the project's own repository, else qualified with `owner/repo`.
+ * `#12` (or the localized stack label for a pull request stack, whose numbering is separate from
+ * issues/PRs) in the project's own repository, else qualified with `owner/repo`.
  */
 export function shortReference(
   ref: GitHubReference,
   repo: { owner: string; repo: string } | null,
+  t: TFunction<'git'>,
 ): string {
   if (ref.kind === 'stack') {
-    return sameRepository(ref, repo)
-      ? `Stack #${ref.number}`
-      : `${ref.owner}/${ref.repo} Stack #${ref.number}`
+    const stack = t('ref.stackTitle', { number: ref.number })
+    return sameRepository(ref, repo) ? stack : `${ref.owner}/${ref.repo} ${stack}`
   }
   return sameRepository(ref, repo) ? `#${ref.number}` : `${ref.owner}/${ref.repo}#${ref.number}`
 }

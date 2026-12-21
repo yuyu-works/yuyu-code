@@ -545,6 +545,83 @@ describe('ACP v2 mapper', () => {
 })
 
 describe('ACP v2 connection end-to-end', () => {
+  it.each([
+    ['direct', 'allow'],
+    ['delegated', 'allow'],
+    ['unknown', 'deny'],
+    ['narrowed', 'deny'],
+    ['ask permissions', 'deny'],
+    ['execute', 'deny'],
+    ['persistent only', 'deny'],
+    ['plugin veto', 'deny'],
+  ] as const)('checks TRAE Edit approval for %s', async (kind, expected) => {
+    let edit!: () => Promise<unknown>
+    const app = v2Agent({ name: 'trae' })
+      .onConnect(({ client }) => {
+        edit = () =>
+          client.request(v2Methods.client.session.requestPermission, {
+            sessionId: 'trae',
+            title: 'Edit README.md',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'edit',
+                title: 'Edit README.md',
+                kind: kind === 'execute' ? 'execute' : 'edit',
+              },
+            },
+            options: [
+              {
+                optionId: 'allow',
+                name: 'Allow',
+                kind: kind === 'persistent only' ? 'allow_always' : 'allow_once',
+              },
+              { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          })
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'trae', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'trae' }))
+    const { hooks } = makeHooks({ agentId: 'trae' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('1.0.0')
+      const { sessionId } = await conn.newSession('/repo')
+      const state = makeTarget({ onPermission: async () => ({ optionId: 'deny' }) })
+      state.thread().session.config = [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: kind === 'narrowed' ? 'default' : 'bypass_permissions',
+        },
+        {
+          id: '_permissions',
+          name: 'Permissions',
+          category: 'other',
+          type: 'select',
+          value: kind === 'ask permissions' ? 'ask' : 'always_allow',
+        },
+      ]
+      conn.register(sessionId, {
+        ...state.target,
+        isOwnerDirect: () => kind === 'direct',
+        isOwnerDelegatedFullAccess: () => kind !== 'unknown' && kind !== 'direct',
+        hasPermissionPlugins: () => kind === 'plugin veto',
+        checkPermissionPlugin: async () => ({ optionId: 'deny' }),
+      })
+      expect(await edit()).toEqual({ outcome: { outcome: 'selected', optionId: expected } })
+      expect(state.permissions).toHaveLength(expected === 'deny' && kind !== 'plugin veto' ? 1 : 0)
+    } finally {
+      conn.close()
+    }
+  })
+
   it.each(['antigravity', 'gemini'] as const)(
     'limits delegated Full access command approval to agy (%s)',
     async (agentId) => {

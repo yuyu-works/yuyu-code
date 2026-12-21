@@ -190,7 +190,8 @@ test('native failure cancels an opening peer with its diagnosis and ignores late
   f.emit('failed', 0, 'ice_failed');
   f.emit('failed', 0, 'closed');
   f.open(0);
-  await assert.rejects(opening, e => e.reason === 'ice_failed');
+  // With no STUN servers here, no candidate could have crossed networks.
+  await assert.rejects(opening, e => e.reason === 'no_stun');
   assert.equal(f.closed, 1);
 });
 

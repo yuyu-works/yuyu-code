@@ -3,7 +3,17 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { spawnArguments } from './agent-process'
@@ -12,7 +22,7 @@ import { staleInstalls } from './harness-versions'
 import { t } from './i18n'
 import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
 import { TextRing } from './ring'
-import { compareVersions } from './versions'
+import { compareVersions, isVersion } from './versions'
 
 export const INSTALLED_FILE = 'installed.json'
 export const PARTIAL_PREFIX = '.partial-'
@@ -40,7 +50,7 @@ export interface InstalledRecord {
   withoutCli?: true
 }
 
-/** An install is named by its `installed.json`, not its directory, so one version can have two. */
+/** One version can have multiple installs, each with its own record. */
 export interface InstalledAdapter {
   version: string
   dir: string
@@ -102,13 +112,34 @@ export async function binEntry(dir: string, packageName: string): Promise<string
   return (await isFile(entry)) ? entry : null
 }
 
+/** A copied record in a profile folder or a link to another install cannot confer ownership. */
+export async function recordedVersion(
+  dir: string,
+  record: { version: string; installedAt: number },
+): Promise<boolean> {
+  const { version, installedAt } = record
+  const name = path.basename(dir)
+  if (!isVersion(version) || !Number.isSafeInteger(installedAt) || installedAt <= 0) return false
+  if (name !== version && name !== `${version}~${installedAt}`) return false
+  try {
+    return (
+      (await lstat(path.dirname(dir))).isDirectory() &&
+      (await lstat(dir)).isDirectory() &&
+      (await lstat(path.join(dir, INSTALLED_FILE))).isFile()
+    )
+  } catch {
+    return false
+  }
+}
+
 /** The install in `dir`, if it is complete and holds this package. */
 export async function readInstall(
   dir: string,
   packageName: string,
 ): Promise<InstalledAdapter | null> {
   const record = await readJson(path.join(dir, INSTALLED_FILE))
-  if (!isRecord(record) || record.package !== packageName) return null
+  if (!isRecord(record) || record.package !== packageName || !(await recordedVersion(dir, record)))
+    return null
   const entry = await binEntry(dir, packageName)
   if (!entry) return null
   const install = { version: record.version, dir, entry, installedAt: record.installedAt }
@@ -143,8 +174,7 @@ export async function listInstalled(
 }
 
 /**
- * Deletes the installs `staleInstalls` names once `keep` runs, so the one before it stays to fall
- * back to, and directories that hold no complete install; returns the directory names removed.
+ * Keep the fallback and leave any unrecognized files or incomplete installs alone.
  */
 export async function removeStaleInstalls(
   root: string,
@@ -152,21 +182,10 @@ export async function removeStaleInstalls(
   packageName: string,
   keep: InstalledAdapter,
 ): Promise<string[]> {
-  const found = await Promise.all(
-    (await installDirs(root, agentId)).map(async (name) => {
-      const dir = path.join(root, agentId, name)
-      return { name, dir, install: await readInstall(dir, packageName) }
-    }),
-  )
-  const installs = found.flatMap(({ install }) => (install ? [install] : []))
-  const stale = new Set(staleInstalls(installs, keep).map((install) => install.dir))
-  const removed = found
-    .filter(({ dir, install }) => (install ? stale.has(dir) : dir !== keep.dir))
-    .map(({ name }) => name)
-  await Promise.all(
-    removed.map((name) => rm(path.join(root, agentId, name), { recursive: true, force: true })),
-  )
-  return removed
+  const installs = await listInstalled(root, agentId, packageName)
+  const stale = staleInstalls(installs, keep)
+  await Promise.all(stale.map((install) => removeInstall(install, packageName)))
+  return stale.map((install) => path.basename(install.dir))
 }
 
 /** What an install recorded, for diagnostics. */
@@ -180,9 +199,28 @@ export async function readInstallFiles(
   return { installed, lock }
 }
 
-/** Deletes one install, for a reinstall. */
-export async function removeInstall(dir: string): Promise<void> {
-  await removeTree(dir)
+export async function removeEmptyFolder(dir: string): Promise<void> {
+  await rmdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error
+  })
+}
+
+export async function removeInstall(install: InstalledAdapter, packageName: string): Promise<void> {
+  const current = await readInstall(install.dir, packageName)
+  if (
+    !current ||
+    current.version !== install.version ||
+    current.installedAt !== install.installedAt
+  )
+    return
+  const { dir } = current
+  if (!(await lstat(path.join(dir, 'node_modules'))).isDirectory()) return
+  await removeTree(path.join(dir, 'node_modules'))
+  for (const name of ['package.json', 'package-lock.json', INSTALLED_FILE]) {
+    const file = path.join(dir, name)
+    if ((await lstat(file).catch(() => null))?.isFile()) await rm(file, { force: true })
+  }
+  await removeEmptyFolder(dir)
 }
 
 /**
@@ -442,16 +480,28 @@ export async function renameWithRetry(from: string, to: string, platform: Platfo
   }
 }
 
-/** Partial directories older than this belong to no install still running. */
+export const PARTIAL_MARKER = '.yuyu-partial'
+
+export async function createPartial(dir: string): Promise<void> {
+  await mkdir(dir)
+  await writeFile(path.join(dir, PARTIAL_MARKER), path.basename(dir), { flag: 'wx' })
+}
+
+/** A name and age alone cannot distinguish a failed install from a user's directory. */
 export async function removeStalePartials(dir: string, olderThanMs: number): Promise<void> {
   const names = await readdir(dir).catch(() => [] as string[])
   await Promise.all(
     names
-      .filter((name) => name.startsWith(PARTIAL_PREFIX))
+      .filter((name) => /^\.partial-[a-f0-9]{12}$/.test(name))
       .map(async (name) => {
         const full = path.join(dir, name)
-        const info = await stat(full).catch(() => null)
-        if (info && Date.now() - info.mtimeMs > olderThanMs) {
+        const info = await lstat(full).catch(() => null)
+        if (!info?.isDirectory() || Date.now() - info.mtimeMs <= olderThanMs) return
+        const marker = path.join(full, PARTIAL_MARKER)
+        if (
+          (await lstat(marker).catch(() => null))?.isFile() &&
+          (await readFile(marker, 'utf8').catch(() => null)) === name
+        ) {
           await rm(full, { recursive: true, force: true })
         }
       }),
@@ -492,7 +542,7 @@ export async function installAdapter(options: InstallOptions): Promise<Installed
   await mkdir(agentDir, { recursive: true })
   await removeStalePartials(agentDir, options.timeoutMs)
   const partial = path.join(agentDir, `${PARTIAL_PREFIX}${randomBytes(6).toString('hex')}`)
-  await mkdir(partial)
+  await createPartial(partial)
   const run = (args: readonly string[], timeoutMs: number, progress: boolean): Promise<NpmRun> =>
     runNpm({
       npm: options.npm,
@@ -539,25 +589,17 @@ export async function installAdapter(options: InstallOptions): Promise<Installed
       ...(options.withoutCli ? { withoutCli: true as const } : {}),
     }
     await writeFile(path.join(partial, INSTALLED_FILE), `${JSON.stringify(record, null, 2)}\n`)
+    await rm(path.join(partial, PARTIAL_MARKER))
     let target = path.join(agentDir, options.version)
-    if (options.alongside && (await stat(target).catch(() => null))) {
-      target = path.join(agentDir, `${options.version}~${record.installedAt}`)
-      await renameWithRetry(partial, target, platform)
-    } else {
-      try {
-        await renameWithRetry(partial, target, platform)
-      } catch (error) {
-        // Another instance finished the same version first; an incomplete one is replaced.
-        const existing = await readInstall(target, options.package)
-        if (existing?.version === options.version) {
-          await removeTree(partial)
-          return existing
-        }
-        if (!(await stat(target).catch(() => null))) throw error
-        await removeTree(target)
-        await renameWithRetry(partial, target, platform)
+    if (await lstat(target).catch(() => null)) {
+      const existing = await readInstall(target, options.package)
+      if (!options.alongside && existing?.version === options.version) {
+        await removeTree(partial)
+        return existing
       }
+      target = path.join(agentDir, `${options.version}~${record.installedAt}`)
     }
+    await renameWithRetry(partial, target, platform)
     const installed = await readInstall(target, options.package)
     if (installed?.version !== options.version) {
       throw new Error(
