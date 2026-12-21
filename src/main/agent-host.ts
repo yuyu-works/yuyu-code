@@ -236,8 +236,8 @@ export interface AgentHostDeps {
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
-  /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   profiles?: PluginProfiles
+  /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
   onPluginTunnelsClose?(pluginId: string): void
