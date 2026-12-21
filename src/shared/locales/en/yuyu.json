@@ -440,6 +440,9 @@
     "moveUp": "Move up",
     "moveDown": "Move down",
     "moveToFront": "Move to front",
-    "movedTo": "Moved to position {{position}}"
+    "movedTo": "Moved to position {{position}}",
+    "restoredAt": "Couldn't move. Still at position {{position}}.",
+    "restored": "Order restored.",
+    "failed": "Couldn't reorder: {{reason}}"
   }
 }

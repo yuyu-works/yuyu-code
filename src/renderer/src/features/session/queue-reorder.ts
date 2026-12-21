@@ -9,6 +9,8 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 
 export type QueueReorderAction = 'up' | 'down' | 'front'
 
+export type QueueMoveRevertReason = 'rejected' | 'error'
+
 export interface QueueMovePlan {
   itemId: string
   beforeItemId: string | null
@@ -58,6 +60,57 @@ export interface MovedQueueHighlight {
   itemId: string
   seq: number
   token: number
+}
+
+/**
+ * Identifies dnd-kit's built-in DOM Accessibility plugin without relying on function names that
+ * minification can mangle. Queue reorder is pointer-only on the drag handle and provides its own
+ * localized keyboard shortcuts, menu, and aria-live announcements, so dnd-kit's English live
+ * region and Space-bar instructions are filtered out.
+ */
+export function isDndAccessibilityPlugin(entry: unknown): boolean {
+  const ctor =
+    typeof entry === 'function'
+      ? entry
+      : entry && typeof entry === 'object' && 'plugin' in entry
+        ? (entry as { plugin?: unknown }).plugin
+        : null
+  if (typeof ctor !== 'function') return false
+  const source = Function.prototype.toString.call(ctor)
+  return source.includes('aria-describedby') && source.includes('aria-roledescription')
+}
+
+/**
+ * Resolves the 0-based index displayed inside the drag overlay pill: shows the live landing slot
+ * number while hovering a valid insertion slot, falling back to the dragged item's current index.
+ */
+export function resolveDragOverlayIndex(
+  draggedIndex: number,
+  dropTarget: QueueDropSlot | null,
+): number {
+  return dropTarget ? dropTarget.toIndex : draggedIndex
+}
+
+/**
+ * Computes FLIP vertical translation offsets (`fromTop - nextTop`) for rows whose content-relative
+ * Y position changed after a reorder. For pointer drops, `dropOrigin` lets the landed row glide
+ * from the overlay's release point instead of its pre-drag slot.
+ */
+export function computeQueueSettleOffsets(params: {
+  prevTops: ReadonlyMap<string, number>
+  nextTops: ReadonlyMap<string, number>
+  dropOrigin?: { itemId: string; top: number } | null
+}): Map<string, number> {
+  const { prevTops, nextTops, dropOrigin } = params
+  const offsets = new Map<string, number>()
+  for (const [id, nextTop] of nextTops) {
+    const fromTop = dropOrigin && dropOrigin.itemId === id ? dropOrigin.top : prevTops.get(id)
+    if (fromTop === undefined) continue
+    const deltaY = fromTop - nextTop
+    if (Math.abs(deltaY) < 0.5) continue
+    offsets.set(id, deltaY)
+  }
+  return offsets
 }
 
 /** Stable sequence key for comparing a queue's item order across server pushes. */
@@ -335,7 +388,7 @@ export async function runQueueMove(options: {
   itemId: string
   beforeItemId: string | null
   moveQueued?: MoveQueuedRpc
-  onRevert: () => void
+  onRevert: (reason: QueueMoveRevertReason) => void
   onError: (message: string) => void
 }): Promise<boolean> {
   const call: MoveQueuedRpc =
@@ -347,12 +400,12 @@ export async function runQueueMove(options: {
       beforeItemId: options.beforeItemId,
     })
     if (!result.moved) {
-      options.onRevert()
+      options.onRevert('rejected')
       return false
     }
     return true
   } catch (error: unknown) {
-    options.onRevert()
+    options.onRevert('error')
     options.onError(errorMessage(error))
     return false
   }

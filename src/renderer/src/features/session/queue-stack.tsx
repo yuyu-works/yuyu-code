@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import {
   DragDropProvider,
@@ -23,6 +24,7 @@ import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   ArrowUpDoubleIcon,
+  ArrowUpDownIcon,
   ArrowUpRight01Icon,
   Attachment01Icon,
   Cancel01Icon,
@@ -30,7 +32,6 @@ import {
   DragDropVerticalIcon,
   LeftToRightListNumberIcon,
   LinkSquare02Icon,
-  MoreHorizontalIcon,
   PencilEdit02Icon,
   PlayIcon,
   SmartPhone01Icon,
@@ -68,11 +69,14 @@ import { openSessionReport, sessionReportDisplay, useSender } from './entries/se
 import {
   applyQueueMove,
   computeQueueMenuMove,
+  computeQueueSettleOffsets,
+  isDndAccessibilityPlugin,
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
+  resolveDragOverlayIndex,
   resolveQueueDropAtPoint,
   resolveQueueReorderShortcut,
   runQueueMove,
@@ -101,6 +105,8 @@ const COMPACT_SHOWN = 8
 /** How long the moved row keeps its arrival highlight after a reorder. */
 const MOVED_HIGHLIGHT_MS = 680
 const MOVED_HIGHLIGHT_REDUCED_MS = 560
+/** Fallback cleanup timeout for the 180 ms transform settle transition. */
+const SETTLE_CLEANUP_MS = 240
 
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const queueDragSensors = [
@@ -113,6 +119,19 @@ const queueDragSensors = [
     },
   }),
 ]
+
+// Pointer-only drags do not use dnd-kit's keyboard sensor; removing its Accessibility plugin keeps
+// English "Picked up draggable item <id>" announcements and Space-bar instructions out of the DOM.
+const queueDragPlugins = <T,>(defaults: T[]): T[] =>
+  defaults.filter((plugin) => !isDndAccessibilityPlugin(plugin))
+
+function isMotionReducedFor(element: HTMLElement): boolean {
+  if (prefersReducedMotion()) return true
+  const raw = getComputedStyle(element).getPropertyValue('--motion-scale').trim()
+  if (!raw) return false
+  const scale = Number.parseFloat(raw)
+  return Number.isFinite(scale) && scale <= 0
+}
 
 function pointerOf(event: DragStartEvent | DragMoveEvent | DragEndEvent): { x: number; y: number } {
   const point = 'to' in event && event.to ? event.to : event.operation.position.current
@@ -179,7 +198,11 @@ export function QueueStack({
   const [movedHighlight, setMovedHighlight] = useState<MovedQueueHighlight | null>(null)
   const moveToken = useRef(0)
   const movedHighlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const serverQueueRef = useRef(queue)
   const [announcement, setAnnouncement] = useState<{ text: string; seq: number } | null>(null)
+  useLayoutEffect(() => {
+    serverQueueRef.current = queue
+  }, [queue])
   const activeOptimistic = reconcileOptimisticState(optimistic, sessionId, serverIds)
   if (optimistic !== activeOptimistic) setOptimistic(activeOptimistic)
   const displayQueue = activeOptimistic
@@ -316,11 +339,21 @@ export function QueueStack({
       sessionId,
       itemId,
       beforeItemId,
-      onRevert: () => {
+      onRevert: (reason) => {
         setOptimistic((prev) => (prev && prev.token === token ? null : prev))
         setMovedHighlight((prev) => (prev && prev.token === token ? null : prev))
+        if (reason === 'rejected' && moveToken.current === token) {
+          const restoredIndex = serverQueueRef.current.findIndex((entry) => entry.id === itemId)
+          setAnnouncement((prev) => ({
+            text:
+              restoredIndex >= 0
+                ? tYuyu('queueReorder.restoredAt', { position: restoredIndex + 1 })
+                : tYuyu('queueReorder.restored'),
+            seq: (prev?.seq ?? 0) + 1,
+          }))
+        }
       },
-      onError,
+      onError: (reason) => onError(tYuyu('queueReorder.failed', { reason })),
     })
     return applied.toIndex
   }
@@ -497,6 +530,7 @@ export function QueueStack({
         )}
       </div>
       <QueueList
+        key={sessionId}
         queue={displayQueue}
         maxHeight={maxListHeight}
         canReorder={canReorder}
@@ -532,7 +566,13 @@ function QueueList({
 }) {
   const { t } = useTranslation('session')
   const scroller = useRef<HTMLDivElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
   const pendingFocusId = useRef<string | null>(null)
+  const prevIdsKeyRef = useRef<string | null>(null)
+  const prevTopsRef = useRef<Map<string, number>>(new Map())
+  const dropOriginRef = useRef<{ itemId: string; top: number } | null>(null)
+  const settleMovedIdRef = useRef<string | null>(null)
+  const settleCleanupRef = useRef<(() => void) | null>(null)
   const [active, setActive] = useState(0)
   const [hidden, setHidden] = useState({ above: 0, below: 0 })
   const [draggingId, setDraggingId] = useState<string | null>(null)
@@ -576,6 +616,27 @@ function QueueList({
   useLayoutEffect(measure)
 
   const rows = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-qi') ?? [])
+
+  const measureRowContentTops = useCallback((): Map<string, number> => {
+    const tops = new Map<string, number>()
+    const box = scroller.current
+    if (!box) return tops
+    const boxRect = box.getBoundingClientRect()
+    for (const el of box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]')) {
+      const id = el.dataset.queueItemId
+      if (!id) continue
+      tops.set(id, el.getBoundingClientRect().top - boxRect.top + box.scrollTop)
+    }
+    return tops
+  }, [])
+
+  useEffect(
+    () => () => {
+      settleCleanupRef.current?.()
+      settleCleanupRef.current = null
+    },
+    [],
+  )
 
   const setDrop = useCallback((next: QueueDropSlot | null) => {
     if (sameDropSlot(dropTargetRef.current, next)) return
@@ -631,6 +692,95 @@ function QueueList({
     el?.scrollIntoView({ block: 'nearest' })
   }, [queue])
 
+  useLayoutEffect(() => {
+    const box = scroller.current
+    const idsKey = queueIds.join('\0')
+    if (!box) {
+      prevIdsKeyRef.current = idsKey
+      return
+    }
+    if (prevIdsKeyRef.current === null) {
+      prevIdsKeyRef.current = idsKey
+      prevTopsRef.current = measureRowContentTops()
+      return
+    }
+    if (prevIdsKeyRef.current === idsKey) {
+      if (!settleCleanupRef.current) {
+        prevTopsRef.current = measureRowContentTops()
+      }
+      return
+    }
+    prevIdsKeyRef.current = idsKey
+    const prevTops = prevTopsRef.current
+    const dropOrigin = dropOriginRef.current
+    const movedId = settleMovedIdRef.current
+    dropOriginRef.current = null
+    settleMovedIdRef.current = null
+
+    settleCleanupRef.current?.()
+    settleCleanupRef.current = null
+
+    const nextTops = measureRowContentTops()
+    prevTopsRef.current = nextTops
+
+    if (activeDraggingId !== null || isMotionReducedFor(box)) return
+
+    const offsets = computeQueueSettleOffsets({ prevTops, nextTops, dropOrigin })
+    if (offsets.size === 0) return
+
+    const animated: Array<{ el: HTMLElement; id: string; deltaY: number }> = []
+    for (const el of box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]')) {
+      const id = el.dataset.queueItemId
+      if (!id) continue
+      const deltaY = offsets.get(id)
+      if (deltaY === undefined) continue
+      animated.push({ el, id, deltaY })
+    }
+    if (animated.length === 0) return
+
+    for (const { el, deltaY } of animated) {
+      delete el.dataset.settling
+      el.style.transform = `translate3d(0, ${deltaY}px, 0)`
+    }
+    // Commit the inverted positions before starting the 180 ms transform transition.
+    void box.offsetHeight
+    for (const { el, id } of animated) {
+      el.dataset.settling = id === movedId ? 'moved' : 'shift'
+      el.style.transform = 'translate3d(0, 0, 0)'
+    }
+
+    let remaining = animated.length
+    let cleaned = false
+    const listeners: Array<{ el: HTMLElement; handler: (event: TransitionEvent) => void }> = []
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      clearTimeout(timer)
+      for (const { el, handler } of listeners) {
+        el.removeEventListener('transitionend', handler)
+        delete el.dataset.settling
+        el.style.transform = ''
+      }
+      if (settleCleanupRef.current === cleanup) {
+        settleCleanupRef.current = null
+      }
+    }
+    for (const { el } of animated) {
+      const handler = (event: TransitionEvent) => {
+        if (event.target !== el || event.propertyName !== 'transform') return
+        el.removeEventListener('transitionend', handler)
+        delete el.dataset.settling
+        el.style.transform = ''
+        remaining -= 1
+        if (remaining <= 0) cleanup()
+      }
+      el.addEventListener('transitionend', handler)
+      listeners.push({ el, handler })
+    }
+    const timer = setTimeout(cleanup, SETTLE_CLEANUP_MS)
+    settleCleanupRef.current = cleanup
+  }, [activeDraggingId, measureRowContentTops, queueIds])
+
   const handleDragStart = useCallback(
     (event: DragStartEvent) => {
       const id = String(event.operation.source?.id ?? '')
@@ -659,6 +809,12 @@ function QueueList({
     (event: DragEndEvent) => {
       const activeId = draggingIdRef.current
       const rawTarget = dropTargetRef.current
+      const overlayEl = overlayRef.current
+      const box = scroller.current
+      const dropTop =
+        overlayEl && box
+          ? overlayEl.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
+          : null
       draggingIdRef.current = null
       dropTargetRef.current = null
       lastPointerRef.current = null
@@ -669,10 +825,13 @@ function QueueList({
       // always matches the current queue and painted insertion line.
       const validated = reconcileActiveDrag(queueIdsRef.current, activeId, rawTarget).dropTarget
       if (!validated) return
+      prevTopsRef.current = measureRowContentTops()
+      dropOriginRef.current = dropTop !== null ? { itemId: validated.itemId, top: dropTop } : null
+      settleMovedIdRef.current = validated.itemId
       const nextIndex = onMove(validated.itemId, validated.beforeItemId)
       if (nextIndex !== null) setActive(nextIndex)
     },
-    [onMove],
+    [measureRowContentTops, onMove],
   )
 
   const moveByAction = (itemId: string, action: QueueReorderAction, keepFocus: boolean) => {
@@ -682,6 +841,9 @@ function QueueList({
       action,
     )
     if (!plan) return
+    prevTopsRef.current = measureRowContentTops()
+    dropOriginRef.current = null
+    settleMovedIdRef.current = plan.itemId
     const nextIndex = onMove(plan.itemId, plan.beforeItemId)
     if (nextIndex !== null) {
       if (keepFocus) pendingFocusId.current = plan.itemId
@@ -753,6 +915,7 @@ function QueueList({
     ? queue.findIndex((entry) => entry.id === activeDraggingId)
     : -1
   const draggedItem = draggedIndex >= 0 ? queue[draggedIndex]! : null
+  const overlayIndex = resolveDragOverlayIndex(draggedIndex, activeDropTarget)
 
   const listBody = (
     <div
@@ -786,7 +949,7 @@ function QueueList({
             tabbable={i === focused}
             onFocus={() => setActive(i)}
             actions={actions}
-            onMenuAction={(action) => moveByAction(item.id, action, false)}
+            onMenuAction={(action) => moveByAction(item.id, action, true)}
           />
         ))}
       </div>
@@ -822,6 +985,7 @@ function QueueList({
   return (
     <DragDropProvider
       sensors={queueDragSensors}
+      plugins={queueDragPlugins}
       onDragStart={handleDragStart}
       onDragMove={handleDragMove}
       onDragEnd={handleDragEnd}
@@ -829,13 +993,13 @@ function QueueList({
       {listBody}
       <DragOverlay dropAnimation={null}>
         {draggedItem && (
-          <div data-overlay-layer="" className="ks-qi-overlay">
+          <div ref={overlayRef} data-overlay-layer="" className="ks-qi-overlay">
             <span className="ks-qi__lead" aria-hidden>
               <span className="ks-qi__drag ks-qi__drag--overlay">
                 <Glyph icon={DragDropVerticalIcon} size={15} />
               </span>
-              <span className="ks-qi__n" data-next={draggedIndex === 0 ? '' : undefined}>
-                {draggedIndex + 1}
+              <span className="ks-qi__n" data-next={overlayIndex === 0 ? '' : undefined}>
+                {overlayIndex + 1}
               </span>
             </span>
             <span className="ks-qi-overlay__text">
@@ -894,6 +1058,14 @@ function QueueItemView({
 }) {
   const { t } = useTranslation('session')
   const [menuOpen, setMenuOpen] = useState(false)
+  const rowElRef = useRef<HTMLDivElement | null>(null)
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      rowElRef.current = node
+      rowRef?.(node)
+    },
+    [rowRef],
+  )
   const report = sessionReportFrom(item)
   const tags = itemTags(item, t)
   const text = rowPreviewText(item, t)
@@ -903,16 +1075,18 @@ function QueueItemView({
       total={total}
       open={menuOpen}
       onOpenChange={setMenuOpen}
+      returnFocusRef={rowElRef}
       onAction={onMenuAction}
     />
   ) : undefined
 
   return (
     <div
-      ref={rowRef}
+      ref={setRowRef}
       className="ks-qi"
       role="listitem"
       tabIndex={tabbable ? 0 : -1}
+      aria-keyshortcuts={canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       onFocus={onFocus}
       data-queue-index={index}
       data-queue-item-id={item.id}
@@ -974,7 +1148,7 @@ function QueueDragHandle({ handleRef }: { handleRef?: (element: Element | null) 
       type="button"
       className="ks-qi__drag"
       tabIndex={-1}
-      aria-label={label}
+      aria-hidden="true"
       title={label}
     >
       <Glyph icon={DragDropVerticalIcon} size={15} />
@@ -987,16 +1161,19 @@ function QueueRowMenu({
   total,
   open,
   onOpenChange,
+  returnFocusRef,
   onAction,
 }: {
   index: number
   total: number
   open: boolean
   onOpenChange: (open: boolean) => void
+  returnFocusRef: RefObject<HTMLDivElement | null>
   onAction: (action: QueueReorderAction) => void
 }) {
   const { t } = useTranslation('yuyu')
   const label = t('queueReorder.moreActions')
+  const finalFocus = useCallback(() => returnFocusRef.current ?? false, [returnFocusRef])
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
@@ -1010,13 +1187,14 @@ function QueueRowMenu({
           />
         }
       >
-        <Glyph icon={MoreHorizontalIcon} size={15} />
+        <Glyph icon={ArrowUpDownIcon} size={14} />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         data-tray-popover=""
         side="top"
         align="end"
         sideOffset={4}
+        finalFocus={finalFocus}
         className="min-w-40"
       >
         <DropdownMenuItem disabled={index === 0} onClick={() => onAction('up')}>

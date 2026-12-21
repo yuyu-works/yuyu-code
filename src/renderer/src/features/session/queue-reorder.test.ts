@@ -17,13 +17,16 @@ import {
   applyQueueMove,
   computeQueueMenuMove,
   computeQueueMoveBeforeId,
+  computeQueueSettleOffsets,
   hostConnectionSupportsQueueReorder,
   hostSupportsQueueReorder,
+  isDndAccessibilityPlugin,
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
+  resolveDragOverlayIndex,
   resolveQueueDropAtPoint,
   resolveQueueDropPlan,
   resolveQueueReorderShortcut,
@@ -352,12 +355,82 @@ describe('queue reorder menu items and keyboard shortcuts', () => {
     expect(i18n.t('yuyu:queueReorder.movedTo', { lng: 'en', position: 2 })).toBe(
       'Moved to position 2',
     )
+    expect(i18n.t('yuyu:queueReorder.restoredAt', { lng: 'en', position: 3 })).toBe(
+      "Couldn't move. Still at position 3.",
+    )
+    expect(i18n.t('yuyu:queueReorder.restored', { lng: 'en' })).toBe('Order restored.')
+    expect(i18n.t('yuyu:queueReorder.failed', { lng: 'en', reason: 'Timed out' })).toBe(
+      "Couldn't reorder: Timed out",
+    )
 
     expect(i18n.t('yuyu:queueReorder.moreActions', { lng: 'zh-CN' })).toBe('调整顺序')
     expect(i18n.t('yuyu:queueReorder.moveUp', { lng: 'zh-CN' })).toBe('上移')
     expect(i18n.t('yuyu:queueReorder.moveDown', { lng: 'zh-CN' })).toBe('下移')
     expect(i18n.t('yuyu:queueReorder.moveToFront', { lng: 'zh-CN' })).toBe('移到最前')
     expect(i18n.t('yuyu:queueReorder.movedTo', { lng: 'zh-CN', position: 2 })).toBe('已移到第 2 条')
+    expect(i18n.t('yuyu:queueReorder.restoredAt', { lng: 'zh-CN', position: 3 })).toBe(
+      '未能移动，仍在第 3 条',
+    )
+    expect(i18n.t('yuyu:queueReorder.restored', { lng: 'zh-CN' })).toBe('已恢复原顺序')
+    expect(i18n.t('yuyu:queueReorder.failed', { lng: 'zh-CN', reason: '请求超时' })).toBe(
+      '没能调整顺序：请求超时',
+    )
+  })
+
+  it('filters out dnd-kit Accessibility plugins regardless of function name and computes overlay/settle positions', () => {
+    function MinifiedA11y(el: Element) {
+      el.setAttribute('aria-describedby', 'desc')
+      el.setAttribute('aria-roledescription', 'draggable')
+    }
+    function MinifiedFeedback(el: Element) {
+      el.setAttribute('data-dragging', 'true')
+    }
+    expect(isDndAccessibilityPlugin(MinifiedA11y)).toBe(true)
+    expect(isDndAccessibilityPlugin({ plugin: MinifiedA11y })).toBe(true)
+    expect(isDndAccessibilityPlugin(MinifiedFeedback)).toBe(false)
+    expect(isDndAccessibilityPlugin({ plugin: MinifiedFeedback })).toBe(false)
+    expect(isDndAccessibilityPlugin(null)).toBe(false)
+
+    const dropToTop = resolveQueueDropPlan(['q1', 'q2', 'q3', 'q4'], 'q4', 'q1', 'before')
+    expect(resolveDragOverlayIndex(3, dropToTop)).toBe(0)
+    expect(resolveDragOverlayIndex(3, null)).toBe(3)
+
+    // Keyboard / menu reorder: q4 moves from slot 3 (top 120) to slot 0 (top 0), shifting q1..q3 down by 40.
+    const prevTops = new Map([
+      ['q1', 0],
+      ['q2', 40],
+      ['q3', 80],
+      ['q4', 120],
+    ])
+    const nextTops = new Map([
+      ['q4', 0],
+      ['q1', 40],
+      ['q2', 80],
+      ['q3', 120],
+      ['q5', 160],
+    ])
+    expect(Object.fromEntries(computeQueueSettleOffsets({ prevTops, nextTops }))).toEqual({
+      q4: 120,
+      q1: -40,
+      q2: -40,
+      q3: -40,
+    })
+
+    // Pointer drop: q4 slides from overlay release point (-18) into slot 0 (0), while siblings shift by 40.
+    expect(
+      Object.fromEntries(
+        computeQueueSettleOffsets({
+          prevTops,
+          nextTops,
+          dropOrigin: { itemId: 'q4', top: -18 },
+        }),
+      ),
+    ).toEqual({
+      q4: -18,
+      q1: -40,
+      q2: -40,
+      q3: -40,
+    })
   })
 })
 
@@ -545,6 +618,7 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     expect(noop).toBe(false)
     expect(calls[1]).toEqual({ sessionId: 's1', itemId: 'q1', beforeItemId: null })
     expect(onRevertNoop).toHaveBeenCalledTimes(1)
+    expect(onRevertNoop).toHaveBeenCalledWith('rejected')
     expect(onErrorNoop).not.toHaveBeenCalled()
 
     // Real RPC error reverts and reports via onError.
@@ -561,6 +635,7 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     })
     expect(failed).toBe(false)
     expect(onRevertErr).toHaveBeenCalledTimes(1)
+    expect(onRevertErr).toHaveBeenCalledWith('error')
     expect(onErrorErr).toHaveBeenCalledWith('host disconnected')
   })
 })
@@ -643,6 +718,7 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
     expect(html).not.toContain('data-reorderable')
     expect(html).not.toContain('ks-qi__drag')
     expect(html).not.toContain('data-tray-menu-trigger')
+    expect(html).not.toContain('aria-keyshortcuts')
   })
 
   it('shows drag handle and reorder menu when remote host advertises queue-reorder, including paused and Bot sessions', () => {
@@ -675,6 +751,8 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
     )
     expect(pausedBotHtml).toContain('data-reorderable')
     expect(pausedBotHtml).toContain('ks-qi__drag')
+    expect(pausedBotHtml).toContain('aria-hidden="true"')
+    expect(pausedBotHtml).toContain('aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"')
     expect(pausedBotHtml).toContain('data-tray-menu-trigger')
     expect(pausedBotHtml).toContain('aria-live="polite"')
   })
@@ -709,6 +787,7 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
     expect(singleHtml).not.toContain('data-reorderable')
     expect(singleHtml).not.toContain('ks-qi__drag')
     expect(singleHtml).not.toContain('data-tray-menu-trigger')
+    expect(singleHtml).not.toContain('aria-keyshortcuts')
   })
 
   it('gates web client sessions on useWebHostStore connection features', () => {

@@ -618,6 +618,21 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
 .ks-qi:focus-visible {
   box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
 }
+.ks-qi[data-settling] {
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    transform calc(180ms * var(--motion-scale)) var(--ease);
+  will-change: transform;
+}
+.ks-qi[data-settling='moved'] {
+  z-index: 2;
+}
+.ks-qi[data-settling='shift'] {
+  z-index: 1;
+}
+.ks-qi[data-settling='moved']::after {
+  opacity: 0;
+}
 .ks-qi__flash {
   position: absolute;
   inset: 0;
@@ -731,7 +746,6 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   gap: var(--space-2);
   width: fit-content;
   max-width: min(300px, calc(100vw - 48px));
-  margin: 18px 0 0 18px;
   padding: 5px 10px 5px 6px;
   border-radius: calc(var(--radius) * 1.5);
   background: var(--ui-ccc-card);
@@ -741,6 +755,7 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   color: var(--ui-ccc-ink);
   font-size: var(--ui-size);
   line-height: 20px;
+  transform: translate(14px, -16px);
   pointer-events: none;
 }
 .ks-qi__drag--overlay {
@@ -874,6 +889,24 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   }
   .ks-qi .ks-qnext {
     display: none;
+  }
+}
+@media (pointer: coarse) {
+  .ks-qi__lead {
+    margin-top: -2px;
+  }
+  .ks-qlist[data-compact] .ks-qi__lead {
+    margin-top: 0;
+  }
+  .ks-qi__drag {
+    width: 24px;
+    height: 24px;
+  }
+  .ks-qlist[data-reorderable] .ks-qi:not(:last-child)::after {
+    left: 39.5px;
+  }
+  .ks-qi__drop {
+    left: 30px;
   }
 }
 .ks-qnext {

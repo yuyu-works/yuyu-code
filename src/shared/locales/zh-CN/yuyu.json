@@ -438,6 +438,9 @@
     "moveUp": "上移",
     "moveDown": "下移",
     "moveToFront": "移到最前",
-    "movedTo": "已移到第 {{position}} 条"
+    "movedTo": "已移到第 {{position}} 条",
+    "restoredAt": "未能移动，仍在第 {{position}} 条",
+    "restored": "已恢复原顺序",
+    "failed": "没能调整顺序：{{reason}}"
   }
 }
