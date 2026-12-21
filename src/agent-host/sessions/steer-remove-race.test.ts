@@ -284,7 +284,57 @@ describe('moveQueued during dispatch', () => {
     })
   })
 
-  it('pauses after withdrawing the Send now selection before dispatch', async () => {
+  describe.each(['end_turn', 'cancelled'] as const)('withdraw Send now (%s)', (stopReason) => {
+    it('waits for Resume without any reorder request', async () => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      await sessions.sendNow(sessionId, a)
+      await sessions.unqueue(sessionId, a)
+      h.finishOpening(stopReason)
+      await vi.waitFor(async () => {
+        const { session } = await sessions.snapshot(sessionId)
+        expect([session.status, session.queuePaused]).toEqual(['ready', true])
+      })
+      expect(h.prompts).toHaveLength(1)
+      expect((await sessions.snapshot(sessionId)).session.queue.map((item) => item.id)).toEqual([b])
+
+      await sessions.resumeQueue(sessionId)
+      expect(await h.dispatched()).toEqual({ sent: 'B', remaining: [] })
+      expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(false)
+    })
+
+    it.each([
+      { when: 'before', ok: true },
+      { when: 'before', ok: false },
+      { when: 'after', ok: true },
+      { when: 'after', ok: false },
+    ])('waits for Resume when withdrawn $when turn cleanup (write: $ok)', async ({ when, ok }) => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      const c = await enqueue('C')
+      await sessions.sendNow(sessionId, a)
+      const { move, write } = await h.holdMove(c, b)
+      if (when === 'before') await sessions.unqueue(sessionId, a)
+      await h.finishBeforeWrite(stopReason)
+      if (when === 'after') await sessions.unqueue(sessionId, a)
+      write.resolve(ok)
+      expect(await move).toEqual({ moved: ok })
+      const { session } = await sessions.snapshot(sessionId)
+      expect(session.queuePaused).toBe(true)
+      expect(session.queue.map((item) => item.id)).toEqual(ok ? [c, b] : [b, c])
+      expect(h.prompts).toHaveLength(1)
+
+      await sessions.resumeQueue(sessionId)
+      expect(await h.dispatched()).toEqual({ sent: ok ? 'C' : 'B', remaining: ok ? [b] : [c] })
+      expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(false)
+    })
+  })
+
+  it('honors Resume after withdrawal while a move is still being written', async () => {
     const h = await createRaceHarness({ steering: false })
     const { sessions, sessionId, enqueue } = h
     const a = await enqueue('A')
@@ -292,14 +342,14 @@ describe('moveQueued during dispatch', () => {
     const c = await enqueue('C')
     await sessions.sendNow(sessionId, a)
     const { move, write } = await h.holdMove(c, b)
-    await h.finishBeforeWrite('cancelled')
+    await h.finishBeforeWrite('end_turn')
     await sessions.unqueue(sessionId, a)
+    await sessions.resumeQueue(sessionId)
+    expect(h.prompts).toHaveLength(1)
     write.resolve(true)
     expect(await move).toEqual({ moved: true })
-    const { session } = await sessions.snapshot(sessionId)
-    expect(session.queuePaused).toBe(true)
-    expect(session.queue.map((item) => item.id)).toEqual([c, b])
-    expect(h.prompts).toHaveLength(1)
+    expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(false)
+    expect(await h.dispatched()).toEqual({ sent: 'C', remaining: [b] })
   })
 
   it('rolls back after both neighbors of the moved prompt were withdrawn', async () => {

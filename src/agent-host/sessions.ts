@@ -29844,7 +29844,7 @@ export class SessionManager {
 
   async unqueue(sessionId: string, itemId: string, holdForUndo = false): Promise<void> {
     const live = await this.revive(sessionId)
-    const { queue } = live.thread.session
+    const { queue, queuePaused } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
     if (index === -1) throw notFound(t('session.noQueued'))
     const inFlight = this.steeringInFlightOf(live).get(itemId)
@@ -29861,7 +29861,9 @@ export class SessionManager {
     live.queuedLanguages.delete(itemId)
     live.kettuQueued.delete(itemId)
     const rest = queue.filter((queued) => queued.id !== itemId)
-    this.update(live, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
+    // Pause on withdrawal even if the running turn finishes normally before cancellation lands.
+    const pause = rest.length > 0 && (live.sendNext === itemId || queuePaused)
+    this.update(live, { queue: rest, queuePaused: pause })
     this.persist(live)
     this.touch(live.id)
     if (holdForUndo) {
@@ -30407,12 +30409,8 @@ export class SessionManager {
     ) {
       return
     }
-    // A withdrawal cancels Send now. Never let a deferred callback select a replacement.
-    if (chosen && !live.sendNext) {
-      this.pauseQueue(live)
-      this.touch(live.id)
-      return
-    }
+    // A withdrawn selection cancels this drain. Resume may already have scheduled another.
+    if (chosen && !live.sendNext) return
     const selected = live.sendNext && waiting.find((item) => item.id === live.sendNext)
     const queue =
       selected && waiting[0] !== selected
