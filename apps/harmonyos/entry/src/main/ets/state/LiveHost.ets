@@ -297,6 +297,10 @@ export class LiveHost {
     return this.link?.sessionListDeltaSupported === true;
   }
 
+  get queueReorderSupported(): boolean {
+    return this.link?.queueReorderSupported === true;
+  }
+
   get welcomeFeatures(): string[] {
     return this.link !== null ? this.link.welcomeFeatures : [];
   }
