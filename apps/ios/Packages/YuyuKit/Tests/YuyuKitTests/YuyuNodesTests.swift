@@ -345,7 +345,7 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     let result = try await Relay.dial(
       relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(3), mode: .priority,
       open: { url, _ in
-        let delay = url.host() == "192.0.2.2" ? 10 : url.host() == "192.0.2.1" ? 0 : 60
+        let delay = url.host() == "192.0.2.2" ? 10 : url.host() == "192.0.2.1" ? 0 : 500
         return AnsweringSocket(after: .milliseconds(delay), refusing: nil)
       })
     guard case .joined(_, let winner) = result else {
