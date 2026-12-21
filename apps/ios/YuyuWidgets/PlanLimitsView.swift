@@ -361,7 +361,7 @@ struct LimitCardModel: Identifiable {
     if apart < 7 * 86_400 {
       return date.formatted(.dateTime.weekday(.abbreviated))
     }
-    return date.formatted(.dateTime.month(.abbreviated).day())
+    return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
   }
 
   /// "resets 11:20" / "resets Thu"，用于锁屏矩形和单行微件。
@@ -758,7 +758,9 @@ struct CompactAccountBarRow: View {
         Text(verbatim: card.primaryPercentText(metric: metric))
           .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
           .foregroundStyle(accented ? Palette.ink : card.primaryTextColor)
-          .frame(width: 34, alignment: .trailing)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+          .frame(minWidth: 36, alignment: .trailing)
 
         Text(verbatim: resetText)
           .font(.system(size: 10).monospacedDigit())
