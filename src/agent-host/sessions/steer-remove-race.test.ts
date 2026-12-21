@@ -227,6 +227,23 @@ async function createRaceHarness(options?: { deferSteer?: boolean; steering?: bo
       const { queue } = (await sessions.snapshot(created.id)).session
       return { sent: prompts[1]!.text, remaining: queue.map((item) => item.id) }
     },
+    async savedOrder() {
+      await sessions.flush()
+      const saved = await sessionsFile(dir, () => {}).load()
+      return saved.sessions.find((s) => s.id === created.id)?.queue?.map((item) => item.id)
+    },
+    async drain(count: number) {
+      for (let i = 1; i <= count; i++) {
+        await vi.waitFor(() => expect(prompts).toHaveLength(i + 1))
+        prompts[i]!.done.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      }
+      await vi.waitFor(async () => {
+        const { session } = await sessions.snapshot(created.id)
+        expect(session.status).toBe('ready')
+        expect(session.queue).toHaveLength(0)
+      })
+      return prompts.slice(1).map((prompt) => prompt.text)
+    },
     pauseAttachment(id: string) {
       const gate = deferred<Buffer>()
       bytesGates.set(id, gate)
@@ -239,6 +256,112 @@ async function createRaceHarness(options?: { deferSteer?: boolean; steering?: bo
 }
 
 describe('moveQueued during dispatch', () => {
+  it.each([
+    { moveA: true, heldBefore: false, cancel: false, ok: false },
+    { moveA: false, heldBefore: false, cancel: false, ok: false },
+    { moveA: false, heldBefore: true, cancel: false, ok: false },
+    { moveA: true, heldBefore: false, cancel: true, ok: false },
+    { moveA: true, heldBefore: false, cancel: false, ok: true },
+  ])(
+    'drains in committed order after Undo (move A: $moveA, held before: $heldBefore, cancel: $cancel, write: $ok)',
+    async ({ moveA, heldBefore, cancel, ok }) => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      const c = await enqueue('C')
+      if (heldBefore) await sessions.unqueue(sessionId, a, true)
+      const { move, write } = moveA ? await h.holdMove(a, null) : await h.holdMove(c, b)
+      if (heldBefore) {
+        expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+      } else {
+        await sessions.unqueue(sessionId, a, true)
+      }
+      if (cancel) await h.finishBeforeWrite('cancelled')
+      write.resolve(ok)
+      expect(await move).toEqual({ moved: ok })
+      if (!heldBefore) {
+        const { session } = await sessions.snapshot(sessionId)
+        expect(session.queue.map((item) => item.id)).toEqual([b, c])
+        expect(await h.savedOrder()).toEqual([b, c])
+        expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+      }
+      expect(await h.savedOrder()).toEqual(ok ? [b, c, a] : [a, b, c])
+      if (cancel) await sessions.resumeQueue(sessionId)
+      else h.finishOpening()
+      expect(await h.drain(3)).toEqual(ok ? ['B', 'C', 'A'] : ['A', 'B', 'C'])
+    },
+  )
+
+  it('reconciles a different Undo slot and a new arrival on rollback', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    await sessions.unqueue(sessionId, a, true)
+    const { move, write } = await h.holdMove(c, b)
+    expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+    await sessions.unqueue(sessionId, b, true)
+    const d = await enqueue('D')
+    write.resolve(false)
+    expect(await move).toEqual({ moved: false })
+    expect(await h.savedOrder()).toEqual([a, c, d])
+    expect(await sessions.restoreUnqueued(sessionId, b)).toEqual({ restored: true })
+    expect(await h.savedOrder()).toEqual([a, b, c, d])
+    h.finishOpening()
+    expect(await h.drain(4)).toEqual(['A', 'B', 'C', 'D'])
+  })
+
+  it.each([null, true, false])(
+    'keeps Resume through a late cancellation (write: %s)',
+    async (ok) => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      const c = ok === null ? null : await enqueue('C')
+      await sessions.sendNow(sessionId, a)
+      const pending = c ? await h.holdMove(c, b) : null
+      await sessions.unqueue(sessionId, a)
+      expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(true)
+      await sessions.resumeQueue(sessionId)
+      expect(h.prompts).toHaveLength(1)
+      if (pending && ok !== null) {
+        await h.finishBeforeWrite('cancelled')
+        pending.write.resolve(ok)
+        expect(await pending.move).toEqual({ moved: ok })
+      } else {
+        h.finishOpening('cancelled')
+      }
+      const expected = ok === null ? ['B'] : ok ? ['C', 'B'] : ['B', 'C']
+      expect(await h.drain(expected.length)).toEqual(expected)
+    },
+  )
+
+  it('honors a later withdrawal after repeated Resume on the same turn', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    await sessions.sendNow(sessionId, a)
+    await sessions.unqueue(sessionId, a)
+    await sessions.resumeQueue(sessionId)
+    await sessions.resumeQueue(sessionId)
+    await sessions.sendNow(sessionId, b)
+    await sessions.unqueue(sessionId, b)
+    h.finishOpening('cancelled')
+    await vi.waitFor(async () => {
+      const { session } = await sessions.snapshot(sessionId)
+      expect([session.status, session.queuePaused]).toEqual(['ready', true])
+    })
+    expect(h.prompts).toHaveLength(1)
+    expect(await h.savedOrder()).toEqual([c])
+    await sessions.resumeQueue(sessionId)
+    expect(await h.drain(1)).toEqual(['C'])
+  })
+
   it.each([true, false])('protects the sendNow selection (steering: %s)', async (steering) => {
     const h = await createRaceHarness({ deferSteer: true, steering })
     const { sessions, sessionId, enqueue } = h

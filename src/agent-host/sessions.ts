@@ -1664,6 +1664,8 @@ interface Turn {
   portId: string | null
   ended: boolean
   cancelRequested: boolean
+  /** The user resumed a paused queue before this cancellation settled. */
+  resumeQueueAfterCancel?: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
@@ -2964,13 +2966,23 @@ function steerRequeueContent(content: readonly UserContent[]): readonly UserCont
     : undefined
 }
 
+interface QueueAnchor {
+  index: number
+  beforeId: string | null
+  afterId: string | null
+}
+
+function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
+  return { index, beforeId: queue[index + 1]?.id ?? null, afterId: queue[index - 1]?.id ?? null }
+}
+
 /**
  * Picks where an unqueued prompt returns inside the live queue: before its former successor if
  * still queued, else right after its former predecessor, else clamped to its original index.
  */
 export function restoreQueueIndex(
   queue: readonly Pick<QueuedPrompt, 'id'>[],
-  anchor: { index: number; beforeId: string | null; afterId: string | null },
+  anchor: QueueAnchor,
 ): number {
   if (anchor.beforeId !== null) {
     const beforeIndex = queue.findIndex((item) => item.id === anchor.beforeId)
@@ -2986,11 +2998,8 @@ export function restoreQueueIndex(
 /** Safety ceiling for an unqueued prompt held for undo if the renderer closes before discarding it. */
 const HELD_UNQUEUED_TTL_MS = 5 * 60_000
 
-interface HeldUnqueuedPrompt {
+interface HeldUnqueuedPrompt extends QueueAnchor {
   item: QueuedPrompt
-  index: number
-  beforeId: string | null
-  afterId: string | null
   queuedBy?: string
   queuedLanguage?: string
   kettuMeta?: YuyuQueuedMeta
@@ -2998,6 +3007,40 @@ interface HeldUnqueuedPrompt {
   timer: ReturnType<typeof setTimeout> | null
   restoring?: Promise<{ restored: boolean }>
   discarded?: boolean
+}
+
+/** Include the Undo slot when comparing orders, without publishing or persisting the held prompt. */
+function queueWithUndo(
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): readonly QueuedPrompt[] {
+  if (!held) return queue
+  const order = [...queue]
+  order.splice(restoreQueueIndex(queue, held), 0, held.item)
+  return order
+}
+
+function rollbackQueueMove(
+  original: readonly QueuedPrompt[],
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): QueuedPrompt[] {
+  // Undo may have replaced an object or changed which ID is held during the write.
+  // Reorder surviving IDs only, keeping new arrivals in their current slots.
+  const current = queueWithUndo(queue, held)
+  const byId = new Map(current.map((item) => [item.id, item]))
+  const surviving = original.filter((item) => byId.has(item.id))
+  const originalIds = new Set(surviving.map((item) => item.id))
+  let index = 0
+  const restored = current.map((item) =>
+    originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
+  )
+  if (held) {
+    const slot = restored.indexOf(held.item)
+    Object.assign(held, queueAnchor(restored, slot))
+    restored.splice(slot, 1)
+  }
+  return restored
 }
 
 /** The attachments that sessions' queued prompts hold, which go with the sessions. */
@@ -13190,6 +13233,9 @@ export class SessionManager {
     const selected = live.sendNext
     if (selected && changes.queue && !changes.queue.some((item) => item.id === selected)) {
       live.sendNext = null
+    }
+    if (live.turn?.resumeQueueAfterCancel && (changes.queuePaused || changes.queue?.length === 0)) {
+      live.turn.resumeQueueAfterCancel = false
     }
     const prevStatus = live.thread.session.status
     if (changes.error) live.errorSeen = this.inFront(live.id)
@@ -29871,9 +29917,7 @@ export class SessionManager {
       void this.discardHeldUnqueued(sessionId)
       const held: HeldUnqueuedPrompt = {
         item,
-        index,
-        beforeId: queue[index + 1]?.id ?? null,
-        afterId: queue[index - 1]?.id ?? null,
+        ...queueAnchor(queue, index),
         ...(queuedBy !== undefined ? { queuedBy } : {}),
         ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
         ...(meta !== undefined ? { kettuMeta: meta } : {}),
@@ -29913,6 +29957,7 @@ export class SessionManager {
       if (id === live.sendNext || steering.has(id)) return { moved: false }
     }
 
+    const original = queueWithUndo(queue, this.unqueuedUndo.get(sessionId))
     const next = [...queue]
     next.splice(from, 1)
     next.splice(to, 0, queue[from]!)
@@ -29923,16 +29968,11 @@ export class SessionManager {
     try {
       if (await live.queueMoveWrite) return { moved: true }
 
-      // Both neighbors may have disappeared, and undo creates a fresh object with the same ID.
-      // Restore surviving prompts in their original order, leaving new arrivals in their slots.
-      const current = live.thread.session.queue
       if (this.isLiveCurrent(sessionId, live)) {
-        const byId = new Map(current.map((item) => [item.id, item]))
-        const surviving = queue.filter((item) => byId.has(item.id))
-        const originalIds = new Set(surviving.map((item) => item.id))
-        let index = 0
-        const restored = current.map((item) =>
-          originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
+        const restored = rollbackQueueMove(
+          original,
+          live.thread.session.queue,
+          this.unqueuedUndo.get(sessionId),
         )
         this.update(live, { queue: restored })
         this.persist(live)
@@ -30357,16 +30397,23 @@ export class SessionManager {
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
     }
+    const cancelling = live.turn?.cancelRequested ? live.turn : null
+    const { queuePaused, queue } = live.thread.session
     this.update(live, { queuePaused: false })
-    this.drainNextAfterTurn(live)
-    if (
-      live.pendingInterSession.length > 0 &&
-      this.canSteerInterSession(live) &&
-      !this.shouldPrioritizeUserQueueOverInterSession(live)
-    ) {
-      this.scheduleInterSessionDelivery(live, true)
-    } else if (this.canAutoSteer(live)) {
-      void this.drainWaitingQueue(live)
+    if (cancelling) {
+      // Let the turn settle before choosing a prompt or steering into it.
+      if (queuePaused && queue.length > 0) cancelling.resumeQueueAfterCancel = true
+    } else {
+      this.drainNextAfterTurn(live)
+      if (
+        live.pendingInterSession.length > 0 &&
+        this.canSteerInterSession(live) &&
+        !this.shouldPrioritizeUserQueueOverInterSession(live)
+      ) {
+        this.scheduleInterSessionDelivery(live, true)
+      } else if (this.canAutoSteer(live)) {
+        void this.drainWaitingQueue(live)
+      }
     }
     this.persist(live)
     this.touch(live.id)
@@ -34790,7 +34837,10 @@ export class SessionManager {
     } else if (chosen) {
       const next = () => this.drainQueue(live, true)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
-    } else if (stopReason === 'end_turn') {
+    } else if (
+      stopReason === 'end_turn' ||
+      (stopReason === 'cancelled' && turn.resumeQueueAfterCancel && live.connection !== null)
+    ) {
       const next = () => this.drainNextAfterTurn(live)
       if (!this.applyPendingSwitchAfterTurn(live, next)) next()
     } else {
@@ -36879,6 +36929,7 @@ export class SessionManager {
       if (turn.fallback) clearTimeout(turn.fallback)
       turn.fallback = null
       turn.cancelRequested = false
+      turn.resumeQueueAfterCancel = false
       this.syncRunningSnapshot()
       throw agentError(error)
     }
