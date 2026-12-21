@@ -45,7 +45,7 @@ import { DEFAULT_SETTINGS, type OwnRelayConfig, type SettingsPatch } from '@shar
 import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
-import type { MarketKeys } from '../market-keys'
+import type { MarketKeys, MarketKeyValues } from '../market-keys'
 import type { SettingsStore } from '../settings'
 import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings-schema'
 import type { SshSecretsStore } from '../ssh-secrets'
@@ -1017,7 +1017,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
-    const pluginSecretUpserts = new Map<string, string>()
+    const pluginSecretItems = new Map<string, string>()
     const providerKeyUpserts: Array<{ itemId: string; id: string; key: string }> = []
     const sshSecretsUpserts: Array<{
       itemId: string
@@ -1341,7 +1341,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const isMarketSecret = !['ssh_secret', 'own_relay_key', 'cloudflare_token'].includes(
           sec.kind,
         )
-        if (isMarketSecret && sec.kind !== 'provider_key') {
+        if (isMarketSecret && sec.kind !== 'provider_key' && sec.kind !== 'plugin_secret') {
           marketSecretUpsertIds.push(upsert.itemId)
         }
         if (sec.kind === 'provider_key') {
@@ -1356,7 +1356,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
-          pluginSecretUpserts.set(sec.pluginId, upsert.itemId)
+          pluginSecretItems.set(sec.pluginId, upsert.itemId)
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'bot_webhook_secret') {
@@ -1640,7 +1640,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.agentEnv[itemId.slice('agent-env:'.length)] = null
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('plugin-secret:')) {
-          marketSecretsPatch.pluginSecrets[itemId.slice('plugin-secret:'.length)] = null
+          const pluginId = itemId.slice('plugin-secret:'.length)
+          pluginSecretItems.set(pluginId, del.itemId)
+          marketSecretsPatch.pluginSecrets[pluginId] = null
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('bot-webhook-secret:')) {
           marketSecretsPatch.botWebhookSecrets[itemId.slice('bot-webhook-secret:'.length)] = null
@@ -2042,32 +2044,38 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         upsertOutcomes.push({ domain: 'secrets', itemId, status: 'failed', reason: 'write_failed' })
       }
     }
+    const pluginConflicts = new Set<string>()
+    let storedPlugins: MarketKeyValues | undefined
     if (hasMarketSecretsChange && this.deps.marketKeys) {
       try {
         const keys = this.deps.marketKeys
-        const conflicts = new Set<string>()
         await keys.applySyncSecrets(marketSecretsPatch, {
           expected: batch.expectedPluginSecrets,
-          conflicts,
+          conflicts: pluginConflicts,
         })
-        if (pluginSecretUpserts.size && keys.pluginSecretsForSync) {
-          const stored = keys.pluginSecretsForSync()
-          for (const [id, itemId] of pluginSecretUpserts) {
-            const values = marketSecretsPatch.pluginSecrets[id]
-            if (conflicts.has(id)) {
-              upsertOutcomes.push({
-                domain: 'secrets',
-                itemId,
-                status: 'deferred',
-                reason: 'plugin_field_conflict',
-              })
-            } else if (keys.isReadOnly() || !isDeepStrictEqual(stored[id] ?? {}, values))
-              failSecrets([itemId])
-          }
+        if (pluginSecretItems.size && !keys.isReadOnly()) {
+          storedPlugins = keys.pluginSecretsForSync?.()
         }
       } catch (error) {
         this.deps.log?.warn(`Failed to apply synced market secrets: ${syncErrorKind(error)}`)
         failSecrets(marketSecretUpsertIds)
+      }
+    }
+    // A conflict is settled only after the vault confirms the complete write or removal.
+    for (const [id, itemId] of pluginSecretItems) {
+      const values = marketSecretsPatch.pluginSecrets[id]
+      const outcomes = values === null ? deleteOutcomes : upsertOutcomes
+      if (pluginConflicts.has(id)) {
+        outcomes.push({
+          domain: 'secrets',
+          itemId,
+          status: 'deferred',
+          reason: 'plugin_field_conflict',
+        })
+      } else if (!storedPlugins || !isDeepStrictEqual(storedPlugins[id] ?? null, values)) {
+        outcomes.push({ domain: 'secrets', itemId, status: 'failed', reason: 'write_failed' })
+      } else {
+        outcomes.push({ domain: 'secrets', itemId, status: 'applied' })
       }
     }
     // Apply SSH secrets before credential metadata and bookmarks so private keys and passwords are

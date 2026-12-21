@@ -45,7 +45,7 @@ import {
   providerChoiceOf,
   type ModelsHere,
 } from '@shared/yuyu/provider-choices'
-import { renewLocalProfileFields } from '../market-keys'
+import { resolveProfileFields, type MarketKeyValues } from '../market-keys'
 import { readJsonFile } from '../json-file'
 import { t } from '../i18n'
 import {
@@ -182,7 +182,7 @@ const HOST_SCOPES: Partial<
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
   upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
-  expectedPluginSecrets?: { pluginId: string; values: Record<string, string> }
+  expectedPluginSecrets?: MarketKeyValues
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
@@ -1869,27 +1869,27 @@ export class ConfigSyncManager {
             : choice === 'remote'
               ? conflict.remoteValue
               : customValue
-        if (
-          conflict.domain === 'secrets' &&
-          conflict.itemId.startsWith('plugin-secret:') &&
-          chosenValue != null
-        ) {
+        let pluginBase: string | undefined
+        if (conflict.domain === 'secrets' && conflict.itemId.startsWith('plugin-secret:')) {
           const pluginId = conflict.itemId.slice('plugin-secret:'.length)
           const values = current === undefined ? {} : pluginValues(current, pluginId)
-          batch.expectedPluginSecrets = { pluginId, values }
-          if (choice === 'local') {
-            if (current === undefined) throw new Error(t('marketKeys.pluginConflict'))
+          batch.expectedPluginSecrets = { [pluginId]: values }
+          if (choice === 'local' && chosenValue != null && current === undefined) {
+            throw new Error(t('marketKeys.pluginConflict'))
+          }
+          if (chosenValue != null && (choice === 'local' || choice === 'remote')) {
             if (conflict.remoteValue !== null) {
+              const remote = pluginValues(conflict.remoteValue, pluginId)
+              pluginBase = conflict.remoteChecksum
               chosenValue = {
                 kind: 'plugin_secret',
                 pluginId,
-                values: renewLocalProfileFields(
-                  values,
-                  pluginValues(conflict.remoteValue, pluginId),
-                ),
+                values: resolveProfileFields(values, remote, choice),
               }
+            } else if (conflict.remoteChecksum !== 'deleted') {
+              throw new Error(t('marketKeys.pluginConflict'))
             }
-          } else {
+          } else if (chosenValue != null) {
             pluginValues(chosenValue, pluginId)
           }
         }
@@ -1975,6 +1975,10 @@ export class ConfigSyncManager {
           } else {
             const prev = this.state.items[key]
             const chosenChecksum = computeSyncChecksum(chosenValue)
+            // A remote choice may still include fields that only exist here.
+            const baseChecksum =
+              pluginBase ??
+              (choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null))
             if (checksumOf(current) !== chosenChecksum) {
               batch.upserts.push({
                 domain: conflict.domain,
@@ -1993,7 +1997,9 @@ export class ConfigSyncManager {
               revision: prev?.revision ?? 0,
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
-              ...(choice !== 'remote' ? { pendingUpload: true } : {}),
+              ...(choice !== 'remote' || chosenChecksum !== baseChecksum
+                ? { pendingUpload: true }
+                : {}),
               record: createActiveRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
@@ -2001,8 +2007,7 @@ export class ConfigSyncManager {
                 lamport,
                 updatedAt: now,
                 deviceId: this.options.deviceId,
-                baseChecksum:
-                  choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
+                baseChecksum,
               }),
             }
           }
@@ -2024,17 +2029,15 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
-      if (
-        domain === 'secrets' &&
-        itemId.startsWith('plugin-secret:') &&
-        applyResult?.upserts?.some(
-          (item) =>
-            item.domain === domain &&
-            item.itemId === itemId &&
-            (item.status === 'failed' || item.status === 'deferred'),
-        )
-      ) {
-        throw new Error(t('marketKeys.pluginConflict'))
+      if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
+        const outcomes = batch.deletes.length ? applyResult?.deletes : applyResult?.upserts
+        if (
+          !outcomes?.some(
+            (item) => item.domain === domain && item.itemId === itemId && item.status === 'applied',
+          )
+        ) {
+          throw new Error(t('marketKeys.pluginConflict'))
+        }
       }
       this.state.lamport = lamport
       this.state.items = items
@@ -3377,6 +3380,11 @@ export class ConfigSyncManager {
     }
     state.items[key] = { ...remoteMeta, record: merged.record }
     if (!side.deleted) {
+      if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
+        const pluginId = itemId.slice('plugin-secret:'.length)
+        const expected = (incoming.batch.expectedPluginSecrets ??= {})
+        expected[pluginId] = localValue === undefined ? {} : pluginValues(localValue, pluginId)
+      }
       incoming.touched.set(key, existing)
       incoming.batch.deletes.push({ domain, itemId })
       incoming.gateRemovals.push({ domain, itemId })
@@ -4227,9 +4235,18 @@ export class ConfigSyncManager {
         this.postpone(round, incoming, key, entry)
         continue
       }
-      const left = checksumOf(exportedItem(after.exported, domain, itemId))
+      const remaining = exportedItem(after.exported, domain, itemId)
+      const left = checksumOf(remaining)
       if (left === null || after.gaps.has(domain, itemId)) continue
-      if (left !== checksumOf(exportedItem(before.exported, domain, itemId))) continue
+      if (left !== checksumOf(exportedItem(before.exported, domain, itemId))) {
+        // An edit that won the vault queue still competes with the deletion.
+        // Do not silently upload it as a new plugin snapshot.
+        if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
+          const mine = this.localSideOf(round, domain, itemId, undefined, remaining)
+          if (mine) this.holdConflict(round, entry, mine)
+        }
+        continue
+      }
       this.holdCursor(round, entry.revision)
       const previous = incoming.touched.get(key)
       if (previous) state.items[key] = previous

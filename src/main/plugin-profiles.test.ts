@@ -165,6 +165,7 @@ async function syncedDevices() {
     const sync = manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] })
     return {
       ...local,
+      cipher,
       sync,
       adapter,
       reopenSync: () => manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] }),
@@ -174,6 +175,15 @@ async function syncedDevices() {
   const right = await open(b, 'dev-b')
 
   return { left, right }
+}
+
+function queueEditBeforeSync(keys: MarketKeys) {
+  const apply = keys.applySyncSecrets.bind(keys)
+  return vi.spyOn(keys, 'applySyncSecrets').mockImplementationOnce(async (...args) => {
+    const pending = keys.setPluginSecret(pluginId, 'token', 'just-saved')
+    await apply(...args)
+    await pending
+  })
 }
 
 describe('synced profile fields', () => {
@@ -219,6 +229,100 @@ describe('synced profile fields', () => {
     expect(await (await reopened.restart()).use()).toBe('newer')
   })
 
+  it.each([
+    ['local', false],
+    ['remote', false],
+    ['local', true],
+    ['remote', true],
+  ] as const)(
+    'unites independent fields on %s choice without granting reads (legacy key: %s)',
+    async (choice, legacy) => {
+      const { left, right } = await syncedDevices()
+      if (legacy) {
+        await left.keys.setPluginSecret(pluginId, 'token', 'classic')
+        await left.sync.sync()
+        await right.sync.sync()
+      }
+      await left.save('only-left')
+      await right.save('only-right', 'other')
+      const expected = { ...left.snapshot()[pluginId], ...right.snapshot()[pluginId] }
+      await left.sync.sync()
+      const { conflicts } = await right.sync.sync()
+      expect(conflicts).toHaveLength(1)
+      await right.sync.resolveConflict(conflicts[0]!.id, choice)
+      // The union may still need uploading even when the user picked the cloud copy.
+      const resumed = right.reopenSync()
+      for (let i = 0; i < 3; i++) {
+        await resumed.sync()
+        await left.sync.sync()
+      }
+      for (const device of [left, right]) {
+        expect(await device.reopenSync().listConflicts()).toHaveLength(0)
+        const reopened = await device.restart()
+        expect(reopened.snapshot()[pluginId]).toEqual(expected)
+        expect(reopened.keys.contentsForHost().pluginSecrets[pluginId]).toEqual(
+          legacy ? { token: 'classic' } : undefined,
+        )
+        expect(await reopened.use()).toBe(device === left ? 'only-left' : null)
+        expect(await reopened.use('other')).toBe(device === right ? 'only-right' : null)
+      }
+    },
+  )
+
+  it('preserves an edit queued ahead of an incoming plugin deletion', async () => {
+    const { left, right } = await syncedDevices()
+    await left.keys.setPluginSecret(pluginId, 'token', 'classic')
+    await left.sync.sync()
+    await right.sync.sync()
+    await left.keys.setPluginSecret(pluginId, 'token', null)
+    await left.sync.sync()
+    const write = queueEditBeforeSync(right.keys)
+    try {
+      const result = await right.sync.sync()
+      expect(result.conflicts).toHaveLength(1)
+    } finally {
+      write.mockRestore()
+    }
+    expect((await right.restart()).snapshot()[pluginId]).toEqual({ token: 'just-saved' })
+  })
+
+  it.each(['a concurrent edit', 'a vault failure', 'a missing result'] as const)(
+    'keeps a remote deletion open after %s',
+    async (cause) => {
+      const { left, right } = await syncedDevices()
+      await left.keys.setPluginSecret(pluginId, 'token', 'classic')
+      await left.sync.sync()
+      await right.sync.sync()
+      await left.keys.setPluginSecret(pluginId, 'token', null)
+      await right.save('first')
+      await left.sync.sync()
+      const { conflicts } = await right.sync.sync()
+      expect(conflicts).toHaveLength(1)
+      const id = conflicts[0]!.id
+      const original = right.snapshot()[pluginId]!
+      const write =
+        cause === 'a missing result'
+          ? vi.spyOn(right.adapter, 'applyRemoteChanges').mockResolvedValueOnce({ upserts: [] })
+          : cause === 'a vault failure'
+            ? vi.spyOn(right.cipher, 'available').mockResolvedValue(false)
+            : queueEditBeforeSync(right.keys)
+      try {
+        await expect(right.sync.resolveConflict(id, 'remote')).rejects.toThrow(/plugin/i)
+      } finally {
+        write.mockRestore()
+      }
+      expect((await right.restart()).snapshot()[pluginId]).toEqual({
+        ...original,
+        token: cause === 'a concurrent edit' ? 'just-saved' : 'classic',
+      })
+      const resumed = right.reopenSync()
+      expect(await resumed.listConflicts()).toMatchObject([{ id }])
+      await resumed.resolveConflict(id, 'remote')
+      expect((await right.restart()).snapshot()[pluginId]).toBeUndefined()
+      expect(await right.reopenSync().listConflicts()).toHaveLength(0)
+    },
+  )
+
   it('publishes an older local choice as a new field and converges after restart', async () => {
     const { left, right } = await syncedDevices()
     await left.save('initial')
@@ -252,19 +356,12 @@ describe('synced profile fields', () => {
     await left.save('latest')
     await left.sync.sync()
     const { conflicts } = await right.sync.sync()
-    const apply = right.keys.applySyncSecrets.bind(right.keys)
-    const write = vi
-      .spyOn(right.keys, 'applySyncSecrets')
-      .mockImplementationOnce(async (...args) => {
-        const pending = right.keys.setPluginSecret(pluginId, 'token', 'concurrent')
-        await apply(...args)
-        await pending
-      })
+    const write = queueEditBeforeSync(right.keys)
     try {
       await expect(right.sync.resolveConflict(conflicts[0]!.id, 'remote')).rejects.toThrow(
         /plugin/i,
       )
-      expect((await right.restart()).snapshot()[pluginId]).toMatchObject({ token: 'concurrent' })
+      expect((await right.restart()).snapshot()[pluginId]).toMatchObject({ token: 'just-saved' })
       expect(await right.use()).toBe('chosen')
       expect(await right.reopenSync().listConflicts()).toHaveLength(1)
     } finally {

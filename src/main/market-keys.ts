@@ -128,27 +128,39 @@ function profileField(name: string, value: string) {
   return { prefix: match[1]!, name, version, value }
 }
 
-// An explicit local choice is a new edit for each field the peer would otherwise reject.
-export function renewLocalProfileFields(
-  local: Record<string, string>,
-  remote: Record<string, string>,
-) {
-  const chosen = { ...local }
+function profileFields(values: Record<string, string>) {
   const fields = new Map<string, NonNullable<ReturnType<typeof profileField>>>()
-  for (const [name, value] of Object.entries(local)) {
+  for (const [name, value] of Object.entries(values)) {
     if (!name.startsWith(':v2:')) continue
     const field = profileField(name, value)
     if (!field || fields.has(field.prefix)) throw new Error(t('marketKeys.pluginConflict'))
     fields.set(field.prefix, field)
   }
-  for (const [name, value] of Object.entries(remote)) {
-    if (!name.startsWith(':v2:')) continue
-    const peer = profileField(name, value)
-    const current = peer && fields.get(peer.prefix)
-    // A missing local field cannot authorize a new value or erase the peer's copy.
-    if (!peer || !current) throw new Error(t('marketKeys.pluginConflict'))
-    fields.delete(peer.prefix)
-    if (current.version > peer.version || (current.name === name && current.value === value))
+  return fields
+}
+
+// The choice selects legacy keys and overlapping fields. Independent fields
+// travel with the snapshot, but only local profile receipts grant read access.
+export function resolveProfileFields(
+  local: Record<string, string>,
+  remote: Record<string, string>,
+  choice: 'local' | 'remote',
+) {
+  const chosen = { ...(choice === 'local' ? local : remote) }
+  const selected = profileFields(chosen)
+  for (const peer of profileFields(choice === 'local' ? remote : local).values()) {
+    const current = selected.get(peer.prefix)
+    if (!current) {
+      chosen[peer.name] = peer.value
+      continue
+    }
+    // Reissue only an explicit local edit. The vault checks remote versions
+    // against the live snapshot in its write queue.
+    if (
+      choice === 'remote' ||
+      current.version > peer.version ||
+      (current.name === peer.name && current.value === peer.value)
+    )
       continue
     const version = Math.max(Date.now(), peer.version + 1)
     if (version >= Number.MAX_SAFE_INTEGER) throw new Error(t('marketKeys.pluginConflict'))
@@ -994,7 +1006,7 @@ export class MarketKeys {
       botChannelSecrets?: Record<string, Record<string, string> | null>
     },
     snapshots?: {
-      expected?: { pluginId: string; values: Record<string, string> }
+      expected?: MarketKeyValues
       conflicts: Set<string>
     },
   ): Promise<void> {
@@ -1144,12 +1156,15 @@ export class MarketKeys {
       if (snapshots) {
         const { expected, conflicts } = snapshots
         for (const [id, values] of Object.entries(patch.pluginSecrets ?? {})) {
-          if (values === null) continue
           const before = this.contents.pluginSecrets.get(id)
+          const matches =
+            values === null
+              ? !pluginSecrets.has(id)
+              : isDeepStrictEqual(Object.fromEntries(pluginSecrets.get(id) ?? []), values)
+          const snapshot = expected?.[id]
           if (
-            isDeepStrictEqual(Object.fromEntries(pluginSecrets.get(id) ?? []), values) &&
-            (expected?.pluginId !== id ||
-              isDeepStrictEqual(Object.fromEntries(before ?? []), expected.values))
+            matches &&
+            (!snapshot || isDeepStrictEqual(Object.fromEntries(before ?? []), snapshot))
           )
             continue
           conflicts.add(id)
