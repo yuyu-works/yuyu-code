@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.kit.remote
 
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -75,7 +74,11 @@ internal class ComputerLiveStreamScope(viewerId: String) {
         if (target != LaneTarget.Core(CoreLaneService.COMPUTER_LIVE) || meta != metadata ||
             !reserved.compareAndSet(false, true)
         ) {
-            throw HostRpcException("forbidden", "Stream is outside this window viewer's connection")
+            throw HostRpcException(
+                "forbidden",
+                "Stream is outside this window viewer's connection",
+                reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+            )
         }
     }
 }
@@ -201,14 +204,18 @@ class ClientDataLane(
         timeoutMs: Long = DataLaneConstants.DEFAULT_OPEN_TIMEOUT_MS,
     ): MuxStream {
         if (isClosed) {
-            throw HostRpcException("unavailable", "Data lane is closed")
+            throw HostRpcException("unavailable", "Data lane is closed", reason = HostRpcException.REASON_DATA_LANE_CLOSED)
         }
         val scope = window
         when {
             rd != null -> rd.reserveStream(target, meta)
             scope != null -> scope.reserve(target, meta)
             target == LaneTarget.Core(CoreLaneService.COMPUTER_LIVE) ->
-                throw HostRpcException("forbidden", "A window needs its own connection")
+                throw HostRpcException(
+                    "forbidden",
+                    "A window needs its own connection",
+                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                )
         }
         return mux.openStream(target = target, initWindow = initWindow, meta = meta, timeoutMs = timeoutMs)
     }
@@ -379,7 +386,12 @@ class ClientDataLane(
             "unavailable"
         }
         val msg = teardown.reason?.let { "Data lane closed by host (${it.rawValue})" } ?: "Data lane closed"
-        mux.close(HostRpcException(code, msg))
+        val reasonCode = if (code == "forbidden") {
+            HostRpcException.REASON_DATA_LANE_FORBIDDEN
+        } else {
+            HostRpcException.REASON_DATA_LANE_CLOSED
+        }
+        mux.close(HostRpcException(code, msg, reason = reasonCode))
         runCatching { transport.close() }
         runCatching { onEnded?.invoke() }
     }
@@ -406,10 +418,14 @@ class ClientDataLane(
             onClose: (HostRpcException) -> Unit = {},
         ): Pair<ClientDataLane, MuxStream> {
             currentCoroutineContext().ensureActive()
-            if (!viewerPattern.matches(viewerId)) throw HostRpcException("forbidden", "Invalid window viewer")
+            if (!viewerPattern.matches(viewerId)) {
+                throw HostRpcException("forbidden", "Invalid window viewer", reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN)
+            }
             val context = via.dataLaneContext()
             fun checkConnection() {
-                if (!via.computerLiveCurrent(context)) throw HostRpcException("host_offline", "Host connection changed")
+                if (!via.computerLiveCurrent(context)) {
+                    throw HostRpcException("host_offline", "Host connection changed", reason = HostRpcException.REASON_HOST_OFFLINE)
+                }
             }
             val lane = dial(
                 via = via, ctx = context, policy = DataLaneRelayPolicy.NO_COMMUNITY, onStage = onStage,
@@ -511,7 +527,11 @@ class ClientDataLane(
                     val welcome = Welcome.fromJson(value)
                     if (welcome != null) {
                         if (rd != null && (welcome.account == null || welcome.account != client.account)) {
-                            throw HostRpcException("forbidden", "Desktop account does not match the paired session")
+                            throw HostRpcException(
+                                "forbidden",
+                                "Desktop account does not match the paired session",
+                                reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                            )
                         }
                         if (DATA_LANE_FEATURE !in welcome.features ||
                             (rd != null && RD_RELAY_FEATURE !in welcome.features) ||
@@ -519,8 +539,13 @@ class ClientDataLane(
                         ) {
                             transport.close()
                             throw HostRpcException(
-                                "unavailable", "Host does not support the requested data lane",
-                                reason = if (viewer != null) "update_host" else null,
+                                "unavailable",
+                                "Host does not support the requested data lane",
+                                reason = if (viewer != null) {
+                                    HostRpcException.REASON_UPDATE_HOST
+                                } else {
+                                    HostRpcException.REASON_DATA_LANE_UNAVAILABLE
+                                },
                             )
                         }
                         return ClientDataLane(
@@ -546,7 +571,12 @@ class ClientDataLane(
                                 "host_offline"
                             }
                             val text = reason?.let { "Host closed data lane (${it.rawValue})" } ?: "Host closed data lane"
-                            throw HostRpcException(code, text)
+                            val reasonCode = if (code == "forbidden") {
+                                HostRpcException.REASON_DATA_LANE_FORBIDDEN
+                            } else {
+                                HostRpcException.REASON_HOST_OFFLINE
+                            }
+                            throw HostRpcException(code, text, reason = reasonCode)
                         }
                         "ping" -> {
                             for (frame in sendChannel.seal(NoiseChannel.Message.Json(pongMessage()))) {
@@ -556,7 +586,11 @@ class ClientDataLane(
                         "pong" -> continue
                         else -> {
                             transport.close()
-                            throw HostRpcException("unavailable", "Unexpected message before data lane welcome")
+                            throw HostRpcException(
+                                "unavailable",
+                                "Unexpected message before data lane welcome",
+                                reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                            )
                         }
                     }
                 }
@@ -605,9 +639,9 @@ class ClientDataLane(
         ): ClientDataLane {
             val viewer = rd?.takeIf { it.purpose == COMPUTER_LIVE_FEATURE }?.viewerId
             if (viewer != null) {
-                if (!ctx.isConnected) throw HostRpcException("host_offline", "Host is offline")
-                if (!ctx.supportsComputerLive) throw HostRpcException("unavailable", "Update the host", "update_host")
-                if (!via.computerLiveCurrent(ctx)) throw HostRpcException("host_offline", "Host connection changed")
+                if (!ctx.isConnected) throw HostRpcException("host_offline", "Host is offline", reason = HostRpcException.REASON_HOST_OFFLINE)
+                if (!ctx.supportsComputerLive) throw HostRpcException("unavailable", "Update the host", reason = HostRpcException.REASON_UPDATE_HOST)
+                if (!via.computerLiveCurrent(ctx)) throw HostRpcException("host_offline", "Host connection changed", reason = HostRpcException.REASON_HOST_OFFLINE)
             }
             val key = ctx.deviceKey()
             val hostKey = ctx.host.publicKey
@@ -831,12 +865,20 @@ class ClientDataLane(
                         }
                         RelayDialResult.Forbidden -> {
                             if (dialList.any { it.sendsToken }) {
-                                throw HostRpcException("forbidden", "Relay rejected this account for data lane.")
+                                throw HostRpcException(
+                                    "forbidden",
+                                    "Relay rejected this account for data lane.",
+                                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                                )
                             }
                         }
                         is RelayDialResult.Refused -> {
                             if (settled.refusal == RelayRefusal.UNAUTHORIZED && dialList.any { it.sendsToken }) {
-                                throw HostRpcException("forbidden", "Relay rejected authentication for data lane.")
+                                throw HostRpcException(
+                                    "forbidden",
+                                    "Relay rejected authentication for data lane.",
+                                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                                )
                             }
                         }
                         else -> Unit
@@ -873,7 +915,10 @@ class ClientDataLane(
                 )
             }
             throw HostRpcException(
-                "host_offline", "The host is unreachable.", dataLaneAttempts = if (viewer != null) attempts() else null,
+                "host_offline",
+                "The host is unreachable.",
+                reason = HostRpcException.REASON_HOST_OFFLINE,
+                dataLaneAttempts = if (viewer != null) attempts() else null,
             )
         }
 
@@ -996,8 +1041,7 @@ class ClientDataLane(
             attempts: DataLaneAttempts? = null,
         ): HostRpcException = HostRpcException(
             code = "restricted",
-            message = if (!YuyuBrand.PRO_RELAY) YuyuServiceText.desktopRestriction(chinese = false)
-            else "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.",
+            message = YuyuServiceText.desktopRestriction(chinese = false),
             key = HostRpcException.OFFICIAL_RELAY_RESTRICTED_KEY,
             officialRelayRestricted = true,
             p2pReason = p2pReason,

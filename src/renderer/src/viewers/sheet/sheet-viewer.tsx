@@ -24,6 +24,7 @@ import { createSheetSaveController, SHEET_SAVE_AFTER_MS } from '@shared/artifact
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import type { BookKept, BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
+import { isLocale, type Locale } from '@shared/locale'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { normalizeCssColor } from '@renderer/lib/css-color'
@@ -110,11 +111,15 @@ function Loading() {
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
   events: React.RefObject<GridEvents>,
+  initialLocale: Locale,
   onBeforeDispose?: () => void,
 ): Grid | null {
+  const { i18n } = useTranslation('viewers')
+  const locale: Locale = isLocale(i18n.language) ? i18n.language : initialLocale
   const dark = useDark()
   const [grid, setGrid] = useState<Grid | null>(null)
   const darkAtStart = useRef(dark)
+  const localeAtStart = useRef(locale)
   useEffect(() => {
     const el = container.current
     if (!el) return
@@ -122,7 +127,7 @@ function useGrid(
     let made: Grid | null = null
     void import('./grid')
       .then(({ Grid }) =>
-        Grid.create(el, darkAtStart.current, {
+        Grid.create(el, darkAtStart.current, localeAtStart.current, {
           moved: () => events.current.moved(),
           edited: () => events.current.edited(),
           released: () => events.current.released(),
@@ -141,6 +146,9 @@ function useGrid(
     }
   }, [container, events, onBeforeDispose])
   useEffect(() => grid?.setDark(dark), [grid, dark])
+  useEffect(() => {
+    if (grid) void grid.setLocale(locale)
+  }, [grid, locale])
   return grid
 }
 
@@ -320,7 +328,7 @@ function DrivenBook({
   const flushBeforeDispose = useCallback(() => {
     void saver.flushUrgent()
   }, [saver])
-  const grid = useGrid(container, events, flushBeforeDispose)
+  const grid = useGrid(container, events, config.locale, flushBeforeDispose)
   const stateRef = useRef(state)
 
   const sendLayout = useRef(0)
@@ -571,7 +579,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
     released: () => {},
     hovered: () => {},
   })
-  const grid = useGrid(container, events)
+  const grid = useGrid(container, events, config.locale)
   const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
   const [settled, setSettled] = useState(false)
   const [drawn, setDrawn] = useState(0)
@@ -634,7 +642,7 @@ function PrintBook({ config }: { config: ViewerConfig }) {
     released: () => {},
     hovered: () => {},
   })
-  const grid = useGrid(container, events)
+  const grid = useGrid(container, events, config.locale)
   const [sheets, setSheets] = useState<ReturnType<Grid['shownSheets']> | null>(null)
   useEffect(() => {
     if (!grid || parsed === null || parsed === 'invalid') return

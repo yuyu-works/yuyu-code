@@ -92,9 +92,6 @@ function generate({ english, chinese }) {
   }
 }
 
-// Where the tables start in YuyuStrings.kt; the code before them stays as the file has it.
-const TABLES = '    private val enOverrides'
-
 // Upstream's formatter leaves the space a template has around a placeholder, which shows between
 // two Han characters once a Chinese word fills it.
 const FORMATTER = [
@@ -117,7 +114,7 @@ const FORMATTER = [
 
 /** YuyuStrings.kt with a formatter that closes those gaps. */
 function closeHanGaps(text) {
-  if (text.includes('HAN_GAP_REGEX')) return text
+  if (text.includes('private val HAN_GAP_REGEX')) return text
   return FORMATTER.reduce((code, [from, to]) => {
     if (code.split(from).length !== 2) throw new Error(`${TABLE} has another formatter`)
     return code.replace(from, () => to)
@@ -244,11 +241,6 @@ function brandTable(source) {
     [
       'There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.',
       '问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。',
-    ],
-    // Upstream dropped the translation but still shows the text.
-    [
-      'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
-      '专属中继节点需要 Pro 权限。下方的官方中继可免费使用。',
     ],
     [
       'Publish folders containing plugin.json, SKILL.md, workflow.yaml, server.json, or theme.json.',
@@ -504,6 +496,128 @@ function brandTable(source) {
       'The connection dropped before %@ answered. Check the conversation before you send this again.',
       '%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。',
     ],
+    // Missing catalog keys referenced by Android UI.
+    ['Directory', '目录'],
+    ['What it just said', '它刚刚说'],
+    ['Ask for decision', '请求你做决定'],
+    ['Show keyboard', '显示键盘'],
+    ['Could not prepare session', '无法准备会话'],
+    // Untranslated entries that previously mirrored English.
+    ['Computer use', '电脑操控'],
+    ['Harness', '引擎'],
+    ['Star', '标星'],
+    ['Starring…', '正在标星…'],
+    ['Starred', '已标星'],
+    ['%lldd', '%lld 天'],
+    ['%lldh', '%lld 小时'],
+    ['Agent Plugins', '智能体插件'],
+    ['Control', '控制'],
+    ['Flow', '流程'],
+    ['Responses', '响应'],
+    ['System (request part)', '系统'],
+    ['Authorization', '授权'],
+    ['my-server', '我的服务器'],
+    ['notes / inbox', '笔记 / 收件箱'],
+    ['owner/repo', '所有者/仓库'],
+    // Keep Chinese placeholder counts aligned with English templates.
+    [
+      '%lld %@ added or changed since this session started.',
+      '自本次会话开始以来，这 %1$lld 项（%2$@）有新增或改动。',
+    ],
+    [
+      '%lld %@ runs %@ itself once used, so Kettu shows no calls or tool changes for them.',
+      '使用后这 %1$lld 个服务器（%3$@）由 %2$@ 自己运行，鱼鱼 Code 看不到其调用和工具变化。',
+    ],
+    [
+      'This %@ is connected through the official Kettu relay right now. Turning it off will disconnect this %@ immediately while it switches over to your own relay or local network.',
+      '这台 %1$@ 当前正通过官方中继连接。关闭后这台 %2$@ 会立即断开连接，并尝试切往你的自建中继或本地网络。',
+    ],
+    [
+      'This %@ is connected through your own relay right now. Turning it off will disconnect this %@ immediately while it switches to the official Kettu relay or local network.',
+      '这台 %1$@ 当前正通过你的自建中继连接。关闭后这台 %2$@ 会立即断开连接，并尝试切往官方中继或本地网络。',
+    ],
+    // Remove retired Pro relay tier wording from dormant relay strings.
+    ['Official Relay (Pro)', '官方中继'],
+    [
+      'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',
+      '本 %@ 优先使用官方中继，不可用时自动切换至备用路线。',
+    ],
+    // Cross-platform Chinese wording aligned with ios-strings.json.
+    ['As kettu:%@', '作为 yuyu:%@'],
+    [
+      "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+      '作为 yuyu:%@ 交给智能体。鱼鱼 Code 保留一份副本，所以文件夹改了要在这个 Skill 的页上点更新。',
+    ],
+    ['Built into Kettu', '鱼鱼 Code 内置'],
+    ['Share what you make with Kettu', '分享你用鱼鱼 Code 做的东西'],
+    ['%@ is ready', '%@ 可以用了'],
+    [
+      'All chats, memory, files, and configuration will move to %@. Make sure no active tasks are running.',
+      '所有对话、记忆、文件和配置都会移到 %@。请先确认没有正在运行的任务。',
+    ],
+    ['Allow loopback port forwarding', '允许转发本机端口'],
+    [
+      'Also allow forwarding private LAN targets reachable from %@.',
+      '同时允许转发 %@ 能访问到的局域网地址。',
+    ],
+    ['An MCP server', 'MCP 服务器'],
+    ['Bot personas', 'Bot 人设'],
+    ['Browse Discover', '浏览「发现」'],
+    ['Credentials vault (E2EE)', '凭据库（端到端加密）'],
+    ['Edit identity', '编辑身份'],
+    ['Fork from here', '从这里分叉'],
+    ['Fork session', '分叉会话'],
+    ['From a GitHub repository', '从 GitHub 仓库'],
+    ['From a folder on %@', '从 %@ 上的文件夹'],
+    ['Hosts & relay preferences', '电脑和中继偏好'],
+    ['Import what your agents set up', '导入你的智能体已有的配置'],
+    ['In the Workflow menu', '在工作流菜单里'],
+    [
+      'Initialize end-to-end encrypted Cloud sync on %@ in Settings › Cloud sync, or transfer the key from an online paired computer.',
+      '在 %@ 的「设置 › 云同步」里初始化端到端加密的云同步，或从一台在线的已配对电脑传输密钥。',
+    ],
+    ['Loading earlier runs…', '正在加载更早的运行…'],
+    ['Memory (global, project & bot)', '记忆（全局、项目和 Bot）'],
+    ['Nothing installed yet', '还没有安装任何内容'],
+    ['Only selected', '仅选中的'],
+    [
+      'Paired devices can tunnel localhost ports on %@.',
+      '已配对的设备可以转发 %@ 的 localhost 端口。',
+    ],
+    ['People usually start with', '大家通常先装'],
+    ['Projects & scripts metadata', '项目和脚本信息'],
+    ['Removes it from every agent on %@', '从 %@ 上的每个智能体中移除'],
+    ['Settings & preferences', '设置和偏好'],
+    ['Slash commands & roles', '斜杠命令和角色'],
+    ['Using app', '正在使用应用'],
+    ['View in Discover', '在「发现」中查看'],
+    ['What it tells agents', '它给智能体的说明'],
+    [
+      'When an agent in this session uses an app on %@, that one window shows here live, and you can take over.',
+      '当这个会话里的智能体使用 %@ 上的应用时，那个窗口会实时显示在这里，你可以接管。',
+    ],
+    ['Who can use it', '谁可以用'],
+    ['You decide', '由你决定'],
+    // Localized messages for structured client-side errors in yuyu-kit and RequestAnswers.
+    ['%@ took too long to answer. Try again.', '%@ 响应超时，请重试。'],
+    ['Request is too large to send.', '请求体过大，无法发送。'],
+    ["Device name can't be empty.", '设备名称不能为空。'],
+    ['File not found on the host.', '在电脑上找不到这个文件。'],
+    ['Access to this file was refused.', '没有权限访问这个文件。'],
+    ['That path is a folder.', '这个路径是文件夹。'],
+    ["Couldn't open this page. Try again.", '无法打开此页面，请重试。'],
+    [
+      'Yuyu Code on this computer does not support plugins yet. Update Yuyu Code on the host and try again.',
+      '当前电脑上的鱼鱼 Code 版本不支持插件功能，请先更新主机端鱼鱼 Code 后重试。',
+    ],
+    ["Couldn't connect to %@. Try again.", '无法连接到 %@，请重试。'],
+    ["This device isn't allowed to open that connection.", '这台设备无权建立此连接。'],
+    ['Cached theme snapshot could not be read.', '无法读取已缓存的主题快照。'],
+    ['Sign in to your Yuyu Code account to continue.', '请先登录鱼鱼 Code 账号。'],
+    ['Sign-in was cancelled.', '已取消登录。'],
+    ['Account service returned an unexpected error. Try again.', '账号服务返回异常，请稍后重试。'],
+    ['Computer declined pairing.', '电脑拒绝了这次配对。'],
+    ['Peer-to-peer connection failed. Try again.', '点对点连接失败，请重试。'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -511,13 +625,30 @@ function brandTable(source) {
       changed++
     }
   }
+  // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
+  for (const key of [
+    'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
+  ]) {
+    if (chinese.delete(key)) changed++
+    if (english.delete(key)) changed++
+  }
   // Authors have no public page of their own here.
   english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
+    ['As kettu:%@', 'As yuyu:%@'],
+    [
+      "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+      "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
+    ],
     ['Try again (pairing)', 'Try again'],
     ['Allow (pairing)', 'Allow'],
     ['%lld more (addresses)', '%lld more'],
+    ['Official Relay (Pro)', 'Official relay'],
+    [
+      'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',
+      'Prefers the official relay on this %@ and falls back automatically if unavailable.',
+    ],
   ]) {
     english.set(key, ours(english.get(key), en))
   }
@@ -537,19 +668,22 @@ function brandTable(source) {
   for (const key of chinese.keys()) {
     if (!english.has(key) && brand(key) !== key) english.set(key, ours(key, brand(key)))
   }
-  if (!changed) return { text, changed }
-  const generated = generate({ english, chinese })
+  const generated = closeHanGaps(generate({ english, chinese }))
   const written = readTable(generated)
   if (!same(written.english, english) || !same(written.chinese, chinese)) {
     throw new Error(`upstream's generator left out strings of ${TABLE}`)
   }
-  const [at, from] = [text.indexOf(TABLES), generated.indexOf(TABLES)]
-  if (at < 0 || from < 0)
-    throw new Error(`${TABLE} no longer starts its tables with ${TABLES.trim()}`)
-  return { text: text.slice(0, at) + generated.slice(from), changed }
+  if (generated === source) return { text: source, changed: 0 }
+  return { text: generated, changed: Math.max(changed, 1) }
 }
 
 const RESOURCE = /(<(string|item)\b[^>]*>)([\s\S]*?)(<\/\2>)/g
+const EXTRA_RESOURCES = [
+  ['widget_overview', 'Overview', '总览'],
+  ['widget_overview_desc', 'Lead waiting request and plan limits', '待处理请求与套餐限额概览'],
+]
+const UPSTREAM_UNUSED_COMMENT =
+  '    <!-- Retained from upstream syncs; Kotlin UI strings are served by YuyuStrings.kt. -->'
 
 /**
  * A strings.xml with Yuyu Code in its values, and how many that changed. Each escape stands in
@@ -558,7 +692,31 @@ const RESOURCE = /(<(string|item)\b[^>]*>)([\s\S]*?)(<\/\2>)/g
  */
 function brandResources(text, chinese) {
   let changed = 0
-  const branded = text.replace(RESOURCE, (whole, open, _tag, value, close) => {
+  let updated = text
+  const missing = EXTRA_RESOURCES.filter(([name]) => !updated.includes(`name="${name}"`))
+  if (missing.length) {
+    const lines = missing
+      .map(([name, en, zh]) => `    <string name="${name}">${chinese ? zh : en}</string>`)
+      .join('\n')
+    const anchor = /([ \t]*<string name="widget_sessions_desc">[\s\S]*?<\/string>)/
+    if (anchor.test(updated)) {
+      updated = updated.replace(anchor, `$1\n${lines}`)
+    } else {
+      updated = updated.replace(/<\/resources>/, `${lines}\n</resources>`)
+    }
+    changed += missing.length
+  }
+  if (
+    updated.includes('name="genui_interactive_ui"') &&
+    !updated.includes(UPSTREAM_UNUSED_COMMENT)
+  ) {
+    updated = updated.replace(
+      /([ \t]*<string name="genui_interactive_ui">)/,
+      `${UPSTREAM_UNUSED_COMMENT}\n$1`,
+    )
+    changed++
+  }
+  const branded = updated.replace(RESOURCE, (whole, open, _tag, value, close) => {
     const escapes = []
     const plain = value.replace(/\\./g, (escape) => {
       escapes.push(escape)
