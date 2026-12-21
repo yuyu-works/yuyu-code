@@ -462,3 +462,28 @@ test('OwnRelayDiscoveryStore multi-link isolation, legacy migration, and dedupli
   assert.equal(state.entries[0].count, 1);
   assert.equal(state.entries[1].count, 2);
 });
+
+test('Self-hosted relay discovery and connection settings link to the localized relay guide until saved', async () => {
+  const ownRelayText = await import('../main/ets/yuyu/YuyuOwnRelayText.ts');
+  assert.equal(ownRelayText.ownRelayGuideLabelText('en'), 'How to set up your own relay');
+  assert.equal(ownRelayText.ownRelayGuideLabelText('zh-CN'), '如何自建中继');
+  assert.equal(ownRelayText.ownRelayGuideLabelText('zh'), '如何自建中继');
+  assert.equal(ownRelayText.ownRelayGuideUrl('en'), 'https://code.anzhiyu.com/en/docs/relay/');
+  assert.equal(ownRelayText.ownRelayGuideUrl('zh-CN'), 'https://code.anzhiyu.com/docs/relay/');
+  assert.equal(ownRelayText.ownRelayGuideUrl('zh'), 'https://code.anzhiyu.com/docs/relay/');
+
+  const readEts = (rel) => readFileSync(new URL(`../main/ets/${rel}`, import.meta.url), 'utf8');
+  const card = readEts('components/OwnRelayDiscoveryCard.ets');
+  assert.match(card, /import\s*\{[^}]*ownRelayGuideLabelText[^}]*ownRelayGuideUrl[^}]*\}\s*from\s*'\.\.\/yuyu\/YuyuOwnRelayText'/);
+  assert.match(card, /!this\.summary\.configured\s*&&\s*this\.displayEntries\(\)\.length\s*===\s*0/);
+  assert.match(card, /openLink\(ownRelayGuideUrl\(this\.strings\.language\)/);
+
+  const conn = readEts('pages/ConnectionSettings.ets');
+  assert.match(conn, /OwnRelayDiscoveryCard\(\{[\s\S]*?compact:\s*false/);
+
+  const pairing = readEts('pages/PairingSheet.ets');
+  assert.match(pairing, /OwnRelayDiscoveryCard\(\{/);
+
+  const welcome = readEts('pages/WelcomeView.ets');
+  assert.match(welcome, /OwnRelayDiscoveryCard\(\{/);
+});

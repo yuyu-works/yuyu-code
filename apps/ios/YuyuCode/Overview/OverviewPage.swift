@@ -40,7 +40,7 @@ struct OverviewPage: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
         Segmented(selection: $tab, options: InboxTab.allCases) { option in
-          Text(option.title)
+          Text(option.title.shown)
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
@@ -225,7 +225,7 @@ struct OverviewPage: View {
         Circle()
           .fill(Palette.attDot)
           .frame(width: 7, height: 7)
-        Text(LocalizedStringResource("Inbox group: Needs you", defaultValue: "Needs you"))
+        Text(LocalizedStringResource("Inbox group: Needs you", defaultValue: "Needs you").shown)
           .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)
         Text(waitingItems.count, format: .number)

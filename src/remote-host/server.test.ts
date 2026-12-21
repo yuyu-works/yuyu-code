@@ -348,6 +348,7 @@ describe('a paired device', () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'queue-reorder',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -366,6 +367,13 @@ describe('a paired device', () => {
       projectPath: t.agent.project,
     })
     await device.port.open(session.id)
+    expect(
+      await device.port.request('sessions.moveQueued', {
+        sessionId: session.id,
+        itemId: 'already-sent',
+        beforeItemId: null,
+      }),
+    ).toEqual({ moved: false })
     await device.port.request('sessions.prompt', {
       sessionId: session.id,
       content: [{ type: 'text', text: 'hello' }],
@@ -604,6 +612,7 @@ describe("a device's notifications", () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'queue-reorder',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -649,6 +658,7 @@ describe("a device's notifications", () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'queue-reorder',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -671,6 +681,7 @@ describe("a device's notifications", () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'queue-reorder',
         'response-stream',
         'data-lane',
         'file-transfer',

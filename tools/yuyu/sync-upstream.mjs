@@ -6,7 +6,11 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brandStrings, STRINGS } from './android-strings.mjs'
-import { brandHarmonyStrings, STRINGS as HARMONYOS_STRINGS } from './harmonyos-strings.mjs'
+import {
+  brandHarmonyStrings,
+  STRINGS as HARMONYOS_STRINGS,
+  writeHarmonyStringsBaselineFromDisk,
+} from './harmonyos-strings.mjs'
 import { renamedTree } from './rename-upstream.mjs'
 import { brandCatalogs, CATALOGS } from './ios-strings.mjs'
 
@@ -201,7 +205,12 @@ function status() {
 const TEXT = {
   ios: { files: CATALOGS, brand: brandCatalogs },
   android: { files: STRINGS, brand: brandStrings },
-  harmonyos: { files: HARMONYOS_STRINGS, brand: brandHarmonyStrings },
+  harmonyos: {
+    files: HARMONYOS_STRINGS,
+    brand: brandHarmonyStrings,
+    writeBaseline: writeHarmonyStringsBaselineFromDisk,
+    extraAdd: ['tools/yuyu/harmonyos-strings-baseline.json'],
+  },
 }
 
 /**
@@ -209,15 +218,16 @@ const TEXT = {
  * upstream's again with Yuyu Code written into them by ios-strings.mjs, android-strings.mjs or
  * harmonyos-strings.mjs, which also settles any conflict in them.
  */
-function rebrandStrings(upstream, tip) {
+function rebrandStrings(upstream, tip, raw) {
   const text = TEXT[upstream.name]
   if (!text) return
   const paths = text.files.map((path) => join(upstream.prefix, path))
   for (const path of paths) {
     writeFileSync(path, execFileSync('git', ['show', `${tip}:${path}`], { maxBuffer: 1 << 28 }))
   }
+  if (text.writeBaseline) text.writeBaseline(raw)
   text.brand()
-  git('add', '--', ...paths)
+  git('add', '--', ...paths, ...(text.extraAdd ?? []))
 }
 
 /** The app's record of the Kettu release it is built on, which a test holds to upstream-bases.json. */
@@ -299,7 +309,7 @@ function merge() {
     writeFileSync(git('rev-parse', '--git-path', 'MERGE_MSG'), `${subject}\n\n${body}\n`)
     const unmerged = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)
     console.log(`  Conflicts before regenerating catalogs: ${unmerged.length}`)
-    rebrandStrings(upstream, tip)
+    rebrandStrings(upstream, tip, raw)
     // Record the new base in the merge even when a contributor finishes it by hand.
     bases[upstream.name] = raw
     writeFileSync(BASES, JSON.stringify(bases, null, 2) + '\n')

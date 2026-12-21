@@ -207,7 +207,7 @@ struct StepSentBackNote: View {
 
   /// A string that agrees with its number, as a `Text` would make it.
   private static func inflected(_ resource: LocalizedStringResource) -> String {
-    String(AttributedString(localized: resource).characters)
+    String(AttributedString(localized: resource.shown).characters)
   }
 
   private func note(_ view: TaskView, _ sent: SentBack) -> some View {

@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { approvalAuthDecision, isAuthUnavailable } from '../main/ets/state/SecurityLockModel.ts';
 import {
@@ -120,6 +122,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     ...Object.keys(kit),
     'HostCallError',
     'HostSessions',
+    'normalizeLoadedDraft',
+    'SessionSendCoordinator',
     'accountSession',
     'relayRegions',
     'refreshAccountComputers',
@@ -132,6 +136,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     ...Object.values(kit),
     HostCallError,
     HostSessions,
+    normalizeLoadedDraft,
+    SessionSendCoordinator,
     { state: { status: 'signedIn', reading: { account: { id: 'acct-1' } } }, relayToken: async () => null },
     {
       relayOn: false,

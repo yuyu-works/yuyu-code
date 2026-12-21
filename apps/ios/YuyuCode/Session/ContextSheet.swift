@@ -432,7 +432,7 @@ struct ContextSheet: View {
       // A subscription is not billed by the token, so its estimate would mislead.
       let cost: Text? =
         if let cost = usage.billedCost(subscribed: account?.planTier != nil) {
-          Text(verbatim: cost.formatted())
+          Text(verbatim: cost.formatted(locale: ShownLanguage.locale))
         } else if let costUsd = overview?.costUsd {
           Text("\(costUsd.formatted(.currency(code: "USD"))) at API prices")
         } else {

@@ -32,14 +32,18 @@ import {
   AgentCapabilities,
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
+  AgentSignInLinkEvent,
   ArtifactSummary,
   AutoCompactSettings,
   BoundModelProvider,
   boundProvidersFor,
   classifyProviderSwitch,
+  CodexDeviceSignInTransport,
+  CodexSignInTransportError,
   defaultProviderViewFor,
   HostModelProvider,
   isOfficialDisabledFor,
+  offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   SessionProviderView,
   appendLiveLoad,
@@ -68,6 +72,7 @@ import {
   BotRoutineSummary,
   BotScreens,
   BotSendMainResult,
+  BotSessionRef,
   BotShowTransport,
   BotSpaceList,
   BotSshAccessDecision,
@@ -122,6 +127,7 @@ import {
   ComputerUseStatus,
   ContentRefItem,
   ControlAskAnswer,
+  ConversationBuildContext,
   ConversationRow,
   ConversationRows,
   ClaudeSettings,
@@ -158,6 +164,7 @@ import {
   HostDetails,
   HostDiagnosticsStatus,
   HostEnvironmentInfo,
+  HostInboxStatus,
   HostLoad,
   HostNotificationsPatch,
   HostNotificationsState,
@@ -237,6 +244,7 @@ import {
   trackerReconcileAfterReconnect,
   UpdateConfirmationAction,
   UpdateOwnRelayInput,
+  UserForwardsStatus,
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
@@ -372,7 +380,16 @@ import {
   parseSkillUpdatesResult,
   parseVersionFilesResult,
 } from '@yuyu/kit';
-import { accountSession, accountTransport, daemonRequests } from './AccountState';
+import { accountSession, accountTransport, daemonRequests, refreshAccount } from './AccountState';
+import {
+  appStoreFallbackError,
+  AppStoreFallbackErrorKind,
+  effectiveAppLanguageTag,
+  EffectiveAppLanguage,
+  effectiveLocaleTag,
+  preferredSystemLanguageTag,
+} from './LanguagePreferenceSync';
+import { themeStore } from './ThemeStore';
 import {
   listAllAgentProviders,
   listModelProviders,
@@ -585,14 +602,17 @@ import {
 } from './BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
-import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
 import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
-import type { HeldMessage, SessionDraft } from './DraftStore';
+import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftStore';
+import { normalizeLoadedDraft } from './DraftTypes';
 import type { OptimisticReceipt } from './OptimisticSend';
+import { SessionSendCoordinator } from './SessionSendCoordinator';
+import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
 import type { DeviceCache } from './DeviceCache';
 import {
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
@@ -647,6 +667,7 @@ import { i18n } from '@kit.LocalizationKit';
 
 export type HostEventListener = (hostId: string, event: HostWireEvent) => void;
 export type HostEventUnsubscribe = () => void;
+type AgentSignInLinkListener = (hostId: string, event: AgentSignInLinkEvent) => void;
 
 export interface AppTurnCompletedEvent {
   hostId: string;
@@ -780,6 +801,11 @@ class SubIndexCache {
 export class ActiveDraft implements SessionDraft {
   text: string = '';
   held: HeldMessage[] = [];
+  switchAgentId: string = '';
+  switchSummarize: boolean = false;
+  handingOver: boolean = false;
+  switchTaken: boolean = false;
+  switched: boolean = false;
 }
 
 function recordSet<T>(source: Record<string, T>, key: string, value: T): Record<string, T> {
@@ -940,12 +966,23 @@ export class AppStore {
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
   private gitPanelWatches: Map<string, number> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
+  private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
 
   onHostEvent(listener: HostEventListener): HostEventUnsubscribe {
     this.hostEventListeners.add(listener);
     return (): void => {
       this.hostEventListeners.delete(listener);
+    };
+  }
+
+  subscribeAgentSignInLink(hostId: string, listener: (event: AgentSignInLinkEvent) => void): () => void {
+    const wrapped: AgentSignInLinkListener = (eventHostId: string, event: AgentSignInLinkEvent): void => {
+      if (eventHostId === hostId) listener(event);
+    };
+    this.agentSignInLinkListeners.add(wrapped);
+    return (): void => {
+      this.agentSignInLinkListeners.delete(wrapped);
     };
   }
 
@@ -1078,12 +1115,18 @@ export class AppStore {
   pairingRequestDismissed: boolean = false;
   newlyPairedHostId: string = '';
   remoteAccessStatusByHost: Record<string, RemoteAccessStatusData> = {};
+  private remoteStatusRawByHost: Map<string, Object> = new Map();
+  private routinesFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
+  private workflowsFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
+  private hostUpdateFallbackErrorByHost: Map<string, AppStoreFallbackErrorKind> = new Map();
   remoteAccessSettingsByHost: Record<string, RemoteAccessSettingsData> = {};
   remoteAccessRevision: number = 0;
 
   // HM-6 Host Admin Suite, Live Load, Fleet Updates & Wire Protocol caches
   hostDetailsByHost: Record<string, HostDetails> = {};
   hostSettingsByHost: Record<string, HostSettings> = {};
+  hostForwardsByHost: Record<string, UserForwardsStatus> = {};
+  hostInboxByHost: Record<string, HostInboxStatus> = {};
   hostDiagnosticsByHost: Record<string, HostDiagnosticsStatus> = {};
   hostComputerUseByHost: Record<string, ComputerUseStatus> = {};
   hostUpdateTrackersByHost: Record<string, HostUpdateTrackerState> = {};
@@ -1101,6 +1144,7 @@ export class AppStore {
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
   hostEnvironmentByHost: Record<string, HostEnvironmentInfo> = {};
   hostAdminRevision: number = 0;
+  hostConnectionRev: number = 0;
   hostLoadRevision: number = 0;
   hostUpdatesRevision: number = 0;
   hostMemoryRevision: number = 0;
@@ -1168,17 +1212,21 @@ export class AppStore {
   pageLoading: boolean = false;
   private foreground: boolean = true;
   private desktopLocked: boolean = false;
+  private accountConnectionEpoch: number = 0;
+  private readonly hostConnectionGenByHost: Map<string, number> = new Map();
+  private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
+  private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
   private cellularOnly: boolean = false;
   private drafts: Map<string, SessionDraft> = new Map();
   private draftTimers: Map<string, number> = new Map();
   private heldTimer: number = -1;
-  private flushing: Set<string> = new Set();
-  private inFlightHeld: Set<string> = new Set();
+  private readonly sendCoordinator: SessionSendCoordinator = this.createSendCoordinator();
   private queueSends: Map<string, string> = new Map();
   private configOverrides: Map<string, Map<string, DeferredConfig>> = new Map();
   private loadingPage: Set<string> = new Set();
   private sessionIssues: Map<string, string> = new Map();
   private activeRunState: TurnRunState = 'idle';
+  private activeConversationContextKey: string = '';
   private browserTabsUnsupportedHosts: Set<string> = new Set();
   private daemonDecisionId: number = 0;
   private daemonDecision: ((approved: boolean) => void) | null = null;
@@ -1318,8 +1366,10 @@ export class AppStore {
       this.usageFeed = new UsageFeed(
         (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
         (state: UsageState): void => { this.usage = state; this.usageLimitsFeed?.setUsed(state.used); },
-        (): UsageCalendar => new UsageCalendar(i18n.getCalendar(i18n.System.getSystemLocale()).getFirstDayOfWeek() - 1,
-          i18n.getTimeZone().getID()));
+        (): UsageCalendar => new UsageCalendar(
+          i18n.getCalendar(this.effectiveUsageLocale()).getFirstDayOfWeek() - 1,
+          i18n.getTimeZone().getID(),
+        ));
     }
     this.usageFeed.open(this.usageHosts(), this.allUsageHosts());
     const limitsFeed = this.ensureUsageLimitsFeed();
@@ -1407,6 +1457,8 @@ export class AppStore {
     if (prefs.language === 'zh-CN' || prefs.language === 'en') {
       this.languagePreference = prefs.language;
     }
+    this.applyPreferredSystemLanguage(this.languagePreference);
+    themeStore.refreshLanguage(this.effectiveAppLanguage());
     const steps = TEXT_SCALE_STEPS.length;
     // Following the system always draws at the neutral step; the fp scale carries the size alone.
     this.textSizeIndex = prefs.textSizeFollowsSystem ? 2 :
@@ -2827,6 +2879,7 @@ export class AppStore {
         this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+        this.routinesFallbackErrorByHost.delete(hostId);
         this.refreshPendingAsks();
       }
     } catch (error) {
@@ -2834,7 +2887,13 @@ export class AppStore {
         this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
         return;
       }
-      const msg = error instanceof Error ? error.message : 'Failed to load routines';
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      const msg = hasMsg ? error.message : this.fallbackError('load_routines');
+      if (hasMsg) {
+        this.routinesFallbackErrorByHost.delete(hostId);
+      } else {
+        this.routinesFallbackErrorByHost.set(hostId, 'load_routines');
+      }
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, msg);
     }
   }
@@ -3072,13 +3131,20 @@ export class AppStore {
         this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(res.workflows);
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
         this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+        this.workflowsFallbackErrorByHost.delete(hostId);
       }
     } catch (error) {
       if (this.isMethodUnavailable(error)) {
         this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
         return;
       }
-      const msg = error instanceof Error ? error.message : 'Failed to load workflows';
+      const hasMsg = error instanceof Error && error.message.trim().length > 0;
+      const msg = hasMsg ? error.message : this.fallbackError('load_workflows');
+      if (hasMsg) {
+        this.workflowsFallbackErrorByHost.delete(hostId);
+      } else {
+        this.workflowsFallbackErrorByHost.set(hostId, 'load_workflows');
+      }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, msg);
     }
   }
@@ -3244,13 +3310,113 @@ export class AppStore {
   setLanguagePreference(pref: LanguagePreference): void {
     this.languagePreference = pref;
     writeAppearancePref(APPEARANCE_KEY_LANGUAGE, pref);
+    this.applyPreferredSystemLanguage(pref);
+    this.syncLanguageDerivedState();
+  }
+
+  onSystemLanguageChanged(): void {
+    if (this.languagePreference !== 'system') {
+      return;
+    }
+    this.syncLanguageDerivedState();
+  }
+
+  private syncLanguageDerivedState(): void {
+    const effectiveLang = this.effectiveAppLanguage();
+    accountSession.setLanguage(effectiveLang);
+    if (accountSession.state.status === 'signedIn') {
+      void refreshAccount(effectiveLang);
+    }
+    themeStore.refreshLanguage(effectiveLang);
     this.refreshHostRelayLabels();
+    this.refreshRemoteStatusLabels();
+    this.refreshLocalizedFallbackErrors();
+    this.syncNotificationsNow();
+    this.usageFeed?.tick();
+  }
+
+  private applyPreferredSystemLanguage(pref: LanguagePreference): void {
+    try {
+      i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref));
+    } catch {
+      // Ignore on runtimes where setAppPreferredLanguage is unsupported.
+    }
+  }
+
+  private effectiveAppLanguage(): EffectiveAppLanguage {
+    let sysLang = 'zh-Hans';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'zh-Hans';
+    }
+    return effectiveAppLanguageTag(this.languagePreference, sysLang);
+  }
+
+  private effectiveUsageLocale(): string {
+    let sysLocale = '';
+    try {
+      sysLocale = i18n.System.getSystemLocale();
+    } catch {
+      sysLocale = '';
+    }
+    return effectiveLocaleTag(this.languagePreference, sysLocale);
+  }
+
+  private fallbackError(kind: AppStoreFallbackErrorKind): string {
+    return appStoreFallbackError(kind, this.effectiveAppLanguage());
+  }
+
+  private refreshLocalizedFallbackErrors(): void {
+    const lang = this.effectiveAppLanguage();
+    const staleRoutines: string[] = [];
+    this.routinesFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.routinesErrorByHost[hostId] === undefined) {
+        staleRoutines.push(hostId);
+        return;
+      }
+      this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, appStoreFallbackError(kind, lang));
+    });
+    for (let i = 0; i < staleRoutines.length; i++) {
+      this.routinesFallbackErrorByHost.delete(staleRoutines[i]);
+    }
+    const staleWorkflows: string[] = [];
+    this.workflowsFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.workflowsErrorByHost[hostId] === undefined) {
+        staleWorkflows.push(hostId);
+        return;
+      }
+      this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, appStoreFallbackError(kind, lang));
+    });
+    for (let i = 0; i < staleWorkflows.length; i++) {
+      this.workflowsFallbackErrorByHost.delete(staleWorkflows[i]);
+    }
+    const staleHostUpdates: string[] = [];
+    let updatedHostError = false;
+    this.hostUpdateFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.hostUpdateErrorByHost[hostId] === undefined) {
+        staleHostUpdates.push(hostId);
+        return;
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, appStoreFallbackError(kind, lang));
+      updatedHostError = true;
+    });
+    for (let i = 0; i < staleHostUpdates.length; i++) {
+      this.hostUpdateFallbackErrorByHost.delete(staleHostUpdates[i]);
+    }
+    if (updatedHostError) {
+      this.hostUpdatesRevision++;
+    }
+  }
+
+  private refreshRemoteStatusLabels(): void {
+    this.remoteStatusRawByHost.forEach((raw: Object, hostId: string): void => {
+      this.applyRemoteStatusRaw(hostId, raw);
+    });
   }
 
   private relayLanguage(): string {
-    const language = this.languagePreference === 'system'
-      ? i18n.System.getSystemLanguage() : this.languagePreference;
-    return language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en';
+    return this.effectiveAppLanguage() === 'zh-CN' ? 'zh-cn' : 'en';
   }
 
   private resolveHostRelayIsOwn(host: PairedHost | undefined, origin: string | undefined): boolean {
@@ -3661,6 +3827,26 @@ export class AppStore {
     return restored;
   }
 
+  stageSessionSwitch(
+    sessionId: string,
+    agentId: string,
+    options?: Record<string, string | boolean>,
+    provider?: SessionProviderView | null,
+  ): void {
+    const pick: SessionSwitchPick = { agentId, summarize: false };
+    if (options !== undefined && Object.keys(options).length > 0) pick.options = options;
+    if (provider !== undefined) pick.provider = provider;
+    this.sendCoordinator.stageSwitch(sessionId, pick);
+  }
+
+  setSessionSwitchSummarize(sessionId: string, summarize: boolean): void {
+    this.sendCoordinator.setSwitchSummarize(sessionId, summarize);
+  }
+
+  cancelSessionSwitch(sessionId: string): void {
+    this.sendCoordinator.cancelSwitch(sessionId);
+  }
+
   async switchSessionAgent(
     sessionId: string,
     agentId: string,
@@ -3669,37 +3855,38 @@ export class AppStore {
     summarize: boolean = false,
     refs: ContentRefItem[] = [],
     provider?: SessionProviderView | null,
+    fromDraft: boolean = false,
   ): Promise<boolean> {
-    const trimmed = text.trim();
     const box = this.attachmentDrafts.get(sessionId);
+    if (box?.ready === false) return false;
     const attachments = box?.records() ?? [];
-    if ((trimmed.length === 0 && attachments.length === 0 && refs.length === 0) || !this.isLive(sessionId)) {
-      return false;
-    }
-    const target = this.target(sessionId);
-    if (target === undefined) return false;
-    const slash = sessionId.indexOf('/');
-    const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
-    const resolvedProvider = hostId.length > 0
-      ? this.resolveProviderForStart(hostId, agentId, provider)
-      : provider;
-    const taken = this.loadDraft(sessionId).text;
-    const tiles = box?.take() ?? [];
-    if (taken.trim() === trimmed) this.setDraft(sessionId, '');
-    try {
-      await target.client.call(
-        target.client.wire.switchSessionAgent(
-          target.id, agentId, trimmed, options, summarize, attachments, refs, resolvedProvider,
-        ),
-      );
-      box?.releaseTiles(tiles);
-      return true;
-    } catch {
-      box?.putBack(tiles);
-      this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
-      this.issue(sessionId, 'send');
-      return false;
-    }
+    const staged = this.loadDraft(sessionId).switchTo;
+    const pick: SessionSwitchPick = {
+      agentId,
+      summarize,
+    };
+    const mergedOptions = Object.keys(options).length > 0 ? options : staged?.options;
+    if (mergedOptions !== undefined && Object.keys(mergedOptions).length > 0) pick.options = mergedOptions;
+    const mergedProvider = provider !== undefined ? provider : staged?.provider;
+    if (mergedProvider !== undefined) pick.provider = mergedProvider;
+    let tiles: DraftTile[] = [];
+    const req: SendRequestInput = {
+      text,
+      attachments,
+      refs,
+      explicitSwitch: pick,
+      fromDraft,
+      onTaken: (): void => {
+        tiles = box?.take() ?? [];
+      },
+      onPutBackAttachments: (): void => {
+        if (tiles.length > 0) box?.putBack(tiles);
+      },
+      onReleaseAttachments: (): void => {
+        if (tiles.length > 0) box?.releaseTiles(tiles);
+      },
+    };
+    return await this.sendCoordinator.send(sessionId, req);
   }
 
   async fetchSessionOutline(sessionId: string): Promise<OutlineEntry[]> {
@@ -4603,7 +4790,7 @@ export class AppStore {
       return snapshot;
     } catch (error) {
       if (this.isMethodUnavailable(error as Error)) return emptySshVaultSnapshot();
-      throw error instanceof Error ? error : new Error('Failed to load SSH vault');
+      throw error instanceof Error ? error : new Error(this.fallbackError('load_ssh_vault'));
     }
   }
 
@@ -5343,17 +5530,43 @@ export class AppStore {
   private installThread(id: string, thread: SessionThread): void {
     this.threads = withThread(this.threads, id, withSessionChanges(thread, { sessionId: id }));
     if (id === this.activeSessionId) this.syncActiveThread(id);
+    if (thread.computer !== undefined) {
+      const nextComputer = thread.computer;
+      this.sessionComputerListeners.forEach((listener: (sid: string, state: SessionComputerUseState | null) => void): void => {
+        try { listener(id, nextComputer); } catch { /* Listener failure cannot interrupt thread updates. */ }
+      });
+    }
+  }
+
+  private conversationContextFor(id: string, thread: SessionThread): ConversationBuildContext {
+    const summary = this.findSession(id);
+    const origin = thread.origin ?? summary?.origin;
+    const bot: BotSessionRef | undefined = thread.bot ?? summary?.bot;
+    return {
+      origin,
+      bot,
+      hasOlder: thread.older !== undefined,
+    };
+  }
+
+  private conversationContextKey(ctx: ConversationBuildContext): string {
+    const b = ctx.bot;
+    return `${ctx.origin ?? ''}|${ctx.hasOlder === true ? '1' : '0'}|${b?.botId ?? ''}|${b?.botName ?? ''}|${b?.botHandle ?? ''}|${b?.sourceKind ?? ''}`;
   }
 
   private syncActiveThread(id: string): void {
     const thread = this.getThread(id);
     const runState = resolveTurnRunState(thread.status, thread.waitingBackground);
+    const ctx = this.conversationContextFor(id, thread);
+    const ctxKey = this.conversationContextKey(ctx);
     if (this.activeThread.entries !== thread.entries ||
       this.activeThread.sessionId !== id ||
-      this.activeRunState !== runState) {
+      this.activeRunState !== runState ||
+      this.activeConversationContextKey !== ctxKey) {
       this.activeRunState = runState;
+      this.activeConversationContextKey = ctxKey;
       this.toolTimes.update(id, thread.entries, Date.now());
-      this.conversation = this.conversationBuilder.build(thread.entries, runState);
+      this.conversation = this.conversationBuilder.build(thread.entries, runState, ctx);
       if (threadHasGrantedSshLease(thread.entries)) {
         const slash = id.indexOf('/');
         if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
@@ -5382,6 +5595,12 @@ export class AppStore {
     const hostId = this.activeSummary?.hostId ??
       (id !== null && id.indexOf('/') > 0 ? id.substring(0, id.indexOf('/')) : undefined);
     this.activeHost = hostId === undefined ? undefined : this.hosts.find((host: HostSummary): boolean => host.id === hostId);
+    if (id !== null && this.activeThread.sessionId === id && this.activeThread.entries.length > 0) {
+      const ctxKey = this.conversationContextKey(this.conversationContextFor(id, this.activeThread));
+      if (ctxKey !== this.activeConversationContextKey) {
+        this.syncActiveThread(id);
+      }
+    }
   }
 
   private target(sessionId: string): LiveSessionTarget | undefined {
@@ -5510,7 +5729,7 @@ export class AppStore {
     const slash = primaryFullId.indexOf('/');
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
-      return 'Computer is offline';
+      return this.fallbackError('computer_offline');
     }
     this.clearIssue(sessionId);
     try {
@@ -5539,7 +5758,7 @@ export class AppStore {
               }
               this.issue(sessionId, 'action');
               const fbMsg = (fallbackErr as Error)?.message;
-              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : 'Request failed';
+              return fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : this.fallbackError('request_failed');
             }
           }
         }
@@ -5547,7 +5766,7 @@ export class AppStore {
       }
       this.issue(sessionId, 'action');
       const msg = (error as Error)?.message;
-      return msg !== undefined && msg.length > 0 ? msg : 'Request failed';
+      return msg !== undefined && msg.length > 0 ? msg : this.fallbackError('request_failed');
     }
   }
 
@@ -6115,17 +6334,170 @@ export class AppStore {
     return res.genUiPromotedArtifactId;
   }
 
+  private createSendCoordinator(): SessionSendCoordinator {
+    const adapter: SessionSendAdapter = {
+      now: (): number => Date.now(),
+      nextId: (): string => util.generateRandomUUID(),
+      isLive: (sessionId: string): boolean => this.isLive(sessionId),
+      canSend: (sessionId: string): boolean => this.canSendBase(sessionId),
+      isRunning: (sessionId: string): boolean => {
+        const target = this.target(sessionId);
+        const current = target !== undefined ? (target.client.wire.thread(target.id) ?? this.getThread(sessionId))
+          : this.getThread(sessionId);
+        return current.status === 'running' || current.status === 'awaiting_permission';
+      },
+      hasOptimistic: (sessionId: string): boolean => {
+        const target = this.target(sessionId);
+        return target !== undefined && target.client.wire.hasOptimistic(target.id);
+      },
+      ownDeviceId: (sessionId: string): string => {
+        const target = this.target(sessionId);
+        const fromWire = target?.client.wire.ownDeviceId() ?? '';
+        if (fromWire.length > 0) return fromWire;
+        const slash = sessionId.indexOf('/');
+        const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
+        return hostId.length > 0 ? this.deviceIdForHost(hostId) : '';
+      },
+      rawThread: (sessionId: string): RawSessionThreadState | undefined => {
+        const target = this.target(sessionId);
+        return target?.client.wire.rawThreadState(target.id);
+      },
+      loadDraft: (sessionId: string): SessionDraft => this.loadDraft(sessionId),
+      updateDraft: (sessionId: string, draft: SessionDraft): void => this.updateDraft(sessionId, draft),
+      persistDraft: (sessionId: string): Promise<boolean> => this.persistDraft(sessionId),
+      clearIssue: (sessionId: string): void => this.clearIssue(sessionId),
+      setIssue: (sessionId: string, code: string): void => this.issue(sessionId, code),
+      putBackDraft: (
+        sessionId: string,
+        text: string,
+        attachments: AttachmentRecord[],
+        switchTo?: SessionSwitchPick,
+      ): void => this.putBack(sessionId, text, attachments, switchTo),
+      beginOptimistic: (
+        sessionId: string,
+        id: string,
+        text: string,
+        steered: boolean,
+        at: number,
+        receipt: OptimisticReceipt,
+        attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
+      ): void => {
+        const target = this.target(sessionId);
+        if (target === undefined) return;
+        const thread = target.client.wire.beginOptimistic(
+          target.id, id, text, steered, at, receipt, attachments, refs,
+        );
+        if (thread !== undefined) this.installThread(sessionId, thread);
+      },
+      rollbackOptimistic: (sessionId: string, id: string): void => {
+        const target = this.target(sessionId);
+        if (target === undefined) return;
+        target.client.wire.rollbackOptimistic(target.id, id);
+        const thread = target.client.wire.thread(target.id);
+        if (thread !== undefined) this.installThread(sessionId, thread);
+      },
+      sendSwitchAgent: async (
+        sessionId: string,
+        switchTo: SessionSwitchPick,
+        text: string,
+        attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
+      ): Promise<void> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        const slash = sessionId.indexOf('/');
+        const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
+        const resolvedProvider = hostId.length > 0
+          ? this.resolveProviderForStart(hostId, switchTo.agentId, switchTo.provider)
+          : switchTo.provider;
+        const opts: Record<string, string | boolean> = switchTo.options ?? {};
+        await target.client.call(
+          target.client.wire.switchSessionAgent(
+            target.id,
+            switchTo.agentId,
+            text,
+            opts,
+            switchTo.summarize === true,
+            attachments,
+            refs,
+            resolvedProvider,
+          ),
+        );
+      },
+      sendQueue: async (
+        sessionId: string,
+        text: string,
+        attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
+      ): Promise<string | null> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        const update = await target.client.call(
+          target.client.wire.queueText(target.id, text, attachments, refs),
+        );
+        return update.ack?.itemId ?? null;
+      },
+      sendNow: async (sessionId: string, itemId: string): Promise<void> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        await this.sendNow(sessionId, target, itemId);
+      },
+      respondDeny: async (
+        sessionId: string,
+        text: string,
+        attachments: AttachmentRecord[],
+      ): Promise<boolean> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        const current = target.client.wire.thread(target.id) ?? this.getThread(sessionId);
+        const reject = current.entries.find((entry) => entry.permission !== undefined &&
+          entry.permission.resolvedOptionId === undefined &&
+          entry.permission.options.some((opt) => opt.tone === 'danger'))?.permission;
+        const option = reject?.options.find((opt) => opt.kind === 'reject_once') ??
+          reject?.options.find((opt) => opt.kind === 'reject_always') ??
+          reject?.options.find((opt) => opt.tone === 'danger');
+        if (reject === undefined || option === undefined) return false;
+        const takesNote: boolean = option.takesNote === true && attachments.length === 0;
+        await target.client.call(
+          target.client.wire.respond(target.id, reject.requestId, option.optionId, takesNote ? text : undefined),
+        );
+        return takesNote;
+      },
+      resyncSession: (sessionId: string): void => {
+        if (this.activeSessionId !== sessionId) return;
+        const snapshotOnly = this.readySession === sessionId;
+        this.readySession = null;
+        this.resyncAgain = true;
+        this.resyncSeq = Math.max(this.resyncSeq ?? 0, 0);
+        if (this.resyncTimer === -1) void this.loadSession(sessionId, snapshotOnly);
+      },
+      onStateChanged: (sessionId: string): void => {
+        if (sessionId === this.activeSessionId) this.syncActiveDraftState(sessionId);
+      },
+    };
+    return new SessionSendCoordinator(adapter);
+  }
+
+  private syncActiveDraftState(id: string): void {
+    const draft = this.loadDraft(id);
+    this.activeDraft.text = draft.text;
+    this.activeDraft.held = draft.held;
+    this.activeDraft.switchAgentId = draft.switchTo?.agentId ?? '';
+    this.activeDraft.switchSummarize = draft.switchTo?.summarize === true;
+    this.activeDraft.handingOver = this.sendCoordinator.isHandingOver(id);
+    this.activeDraft.switchTaken = this.sendCoordinator.isSwitchTaken(id);
+    this.activeDraft.switched = this.sendCoordinator.isSwitched(id);
+  }
+
   private loadDraft(id: string): SessionDraft {
     const cached = this.drafts.get(id);
     if (cached !== undefined) return cached;
     let draft: SessionDraft = { text: '', held: [] };
     try { draft = readDraft(id); } catch { this.issue(id, 'draft'); }
-    const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
-    if (uncertain.length > 0) {
-      draft = { text: uncertain.map((item: HeldMessage): string => item.text).concat([draft.text]).filter(Boolean).join('\n\n'),
-        held: draft.held.filter((item: HeldMessage): boolean => item.sending !== true),
-        attachments: uncertain.flatMap((item: HeldMessage): AttachmentRecord[] => item.attachments ?? [])
-          .concat(draft.attachments ?? []), attachmentHost: draft.attachmentHost };
+    const normalized = normalizeLoadedDraft(draft);
+    draft = normalized.draft;
+    if (normalized.legacyUncertain) {
       this.issue(id, 'delivery');
     }
     this.drafts.set(id, draft);
@@ -6287,8 +6659,7 @@ export class AppStore {
   private updateDraft(id: string, draft: SessionDraft): void {
     this.drafts.set(id, draft);
     if (id === this.activeSessionId) {
-      this.activeDraft.text = draft.text;
-      this.activeDraft.held = draft.held;
+      this.syncActiveDraftState(id);
     }
   }
 
@@ -6304,40 +6675,80 @@ export class AppStore {
     }
   }
 
-  private putBack(id: string, text: string, attachments: AttachmentRecord[] = []): void {
+  private putBack(
+    id: string,
+    text: string,
+    attachments: AttachmentRecord[] = [],
+    switchTo?: SessionSwitchPick,
+  ): void {
     if (attachments.length > 0) {
       const hostId = this.findSession(id)?.hostId ?? id.split('/')[0];
       const box = this.attachmentBox(id, hostId);
       box.putBack(attachments.map((record: AttachmentRecord): DraftTile => restoredTile(record, false)));
     }
-    const current = this.loadDraft(id).text;
-    this.setDraft(id, current.length > 0 && text.length > 0 ? `${text}\n\n${current}` : text || current);
+    const current = this.loadDraft(id);
+    const mergedText = current.text.length > 0 && text.length > 0 ? `${text}\n\n${current.text}` : text || current.text;
+    const nextDraft = switchTo !== undefined && current.switchTo === undefined
+      ? withSessionChanges(current, { text: mergedText, switchTo })
+      : withSessionChanges(current, { text: mergedText });
+    this.updateDraft(id, nextDraft);
     void this.persistDraft(id);
   }
 
-  private async queueHeld(sessionId: string, message: string, attachments: AttachmentRecord[]): Promise<boolean> {
-    const state = this.loadDraft(sessionId);
-    const item: HeldMessage = { id: util.generateRandomUUID(), text: message, attachments };
-    this.updateDraft(sessionId, withSessionChanges(state, { held: state.held.concat([item]) }));
-    if (!await this.persistDraft(sessionId)) {
-      const current = this.loadDraft(sessionId);
-      this.updateDraft(sessionId, withSessionChanges(current, { held: current.held.filter((held: HeldMessage): boolean => held.id !== item.id) }));
-      this.putBack(sessionId, message, attachments);
-      return false;
+  private discardSessionDraft(fullSessionId: string): void {
+    const timer = this.draftTimers.get(fullSessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.draftTimers.delete(fullSessionId);
     }
-    return true;
+    const box = this.attachmentDrafts.get(fullSessionId);
+    if (box !== undefined) {
+      box.releaseTiles(box.items);
+      this.attachmentDrafts.delete(fullSessionId);
+    }
+    this.sendCoordinator.discardSession(fullSessionId);
+    this.drafts.delete(fullSessionId);
+    this.sessionIssues.delete(fullSessionId);
+    if (fullSessionId === this.activeSessionId) {
+      this.activeDraft.text = '';
+      this.activeDraft.held = [];
+      this.activeDraft.switchAgentId = '';
+      this.activeDraft.switchSummarize = false;
+      this.activeDraft.handingOver = false;
+      this.activeDraft.switchTaken = false;
+      this.activeDraft.switched = false;
+      this.activeTiles = [];
+      this.sessionIssue = '';
+    }
+    void writeDraft(fullSessionId, { text: '', held: [] }).catch((): void => {});
+  }
+
+  private discardHostDrafts(hostId: string): void {
+    const prefix = hostId + '/';
+    const ids: Set<string> = new Set();
+    this.drafts.forEach((_draft: SessionDraft, id: string): void => {
+      if (id.startsWith(prefix)) ids.add(id);
+    });
+    this.draftTimers.forEach((_timer: number, id: string): void => {
+      if (id.startsWith(prefix)) ids.add(id);
+    });
+    this.attachmentDrafts.forEach((_box: AttachmentDraft, id: string): void => {
+      if (id.startsWith(prefix)) ids.add(id);
+    });
+    for (const s of this.sessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.subSessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.archivedSessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.botSessions) if (s.hostId === hostId) ids.add(s.id);
+    for (const s of this.taskSessions) if (s.hostId === hostId) ids.add(s.id);
+    this.sendCoordinator.discardHost(hostId);
+    ids.forEach((id: string): void => {
+      this.discardSessionDraft(id);
+    });
   }
 
   async removeHeld(id: string, itemId: string): Promise<void> {
-    if (this.inFlightHeld.has(itemId)) return;
-    const current = this.loadDraft(id);
-    const removed = current.held.find((item: HeldMessage): boolean => item.id === itemId);
-    if (removed === undefined) return;
-    this.updateDraft(id, withSessionChanges(current, { held: current.held.filter((item: HeldMessage): boolean => item.id !== itemId) }));
-    if (!await this.persistDraft(id)) {
-      const latest = this.loadDraft(id);
-      this.updateDraft(id, withSessionChanges(latest, { held: [removed].concat(latest.held) }));
-    } else {
+    const removed = await this.sendCoordinator.removeHeld(id, itemId);
+    if (removed !== undefined) {
       for (const record of removed.attachments ?? []) this.discardAttachment(id.split('/')[0], record.id);
     }
   }
@@ -6349,54 +6760,9 @@ export class AppStore {
   }
 
   private async flushHeld(id: string): Promise<void> {
-    if (this.flushing.has(id) || this.activeSessionId !== id || !this.isLive(id) || !this.foreground) return;
-    this.flushing.add(id);
-    try {
-      while (this.activeSessionId === id && this.foreground && this.isLive(id) && this.canSend(id)) {
-        const first = this.loadDraft(id).held[0];
-        if (first === undefined) break;
-        const target = this.target(id);
-        this.inFlightHeld.add(first.id);
-        try {
-          const current = this.loadDraft(id);
-          this.updateDraft(id, withSessionChanges(current, { held: current.held.map((item: HeldMessage): HeldMessage =>
-            item.id === first.id ? withSessionChanges(item, { sending: true }) : item) }));
-          if (!await this.persistDraft(id)) {
-            const latest = this.loadDraft(id);
-            this.updateDraft(id, withSessionChanges(latest, { held: latest.held.map((item: HeldMessage): HeldMessage =>
-              item.id === first.id ? withSessionChanges(item, { sending: false }) : item) }));
-            break;
-          }
-          if (target !== undefined) {
-            await target.client.call(target.client.wire.queueText(target.id, first.text, first.attachments));
-          } else break;
-          const latest = this.loadDraft(id);
-          this.updateDraft(id, withSessionChanges(latest, { held: latest.held.filter((item: HeldMessage): boolean => item.id !== first.id) }));
-          if (!await this.persistDraft(id)) {
-            this.putBack(id, first.text, first.attachments);
-            this.issue(id, 'delivery');
-            break;
-          }
-        } catch (error) {
-          this.inFlightHeld.delete(first.id);
-          if ((error as Error).message === 'offline') {
-            const current = this.loadDraft(id);
-            this.updateDraft(id, withSessionChanges(current, { held: current.held.map((item: HeldMessage): HeldMessage =>
-              item.id === first.id ? withSessionChanges(item, { sending: false }) : item) }));
-            await this.persistDraft(id);
-            break;
-          }
-          const latest = this.loadDraft(id);
-          this.updateDraft(id, withSessionChanges(latest, { held: latest.held.filter((item: HeldMessage): boolean => item.id !== first.id) }));
-          this.putBack(id, first.text, first.attachments);
-          this.issue(id, 'send');
-        } finally {
-          this.inFlightHeld.delete(first.id);
-        }
-      }
-    } finally {
-      this.flushing.delete(id);
-    }
+    if (this.activeSessionId !== id || !this.isLive(id) || !this.foreground) return;
+    clearTimeout(this.heldTimer);
+    await this.sendCoordinator.flushHeld(id);
   }
 
   async sendMessage(
@@ -6404,77 +6770,29 @@ export class AppStore {
     text: string,
     action: 'send' | 'now' | 'deny' = 'send',
     refs: ContentRefItem[] = [],
+    fromDraft: boolean = false,
   ): Promise<boolean> {
-    const trimmed = text.trim();
     const box = this.attachmentDrafts.get(sessionId);
+    if (box?.ready === false) return false;
     const attachments = box?.records() ?? [];
-    if ((trimmed.length === 0 && attachments.length === 0 && refs.length === 0) || box?.ready === false || !this.canSend(sessionId)) {
-      return false;
-    }
-    const target = this.target(sessionId);
-    if (target === undefined && this.isLive(sessionId)) return false;
-    const taken = this.loadDraft(sessionId).text;
-    this.clearIssue(sessionId);
-    const tiles = box?.take() ?? [];
-    if (taken.trim() === trimmed) this.setDraft(sessionId, '');
-    if (!this.isLive(sessionId) || this.loadDraft(sessionId).held.length > 0) {
-      const saved = await this.queueHeld(sessionId, trimmed, attachments);
-      box?.releaseTiles(tiles);
-      if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
-      return saved;
-    }
-    if (target === undefined) return false;
-    const client = target.client;
-    const wire = client.wire;
-    const current = wire.thread(target.id) ?? this.getThread(sessionId);
-    const running = current.status === 'running' || current.status === 'awaiting_permission' || wire.hasOptimistic(target.id);
-    const reject = action === 'deny' ? current.entries.find((entry) => entry.permission !== undefined &&
-      entry.permission.resolvedOptionId === undefined && entry.permission.options.some((opt) => opt.tone === 'danger'))?.permission : undefined;
-    const option = reject?.options.find((opt) => opt.kind === 'reject_once') ??
-      reject?.options.find((opt) => opt.kind === 'reject_always') ?? reject?.options.find((opt) => opt.tone === 'danger');
-    const steered = action === 'now';
-    const optimisticId = !running || steered ? `optimistic:${util.generateRandomUUID()}` : undefined;
-    const receipt: OptimisticReceipt = { echoed: false };
-    if (optimisticId !== undefined) {
-      const thread = wire.beginOptimistic(target.id, optimisticId, trimmed, steered, Date.now(), receipt, attachments);
-      if (thread !== undefined) this.installThread(sessionId, thread);
-    }
-    let accepted = false;
-    try {
-      if (reject !== undefined && option !== undefined) {
-        await client.call(wire.respond(target.id, reject.requestId, option.optionId, option.takesNote && attachments.length === 0 ? trimmed : undefined));
-        if (option.takesNote && attachments.length === 0) {
-          box?.releaseTiles(tiles);
-          return true;
-        }
-      }
-      if (running || action !== 'send') {
-        const update = await client.call(wire.queueText(target.id, trimmed, attachments, refs));
-        accepted = true;
-        if (action !== 'send' && update.ack?.itemId) await this.sendNow(sessionId, target, update.ack.itemId);
-      } else {
-        await client.call(wire.sendText(target.id, trimmed, attachments, refs));
-      }
-      box?.releaseTiles(tiles);
-      return true;
-    } catch (error) {
-      if (optimisticId !== undefined) wire.rollbackOptimistic(target.id, optimisticId);
-      const thread = wire.thread(target.id);
-      if (thread !== undefined) this.installThread(sessionId, thread);
-      if (!receipt.echoed && !accepted) {
-        if ((error as Error).message === 'offline' && this.canSend(sessionId) && !this.isLive(sessionId)) {
-          const queued = await this.queueHeld(sessionId, trimmed, attachments);
-          box?.releaseTiles(tiles);
-          return queued;
-        }
-        box?.putBack(tiles);
-        this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
-      } else {
-        box?.releaseTiles(tiles);
-      }
-      this.issue(sessionId, 'send');
-      return false;
-    }
+    let tiles: DraftTile[] = [];
+    const req: SendRequestInput = {
+      text,
+      attachments,
+      refs,
+      action,
+      fromDraft,
+      onTaken: (): void => {
+        tiles = box?.take() ?? [];
+      },
+      onPutBackAttachments: (): void => {
+        if (tiles.length > 0) box?.putBack(tiles);
+      },
+      onReleaseAttachments: (): void => {
+        if (tiles.length > 0) box?.releaseTiles(tiles);
+      },
+    };
+    return await this.sendCoordinator.send(sessionId, req);
   }
 
   running(id: string): boolean {
@@ -6497,7 +6815,7 @@ export class AppStore {
     return host?.signal ?? (host !== undefined && host.connection !== 'offline' ? 'connected' : 'offline');
   }
 
-  canSend(id: string): boolean {
+  private canSendBase(id: string): boolean {
     const session = this.findSession(id);
     if (session === undefined) return false;
     const thread = this.getThread(id);
@@ -6505,6 +6823,10 @@ export class AppStore {
     if (thread.heldOutside || thread.status === 'starting' || thread.status === 'auth_required') return false;
     const signal = this.signal(this.hosts.find((host: HostSummary): boolean => host.id === session.hostId));
     return this.isLive(id) || signal === 'reconnecting' || signal === 'connecting';
+  }
+
+  canSend(id: string): boolean {
+    return this.sendCoordinator.canAcceptSend(id);
   }
 
   async setConfig(id: string, optionId: string, value: string | boolean): Promise<void> {
@@ -6785,6 +7107,7 @@ export class AppStore {
     if (this.desktopLocked === locked) return;
     this.desktopLocked = locked;
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
+    if (!locked) this.notifyHostAvailabilityChanged('');
   }
 
   setForeground(foreground: boolean): void {
@@ -6803,6 +7126,7 @@ export class AppStore {
     }
     for (const link of this.connections.values()) link.setForeground(foreground);
     if (returning) {
+      this.notifyHostAvailabilityChanged('');
       for (const id of this.failedListHosts) {
         const client = this.clients.get(id);
         if (client && !this.listRequests.has(id) && this.hostOnline(id)) void this.loadHostList(id, client);
@@ -6819,7 +7143,11 @@ export class AppStore {
 
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
+    if (typeof relayRegions.networkChanged === 'function') {
+      relayRegions.networkChanged();
+    }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
+    this.notifyHostAvailabilityChanged('');
     if (this.foreground) void this.refreshDevices();
   }
 
@@ -6827,10 +7155,13 @@ export class AppStore {
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     if (account === this.signedInAccount) return;
     this.signedInAccount = account;
+    this.accountConnectionEpoch++;
+    this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
     this.preferSent.clear();
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
+    this.notifyHostConnectionChanged('');
     void this.refreshDevices();
   }
 
@@ -6842,6 +7173,7 @@ export class AppStore {
     this.closePairingSheet();
     this.clearAllPairingRequests();
     this.closeSession();
+    this.sendCoordinator.disposeAll();
     this.deviceCache?.flush();
     for (const id of this.clients.keys()) this.closeClient(id);
     this.artifactRequests.clear();
@@ -6854,6 +7186,10 @@ export class AppStore {
     this.sessionTerminalsByHost = {};
     this.sessionDevicesByHost = {};
     this.remoteAccessStatusByHost = {};
+    this.remoteStatusRawByHost.clear();
+    this.routinesFallbackErrorByHost.clear();
+    this.workflowsFallbackErrorByHost.clear();
+    this.hostUpdateFallbackErrorByHost.clear();
     this.remoteAccessSettingsByHost = {};
     this.cloudEnabledByHost = {};
     this.promptSuggestionsByHost = {};
@@ -7021,6 +7357,7 @@ export class AppStore {
       this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(update.fullRoutines);
       this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
       this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+      this.routinesFallbackErrorByHost.delete(hostId);
       listsDirty = true;
     }
     if (update.routineChanged !== undefined) {
@@ -7040,6 +7377,7 @@ export class AppStore {
       this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(update.workflows);
       this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
       this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+      this.workflowsFallbackErrorByHost.delete(hostId);
     }
     if (update.workflowEntry !== undefined) {
       this.upsertWorkflowLocal(update.workflowEntry);
@@ -7077,6 +7415,14 @@ export class AppStore {
     if (update.hostSettings !== undefined) {
       this.hostSettingsByHost = recordSet(this.hostSettingsByHost, hostId, update.hostSettings);
       this.hostAdminRevision++;
+    }
+    if (update.forwardsStatus !== undefined) {
+      this.hostForwardsByHost = recordSet(this.hostForwardsByHost, hostId, update.forwardsStatus);
+      this.remoteAccessRevision++;
+    }
+    if (update.inboxStatus !== undefined) {
+      this.hostInboxByHost = recordSet(this.hostInboxByHost, hostId, update.inboxStatus);
+      this.remoteAccessRevision++;
     }
     if (update.diagnosticsStatus !== undefined) {
       this.hostDiagnosticsByHost = recordSet(this.hostDiagnosticsByHost, hostId, update.diagnosticsStatus);
@@ -7128,6 +7474,16 @@ export class AppStore {
     if (update.agentInboxEvent !== undefined) {
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, update.agentInboxEvent);
       this.agentInboxRevision++;
+    }
+    if (update.agentSignInLink !== undefined) {
+      const linkEvent = update.agentSignInLink;
+      this.agentSignInLinkListeners.forEach((listener: AgentSignInLinkListener): void => {
+        try {
+          listener(hostId, linkEvent);
+        } catch {
+          // Keep dispatching to remaining listeners.
+        }
+      });
     }
     if (update.hostEvent !== undefined) {
       const ev = update.hostEvent;
@@ -7244,6 +7600,8 @@ export class AppStore {
       const id = hostId + '/' + thread.sessionId;
       const resumeHeld = id === this.activeSessionId && this.activeDraft.held.length > 0 && !this.canSend(id);
       this.installThread(id, thread);
+      const settled = this.clients.get(hostId)?.wire.takeSettledOptimistic(thread.sessionId) ?? [];
+      this.sendCoordinator.onThreadUpdated(id, settled, false);
       if (resumeHeld && this.canSend(id)) this.scheduleHeld(id);
       this.saveThreadToCache(hostId, thread.sessionId);
     }
@@ -7251,7 +7609,10 @@ export class AppStore {
       const key = hostId + '/' + update.preparedSessionId;
       this.preparedConfigsByKey = recordSet(this.preparedConfigsByKey, key, update.preparedConfig);
     }
-    if (update.removedSessionId) this.clearPreparedState(hostId, update.removedSessionId);
+    if (update.removedSessionId) {
+      this.clearPreparedState(hostId, update.removedSessionId);
+      this.discardSessionDraft(hostId + '/' + update.removedSessionId);
+    }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
       this.closeSession();
     }
@@ -7404,11 +7765,17 @@ export class AppStore {
     this.sessionIssue = '';
     this.activeThread = { sessionId: '', entries: [], queuedMessages: [] };
     this.activeRunState = 'idle';
+    this.activeConversationContextKey = '';
     this.conversation = this.conversationBuilder.build([], 'idle');
     this.toolTimes.update('', [], Date.now());
     this.syncSelection();
     this.activeDraft.text = '';
     this.activeDraft.held = [];
+    this.activeDraft.switchAgentId = '';
+    this.activeDraft.switchSummarize = false;
+    this.activeDraft.handingOver = false;
+    this.activeDraft.switchTaken = false;
+    this.activeDraft.switched = false;
     this.activeTiles = [];
     this.queuedSend = '';
     this.pageLoading = false;
@@ -7515,11 +7882,12 @@ export class AppStore {
       this.clearResync();
       this.threadError = null;
       this.readySession = id;
+      this.sendCoordinator.onThreadUpdated(id, client.wire.takeSettledOptimistic(target.id), true);
       if (threadHasGrantedSshLease(this.activeThread.entries)) {
         const slash = id.indexOf('/');
         if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
       }
-      this.scheduleHeld(id);
+      void this.flushHeld(id);
     } catch {
       if (generation !== this.openGeneration || this.activeSessionId !== id) return;
       if (this.signal(this.activeHost) !== 'connected') return;
@@ -7683,7 +8051,9 @@ export class AppStore {
   async deleteSession(fullSessionId: string): Promise<boolean> {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.deleteSession(target.id));
+    const deleted = await this.call(fullSessionId, target, target.client.wire.deleteSession(target.id));
+    if (deleted) this.discardSessionDraft(fullSessionId);
+    return deleted;
   }
 
   async setSessionMuted(fullSessionId: string, muted: boolean): Promise<boolean> {
@@ -8060,6 +8430,87 @@ export class AppStore {
     onDisconnect: () => void): DesktopConnection | undefined {
     if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
+  }
+
+  computerLiveConnection(
+    hostId: string,
+    requestId: string,
+    sessionId: string,
+    onStatus: (status: ComputerLiveStatus) => void,
+    onDisconnect: () => void,
+  ): ComputerLiveConnection | undefined {
+    if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
+    return this.connections.get(hostId)?.computerLiveConnection(hostId, requestId, sessionId, onStatus, onDisconnect);
+  }
+
+  hostWelcomeFeatures(hostId: string): string[] {
+    return this.connections.get(hostId)?.welcomeFeatures ?? [];
+  }
+
+  hostConnectionGeneration(hostId: string): number {
+    return this.accountConnectionEpoch * 1_048_576 + (this.connections.get(hostId)?.connectionGeneration ?? 0);
+  }
+
+  sessionComputerState(fullSessionId: string): SessionComputerUseState | null {
+    const thread = this.threads[fullSessionId];
+    if (thread !== undefined && thread.computer !== undefined) {
+      return thread.computer;
+    }
+    const summary = this.findSession(fullSessionId);
+    if (summary !== undefined && summary.computer !== undefined) {
+      return summary.computer;
+    }
+    return null;
+  }
+
+  async refreshSessionComputer(hostId: string, rawSessionId: string): Promise<SessionComputerUseState | null> {
+    const fullId = `${hostId}/${rawSessionId}`;
+    const client = this.clients.get(hostId);
+    if (client === undefined || rawSessionId.length === 0) {
+      return this.sessionComputerState(fullId);
+    }
+    const update = await client.call(client.wire.snapshotSession(rawSessionId));
+    if (update.thread !== undefined) {
+      return update.thread.computer ?? null;
+    }
+    return this.sessionComputerState(fullId);
+  }
+
+  onSessionComputerChange(listener: (fullSessionId: string, state: SessionComputerUseState | null) => void): () => void {
+    this.sessionComputerListeners.add(listener);
+    return (): void => { this.sessionComputerListeners.delete(listener); };
+  }
+
+  async confirmShowingSession(hostId: string, rawSessionId: string): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || rawSessionId.length === 0 || this.desktopLocked ||
+      !this.foreground || !this.hostOnline(hostId)) {
+      return false;
+    }
+    const gen = this.hostConnectionGeneration(hostId);
+    try {
+      await client.call(client.wire.show([rawSessionId]));
+    } catch {
+      return false;
+    }
+    return this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === gen &&
+      !this.desktopLocked && this.foreground && this.hostOnline(hostId);
+  }
+
+  onHostConnectionChange(listener: (hostId: string) => void): () => void {
+    this.hostConnectionListeners.add(listener);
+    return (): void => { this.hostConnectionListeners.delete(listener); };
+  }
+
+  private notifyHostConnectionChanged(hostId: string): void {
+    this.hostConnectionRev++;
+    this.notifyHostAvailabilityChanged(hostId);
+  }
+
+  private notifyHostAvailabilityChanged(hostId: string): void {
+    this.hostConnectionListeners.forEach((listener: (id: string) => void): void => {
+      try { listener(hostId); } catch { /* Listener failure cannot interrupt host updates. */ }
+    });
   }
 
   hostOnline(id: string): boolean {
@@ -8556,6 +9007,9 @@ export class AppStore {
       knownRows,
     );
     if (parsed !== null) {
+      if (raw !== null && raw !== undefined) {
+        this.remoteStatusRawByHost.set(hostId, raw);
+      }
       this.remoteAccessStatusByHost = recordSet(this.remoteAccessStatusByHost, hostId, parsed);
       this.remoteAccessRevision++;
     }
@@ -8594,7 +9048,7 @@ export class AppStore {
     }).catch(captureError);
     await Promise.all([statusTask, settingsTask]);
     if (!loadedAny) {
-      throw firstError ?? new Error('Failed to load remote access');
+      throw firstError ?? new Error(this.fallbackError('load_remote_access'));
     }
   }
 
@@ -8893,6 +9347,7 @@ export class AppStore {
       onDisconnect: (): void => {
         if (this.connections.get(id) !== link) { return; }
         this.connections.delete(id);
+        this.hostConnectionGenByHost.delete(id);
         this.preferSent.delete(id);
         this.clearLegacyBotAvatarHost(id);
         this.closeClient(id);
@@ -8909,24 +9364,40 @@ export class AppStore {
         this.stopHostLoadTimerOnly(id);
         const host = this.savedHosts.get(id);
         if (host) { this.showHost(host, 'unreachable'); }
+        this.notifyHostConnectionChanged(id);
         if (this.activeSessionId?.startsWith(id + '/')) this.readySession = null;
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        this.hostConnectionGenByHost.delete(id);
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
         this.deviceListWatchersByHost.get(id)?.disconnected();
         this.clearHostPairingRequests(id);
         if (this.usageFeed !== null) this.clients.get(id)?.cancelCalls('usage.');
+        if (signal === 'unreachable' || signal === 'offline') {
+          this.clients.get(id)?.cancelCalls('agents.authenticate');
+        }
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
+        this.notifyHostConnectionChanged(id);
         if (signal === 'unreachable' || signal === 'offline') relayRegions.failed();
         if (this.activeSessionId?.startsWith(id + '/')) this.threadError = null;
         this.scheduleNotificationSync();
       },
       onConnected: (host: PairedHost, resumed: boolean, deviceId: string): void => {
         if (this.connections.get(id) === link) this.connected(host, resumed, deviceId);
+      },
+      onComputerLiveReady: (): void => {
+        if (this.connections.get(id) !== link) return;
+        const nextGen = link.connectionGeneration;
+        if (this.hostConnectionGenByHost.get(id) !== nextGen) {
+          this.hostConnectionGenByHost.set(id, nextGen);
+          this.notifyHostConnectionChanged(id);
+        } else {
+          this.notifyHostAvailabilityChanged(id);
+        }
       },
       onVerificationCode: (code: string): void => {
         if (this.pendingPair === link) {
@@ -8986,7 +9457,15 @@ export class AppStore {
       this.hostDeviceIds.set(host.id, deviceId);
     }
     client.wire.identify(host.name, deviceId, resumed);
+    if (!resumed) {
+      client.cancelCalls('agents.authenticate');
+    }
     this.showHost(host, 'connected');
+    const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
+    if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
+      this.hostConnectionGenByHost.set(host.id, nextConnGen);
+      this.notifyHostConnectionChanged(host.id);
+    }
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
     }
@@ -9013,7 +9492,8 @@ export class AppStore {
       this.reportSession(host.id, active?.startsWith(host.id + '/') ? active.substring(host.id.length + 1) : null);
     }
     if (active?.startsWith(host.id + '/')) {
-      if (!resumed || (this.sessionRead === null && this.readySession !== active)) {
+      if (!resumed || (this.sessionRead === null && this.readySession !== active) ||
+          this.sendCoordinator.hasUnverifiedHeld(active)) {
         this.openGeneration++;
         this.clearSessionRead();
         // A restarted host can begin a new sequence for this session.
@@ -9372,6 +9852,10 @@ export class AppStore {
     this.sessionTerminalsByHost = recordDropKey(this.sessionTerminalsByHost, hostId);
     this.sessionDevicesByHost = recordDropKey(this.sessionDevicesByHost, hostId);
     this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, hostId);
+    this.remoteStatusRawByHost.delete(hostId);
+    this.routinesFallbackErrorByHost.delete(hostId);
+    this.workflowsFallbackErrorByHost.delete(hostId);
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.remoteAccessSettingsByHost = recordDropKey(this.remoteAccessSettingsByHost, hostId);
     this.cloudEnabledByHost = recordDropKey(this.cloudEnabledByHost, hostId);
     this.promptSuggestionsByHost = recordDropKey(this.promptSuggestionsByHost, hostId);
@@ -9411,6 +9895,7 @@ export class AppStore {
       if (!id.startsWith(hostId + '/')) { retained[id] = this.threads[id]; }
     }
     this.threads = retained;
+    this.discardHostDrafts(hostId);
     if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     const nextHostOrder = removeFromSequence(hostId, this.hostOrder);
@@ -9475,6 +9960,8 @@ export class AppStore {
     this.deviceListWatchersByHost.delete(hostId);
     this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, hostId);
     this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, hostId);
+    this.hostForwardsByHost = recordDropKey(this.hostForwardsByHost, hostId);
+    this.hostInboxByHost = recordDropKey(this.hostInboxByHost, hostId);
     this.hostDiagnosticsByHost = recordDropKey(this.hostDiagnosticsByHost, hostId);
     this.hostComputerUseByHost = recordDropKey(this.hostComputerUseByHost, hostId);
     this.hostUpdateTrackersByHost = recordDropKey(this.hostUpdateTrackersByHost, hostId);
@@ -9661,6 +10148,14 @@ export class AppStore {
     return this.hostSettingsByHost[hostId];
   }
 
+  hostForwardsStatus(hostId: string): UserForwardsStatus | undefined {
+    return this.hostForwardsByHost[hostId];
+  }
+
+  hostInboxStatus(hostId: string): HostInboxStatus | undefined {
+    return this.hostInboxByHost[hostId];
+  }
+
   hostDiagnostics(hostId: string): HostDiagnosticsStatus | undefined {
     return this.hostDiagnosticsByHost[hostId];
   }
@@ -9675,6 +10170,33 @@ export class AppStore {
 
   hostRichAgents(hostId: string): RichAgentStatus[] {
     return this.hostRichAgentsByHost[hostId] ?? [];
+  }
+
+  hostRichAgent(hostId: string, agentId: string): RichAgentStatus | undefined {
+    const list = this.hostRichAgentsByHost[hostId] ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === agentId) return list[i];
+    }
+    return undefined;
+  }
+
+  offersCodexDeviceSignInFor(hostId: string, agent: RichAgentStatus | undefined): boolean {
+    if (agent === undefined) return false;
+    return offersCodexDeviceSignIn(agent, this.isOfficialDisabled(hostId, agent.id));
+  }
+
+  createCodexDeviceSignInTransport(hostId: string): CodexDeviceSignInTransport {
+    return {
+      authenticate: async (agentId: string, methodId: string, signInId: string): Promise<void> => {
+        await this.authenticateHostAgent(hostId, agentId, methodId, signInId);
+      },
+      cancelSignIn: async (agentId: string, signInId: string): Promise<void> => {
+        await this.cancelHostAgentSignIn(hostId, agentId, signInId);
+      },
+      subscribeSignInLink: (listener: (event: AgentSignInLinkEvent) => void): (() => void) => {
+        return this.subscribeAgentSignInLink(hostId, listener);
+      },
+    };
   }
 
   hostPlugins(hostId: string): InstalledYuyuPlugin[] {
@@ -9910,6 +10432,7 @@ export class AppStore {
     if (this.hostUpdateErrorByHost[hostId] !== undefined) {
       this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
     }
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.hostUpdatesRevision++;
 
     // Fleet batch auto-confirmation (never auto-confirms when unsavedFiles > 0)
@@ -9999,11 +10522,18 @@ export class AppStore {
   async checkHostUpdate(hostId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     try {
       const res = await client.call(client.wire.updatesCheck());
       if (res.updateStatus !== undefined) this.applyHostUpdateStatus(hostId, res.updateStatus);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Check failed';
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('check_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'check_update');
+      }
       this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
       throw err instanceof Error ? err : new Error(msg);
@@ -10019,11 +10549,19 @@ export class AppStore {
       const res = await client.call(client.wire.updatesDownload());
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, false, Date.now()));
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
       this.hostUpdatesRevision++;
     } catch (err) {
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, err instanceof Error ? err.message : 'Download failed');
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('download_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'download_update');
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
     }
   }
@@ -10037,11 +10575,19 @@ export class AppStore {
       const res = await client.call(client.wire.updatesRestart());
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFinishAction(cur, res.updateStatus, true, Date.now()));
+      this.hostUpdateFallbackErrorByHost.delete(hostId);
       this.hostUpdatesRevision++;
     } catch (err) {
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerFailAction(cur));
-      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, err instanceof Error ? err.message : 'Restart failed');
+      const hasMsg = err instanceof Error && err.message.trim().length > 0;
+      const msg = hasMsg ? err.message : this.fallbackError('restart_update');
+      if (hasMsg) {
+        this.hostUpdateFallbackErrorByHost.delete(hostId);
+      } else {
+        this.hostUpdateFallbackErrorByHost.set(hostId, 'restart_update');
+      }
+      this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, msg);
       this.hostUpdatesRevision++;
     }
   }
@@ -10255,7 +10801,7 @@ export class AppStore {
   async checkHostOwnRelay(hostId: string, url: string, accessKey?: string, pin?: string, insecure?: boolean): Promise<OwnRelayCheck> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.remoteCheckOwnRelay(url, accessKey, pin, insecure));
-    return res.ownRelayCheck ?? { ok: false, error: 'Check failed' };
+    return res.ownRelayCheck ?? { ok: false, error: this.fallbackError('check_failed') };
   }
 
   async useHostOwnRelay(hostId: string, url: string | null, accessKey?: string | null, pin?: string | null, insecure?: boolean): Promise<void> {
@@ -10454,6 +11000,28 @@ export class AppStore {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.unskipAgentUpdate(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
+  }
+
+  async authenticateHostAgent(hostId: string, agentId: string, methodId: string, signInId: string): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    try {
+      await client.call(client.wire.authenticateAgent(agentId, methodId, signInId));
+    } catch (err) {
+      if (err instanceof HostCallError) {
+        throw new CodexSignInTransportError(err.code, err.message);
+      }
+      throw err instanceof Error ? err : new Error('Sign-in failed');
+    }
+  }
+
+  async cancelHostAgentSignIn(hostId: string, agentId: string, signInId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined) return;
+    // Clear the local pending authenticate RPC immediately so it cannot linger in HostSessions
+    // when offline/reconnecting, on older hosts without agents.cancelSignIn, or race with a retry.
+    client.cancelCalls('agents.authenticate');
+    if (!this.hostOnline(hostId)) return;
+    await client.call(client.wire.cancelAgentSignIn(agentId, signInId));
   }
 
   async logoutHostAgent(hostId: string, agentId: string): Promise<void> {

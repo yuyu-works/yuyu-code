@@ -267,7 +267,7 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
     expect(env.eventsNeededTransitions).toEqual([true, false])
   })
 
-  it.each(['antigravity', 'trae'] as const)(
+  it.each(['antigravity', 'trae', 'codex', 'claude-code'] as const)(
     'distinguishes owner and unattended %s starts with the same remote Full access tier',
     async (agentId) => {
       const starts: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
@@ -279,7 +279,11 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
           return { ok: true, data: makeSummary('running', 100) }
         },
       })
-      for (const originSessionId of ['owner', 'routine']) {
+      for (const [originSessionId, permissionMode] of [
+        ['owner', 'full-access'],
+        ['routine', 'full-access'],
+        ['owner', 'auto'],
+      ] as const) {
         await env.dispatcher.startRemoteFromTool({
           originSessionId,
           targetHost: REMOTE_TARGET,
@@ -288,12 +292,13 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
           agentId,
           agentName: agentId,
           prompt: 'Build',
-          permissionMode: 'full-access',
+          permissionMode,
           report: false,
         })
       }
       expect(starts[0]!.params.remoteStartedBy?.ownerInitiated).toBe(true)
       expect(starts[1]!.params.remoteStartedBy?.ownerInitiated).toBeUndefined()
+      expect(starts[2]!.params.remoteStartedBy?.ownerInitiated).toBeUndefined()
     },
   )
 

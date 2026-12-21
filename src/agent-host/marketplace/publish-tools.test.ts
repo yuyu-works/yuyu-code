@@ -78,6 +78,10 @@ function createHarness(options: {
     ): Promise<MarketResults[K]> => {
       calls.push(call)
       if (call.kind === 'mine') return options.mine as MarketResults[K]
+      if (call.kind === 'version') {
+        const previous: MarketResults['version'] = { files: [] }
+        return previous as MarketResults[K]
+      }
       if (call.kind === 'publish') {
         return (options.publishResult ?? options.mine.listings[0]!) as MarketResults[K]
       }
@@ -139,6 +143,124 @@ afterEach(async () => {
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true })
   }
+})
+
+async function pluginFolder(extension: Record<string, unknown>) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'plugin-review-'))
+  tempDirs.push(dir)
+  await writeFile(path.join(dir, 'main.js'), 'exports.activate = () => {}')
+  await writeFile(
+    path.join(dir, 'plugin.json'),
+    JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+      name: 'personal-kit',
+      version: '1.1.0',
+      description: 'Test package.',
+      extensions: {
+        'sh.kettu': { format: 1, script: './main.js', api: 1, permissions: ['tools'] },
+        'com.anzhiyu.yuyucode': {
+          platform: 2,
+          app: '>=0.1.0',
+          requires: ['yuyu.manifest@1'],
+          ...extension,
+        },
+      },
+    }),
+  )
+  return dir
+}
+
+describe('Marketplace plugin review', () => {
+  it('still accepts a classic manifest with only an app range', async () => {
+    const dir = await pluginFolder({ platform: undefined, requires: undefined })
+    const { tools } = createHarness({
+      mine: { publisher: null, listings: [], storage: { bytes: 0, limit: 10_000 } },
+    })
+    const plan = await tools.checkFolder(dir, null)
+    expect(plan.problems).toEqual([])
+    expect(plan.ask?.adds).toEqual([{ label: 'script', items: ['tools'] }])
+  })
+
+  it.each([false, true])(
+    'blocks platform uploads through the dialog and the agent without per-version review (official update: %s)',
+    async (official) => {
+      const dir = await pluginFolder({})
+      const listing = makeListing({ kind: 'agent-plugin', official, visibility: 'public' })
+      const { tools, calls, asks } = createHarness({
+        mine: {
+          publisher: { handle: 'ada', since: '2026-11-01' },
+          listings: official ? [listing] : [],
+          storage: { bytes: 0, limit: 10_000 },
+        },
+        publishResult: listing,
+      })
+      const result = await tools.call(CALLER, MARKET_PUBLISH, { path: dir, visibility: 'private' })
+      expect.soft(result).toMatchObject({ isError: true, structuredContent: { code: 'not_ready' } })
+      await expect(
+        tools.publishFolder(dir, { draftId: null, visibility: 'public', notes: null }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      expect(asks).toEqual([])
+      expect(calls.some((call) => call.kind === 'publish')).toBe(false)
+    },
+  )
+
+  it('keeps both permission sets and profile policies visible while platform uploads are blocked', async () => {
+    const dir = await pluginFolder({
+      requires: ['yuyu.profiles@1', 'yuyu.tools@1'],
+      optional: ['yuyu.files@1'],
+      permissions: ['yuyu.profiles.use'],
+      optionalPermissions: ['yuyu.files.pick', 'network:example.org'],
+      profiles: [
+        {
+          id: 'images',
+          kind: 'endpoint',
+          auth: 'bearer',
+          secret: { key: 'token', type: 'secret', title: 'Token', access: 'inject', sync: false },
+          downloadDomains: ['images.example.org'],
+          operations: [
+            {
+              id: 'create',
+              method: 'POST',
+              path: 'images/create',
+              body: 'json',
+              parameters: { prompt: { from: 'request.prompt' } },
+              result: { kind: 'binary' },
+            },
+          ],
+        },
+      ],
+      tools: [{ name: 'draw', description: 'Untrusted tool description.', input: {} }],
+    })
+    const { tools } = createHarness({
+      mine: { publisher: null, listings: [], storage: { bytes: 0, limit: 10_000 } },
+    })
+    const plan = await tools.checkFolder(dir, null)
+    expect(plan.problems).toContainEqual(
+      expect.objectContaining({
+        path: 'plugin.json',
+        message: expect.stringMatching(/per-version review/),
+      }),
+    )
+    expect(plan.ask?.plugin?.permissions).toEqual(['tools', 'yuyu.profiles.use'])
+    expect(plan.ask?.adds).toEqual(
+      expect.arrayContaining([
+        { label: 'script', items: ['tools', 'yuyu.profiles.use'] },
+        { label: 'Required platform permissions', items: ['yuyu.profiles.use'] },
+        { label: 'Optional permissions', items: ['yuyu.files.pick', 'network:example.org'] },
+        { label: 'Download domains', items: ['images (images.example.org)'] },
+        { label: 'Profile operations', items: ['images.create POST images/create (json)'] },
+        { label: 'Secret policies', items: ['images.token (inject, local only)'] },
+        { label: 'Tools', items: ['draw - Untrusted tool description.'] },
+      ]),
+    )
+    const check = await tools.call(CALLER, MARKET_CHECK, { path: dir })
+    expect(check.structuredContent).toMatchObject({
+      ready: false,
+      permissions: ['tools', 'yuyu.profiles.use'],
+      adds: expect.arrayContaining([{ label: 'Tools', items: ['draw'] }]),
+    })
+    expect(JSON.stringify(check)).not.toContain('Untrusted tool description.')
+  })
 })
 
 describe('MarketTools (#4609)', () => {

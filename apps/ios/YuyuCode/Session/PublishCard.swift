@@ -348,7 +348,7 @@ struct PublishCard: View {
       HStack(spacing: 6) {
         if entry.changes == nil {
           Text(
-            "\(entry.files.count) files, \(ByteCountFormatter.string(fromByteCount: Int64(entry.bytes), countStyle: .file))"
+            "\(entry.files.count) files, \(Int64(entry.bytes).formatted(.byteCount(style: .file)))"
           )
         } else {
           Text("\(changed) files")
@@ -395,7 +395,7 @@ struct PublishCard: View {
             Text(verbatim: file.path).font(Typography.mono(12.5, relativeTo: .footnote)).lineLimit(1)
               .truncationMode(.middle)
             Spacer(minLength: 6)
-            Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+            Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
               .threadFont(12.5, relativeTo: .caption).foregroundStyle(.tertiary)
           }
         }

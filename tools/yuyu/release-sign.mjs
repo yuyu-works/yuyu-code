@@ -26,6 +26,7 @@ import {
 } from '../workflow/build-native-plugins-manifest.mjs'
 import { clone, readJson, runLong, runSigning, temporaryFolder } from './commands.mjs'
 import { kettuKeysIn } from './kettu-keys.mjs'
+import { checkMarketKey } from './market-key.mjs'
 import { signSums } from './node-key.mjs'
 import {
   artifactName,
@@ -354,9 +355,9 @@ export async function layOutSite(folder, version, nodePem) {
 /**
  * The workflow's step with the keys. Nothing is signed unless every file is the recorded one.
  * @param {string} folder
- * @param {{ pem: string, nodePem: string }} keys
+ * @param {{ pem: string, nodePem: string, allowLegacyUnkeyedMarket?: boolean }} keys
  */
-export async function signRelease(folder, { pem, nodePem }) {
+export async function signRelease(folder, { pem, nodePem, allowLegacyUnkeyedMarket }) {
   const inside = (/** @type {string[]} */ ...names) => path.join(folder, ...names)
   /** @type {import('./release.mjs').Source} */
   const source = await readJson(inside('source.json'))
@@ -364,6 +365,7 @@ export async function signRelease(folder, { pem, nodePem }) {
   const notes = await readFile(inside('notes.md'), 'utf8')
   if (!notes.trim()) throw new Error('the release needs its notes')
   checkKeys(pem, await readJson(path.join(ROOT, 'src/main/update-keys.json')))
+  checkMarketKey({ root: ROOT, allowLegacyUnkeyed: Boolean(allowLegacyUnkeyedMarket) })
   signSums(Buffer.from('rehearsal'), nodePem)
   await checkBuild(inside('build'), await readJson(inside('record', RECORD)), source)
   await checkApple(inside('apple'), await readJson(inside('apple.json')), version)
@@ -390,11 +392,15 @@ async function main() {
   const [folder, ...rest] = process.argv.slice(2)
   if (!folder || rest.length > 0)
     throw new Error('usage: node tools/yuyu/release-sign.mjs <folder>')
-  const { UPDATE_KEY: pem, NODE_KEY: nodePem } = process.env
+  const { UPDATE_KEY: pem, NODE_KEY: nodePem, ALLOW_LEGACY_UNKEYED_MARKET } = process.env
   delete process.env.UPDATE_KEY
   delete process.env.NODE_KEY
   if (!pem || !nodePem) throw new Error('UPDATE_KEY and NODE_KEY hold the keys')
-  await signRelease(path.resolve(folder), { pem, nodePem })
+  await signRelease(path.resolve(folder), {
+    pem,
+    nodePem,
+    allowLegacyUnkeyedMarket: ALLOW_LEGACY_UNKEYED_MARKET === '1',
+  })
 }
 
 // Before Node.js 22.18 and 24.2, the entry point is identified by its real path.
