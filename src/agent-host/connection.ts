@@ -65,6 +65,8 @@ export interface PermissionRequest {
   nonBlocking?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
+  /** A TRAE edit failed the live access check. Do not use a cached tier to answer it. */
+  requireTraeApproval?: true
 }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */
