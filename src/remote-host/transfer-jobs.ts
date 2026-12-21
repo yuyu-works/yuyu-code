@@ -51,7 +51,7 @@ export class TransferJobs {
     return over
   }
 
-  private initialItem({transferId, hostId, op}: StartMessage): RemoteTransferItem {
+  private initialItem({ transferId, hostId, op }: StartMessage): RemoteTransferItem {
     const startedAt = Date.now()
     return {
       id: transferId,

@@ -1281,7 +1281,7 @@ describe('startRemoteHost file-transfer display names', () => {
 
     mockState.pullRemoteFileToPath = async (_open, _hostId, params, options) => {
       if (params.path === '/remote/fail.log') {
-        throw Object.assign(new Error('disk full'), {code: 'ENOSPC'})
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
       }
       return await new Promise((_resolve, reject) => {
         options?.signal?.addEventListener('abort', () => reject(new Error('Transfer cancelled')), {
@@ -1291,7 +1291,7 @@ describe('startRemoteHost file-transfer display names', () => {
     }
     mockState.pullRemoteArchiveToPath = async (_open, _hostId, params, options) => {
       if (params.paths[0] === '/remote/fail-dir') {
-        throw Object.assign(new Error('permission denied'), {code:'EACCES'})
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
       }
       return await new Promise((_resolve, reject) => {
         options?.signal?.addEventListener('abort', () => reject(new Error('Archive cancelled')), {

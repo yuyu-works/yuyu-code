@@ -16248,7 +16248,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const renderOverview = () => {
         const overview = updatesSectionMod.UpdatesOverview()
         // The shallow harness does not render the nested settings group.
-        const [group] = collectElements(overview, (el) => typeof el.props.onConfirmNow === 'function')
+        const [group] = collectElements(
+          overview,
+          (el) => typeof el.props.onConfirmNow === 'function',
+        )
         const rows = group && typeof group.type === 'function' ? group.type(group.props) : null
         return [overview, rows]
       }
@@ -16487,18 +16490,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         }
       }
 
-      await verifySurface(
-        'UpdatesOverview',
-        renderOverview,
-        'harness.now',
-        'local',
-      )
-      await verifySurface(
-        'UpdatesOverview',
-        renderOverview,
-        'harness.now',
-        'remote',
-      )
+      await verifySurface('UpdatesOverview', renderOverview, 'harness.now', 'local')
+      await verifySurface('UpdatesOverview', renderOverview, 'harness.now', 'remote')
       await verifySurface(
         'FleetUpdateCard',
         () => fleetCardMod.FleetUpdateCard(),
@@ -16519,8 +16512,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const row = collectElements(overview.current, (el) => el.key === `harness:${remoteKey}`)[0]!
         const nowBtn = collectElements(
           row,
-          (el) =>
-            el.props.children === 'harness.now' && typeof el.props.onClick === 'function',
+          (el) => el.props.children === 'harness.now' && typeof el.props.onClick === 'function',
         )[0]!
         ;(nowBtn.props.onClick as () => void)()
         expect(
