@@ -1,4 +1,3 @@
-import { desktopStrings } from '../theme/RemoteDesktopStrings';
 // Paired computers (hosts) management page modeled after Kettu for iOS (HostsView.swift):
 // Online and Offline grouped hairline cards, OS system tiles, live connection route & session
 // activity, optional load bars, subtle per-host actions & detail sheet, and Add a computer.
@@ -41,6 +40,7 @@ import {
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
+import { desktopStrings } from '../theme/RemoteDesktopStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';

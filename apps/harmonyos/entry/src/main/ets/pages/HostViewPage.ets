@@ -1,4 +1,3 @@
-import { desktopStrings } from '../theme/RemoteDesktopStrings';
 // Full Computer / Host hub page (1:1 port of Kettu/Hosts/HostView.swift):
 // - OS mark + connection status + host rename sheet
 // - Live Diagnostics banners (recording timer + debug mode)
