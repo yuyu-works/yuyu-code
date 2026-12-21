@@ -998,10 +998,13 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
     if (key === 'bots' && isRecord(value)) {
       const currentBots = getNestedValue(currentSettings, 'bots')
-      const merged: Record<string, unknown> = isRecord(currentBots) ? cloneJson(currentBots) : {}
+      const merged: Record<string, unknown> = {}
       for (const [field, fieldVal] of Object.entries(value)) {
         if (field === 'personalBotId') continue
         merged[field] = cloneJson(fieldVal)
+      }
+      if (isRecord(currentBots) && Object.hasOwn(currentBots, 'personalBotId')) {
+        merged.personalBotId = cloneJson(currentBots.personalBotId)
       }
       setNestedValue(next, 'bots', merged)
       continue

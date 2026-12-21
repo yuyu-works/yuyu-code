@@ -438,6 +438,12 @@ function buildPortableSettingsPatch(
           if (!Object.hasOwn(next.startModes, id)) next.startModes[id] = null
         }
       }
+      if (key === 'bots' && isRecord(next.bots)) {
+        const cleanBots = { ...next.bots }
+        delete cleanBots.personalBotId
+        if (Object.keys(cleanBots).length > 0) patch[key] = cleanBots
+        continue
+      }
       patch[key] = next[key]
       continue
     }

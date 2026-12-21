@@ -5701,6 +5701,16 @@ describe('notifications.botWork setting (#5503)', () => {
       personalBotId: 'bot-local001122',
       routingMode: 'confirm',
     })
+
+    // Partial portable bots patches must not copy untouched portable fields from targetMachine.
+    const partialApplied = applyPortableSettings(
+      targetMachine as unknown as Record<string, unknown>,
+      { bots: { allowAgentHandoff: false } },
+    ) as unknown as { bots: Record<string, unknown> }
+    expect(partialApplied.bots).toEqual({
+      allowAgentHandoff: false,
+      personalBotId: 'bot-local001122',
+    })
   })
 })
 
