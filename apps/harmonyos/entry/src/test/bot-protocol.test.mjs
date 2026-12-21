@@ -11,9 +11,11 @@ import {
   parseBotHostTargets,
   parseBotLimits,
   parseBotList,
+  parseBotAvatar,
   parseBotWorkspaceFileContent,
   parseBotWorkspaceList,
 } from '../main/ets/state/BotProtocol.ts';
+import { wireBotAvatarForHost } from '../../../yuyu_kit/src/main/ets/model/BotModels.ts';
 import {
   allDiscoveredBotTargets,
   collectWaitingBotWork,
@@ -151,6 +153,42 @@ test('BotProtocol encodes create/update/dispatch/channelConfig payloads faithful
     JSON.stringify(createdUnlimited.limits),
     '{"maxConcurrent":null,"maxDaily":null,"timeLimitMinutes":null,"maxUnattendedRounds":null}',
   );
+});
+
+test('a save keeps the avatar set and outfit, also ones only a newer app draws', () => {
+  // What the host receives when the editor saves an avatar the host sent, as AppStore sends it.
+  const saved = (raw, origami = true) => JSON.parse(JSON.stringify(
+    encodeBotChanges({ avatar: wireBotAvatarForHost(parseBotAvatar(raw), origami) }).avatar,
+  ));
+  const plush = saved({ kind: 'preset', preset: 'owl', palette: 'indigo', set: 'blob', outfit: 'glasses' });
+  assert.equal(plush.set, 'blob');
+  assert.equal(plush.outfit, 'glasses');
+  // A set or outfit only a newer app draws goes back as it came, to an older host as well.
+  const newer = saved({ kind: 'preset', preset: 'fox', palette: 'fox', set: 'robot', outfit: 'cape' });
+  assert.equal(newer.set, 'robot');
+  assert.equal(newer.outfit, 'cape');
+  assert.deepEqual(
+    saved({ kind: 'preset', preset: 'penguin', palette: 'amber', set: 'blob', outfit: 'none' }, false),
+    { kind: 'preset', preset: 'sentinel', palette: 'amber', set: 'blob', outfit: 'none' },
+  );
+  // Saved before sets: none is added, so the host keeps the look it stores.
+  assert.deepEqual(
+    saved({ kind: 'preset', preset: 'owl', palette: 'indigo' }),
+    { kind: 'preset', preset: 'owl', palette: 'indigo' },
+  );
+  // One that is not an id is dropped, not the whole avatar.
+  assert.deepEqual(
+    saved({ kind: 'preset', preset: 'fox', palette: 'fox', set: 42, outfit: '<b>' }),
+    { kind: 'preset', preset: 'fox', palette: 'fox' },
+  );
+  // A new Bot sends them too.
+  const created = encodeBotDraft({
+    name: 'Atlas',
+    agentId: 'codex',
+    avatar: wireBotAvatarForHost(parseBotAvatar({ kind: 'preset', preset: 'owl', palette: 'indigo', set: 'geo', outfit: 'crown' }), true),
+  });
+  assert.equal(created.avatar.set, 'geo');
+  assert.equal(created.avatar.outfit, 'crown');
 });
 
 test('BotProtocol parses bots.list, targets, and workspace responses', () => {
