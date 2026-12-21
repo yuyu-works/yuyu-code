@@ -2,12 +2,14 @@
 // ported 1:1 from Kettu for iOS ComposerQueue.swift.
 
 import { isQueuedMessageSendable, queueCardPlacement, queuedPromptSnippet } from '@yuyu/kit';
-import type { QueuedMessage, QueuedPromptSnippet } from '@yuyu/kit';
+import type { AttachmentRecord, QueuedMessage, QueuedPromptSnippet } from '@yuyu/kit';
 import type { HeldMessage } from '../state/DraftStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
+import { goesToWhenBackText, sendingStatusText, sendsWhenBackText } from '../yuyu/YuyuSessionText';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
@@ -26,13 +28,14 @@ export struct ComposerQueue {
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
   onRemoveHeld: (id: string) => void = () => {};
   onResume: () => Promise<void> = async () => {};
+  agentNameFor: (agentId: string) => string = (id: string): string => id;
 
   private totalCount(): number {
     return this.queuedMessages.length + this.heldMessages.length;
   }
 
   private heldText(item: HeldMessage): string {
-    const names = (item.attachments ?? []).map((record): string => record.name);
+    const names = (item.attachments ?? []).map((record: AttachmentRecord): string => record.name);
     const parts: string[] = [];
     if (item.text.trim().length > 0) parts.push(item.text.trim());
     for (let i = 0; i < names.length; i++) {
@@ -118,24 +121,46 @@ export struct ComposerQueue {
     );
   }
 
+  private heldSubtitle(item: HeldMessage): string {
+    if (item.sending === true) return sendingStatusText(this.language);
+    if (item.switchTo !== undefined && item.switchTo.agentId.length > 0) {
+      return goesToWhenBackText(this.language, this.agentNameFor(item.switchTo.agentId));
+    }
+    return sendsWhenBackText(this.language);
+  }
+
   @Builder
   private HeldRow(item: HeldMessage) {
     Row({ space: 8 }) {
-      YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.attDot });
-      Text(this.heldText(item))
-        .fontColor(this.palette.ink2)
-        .fontSize(scaledFont(13, this.textSizeIndex))
-        .maxLines(2)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1);
-      Button() {
-        YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink3 });
+      if (item.sending === true) {
+        TurnDots({ phase: 'chase', color: this.palette.warning, dotGridSize: 14 });
+      } else {
+        YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.attDot });
       }
-      .width(28)
-      .height(28)
-      .backgroundColor(Color.Transparent)
-      .accessibilityText(sessionStrings(this.language).queueRemoveAction)
-      .onClick((): void => this.onRemoveHeld(item.id));
+      Column({ space: 1 }) {
+        Text(this.heldText(item))
+          .fontColor(this.palette.ink2)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(this.heldSubtitle(item))
+          .fontColor(this.palette.ink3)
+          .fontSize(scaledFont(11.5, this.textSizeIndex))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      if (item.sending !== true) {
+        Button() {
+          YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink3 });
+        }
+        .width(28)
+        .height(28)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(sessionStrings(this.language).queueRemoveAction)
+        .onClick((): void => this.onRemoveHeld(item.id));
+      }
     }
     .width('100%')
     .padding({ left: 11, right: 6, top: 6, bottom: 6 })
@@ -285,7 +310,7 @@ export struct ComposerQueue {
 
               ForEach(this.heldMessages, (item: HeldMessage) => {
                 this.HeldRow(item);
-              }, (item: HeldMessage): string => item.id);
+              }, (item: HeldMessage): string => `${item.id}:${item.sending === true ? '1' : '0'}:${item.switchTo?.agentId ?? ''}`);
             }
             .width('100%');
           }

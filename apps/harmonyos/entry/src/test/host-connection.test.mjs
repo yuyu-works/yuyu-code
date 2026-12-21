@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import * as languageSync from '../main/ets/state/LanguagePreferenceSync.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 
@@ -305,7 +307,7 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, ...languageSync, HostCallError, withSessionChanges, withThread,
+  const deps = { ...kit, ...languageSync, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
     AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     APPEARANCE_KEY_LANGUAGE: 'appearance.language',
     writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },

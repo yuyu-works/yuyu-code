@@ -66,6 +66,7 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
+import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
@@ -197,8 +198,6 @@ export struct SessionDetailPage {
   @State editFromFacts: EditFromFacts | null = null;
   @State editFromBusy: boolean = false;
   @State editFromError: string = '';
-  @State switchingToAgentId: string = '';
-  @State switchSummarize: boolean = false;
   @State mentionFiles: string[] = [];
   @State pluginMentionGroups: PluginMentionGroupResult[] = [];
   @State mentionSearching: boolean = false;
@@ -296,8 +295,6 @@ export struct SessionDetailPage {
     this.editFromFacts = null;
     this.editFromBusy = false;
     this.editFromError = '';
-    this.switchingToAgentId = '';
-    this.switchSummarize = false;
     this.mentionFiles = [];
     this.pluginMentionGroups = [];
     this.mentionSearching = false;
@@ -552,21 +549,18 @@ export struct SessionDetailPage {
   }
 
   private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
-    const targetAgent = this.switchingToAgentId;
+    const targetAgent = this.store.activeDraft.switchAgentId;
     if (targetAgent.length === 0) return false;
-    const ok = await this.store.switchSessionAgent(
+    return await this.store.switchSessionAgent(
       this.sessionId,
       targetAgent,
       text,
       {},
-      this.switchSummarize,
+      this.store.activeDraft.switchSummarize,
       refs,
+      undefined,
+      true,
     );
-    if (ok) {
-      this.switchingToAgentId = '';
-      this.switchSummarize = false;
-    }
-    return ok;
   }
 
   private async refreshOutline(): Promise<void> {
@@ -1894,7 +1888,12 @@ export struct SessionDetailPage {
         if (this.store.sessionIssue.length > 0) {
           Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :
             this.store.sessionIssue === 'delivery' ? sessionStrings(this.strings.language).deliveryUnknown :
-            this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
+            this.store.sessionIssue === 'unanswered'
+              ? connectionDroppedUnansweredText(
+                this.strings.language,
+                this.store.activeSummary?.hostName || this.store.activeHost?.name || '',
+              )
+              : this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
             .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
@@ -2143,11 +2142,7 @@ export struct SessionDetailPage {
             runningSendMode: this.store.runningSendMode,
             supportsSteering: this.supportsSteeringNow(),
             promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
-            switchingToAgentId: this.switchingToAgentId,
-            switchingToAgentName: this.switchingToAgentId.length > 0
-              ? this.store.agentNameForHost(this.resolvedHostId(), this.switchingToAgentId)
-              : '',
-            switchSummarize: this.switchSummarize,
+            agentNameFor: (agentId: string): string => this.store.agentNameForHost(this.resolvedHostId(), agentId),
             mentionFiles: this.mentionFiles,
             browserTabs: this.store.browserTabsForSession(this.sessionId),
             sessionTerminals: this.store.sessionTerminalsByHost[this.resolvedHostId()] ?? [],
@@ -2155,16 +2150,15 @@ export struct SessionDetailPage {
             pluginMentionGroups: this.pluginMentionGroups,
             mentionSearching: this.mentionSearching,
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
+              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {
-              this.switchingToAgentId = '';
-              this.switchSummarize = false;
+              this.store.cancelSessionSwitch(this.sessionId);
             },
             onToggleSwitchSummarize: (): void => {
-              this.switchSummarize = !this.switchSummarize;
+              this.store.setSessionSwitchSummarize(this.sessionId, !this.store.activeDraft.switchSummarize);
             },
             onPutBack: (): Promise<void> => this.handlePutBack(),
             onAttachProjectFile: async (path: string): Promise<void> => {
@@ -2273,8 +2267,7 @@ export struct SessionDetailPage {
           onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
           onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
           onSwitchAgent: (agentId: string): void => {
-            this.switchingToAgentId = agentId;
-            this.switchSummarize = false;
+            this.store.stageSessionSwitch(this.sessionId, agentId);
             this.getUIContext().getFocusController().requestFocus('session-reply');
           },
         });

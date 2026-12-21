@@ -120,6 +120,7 @@ import type { MediaReadResult } from './MediaProtocol';
 import {
   encodeSessionProviderView, parsePendingSessionProvider, parseSessionProviderSwitchResult, parseSessionProviderView,
 } from './ProvidersProtocol';
+import type { RawSessionThreadState } from './DraftTypes';
 import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
@@ -4102,8 +4103,34 @@ export class LiveSessions {
 
   hasOptimistic(sessionId: string): boolean { return this.optimistic.get(sessionId)?.waiting === true; }
 
-  beginOptimistic(sessionId: string, id: string, message: string, steered: boolean, at: number,
-    receipt?: OptimisticReceipt, attachments: AttachmentRecord[] = []): SessionThread | undefined {
+  ownDeviceId(): string { return this.deviceId; }
+
+  rawThreadState(sessionId: string): RawSessionThreadState | undefined {
+    const raw = this.threads.get(sessionId);
+    if (raw === undefined) return undefined;
+    return {
+      entries: raw.entries,
+      queue: array(raw.session.queue ?? []).map(object),
+      older: raw.older,
+      agentId: text(raw.session.agentId) || undefined,
+      provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
+    };
+  }
+
+  takeSettledOptimistic(sessionId: string): string[] {
+    return this.optimistic.get(sessionId)?.takeSettled() ?? [];
+  }
+
+  beginOptimistic(
+    sessionId: string,
+    id: string,
+    message: string,
+    steered: boolean,
+    at: number,
+    receipt?: OptimisticReceipt,
+    attachments: AttachmentRecord[] = [],
+    refs: ContentRefItem[] = [],
+  ): SessionThread | undefined {
     const thread = this.threads.get(sessionId);
     if (thread === undefined) return undefined;
     let queue = this.optimistic.get(sessionId);
@@ -4111,7 +4138,7 @@ export class LiveSessions {
       queue = new OptimisticSend();
       this.optimistic.set(sessionId, queue);
     }
-    queue.append(thread.entries, id, message, steered, at, receipt, attachments);
+    queue.append(thread.entries, id, message, steered, at, receipt, attachments, refs);
     return this.mapThread(thread);
   }
 
