@@ -760,9 +760,7 @@ describe('ExternalQuotaRegistry', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(requestedUrls).toEqual([`${baseUrl}/old-quotas`])
 
-    providers = [
-      makeProvider('gw-http', { mode: 'kettu-v1', url: `${baseUrl}/new-quotas` }),
-    ]
+    providers = [makeProvider('gw-http', { mode: 'kettu-v1', url: `${baseUrl}/new-quotas` })]
     registry.reconcileSources()
 
     // Old in-flight response resolves later -> must be ignored and must not populate stale cards.
