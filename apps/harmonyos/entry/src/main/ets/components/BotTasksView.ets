@@ -15,8 +15,10 @@ import {
   botRequestCanArchive,
   botRequestOneLineError,
   buildBotTaskSections,
+  containsArtifactLink,
   groupDoneBotRequestsByChat,
   groupDoneBotRequestsByDay,
+  parseMarkdown,
 } from '@yuyu/kit';
 import type {
   BotChannelReplyWait,
@@ -58,6 +60,7 @@ import {
 } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
+import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
@@ -83,6 +86,7 @@ export struct BotTaskDetailSheet {
   });
   onDismiss: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -407,10 +411,24 @@ export struct BotTaskDetailSheet {
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3);
-                Text(this.liveReq().summary!.trim())
-                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .width('100%');
+                if (containsArtifactLink(this.liveReq().summary!)) {
+                  MarkdownText({
+                    blocks: parseMarkdown(this.liveReq().summary!.trim()),
+                    palette: this.palette,
+                    language: this.lang,
+                    textSizeIndex: this.store.textSizeIndex,
+                    isDark: this.isDark,
+                    onOpenArtifactLink: (rawUrl: string): void => {
+                      this.onDismiss();
+                      if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl);
+                    },
+                  });
+                } else {
+                  Text(this.liveReq().summary!.trim())
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .width('100%');
+                }
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
@@ -1232,6 +1250,7 @@ export struct BotTasksView {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State inspectingRequest: BotRequest | null = null;
   @State movingRequest: BotRequest | null = null;
@@ -1933,6 +1952,7 @@ export struct BotTasksView {
           isDark: this.isDark,
           onDismiss: (): void => { this.inspectingRequest = null; },
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       }
 

@@ -1,3 +1,4 @@
+import { ARTIFACT_LINK_PREFIX, parseArtifactLink } from './ArtifactLink';
 import {
   basenameOfPath,
   classifyMarkdownLink,
@@ -25,7 +26,7 @@ import type { MarkdownAlertKind, MathFenceMarker, MediaReference } from './Media
 import { sanitizeSessionText } from './SessionSanitizer';
 
 export type MarkdownStyle = 'plain' | 'code' | 'strong' | 'emphasis' | 'strike' | 'link';
-export type MarkdownLinkKind = 'web' | 'mailto' | 'file' | 'image';
+export type MarkdownLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact';
 export type TableAlign = 'left' | 'center' | 'right';
 
 export interface MarkdownSpan {
@@ -373,6 +374,39 @@ function matchBareWebUrl(text: string, start: number): string | null {
   return url.length > schemeEnd ? url : null;
 }
 
+function matchBareArtifactUrl(text: string, start: number): string | null {
+  if (start + ARTIFACT_LINK_PREFIX.length >= text.length) return null;
+  if (text.slice(start, start + ARTIFACT_LINK_PREFIX.length).toLowerCase() !== ARTIFACT_LINK_PREFIX) {
+    return null;
+  }
+  if (start > 0) {
+    const prev = text.charCodeAt(start - 1);
+    if (isAsciiAlphaNum(prev) || prev === 95) return null;
+  }
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    const code = text.charCodeAt(i);
+    if (isWhitespaceCode(code) || ch === '<' || ch === '>' || ch === ')' || ch === ']' || isCjkCode(code)) {
+      break;
+    }
+    if (code >= 0x3000 && isUnicodePunctuationCode(code)) break;
+    i++;
+  }
+  let url = text.slice(start, i);
+  while (url.length > ARTIFACT_LINK_PREFIX.length) {
+    const last = url[url.length - 1];
+    if (last === '.' || last === ',' || last === ';' || last === ':' ||
+      last === '!' || last === '?' || last === '\'' || last === '"' ||
+      last === '}') {
+      url = url.slice(0, url.length - 1);
+    } else {
+      break;
+    }
+  }
+  return parseArtifactLink(url) !== null ? url : null;
+}
+
 interface InlineToken {
   kind: 'text' | 'delim' | 'atomic';
   text?: string;
@@ -526,14 +560,16 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
       continue;
     }
 
-    // 3. Angle-bracket autolinks: <https://...> or <mailto:...>
+    // 3. Angle-bracket autolinks: <https://...>, <mailto:...>, or <kettu://artifact/...>
     if (allowLinks && ch === '<') {
       const close = text.indexOf('>', i + 1);
       if (close > i + 1) {
         const inner = text.slice(i + 1, close);
-        if (!/[\s<>]/.test(inner) && (/^https?:\/\//i.test(inner) || /^mailto:/i.test(inner))) {
+        if (!/[\s<>]/.test(inner) &&
+          (/^https?:\/\//i.test(inner) || /^mailto:/i.test(inner) ||
+            inner.toLowerCase().startsWith(ARTIFACT_LINK_PREFIX))) {
           const classified = classifyMarkdownLink(inner);
-          if (classified.kind === 'web' || classified.kind === 'mailto') {
+          if (classified.kind === 'web' || classified.kind === 'mailto' || classified.kind === 'artifact') {
             flushPlain(i);
             const label = classified.kind === 'mailto' ? inner.slice(7) : inner;
             tokens.push({
@@ -610,7 +646,8 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
           } else {
             const parsedLabel = parseSpansInternal(label, refs, false);
             if ((classified.kind === 'web' || classified.kind === 'mailto' ||
-              classified.kind === 'file' || classified.kind === 'image') && classified.url !== undefined) {
+              classified.kind === 'file' || classified.kind === 'image' ||
+              classified.kind === 'artifact') && classified.url !== undefined) {
               linkSpans = applyLinkToSpans(
                 parsedLabel.length > 0 ? parsedLabel : [{ text: dest, style: 'plain' }],
                 classified.url,
@@ -630,7 +667,7 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
       }
     }
 
-    // 5. Bare web URLs (https://... or http://...) with CJK boundary & trailing punctuation trimming.
+    // 5. Bare web URLs (https://... or http://...) and bare artifact links (kettu://artifact/...).
     if (allowLinks && ch === 'h') {
       const bare = matchBareWebUrl(text, i);
       if (bare !== null) {
@@ -643,6 +680,22 @@ function parseSpansInternal(text: string, refs: Map<string, string>, allowLinks:
           strike: false,
         });
         i += bare.length;
+        plainStart = i;
+        continue;
+      }
+    }
+    if (allowLinks && (ch === 'k' || ch === 'K')) {
+      const bareArt = matchBareArtifactUrl(text, i);
+      if (bareArt !== null) {
+        flushPlain(i);
+        tokens.push({
+          kind: 'atomic',
+          spans: [makeSpan(bareArt, false, false, false, false, bareArt, 'artifact')],
+          bold: false,
+          italic: false,
+          strike: false,
+        });
+        i += bareArt.length;
         plainStart = i;
         continue;
       }

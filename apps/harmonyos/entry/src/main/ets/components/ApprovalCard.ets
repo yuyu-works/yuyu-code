@@ -60,6 +60,7 @@ export struct ApprovalCard {
     this.pendingRev++;
   });
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToDisappear(): void {
     this.pending.dispose();
@@ -328,6 +329,7 @@ export struct ApprovalCard {
                 palette: this.palette,
                 language: this.strings.language,
                 textSizeIndex: this.textSizeIndex,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
           }

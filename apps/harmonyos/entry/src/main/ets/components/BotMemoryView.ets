@@ -77,6 +77,7 @@ export struct BotMemoryView {
   onOpenPlugin: (hostId: string, pluginId: string) => void = () => {};
   onBrowseMemoryPlugins: (hostId: string) => void = () => {};
   onWriteCapabilityChanged: (canWrite: boolean) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State overview: MemoryOverview | null = null;
   @State entries: MemoryEntry[] = [];
@@ -651,6 +652,7 @@ export struct BotMemoryView {
                 language: this.lang,
                 textSizeIndex: this.store.textSizeIndex,
                 isDark: this.isDark,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
 
@@ -830,6 +832,7 @@ export struct BotMemoryView {
                     language: this.lang,
                     textSizeIndex: this.store.textSizeIndex,
                     isDark: this.isDark,
+                    onOpenArtifactLink: this.onOpenArtifactLink,
                   });
                 }
                 .width('100%')

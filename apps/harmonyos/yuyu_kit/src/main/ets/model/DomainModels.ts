@@ -817,9 +817,18 @@ export interface SessionTokenTotals {
   cacheWrite?: number;
 }
 
+export interface SessionCostAmount {
+  currency: string;
+  amount: number;
+}
+
 export interface SessionCost {
   amount: number;
   currency: string;
+  /** Amounts in further currencies, never to be added to `amount`. */
+  others?: SessionCostAmount[];
+  /** Billed at a provider's own prices, which a subscription does not cover. */
+  custom?: boolean;
 }
 
 export interface SessionPromptCache {
@@ -834,6 +843,74 @@ export interface SessionUsage {
   cost?: SessionCost;
   tokens?: SessionTokenTotals;
   cache?: SessionPromptCache;
+}
+
+/** A session cost's amounts, one per currency, in wire order. */
+export function sessionCostAmounts(cost: SessionCost): SessionCostAmount[] {
+  const out: SessionCostAmount[] = [{ currency: cost.currency, amount: cost.amount }];
+  const others = cost.others;
+  if (others !== undefined) {
+    for (let i = 0; i < others.length; i++) {
+      out.push(others[i]);
+    }
+  }
+  return out;
+}
+
+/** The session's own cost where it is what the user pays; undefined leaves the estimate at API prices. */
+export function billedSessionCost(usage: SessionUsage | undefined, subscribed: boolean): SessionCost | undefined {
+  const cost = usage?.cost;
+  if (cost === undefined) return undefined;
+  if (!subscribed || cost.custom === true) return cost;
+  return undefined;
+}
+
+function formatGroupedAmount(value: number, decimals: number): string {
+  const neg = value < 0;
+  const fixed = Math.abs(value).toFixed(decimals);
+  const dot = fixed.indexOf('.');
+  const intPart = dot >= 0 ? fixed.slice(0, dot) : fixed;
+  const fracPart = dot >= 0 ? fixed.slice(dot) : '';
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${neg ? '-' : ''}${grouped}${fracPart}`;
+}
+
+function formatTrimmedDecimal(value: number): string {
+  const full = formatGroupedAmount(value, 2);
+  if (!full.includes('.')) return full;
+  return full.replace(/\.?0+$/, '');
+}
+
+/** Formats a single currency amount or non-ISO billing unit for session cost display. */
+export function formatSessionCurrencyAmount(amount: number, currency: string): string {
+  if (!Number.isFinite(amount)) return '';
+  const trimmed = currency.trim();
+  const code = trimmed.length === 0
+    ? 'USD'
+    : (/^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : trimmed);
+  const neg = amount < 0;
+  const abs = Math.abs(amount);
+  const sign = neg ? '-' : '';
+  if (code === 'USD') return `${sign}$${formatGroupedAmount(abs, 2)}`;
+  if (code === 'CNY') return `${sign}¥${formatGroupedAmount(abs, 2)}`;
+  if (code === 'EUR') return `${sign}€${formatGroupedAmount(abs, 2)}`;
+  if (code === 'GBP') return `${sign}£${formatGroupedAmount(abs, 2)}`;
+  if (code === 'JPY') return `${sign}JP¥${formatGroupedAmount(abs, 0)}`;
+  if (code === 'KRW') return `${sign}₩${formatGroupedAmount(abs, 0)}`;
+  if (/^[A-Z]{3}$/.test(code)) return `${sign}${formatGroupedAmount(abs, 2)} ${code}`;
+  return `${sign}${formatTrimmedDecimal(abs)} ${code}`;
+}
+
+/** Formats every currency in a session cost, matching the desktop `≈ … + …` form. */
+export function formatSessionCost(cost: SessionCost): string {
+  const amounts = sessionCostAmounts(cost);
+  const parts: string[] = [];
+  for (let i = 0; i < amounts.length; i++) {
+    const formatted = formatSessionCurrencyAmount(amounts[i].amount, amounts[i].currency);
+    if (formatted.length > 0) parts.push(formatted);
+  }
+  if (parts.length === 0) return '';
+  return `\u2248 ${parts.join(' + ')}`;
 }
 
 export interface OutputSpeedSample {

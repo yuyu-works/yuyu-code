@@ -39,6 +39,7 @@ export struct SideChatSheet {
   });
   onClose: () => void = () => {};
   onQuoteToComposer: (text: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
     void this.loadSideAgents();
@@ -490,6 +491,7 @@ export struct SideChatSheet {
           palette: this.palette,
           language: this.strings.language,
           textSizeIndex: this.store.textSizeIndex,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       }
 

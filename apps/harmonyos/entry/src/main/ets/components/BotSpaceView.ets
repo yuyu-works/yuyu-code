@@ -38,6 +38,7 @@ export struct BotSpaceView {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State space: BotSpaceList = emptyBotSpaceList('');
   @State loading: boolean = false;
@@ -373,6 +374,7 @@ export struct BotSpaceView {
                   language: this.lang,
                   textSizeIndex: this.store.textSizeIndex,
                   isDark: this.isDark,
+                  onOpenArtifactLink: this.onOpenArtifactLink,
                 });
               } else {
                 Text(this.previewContent.content)

@@ -81,6 +81,7 @@ export struct BotPage {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenPlugin: (hostId: string, pluginId: string) => void = () => {};
   onBrowseMemoryPlugins: (hostId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
 
   @State selectedSegment: BotPanelTab = 'tasks';
   @State searchQuery: string = '';
@@ -1328,6 +1329,9 @@ export struct BotPage {
           isDark: this.isDark,
           onDismiss: (): void => { this.inspectingRequest = null; },
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifactLink: (rawUrl: string): void => {
+            if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+          },
         });
       }
 
