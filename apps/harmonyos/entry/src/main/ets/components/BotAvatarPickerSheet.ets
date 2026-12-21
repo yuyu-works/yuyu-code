@@ -41,13 +41,14 @@ import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
 
 type AvatarPickerTab = 'animal' | 'monogram' | 'photo';
 
 @Component
 export struct BotAvatarPickerSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(TOP_INSET_KEY) topInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string = '';
@@ -75,6 +76,9 @@ export struct BotAvatarPickerSheet {
   @State cropY: number = 0;
   @State uploading: boolean = false;
   @State errorMsg: string = '';
+  // The height the sheet can take and the height of what sits above its list, as laid out.
+  @State roomHeight: number = 0;
+  @State headHeight: number = 0;
 
   onDismiss: () => void = () => {};
   onPickAvatar: (avatar: BotAvatar) => void = () => {};
@@ -212,6 +216,16 @@ export struct BotAvatarPickerSheet {
     this.onDismiss();
   }
 
+  /**
+   * The list gets up to 480 vp, and less where that would push the top bar under the status bar,
+   * as on a short or turned screen, where it scrolls instead. The 24 vp are the gap kept above the
+   * sheet and the space between the top part and the list.
+   */
+  private listMaxHeight(): number {
+    if (this.roomHeight <= 0 || this.headHeight <= 0) return 480;
+    return Math.max(160, Math.min(480, this.roomHeight - this.topInset - 24 - this.headHeight));
+  }
+
   @Builder
   private PaletteStrip() {
     Row({ space: 10 }) {
@@ -313,82 +327,89 @@ export struct BotAvatarPickerSheet {
         .onClick((): void => { if (!this.uploading) this.onDismiss(); });
 
       Column({ space: 12 }) {
-        Column()
-          .width(36)
-          .height(4)
-          .borderRadius(2)
-          .backgroundColor(this.palette.faint)
-          .margin({ top: 10 });
+        Column({ space: 12 }) {
+          Column()
+            .width(36)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(this.palette.faint)
+            .margin({ top: 10 });
 
-        Row({ space: 8 }) {
-          Text(botV2Strings(this.lang).cancel)
-            .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .onClick((): void => { if (!this.uploading) this.onDismiss(); });
-          Text(botV2Strings(this.lang).botAvatarTitle)
-            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .textAlign(TextAlign.Center)
-            .layoutWeight(1);
-          if (this.uploading) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
-          } else {
-            Text(botV2Strings(this.lang).done)
+          Row({ space: 8 }) {
+            Text(botV2Strings(this.lang).cancel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .onClick((): void => { if (!this.uploading) this.onDismiss(); });
+            Text(botV2Strings(this.lang).botAvatarTitle)
+              .fontSize(scaledFont(16.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
-              .onClick((): void => { void this.applyChoice(); });
-          }
-        }
-        .width('100%')
-        .padding({ left: 18, right: 18 })
-        .alignItems(VerticalAlign.Center);
-
-        // Live preview
-        Row() {
-          BotAvatarView({
-            avatar: this.previewAvatar(),
-            avatarSize: 72,
-            fallbackName: this.botName || 'Bot',
-            customImageUrl: this.activeTab === 'photo' ? this.photoPreviewDataUrl : '',
-            palette: this.palette,
-            isDark: this.isDark,
-            quiet: true,
-            reduceMotion: this.store.reduceMotion,
-          });
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .padding({ top: 4, bottom: 4 });
-
-        // Mode segmented bar: Characters / Letters / Photo
-        Row({ space: 4 }) {
-          ForEach(['animal', 'monogram', 'photo'] as AvatarPickerTab[], (tab: AvatarPickerTab) => {
-            Text(tab === 'animal'
-              ? yuyuText(YUYU_AVATAR_TAB, this.chinese())
-              : (tab === 'monogram'
-                ? botV2Strings(this.lang).avatarTabLetters
-                : botV2Strings(this.lang).avatarTabPhoto))
-              .layoutWeight(1)
+              .fontColor(this.palette.ink)
               .textAlign(TextAlign.Center)
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
-              .padding({ top: 7, bottom: 7 })
-              .backgroundColor(this.activeTab === tab ? this.palette.card : Color.Transparent)
-              .borderRadius(9)
-              .onClick((): void => {
-                this.activeTab = tab;
-                this.errorMsg = '';
-              });
-          }, (tab: AvatarPickerTab): string => tab);
+              .layoutWeight(1);
+            if (this.uploading) {
+              TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
+            } else {
+              Text(botV2Strings(this.lang).done)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .onClick((): void => { void this.applyChoice(); });
+            }
+          }
+          .width('100%')
+          .padding({ left: 18, right: 18 })
+          .alignItems(VerticalAlign.Center);
+
+          // Live preview
+          Row() {
+            BotAvatarView({
+              avatar: this.previewAvatar(),
+              avatarSize: 72,
+              fallbackName: this.botName || 'Bot',
+              customImageUrl: this.activeTab === 'photo' ? this.photoPreviewDataUrl : '',
+              palette: this.palette,
+              isDark: this.isDark,
+              quiet: true,
+              reduceMotion: this.store.reduceMotion,
+            });
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+          .padding({ top: 4, bottom: 4 });
+
+          // Mode segmented bar: Characters / Letters / Photo
+          Row({ space: 4 }) {
+            ForEach(['animal', 'monogram', 'photo'] as AvatarPickerTab[], (tab: AvatarPickerTab) => {
+              Text(tab === 'animal'
+                ? yuyuText(YUYU_AVATAR_TAB, this.chinese())
+                : (tab === 'monogram'
+                  ? botV2Strings(this.lang).avatarTabLetters
+                  : botV2Strings(this.lang).avatarTabPhoto))
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
+                .padding({ top: 7, bottom: 7 })
+                .backgroundColor(this.activeTab === tab ? this.palette.card : Color.Transparent)
+                .borderRadius(9)
+                .onClick((): void => {
+                  this.activeTab = tab;
+                  this.errorMsg = '';
+                });
+            }, (tab: AvatarPickerTab): string => tab);
+          }
+          .width('100%')
+          .padding(3)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(12)
+          .margin({ left: 18, right: 18 });
         }
         .width('100%')
-        .padding(3)
-        .backgroundColor(this.palette.subtle)
-        .borderRadius(12)
-        .margin({ left: 18, right: 18 });
+        .onAreaChange((_old: Area, next: Area): void => {
+          const h = Number(next.height);
+          if (h > 0) this.headHeight = h;
+        });
 
         Scroll() {
           Column({ space: 14 }) {
@@ -527,7 +548,7 @@ export struct BotAvatarPickerSheet {
           .padding({ left: 18, right: 18, bottom: 26 + this.bottomInset });
         }
         .scrollBar(BarState.Off)
-        .constraintSize({ maxHeight: 480 });
+        .constraintSize({ maxHeight: this.listMaxHeight() });
       }
       .width('100%')
       .backgroundColor(this.palette.card)
@@ -535,6 +556,10 @@ export struct BotAvatarPickerSheet {
       .border({ width: { top: 0.5 }, color: this.palette.line });
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .onAreaChange((_old: Area, next: Area): void => {
+      const h = Number(next.height);
+      if (h > 0) this.roomHeight = h;
+    });
   }
 }
