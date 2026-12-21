@@ -112,6 +112,9 @@ export class PluginMedia {
   }
 
   private reserve(owner: Owner, sizes: readonly number[]): Transfer {
+    for (const transfer of this.pending.values()) {
+      if (transfer.expiresAt <= this.now()) this.cancel(transfer)
+    }
     if (this.pending.size + this.active.size >= MEDIA_LIMITS.transfers)
       throw new PluginCallError('busy', 'Image imports are busy')
     const expiresAt = this.now() + MEDIA_LIMITS.uploadMs

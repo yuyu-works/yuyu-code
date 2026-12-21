@@ -2,6 +2,7 @@ import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import type { PluginCallError } from '@shared/plugin-host'
 import { MEDIA_LIMITS, type ProcessedImage } from '@shared/plugin-media'
 import { MediaParser } from './media-parser'
 import { PluginMedia, type MediaOrigin } from './media'
@@ -143,6 +144,50 @@ describe('paired plugin image import', () => {
       [1, 2, 1],
     ])
     expect(parse).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases a stalled read on disconnect without waiting for another chunk', async () => {
+    const { media, allow, parse } = fixture()
+    allow()
+    const { ticket } = media.issue(remote, [1])
+    const entered = Promise.withResolvers<void>()
+    const blocked = Promise.withResolvers<Uint8Array>()
+    const transfer = media.receive(remote, ticket, async () => {
+      entered.resolve()
+      return blocked.promise
+    })
+    await entered.promise
+    media.portClosed(remote.portId)
+    try {
+      const outcome = await Promise.race([
+        transfer.catch((error: PluginCallError) => error.code),
+        new Promise<string>((resolve) => setImmediate(() => resolve('still waiting'))),
+      ])
+      expect(outcome).toBe('permission_denied')
+      expect(parse).not.toHaveBeenCalled()
+    } finally {
+      blocked.resolve(Uint8Array.of(1))
+      await transfer.catch(() => {})
+    }
+  })
+
+  it('handles two large images without interleaving their blocks', async () => {
+    const { media, allow, parse } = fixture()
+    allow()
+    const size = 3 * 1024 * 1024
+    const { ticket } = media.issue(remote, [size, size])
+    const seen = [0, 0]
+    const result = await media.receive(remote, ticket, async (index, offset, limit) => {
+      expect(index).toBe(seen[0] === size ? 1 : 0)
+      expect(offset).toBe(seen[index])
+      expect(limit).toBe(MEDIA_LIMITS.chunkBytes)
+      seen[index] = offset + limit
+      return new Uint8Array(limit).fill(index + 1)
+    })
+    expect(seen).toEqual([size, size])
+    expect(result).toHaveLength(2)
+    expect(parse).toHaveBeenCalledTimes(2)
+    media.clear()
   })
 
   it('stops on revocation, disconnect, page close or reload while reading', async () => {

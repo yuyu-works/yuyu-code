@@ -41,7 +41,16 @@ export async function readImage(
   while (offset < size) {
     check()
     const limit = Math.min(size - offset, MEDIA_LIMITS.chunkBytes)
-    const chunk = await pull(index, offset, limit, signal)
+    // A disconnected peer may never settle its read. Stop retaining the partial image now.
+    const stopped = Promise.withResolvers<null>()
+    const abort = () => stopped.resolve(null)
+    signal.addEventListener('abort', abort, { once: true })
+    let chunk: Uint8Array | null
+    try {
+      chunk = await Promise.race([pull(index, offset, limit, signal), stopped.promise])
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
     check()
     if (!(chunk instanceof Uint8Array) || !chunk.byteLength) {
       throw new PluginCallError('invalid_params', 'Incomplete image')

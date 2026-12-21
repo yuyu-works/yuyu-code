@@ -14,7 +14,11 @@ export class MediaParser {
     return new Promise((resolve) => {
       const abort = () => {
         this.finish(id, null)
-        this.send({ type: 'host:plugin-media-cancel', id })
+        try {
+          this.send({ type: 'host:plugin-media-cancel', id })
+        } catch {
+          // The parent may already be gone. The local request has settled.
+        }
       }
       const timer = setTimeout(abort, MEDIA_LIMITS.parseMs * MEDIA_LIMITS.transfers + 1000)
       timer.unref?.()
