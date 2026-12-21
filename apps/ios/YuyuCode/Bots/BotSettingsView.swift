@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Single-page scrollable Bot settings (Desktop 12-08 hi-fi):
 /// - Top identity card (avatar w/ edit badge, name, `@handle · on <Computer>`, chevron -> identity editor);
@@ -318,7 +318,8 @@ struct BotSettingsView: View {
             host: host,
             botId: bot.id,
             fallbackName: bot.name,
-            ground: Palette.card
+            ground: Palette.card,
+            surface: .hero
           )
           .overlay(alignment: .bottomTrailing) {
             Image(icon: .edit)

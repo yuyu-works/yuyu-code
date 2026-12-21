@@ -104,7 +104,9 @@ struct BotAvatarPickerSheet: View {
             host: host,
             botId: botId,
             fallbackName: botName,
-            ground: Palette.app
+            ground: Palette.app,
+            surface: .hero,
+            interactive: true
           )
           .padding(.top, 8)
 

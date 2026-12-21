@@ -21,8 +21,16 @@ struct BotAvatarView: View {
   var showStatusDot: Bool = true
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
+  /// Surface governing motion restraint: list rows animate only working/needs-you Bots; hero
+  /// headers play full transitions, ambient fidgets, and particle bursts.
+  var surface: BotFigureSurface = .list
+  /// Enables tap, triple-tap, and hold reactions on standalone hero avatars with no conflicting tap action.
+  var interactive: Bool = false
 
   @Environment(\.displayScale) private var displayScale
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var particleStore = BotFigureParticleStore()
 
   private var cornerRadius: CGFloat { size * 0.265 }
 
@@ -38,6 +46,15 @@ struct BotAvatarView: View {
           shape.strokeBorder(Palette.line, lineWidth: 0.5)
         }
     }
+    .overlay {
+      if !particleStore.particles.isEmpty {
+        BotFigureParticlesView(
+          particles: particleStore.particles,
+          size: size,
+          paused: reduceMotion || scenePhase != .active
+        )
+      }
+    }
     .overlay(alignment: .bottomTrailing) {
       if showStatusDot {
         statusOverlay
@@ -47,6 +64,15 @@ struct BotAvatarView: View {
       if isPrivate && size >= 28 {
         privateLockBadge
       }
+    }
+    .onChange(of: reduceMotion) { _, reduced in
+      if reduced { particleStore.clear() }
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase != .active { particleStore.clear() }
+    }
+    .onDisappear {
+      particleStore.clear()
     }
     .accessibilityHidden(true)
   }
@@ -70,7 +96,16 @@ struct BotAvatarView: View {
           size: size,
           status: offline ? nil : status,
           unread: unread,
-          quiet: quiet || offline
+          botId: botId,
+          surface: offline || quiet ? .still : surface,
+          interactive: interactive && !offline && !quiet,
+          quiet: quiet || offline,
+          onEmitParticles: { kind in
+            particleStore.emit(kind, size: size)
+          },
+          onClearParticles: {
+            particleStore.clear()
+          }
         )
       }
     case .monogram(let text, let palette):
