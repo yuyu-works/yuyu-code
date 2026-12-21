@@ -1156,6 +1156,64 @@
   flex: none;
 }
 
+/* Keep the source and refusal controls visible while the declarations scroll. */
+.kettu-sd.mx-plugin-consent {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-wrap: anywhere;
+}
+
+.mx-plugin-consent .mx-sheet-head__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-plugin-consent .mx-sheet-head__sub {
+  max-height: 4lh;
+  overflow-y: auto;
+}
+
+.mx-plugin-consent .mx-sheet-body {
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.mx-plugin-consent .mx-sheet-body > * {
+  flex-shrink: 0;
+}
+
+.mx-plugin-consent .mx-sheet-li[data-risk='high'] .mx-sheet-li__ic {
+  color: var(--danger);
+}
+
+.mx-plugin-consent .mx-sheet-li[data-risk='caution'] .mx-sheet-li__ic {
+  color: var(--warning);
+}
+
+.mx-plugin-consent .mx-sheet-foot,
+.mx-plugin-consent .mx-sheet-foot__acts {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
+.mx-plugin-consent .mx-sheet-foot__note {
+  flex-basis: 14ch;
+}
+
+.mx-consent-diff summary {
+  padding-block: var(--space-1);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.mx-consent-diff pre {
+  margin-block: var(--space-1) var(--space-2);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
+
 /* ── Agent picker cards ("Who can use it") ────────────────────────── */
 .mx-acards {
   display: grid;

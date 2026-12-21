@@ -44,6 +44,7 @@ import {
   parseViews,
 } from './manifest'
 import { safePackagePath } from './package'
+import { parseStoredPlatform } from './platform'
 
 export const PLUGINS_VERSION = 1
 // No older formats exist yet; each future version adds its step here, with a test.
@@ -329,7 +330,17 @@ function contentsOf(value: unknown): PluginContents | null {
     text(value.category, 200) && value.category.trim() !== '' ? value.category.trim() : null
   const tags = tagsOf(value.tags)
   const locales = localesOf(value.locales)
+  let platform: PluginContents['platform']
+  if (value.platform !== undefined) {
+    try {
+      platform = parseStoredPlatform(value.platform)
+    } catch {
+      // A malformed platform declaration must never turn into a runnable classic plugin.
+      return null
+    }
+  }
   return {
+    ...(platform ? { platform } : {}),
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
     description: text(value.description) ? value.description : '',
@@ -493,6 +504,16 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   if (!isRecord(value) || !text(value.revision, 200) || typeof value.foundAt !== 'number') {
     return null
   }
+  const contents = contentsOf(value.contents)
+  const updateToken =
+    typeof value.updateToken === 'string' && SHA256_HEX.test(value.updateToken)
+      ? value.updateToken
+      : undefined
+  if (
+    (value.contents !== undefined || value.updateToken !== undefined) &&
+    (!contents || !updateToken)
+  )
+    return null
   const servers = heldServersOf(value.servers)
   const native = value.native === true
   const nativeDigest =
@@ -502,6 +523,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   return {
     version: nullableText(value.version),
     revision: value.revision,
+    ...(updateToken && contents ? { updateToken, contents } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
       ? value.permissions.filter(

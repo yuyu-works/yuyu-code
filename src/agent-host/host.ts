@@ -388,6 +388,7 @@ import { folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
+import { PluginPermissionPrompts } from './plugin-runtime/permission-prompts'
 import { PluginHostClient } from './plugin-runtime/client'
 import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { InstalledScripts } from './plugin-runtime/installed'
@@ -1218,8 +1219,15 @@ export class AgentHost {
   private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
+  /** Optional plugin access can be granted only by a window on this host. */
+  private readonly pluginPermissionPrompts = new PluginPermissionPrompts({
+    owner: (id, permission) => this.plugins.optionalPermissionInfo(id, permission),
+    windows: () => this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id)),
+    send: (ports, event) => this.hub.send(ports, event),
+  })
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly pluginHost = new PluginHostClient({
+    askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.settings.locale,
@@ -1314,6 +1322,7 @@ export class AgentHost {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginPermissionPrompts.cancel(st.id)
         }
       }
       for (const id of dropped) {
@@ -1321,6 +1330,7 @@ export class AgentHost {
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
+        this.pluginPermissionPrompts.cancel(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -2479,7 +2489,7 @@ export class AgentHost {
         remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
         changed: () => this.workflowLibrary.pluginChanged(),
       },
-      kettu: (id) => this.marketCommunity.download(id, 'agent-plugin'),
+      kettu: (id, version) => this.marketCommunity.download(id, 'agent-plugin', version),
       listing: (id) => this.marketCommunity.listing(id),
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       scriptState: (pluginId) =>
@@ -5511,6 +5521,7 @@ export class AgentHost {
     this.runtimeRequests.portClosed(portId)
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
+    this.pluginPermissionPrompts.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
@@ -9566,6 +9577,7 @@ export class AgentHost {
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
       this.pluginProjectAdds.dispose()
+      this.pluginPermissionPrompts.cancel()
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       if (reopenItems.length > 0) {
         await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
@@ -11080,7 +11092,7 @@ export class AgentHost {
           ),
         ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
-      'plugins.inspect': ({ source }) => this.plugins.inspect(source),
+      'plugins.inspect': ({ source, platform }) => this.plugins.inspect(source, platform === 2),
       'plugins.install': async ({ token }) => {
         const plugin = await this.plugins.install(token)
         await this.pluginScripts.whenReady()
@@ -11118,8 +11130,8 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         return { plugins }
       },
-      'plugins.applyUpdate': async ({ pluginId }) => {
-        const plugin = await this.plugins.applyUpdate(pluginId)
+      'plugins.applyUpdate': async ({ pluginId, updateToken }) => {
+        const plugin = await this.plugins.applyUpdate(pluginId, updateToken)
         await this.pluginScripts.whenReady()
         return plugin
       },
@@ -11159,6 +11171,8 @@ export class AgentHost {
         this.pluginHost.clearLogs(pluginId)
       },
       'plugins.pendingProjectAdds': () => ({ asks: this.pluginProjectAdds.pendingAsks() }),
+      'plugins.answerPermission': ({ requestId, allow }, { portId }) =>
+        this.pluginPermissionPrompts.answer(requestId, allow, portId),
       'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>
         this.pluginProjectAdds.answer(requestId, allow, portId),
       'commands.list': async () => ({ commands: await this.commands.list() }),

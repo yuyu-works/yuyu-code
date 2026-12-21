@@ -30,7 +30,7 @@ export function sourceKey(source: PluginSource): string {
 
 /** Reads a package without installing anything; the answer waits for the user's confirmation. */
 export function inspectPlugin(scope: HostScope, source: PluginSource): Promise<PluginPlan> {
-  return scope.request('plugins.inspect', { source })
+  return scope.request('plugins.inspect', { source, platform: 2 })
 }
 
 /** Forgets an inspected package the user did not install. */
@@ -224,7 +224,10 @@ export async function applyHeldUpdate(
   plugin: InstalledYuyuPlugin,
 ): Promise<void> {
   try {
-    const next = await scope.request('plugins.applyUpdate', { pluginId: plugin.id })
+    const next = await scope.request('plugins.applyUpdate', {
+      pluginId: plugin.id,
+      updateToken: plugin.held?.updateToken,
+    })
     scope.useMarketplaceStore.getState().putPlugin(next)
     toast(
       t('plugin.toast.updated', {

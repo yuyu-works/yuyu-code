@@ -111,6 +111,7 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import {
   clearHostPluginProjectAdds,
   loadPendingPluginProjectAdds,
@@ -255,6 +256,7 @@ export function refreshHostPlugins(
 
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
+  if (receivePluginPermission(event, hostId, isWeb)) return
   if (hostId === null) fromLocalHostEvent(event)
   // Another host's requests of devices of the account, which this computer may answer too.
   if (hostId !== null && hostRequestEvent(hostId, event)) return
@@ -850,6 +852,7 @@ export function bootstrap(): Promise<unknown> {
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
+    if (state !== 'connected') usePluginPermissions.setState({ pending: [] })
     // The host keeps the session through the drop: nothing is read again.
     if (state === 'resuming') return
     if (state !== 'connected') {

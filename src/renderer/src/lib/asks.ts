@@ -30,6 +30,7 @@ const ASKS: ReadonlySet<HostMethod> = new Set<HostMethod>([
   'market.undoExtensionChange',
   'market.answerPublish',
   'plugins.answerProjectAdd',
+  'plugins.answerPermission',
   'workflows.answerSuggestion',
   'decisions.answer',
   'decisions.undo',

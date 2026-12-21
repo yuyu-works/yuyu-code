@@ -5677,7 +5677,13 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'plugins.list': none,
-    'plugins.inspect': (params) => ({ source: pluginSource(fields(params).source, platform) }),
+    'plugins.inspect': (params) => {
+      const o = fields(params)
+      return {
+        source: pluginSource(o.source, platform),
+        ...(o.platform === 2 ? { platform: 2 as const } : {}),
+      }
+    },
     'plugins.install': pluginToken,
     'plugins.discard': pluginToken,
     'plugins.uninstall': installedPlugin,
@@ -5715,7 +5721,10 @@ export function createValidators(platform: Platform): Validators {
       params === undefined || params === null || fields(params).pluginId === undefined
         ? {}
         : installedPlugin(params),
-    'plugins.applyUpdate': installedPlugin,
+    'plugins.applyUpdate': (params) => {
+      const updateToken = optionalString(fields(params), 'updateToken', 64)
+      return { ...installedPlugin(params), ...(updateToken ? { updateToken } : {}) }
+    },
     'plugins.declineUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
@@ -5752,6 +5761,10 @@ export function createValidators(platform: Platform): Validators {
     'plugins.logs': installedPlugin,
     'plugins.clearLogs': installedPlugin,
     'plugins.pendingProjectAdds': none,
+    'plugins.answerPermission': (params) => {
+      const o = fields(params)
+      return { requestId: string(o, 'requestId', ID_CHARS), allow: flag(o, 'allow') }
+    },
     'plugins.answerProjectAdd': (params) => {
       const o = fields(params)
       return { requestId: string(o, 'requestId', ID_CHARS), allow: flag(o, 'allow') }

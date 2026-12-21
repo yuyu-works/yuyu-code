@@ -24,7 +24,6 @@ import {
   type PluginLocaleEntry,
   type PluginLocales,
   type PluginNativeDecl,
-  type PluginRefusalCode,
   type PluginSetting,
   type PluginTexts,
   type PluginTool,
@@ -76,8 +75,34 @@ import {
   PLUGIN_SYNC_LIMITS,
   type PluginSyncBackendDecl,
 } from '@shared/plugin-sync'
-import { HostError } from '../errors'
+import type { PluginPlatform } from '@shared/plugin-platform'
 import { t } from '../i18n'
+import {
+  LANGUAGE,
+  MAX_LIST,
+  MAX_TEXT,
+  PERMISSION_SHAPE,
+  TOOL_ARGUMENT_TYPES,
+  UNPRINTABLE_LINE,
+  UNPRINTABLE_TEXT,
+  badField,
+  isRecord,
+  optionalText,
+  refusal,
+  shortTexts,
+  texts,
+  toolArgument,
+  unknownValue,
+} from './platform-fields'
+import {
+  getPlatformIssues,
+  parsePlatform,
+  PLATFORM_FIELDS,
+  checkPlatformEntry,
+  YUYU_FIELDS,
+} from './platform'
+
+export { refusal } from './platform-fields'
 
 /** The format versions Kettu reads, by the `$schema` each manifest names. */
 const SCHEMAS: Readonly<Record<string, string>> = {
@@ -124,14 +149,7 @@ const KETTU_FIELDS = new Set([
   'syncBackend',
   'memoryBackend',
 ])
-const YUYU_FIELDS = new Set(['app'])
-const MAX_TEXT = 2_000
 const MAX_ABOUT = 4_000
-const MAX_LIST = 64
-const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/
-// Reject control characters and bidi overrides that hide displayed text.
-const UNPRINTABLE_LINE = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u
-const UNPRINTABLE_TEXT = /(?![\t\n])[\p{Cc}\u202a-\u202e\u2066-\u2069]/u
 const SETTING_TYPES = ['boolean', 'string', 'select', 'secret', 'url'] as const
 const SETTING_FIELDS = new Set([
   'key',
@@ -225,57 +243,14 @@ export interface PluginManifest {
   /** Optional top-level i18n localized metadata map; empty when undeclared. */
   i18n: PluginLocales
   kettu: YuyuEntry | null
+  platform?: PluginPlatform
   warnings: string[]
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-// The names of permissions, which a later app may have more of. A bad domain is only a mistake.
-const PERMISSION_SHAPE = /^(?!network:)[a-z][\w.:*-]{0,199}$/i
-
-// The reason for a format this app does not read says to update by itself.
-const UPDATE_MAY_HELP: ReadonlySet<PluginRefusalCode> = new Set([
-  'app_too_old',
-  'api_unsupported',
-  'schema_unsupported',
-  'permission_unsupported',
-  'value_unsupported',
-])
-
-/** Why a package is not installed, as the request's error. */
-export function refusal(
-  reason: string,
-  code: PluginRefusalCode = 'invalid_manifest',
-  updateMayHelp = UPDATE_MAY_HELP.has(code),
-): HostError {
-  const text = updateMayHelp ? 'plugins.invalidUpdate' : 'plugins.invalid'
-  return new HostError('invalid_params', t(text, { reason }), { refused: code })
-}
-
-/** A value of a later version of the format, where this app must know each one. */
-function unknownValue(field: string, value: unknown): HostError {
-  return typeof value === 'string'
-    ? refusal(t('plugins.value', { field, value: value.slice(0, 100) }), 'value_unsupported')
-    : badField(field)
 }
 
 /** Refuses a version of the app outside the range a manifest names. */
 function checkRange(range: string, version: string, reason: string): void {
   if (satisfies(version, range, { includePrerelease: true })) return
   throw refusal(reason, gtr(version, range) ? 'app_too_new' : 'app_too_old')
-}
-
-function badField(field: string): HostError {
-  return refusal(t('plugins.field', { field }))
-}
-
-function optionalText(o: Record<string, unknown>, key: string, where = key): string | null {
-  const value = o[key]
-  if (value === undefined) return null
-  if (typeof value !== 'string' || value.length > MAX_TEXT) throw badField(where)
-  return value
 }
 
 function parseCategory(o: Record<string, unknown>, key: string, where: string): string | null {
@@ -398,23 +373,6 @@ export function packagePath(value: unknown): string | null {
     : null
 }
 
-function texts(value: unknown, field: string): PluginTexts {
-  if (value === undefined) return {}
-  if (typeof value === 'string') {
-    if (value.length > MAX_TEXT) throw badField(field)
-    return { en: value }
-  }
-  if (!isRecord(value)) throw badField(field)
-  const out: PluginTexts = {}
-  for (const [language, text] of Object.entries(value)) {
-    if (!LANGUAGE.test(language) || typeof text !== 'string' || text.length > MAX_TEXT) {
-      throw badField(`${field}.${language}`)
-    }
-    out[language] = text
-  }
-  return out
-}
-
 /**
  * A text written once or by language: the English text (or the only one written) and, when given
  * by language, every language. Null when left out.
@@ -453,6 +411,8 @@ function settings(
     const at = `${field}[${index}]`
     if (!isRecord(raw)) throw badField(at)
     const { key, type, options } = raw
+    // A script can always read a v1 secret. Never pretend it is host-only.
+    if (raw.access === 'inject') throw badField(`${at}.access`)
     if (typeof key !== 'string' || !PLUGIN_SETTING_KEY.test(key) || keys.has(key)) {
       throw badField(`${at}.key`)
     }
@@ -566,15 +526,6 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
     }
     return decl
   })
-}
-
-/** A text by language whose every language is within `max`. */
-function shortTexts(value: unknown, field: string, max: number): PluginTexts {
-  const out = texts(value, field)
-  for (const [language, text] of Object.entries(out)) {
-    if (text.length > max) throw badField(`${field}.${language}`)
-  }
-  return out
 }
 
 /**
@@ -949,53 +900,6 @@ function parseBotChannelConnection(
   return decl
 }
 
-const TOOL_ARGUMENT_TYPES = ['string', 'number', 'integer', 'boolean'] as const
-
-function toolArgument(raw: unknown, at: string): PluginToolArgument {
-  if (!isRecord(raw)) throw badField(at)
-  const type = (TOOL_ARGUMENT_TYPES as readonly unknown[]).includes(raw.type)
-    ? (raw.type as PluginToolArgument['type'])
-    : null
-  if (type === null) throw unknownValue(`${at}.type`, raw.type)
-  for (const key of Object.keys(raw)) {
-    if (!['type', 'description', 'enum', 'minimum', 'maximum'].includes(key)) {
-      throw badField(`${at}.${key.slice(0, 100)}`)
-    }
-  }
-  const argument: PluginToolArgument = { type }
-  const description = optionalText(raw, 'description', `${at}.description`)
-  if (description !== null) argument.description = description
-  if (raw.enum !== undefined) {
-    const values = raw.enum
-    if (
-      type !== 'string' ||
-      !Array.isArray(values) ||
-      values.length === 0 ||
-      values.length > PLUGIN_TOOL_LIMITS.enumValues ||
-      !values.every(
-        (value) => typeof value === 'string' && value.length <= PLUGIN_TOOL_LIMITS.enumChars,
-      )
-    ) {
-      throw badField(`${at}.enum`)
-    }
-    argument.enum = values as string[]
-  }
-  for (const bound of ['minimum', 'maximum'] as const) {
-    const value = raw[bound]
-    if (value === undefined) continue
-    if (
-      type === 'string' ||
-      type === 'boolean' ||
-      typeof value !== 'number' ||
-      !Number.isFinite(value)
-    ) {
-      throw badField(`${at}.${bound}`)
-    }
-    argument[bound] = value
-  }
-  return argument
-}
-
 /** The tools a plugin gives agents: a name, a description and the arguments each takes. */
 function tools(value: unknown, field: string): PluginTool[] {
   if (value === undefined) return []
@@ -1218,12 +1122,32 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   return entry
 }
 
-/** Reads what only Yuyu Code has, which is nothing yet but the versions of it a plugin runs on. */
-function yuyuEntry(raw: Record<string, unknown>, version: string | null, warnings: string[]) {
+function yuyuEntry(
+  raw: Record<string, unknown>,
+  version: string | null,
+  warnings: string[],
+  preview: boolean,
+): PluginPlatform | undefined {
   const where = `extensions["${YUYU_PLUGIN_NAMESPACE}"]`
   for (const key of Object.keys(raw)) {
     if (!YUYU_FIELDS.has(key))
       warnings.push(t('plugins.warn.yuyuField', { field: key.slice(0, 100) }))
+  }
+  if (Object.keys(raw).some((key) => key !== 'app' && YUYU_FIELDS.has(key))) {
+    const platform = parsePlatform(raw)
+    if (!preview) {
+      const release = appRelease(version ?? '')
+      if (release !== null && validVersion(release) !== null) {
+        checkRange(
+          platform.app,
+          release,
+          t('plugins.appVersion', { range: platform.app, version: release }),
+        )
+      }
+      const issues = getPlatformIssues(platform, version ?? '')
+      if (issues.length > 0) throw refusal(issues.join(' '), 'api_unsupported')
+    }
+    return platform
   }
   const range = optionalText(raw, 'app', `${where}.app`)
   if (range === null) return
@@ -1243,9 +1167,13 @@ export type PluginAppVersion = string | { kettu: string; app: string }
 
 /**
  * Reads a `plugin.json`. Throws with the reason when the manifest, or Kettu's entry in it, is
- * not one this app installs; `appVersion` is checked against the versions its entries name.
+ * not one this app installs. A preview may show platform version gaps without granting anything.
  */
-export function parseManifest(text: string, appVersion: PluginAppVersion): PluginManifest {
+export function parseManifest(
+  text: string,
+  appVersion: PluginAppVersion,
+  preview = false,
+): PluginManifest {
   const versions = typeof appVersion === 'string' ? { kettu: appVersion, app: null } : appVersion
   let raw: unknown
   try {
@@ -1295,6 +1223,7 @@ export function parseManifest(text: string, appVersion: PluginAppVersion): Plugi
   const category = parseCategory(raw, 'category', 'category')
   const locales = parseLocales(raw.locales, 'locales')
   const i18n = parseLocales(raw.i18n, 'i18n')
+  let platform: PluginPlatform | undefined
   let kettu: YuyuEntry | null = null
   if (raw.extensions !== undefined) {
     if (!isRecord(raw.extensions)) {
@@ -1303,7 +1232,7 @@ export function parseManifest(text: string, appVersion: PluginAppVersion): Plugi
       const yuyu = raw.extensions[YUYU_PLUGIN_NAMESPACE]
       if (yuyu !== undefined) {
         if (!isRecord(yuyu)) throw badField(`extensions["${YUYU_PLUGIN_NAMESPACE}"]`)
-        yuyuEntry(yuyu, versions.app, warnings)
+        platform = yuyuEntry(yuyu, versions.app, warnings, preview)
       }
       const own = raw.extensions[PLUGIN_NAMESPACE]
       if (own !== undefined) {
@@ -1312,8 +1241,10 @@ export function parseManifest(text: string, appVersion: PluginAppVersion): Plugi
       }
     }
   }
+  if (platform) checkPlatformEntry(platform, kettu)
   return {
     spec,
+    ...(platform && { platform }),
     name,
     displayName: displayName?.trim() || null,
     version: optionalText(raw, 'version'),
@@ -1340,6 +1271,7 @@ export const MANIFEST_SURFACE = {
     plugin: TOP_LEVEL,
     'sh.kettu': KETTU_FIELDS,
     [YUYU_PLUGIN_NAMESPACE]: YUYU_FIELDS,
+    ...PLATFORM_FIELDS,
     settings: SETTING_FIELDS,
     views: VIEW_FIELDS,
     actions: ACTION_FIELDS,

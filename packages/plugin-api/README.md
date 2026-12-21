@@ -279,10 +279,16 @@ keeps working for at least 12 months. [`contract.json`](./contract.json) lists e
 may use, since which release, and whether it is stable or on trial.
 [`docs/plugins.md`](../../docs/plugins.md#12-versions-and-compatibility) says what that promises.
 
+[`v2.d.ts`](./v2.d.ts) adds trial manifest declarations for Yuyu Code platform 2. Copy it
+alongside `index.d.ts` and use `PluginManifestV2` for the manifest. The script still uses
+API 1. See [the manifest trial](../../docs/plugins.md#platform-2-manifest-trial) for the
+supported capability and how an older host can skip the extension.
+
 - `stable/v1.d.ts` holds the stable types as plugins were written against them. `pnpm typecheck`
   fails when `index.d.ts` no longer fits them.
-- `compat/` holds plugins written for past releases, each with what it must still do. The tests
-  install and run them. Never change one: a new release adds its own folder.
+- `compat/v*/` holds plugins written for past releases, each with what it must still do. The
+  tests install and run them. Never change a released fixture. `compat/trial/` covers
+  unreleased features until the first shipping version has a folder of its own.
 
 ## Sample
 

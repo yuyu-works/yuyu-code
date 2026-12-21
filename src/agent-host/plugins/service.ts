@@ -12,7 +12,7 @@ import path from 'node:path'
 import { isAgentId, type AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
-import type { MarketListing } from '@shared/market-publish'
+import { compareVersions, VERSION, type MarketListing } from '@shared/market-publish'
 import { keepOwnAgents } from '@shared/left-out-values'
 import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -20,6 +20,7 @@ import {
   checkSetting,
   effectiveSetting,
   hasPermission,
+  permissionRisk,
   PLUGIN_API_VERSIONS,
   pluginItemId,
   pluginStatusText,
@@ -30,6 +31,7 @@ import {
   type PluginContents,
   type PluginHeldServer,
   type PluginPlan,
+  type PluginRefusalCode,
   type PluginResource,
   type PluginSettingValue,
   type PluginSkippedSkill,
@@ -65,6 +67,8 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
+import { getPlatformIssues, hostTooNew } from './platform'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
@@ -212,7 +216,10 @@ export interface PluginsDeps {
     changed(): void
   }
   /** A plugin listing of the Kettu Marketplace, its current version downloaded and checked. */
-  kettu(id: string): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
+  kettu(
+    id: string,
+    publishedVersion?: string,
+  ): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
   listing(id: string): Promise<CommunityListing>
   /** Counts an install or update of a listing's version. */
   count?(id: string, version: string, reason: 'install' | 'update'): void
@@ -284,6 +291,8 @@ interface Fetched {
 }
 
 interface Plan extends Fetched {
+  digest: string
+  replacesDir?: string
   source: PluginSource
   at: number
 }
@@ -316,6 +325,58 @@ function stableJson(value: unknown): string {
     .filter(([, item]) => item !== undefined)
     .sort(([a], [b]) => a.localeCompare(b))
   return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
+}
+
+/** One approval covers a source, its revision and all files, including scripts and modes. */
+function packageDigest(source: PluginSource, fetched: Fetched): string {
+  const files = fetched.pkg.files.map(
+    ({ path, data, mode }) => [path, mode, sha256Hex(data)] as const,
+  )
+  files.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return sha256Hex(stableJson([source, fetched.revision, fetched.origin, files]))
+}
+
+// Refusals that say this host cannot run a package, not that the package is broken.
+const INCOMPATIBLE: ReadonlySet<PluginRefusalCode> = new Set([
+  'app_too_old',
+  'app_too_new',
+  'api_unsupported',
+  'format_unsupported',
+  'schema_unsupported',
+  'permission_unsupported',
+  'value_unsupported',
+])
+
+/** Whether an older published version might still fit where this one was refused. */
+function incompatible(error: unknown): boolean {
+  if (!(error instanceof HostError)) return false
+  const refused = (error.data as { refused?: unknown } | undefined)?.refused
+  return INCOMPATIBLE.has(refused as PluginRefusalCode)
+}
+
+function highRisk(contents: PluginContents): boolean {
+  const risks: Readonly<Record<string, string>> = PLATFORM_PERMISSION_RISK
+  return [
+    ...contents.permissions,
+    ...(contents.platform?.permissions ?? []),
+    ...(contents.platform?.optionalPermissions ?? []),
+  ].some(
+    (name) =>
+      name === 'yuyu.agents.delegate' || permissionRisk(name) === 'high' || risks[name] === 'high',
+  )
+}
+
+/** Check both sides: dropping a declaration or reverting to v1 needs consent too. */
+export function reviewPackageChange(
+  source: PluginSource,
+  before: PluginContents,
+  after: PluginContents,
+): boolean {
+  if (source.kind === 'github' || highRisk(before) || highRisk(after)) return true
+  if (!before.platform && !after.platform) return false
+  const declarations = ({ platform, permissions, tools, settings, script }: PluginContents) =>
+    stableJson({ platform, permissions, tools, settings, script })
+  return declarations(before) !== declarations(after)
 }
 
 /** Package-relative paths referenced by a stdio server's arguments (`./...` or `${PLUGIN_ROOT}/...`). */
@@ -711,6 +772,9 @@ export class PluginsService {
               // `settings.changed` without unloading and restarting a running script.
               revision: `${record.dir}:${record.contents.script.entry}`,
               permissions: [...record.contents.permissions],
+              ...(record.contents.platform
+                ? { optionalPermissions: record.contents.platform.optionalPermissions }
+                : {}),
             },
           ]
         : [],
@@ -901,6 +965,13 @@ export class PluginsService {
     return { permissions, titles }
   }
 
+  optionalPermissionInfo(id: string, permission: string) {
+    const record = this.data?.plugins[id]
+    if (!record?.enabled || !record.contents.platform?.optionalPermissions.includes(permission))
+      return null
+    return { title: record.contents.title, source: record.source, dir: record.dir }
+  }
+
   /** Granted permissions of the installed version of a plugin; empty when missing or off. */
   permissionsOf(pluginId: string): readonly string[] {
     const record = this.data?.plugins[pluginId]
@@ -1055,26 +1126,60 @@ export class PluginsService {
    * Reads a source's package and says what it holds and would run. Fetching it is all that
    * happens: nothing is written into the host's data and nothing of it runs.
    */
-  async inspect(source: PluginSource): Promise<PluginPlan> {
-    const fetched = await this.fetch(source)
+  async inspect(input: PluginSource, platformAware = false): Promise<PluginPlan> {
+    const source = { ...input }
     const file = await this.load()
     const id = pluginId(source, this.platform)
+    const before = file.plugins[id]
+    const fetched = await this.fetch(source, true, platformAware && !before)
+    const issues = this.platformIssues(fetched.pkg.contents)
+    if (fetched.pkg.contents.platform && !platformAware) {
+      issues.push('Update this client to review platform 2 permissions.')
+    }
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
       if (this.now() - plan.at >= PLAN_MS) this.plans.delete(key)
     }
     while (this.plans.size >= MAX_PLANS) this.plans.delete(this.plans.keys().next().value!)
-    this.plans.set(token, { ...fetched, source, at: this.now() })
+    if (before?.contents.platform && !platformAware && !fetched.pkg.contents.platform) {
+      issues.push('Update this client to review changes to a platform 2 plugin.')
+    }
+    // Blocked previews deliberately have no installable token on this host.
+    if (issues.length === 0)
+      this.plans.set(token, {
+        ...fetched,
+        source,
+        at: this.now(),
+        digest: packageDigest(source, fetched),
+        replacesDir: before?.dir,
+      })
     const { skills } = await this.deps.settings()
     return {
       token,
-      source,
-      contents: fetched.pkg.contents,
-      replaces: file.plugins[id] ? id : null,
-      // Older clients keep Install off for any reason given here.
-      blocked: null,
+      source: { ...source },
+      contents: structuredClone(fetched.pkg.contents),
+      replaces: before ? id : null,
+      blocked: issues.join(' ') || null,
+      ...(issues.length ? { platformIssues: issues } : {}),
+      ...(issues.length && this.hostTooNew(fetched.pkg.contents) ? { hostTooNew: true } : {}),
       skipped: taken(id, fetched.pkg.contents.skills, skills),
     }
+  }
+
+  private hostTooNew(contents: PluginContents): boolean {
+    const version = this.deps.appVersion
+    return (
+      !!contents.platform &&
+      typeof version !== 'string' &&
+      hostTooNew(contents.platform, version.app)
+    )
+  }
+
+  private platformIssues(contents: PluginContents): string[] {
+    const version = this.deps.appVersion
+    return contents.platform
+      ? getPlatformIssues(contents.platform, typeof version === 'string' ? '' : version.app)
+      : []
   }
 
   /** Forgets an inspected package the user did not install. */
@@ -1093,8 +1198,13 @@ export class PluginsService {
       const id = pluginId(plan.source, this.platform)
       const file = await this.load()
       const before = file.plugins[id]
-      const record = await this.put(id, plan.source, plan, before, false)
       this.plans.delete(token)
+      if (before?.dir !== plan.replacesDir || plan.digest !== packageDigest(plan.source, plan)) {
+        throw new HostError('conflict', t('plugins.updateChanged'))
+      }
+      // Re-parse the inspected bytes using the current host, never a new branch head.
+      const pkg = readPackage(plan.pkg.files, this.deps.appVersion)
+      const record = await this.put(id, plan.source, { ...plan, pkg }, before, false)
       if (plan.source.kind === 'kettu' && record.revision) {
         this.deps.count?.(plan.source.id, record.revision, before ? 'update' : 'install')
       }
@@ -1271,6 +1381,10 @@ export class PluginsService {
 
   /** 在串行队列锁内切换插件启停态，返回是否发生实际变更。 */
   private async setEnabledLocked(record: PluginRecord, enabled: boolean): Promise<boolean> {
+    if (enabled) {
+      const issues = this.platformIssues(record.contents)
+      if (issues.length > 0) throw refusal(issues.join(' '), 'api_unsupported')
+    }
     if (record.enabled === enabled) return false
     const settings = await this.deps.settings()
     const own = new Set([...record.kept.skills, ...record.kept.servers])
@@ -1379,6 +1493,7 @@ export class PluginsService {
       const approvedPerms = new Set(item.permissions ?? [])
       const extraPerms = fetched.pkg.contents.permissions.filter((perm) => !approvedPerms.has(perm))
       if (
+        fetched.pkg.contents.platform !== undefined ||
         (actualHasScript && !item.hasScript) ||
         (actualHasNative && !item.hasNativeBinary) ||
         extraPerms.length > 0
@@ -1498,6 +1613,12 @@ export class PluginsService {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
       const fetched = await this.fetch(record.source)
+      if (reviewPackageChange(record.source, record.contents, fetched.pkg.contents)) {
+        throw new HostError(
+          'conflict',
+          'Review and reinstall this folder to approve the new package.',
+        )
+      }
       return this.installed(await this.put(id, record.source, fetched, record, false))
     })
   }
@@ -1527,11 +1648,14 @@ export class PluginsService {
   }
 
   /** Installs the update that waits (either permission-held or manual-available), once confirmed. */
-  applyUpdate(id: string): Promise<InstalledYuyuPlugin> {
+  applyUpdate(id: string, updateToken?: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       if (!record.held && !record.availableUpdate)
         throw new HostError('conflict', t('plugins.noUpdate'))
+      if (record.held?.updateToken !== updateToken) {
+        throw new HostError('conflict', t('plugins.updateChanged'))
+      }
       await this.update(record, true)
       record.updateError = null
       this.save()
@@ -1610,8 +1734,17 @@ export class PluginsService {
       after: afterDigests,
     })
     const shown = record.held
+    const needsReview = reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
+    const updateToken =
+      needsReview || (agreed && shown?.updateToken)
+        ? packageDigest(record.source, fetched)
+        : undefined
     const waits =
-      added.script || added.permissions.length > 0 || added.servers.length > 0 || added.native
+      updateToken !== undefined ||
+      added.script ||
+      added.permissions.length > 0 ||
+      added.servers.length > 0 ||
+      added.native
     const serverApproved = (srv: PluginHeldServer): boolean => {
       const prev = (shown?.servers ?? []).find((item) => item.name === srv.name)
       return (
@@ -1630,12 +1763,14 @@ export class PluginsService {
         shown.nativeDigest === added.nativeDigest)
     const unapproved =
       shown === null ||
+      updateToken !== shown.updateToken ||
       (added.script && !shown.script) ||
       added.permissions.some((item) => !shown.permissions.includes(item)) ||
       added.servers.some((srv) => !serverApproved(srv)) ||
       !nativeApproved
     if (waits && (!agreed || unapproved)) {
       record.held = {
+        ...(updateToken ? { updateToken, contents: fetched.pkg.contents } : {}),
         version: fetched.pkg.contents.version,
         revision: fetched.revision ?? '',
         script: added.script,
@@ -1980,23 +2115,68 @@ export class PluginsService {
   }
 
   /** A source's package, read and checked. */
-  private async fetch(source: PluginSource): Promise<Fetched> {
+  private async fetch(
+    source: PluginSource,
+    preview = false,
+    chooseCompatible = false,
+  ): Promise<Fetched> {
     if (source.kind === 'local') {
       const info = await stat(source.path).catch(() => null)
       if (!info?.isDirectory()) {
         throw notFound(t('marketSkills.notFolder', { folder: source.path }))
       }
       const files = await readPackageFolder(source.path)
-      return { pkg: readPackage(files, this.deps.appVersion), revision: null, origin: null }
+      return {
+        pkg: readPackage(files, this.deps.appVersion, preview),
+        revision: null,
+        origin: null,
+      }
     }
     if (source.kind === 'kettu') {
-      const { listing, files } = await this.deps.kettu(source.id)
-      const copied = files.map((file) => ({ ...file, mode: modeOf(file.data) }))
-      return {
-        pkg: readPackage(copied, this.deps.appVersion),
-        revision: listing.version,
-        origin: `@${listing.handle}/${listing.slug}`,
+      const read = (listing: MarketListing, files: DownloadedFile[]): Fetched => {
+        const copied = files.map((file) => ({
+          ...file,
+          data: Buffer.from(file.data),
+          mode: modeOf(file.data),
+        }))
+        return {
+          pkg: readPackage(copied, this.deps.appVersion, preview),
+          revision: listing.version,
+          origin: `@${listing.handle}/${listing.slug}`,
+        }
       }
+      const { listing, files } = await this.deps.kettu(source.id)
+      let latest: Fetched | undefined
+      let refused: unknown
+      try {
+        latest = read(listing, files)
+      } catch (error) {
+        if (!chooseCompatible || !incompatible(error)) throw error
+        refused = error
+      }
+      // Only a fresh install may select an older published package. Never silently roll back
+      // an installed version or treat a malformed declaration as a compatibility problem.
+      if (chooseCompatible && (!latest || this.platformIssues(latest.pkg.contents).length)) {
+        const versions = listing.versions
+          .filter((v) => VERSION.test(v) && compareVersions(v, listing.version) < 0)
+          .sort((a, b) => compareVersions(b, a))
+        for (const version of versions) {
+          const candidate = await this.deps.kettu(source.id, version)
+          if (candidate.listing.version !== version || candidate.listing.id !== listing.id)
+            throw refusal('Marketplace version changed')
+          let older: Fetched
+          try {
+            older = read(candidate.listing, candidate.files)
+          } catch (error) {
+            // A version this host cannot run is skipped; a broken one stops the search.
+            if (incompatible(error)) continue
+            throw error
+          }
+          if (!this.platformIssues(older.pkg.contents).length) return older
+        }
+      }
+      if (!latest) throw refused
+      return latest
     }
     const github = githubSource(source.url)
     if (!github) throw new HostError('invalid_params', t('marketSkills.needsGithub'))
@@ -2010,7 +2190,7 @@ export class PluginsService {
       // A link in the package's folder refuses it, so nothing is followed out of it.
       const files = folderFiles(tarball, github.path, PACKAGE_LIMITS)
       return {
-        pkg: readPackage(files, this.deps.appVersion),
+        pkg: readPackage(files, this.deps.appVersion, preview),
         revision: tarball.commit ?? createHash('sha256').update(gz).digest('hex').slice(0, 40),
         origin: null,
       }
@@ -2118,7 +2298,18 @@ export class PluginsService {
   load(): Promise<PluginsFile> {
     if (this.data) return Promise.resolve(this.data)
     this.loading ??= this.deps.file.load().then(
-      (file) => (this.data = file),
+      async (file) => {
+        let changed = false
+        for (const record of Object.values(file.plugins)) {
+          const issues = this.platformIssues(record.contents)
+          if (!issues.length) continue
+          // Disable the skill and MCP entries too, keeping the package and its data for a newer host.
+          if (await this.setEnabledLocked(record, false)) changed = true
+          record.updateError = issues.join(' ')
+        }
+        if (changed) this.deps.file.save(file)
+        return (this.data = file)
+      },
       (error: unknown) => {
         this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
         return (this.data = emptyPluginsFile())

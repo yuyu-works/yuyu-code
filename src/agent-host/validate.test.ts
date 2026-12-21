@@ -617,6 +617,25 @@ describe('createValidators', () => {
     expect(posix['market.ownPlugins'](undefined)).toEqual({})
   })
 
+  it('accepts only explicit platform support and a bounded update approval', () => {
+    const source = { kind: 'kettu', id: 'abcdefgh23' }
+    const pluginId = 'p0123456789ab'
+    const updateToken = 'b'.repeat(64)
+    expect(posix['plugins.inspect']({ source, platform: 2 })).toEqual({ source, platform: 2 })
+    expect(posix['plugins.inspect']({ source, platform: '2' })).toEqual({ source })
+    expect(posix['plugins.applyUpdate']({ pluginId, updateToken })).toEqual({
+      pluginId,
+      updateToken,
+    })
+    rejects(() => posix['plugins.applyUpdate']({ pluginId, updateToken: 'b'.repeat(65) }))
+    expect(posix['plugins.answerPermission']({ requestId: 'r', allow: false })).toEqual({
+      requestId: 'r',
+      allow: false,
+    })
+    rejects(() => posix['plugins.answerPermission']({ requestId: 'r', allow: 'true' }))
+    rejects(() => posix['plugins.answerPermission']({ requestId: '', allow: true }))
+  })
+
   it('checks where a plugin comes from, and what names an installed or inspected one', () => {
     const inspect = (source: unknown) => posix['plugins.inspect']({ source })
     expect(inspect({ kind: 'local', path: '/home/me/plugin' })).toEqual({

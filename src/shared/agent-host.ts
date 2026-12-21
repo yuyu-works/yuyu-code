@@ -259,6 +259,7 @@ import type {
   PluginLogEntry,
   PluginPlan,
   PluginProjectAddAsk,
+  PluginPermissionAsk,
   PluginResource,
   PluginSource,
   PluginTemplateSummary,
@@ -2826,7 +2827,7 @@ export interface HostContract {
   'plugins.list': { params: void; result: { plugins: InstalledYuyuPlugin[] } }
   // Reads a package from its source and says what it holds and would run. Nothing is installed
   // and nothing of it runs; the answer's token names the package for plugins.install.
-  'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
+  'plugins.inspect': { params: { source: PluginSource; platform?: 2 }; result: PluginPlan }
   // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
   'plugins.install': { params: { token: string }; result: InstalledYuyuPlugin }
@@ -2868,7 +2869,10 @@ export interface HostContract {
     result: { plugins: InstalledYuyuPlugin[] }
   }
   // The user's answer to an update that waits: install it, or stay on the version in place.
-  'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledYuyuPlugin }
+  'plugins.applyUpdate': {
+    params: { pluginId: string; updateToken?: string }
+    result: InstalledYuyuPlugin
+  }
   'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledYuyuPlugin }
   // Goes back to the version before the last update.
   'plugins.rollBack': { params: { pluginId: string }; result: InstalledYuyuPlugin }
@@ -2924,6 +2928,7 @@ export interface HostContract {
   // Currently pending `projects.add` confirmation cards waiting for the user on this host.
   'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
   // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
+  'plugins.answerPermission': { params: { requestId: string; allow: boolean }; result: void }
   'plugins.answerProjectAdd': { params: { requestId: string; allow: boolean }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: YuyuCommand[] } }
@@ -4940,6 +4945,7 @@ export const HOST_METHODS = [
   'plugins.logs',
   'plugins.clearLogs',
   'plugins.pendingProjectAdds',
+  'plugins.answerPermission',
   'plugins.answerProjectAdd',
   'commands.list',
   'roles.list',
@@ -5284,6 +5290,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.permissionAsked'; ask: PluginPermissionAsk }
+  | { type: 'plugins.permissionSettled'; requestId: string }
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
   | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again

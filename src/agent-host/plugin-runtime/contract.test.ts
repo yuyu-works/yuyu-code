@@ -27,6 +27,12 @@ import {
 } from '@shared/plugin-host'
 import { PLUGIN_MEMORY_DEADLINES, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import {
+  PLATFORM_LIMITS,
+  PLATFORM_PERMISSION_RISK,
+  PLUGIN_CAPABILITIES,
+  PLUGIN_PLATFORMS,
+} from '@shared/plugin-platform'
+import {
   PLUGIN_LINK_CARD_TEMPLATES,
   PLUGIN_MENTION_CONTENT_DEADLINE_MS,
   PLUGIN_REF_DEADLINE_MS,
@@ -55,7 +61,8 @@ import {
   PLUGIN_STORAGE_LIMITS,
   PLUGIN_TOOL_LIMITS,
 } from '@shared/plugins'
-import { MANIFEST_SURFACE } from '../plugins/manifest'
+import { MANIFEST_SURFACE, parseManifest } from '../plugins/manifest'
+import { PERMISSION_CAPABILITY, PLATFORM_VALUES } from '../plugins/platform'
 import {
   PLUGIN_FILE_MAX_BYTES,
   PLUGIN_FILE_TTL_MS,
@@ -82,7 +89,7 @@ import {
 import { PLUGIN_PROJECT_ADD_RATE_LIMIT } from './projects-api'
 import { PLUGIN_DAILY_START_LIMIT, PLUGIN_WORKING_LIMIT } from './sessions-api'
 import { TOOL_RESULT_CHARS } from './tools'
-import { ALL_PLUGIN_EVENTS } from './yuyu-api'
+import { ALL_PLUGIN_EVENTS, yuyuCalls } from './yuyu-api'
 
 interface Entry {
   since: string
@@ -92,10 +99,13 @@ interface Entry {
 interface Contract {
   api: number
   format: number
-  permissions: Record<string, Entry & { risk: string }>
+  platforms: Record<string, Entry & { type: string; required?: string[] }>
+  capabilities: Record<string, Entry & { platform: number; type: string }>
+  policies: Record<string, Entry>
+  permissions: Record<string, Entry & { risk: string; capability?: string }>
   calls: Record<string, Entry & { permission: string | null }>
   events: Record<string, Entry & { permission: string | null }>
-  fields: Record<string, Record<string, Entry>>
+  fields: Record<string, Record<string, Entry & { default?: unknown }>>
   values: Record<string, Record<string, string>>
   limits: Record<string, { stability: string; values: Record<string, number> }>
 }
@@ -137,7 +147,14 @@ describe('the plugin API contract', () => {
     expect(risks).toEqual({
       'network:<domain>': permissionRisk('network:example.com'),
       ...Object.fromEntries(PLUGIN_PERMISSIONS.map((name) => [name, permissionRisk(name)])),
+      ...PLATFORM_PERMISSION_RISK,
     })
+    const capabilities = Object.fromEntries(
+      Object.entries(contract.permissions)
+        .filter(([, entry]) => entry.capability)
+        .map(([name, entry]) => [name, entry.capability]),
+    )
+    expect(capabilities).toEqual(PERMISSION_CAPABILITY)
     const named = [...Object.values(contract.calls), ...Object.values(contract.events)]
     for (const { permission } of named) {
       if (permission === null || permission === 'network') continue
@@ -165,8 +182,61 @@ describe('the plugin API contract', () => {
         'bot.replyMode': BOT_CHANNEL_REPLY_MODES,
         'network.method': METHODS,
         'error.code': PLUGIN_CALL_ERROR_CODES,
+        ...PLATFORM_VALUES,
       }),
     )
+  })
+
+  it('only advertises capabilities the host supports, independently of the script API', () => {
+    expect(Object.keys(contract.platforms).map(Number)).toEqual(PLUGIN_PLATFORMS)
+    expect(sorted(Object.keys(contract.capabilities))).toEqual(sorted(PLUGIN_CAPABILITIES))
+    expect(contract.capabilities['yuyu.manifest@1']).toMatchObject({
+      platform: 2,
+      type: 'YuyuPluginExtensionV2',
+    })
+    const info = yuyuCalls([])['yuyu.api.info']!.run({ pluginId: 'test', permissions: [] }, [])
+    expect(info).toMatchObject({
+      api: contract.api,
+      apiVersions: PLUGIN_API_VERSIONS,
+      appVersion: null,
+      platforms: PLUGIN_PLATFORMS,
+      capabilities: PLUGIN_CAPABILITIES,
+      limits: contract.limits.platform!.values,
+      granted: [],
+    })
+  })
+
+  it('records the default secret policy and the conditions on optional access', () => {
+    const secret = { key: 'token', type: 'secret', title: 'Token' }
+    const manifest = parseManifest(
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+        name: 'sample',
+        extensions: {
+          'sh.kettu': { format: 1, script: './sh.kettu/main.js', api: 1 },
+          'com.anzhiyu.yuyucode': {
+            app: '*',
+            platform: 2,
+            requires: ['yuyu.manifest@1'],
+            settings: [secret],
+            optionalPermissions: ['usage.read'],
+          },
+        },
+      }),
+      '0.1.85',
+    )
+    const fields = contract.fields['yuyu.settings']!
+    expect(manifest.platform?.settings[0]).toMatchObject({
+      access: fields.access!.default,
+      sync: fields.sync!.default,
+      required: fields.required!.default,
+    })
+    expect(manifest.kettu?.permissions).toEqual([])
+    expect(contract.policies).toMatchObject({
+      optionalPermissions: { grant: 'firstUse', scope: 'script' },
+      'yuyu.settings': { when: { inject: { sync: false } } },
+      'yuyu.profiles.secret': { require: { access: 'inject', sync: false } },
+    })
   })
 
   it('lists the limits the host holds a plugin to', () => {
@@ -174,6 +244,7 @@ describe('the plugin API contract', () => {
       Object.entries(contract.limits).map(([group, limit]) => [group, limit.values]),
     )
     expect(values).toEqual({
+      platform: PLATFORM_LIMITS,
       runtime: {
         callMs: PLUGIN_CALL_DEADLINE_MS,
         beforeSendMs: PLUGIN_BEFORE_SEND_DEADLINE_MS,
@@ -246,5 +317,18 @@ describe('the plugin API contract', () => {
     expect(declared(current, 'KettuEvents')).toEqual(sorted(Object.keys(contract.events)))
     expect(declared(frozen, 'KettuCalls')).toEqual(stable(contract.calls))
     expect(declared(frozen, 'KettuEvents')).toEqual(stable(contract.events))
+  })
+
+  it('exports all platform 2 extension fields with their required status', async () => {
+    const types = await readFile(path.join(folder, 'v2.d.ts'), 'utf8')
+    const name = contract.capabilities['yuyu.manifest@1']!.type
+    const body = types.split(`export interface ${name} {`)[1]!.split('\n}\n')[0]!
+    const fields = [...body.matchAll(/^ {2}(\w+)(\??): /gm)]
+    expect(sorted(fields.map((match) => match[1]!))).toEqual(
+      sorted(Object.keys(contract.fields['com.anzhiyu.yuyucode']!)),
+    )
+    expect(sorted(fields.filter((match) => !match[2]).map((match) => match[1]!))).toEqual(
+      sorted(contract.platforms['2']!.required!),
+    )
   })
 })

@@ -9,10 +9,15 @@ export interface InstalledScript extends PluginScript {
   revision: string
   /** What the version in place declares: all the plugin may do, held updates not counted. */
   permissions: string[]
+  optionalPermissions?: string[]
 }
 
 interface ScriptRegistry {
-  register(plugin: PluginScript, permissions: readonly string[]): void
+  register(
+    plugin: PluginScript,
+    permissions: readonly string[],
+    optionalPermissions?: readonly string[],
+  ): void
   unregister(pluginId: string): Promise<void>
 }
 
@@ -55,9 +60,11 @@ export class InstalledScripts {
       this.registered.delete(id)
       await this.client.unregister(id).catch((error: unknown) => this.failed(id, error))
     }
-    for (const { revision, permissions, ...script } of wanted.values()) {
+    for (const { revision, permissions, optionalPermissions, ...script } of wanted.values()) {
       if (this.registered.has(script.id)) continue
-      this.client.register(script, permissions)
+      if (optionalPermissions?.length)
+        this.client.register(script, permissions, optionalPermissions)
+      else this.client.register(script, permissions)
       this.registered.set(script.id, revision)
     }
   }

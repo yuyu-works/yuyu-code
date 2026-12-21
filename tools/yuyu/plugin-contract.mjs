@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 const FOLDER = 'packages/plugin-api'
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
@@ -18,10 +19,15 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 
 /**
  * @typedef {{ since: string, stability: string, permission?: string | null, risk?: string }} Entry
- * @typedef {{ stability: string, values: Record<string, number> }} Limit
+ * @typedef {'maximum' | 'minimum' | 'fixed'} Direction
+ * @typedef {{ stability: string, direction?: Direction, values: Record<string, number> }} Limit
  * @typedef {{
  *   api: number
  *   format: number
+ *   platforms?: Record<string, Entry>
+ *   capabilities?: Record<string, Entry>
+ *   components?: Record<string, Entry>
+ *   policies?: Record<string, Entry>
  *   permissions: Record<string, Entry>
  *   calls: Record<string, Entry>
  *   events: Record<string, Entry>
@@ -54,8 +60,19 @@ const added = []
 function entries(contract) {
   /** @type {Map<string, Entry>} */
   const all = new Map()
-  for (const kind of /** @type {const} */ (['permissions', 'calls', 'events'])) {
-    for (const [name, entry] of Object.entries(contract[kind])) all.set(`${kind}/${name}`, entry)
+  const tables = /** @type {const} */ ([
+    'permissions',
+    'calls',
+    'events',
+    'platforms',
+    'capabilities',
+    'components',
+    'policies',
+  ])
+  for (const kind of tables) {
+    for (const [name, entry] of Object.entries(contract[kind] ?? {})) {
+      all.set(`${kind}/${name}`, entry)
+    }
   }
   for (const [group, fields] of Object.entries(contract.fields)) {
     for (const [name, entry] of Object.entries(fields)) all.set(`fields/${group}/${name}`, entry)
@@ -78,9 +95,16 @@ for (const [name, old] of previous) {
     )
   } else if (entry.since !== old.since) {
     problems.set(name, `arrived in ${old.since}, which may not change`)
+  } else if (!isDeepStrictEqual(entry, old)) {
+    problems.set(name, 'changed stable metadata, including its type, defaults, risk or policy')
   }
 }
-for (const [name, entry] of current) if (!previous.has(name)) added.push({ name, entry })
+for (const [name, entry] of current) {
+  if (entry.since === 'unreleased' && entry.stability !== 'trial') {
+    problems.set(name, 'only trial entries may be unreleased')
+  }
+  if (!previous.has(name)) added.push({ name, entry })
+}
 
 for (const [group, values] of Object.entries(before.values)) {
   for (const value of Object.keys(values)) {
@@ -91,13 +115,22 @@ for (const [group, values] of Object.entries(before.values)) {
 }
 for (const [group, limit] of Object.entries(before.limits)) {
   if (limit.stability !== 'stable') continue
+  const next = now.limits[group]
+  if (next?.stability !== 'stable' || next.direction !== limit.direction) {
+    problems.set(`limits/${group}`, 'removed or redefined a stable group of limits')
+  }
   for (const [name, old] of Object.entries(limit.values)) {
-    const value = now.limits[group]?.values[name]
+    const value = next?.values[name]
     const key = `limits/${group}/${name}`
+    // The original mixed groups predate explicit directions.
+    const direction = limit.direction ?? (/Min(?:Ms)?$/.test(name) ? 'minimum' : 'maximum')
     if (value === undefined) problems.set(key, 'is a limit that was removed')
-    // A lower bound, such as `timeoutMinMs`, loosens as it falls; every other limit as it grows.
-    else if (/Min(?:Ms)?$/.test(name) ? value > old : value < old) {
-      problems.set(key, `was ${old} and may not tighten to ${value}`)
+    else if (
+      (direction === 'minimum' && value > old) ||
+      (direction === 'maximum' && value < old) ||
+      (direction === 'fixed' && value !== old)
+    ) {
+      problems.set(key, `was ${old} and may not change to ${value} (${direction})`)
     }
   }
 }
@@ -105,7 +138,11 @@ for (const [group, limit] of Object.entries(before.limits)) {
 const docs = readFileSync(join(root, 'docs/plugins.md'), 'utf8')
 for (const { name, entry } of added) {
   const short = name.split('/').at(-1) ?? name
-  if (!/^\d+\.\d+\.\d+$/.test(entry.since) || !['stable', 'trial'].includes(entry.stability)) {
+  const pending = entry.stability === 'trial' && entry.since === 'unreleased'
+  if (
+    (!pending && !/^\d+\.\d+\.\d+$/.test(entry.since)) ||
+    !['stable', 'trial'].includes(entry.stability)
+  ) {
     problems.set(name, 'needs a version under `since`, and `stable` or `trial` under `stability`')
   } else if (!docs.includes(`\`${short}\``)) {
     problems.set(name, 'is new and docs/plugins.md does not name it')
@@ -113,8 +150,11 @@ for (const { name, entry } of added) {
 }
 
 // The frozen types only grow, and the plugins kept from a past version stay as they were.
-const frozen = git('diff', '--no-renames', '--numstat', base, '--', `${FOLDER}/stable/v1.d.ts`)
-if (/^\d+\t[1-9]/.test(frozen)) problems.set('stable/v1.d.ts', 'may only be added to')
+const frozen = git('diff', '--no-renames', '--numstat', base, '--', `${FOLDER}/stable/v*.d.ts`)
+for (const line of frozen.split('\n')) {
+  const [, removed, file] = line.split('\t')
+  if (Number(removed) > 0) problems.set(file.slice(FOLDER.length + 1), 'may only be added to')
+}
 const kept = git(
   'diff',
   '--no-renames',
@@ -123,6 +163,7 @@ const kept = git(
   base,
   '--',
   `${FOLDER}/compat`,
+  `:(exclude)${FOLDER}/compat/trial`,
 )
 for (const file of kept.split('\n').filter(Boolean)) {
   problems.set(file.slice(FOLDER.length + 1), 'is a plugin of a past version and may not change')
