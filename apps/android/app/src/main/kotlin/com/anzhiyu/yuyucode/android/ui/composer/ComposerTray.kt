@@ -1878,7 +1878,8 @@ internal fun UnsentMessagesStrip(
                         }
                     } else {
                         Text(
-                            text = item.switchAgentId?.let { YuyuStrings.tf("Goes to %@ when it is back", agentName(it)) }
+                            text = item.switchAgentId?.takeIf { it.isNotBlank() }
+                                ?.let { YuyuStrings.tf("Goes to %@ when it is back", agentName(it)) }
                                 ?: YuyuStrings.t("Sends when it is back"),
                             style = YuyuType.tag,
                             color = colors.ink3,
