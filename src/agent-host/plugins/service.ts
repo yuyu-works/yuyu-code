@@ -771,7 +771,12 @@ export class PluginsService {
               // Track only the installed package copy so setting changes deliver
               // `settings.changed` without unloading and restarting a running script.
               revision: `${record.dir}:${record.contents.script.entry}`,
-              permissions: [...record.contents.permissions],
+              permissions: [
+                ...record.contents.permissions,
+                ...(record.contents.platform?.permissions.filter(
+                  (name) => name === 'yuyu.files.pick',
+                ) ?? []),
+              ],
               ...(record.contents.platform
                 ? { optionalPermissions: record.contents.platform.optionalPermissions }
                 : {}),

@@ -395,6 +395,8 @@ import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
+import { PluginMedia } from './plugin-runtime/media'
+import { MediaParser } from './plugin-runtime/media-parser'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
@@ -1200,6 +1202,25 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  readonly mediaParser = new MediaParser((message) => this.options.send(message))
+  /** Private host adapter for trusted page actions. No general-purpose port or script method. */
+  readonly pluginMedia = new PluginMedia({
+    device: (portId) =>
+      this.options.isDesktopApp && this.hub.isInteractivePort(portId)
+        ? (this.hub.deviceOf(portId)?.id ?? null)
+        : undefined,
+    generation: (id) => (this.pluginScripts.syncing ? null : this.pluginHost.mediaGeneration(id)),
+    parse: (bytes, signal) => this.mediaParser.parse(bytes, signal),
+  })
+
+  async requestMediaAccess(pluginId: string): Promise<boolean> {
+    return (
+      this.options.isDesktopApp === true &&
+      !this.pluginScripts.syncing &&
+      this.pluginHost.requestMediaAccess(pluginId)
+    )
+  }
+
   /** User-confirmed project additions requested by plugins via `projects.add`. */
   private readonly pluginProjectAdds = new PluginProjectAddService({
     platform: () => this.options.platform,
@@ -1321,6 +1342,7 @@ export class AgentHost {
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
+          this.pluginMedia.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
           this.pluginPermissionPrompts.cancel(st.id)
         }
@@ -1329,6 +1351,7 @@ export class AgentHost {
         if (active.has(id)) continue
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
+        this.pluginMedia.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
         this.pluginPermissionPrompts.cancel(id)
       }
@@ -5525,6 +5548,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.pluginPermissionPrompts.portClosed(portId)
+    this.pluginMedia.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
@@ -5785,6 +5809,7 @@ export class AgentHost {
   setAccount(accountId: string | null): void {
     void this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
+    this.pluginMedia.clear()
     this.accountId = accountId
     this.syncWebhookRoute()
     void this.bots.refreshViews().catch((error: unknown) => {
@@ -7696,6 +7721,7 @@ export class AgentHost {
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
+        this.pluginMedia.clear(prevId)
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
       }
     }
@@ -7795,6 +7821,7 @@ export class AgentHost {
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
+    this.pluginMedia.clear(pluginId)
     this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
     await this.memory
@@ -9583,6 +9610,7 @@ export class AgentHost {
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
+      this.pluginMedia.clear()
       this.pluginProjectAdds.dispose()
       this.pluginPermissionPrompts.cancel()
       const reopenItems = this.fileAccessTools.pendingReopenItems()

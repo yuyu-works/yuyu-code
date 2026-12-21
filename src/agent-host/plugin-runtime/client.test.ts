@@ -174,6 +174,29 @@ async function code(run: Promise<unknown>): Promise<string> {
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('the plugin host over its port', () => {
+  it('gates image access on an active script and never transfers a grant across reloads', async () => {
+    const askPermission = vi.fn(async () => true)
+    const { client, add } = setup({}, { askPermission })
+    const permission = 'yuyu.files.pick'
+    add('images', 'exports.ok = true', undefined, [], [permission])
+    expect(await client.requestMediaAccess('images')).toBe(false)
+    expect(askPermission).not.toHaveBeenCalled()
+    await client.activate('images', 'command:run')
+    expect(client.mediaGeneration('images')).toBeNull()
+    expect(await client.requestMediaAccess('images')).toBe(true)
+    expect(await client.requestMediaAccess('images')).toBe(true)
+    expect(askPermission).toHaveBeenCalledTimes(1)
+    const first = client.mediaGeneration('images')
+    expect(first).toBeTypeOf('number')
+    await client.unregister('images')
+    expect(client.mediaGeneration('images')).toBeNull()
+    add('images', 'exports.ok = true', undefined, [permission])
+    await client.activate('images', 'command:run')
+    expect(client.mediaGeneration('images')).toBeTypeOf('number')
+    expect(client.mediaGeneration('images')).not.toBe(first)
+    await client.unregister('images')
+  })
+
   it('starts the process only for a declared trigger and lets it go when idle', async () => {
     const { client, wants, add } = setup()
     add('hello', `exports.greet = (name) => 'Hello, ' + name`)

@@ -298,6 +298,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
         }
         break
+      case 'plugin-media-result':
+        if (typeof message.id === 'string') {
+          withCreatedHost((h) => h.mediaParser.finish(message.id, message.image))
+        }
+        break
       case 'decision-render-result':
         if (
           Number.isSafeInteger(message.callId) &&
