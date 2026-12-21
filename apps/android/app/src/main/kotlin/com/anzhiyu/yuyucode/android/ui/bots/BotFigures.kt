@@ -212,14 +212,6 @@ internal fun BotFigure(
         burstsAllowed = allowsParticles(effectiveMode, size.value, motionAllowed, isVisible)
     }
 
-    val motionLive = controller.isMotionActive
-    val moveTx = if (motionLive) controller.moveTransform else FigureTransform.Identity
-    val loopTx = if (motionLive) controller.loopTransform else FigureTransform.Identity
-    val activeMood = if (motionLive) controller.moveSnapshot.mood else null
-    val blinkY = if (motionLive) controller.blinkScaleY else 1f
-    val gazeX = if (motionLive) controller.gazeX.value else 0f
-    val gazeY = if (motionLive) controller.gazeY.value else 0f
-
     val text = Palette.colors.ink3
     val containerModifier = modifier
         .size(size)
@@ -244,17 +236,25 @@ internal fun BotFigure(
             val painter = remember(library, palette, preset, text, felt) {
                 BotFigurePainter(library, palette, text, felt)
             }
+            // Read all per-frame motion state inside graphicsLayer / Canvas draw lambdas so
+            // animating avatars never recompose per frame.
             // Outer graphicsLayer applies mid-body rotation + vertical jump; inner graphicsLayer
-            // applies foot-anchored squash/stretch + continuous loop, matching desktop `monster.css`.
+            // applies foot-anchored squash/stretch + state loop, matching desktop `monster.css`.
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val live = controller.isMotionActive
+                        val moveTx = if (live) controller.moveTransform else FigureTransform.Identity
+                        val loopTx = if (live) controller.loopTransform else FigureTransform.Identity
                         transformOrigin = TransformOrigin(0.5f, 0.52f)
                         translationY = moveTx.translationYFraction * this.size.height
                         rotationZ = moveTx.rotationDeg + loopTx.rotationDeg
                     }
                     .graphicsLayer {
+                        val live = controller.isMotionActive
+                        val moveTx = if (live) controller.moveTransform else FigureTransform.Identity
+                        val loopTx = if (live) controller.loopTransform else FigureTransform.Identity
                         transformOrigin = TransformOrigin(0.5f, 0.92f)
                         translationY = loopTx.translationYFraction * this.size.height
                         scaleX = moveTx.scaleX * loopTx.scaleX
@@ -262,6 +262,7 @@ internal fun BotFigure(
                         alpha = figure.fade ?: 1f
                     },
             ) {
+                val live = controller.isMotionActive
                 painter.drawBodyWithExpressions(
                     scope = this,
                     library = library,
@@ -271,10 +272,10 @@ internal fun BotFigure(
                     outfit = outfit,
                     compact = compact,
                     figure = figure,
-                    mood = activeMood,
-                    blinkScaleY = blinkY,
-                    gazeX = gazeX,
-                    gazeY = gazeY,
+                    mood = if (live) controller.moveSnapshot.mood else null,
+                    blinkScaleY = if (live) controller.blinkScaleY else 1f,
+                    gazeX = if (live) controller.gazeX.value else 0f,
+                    gazeY = if (live) controller.gazeY.value else 0f,
                 )
             }
             if (figure.beside.isNotEmpty()) {

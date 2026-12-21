@@ -3,17 +3,20 @@ package com.anzhiyu.yuyucode.android.ui.bots
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
 /**
  * Controls how expressive a Bot avatar is allowed to be in a given UI surface.
- * - [LIST]: Compact rows, Bot lists, Home rail, and overview cards. Only `WORKING` and `NEEDS`
- *   animate; idle, paused, unread, and done avatars stay static, with no idle fidgets or particles.
+ * - [LIST]: Compact rows, Bot lists, Home rail, chat chrome, and overview cards. Plays one-shot
+ *   state-entry transitions (including `DONE`, without confetti) and at most one staggered loop
+ *   cycle for `WORKING` and `NEEDS`, then settles still; `IDLE`, `PAUSED`, and `UNREAD` stay
+ *   static at rest with no idle fidgets or particles.
  * - [HERO]: Standalone page-subject avatars (Bot profile header, empty chat hero, avatar picker
- *   preview, onboarding hero). Full state loops, state transitions, idle fidgets (>= 38 dp), and
- *   particle bursts (> 30 dp).
+ *   preview, onboarding hero). Continuous state loops, state transitions, idle fidgets (>= 38 dp),
+ *   and particle bursts (>= 32 dp).
  * - [STATIC]: Completely static (picker grid thumbnails, offline avatars, widgets).
  */
 enum class BotAvatarMotionMode {
@@ -44,7 +47,7 @@ internal enum class FigureMove {
     ENTER_DONE,
 }
 
-/** Ambient micro-behaviors played every 3–7 s on hero avatars >= 38 dp (never in NEEDS or PAUSED). */
+/** Ambient micro-behaviors played every 2.6–7.2 s on hero avatars >= 38 dp (never in NEEDS or PAUSED). */
 internal enum class IdleBehavior {
     GLANCE,
     LOOK,
@@ -313,7 +316,7 @@ internal data class EvaluatedParticle(
 )
 
 internal const val MIN_ANIMATED_SIZE_DP = 20f
-internal const val MIN_PARTICLE_SIZE_DP = 30f
+internal const val MIN_PARTICLE_SIZE_DP = 32f
 internal const val MIN_IDLE_BEHAVIOR_SIZE_DP = 38f
 
 internal const val HOLD_PET_MS = 480L
@@ -323,8 +326,8 @@ internal const val TRIPLE_TAP_COUNT = 3
 internal const val POKE_MOOD_MS = 520L
 internal const val DIZZY_MOOD_MS = 1500L
 internal const val CONFETTI_DELAY_MS = 160L
-internal const val IDLE_BEHAVIOR_MIN_DELAY_MS = 3000L
-internal const val IDLE_BEHAVIOR_MAX_DELAY_MS = 7000L
+internal const val IDLE_BEHAVIOR_MIN_DELAY_MS = 2600L
+internal const val IDLE_BEHAVIOR_MAX_DELAY_MS = 7200L
 
 private val CONFETTI_PALETTES = listOf(
     BotAvatarPalette.FOX,
@@ -407,7 +410,37 @@ internal fun isMotionAllowed(
     return true
 }
 
-/** Whether a continuous loop may run for [state] in [mode]. Lists only animate WORKING and NEEDS. */
+/**
+ * Number of loop cycles allowed for [state] in [mode]:
+ * - `0`: static (reduced motion, off-screen, < 20 dp, `STATIC`, or calm states in `LIST`).
+ * - `1`: single calm cycle in `LIST` mode (`WORKING`, `NEEDS`, and plush `DONE`), matching
+ *   desktop `[data-quiet] { --ym-repeat: 1; }`.
+ * - [Int.MAX_VALUE]: continuous loop in `HERO` mode for states with a defined loop period.
+ */
+internal fun loopRepeatCount(
+    set: BotAvatarSet,
+    state: FigureState,
+    mode: BotAvatarMotionMode,
+    sizeDp: Float,
+    motionAllowed: Boolean,
+    isVisible: Boolean,
+): Int {
+    if (!motionAllowed || !isVisible || sizeDp < MIN_ANIMATED_SIZE_DP || mode == BotAvatarMotionMode.STATIC) {
+        return 0
+    }
+    if (loopDurationMs(set, state) <= 0) return 0
+    return when (mode) {
+        BotAvatarMotionMode.LIST -> when (state) {
+            FigureState.WORKING, FigureState.NEEDS -> 1
+            FigureState.DONE -> if (set == BotAvatarSet.BLOB) 1 else 0
+            FigureState.IDLE, FigureState.PAUSED, FigureState.UNREAD -> 0
+        }
+        BotAvatarMotionMode.HERO -> Int.MAX_VALUE
+        BotAvatarMotionMode.STATIC -> 0
+    }
+}
+
+/** Whether any loop cycle may run for [state] in [mode]. */
 internal fun allowsContinuousLoop(
     set: BotAvatarSet,
     state: FigureState,
@@ -415,22 +448,9 @@ internal fun allowsContinuousLoop(
     sizeDp: Float,
     motionAllowed: Boolean,
     isVisible: Boolean,
-): Boolean {
-    if (!motionAllowed || !isVisible || sizeDp < MIN_ANIMATED_SIZE_DP || mode == BotAvatarMotionMode.STATIC) {
-        return false
-    }
-    return when (mode) {
-        BotAvatarMotionMode.LIST -> state == FigureState.WORKING || state == FigureState.NEEDS
-        BotAvatarMotionMode.HERO -> when (state) {
-            FigureState.PAUSED -> set == BotAvatarSet.BLOB
-            FigureState.DONE -> set == BotAvatarSet.BLOB
-            FigureState.IDLE, FigureState.WORKING, FigureState.NEEDS, FigureState.UNREAD -> true
-        }
-        BotAvatarMotionMode.STATIC -> false
-    }
-}
+): Boolean = loopRepeatCount(set, state, mode, sizeDp, motionAllowed, isVisible) > 0
 
-/** Whether entering [nextState] plays a one-shot transition move. Lists only transition into WORKING/NEEDS. */
+/** Whether entering [nextState] plays a one-shot transition move (lists include DONE without confetti). */
 internal fun allowsStateTransition(
     nextState: FigureState,
     mode: BotAvatarMotionMode,
@@ -441,21 +461,16 @@ internal fun allowsStateTransition(
     if (!motionAllowed || !isVisible || sizeDp < MIN_ANIMATED_SIZE_DP || mode == BotAvatarMotionMode.STATIC) {
         return false
     }
-    if (enterMoveFor(nextState) == null) return false
-    return when (mode) {
-        BotAvatarMotionMode.LIST -> nextState == FigureState.WORKING || nextState == FigureState.NEEDS
-        BotAvatarMotionMode.HERO -> true
-        BotAvatarMotionMode.STATIC -> false
-    }
+    return enterMoveFor(nextState) != null
 }
 
-/** Confetti & heart bursts require hero surface, live visibility, and size strictly above 30 dp. */
+/** Confetti & heart bursts require hero surface, live visibility, and size >= 32 dp (matching desktop & iOS). */
 internal fun allowsParticles(
     mode: BotAvatarMotionMode,
     sizeDp: Float,
     motionAllowed: Boolean,
     isVisible: Boolean,
-): Boolean = motionAllowed && isVisible && mode == BotAvatarMotionMode.HERO && sizeDp > MIN_PARTICLE_SIZE_DP
+): Boolean = motionAllowed && isVisible && mode == BotAvatarMotionMode.HERO && sizeDp >= MIN_PARTICLE_SIZE_DP
 
 /** Idle micro-behaviors require hero surface, live visibility, size >= 38 dp, and non-urgent/non-paused state. */
 internal fun allowsIdleBehavior(
@@ -515,9 +530,62 @@ internal fun loopDurationMs(set: BotAvatarSet, state: FigureState): Int = when (
 
 private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
+/**
+ * Pure CSS `cubic-bezier(x1, y1, x2, y2)` evaluator used per keyframe segment so move timing
+ * matches desktop CSS `@keyframes` instead of distorting the whole move timeline.
+ */
+internal fun evaluateCubicBezier(x1: Float, y1: Float, x2: Float, y2: Float, x: Float): Float {
+    val target = x.coerceIn(0f, 1f)
+    if (target <= 0f) return 0f
+    if (target >= 1f) return 1f
+
+    val cx = 3f * x1
+    val bx = 3f * (x2 - x1) - cx
+    val ax = 1f - cx - bx
+    val cy = 3f * y1
+    val by = 3f * (y2 - y1) - cy
+    val ay = 1f - cy - by
+
+    fun sampleX(u: Float): Float = ((ax * u + bx) * u + cx) * u
+    fun sampleDerivX(u: Float): Float = (3f * ax * u + 2f * bx) * u + cx
+    fun sampleY(u: Float): Float = ((ay * u + by) * u + cy) * u
+
+    var u = target
+    for (i in 0 until 6) {
+        val err = sampleX(u) - target
+        if (abs(err) < 1e-6f) return sampleY(u)
+        val d = sampleDerivX(u)
+        if (abs(d) < 1e-6f) break
+        u = (u - err / d).coerceIn(0f, 1f)
+    }
+    if (abs(sampleX(u) - target) > 1e-5f) {
+        var lo = 0f
+        var hi = 1f
+        u = target
+        for (i in 0 until 16) {
+            val mid = (lo + hi) * 0.5f
+            val err = sampleX(mid) - target
+            if (abs(err) < 1e-6f) {
+                u = mid
+                break
+            }
+            if (err < 0f) lo = mid else hi = mid
+            u = mid
+        }
+    }
+    return sampleY(u)
+}
+
 private data class Keyframe(val at: Float, val value: FigureTransform)
 
-private fun sampleKeyframes(frames: List<Keyframe>, rawT: Float): FigureTransform {
+private fun sampleKeyframes(
+    frames: List<Keyframe>,
+    rawT: Float,
+    easeX1: Float,
+    easeY1: Float,
+    easeX2: Float,
+    easeY2: Float,
+): FigureTransform {
     val t = rawT.coerceIn(0f, 1f)
     if (frames.isEmpty()) return FigureTransform.Identity
     if (t <= frames.first().at) return frames.first().value
@@ -528,11 +596,12 @@ private fun sampleKeyframes(frames: List<Keyframe>, rawT: Float): FigureTransfor
         if (t <= b.at) {
             val span = (b.at - a.at).coerceAtLeast(1e-5f)
             val local = ((t - a.at) / span).coerceIn(0f, 1f)
+            val eased = evaluateCubicBezier(easeX1, easeY1, easeX2, easeY2, local)
             return FigureTransform(
-                translationYFraction = lerp(a.value.translationYFraction, b.value.translationYFraction, local),
-                scaleX = lerp(a.value.scaleX, b.value.scaleX, local),
-                scaleY = lerp(a.value.scaleY, b.value.scaleY, local),
-                rotationDeg = lerp(a.value.rotationDeg, b.value.rotationDeg, local),
+                translationYFraction = lerp(a.value.translationYFraction, b.value.translationYFraction, eased),
+                scaleX = lerp(a.value.scaleX, b.value.scaleX, eased),
+                scaleY = lerp(a.value.scaleY, b.value.scaleY, eased),
+                rotationDeg = lerp(a.value.rotationDeg, b.value.rotationDeg, eased),
             )
         }
     }
@@ -560,10 +629,17 @@ private fun evaluateJump(
             Keyframe(1.00f, FigureTransform(0f, 1f, 1f, r3)),
         ),
         progress,
+        personality.easeX1,
+        personality.easeY1,
+        personality.easeX2,
+        personality.easeY2,
     )
 }
 
-/** Evaluates a one-shot or hold reaction move at normalized `progress` in `[0, 1]`. */
+/**
+ * Evaluates a one-shot or hold reaction move at linear wall-clock `progress` in `[0, 1]`,
+ * applying the set's cubic-bezier curve to each keyframe segment (matching CSS `@keyframes`).
+ */
 internal fun evaluateMoveTransform(
     move: FigureMove,
     personality: FigurePersonality,
@@ -590,6 +666,10 @@ internal fun evaluateMoveTransform(
                 Keyframe(1.0f, FigureTransform(rotationDeg = 0f)),
             ),
             progress,
+            personality.easeX1,
+            personality.easeY1,
+            personality.easeX2,
+            personality.easeY2,
         )
         FigureMove.ENTER_IDLE -> sampleKeyframes(
             listOf(
@@ -603,6 +683,10 @@ internal fun evaluateMoveTransform(
                 Keyframe(1.000f, FigureTransform(rotationDeg = 0f)),
             ),
             progress,
+            personality.easeX1,
+            personality.easeY1,
+            personality.easeX2,
+            personality.easeY2,
         )
         FigureMove.STRETCH -> sampleKeyframes(
             listOf(
@@ -613,8 +697,14 @@ internal fun evaluateMoveTransform(
                 Keyframe(1.00f, FigureTransform(scaleX = 1f, scaleY = 1f)),
             ),
             progress,
+            personality.easeX1,
+            personality.easeY1,
+            personality.easeX2,
+            personality.easeY2,
         )
-        FigureMove.DIZZY -> FigureTransform(rotationDeg = 360f * progress.coerceIn(0f, 1f))
+        FigureMove.DIZZY -> FigureTransform(
+            rotationDeg = 360f * evaluateCubicBezier(0.5f, 0f, 0.3f, 1f, progress.coerceIn(0f, 1f)),
+        )
         FigureMove.PET -> sampleKeyframes(
             listOf(
                 Keyframe(0.0f, FigureTransform(scaleX = 1f, scaleY = 1f)),
@@ -622,6 +712,10 @@ internal fun evaluateMoveTransform(
                 Keyframe(1.0f, FigureTransform(scaleX = 1f, scaleY = 1f)),
             ),
             progress,
+            personality.easeX1,
+            personality.easeY1,
+            personality.easeX2,
+            personality.easeY2,
         )
         FigureMove.ENTER_PAUSED -> sampleKeyframes(
             listOf(
@@ -630,6 +724,10 @@ internal fun evaluateMoveTransform(
                 Keyframe(1.00f, FigureTransform(0f, 1f, 1f, 0f)),
             ),
             progress,
+            personality.easeX1,
+            personality.easeY1,
+            personality.easeX2,
+            personality.easeY2,
         )
     }
 }
@@ -662,6 +760,10 @@ internal fun evaluateLoopTransform(
                     Keyframe(1.00f, FigureTransform.Identity),
                 ),
                 p,
+                0f,
+                0f,
+                0.58f,
+                1f,
             )
             FigureState.PAUSED, FigureState.DONE -> FigureTransform.Identity
         }
@@ -685,6 +787,10 @@ internal fun evaluateLoopTransform(
                     Keyframe(1.00f, FigureTransform.Identity),
                 ),
                 p,
+                0f,
+                0f,
+                0.58f,
+                1f,
             )
             FigureState.PAUSED -> FigureTransform(
                 scaleX = lerp(1f, 1.028f, bell),

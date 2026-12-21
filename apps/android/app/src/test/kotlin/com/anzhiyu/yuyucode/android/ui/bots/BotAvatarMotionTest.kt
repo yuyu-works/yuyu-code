@@ -243,19 +243,27 @@ class BotAvatarMotionTest {
         assertFalse(isMotionAllowed(motionDurationScale = 1f, animatorDurationScale = 1f, removeAnimationsEnabled = true))
         assertTrue(isMotionAllowed(motionDurationScale = 1f, animatorDurationScale = 1f))
 
-        // List restraint: ONLY WORKING and NEEDS animate in lists; idle/paused/unread/done stay static.
+        // List restraint (desktop quiet mode): WORKING/NEEDS play 1 loop cycle then rest (plus
+        // plush DONE); IDLE/PAUSED/UNREAD stay static at rest. State-entry transitions include DONE
+        // (without confetti); idle fidgets and particles stay disabled in LIST mode.
         for (set in BotAvatarSet.entries) {
-            assertTrue(allowsContinuousLoop(set, FigureState.WORKING, BotAvatarMotionMode.LIST, 44f, true, true))
-            assertTrue(allowsContinuousLoop(set, FigureState.NEEDS, BotAvatarMotionMode.LIST, 44f, true, true))
-            assertFalse(allowsContinuousLoop(set, FigureState.IDLE, BotAvatarMotionMode.LIST, 44f, true, true))
-            assertFalse(allowsContinuousLoop(set, FigureState.PAUSED, BotAvatarMotionMode.LIST, 44f, true, true))
-            assertFalse(allowsContinuousLoop(set, FigureState.UNREAD, BotAvatarMotionMode.LIST, 44f, true, true))
-            assertFalse(allowsContinuousLoop(set, FigureState.DONE, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertEquals(1, loopRepeatCount(set, FigureState.WORKING, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertEquals(1, loopRepeatCount(set, FigureState.NEEDS, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertEquals(0, loopRepeatCount(set, FigureState.IDLE, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertEquals(0, loopRepeatCount(set, FigureState.PAUSED, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertEquals(0, loopRepeatCount(set, FigureState.UNREAD, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertEquals(
+                if (set == BotAvatarSet.BLOB) 1 else 0,
+                loopRepeatCount(set, FigureState.DONE, BotAvatarMotionMode.LIST, 44f, true, true),
+            )
+            assertEquals(Int.MAX_VALUE, loopRepeatCount(set, FigureState.WORKING, BotAvatarMotionMode.HERO, 64f, true, true))
+            assertEquals(Int.MAX_VALUE, loopRepeatCount(set, FigureState.IDLE, BotAvatarMotionMode.HERO, 64f, true, true))
         }
         assertTrue(allowsStateTransition(FigureState.WORKING, BotAvatarMotionMode.LIST, 44f, true, true))
         assertTrue(allowsStateTransition(FigureState.NEEDS, BotAvatarMotionMode.LIST, 44f, true, true))
-        assertFalse(allowsStateTransition(FigureState.IDLE, BotAvatarMotionMode.LIST, 44f, true, true))
-        assertFalse(allowsStateTransition(FigureState.DONE, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertTrue(allowsStateTransition(FigureState.DONE, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertTrue(allowsStateTransition(FigureState.IDLE, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertFalse(allowsStateTransition(FigureState.UNREAD, BotAvatarMotionMode.LIST, 44f, true, true))
         assertFalse(allowsParticles(BotAvatarMotionMode.LIST, 54f, true, true))
         assertFalse(allowsIdleBehavior(FigureState.IDLE, BotAvatarMotionMode.LIST, 54f, true, true))
 
@@ -265,9 +273,14 @@ class BotAvatarMotionTest {
         assertFalse(allowsStateTransition(FigureState.DONE, BotAvatarMotionMode.HERO, 18f, true, true))
         assertFalse(allowsInteraction(interactive = true, BotAvatarMotionMode.HERO, 18f, true))
 
-        // <= 30dp: no confetti/hearts, no idle fidgets.
+        // < 32dp: no confetti/hearts; >= 32dp: allowed on HERO (matching desktop & iOS).
         assertFalse(allowsParticles(BotAvatarMotionMode.HERO, 30f, true, true))
+        assertFalse(allowsParticles(BotAvatarMotionMode.HERO, 31f, true, true))
         assertTrue(allowsParticles(BotAvatarMotionMode.HERO, 32f, true, true))
+
+        // Idle behavior delay window matches desktop & iOS (2600..7200 ms).
+        assertEquals(2600L, IDLE_BEHAVIOR_MIN_DELAY_MS)
+        assertEquals(7200L, IDLE_BEHAVIOR_MAX_DELAY_MS)
 
         // < 38dp: no idle fidgets; >= 38dp: idle fidgets allowed in IDLE/WORKING/DONE/UNREAD, NEVER NEEDS/PAUSED.
         assertFalse(allowsIdleBehavior(FigureState.IDLE, BotAvatarMotionMode.HERO, 36f, true, true))
@@ -323,6 +336,35 @@ class BotAvatarMotionTest {
         assertEquals(-8f, geoDonePeak.rotationDeg, 1e-3f)
         assertEquals(-180f, blobDonePeak.rotationDeg, 1e-3f)
         assertNotEquals(geoDonePeak.scaleX, blobDonePeak.scaleX)
+
+        // Per-segment cubic-bezier easing matches CSS @keyframes: poke crouch ends at 0.14 (~78 ms),
+        // reaches peak at 0.42 (~235 ms), lands at 0.74 (~414 ms), and within the lift segment the
+        // ease-out curve (0.3, 0.7, 0.4, 1) progresses ahead of linear 0.5 at segment midpoint.
+        val pokeCrouch = evaluateMoveTransform(FigureMove.POKE, geo, 0.14f)
+        val pokeMidLift = evaluateMoveTransform(FigureMove.POKE, geo, 0.28f)
+        val pokePeak = evaluateMoveTransform(FigureMove.POKE, geo, 0.42f)
+        val pokeLand = evaluateMoveTransform(FigureMove.POKE, geo, 0.74f)
+        assertEquals(0f, pokeCrouch.translationYFraction, 1e-4f)
+        assertEquals(-0.06f, pokePeak.translationYFraction, 1e-4f)
+        assertTrue(
+            pokeMidLift.translationYFraction < -0.03f && pokeMidLift.translationYFraction > -0.06f,
+            "Mid-lift should ease out past linear halfway (-0.03) without peaking early: ${pokeMidLift.translationYFraction}",
+        )
+        assertEquals(0f, pokeLand.translationYFraction, 1e-4f)
+        assertTrue(pokeLand.scaleX > 1.05f && pokeLand.scaleY < 0.95f)
+
+        // Wiggle swings hit their peaks evenly across the full 620 ms duration (not compressed early).
+        assertEquals(5f, evaluateMoveTransform(FigureMove.WIGGLE, geo, 0.20f).rotationDeg, 1e-3f)
+        assertEquals(-4f, evaluateMoveTransform(FigureMove.WIGGLE, geo, 0.40f).rotationDeg, 1e-3f)
+        assertEquals(3f, evaluateMoveTransform(FigureMove.WIGGLE, geo, 0.60f).rotationDeg, 1e-3f)
+        assertEquals(-2f, evaluateMoveTransform(FigureMove.WIGGLE, geo, 0.80f).rotationDeg, 1e-3f)
+
+        // Dizzy follows single-segment cubic-bezier(0.5, 0, 0.3, 1): starts slow, accelerates past 50%.
+        val dizzyEarly = evaluateMoveTransform(FigureMove.DIZZY, geo, 0.20f).rotationDeg
+        val dizzyMid = evaluateMoveTransform(FigureMove.DIZZY, geo, 0.50f).rotationDeg
+        assertTrue(dizzyEarly < 72f, "Dizzy should start slow (ease-in), got $dizzyEarly")
+        assertTrue(dizzyMid > 180f, "Dizzy should pass 180 deg by 50% progress, got $dizzyMid")
+        assertEquals(360f, evaluateMoveTransform(FigureMove.DIZZY, geo, 1f).rotationDeg, 1e-3f)
 
         // Double blink dips twice to 0.08 and recovers cleanly to 1.0.
         assertEquals(1f, evaluateBlinkScaleY(0f, doubleBlink = true), 1e-4f)

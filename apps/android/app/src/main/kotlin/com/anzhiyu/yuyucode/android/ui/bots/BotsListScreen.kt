@@ -33,8 +33,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -772,31 +774,43 @@ private fun BotsEmptyState(
             .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = bottomPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Three overlapping preset avatars matching iOS onboarding hero
+        // Three overlapping preset avatars matching iOS onboarding hero. Side bursts render in a
+        // zIndex(3f) sibling layer so hearts float above the center tile instead of clipping under it.
+        val sideBurstControllers = remember { mutableStateMapOf<Any, BotFigureMotionController>() }
         Box(
             modifier = Modifier.padding(bottom = 14.dp),
             contentAlignment = Alignment.Center,
         ) {
-            BotAvatarView(
-                avatar = BotAvatar.Preset(BotAvatarPreset.Owl, BotAvatarPalette.INDIGO),
-                name = BotAvatarPreset.Owl.displayLabel(),
-                size = 46.dp,
-                motionMode = BotAvatarMotionMode.HERO,
-                interactive = true,
-                modifier = Modifier
-                    .offset(x = (-42).dp)
-                    .alpha(0.92f),
-            )
-            BotAvatarView(
-                avatar = BotAvatar.Preset(BotAvatarPreset.Sentinel, BotAvatarPalette.AMBER),
-                name = BotAvatarPreset.Penguin.displayLabel(),
-                size = 46.dp,
-                motionMode = BotAvatarMotionMode.HERO,
-                interactive = true,
-                modifier = Modifier
-                    .offset(x = 42.dp)
-                    .alpha(0.92f),
-            )
+            CompositionLocalProvider(
+                LocalBotBurstSink provides { key, controller ->
+                    if (sideBurstControllers[key] !== controller) {
+                        sideBurstControllers[key] = controller
+                    }
+                },
+            ) {
+                BotAvatarView(
+                    avatar = BotAvatar.Preset(BotAvatarPreset.Owl, BotAvatarPalette.INDIGO),
+                    name = BotAvatarPreset.Owl.displayLabel(),
+                    size = 46.dp,
+                    botId = "onboarding-left",
+                    motionMode = BotAvatarMotionMode.HERO,
+                    interactive = true,
+                    modifier = Modifier
+                        .offset(x = (-42).dp)
+                        .alpha(0.92f),
+                )
+                BotAvatarView(
+                    avatar = BotAvatar.Preset(BotAvatarPreset.Sentinel, BotAvatarPalette.AMBER),
+                    name = BotAvatarPreset.Penguin.displayLabel(),
+                    size = 46.dp,
+                    botId = "onboarding-right",
+                    motionMode = BotAvatarMotionMode.HERO,
+                    interactive = true,
+                    modifier = Modifier
+                        .offset(x = 42.dp)
+                        .alpha(0.92f),
+                )
+            }
             Box(
                 modifier = Modifier
                     .zIndex(2f)
@@ -810,6 +824,26 @@ private fun BotsEmptyState(
                     motionMode = BotAvatarMotionMode.HERO,
                     interactive = true,
                 )
+            }
+            sideBurstControllers["onboarding-left"]?.let { ctrl ->
+                Box(
+                    modifier = Modifier
+                        .zIndex(3f)
+                        .offset(x = (-42).dp)
+                        .size(46.dp),
+                ) {
+                    BotParticleBurstOverlay(controller = ctrl)
+                }
+            }
+            sideBurstControllers["onboarding-right"]?.let { ctrl ->
+                Box(
+                    modifier = Modifier
+                        .zIndex(3f)
+                        .offset(x = 42.dp)
+                        .size(46.dp),
+                ) {
+                    BotParticleBurstOverlay(controller = ctrl)
+                }
             }
         }
 

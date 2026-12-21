@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -345,8 +346,13 @@ fun BotAvatarView(
             }
         }
 
+        val burstSink = LocalBotBurstSink.current
         if (presetController != null && presetBurstsAllowed) {
-            BotParticleBurstOverlay(controller = presetController)
+            if (burstSink != null) {
+                SideEffect { burstSink(presetIdentityKey, presetController) }
+            } else {
+                BotParticleBurstOverlay(controller = presetController)
+            }
         }
     }
 }

@@ -1,6 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
 import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
@@ -23,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.CornerRadius
@@ -76,7 +80,13 @@ private val FIGURE_INK = Color(0xFF18161D)
 private val FIGURE_PAPER = Color(0xFFFFFCF4)
 private val FIGURE_LIGHT = Color(0xFFFFFFFF)
 private val FIGURE_SHELL = Color(0xFFEFECE5)
-private val FIGURE_BLUSH = Color(0xFFFF7C94)
+private val FIGURE_BLUSH = Color(0xFFFF8FA3)
+
+/**
+ * Optional burst-overlay sink allowing overlapping hero containers (such as the Bots onboarding
+ * trio) to lift particle overlays above sibling tiles without changing tile overlap order.
+ */
+internal val LocalBotBurstSink = staticCompositionLocalOf<((Any, BotFigureMotionController) -> Unit)?> { null }
 
 private val GEO_EYE_RIGS: Map<String, List<GeoEyeRig>> = mapOf(
     "fox" to listOf(GeoEyeRig(295.5f, 205f, 123f)),
@@ -192,7 +202,11 @@ internal fun rememberLifecycleResumed(): Boolean {
     return resumed
 }
 
-/** Reactive reduced-motion observer that refreshes whenever the app resumes from System Settings. */
+/**
+ * Reactive reduced-motion observer combining live `Settings.Global` content observation (so
+ * Quick Settings / split-screen "Remove animations" toggles apply immediately, even mid-pet) with
+ * an `ON_RESUME` refresh.
+ */
 @Composable
 internal fun rememberBotMotionAllowed(): Boolean {
     val context = LocalContext.current
@@ -202,14 +216,30 @@ internal fun rememberBotMotionAllowed(): Boolean {
         mutableStateOf(readSystemMotionAllowed(context, motionScale))
     }
     DisposableEffect(lifecycleOwner, context, motionScale) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                allowed = readSystemMotionAllowed(context, motionScale)
+        val refresh = { allowed = readSystemMotionAllowed(context, motionScale) }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        val settingsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                refresh()
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        allowed = readSystemMotionAllowed(context, motionScale)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        val resolver = context.contentResolver
+        val uris = listOfNotNull(
+            Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+            Settings.Global.getUriFor(Settings.Global.TRANSITION_ANIMATION_SCALE),
+            Settings.Global.getUriFor(Settings.Global.WINDOW_ANIMATION_SCALE),
+        )
+        runCatching {
+            uris.forEach { uri -> resolver.registerContentObserver(uri, false, settingsObserver) }
+        }
+        refresh()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { resolver.unregisterContentObserver(settingsObserver) }
+        }
     }
     return allowed
 }
@@ -300,6 +330,8 @@ internal class BotFigureMotionController(
     val gazeY = Animatable(0f)
 
     val particles = mutableStateListOf<BotParticleSpec>()
+    var hasParticles by mutableStateOf(false)
+        internal set
     var particleNowMs by mutableLongStateOf(0L)
         internal set
 
@@ -354,6 +386,7 @@ internal class BotFigureMotionController(
         }
         particleNowMs = now
         particles.addAll(batch)
+        hasParticles = particles.isNotEmpty()
     }
 
     fun onPointerDown(hearts: Boolean) {
@@ -395,6 +428,7 @@ internal class BotFigureMotionController(
         loopTransform = FigureTransform.Identity
         blinkScaleY = 1f
         particles.clear()
+        hasParticles = false
         scope.launch {
             gazeX.snapTo(0f)
             gazeY.snapTo(0f)
@@ -443,7 +477,7 @@ internal fun rememberBotFigureMotionController(
 
     val sizeDp = size.value
     val personality = remember(set) { personalityFor(set) }
-    val loopAllowed = allowsContinuousLoop(set, state, mode, sizeDp, motionAllowed, isVisible)
+    val loopRepeats = loopRepeatCount(set, state, mode, sizeDp, motionAllowed, isVisible)
     val burstsAllowed = allowsParticles(mode, sizeDp, motionAllowed, isVisible)
     val idleAllowed = allowsIdleBehavior(state, mode, sizeDp, motionAllowed, isVisible)
 
@@ -454,7 +488,7 @@ internal fun rememberBotFigureMotionController(
         }
     }
 
-    // State-change entrance transitions + confetti burst on DONE.
+    // State-change entrance transitions + confetti burst on DONE (lists play DONE entrance without confetti).
     var previousState by remember(identityKey) { mutableStateOf(state) }
     LaunchedEffect(controller, state, motionAllowed, isVisible, mode, sizeDp) {
         val before = previousState
@@ -470,6 +504,8 @@ internal fun rememberBotFigureMotionController(
     }
 
     // Active one-shot or hold-pet move runner: bumping `moveGeneration` cancels any prior move immediately.
+    // Linear tween passes wall-clock progress into `evaluateMoveTransform`, which applies the set's
+    // cubic-bezier curve to each keyframe segment (matching CSS `@keyframes`).
     val snapshot = controller.moveSnapshot
     LaunchedEffect(snapshot.moveGeneration, personality, motionAllowed, isVisible) {
         val move = snapshot.activeMove
@@ -478,30 +514,26 @@ internal fun rememberBotFigureMotionController(
             return@LaunchedEffect
         }
         val duration = moveDurationMs(move, personality)
-        val easing = if (move == FigureMove.DIZZY) {
-            CubicBezierEasing(0.5f, 0f, 0.3f, 1f)
-        } else {
-            CubicBezierEasing(personality.easeX1, personality.easeY1, personality.easeX2, personality.easeY2)
-        }
         val anim = Animatable(0f)
         if (move == FigureMove.PET) {
             while (isActive) {
                 anim.snapTo(0f)
-                anim.animateTo(1f, tween(durationMillis = duration, easing = easing)) {
+                anim.animateTo(1f, tween(durationMillis = duration, easing = LinearEasing)) {
                     controller.moveTransform = evaluateMoveTransform(move, personality, value)
                 }
             }
         } else {
-            anim.animateTo(1f, tween(durationMillis = duration, easing = easing)) {
+            anim.animateTo(1f, tween(durationMillis = duration, easing = LinearEasing)) {
                 controller.moveTransform = evaluateMoveTransform(move, personality, value)
             }
             controller.finishMove(snapshot.moveGeneration)
         }
     }
 
-    // Continuous state loop (lists only run WORKING and NEEDS; hero runs all active loops).
-    LaunchedEffect(loopAllowed, set, state) {
-        if (!loopAllowed) {
+    // State loop: lists play one staggered cycle (`--ym-repeat: 1`) then rest; heroes loop continuously
+    // with a random start phase so sibling avatars never move in lockstep.
+    LaunchedEffect(loopRepeats, set, state) {
+        if (loopRepeats <= 0) {
             controller.loopTransform = FigureTransform.Identity
             return@LaunchedEffect
         }
@@ -510,22 +542,29 @@ internal fun rememberBotFigureMotionController(
             controller.loopTransform = FigureTransform.Identity
             return@LaunchedEffect
         }
-        // Slight stagger for idle breathing so sibling avatars do not move in lockstep.
-        if (state == FigureState.IDLE || state == FigureState.UNREAD) {
-            delay(Random.nextLong(0L, 1200L))
-        }
         val anim = Animatable(0f)
-        while (isActive) {
+        if (loopRepeats == 1) {
+            val staggerMs = Random.nextLong(0L, period.coerceAtMost(900).toLong() + 1L)
+            if (staggerMs > 0L) delay(staggerMs)
             anim.snapTo(0f)
             anim.animateTo(1f, tween(durationMillis = period, easing = LinearEasing)) {
                 controller.loopTransform = evaluateLoopTransform(set, state, value)
+            }
+            controller.loopTransform = FigureTransform.Identity
+        } else {
+            val phaseOffset = Random.nextFloat()
+            while (isActive) {
+                anim.snapTo(0f)
+                anim.animateTo(1f, tween(durationMillis = period, easing = LinearEasing)) {
+                    controller.loopTransform = evaluateLoopTransform(set, state, (phaseOffset + value) % 1f)
+                }
             }
         }
     }
 
     // Periodic idle blink (5.2 s) on hero idle avatars with open eyes.
-    LaunchedEffect(loopAllowed, state, mode, snapshot.mood) {
-        if (!loopAllowed || mode != BotAvatarMotionMode.HERO || state != FigureState.IDLE || snapshot.mood != null) {
+    LaunchedEffect(loopRepeats, state, mode, snapshot.mood) {
+        if (loopRepeats <= 0 || mode != BotAvatarMotionMode.HERO || state != FigureState.IDLE || snapshot.mood != null) {
             controller.blinkScaleY = 1f
             return@LaunchedEffect
         }
@@ -539,7 +578,7 @@ internal fun rememberBotFigureMotionController(
         }
     }
 
-    // Ambient idle micro-behaviors every 3–7 s (>= 38 dp, hero only, never in NEEDS or PAUSED).
+    // Ambient idle micro-behaviors every 2.6–7.2 s (>= 38 dp, hero only, never in NEEDS or PAUSED).
     LaunchedEffect(idleAllowed, state) {
         if (!idleAllowed) return@LaunchedEffect
         val pool = idleBehaviorsFor(state)
@@ -579,17 +618,22 @@ internal fun rememberBotFigureMotionController(
     }
 
     // Lightweight 60 fps particle clock that ONLY runs while particles are actively flying.
-    val hasParticles = controller.particles.isNotEmpty()
-    LaunchedEffect(hasParticles, motionAllowed, isVisible) {
-        if (!hasParticles || !motionAllowed || !isVisible) {
-            if (!motionAllowed || !isVisible) controller.particles.clear()
+    LaunchedEffect(controller.hasParticles, motionAllowed, isVisible) {
+        if (!controller.hasParticles || !motionAllowed || !isVisible) {
+            if (!motionAllowed || !isVisible) {
+                controller.particles.clear()
+                controller.hasParticles = false
+            }
             return@LaunchedEffect
         }
         while (isActive && controller.particles.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
             controller.particleNowMs = now
             controller.particles.removeAll { now - it.createdAtMs >= it.durationMs }
-            if (controller.particles.isEmpty()) break
+            if (controller.particles.isEmpty()) {
+                controller.hasParticles = false
+                break
+            }
             delay(16L)
         }
     }
@@ -612,7 +656,7 @@ internal fun Modifier.botAvatarInteractiveGestures(
     pointerInput(controller, burstsAllowed) {
         val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitFirstDown(requireUnconsumed = true)
             val startPos = down.position
             controller.onPointerDown(hearts = burstsAllowed)
             var cancelledByDrag = false
@@ -655,14 +699,13 @@ internal fun BotParticleBurstOverlay(
     controller: BotFigureMotionController,
     modifier: Modifier = Modifier,
 ) {
-    if (controller.particles.isEmpty()) return
-    val nowMs = controller.particleNowMs
-    val snapshot = controller.particles.toList()
+    if (!controller.hasParticles) return
     Canvas(modifier = modifier.fillMaxSize()) {
+        val nowMs = controller.particleNowMs
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
-        for (spec in snapshot) {
+        for (spec in controller.particles) {
             val state = evaluateParticle(spec, nowMs) ?: continue
             val cx = state.xFraction * w
             val cy = state.yFraction * h
