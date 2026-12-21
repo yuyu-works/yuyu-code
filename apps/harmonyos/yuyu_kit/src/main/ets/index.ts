@@ -51,6 +51,7 @@ export * from './protocol/AccountClient';
 export * from './protocol/AccountDevices';
 export * from './model/AccountPresentation';
 export * from './protocol/RelayRegions';
+export * from './protocol/RelayMeasureScheduler';
 export * from './protocol/RdCatalog';
 export * from './protocol/RdGrantStore';
 export * from './remote-desktop/RdRelay';
