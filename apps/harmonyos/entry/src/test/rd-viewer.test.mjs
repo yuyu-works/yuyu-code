@@ -96,6 +96,7 @@ test('early legacy events replay in order for the accepted viewer only, with bou
     return opened;
   };
   await f.start();
+  f.presented();
   assert.equal(f.state.phase, 'live');
   assert.equal(f.state.route, 'ownRelay');
   assert.deepEqual(f.cursors, [[0.25, 0.75, false]]);
@@ -131,6 +132,7 @@ test('legacy input requires live control and ignores stale takeover replies afte
   f.viewer.input(move);
   assert.deepEqual(f.sent('input'), []);
   f.frame(1);
+  f.presented();
   f.viewer.input(move);
   f.emit('modeChanged', { mode: 'view', activeController: { viewerId: 'other', deviceName: 'Tablet' } });
   assert.equal(f.state.owner, 'Tablet');
@@ -161,6 +163,7 @@ test('older plugins receive key ups in reverse order before display selection an
   const f = fixture(t, 'direct', '1.1.0');
   await f.start();
   f.frame(1);
+  f.presented();
   for (const code of ['ShiftLeft', 'KeyF']) f.viewer.input({ kind: 'key', code, action: 'down' });
   f.viewer.selectDisplay(8);
   f.viewer.selectDisplay(1);
@@ -180,6 +183,7 @@ test('a display-list update takes priority over an older selection reply', async
   const f = fixture(t);
   await f.start();
   f.frame(1);
+  f.presented();
   const gate = Promise.withResolvers();
   f.answers.selectDisplay = () => gate.promise;
   f.viewer.selectDisplay(1);
@@ -195,6 +199,7 @@ test('permission loss and disconnect release the binding exactly once and drop f
     const f = fixture(t);
     await f.start();
     f.frame(1);
+    f.presented();
     if (reason === 'permission') f.emit('notice', { code: 'permission_lost' });
     else f.emit('closed');
     const sent = f.calls.length;
@@ -221,11 +226,31 @@ test('a missing first frame times out and a retry uses a fresh binding and JPEG 
   const next = fixture(t);
   await next.viewer.start(next.binding, 'smooth', true, true);
   next.frame(1);
+  next.presented();
   assert.equal(next.state.phase, 'live');
   assert.equal(next.sent('open')[0].codec, 'jpeg');
   assert.equal(next.sent('open')[0].quality, 'smooth');
   assert.equal(next.binding.options.bypassPeerBackoff, true);
   assert.equal(f.disposed, 1);
+});
+
+test('frames that never reach the screen time out rather than leave it blank', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.frame(2);
+  f.viewer.input(move);
+  assert.equal(f.state.phase, 'opening');
+  assert.deepEqual(f.sent('input'), []);
+  const shown = fixture(t);
+  await shown.start();
+  shown.frame(1);
+  shown.presented();
+  t.mock.timers.tick(15001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.disposed, 1);
+  assert.equal(shown.state.phase, 'live');
 });
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
@@ -279,6 +304,7 @@ test('an early binary frame for another display cannot mark the active screen li
   assert.equal(f.packets.length, 0);
   assert.equal(f.messages.some(m => m.type === 'input'), false);
   f.video(2);
+  f.presented();
   assert.equal(f.state.phase, 'live');
   assert.deepEqual(f.packets.map(p => p.seq), [2]);
 });
@@ -287,6 +313,7 @@ test('binary view lock releases once and holds during a late control event', asy
   const f = await binary(t);
   f.ready();
   f.video(1);
+  f.presented();
   f.viewer.input(move);
   f.viewer.setMode('view');
   await setImmediate();
@@ -302,6 +329,7 @@ test('binary stats, ping, quality and display controls stay on the lane and stop
   const f = await binary(t);
   f.ready();
   f.video(1);
+  f.presented();
   f.viewer.setQuality('smooth');
   f.viewer.selectDisplay(1);
   await setImmediate();
@@ -381,6 +409,7 @@ test('the selected display replays early binary frames in order only after sessi
   f.video(3);
   assert.deepEqual(f.packets, []);
   f.ready();
+  f.presented();
   assert.equal(f.state.phase, 'live');
   assert.deepEqual(f.packets.map(packet => packet.seq), [1, 3]);
 });
@@ -402,6 +431,7 @@ test('legacy selection blocks input before acknowledgement and until the new dis
   f.answers.selectDisplay = () => reply.promise;
   await f.start();
   f.frame(1);
+  f.presented();
   f.viewer.selectDisplay(1);
   f.viewer.input(move);
   f.frame(2);
@@ -425,6 +455,7 @@ test('binary selection and host display changes require a fresh presentation on 
   const f = await binary(t);
   f.ready();
   f.video(1);
+  f.presented();
   f.viewer.selectDisplay(1);
   f.viewer.input(move);
   f.video(2);
