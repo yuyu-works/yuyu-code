@@ -64,6 +64,7 @@ class YuyuNodesTest {
         val requests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         val clock = AtomicLong(1_797_500_100_000L)
         private val onClock = AtomicReference<(() -> Unit)?>()
+        private val initialTickRead = CompletableDeferred<Unit>()
         val service = RelayRegionService(
             main = main,
             keys = keys,
@@ -81,6 +82,7 @@ class YuyuNodesTest {
                         AccountHttpResponse(200, """{"relay":"kettu","features":[$features]}""".toByteArray())
                     req.url.endsWith(Relay.REGIONS_PATH) -> {
                         requests.add(req.url to req.headers)
+                        initialTickRead.complete(Unit)
                         AccountHttpResponse(200, answer.toString().toByteArray(), mapOf("ETag" to "\"1\""))
                     }
                     else -> AccountHttpResponse(404, ByteArray(0))
@@ -107,6 +109,10 @@ class YuyuNodesTest {
         suspend fun start() {
             service.setActive(true)
             service.setForeground(true)
+            // Wait for the background ticker started by setForeground(true) to enter its initial
+            // region read before calling measureAll(), so the single-flight readingJob settles and
+            // cannot race with later test mutations to `answer`.
+            initialTickRead.await()
             service.token()
             service.measureAll()
         }
@@ -286,8 +292,12 @@ class YuyuNodesTest {
         }
         val service = fixture.service
         try {
+            val initialTickRead = CompletableDeferred<Unit>()
+            fixture.beforeReply = { initialTickRead.complete(Unit) }
             service.setActive(true)
             service.setForeground(true)
+            withTimeout(10_000) { initialTickRead.await() }
+            fixture.beforeReply = {}
             service.token()
             service.measureAll()
             service.hostRegions(HOST, message("relay.regions", fixture.response(), listOf("main")))
@@ -331,7 +341,11 @@ class YuyuNodesTest {
         assertEquals(f.secondOrdinary, f.service.ranked(HOST)!!.first().origin)
         f.firstRouting = jsonObj("pool" to "premium")
         f.secondRouting = jsonObj("pool" to "sponsor")
+        val refreshTickRead = CompletableDeferred<Unit>()
+        f.beforeReply = { refreshTickRead.complete(Unit) }
         f.service.setForeground(true)
+        withTimeout(10_000) { refreshTickRead.await() }
+        f.beforeReply = {}
         f.service.measureAll()
         f.service.hostSponsors(HOST, message("relay.sponsors", forwarded, listOf(f.id, f.secondId)))
         val expected = listOf(f.secondOrdinary, f.main, f.ordinary)
