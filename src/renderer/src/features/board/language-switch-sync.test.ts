@@ -1,5 +1,6 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import type { Namespace } from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
 import type { GitStatus } from '@shared/git'
@@ -48,7 +49,7 @@ vi.mock('react-i18next', async (importOriginal) => {
       useTranslationSpy(...args)
       if (hookDriver) {
         const ns = args[0]
-        const fixed = i18n.getFixedT(i18n.language, ns as string | readonly string[] | undefined)
+        const fixed = i18n.getFixedT(i18n.language, ns as Namespace | undefined)
         return { t: fixed, i18n, ready: true } as unknown as ReturnType<
           typeof actual.useTranslation
         >
