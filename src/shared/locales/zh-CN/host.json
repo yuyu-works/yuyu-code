@@ -557,6 +557,7 @@
     "installFailed": "无法安装 {{agent}}。{{message}}",
     "sdkInstallFailed": "已找到你的 {{command}}，但没能安装驱动 {{agent}} 的 SDK。{{message}}",
     "runningFallback": "正在使用 {{fallback}}：{{version}} 安装失败。{{message}}",
+    "installLocationUnavailable": "智能体安装文件夹不可用，请检查磁盘或到设置里重新选择安装位置。",
     "installStopped": "安装已停止。",
     "busyTask": "{{agent}} 正在安装或更新",
     "alreadyInstalled": "{{agent}} 已安装",

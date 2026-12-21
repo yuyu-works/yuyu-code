@@ -1418,6 +1418,48 @@ export function SidebarPins({ label }: { label: string }) {
   )
 }
 
+export function AgentInstallLocation({ text }: { text: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const location = useSettings().agentInstall.location
+  const fallback = useAppInfo()?.defaultAgentInstallLocation
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const change = async (action: 'choose' | 'reset') => {
+    setBusy(true)
+    setError(null)
+    try {
+      await window.kettu.dialogs.agentInstallLocation(action)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const shown = location ?? fallback
+  return (
+    <>
+      <RowLine text={text}>
+        <span title={shown} data-selectable="" className="k-value k-mono">
+          {shown}
+        </span>
+        <SetButton disabled={busy} onClick={() => void change('choose')}>
+          {t('harnesses.agentInstall.choose')}
+        </SetButton>
+        {location && (
+          <SetButton disabled={busy} variant="ghost" onClick={() => void change('reset')}>
+            {t('harnesses.agentInstall.reset')}
+          </SetButton>
+        )}
+      </RowLine>
+      {error && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {error}
+        </p>
+      )}
+    </>
+  )
+}
+
 // ---- Terminal
 
 export function ShellPicker() {

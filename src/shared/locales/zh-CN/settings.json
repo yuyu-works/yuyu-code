@@ -4081,6 +4081,13 @@
     "cleared": "已清除 Kettu 的记录"
   },
   "harnesses": {
+    "agentInstall": {
+      "name": "智能体安装位置",
+      "description": "Kettu 新装和更新的智能体放在所选文件夹下的 yuyu-harnesses 里。已安装的留在原处，仍可使用。官方安装程序有自己的安装位置。",
+      "choose": "选择…",
+      "reset": "恢复默认",
+      "keywords": "硬盘 位置 路径 目录 文件夹 安装 C 盘"
+    },
     "groups": {
       "installed": "已安装",
       "notInstalled": "未安装"

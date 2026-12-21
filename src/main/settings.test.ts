@@ -37,6 +37,8 @@ import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
 import { extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
+import { pathIssue, prepareInstallLocation } from './agent-install-location'
+import { installRoots, ownsInstallRoot, readableRoots } from '../agent-host/agent-install-roots'
 import {
   assertSafeScratchRootOnDisk,
   changedSections,
@@ -678,6 +680,77 @@ describe('custom session title naming constraints setting (#3815)', () => {
     const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
     delete olderPart.general.sessionTitleConstraints
     expect(withHostSettings(next, olderPart).general.sessionTitleConstraints).toBe('')
+  })
+})
+
+describe('agent install location', () => {
+  it('creates an isolated folder and keeps earlier locations searchable', async () => {
+    const store = await SettingsStore.load(dir)
+    const fallback = join(dir, 'default')
+    const roots = () => installRoots(fallback, store.get().agentInstall)
+    expect(roots()).toEqual([fallback])
+    const root = await prepareInstallLocation(join(dir, 'agents on another drive'))
+    expect(await ownsInstallRoot(root, 'bob')).toBe(true)
+    expect(await prepareInstallLocation(root)).toBe(root)
+    store.setAgentInstallLocation(root)
+    expect(roots()).toEqual([root, fallback])
+    store.setAgentInstallLocation(null)
+    expect(roots()).toEqual([fallback, root])
+    expect(await readableRoots(roots(), fallback, 'bob')).toEqual(roots())
+    await rm(join(root, '.yuyu-managed'))
+    expect(await readableRoots(roots(), fallback, 'bob')).toEqual([fallback])
+  })
+
+  it('refuses UNC, device, relative and CLI-unsafe Windows paths', () => {
+    expect(pathIssue('D:\\My Agents', 'win32')).toBeNull()
+    for (const unc of ['\\\\server\\share', '//server/share', '\\\\?\\UNC\\server']) {
+      expect(pathIssue(unc, 'win32')).toBe('network')
+    }
+    expect(pathIssue('D:relative', 'win32')).toBe('invalid')
+    for (const part of ['a;b', 'a&b', 'a%b', 'a|b', 'con', 'trail.', 'tab\t']) {
+      expect(pathIssue('D:\\' + part, 'win32')).toBe('characters')
+    }
+  })
+
+  it('rejects mapped volumes, unwritable locations and unrelated files before saving', async () => {
+    const store = await SettingsStore.load(dir)
+    const save = async (folder: string, local = true) => {
+      store.setAgentInstallLocation(await prepareInstallLocation(folder, async () => local))
+    }
+    const old = join(dir, 'old')
+    await save(old)
+    const before = store.get().agentInstall
+    await expect(save(join(dir, 'network'), false)).rejects.toThrow(/network drive/i)
+    const file = join(dir, 'plain-file')
+    await writeFile(file, 'keep')
+    await expect(save(file)).rejects.toThrow(/write/i)
+    const occupied = join(dir, 'other', 'yuyu-harnesses')
+    await mkdir(occupied, { recursive: true })
+    await writeFile(join(occupied, 'bob'), 'keep')
+    await expect(save(occupied)).rejects.toThrow(/other files/i)
+    expect(await readFile(join(occupied, 'bob'), 'utf8')).toBe('keep')
+    expect(store.get().agentInstall).toEqual(before)
+  })
+
+  it('keeps previous roots on disk across changes and reset, local to this machine', async () => {
+    const store = await SettingsStore.load(dir)
+    const empty = store.get()
+    expect(empty.agentInstall).toEqual({ location: null, previous: [] })
+    const one = join(dir, 'one', 'yuyu-harnesses')
+    const two = join(dir, 'two', 'yuyu-harnesses')
+    store.setAgentInstallLocation(one)
+    store.setAgentInstallLocation(two)
+    const next = store.get()
+    expect(reachesHost(changedSections(empty, next))).toBe(true)
+    expect(hostSettings(next, 'en').agentInstall).toEqual({ location: two, previous: [one] })
+    expect(extractPortableSettings(next)).not.toHaveProperty('agentInstall')
+    expect(() => validateSettingsPatch({ agentInstall: next.agentInstall })).toThrow()
+    store.setAgentInstallLocation(null)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().agentInstall).toEqual({
+      location: null,
+      previous: [two, one],
+    })
   })
 })
 

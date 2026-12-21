@@ -170,6 +170,7 @@ import {
   WORKING_STEP_LIMITS,
 } from '@shared/workflow'
 import { isAbsolutePath } from '../agent-host/paths'
+import { isAgentInstallLocation } from './agent-install-location'
 import {
   validateScratchRootOnDisk,
   validateScratchRootPath,
@@ -2998,6 +2999,19 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     return { settings, problems: ['"version" is missing or invalid'], readOnly: false }
   }
   const problems: string[] = []
+  if (raw.agentInstall !== undefined) {
+    const value = raw.agentInstall
+    if (
+      isRecord(value) &&
+      (value.location === null || isAgentInstallLocation(value.location)) &&
+      Array.isArray(value.previous) &&
+      value.previous.every(isAgentInstallLocation)
+    ) {
+      settings.agentInstall = { location: value.location, previous: [...new Set(value.previous)] }
+    } else {
+      problems.push('"agentInstall" must contain local agent installation paths')
+    }
+  }
   if (raw.agentRegistrationVersion !== undefined && raw.agentRegistrationVersion !== 1) {
     problems.push('"agentRegistrationVersion" must be 1')
   }
@@ -3658,6 +3672,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     hostName: settings.remote.name?.trim() || null,
     initialSetupDone: settings.initialSetup.done,
     agents: structuredClone(settings.agents),
+    agentInstall: structuredClone(settings.agentInstall),
     addedAgents: structuredClone(settings.addedAgents),
     disabledAgents: [...settings.disabledAgents],
     proxy: structuredClone(settings.proxy),
@@ -3715,6 +3730,7 @@ export function withAllowedComputerApp(current: SettingsFile, app: unknown): Set
 
 // The sections `hostSettings` reads, besides the language.
 const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
+  'agentInstall',
   'initialSetup',
   'agents',
   'addedAgents',

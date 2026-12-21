@@ -231,6 +231,8 @@ export function normalizeEffortStyle(value: unknown): EffortStyle | null {
 }
 
 export interface SettingsFile {
+  /** Local only. The default root is implicit and always searched. */
+  agentInstall: { location: string | null; previous: string[] }
   version: 1
   agentRegistrationVersion?: 1
   /** Set once direct connections were turned on for a host that already had remote access on. */
@@ -1057,6 +1059,7 @@ export function resolveEffectiveBrowserProxy(
 }
 
 export const DEFAULT_SETTINGS: SettingsFile = {
+  agentInstall: { location: null, previous: [] },
   version: 1,
   agentRegistrationVersion: 1,
   remoteDirectVersion: 1,
@@ -1391,6 +1394,7 @@ export interface HostSettings {
   webhookRoute?: HostWebhookRouteInfo
   initialSetupDone: boolean // the first start has run, so the host does not offer it again
   agents: SettingsFile['agents']
+  agentInstall?: SettingsFile['agentInstall']
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
   proxy: ProxySettings

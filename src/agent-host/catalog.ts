@@ -735,8 +735,10 @@ export interface DetectContext {
   nodeRuntime: NodeRuntime
   binaryOverride: string | null
   node: NodeProbe
-  /** `<userData>/agents`, where package agents and release archives are installed. */
+  /** Where package agents and release archives are installed. */
   adaptersDir: string
+  /** Verified search locations, including previous installs after a location change. */
+  installDirs?: string[]
   /** Which version of Kettu's own install a start runs; null for a harness Kettu never installs. */
   versions: VersionChoice | null
   /** The compatibility manifest's rule for the harness, which the user's own program must pass. */
@@ -829,6 +831,14 @@ function routedDetection(
 
 type PackageLaunch = Extract<LaunchKind, { kind: 'package' }>
 
+async function acrossRoots<T>(
+  ctx: DetectContext,
+  read: (root: string) => Promise<T[]>,
+): Promise<T[]> {
+  const roots = ctx.installDirs ?? [ctx.adaptersDir]
+  return (await Promise.all(roots.map(read))).flat()
+}
+
 /** The installs of a package agent a start may run, the first it runs, and one below a floor. */
 async function packageInstalls(
   def: AgentDefinition,
@@ -837,7 +847,7 @@ async function packageInstalls(
   ctx: DetectContext,
 ): Promise<{ atPin: InstalledAdapter[]; other: InstalledAdapter | null }> {
   const installed = await (
-    ctx.installed ?? ((id, name) => listInstalled(ctx.adaptersDir, id, name))
+    ctx.installed ?? ((id, name) => acrossRoots(ctx, (root) => listInstalled(root, id, name)))
   )(def.id, launch.package)
   const { runs, below } = orderInstalls(installed, choice)
   return { atPin: runs, other: below }
@@ -1566,7 +1576,8 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       // Kettu's archive install runs: the version wanted, else the one that ran before.
       if (def.installs?.archive && choice) {
         const installs = await (
-          ctx.installedArchives ?? ((id) => listArchiveInstalls(ctx.adaptersDir, id))
+          ctx.installedArchives ??
+          ((id) => acrossRoots(ctx, (root) => listArchiveInstalls(root, id)))
         )(def.id)
         for (const installed of orderInstalls(installs, choice).runs) {
           try {
@@ -1617,10 +1628,12 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       }
       // uv keeps what it fetched; only a version Kettu installed or previously ran counts as
       // installed, so having uv on PATH never marks uvx harnesses as installed by default.
-      const fetched = await (ctx.uvxVersion ?? ((id) => readUvxVersion(ctx.adaptersDir, id)))(
-        def.id,
-      )
-      const known = [fetched, choice.ran].flatMap((v, at) =>
+      const fetched = ctx.uvxVersion
+        ? [await ctx.uvxVersion(def.id)]
+        : await Promise.all(
+            (ctx.installDirs ?? [ctx.adaptersDir]).map((root) => readUvxVersion(root, def.id)),
+          )
+      const known = [...fetched, choice.ran].flatMap((v, at) =>
         v ? [{ version: v, installedAt: -at }] : [],
       )
       const version = orderInstalls(known, choice).runs[0]?.version ?? null
