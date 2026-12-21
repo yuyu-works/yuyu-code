@@ -1082,6 +1082,21 @@ test('a closing reason before the nonce fails pairing with its mapped failure', 
   assert.equal(accountClosingFailure('stopping'), 'host_offline');
 });
 
+test('a bare close during account confirmation reports incomplete pairing', async () => {
+  const fixture = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  fixture.deviceTransport.peer.close();
+  await running;
+  assert.deepEqual(steps.at(-1), { kind: 'failed', failure: 'confirmation_incomplete' });
+});
+
 test('rejecting the comparison or cancelling ends the pairing without a host', async () => {
   const fixture = await discoveryHostFixture();
   const steps = [];

@@ -30,6 +30,7 @@ export type AccountPairingFailure =
   | 'wrong_account'
   | 'host_offline'
   | 'unreachable'
+  | 'confirmation_incomplete'
   | 'rejected'
   | 'busy'
   | 'cooling_down'
@@ -293,7 +294,7 @@ export class AccountPairing {
         }
         return this.added(parseHostWelcome(message.value, endpoint));
       }
-    } catch {
+    } catch (error) {
       if (this.done) {
         return;
       }
@@ -302,7 +303,12 @@ export class AccountPairing {
       if (this.channelInflight !== null) {
         await this.channelInflight.catch((): void => {});
       }
-      this.fail(this.lastClosing !== null ? accountClosingFailure(this.lastClosing) : 'void');
+      // A host can end an expired confirmation without a closing reason.
+      if (this.lastClosing !== null) {
+        this.fail(accountClosingFailure(this.lastClosing));
+      } else {
+        this.fail(this.code !== null && error instanceof PairingTransportClosed ? 'confirmation_incomplete' : 'void');
+      }
     } finally {
       reader.end(new Error('Pairing ended'));
     }
@@ -325,7 +331,7 @@ export class AccountPairing {
       await this.channel.send({ kind: 'json', value: { type: 'pair-confirm' } });
       this.step({ kind: 'compare', code: this.code, matched: true });
     } catch {
-      this.fail('unreachable');
+      this.fail('confirmation_incomplete');
     }
   }
 
@@ -357,6 +363,8 @@ export class AccountPairing {
   }
 }
 
+class PairingTransportClosed extends Error {}
+
 /** Buffers channel messages so the state machine can await them one at a time. */
 class PairingFrameReader {
   private queue: ChannelMessage[] = [];
@@ -369,7 +377,7 @@ class PairingFrameReader {
 
   constructor(transport: FrameTransport) {
     transport.onClose((code: number): void => {
-      this.end(new Error(`Connection closed (${code})`));
+      this.end(new PairingTransportClosed(`Connection closed (${code})`));
     });
     transport.onFrame((frame: Uint8Array): void => {
       if (this.error !== null) {

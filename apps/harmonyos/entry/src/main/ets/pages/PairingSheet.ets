@@ -121,6 +121,8 @@ export struct PairingSheet {
         return isOwn ? this.strings.pfOwnHostOffline : this.strings.pfHostOffline;
       case 'unreachable':
         return isOwn ? this.strings.pfOwnUnreachable : this.strings.pfUnreachable;
+      case 'confirmation_incomplete':
+        return this.st().pairFailConfirmationDetail;
       case 'rejected':
         return this.st().pairFailRejectedDetail;
       case 'busy':
@@ -142,7 +144,7 @@ export struct PairingSheet {
     if (this.store.pairing.errorMessage === 'code_not_found') {
       return this.st().pairFailCodeExpiredTag;
     }
-    if (this.store.pairing.failure === 'rejected') {
+    if (this.store.pairing.failure === 'rejected' || this.store.pairing.failure === 'confirmation_incomplete') {
       return this.st().pairFailRejectedTag;
     }
     if (this.store.pairing.failure === 'device_limit') {
@@ -152,6 +154,9 @@ export struct PairingSheet {
   }
 
   private failureHeadline(): string {
+    if (this.store.pairing.failure === 'confirmation_incomplete') {
+      return this.st().pairFailConfirmationTitle;
+    }
     if (this.store.pairing.errorMessage === 'code_not_found') {
       return this.st().pairFailCodeExpiredTitle;
     }

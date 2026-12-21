@@ -120,6 +120,8 @@ export interface SystemTabletStrings {
   pairConnLocalOrRelay: string;
   pairFailUnreachableTag: string;
   pairFailUnreachableTitle: string;
+  pairFailConfirmationTitle: string;
+  pairFailConfirmationDetail: string;
   pairFailBulletLan: string;
   pairFailBulletRemoteOff: string;
   pairFailCodeExpiredTag: string;
@@ -345,8 +347,10 @@ const EN_SYSTEM_TABLET: SystemTabletStrings = {
   pairConnLocal: 'Local network',
   pairConnOfficialRelay: 'Official relay',
   pairConnLocalOrRelay: 'Local network or Official relay',
-  pairFailUnreachableTag: 'No connection in 15 s',
+  pairFailUnreachableTag: 'Pairing failed',
   pairFailUnreachableTitle: "Couldn't reach the computer",
+  pairFailConfirmationTitle: 'Pairing confirmation interrupted',
+  pairFailConfirmationDetail: 'Connect again and check the codes. If they match, confirm on both devices within 2 minutes.',
   pairFailBulletLan: 'Not on the same local network or VPN',
   pairFailBulletRemoteOff: 'Remote access is off on the computer',
   pairFailCodeExpiredTag: 'Code expired or used',
@@ -567,8 +571,10 @@ const ZH_SYSTEM_TABLET: SystemTabletStrings = {
   pairConnLocal: '本地局域网',
   pairConnOfficialRelay: '官方中继',
   pairConnLocalOrRelay: '本地局域网或官方中继',
-  pairFailUnreachableTag: '15 秒内未连上',
+  pairFailUnreachableTag: '配对失败',
   pairFailUnreachableTitle: '无法连接到电脑',
+  pairFailConfirmationTitle: '配对确认中断',
+  pairFailConfirmationDetail: '请重新连接并核对两端的配对码。若一致，请在 2 分钟内在两台设备上确认。',
   pairFailBulletLan: '未处于同一局域网或 VPN',
   pairFailBulletRemoteOff: '电脑端未开启远程访问',
   pairFailCodeExpiredTag: '配对码已失效',
