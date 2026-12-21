@@ -45,6 +45,7 @@ import {
   parseRemoteStatus,
   parseHostRelayRouteUi,
   PRIORITY_TIER_STAGGER_MS,
+  fastestRegions,
   rankedEndpoints,
   regionGroupOf,
   RELAY_URL,
@@ -850,8 +851,85 @@ test('resolveEffectiveRelayPolicy honors per-host overrides and rankedEndpoints 
     routePreference: 'follow',
     preference: { kind: 'auto' },
     officialOrigin: () => null,
+    proRelay: true,
   });
   assert.equal(ordered[0], 'https://nas.example:7443');
   assert.equal(ordered[1], 'https://hk.yuyu-code-relay.anzhiyu.com');
   assert.equal(ordered[2], 'https://sg.yuyu-code-relay.anzhiyu.com');
+});
+
+test('automatic candidates and fastestRegions exclude legacy paid group even when paid is 1ms and free is 90ms', () => {
+  const paid = {
+    id: 'hk-pro',
+    name: 'Hong Kong',
+    names: {},
+    origin: 'https://hk-pro.yuyu-code-relay.anzhiyu.com',
+    pin: null,
+    state: 'active',
+    penaltyMs: 0,
+    group: 'official',
+  };
+  const free = {
+    id: 'sg-free',
+    name: 'Singapore',
+    names: {},
+    origin: 'https://sg-free.yuyu-code-relay.anzhiyu.com',
+    pin: null,
+    state: 'active',
+    penaltyMs: 0,
+    group: 'community',
+  };
+  const rttOf = (origin) => (origin === paid.origin ? 1 : origin === free.origin ? 90 : null);
+
+  assert.deepEqual(
+    fastestRegions({ serial: 1, regions: [paid, free] }, (r) => rttOf(r.origin)),
+    [free.id],
+  );
+
+  for (const hostPolicy of [
+    { mode: 'priority', order: ['official', 'community'] },
+    { mode: 'auto', order: ['official', 'community'] },
+  ]) {
+    const live = rankedEndpoints({
+      hostRegions: [
+        { region: paid, hostRtt: 1 },
+        { region: free, hostRtt: 90 },
+      ],
+      deviceRtt: rttOf,
+      hostUrls: [paid.origin, free.origin, RELAY_URL],
+      main: RELAY_URL,
+      hasRelayToken: true,
+      relayTokensFeature: true,
+      isDrained: () => false,
+      includeOfficial: true,
+      hostGroups: ['official', 'community'],
+      hostPolicy,
+      routePreference: 'follow',
+      preference: { kind: 'auto' },
+      officialOrigin: () => null,
+    });
+    assert.equal(live.includes(paid.origin), false);
+    assert.equal(live[0], free.origin);
+
+    const coldStart = rankedEndpoints({
+      hostRegions: null,
+      deviceRtt: rttOf,
+      hostUrls: [paid.origin, free.origin, RELAY_URL],
+      main: RELAY_URL,
+      hasRelayToken: true,
+      relayTokensFeature: true,
+      isDrained: () => false,
+      includeOfficial: true,
+      hostGroups: ['official', 'community'],
+      hostPolicy,
+      lastRelay: paid.origin,
+      lastRelayRegion: paid,
+      coldStartRegions: [paid, free],
+      routePreference: 'follow',
+      preference: { kind: 'auto' },
+      officialOrigin: () => null,
+    });
+    assert.equal(coldStart.includes(paid.origin), false);
+    assert.equal(coldStart[0], free.origin);
+  }
 });

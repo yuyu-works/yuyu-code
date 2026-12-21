@@ -10,7 +10,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
   AccountHostRelay, COLD_START_REGIONS, decodeBase64Url, effectiveRtt, EffectiveRelayPolicy, failurePenalty,
-  effectiveHostRelayPreference, effectiveRelayPreference,
+  effectiveHostRelayPreference, effectiveRelayPreference, isCloudRelayGroupAllowed,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
   ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, measureRoundTrips, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
@@ -1105,7 +1105,12 @@ class RelayRegionStore {
   private coldStartActiveRegions(list: RegionList): ListedRegion[] {
     const out: ListedRegion[] = [];
     const pushUnique = (region: ListedRegion | null): void => {
-      if (region === null || region.state !== 'active' || region.origin === RELAY_URL) {
+      if (
+        region === null ||
+        region.state !== 'active' ||
+        region.origin === RELAY_URL ||
+        !isCloudRelayGroupAllowed(regionGroupOf(region))
+      ) {
         return;
       }
       if (!out.some((existing: ListedRegion): boolean => existing.origin === region.origin)) {
@@ -1122,7 +1127,8 @@ class RelayRegionStore {
     const regionalList: RegionList = {
       serial: list.serial,
       regions: list.regions
-        .filter((region: ListedRegion): boolean => region.origin !== RELAY_URL)
+        .filter((region: ListedRegion): boolean =>
+          region.origin !== RELAY_URL && isCloudRelayGroupAllowed(regionGroupOf(region)))
         .map((region: ListedRegion): ListedRegion => this.withLatestRegionPenalty(region)),
     };
     const fastestIds = fastestRegions(
@@ -1206,7 +1212,8 @@ class RelayRegionStore {
     const regionalList: RegionList = {
       serial: list.serial,
       regions: list.regions
-        .filter((region: ListedRegion): boolean => region.origin !== RELAY_URL && region.id !== 'main')
+        .filter((region: ListedRegion): boolean =>
+          region.origin !== RELAY_URL && region.id !== 'main' && isCloudRelayGroupAllowed(regionGroupOf(region)))
         .map((region: ListedRegion): ListedRegion => this.withLatestRegionPenalty(region)),
     };
     const fastest = fastestRegions(
@@ -1218,8 +1225,14 @@ class RelayRegionStore {
     const preference = this.preferring;
     if (preference.kind === 'official' && preference.id !== 'main') {
       const chosen = regionListRegionById(list, preference.id);
-      if (chosen !== null && chosen.state === 'active' && chosen.origin !== RELAY_URL && chosen.id !== 'main' &&
-        !this.isRepeatedFailureCoolingDown(chosen.origin)) {
+      if (
+        chosen !== null &&
+        chosen.state === 'active' &&
+        chosen.origin !== RELAY_URL &&
+        chosen.id !== 'main' &&
+        isCloudRelayGroupAllowed(regionGroupOf(chosen)) &&
+        !this.isRepeatedFailureCoolingDown(chosen.origin)
+      ) {
         const rest = fastest.filter((entry: string): boolean => entry !== chosen.id);
         return [chosen.id].concat(rest).slice(0, PREFERRED_REGIONS);
       }
@@ -1246,7 +1259,8 @@ class RelayRegionStore {
 
   /** Active official origins for discovery, including pinned nodes, main first. */
   regionOrigins(): string[] {
-    const active = this.list?.regions.filter((region: ListedRegion): boolean => region.state === 'active') ?? [];
+    const active = this.list?.regions.filter((region: ListedRegion): boolean =>
+      region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region))) ?? [];
     return [RELAY_URL].concat(active.map((region: ListedRegion): string => region.origin)
       .filter((origin: string): boolean => origin !== RELAY_URL));
   }
@@ -1271,7 +1285,7 @@ class RelayRegionStore {
     if (list !== null && list.serial >= this.serial) {
       for (let i = 0; i < list.regions.length; i++) {
         const region = list.regions[i];
-        if (region.state === 'active') {
+        if (region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region))) {
           add(region.origin, region.pin);
         }
       }
@@ -1283,7 +1297,7 @@ class RelayRegionStore {
       }
       for (let j = 0; j < entry.list.regions.length; j++) {
         const region = entry.list.regions[j];
-        if (region.state === 'active') {
+        if (region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region))) {
           add(region.origin, region.pin);
         }
       }

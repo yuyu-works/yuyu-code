@@ -1112,6 +1112,55 @@ test('a hidden paid preference uses automatic routing without overwriting the sa
   assert.equal(f.store.matchesPreference(free[0].origin, relay), true);
 });
 
+test('legacy host allowing both groups never picks a faster paid node in recommendations or auto candidates', async () => {
+  const f = setup();
+  const paid = region('hk-pro', { group: 'official', pin: 'fixture-paid-pin', penaltyMs: 0 });
+  const free = region('sg-free', { group: 'community', pin: 'fixture-free-pin', penaltyMs: 0 });
+  f.answer = f.signed(1, [paid, free, region('primary', { origin: main })]);
+  f.pinPing = async origin => (origin === paid.origin ? 1 : origin === free.origin ? 90 : 120);
+  const baseRespond = f.respond;
+  f.respond = async (url, options) => {
+    if (url === main + '/v1/ping') {
+      f.pings.push(url);
+      f.now += 120;
+      return { responseCode: 200 };
+    }
+    return baseRespond(url, options);
+  };
+  await f.start();
+  assert.equal(f.snapshot().rows.find(r => r.id === paid.id)?.rtt, 1);
+  assert.equal(f.snapshot().rows.find(r => r.id === free.id)?.rtt, 90);
+  assert.equal(f.snapshot().rows.find(r => r.origin === main)?.rtt, 120);
+
+  // Fastest-node recommendation (`relay.prefer`) must ignore the 1ms paid node and pick the 90ms free node.
+  assert.deepEqual(f.store.preferredRegions(), [free.id]);
+  assert.equal(f.store.regionOrigins().includes(paid.origin), false);
+  assert.equal(f.store.discoveryEndpoints().some(ep => ep.url === paid.origin), false);
+
+  const legacyHost = {
+    id: 'legacy-host',
+    urls: [paid.origin, free.origin, main],
+    groups: ['official', 'community'],
+    policy: { mode: 'priority', order: ['official', 'community'] },
+  };
+  // Cold-start automatic candidates (before `relay.regions`) must exclude paid even when lastRelay was paid.
+  const coldStart = f.store.resolveEndpoints(legacyHost, paid.origin);
+  assert.equal(coldStart.includes(paid.origin), false);
+  assert.equal(coldStart[0], free.origin);
+
+  // Live automatic candidates after host reports paid=1ms and free=90ms must still exclude paid.
+  await f.store.adoptHostRegions(legacyHost.id, f.message(f.answer, [
+    { id: paid.id, rtt: 1 },
+    { id: free.id, rtt: 90 },
+  ]));
+  const live = f.store.resolveEndpoints(legacyHost, paid.origin);
+  assert.equal(live.includes(paid.origin), false);
+  assert.equal(live[0], free.origin);
+  const targets = f.store.resolveTargets(legacyHost, { lastRelay: paid.origin });
+  assert.equal(targets.some(t => t.origin === paid.origin), false);
+  assert.equal(targets[0].origin, free.origin);
+});
+
 test('preference matching distinguishes automatic, main, legacy official and own routes', async () => {
   const f = setup();
   await f.start();
