@@ -13,6 +13,7 @@ import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketpl
 import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
+import { reviewFixture } from './market-review-fixture'
 import { convertFolder } from './convert'
 import {
   addedAccess,
@@ -90,6 +91,7 @@ async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
     appVersion?: { kettu: string; app: string }
+    untrusted?: boolean
     restoredSettings?: PluginSettings
     published?: Record<string, Files>
     autoUpdateSafeExtensions?: boolean
@@ -106,7 +108,16 @@ async function host(
   let autoUpdateSafe = options.autoUpdateSafeExtensions ?? true
   let saved = structuredClone(data)
   // What the Kettu Marketplace lists under the one listing, as the service would download it.
-  const market = { version: '1.0.0', files: packageFiles() }
+  const signer = reviewFixture()
+  const market = {
+    version: '1.0.0',
+    files: packageFiles(),
+    handle: 'bea',
+    official: false,
+    indexVersion: 1,
+    status: 'approved',
+    attack: '',
+  }
   const counted: string[] = []
   // What the host is told of a plugin's settings and removal, and the secrets its store holds.
   const told = { removed: [] as string[], settings: [] as string[], secrets: [] as string[] }
@@ -142,13 +153,13 @@ async function host(
   await library.load()
   const listing = (): MarketListing => ({
     id: LISTING,
-    handle: 'bea',
+    handle: market.handle,
     slug: 'review-kit',
     name: 'Review kit',
     kind: 'agent-plugin',
     description: 'Reviews.',
     visibility: 'public',
-    official: false,
+    official: market.official,
     version: market.version,
     versions: [market.version, ...Object.keys(options.published ?? {})],
     installs: 0,
@@ -179,15 +190,32 @@ async function host(
       remove: (id, keep) => library.removePlugin(id, keep),
       changed: () => library.pluginChanged(),
     },
-    kettu: async (_id, version) => ({
-      listing: { ...listing(), version: version ?? market.version },
-      files: Object.entries(version ? options.published![version]! : market.files).map(
-        ([name, text]) => ({
-          path: name,
-          data: Buffer.from(text),
-        }),
-      ),
-    }),
+    marketPublicKey: options.untrusted ? undefined : signer.publicKey,
+    kettu: async (_id, version) => {
+      const entry = { ...listing(), version: version ?? market.version }
+      const files = Object.entries(version ? options.published![version]! : market.files).map(
+        ([name, text]) => ({ path: name, data: Buffer.from(text) }),
+      )
+      const result = signer.publish(entry, files, {
+        current: market.version,
+        indexVersion: market.indexVersion,
+        status: market.status,
+        ...(market.attack === 'manifest' && { manifestSha256: 'a'.repeat(64) }),
+        ...(market.attack === 'package' && { packageSha256: 'b'.repeat(64) }),
+      })
+      if (market.attack === 'unsigned' || (market.attack === 'unsigned fallback' && version))
+        return { listing: entry, files }
+      if (market.attack === 'signer') return reviewFixture().publish(entry, files)
+      if (market.attack === 'bytes') files.at(-1)!.data = Buffer.from('replacement')
+      if (market.attack === 'id') entry.id = 'bcdefghijk'
+      if (market.attack === 'publisher') entry.handle = 'other'
+      if (market.attack === 'slug') entry.slug = 'other'
+      if (market.attack === 'official') entry.official = !entry.official
+      if (market.attack === 'index') result.pluginReview.indexVersion++
+      if (market.attack === 'approval') result.pluginReview.status = 'approved'
+      if (market.attack === 'signature') result.pluginReview.signature += '!'
+      return result
+    },
     listing: async (): Promise<CommunityListing> => ({
       state: 'listed',
       listing: listing(),
@@ -547,6 +575,7 @@ describe('installing a plugin', () => {
       const v1Plan = await h.plugins.inspect(fromMarket)
       const installed = await h.plugins.install(v1Plan.token)
 
+      h.market.indexVersion++
       h.market.version = '2.0.0'
       h.market.files = packageFiles({
         'plugin.json': JSON.stringify({
@@ -623,6 +652,7 @@ describe('updating a plugin', () => {
     return { h, id: plugin.id, plugin }
   }
   const next = (h: Awaited<ReturnType<typeof host>>, version: string, files: Files): void => {
+    h.market.indexVersion++
     h.market.version = version
     h.market.files = {
       ...files,
@@ -642,7 +672,7 @@ describe('updating a plugin', () => {
     expect((await h.plugins.checkUpdates())[0]).toMatchObject({ revision: '1.0.0', held: null })
   })
 
-  it('installs a newer version and keeps the one before to roll back to', async () => {
+  it('installs a newer version and refuses manual marketplace rollback', async () => {
     const { h, id } = await installed()
     const [workflow] = await h.library.list()
     await h.library.approve(workflow!.id, workflow!.hash)
@@ -658,7 +688,7 @@ describe('updating a plugin', () => {
     expect(updated).toMatchObject({
       revision: '1.1.0',
       held: null,
-      previous: { version: '1.0.0', revision: '1.0.0' },
+      previous: null,
     })
     expect(h.settings.skills[0]).toMatchObject({ description: 'Better.', version: '1.1.0' })
     expect((await h.plugins.resources('commands')).map((item) => item.name)).toEqual([
@@ -667,13 +697,7 @@ describe('updating a plugin', () => {
     ])
     expect((await h.library.list())[0]).toMatchObject({ approval: 'approved' })
     expect(h.counted).toContain(`update ${LISTING} 1.1.0`)
-    const back = await h.plugins.rollBack(id)
-    expect(back).toMatchObject({ revision: '1.0.0', previous: null })
-    expect(h.settings.skills[0]).toMatchObject({ description: 'Reviews a change.' })
-    expect((await h.plugins.resources('commands')).map((item) => item.name)).toEqual(['ship'])
-    expect(await readdir(path.join(h.plugins.root, id))).toHaveLength(2)
-    // The version rolled back from is not installed again.
-    expect((await h.plugins.checkUpdates())[0]).toMatchObject({ revision: '1.0.0' })
+    expect((await h.plugins.view(id)).revision).toBe('1.1.0')
     await expect(h.plugins.rollBack(id)).rejects.toMatchObject({ code: 'conflict' })
   })
 
@@ -691,6 +715,227 @@ describe('updating a plugin', () => {
     }
     return { ...files, 'plugin.json': JSON.stringify(manifest) }
   }
+
+  it.each([
+    'unsigned',
+    'signer',
+    'signature',
+    'manifest',
+    'package',
+    'bytes',
+    'id',
+    'publisher',
+    'slug',
+    'official',
+    'index',
+    'approval',
+    'pending',
+    'untrusted',
+  ])('rejects an unverified official release (%s)', async (attack) => {
+    const h = await host(undefined, { untrusted: attack === 'untrusted' })
+    h.market.official = true
+    h.market.files = platformPackage()
+    h.market.attack = attack
+    if (attack === 'approval' || attack === 'pending') h.market.status = 'pending'
+    await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
+    expect(h.counted).toEqual([])
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it('requires the signed version to match the actual manifest', async () => {
+    const h = await host()
+    h.market.version = '1.0.1'
+    await expect(h.plugins.inspect(fromMarket)).rejects.toThrow(/marketplace/i)
+  })
+
+  it('requires a separate review for every compatibility candidate', async () => {
+    const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
+    next(h, '2.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    h.market.attack = 'unsigned fallback'
+    await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
+  })
+
+  it('rejects a signed update with an older prerelease after migrating an existing installation', async () => {
+    const { h, id } = await installed()
+    const legacy = h.saved()
+    legacy.plugins[id]!.revision = '1.0.0-rc.10'
+    legacy.plugins[id]!.contents.version = '1.0.0-rc.10'
+    await rm(path.join(root, 'state', 'plugin-index.json'), { force: true })
+    const migrated = await host(legacy)
+    next(migrated, '1.0.0-rc.2', packageFiles())
+    expect((await migrated.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.0.0-rc.10',
+      updateError: expect.stringMatching(/marketplace/i),
+    })
+  })
+
+  it('refuses a sync install without review', async () => {
+    const h = await host()
+    h.market.attack = 'unsigned'
+    const result = await h.plugins.syncUpsert({
+      id: 'kettu:' + LISTING,
+      source: fromMarket,
+      enabled: true,
+      version: '1.0.0',
+      hasScript: false,
+      hasNativeBinary: true,
+      permissions: [],
+      values: {},
+      channelKinds: {},
+      toolAgents: 'all',
+      name: 'review-kit',
+      title: 'Review kit',
+      origin: '@bea/review-kit',
+      revision: '1.0.0',
+      needsCredentials: false,
+    })
+    expect(result.status).toBe('skipped')
+    expect(result.warning).toMatch(/marketplace/i)
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it.each(['withdrawn', 'unsupported'])(
+    'keeps the newer index when a release is %s',
+    async (status) => {
+      const h = await host()
+      const old = await h.plugins.inspect(fromMarket)
+      next(
+        h,
+        '2.0.0',
+        status === 'unsupported' ? packageFiles(main, { ...script, api: 99 }) : packageFiles(),
+      )
+      if (status === 'withdrawn') h.market.status = status
+      await expect(h.plugins.inspect(fromMarket)).rejects.toThrow()
+      await expect(h.plugins.install(old.token)).rejects.toThrow(/marketplace/i)
+      expect(await h.plugins.list()).toEqual([])
+    },
+  )
+
+  it('rejects a conflicting release for one signed index number', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles())
+    h.market.indexVersion--
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.0.0',
+      updateError: expect.stringMatching(/marketplace/i),
+    })
+  })
+
+  it.each(['@other/review-kit', '@bea/review-kit'])(
+    'checks the previously reviewed sync source and version for %s',
+    async (origin) => {
+      const h = await host()
+      const result = await h.plugins.syncUpsert({
+        id: 'kettu:' + LISTING,
+        source: fromMarket,
+        enabled: true,
+        version: origin.startsWith('@other') ? '1.0.0' : '1.1.0',
+        hasScript: false,
+        hasNativeBinary: true,
+        permissions: [],
+        values: {},
+        name: 'review-kit',
+        title: 'Review kit',
+        origin,
+        revision: origin.startsWith('@other') ? '1.0.0' : '1.1.0',
+        needsCredentials: false,
+      })
+      expect(result.status).toBe('skipped')
+      expect(await h.plugins.list()).toEqual([])
+    },
+  )
+
+  it('rejects a stale index at install and never reuses a preview', async () => {
+    const h = await host()
+    const plan = await h.plugins.inspect(fromMarket)
+    h.market.indexVersion++
+    await h.plugins.inspect(fromMarket)
+    await expect(h.plugins.install(plan.token)).rejects.toThrow(/marketplace/i)
+    await expect(h.plugins.install(plan.token)).rejects.toThrow()
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it('rejects rollback after restart and uninstall, including a new index with old bytes', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles())
+    await h.plugins.checkUpdates(id)
+    const restarted = await host(h.saved())
+    next(restarted, '1.2.0', packageFiles())
+    restarted.market.indexVersion = 1
+    await expect(restarted.plugins.inspect(fromMarket)).rejects.toThrow(/marketplace/i)
+    next(restarted, '1.0.0', packageFiles())
+    restarted.market.indexVersion = 3
+    expect((await restarted.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.1.0',
+      updateError: expect.stringMatching(/marketplace/i),
+    })
+    await restarted.plugins.uninstall(id)
+    await expect(restarted.plugins.inspect(fromMarket)).rejects.toThrow(/marketplace/i)
+    next(restarted, '1.1.0', packageFiles({ 'notes.md': 'republished' }))
+    await expect(restarted.plugins.inspect(fromMarket)).rejects.toThrow(/marketplace/i)
+  })
+
+  it('stops on unreadable rollback state before replacing installed files', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles())
+    await mkdir(path.join(root, 'state'), { recursive: true })
+    await writeFile(path.join(root, 'state', 'plugin-index.json'), '{')
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.0.0',
+      updateError: expect.any(String),
+    })
+    expect(h.counted).toHaveLength(1)
+  })
+
+  it.each(['unsigned', 'bytes', 'manifest', 'publisher change', 'pending'])(
+    'preserves the installed package on an invalid update (%s)',
+    async (attack) => {
+      const { h, id } = await installed()
+      const dir = h.saved().plugins[id]!.dir
+      next(h, '1.1.0', packageFiles())
+      h.market.attack = attack
+      if (attack === 'publisher change') h.market.handle = 'other'
+      if (attack === 'pending') h.market.status = 'pending'
+      expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+        revision: '1.0.0',
+        updateError: expect.stringMatching(/marketplace/i),
+      })
+      expect(h.saved().plugins[id]!.dir).toBe(dir)
+      expect(h.counted).toHaveLength(1)
+    },
+  )
+
+  it('rechecks review after an update is held for consent', async () => {
+    const { h, id } = await installed()
+    next(h, '1.1.0', packageFiles(main, script))
+    const [held] = await h.plugins.checkUpdates(id)
+    expect(held?.held).toBeTruthy()
+    h.market.status = 'withdrawn'
+    await expect(h.plugins.applyUpdate(id, held!.held!.updateToken)).rejects.toThrow(/marketplace/i)
+    expect((await h.plugins.view(id)).revision).toBe('1.0.0')
+  })
+
+  it.each(['script', 'permission', 'server', 'native'])(
+    'requires a fresh local installation before granting %s on reload',
+    async (kind) => {
+      const h = await host()
+      const { folder, plugin } = await installFolder(
+        h,
+        kind === 'permission' ? packageFiles(main, script) : packageFiles(),
+      )
+      const dir = h.saved().plugins[plugin.id]!.dir
+      const files =
+        kind === 'server'
+          ? packageFiles({ 'bin/server': '#!/bin/sh\necho changed\n' })
+          : kind === 'native'
+            ? packageFiles({}, { native: { platforms: ['darwin'] } })
+            : packageFiles(main, { ...script, permissions: kind === 'permission' ? ['tools'] : [] })
+      await writeTree(folder, files)
+      await expect(h.plugins.reload(plugin.id)).rejects.toMatchObject({ code: 'conflict' })
+      expect(h.saved().plugins[plugin.id]!.dir).toBe(dir)
+      expect((await h.plugins.view(plugin.id)).contents.permissions).toEqual([])
+    },
+  )
 
   it('chooses a compatible published package for a fresh install but never rolls back on update', async () => {
     const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
@@ -1053,8 +1298,9 @@ describe('updating a plugin', () => {
       },
     })
     expect(benign.settings.servers).toEqual([])
+  })
 
-    // 2. Modifying env, headers, url, command/args, or bundled binary contents on existing servers must be held.
+  it('holds changes to existing servers and requires fresh consent if the binary changes', async () => {
     const { h, id } = await installed()
     const baseFiles = packageFiles()
 
@@ -1077,7 +1323,7 @@ describe('updating a plugin', () => {
     })
 
     // TOCTOU: upstream mutates bundled executable before user clicks Apply.
-    next(h, '1.1.0-tampered', {
+    next(h, '1.1.1-revised', {
       ...baseFiles,
       'bin/server': '#!/bin/sh\necho tampered\n',
       'mcp.json': JSON.stringify(envMcp),
@@ -1086,12 +1332,12 @@ describe('updating a plugin', () => {
     const reheld = await h.plugins.view(id)
     expect(reheld.revision).toBe('1.0.0')
     expect(reheld.held).toMatchObject({
-      revision: '1.1.0-tampered',
+      revision: '1.1.1-revised',
       servers: [{ name: 'local', type: 'stdio', change: 'changed' }],
     })
     // Once approved for the exact shown revision & digest, applyUpdate succeeds.
     const approved = await h.plugins.applyUpdate(id)
-    expect(approved).toMatchObject({ revision: '1.1.0-tampered', held: null })
+    expect(approved).toMatchObject({ revision: '1.1.1-revised', held: null })
 
     // Mutate HTTP server headers while keeping URL identical.
     const hdrMcp = JSON.parse(baseFiles['mcp.json']!) as {
@@ -1108,7 +1354,7 @@ describe('updating a plugin', () => {
     })
     const [heldHdr] = await h.plugins.checkUpdates()
     expect(heldHdr).toMatchObject({
-      revision: '1.1.0-tampered',
+      revision: '1.1.1-revised',
       held: {
         revision: '1.2.0',
         servers: expect.arrayContaining([
@@ -1165,10 +1411,14 @@ describe('updating a plugin', () => {
     const persisted = h.saved()
     delete persisted.plugins[id]!.accessDigests
     const reloadedHost = await host(persisted)
-    reloadedHost.market.version = '1.2.0'
-    reloadedHost.market.files = packageFiles(
-      { 'bin/server': '#!/bin/sh\necho changed-legacy\n' },
-      { native: { platforms: ['darwin', 'win32'] } },
+    reloadedHost.market.indexVersion = h.market.indexVersion
+    next(
+      reloadedHost,
+      '1.2.0',
+      packageFiles(
+        { 'bin/server': '#!/bin/sh\necho changed-legacy\n' },
+        { native: { platforms: ['darwin', 'win32'] } },
+      ),
     )
     const [heldLegacy] = await reloadedHost.plugins.checkUpdates()
     expect(heldLegacy).toMatchObject({
@@ -1211,7 +1461,7 @@ describe('updating a plugin', () => {
     expect(applied).toMatchObject({
       revision: '1.1.0',
       held: null,
-      previous: { revision: '1.0.0' },
+      previous: null,
     })
     expect(applied.contents.permissions).toEqual(['tools', 'sessions.content'])
     expect(h.settings.skills[0]).toMatchObject({ description: 'Better.' })
@@ -1269,7 +1519,7 @@ describe('updating a plugin', () => {
       revision: '1.1.2',
       held: null,
       availableUpdate: null,
-      previous: { revision: '1.0.0' },
+      previous: null,
     })
   })
 
@@ -2008,6 +2258,7 @@ describe("a plugin's tools, settings and storage", () => {
       const beforeWasOn = [...h.saved().plugins[installed.id]!.wasOn]
 
       // Offer v1.1 removing all skills/servers and adding a workflow whose install throws EIO once.
+      h.market.indexVersion++
       h.market.version = '1.1.0'
       h.market.files = v2Files
       const realInstall = h.library.installPlugin.bind(h.library)
@@ -2310,23 +2561,17 @@ describe("a plugin's tools, settings and storage", () => {
       },
     })
     try {
-      const plan = await h.plugins.inspect(fromMarket)
-      const installed = await h.plugins.install(plan.token)
-      const v1Dir = h.saved().plugins[installed.id]!.dir
-
-      // Update to 2.0.0 so 1.0.0 is kept in `previous`.
-      h.market.version = '2.0.0'
-      h.market.files = packageFiles({
-        'plugin.json': JSON.stringify({
-          $schema: SCHEMA,
-          name: 'review-kit',
-          version: '2.0.0',
-          extensions: { 'sh.kettu': { format: 1 } },
-        }),
-      })
-      await h.plugins.checkUpdates(installed.id)
-      const v2Dir = h.saved().plugins[installed.id]!.dir
-      expect(v2Dir).not.toBe(v1Dir)
+      // Simulate a previous GitHub revision cached before restart.
+      const { plugin: installed } = await installFolder(h)
+      const record = (await h.plugins.load()).plugins[installed.id]!
+      record.source = { kind: 'github', url: 'https://github.com/example/review-kit' }
+      record.development = false
+      const v1Dir = record.dir
+      const v2Dir = 'v-123456789abc'
+      await writeTree(path.join(h.plugins.folderOf(installed.id), v2Dir), packageFiles())
+      record.previous = { dir: v1Dir, revision: '1.0.0', version: '1.0.0' }
+      record.dir = v2Dir
+      record.revision = '2.0.0'
 
       // Lock the v2 folder and roll back to v1: rollBack must still succeed.
       lockedDir = path.join(h.plugins.folderOf(installed.id), v2Dir)
@@ -2369,24 +2614,13 @@ describe("a plugin's tools, settings and storage", () => {
       },
     })
     try {
-      // 1. Update with keep=true (v1 -> v2 -> v3): removing stale v1 fails, update still succeeds.
+      // Marketplace updates retire the previous package immediately.
       const plan = await h.plugins.inspect(fromMarket)
       const installed = await h.plugins.install(plan.token)
       const v1Dir = h.saved().plugins[installed.id]!.dir
 
-      h.market.version = '2.0.0'
-      h.market.files = packageFiles({
-        'plugin.json': JSON.stringify({
-          $schema: SCHEMA,
-          name: 'review-kit',
-          version: '2.0.0',
-          extensions: { 'sh.kettu': { format: 1 } },
-        }),
-      })
-      await h.plugins.checkUpdates(installed.id)
-      const v2Dir = h.saved().plugins[installed.id]!.dir
-
       lockedDirs = new Set([path.resolve(path.join(h.plugins.folderOf(installed.id), v1Dir))])
+      h.market.indexVersion++
       h.market.version = '3.0.0'
       h.market.files = packageFiles({
         'plugin.json': JSON.stringify({
@@ -2401,15 +2635,14 @@ describe("a plugin's tools, settings and storage", () => {
       const v3Dir = h.saved().plugins[installed.id]!.dir
       expect(afterV3.revision).toBe('3.0.0')
       expect(afterV3.updateError).toBeNull()
-      expect(afterV3.previous?.revision).toBe('2.0.0')
+      expect(afterV3.previous).toBeNull()
       expect(h.saved().pendingRemovals).toEqual([`${installed.id}/${v1Dir}`])
       expect(warnings.some((msg) => msg.includes(v1Dir))).toBe(true)
 
-      // Once unlocked, retry removes only stale v1 and leaves active v3 and rollback v2 intact.
+      // Once unlocked, retry removes only the stale version.
       lockedDirs.clear()
       await h.plugins.cleanupPendingRemovals()
       expect(existsSync(path.join(h.plugins.folderOf(installed.id), v1Dir))).toBe(false)
-      expect(existsSync(path.join(h.plugins.folderOf(installed.id), v2Dir))).toBe(true)
       expect(existsSync(path.join(h.plugins.folderOf(installed.id), v3Dir))).toBe(true)
       expect(h.saved().pendingRemovals).toBeUndefined()
 

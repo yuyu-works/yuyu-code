@@ -6,13 +6,13 @@
 // and read from there. A script, its permissions and the views are kept and never run here: the
 // plugin host runs a script, from what `scripts` lists.
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, type KeyObject } from 'node:crypto'
 import { lstat, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import compare from 'semver/functions/compare'
 import { isAgentId, type AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
-import { compareVersions, VERSION, type MarketListing } from '@shared/market-publish'
 import { keepOwnAgents } from '@shared/left-out-values'
 import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -75,7 +75,7 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { pathKey } from '../paths'
-import { modeOf, type DownloadedFile } from '../marketplace/community'
+import { modeOf } from '../marketplace/community'
 import {
   branchHead,
   downloadTarball,
@@ -87,6 +87,16 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
+import {
+  MARKET_PUBLIC_KEY,
+  isRelease,
+  verifyEvidence,
+  rememberRelease,
+  verifyDownload,
+  verifyManifest,
+  type MarketDownload,
+  type ReviewedRelease,
+} from './market-review'
 import { packagePath, refusal, type PluginAppVersion } from './manifest'
 import { serverSpec, type PortableServer } from './mcp'
 import {
@@ -216,10 +226,8 @@ export interface PluginsDeps {
     changed(): void
   }
   /** A plugin listing of the Kettu Marketplace, its current version downloaded and checked. */
-  kettu(
-    id: string,
-    publishedVersion?: string,
-  ): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
+  kettu(id: string, publishedVersion?: string): Promise<MarketDownload>
+  marketPublicKey?: KeyObject
   listing(id: string): Promise<CommunityListing>
   /** Counts an install or update of a listing's version. */
   count?(id: string, version: string, reason: 'install' | 'update'): void
@@ -285,6 +293,7 @@ export interface InstalledTool extends PluginTool {
 
 /** A source's package as fetched: nothing of it is written or has run. */
 interface Fetched {
+  release?: ReviewedRelease
   pkg: PluginPackage
   revision: string | null
   origin: string | null
@@ -1128,15 +1137,15 @@ export class PluginsService {
   }
 
   /**
-   * Reads a source's package and says what it holds and would run. Fetching it is all that
-   * happens: nothing is written into the host's data and nothing of it runs.
+   * Reads a package without installing or running it. Marketplace reads advance the trusted index.
    */
   async inspect(input: PluginSource, platformAware = false): Promise<PluginPlan> {
     const source = { ...input }
     const file = await this.load()
     const id = pluginId(source, this.platform)
     const before = file.plugins[id]
-    const fetched = await this.fetch(source, true, platformAware && !before)
+    const inspect = () => this.fetch(source, true, platformAware && !before)
+    const fetched = source.kind === 'kettu' ? await this.queued(inspect) : await inspect()
     const issues = this.platformIssues(fetched.pkg.contents)
     if (fetched.pkg.contents.platform && !platformAware) {
       issues.push('Update this client to review platform 2 permissions.')
@@ -1483,6 +1492,14 @@ export class PluginsService {
       let fetched: Fetched
       try {
         fetched = await this.fetch(source)
+        if (
+          source.kind === 'kettu' &&
+          (item.origin !== fetched.origin ||
+            !isRelease(item.revision) ||
+            !isRelease(fetched.revision) ||
+            compare(fetched.revision, item.revision) < 0)
+        )
+          throw refusal('Marketplace sync source or revision changed')
       } catch (error) {
         const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
         this.deps.log('warn', message)
@@ -1618,7 +1635,17 @@ export class PluginsService {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
       const fetched = await this.fetch(record.source)
-      if (reviewPackageChange(record.source, record.contents, fetched.pkg.contents)) {
+      const added = addedAccess(record.contents, fetched.pkg.contents, {
+        before: await this.baselineAccessDigests(record),
+        after: computePackageAccessDigests(fetched.pkg),
+      })
+      if (
+        added.script ||
+        added.permissions.length ||
+        added.servers.length ||
+        added.native ||
+        reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
+      ) {
         throw new HostError(
           'conflict',
           'Review and reinstall this folder to approve the new package.',
@@ -1688,7 +1715,8 @@ export class PluginsService {
       const file = await this.load()
       const record = await this.record(id)
       const { previous } = record
-      if (!previous) throw new HostError('conflict', t('plugins.noPrevious'))
+      if (!previous || record.source.kind === 'kettu')
+        throw new HostError('conflict', t('plugins.noPrevious'))
       const dir = this.packageDir({ id, dir: previous.dir })
       const pkg = readPackage(await readPackageFolder(dir), this.deps.appVersion)
       const left = { dir: record.dir, revision: record.revision }
@@ -1844,6 +1872,18 @@ export class PluginsService {
     before: PluginRecord | undefined,
     keep: boolean,
   ): Promise<PluginRecord> {
+    if (source.kind === 'kettu') {
+      const { release, pkg } = fetched
+      if (
+        !release ||
+        release.listing.id !== source.id ||
+        release.listing.version !== fetched.revision
+      )
+        throw refusal('Marketplace package changed')
+      verifyEvidence(this.deps.marketPublicKey ?? MARKET_PUBLIC_KEY, release, pkg.files)
+      verifyManifest(release, pkg.manifest)
+      await rememberRelease(this.deps.userDataPath, release, before, true)
+    }
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
     if (!before && file.pendingRemovals?.includes(id)) {
@@ -1904,7 +1944,7 @@ export class PluginsService {
       ? { dir: was.dir, version: was.contents.version, revision: record.revision }
       : null
     const stale = record.previous?.dir
-    record.previous = keep && old ? old : null
+    record.previous = keep && source.kind !== 'kettu' && old ? old : null
     record.revision = fetched.revision
     record.origin = fetched.origin
     record.held = null
@@ -2138,23 +2178,35 @@ export class PluginsService {
       }
     }
     if (source.kind === 'kettu') {
-      const read = (listing: MarketListing, files: DownloadedFile[]): Fetched => {
+      const key = this.deps.marketPublicKey ?? MARKET_PUBLIC_KEY
+      const before = (await this.load()).plugins[pluginId(source, this.platform)]
+      const read = async (
+        release: ReviewedRelease,
+        files: MarketDownload['files'],
+      ): Promise<Fetched> => {
         const copied = files.map((file) => ({
           ...file,
           data: Buffer.from(file.data),
           mode: modeOf(file.data),
         }))
+        await rememberRelease(this.deps.userDataPath, release, before, false)
+        const pkg = readPackage(copied, this.deps.appVersion, preview)
+        verifyManifest(release, pkg.manifest)
+        const { listing } = release
         return {
-          pkg: readPackage(copied, this.deps.appVersion, preview),
+          pkg,
+          release,
           revision: listing.version,
-          origin: `@${listing.handle}/${listing.slug}`,
+          origin: '@' + listing.handle + '/' + listing.slug,
         }
       }
-      const { listing, files } = await this.deps.kettu(source.id)
+      const download = await this.deps.kettu(source.id)
+      const current = verifyDownload(key, source.id, download)
+      const { listing } = current
       let latest: Fetched | undefined
       let refused: unknown
       try {
-        latest = read(listing, files)
+        latest = await read(current, download.files)
       } catch (error) {
         if (!chooseCompatible || !incompatible(error)) throw error
         refused = error
@@ -2163,15 +2215,15 @@ export class PluginsService {
       // an installed version or treat a malformed declaration as a compatibility problem.
       if (chooseCompatible && (!latest || this.platformIssues(latest.pkg.contents).length)) {
         const versions = listing.versions
-          .filter((v) => VERSION.test(v) && compareVersions(v, listing.version) < 0)
-          .sort((a, b) => compareVersions(b, a))
+          .filter((v) => compare(v, listing.version) < 0)
+          .sort((a, b) => compare(b, a))
         for (const version of versions) {
           const candidate = await this.deps.kettu(source.id, version)
           if (candidate.listing.version !== version || candidate.listing.id !== listing.id)
             throw refusal('Marketplace version changed')
           let older: Fetched
           try {
-            older = read(candidate.listing, candidate.files)
+            older = await read(verifyDownload(key, source.id, candidate, current), candidate.files)
           } catch (error) {
             // A version this host cannot run is skipped; a broken one stops the search.
             if (incompatible(error)) continue
@@ -2250,9 +2302,10 @@ export class PluginsService {
         servers: [...record.kept.servers],
         workflows: [...record.kept.workflows],
       },
-      previous: record.previous
-        ? { version: record.previous.version, revision: record.previous.revision }
-        : null,
+      previous:
+        record.source.kind !== 'kettu' && record.previous
+          ? { version: record.previous.version, revision: record.previous.revision }
+          : null,
       held: record.held,
       availableUpdate: record.availableUpdate ?? null,
       updateError: record.updateError,
