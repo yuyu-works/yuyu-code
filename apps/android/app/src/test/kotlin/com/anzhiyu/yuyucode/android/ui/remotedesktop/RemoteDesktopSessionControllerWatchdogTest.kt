@@ -256,6 +256,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
                 RemoteDesktopSessionUiState.Phase.Failed("Capture pipeline crashed"),
                 harness.controller.uiState.value.phase,
             )
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
 
             advanceTimeBy(20_000L)
             runCurrent()
@@ -263,6 +264,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
                 RemoteDesktopSessionUiState.Phase.Failed("Capture pipeline crashed"),
                 harness.controller.uiState.value.phase,
             )
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
         }
     }
 

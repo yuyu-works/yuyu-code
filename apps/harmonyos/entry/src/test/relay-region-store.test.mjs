@@ -631,7 +631,10 @@ test('the relay picker and route badges use one official relay in both languages
     readFileSync(new URL('../main/ets/theme/ProvidersThemesStrings.ets', import.meta.url), 'utf8'),
     readFileSync(new URL('../main/ets/theme/HostAdminStrings.ets', import.meta.url), 'utf8'),
   ].join('\n');
-  assert.doesNotMatch(tables, /Official Yuyu Code relay|官方鱼鱼 Code/);
+  assert.doesNotMatch(
+    tables,
+    /Official Yuyu Code relay|Yuyu Code Relay|官方鱼鱼 Code|鱼鱼 Code 官方中继/,
+  );
   assert.match(tables, /raOfficialRelayTitle: 'Official relay'/);
   assert.match(tables, /connOfficialAccountNeeded: 'Official relay'/);
   assert.match(tables, /connPickerAutoNote: '自动选择延迟最低的官方中继节点'/);
@@ -639,6 +642,10 @@ test('the relay picker and route badges use one official relay in both languages
   assert.match(tables, /remoteOfficialRelay: '官方中继'/);
   assert.match(tables, /hostRelayOfficial: 'Official relay'/);
   assert.match(tables, /hostRelayOfficial: '官方中继'/);
+  assert.match(tables, /make sure the official relay or your own relay is enabled/);
+  assert.match(tables, /在该电脑开启官方中继或自建中继/);
+  assert.match(tables, /Even when using the official relay, traffic is opaque ciphertext/);
+  assert.match(tables, /即使经过官方中继也只是密文转发/);
 });
 
 test('relay copy including release history omits paid and community relay offers', () => {

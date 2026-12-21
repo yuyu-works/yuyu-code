@@ -404,7 +404,7 @@ describe('a transfer whose connection is lost', () => {
       beforePullWrite: async (sentBytes) => {
         if (cut || sentBytes < 200 * KB) return true
         // Hold remaining chunks until part of the file is flushed to disk so the first attempt
-        // cannot finish before TransferJobs' throttled progress callback cuts the link.
+        // cannot finish before the link drops, instead of racing TransferJobs' progress throttle.
         await vi.waitFor(
           async () => {
             const [part] = await parts(localDir)

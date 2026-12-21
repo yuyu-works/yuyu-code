@@ -806,8 +806,7 @@ internal class RemoteDesktopSessionController(
                         session.close()
                         pingJob?.cancel()
                         pingJob = null
-                        watchdogJob?.cancel()
-                        watchdogJob = null
+                        cancelFirstFrameWatchdog()
 
                         val retryable = isRetryableTransientError(event.error)
                         if (pausedByLifecycle && retryable) {

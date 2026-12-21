@@ -85,7 +85,7 @@ import {
   type MapperOutput,
 } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
-import { isDelegatedTraeEdit } from '../trae-access'
+import { isTraeEdit, requestTraeEdit } from '../trae-access'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -677,32 +677,26 @@ export class AcpV2Connection implements AgentConnection {
           terminals: this.terminals,
           echoedUserMessages: run.echoedUserMessages,
         })
-        const fullAccess = this.isSessionFullAccess(ctx.params.sessionId, target)
         const subject = ctx.params.subject
-        if (
-          fullAccess ||
-          (subject &&
-            RequestPermissionSubject.isToolCall(subject) &&
-            isDelegatedTraeEdit(this.hooks.agentId, target, subject.toolCall.kind))
-        ) {
+        const traeEdit =
+          subject &&
+          RequestPermissionSubject.isToolCall(subject) &&
+          isTraeEdit(this.hooks.agentId, subject.toolCall.kind)
+        const request = {
+          toolCallId: mapped.toolCallId,
+          toolEntryId: mapped.entryId,
+          output: mapped.output,
+          options: mapped.options,
+          ...(mapped.reason ? { reason: mapped.reason } : {}),
+        }
+        if (!traeEdit && this.isSessionFullAccess(ctx.params.sessionId, target)) {
           const allowOption =
             mapped.options.find((option) => option.kind === 'allow_once') ??
-            (fullAccess
-              ? mapped.options.find((option) => option.kind === 'allow_always')
-              : undefined)
+            mapped.options.find((option) => option.kind === 'allow_always')
           if (allowOption) {
             // Respect PLUG-7: permission plugins may still deny before auto-allowing.
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-              const denied = await target.checkPermissionPlugin(
-                {
-                  toolCallId: mapped.toolCallId,
-                  toolEntryId: mapped.entryId,
-                  output: mapped.output,
-                  options: mapped.options,
-                  ...(mapped.reason ? { reason: mapped.reason } : {}),
-                },
-                ctx.signal,
-              )
+              const denied = await target.checkPermissionPlugin(request, ctx.signal)
               if (denied !== null) {
                 const picked = optionAnswer(denied)
                 return picked === 'cancelled'
@@ -715,16 +709,14 @@ export class AcpV2Connection implements AgentConnection {
         }
         let answer: PermissionAnswer
         try {
-          answer = await target.requestPermission(
-            {
-              toolCallId: mapped.toolCallId,
-              toolEntryId: mapped.entryId,
-              output: mapped.output,
-              options: mapped.options,
-              ...(mapped.reason ? { reason: mapped.reason } : {}),
-            },
-            ctx.signal,
-          )
+          answer = traeEdit
+            ? await requestTraeEdit(
+                target,
+                request,
+                ctx.signal,
+                () => this.targets.get(ctx.params.sessionId) === target,
+              )
+            : await target.requestPermission(request, ctx.signal)
         } catch {
           return { outcome: { outcome: 'cancelled' as const } }
         }
