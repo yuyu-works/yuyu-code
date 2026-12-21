@@ -596,4 +596,146 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     expect(res.handoff?.toBotId).toBe(specialist.id)
     expect(res.rememberedMemoryId).toBeNull()
   })
+
+  it('preserves the original running request and retryability when destination rejects on maxDaily', async () => {
+    const personal = await manager.create({
+      name: 'Personal',
+      handle: 'personal',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const limitedBot = await manager.create({
+      name: 'Daily Capped Bot',
+      handle: 'capped',
+      agentId: 'claude-code',
+      limits: { maxConcurrent: 2, maxDaily: 1 },
+    })
+    const fallbackBot = await manager.create({
+      name: 'Fallback Bot',
+      handle: 'fallback',
+      agentId: 'claude-code',
+    })
+
+    // Consume limitedBot's single daily slot.
+    await manager.dispatch({
+      botId: limitedBot.id,
+      targetHostId: null,
+      projectPath: '',
+      workspace: true,
+      title: 'Already Ran Today',
+      prompt: 'Count toward daily limit.',
+      source: { kind: 'main' },
+    })
+
+    const running = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Keep Running On Reject',
+      prompt: 'Do not cancel me when destination rejects.',
+      source: { kind: 'main' },
+    })
+    stopSessionSpy.mockClear()
+
+    await expect(
+      manager.reassign({
+        requestId: running.id,
+        target: { kind: 'bot', botId: limitedBot.id },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+
+    expect(stopSessionSpy).not.toHaveBeenCalled()
+    const afterReject = (await manager.list()).requests.find((r) => r.id === running.id)
+    expect(afterReject?.status).toBe('running')
+    expect(afterReject?.reassignedTo).toBeUndefined()
+    expect(afterReject?.supersededBy).toBeUndefined()
+
+    // The untouched running request remains reassignable to a valid destination.
+    const retried = await manager.reassign({
+      requestId: running.id,
+      target: { kind: 'bot', botId: fallbackBot.id },
+    })
+    expect(retried.handoff?.toBotId).toBe(fallbackBot.id)
+  })
+
+  it('serializes concurrent bots.reassign calls for the same request so only one replacement starts', async () => {
+    const personal = await manager.create({
+      name: 'Personal',
+      handle: 'personal',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const botA = await manager.create({
+      name: 'Bot A',
+      handle: 'bot-a',
+      agentId: 'claude-code',
+    })
+    const botB = await manager.create({
+      name: 'Bot B',
+      handle: 'bot-b',
+      agentId: 'claude-code',
+    })
+
+    const main = await manager.sendMain({ botId: personal.id, text: 'Start task' })
+    const running = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Concurrent Target',
+      prompt: 'Run only once.',
+      source: { kind: 'main', sessionId: main.sessionId },
+    })
+
+    const outcomes = await Promise.allSettled([
+      manager.reassign({
+        requestId: running.id,
+        target: { kind: 'bot', botId: botA.id },
+      }),
+      manager.reassign({
+        requestId: running.id,
+        target: { kind: 'bot', botId: botB.id },
+      }),
+    ])
+
+    const fulfilled = outcomes.filter((o) => o.status === 'fulfilled')
+    const rejected = outcomes.filter((o) => o.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ code: 'conflict' })
+
+    const activeReplacements = (await manager.list()).requests.filter(
+      (r) => r.id !== running.id && r.status === 'running',
+    )
+    expect(activeReplacements).toHaveLength(1)
+
+    // Also serialize concurrent calls where one passes handoffId and the other passes its linked requestId.
+    const winnerHandoff = (
+      fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<BotManager['reassign']>>>
+    ).value.handoff!
+    const linkedReq = (await manager.list()).requests.find(
+      (r) => r.source.kind === 'handoff' && r.source.handoffId === winnerHandoff.id,
+    )!
+    const thirdBot = await manager.create({
+      name: 'Bot C',
+      handle: 'bot-c',
+      agentId: 'claude-code',
+    })
+    const fourthBot = await manager.create({
+      name: 'Bot D',
+      handle: 'bot-d',
+      agentId: 'claude-code',
+    })
+    const handoffRace = await Promise.allSettled([
+      manager.reassign({
+        handoffId: winnerHandoff.id,
+        target: { kind: 'bot', botId: thirdBot.id },
+      }),
+      manager.reassign({
+        requestId: linkedReq.id,
+        target: { kind: 'bot', botId: fourthBot.id },
+      }),
+    ])
+    expect(handoffRace.filter((o) => o.status === 'fulfilled')).toHaveLength(1)
+    expect(handoffRace.filter((o) => o.status === 'rejected')).toHaveLength(1)
+  })
 })

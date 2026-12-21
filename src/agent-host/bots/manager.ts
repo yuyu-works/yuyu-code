@@ -1632,6 +1632,8 @@ export class BotManager {
   private handoffHistory: BotHandoffView[] = []
   /** Bounded in-memory prompts of settled handoffs so users can reassign recently ended handoffs. */
   private readonly endedHandoffPrompts = new Map<string, string>()
+  /** Per-source serialization locks preventing concurrent bots.reassign calls from double-running. */
+  private readonly reassignLocks = new Map<string, Promise<void>>()
   /** FIFO main-conversation turn slots per Bot for attributing dispatches and replies. */
   private readonly mainTurnQueues = new WatchedMap<string, MainTurnSlot[]>(() =>
     this.saveRuntimeSoon(),
@@ -4997,8 +4999,9 @@ export class BotManager {
 
   /**
    * Reassigns an existing Bot work request or handoff to another persistent Bot or to the
-   * originating Bot's own work session. Validates the destination and its grants before cancelling
-   * any active work so a rejected call never interrupts the running job.
+   * originating Bot's own work session. Serializes concurrent reassignments per source and starts
+   * the replacement before cancelling the superseded job so rejected calls leave the original work
+   * intact and retryable.
    */
   async reassign(params: BotReassignParams): Promise<BotReassignResult> {
     await this.load()
@@ -5007,7 +5010,42 @@ export class BotManager {
     if (Number(hasRequest) + Number(hasHandoff) !== 1) {
       throw invalidParams('Provide exactly one of requestId or handoffId.')
     }
+    const lockKey = this.reassignLockKey(params)
+    return this.withReassignLock(lockKey, () => this.runReassign(params))
+  }
 
+  private reassignLockKey(params: BotReassignParams): string {
+    if (params.handoffId !== undefined) return `handoff:${params.handoffId}`
+    const req = params.requestId !== undefined ? this.requests.get(params.requestId) : undefined
+    if (req?.source.kind === 'handoff' && req.source.handoffId) {
+      const linked =
+        this.handoffs.get(req.source.handoffId) ??
+        this.handoffHistory.find((item) => item.id === req.source.handoffId)
+      if (linked) return `handoff:${linked.id}`
+    }
+    return `request:${params.requestId ?? ''}`
+  }
+
+  private async withReassignLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prior = this.reassignLocks.get(key)
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = (prior ?? Promise.resolve()).then(() => current)
+    this.reassignLocks.set(key, tail)
+    if (prior) await prior
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.reassignLocks.get(key) === tail) {
+        this.reassignLocks.delete(key)
+      }
+    }
+  }
+
+  private async runReassign(params: BotReassignParams): Promise<BotReassignResult> {
     // If reassigning a work request created to serve a handoff, resolve it through that handoff so
     // the originating session and handoff ledger stay consistent.
     let resolvedRequestId = params.requestId
@@ -5102,7 +5140,8 @@ export class BotManager {
       at: now,
     }
 
-    // Validate the destination BEFORE stopping any active job so failures stay atomic.
+    // Validate destination admission and start the replacement BEFORE stopping the superseded job
+    // so any admission or launch failure leaves the original job running and retryable.
     if (target.kind === 'bot') {
       const targetBot = this.bots.get(target.botId)
       if (!targetBot) throw notFound(`Bot ${target.botId} not found`)
@@ -5124,7 +5163,25 @@ export class BotManager {
       if (sourceRequest && sourceRequest.botId === targetBot.id && !sourceRequest.handedOff) {
         throw new HostError('conflict', `This job is already owned by "${targetBot.name}".`)
       }
+      if (
+        targetBot.limits.maxDaily !== null &&
+        this.todayCount(targetBot.id, now) >= targetBot.limits.maxDaily
+      ) {
+        throw new HostError(
+          'conflict',
+          `Bot "${targetBot.name}" reached its daily dispatch limit (${targetBot.limits.maxDaily}).`,
+        )
+      }
       this.assertQueueRoom(targetBot)
+      const targetModel = this.modelFor(targetBot, targetBot.agentId, undefined)
+      await this.assertUnattendedPlanQuota(
+        targetBot,
+        targetBot.agentId,
+        targetModel,
+        { kind: 'handoff', sessionId: sourceSessionId ?? '' },
+        false,
+        undefined,
+      )
       if (!sourceSessionId) {
         if (!originBotId) {
           throw invalidParams('Cannot resolve the originating session for this reassignment.')
@@ -5137,19 +5194,6 @@ export class BotManager {
         : callerLevelOfRank(this.safeStarterRank(sourceSessionId))
       const chain =
         fromBotId && fromBotId !== targetBot.id ? [fromBotId, targetBot.id] : [targetBot.id]
-
-      const newRefPlaceholder: BotReassignRef = {
-        kind: 'bot',
-        botId: targetBot.id,
-        botName: targetBot.name,
-        at: now,
-      }
-      const linkedRequests = await this.stopSupersededForReassign({
-        sourceRequest,
-        liveHandoff,
-        endedHandoff,
-        reassignedTo: newRefPlaceholder,
-      })
 
       const started = await this.handoffToWork(
         targetBot,
@@ -5166,10 +5210,19 @@ export class BotManager {
       )
       const createdHandoff = started.handoffId ? this.handoffs.get(started.handoffId) : undefined
       const finalTargetRef: BotReassignRef = {
-        ...newRefPlaceholder,
+        kind: 'bot',
+        botId: targetBot.id,
+        botName: targetBot.name,
+        at: now,
         ...(started.handoffId ? { handoffId: started.handoffId } : {}),
         ...(started.requestId ? { requestId: started.requestId } : {}),
       }
+      const linkedRequests = await this.stopSupersededForReassign({
+        sourceRequest,
+        liveHandoff,
+        endedHandoff,
+        reassignedTo: finalTargetRef,
+      })
       await this.recordReassignedToLink({
         sourceRequest,
         linkedRequests,
@@ -5233,7 +5286,7 @@ export class BotManager {
       }
     }
     if (!useWorkspace) {
-      // Pre-validate project authorization strictly via existing Bot grants before cancelling.
+      // Pre-validate project authorization strictly via existing Bot grants before dispatching.
       const allTargets = await this.discoverAllTargets()
       const temporary = this.getTemporaryGrants(selfBot.id, sourceSessionId)
       const authorized = await this.authorizeTarget(
@@ -5245,19 +5298,6 @@ export class BotManager {
       )
       if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
     }
-
-    const newRefPlaceholder: BotReassignRef = {
-      kind: 'self',
-      botId: selfBot.id,
-      botName: selfBot.name,
-      at: now,
-    }
-    const linkedRequests = await this.stopSupersededForReassign({
-      sourceRequest,
-      liveHandoff,
-      endedHandoff,
-      reassignedTo: newRefPlaceholder,
-    })
 
     const createdRequest = await this.dispatch({
       botId: selfBot.id,
@@ -5271,14 +5311,30 @@ export class BotManager {
         ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
       },
     })
+    if (BOT_TERMINAL_STATUSES.has(createdRequest.status)) {
+      const message = cleanText(createdRequest.error) ?? 'The replacement work did not start.'
+      throw new HostError('conflict', `${selfBot.name} could not start the work: ${message}`, {
+        reason: 'bot_start_failed',
+        params: { bot: selfBot.name },
+      })
+    }
     createdRequest.reassignedFrom = fromRef
     await this.persistRequests()
     this.emitRequest(createdRequest)
 
     const finalTargetRef: BotReassignRef = {
-      ...newRefPlaceholder,
+      kind: 'self',
+      botId: selfBot.id,
+      botName: selfBot.name,
+      at: now,
       requestId: createdRequest.id,
     }
+    const linkedRequests = await this.stopSupersededForReassign({
+      sourceRequest,
+      liveHandoff,
+      endedHandoff,
+      reassignedTo: finalTargetRef,
+    })
     await this.recordReassignedToLink({
       sourceRequest,
       linkedRequests,
