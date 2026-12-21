@@ -33,12 +33,13 @@ public struct RemoteDesktopWatchdogClock: Sendable {
 
 /// Pure, clock-agnostic state machine for the Remote Desktop first-frame watchdog.
 ///
-/// Matches the cross-platform schedule (`1.5 s` and `4.0 s` keyframe recovery nudges, then a
-/// `15.0 s` `frame_timeout` deadline) while remaining deterministic under virtual time.
+/// Matches the cross-platform schedule (`1.5 s` and `4.0 s` on-time keyframe recovery nudges,
+/// then a `15.0 s` `frame_timeout` deadline) using relative step waits (`1.5 s`, `+2.5 s`,
+/// `+11.0 s`) so a delayed wake never collapses two keyframe retries or skips straight to timeout.
 public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
   /// How long a stream the host called ready may render no picture before ending (`15 s`).
   public static let defaultTimeout: Duration = .seconds(15)
-  /// Offsets from arming at which keyframe recovery is requested (`1.5 s`, `4.0 s`).
+  /// On-time offsets from arming at which keyframe recovery is requested (`1.5 s`, `4.0 s`).
   public static let defaultKeyframeRetryOffsets: [Duration] = [
     .milliseconds(1500),
     .milliseconds(4000),
@@ -46,7 +47,7 @@ public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
 
   public enum Phase: Equatable, Sendable {
     case idle
-    case armed(viewerId: String, generation: Int, startedAt: Duration, nextRetryIndex: Int)
+    case armed(viewerId: String, generation: Int, stepDeadline: Duration, nextRetryIndex: Int)
     case satisfied(viewerId: String, generation: Int)
     case timedOut(viewerId: String, generation: Int, reason: RemoteDesktopFirstFrameTimeoutReason)
     case closed
@@ -68,9 +69,13 @@ public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
   ) {
     let safeTimeout = timeout > .zero ? timeout : Self.defaultTimeout
     self.timeout = safeTimeout
-    self.keyframeRetryOffsets = keyframeRetryOffsets
-      .filter { $0 > .zero && $0 < safeTimeout }
-      .sorted()
+    var normalized: [Duration] = []
+    for offset in keyframeRetryOffsets.sorted() where offset > .zero && offset < safeTimeout {
+      if normalized.last != offset {
+        normalized.append(offset)
+      }
+    }
+    self.keyframeRetryOffsets = normalized
   }
 
   public var isArmed: Bool {
@@ -80,11 +85,8 @@ public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
 
   /// Next monotonic deadline while armed, or `nil` when idle, satisfied, timed out, or closed.
   public var nextDeadline: Duration? {
-    guard case .armed(_, _, let startedAt, let nextRetryIndex) = phase else { return nil }
-    if nextRetryIndex < keyframeRetryOffsets.count {
-      return startedAt + keyframeRetryOffsets[nextRetryIndex]
-    }
-    return startedAt + timeout
+    guard case .armed(_, _, let stepDeadline, _) = phase else { return nil }
+    return stepDeadline
   }
 
   /// Remaining delay from `now` until the next deadline, clamped to `.zero`.
@@ -98,7 +100,8 @@ public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
   @discardableResult
   public mutating func arm(viewerId: String, generation: Int, at now: Duration) -> UInt64 {
     activeToken &+= 1
-    phase = .armed(viewerId: viewerId, generation: generation, startedAt: now, nextRetryIndex: 0)
+    let firstDeadline = now + stepDelay(forStepIndex: 0)
+    phase = .armed(viewerId: viewerId, generation: generation, stepDeadline: firstDeadline, nextRetryIndex: 0)
     return activeToken
   }
 
@@ -122,7 +125,8 @@ public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
     phase = .closed
   }
 
-  /// Evaluates all deadlines reached at or before `now` and returns the actions to perform.
+  /// Evaluates the current deadline at `now`, emitting at most one step per wake and scheduling
+  /// the next step relative to `now` so delayed wakes preserve inter-retry and timeout intervals.
   public mutating func poll(
     at now: Duration,
     token: UInt64? = nil,
@@ -130,38 +134,42 @@ public struct RemoteDesktopFirstFrameWatchdogState: Equatable, Sendable {
     canTimeout: Bool = true
   ) -> [Event] {
     if let token, token != activeToken { return [] }
-    guard case .armed(let viewerId, let generation, let startedAt, var nextRetryIndex) = phase else {
+    guard case .armed(let viewerId, let generation, let stepDeadline, let nextRetryIndex) = phase else {
       return []
     }
+    guard now >= stepDeadline else { return [] }
 
-    var events: [Event] = []
-    while nextRetryIndex < keyframeRetryOffsets.count {
-      let retryDeadline = startedAt + keyframeRetryOffsets[nextRetryIndex]
-      guard now >= retryDeadline else { break }
-      nextRetryIndex += 1
-      if canRequestKeyframe {
-        events.append(.requestKeyframe(viewerId: viewerId, generation: generation, attempt: nextRetryIndex))
-      }
-    }
-
-    if nextRetryIndex >= keyframeRetryOffsets.count, now >= startedAt + timeout {
-      activeToken &+= 1
-      if canTimeout {
-        phase = .timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout)
-        events.append(.timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout))
-      } else {
-        phase = .idle
-      }
-    } else {
+    if nextRetryIndex < keyframeRetryOffsets.count {
+      let attempt = nextRetryIndex + 1
+      let nextDeadline = now + stepDelay(forStepIndex: attempt)
       phase = .armed(
         viewerId: viewerId,
         generation: generation,
-        startedAt: startedAt,
-        nextRetryIndex: nextRetryIndex
+        stepDeadline: nextDeadline,
+        nextRetryIndex: attempt
       )
+      if canRequestKeyframe {
+        return [.requestKeyframe(viewerId: viewerId, generation: generation, attempt: attempt)]
+      }
+      return []
     }
 
-    return events
+    activeToken &+= 1
+    if canTimeout {
+      phase = .timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout)
+      return [.timedOut(viewerId: viewerId, generation: generation, reason: .frameTimeout)]
+    }
+    phase = .idle
+    return []
+  }
+
+  private func stepDelay(forStepIndex stepIndex: Int) -> Duration {
+    if stepIndex < keyframeRetryOffsets.count {
+      let previous = stepIndex == 0 ? Duration.zero : keyframeRetryOffsets[stepIndex - 1]
+      return keyframeRetryOffsets[stepIndex] - previous
+    }
+    let lastRetry = keyframeRetryOffsets.last ?? .zero
+    return timeout - lastRetry
   }
 }
 
