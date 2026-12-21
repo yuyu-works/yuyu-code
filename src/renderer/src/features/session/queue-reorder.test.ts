@@ -19,12 +19,16 @@ import {
   computeQueueMoveBeforeId,
   hostConnectionSupportsQueueReorder,
   hostSupportsQueueReorder,
+  queueIdsKey,
+  reconcileActiveDrag,
   reconcileOptimisticQueue,
+  reconcileOptimisticState,
   resolveQueueDropAtPoint,
   resolveQueueDropPlan,
   resolveQueueReorderShortcut,
   runQueueMove,
   type MoveQueuedRpc,
+  type OptimisticQueueState,
 } from './queue-reorder'
 import { QueueStack } from './queue-stack'
 
@@ -368,6 +372,110 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
       'q2',
       'q4',
     ])
+  })
+
+  it('clears optimistic state once the server order changes so returning to an earlier order never resurrects it', () => {
+    const initial = [makePrompt('q1', 'A'), makePrompt('q2', 'B'), makePrompt('q3', 'C')]
+    const movedServer = [makePrompt('q1', 'A'), makePrompt('q3', 'C'), makePrompt('q2', 'B')]
+    let stored: OptimisticQueueState | null = {
+      sessionId: 's1',
+      baseIds: queueIdsKey(initial),
+      order: ['q1', 'q3', 'q2'],
+      token: 1,
+    }
+
+    // While host still reports the pre-move order, optimistic state remains active.
+    stored = reconcileOptimisticState(stored, 's1', queueIdsKey(initial))
+    expect(stored).not.toBeNull()
+    expect(reconcileOptimisticQueue(initial, stored!.order).map((i) => i.id)).toEqual([
+      'q1',
+      'q3',
+      'q2',
+    ])
+
+    // Host confirms and pushes [q1, q3, q2]: stored optimistic state is cleared permanently.
+    stored = reconcileOptimisticState(stored, 's1', queueIdsKey(movedServer))
+    expect(stored).toBeNull()
+
+    // Later, another client moves q3 back to the end ([q1, q2, q3]): old optimistic order stays dead.
+    stored = reconcileOptimisticState(stored, 's1', queueIdsKey(initial))
+    expect(stored).toBeNull()
+    const displayed = stored ? reconcileOptimisticQueue(initial, stored.order) : initial
+    expect(displayed.map((i) => i.id)).toEqual(['q1', 'q2', 'q3'])
+
+    // Switching sessions also permanently clears stored optimistic state.
+    let switched: OptimisticQueueState | null = {
+      sessionId: 's1',
+      baseIds: queueIdsKey(initial),
+      order: ['q3', 'q1', 'q2'],
+      token: 2,
+    }
+    switched = reconcileOptimisticState(switched, 's2', queueIdsKey(initial))
+    expect(switched).toBeNull()
+    expect(reconcileOptimisticState(switched, 's1', queueIdsKey(initial))).toBeNull()
+  })
+
+  it('clears active drag state immediately when the dragged item is removed mid-drag', () => {
+    const initialIds = ['q1', 'q2', 'q3']
+    const initialDrop = resolveQueueDropPlan(initialIds, 'q1', 'q2', 'after')
+    expect(initialDrop).toMatchObject({ itemId: 'q1', beforeItemId: 'q3', targetItemId: 'q2' })
+
+    // q1 is sent/dequeued while dragging; two items still remain so canReorder stays true.
+    const nextIds = ['q2', 'q3']
+    expect(reconcileActiveDrag(nextIds, 'q1', initialDrop)).toEqual({
+      draggingId: null,
+      dropTarget: null,
+    })
+  })
+
+  it('reconciles active drag target when a sibling item is removed mid-drag', () => {
+    // Case 1: removing q2 while dragging q3 after q1 turns the slot into a no-op.
+    const dropAfterQ1 = resolveQueueDropPlan(['q1', 'q2', 'q3'], 'q3', 'q1', 'after')
+    expect(dropAfterQ1).toMatchObject({ itemId: 'q3', beforeItemId: 'q2', targetItemId: 'q1' })
+    expect(reconcileActiveDrag(['q1', 'q3'], 'q3', dropAfterQ1)).toEqual({
+      draggingId: 'q3',
+      dropTarget: null,
+    })
+
+    // Case 2: removing the target sibling q2 itself clears the stale target before re-resolving.
+    const dropAfterQ2 = resolveQueueDropPlan(['q1', 'q2', 'q3', 'q4'], 'q1', 'q2', 'after')
+    expect(dropAfterQ2).toMatchObject({ itemId: 'q1', beforeItemId: 'q3', targetItemId: 'q2' })
+    expect(reconcileActiveDrag(['q1', 'q3', 'q4'], 'q1', dropAfterQ2)).toEqual({
+      draggingId: 'q1',
+      dropTarget: null,
+    })
+  })
+
+  it('recomputes beforeItemId when siblings are reordered mid-drag so drop matches the insertion line', () => {
+    // Dragging q1 right below q2 in [q1, q2, q3, q4] initially targets beforeItemId: 'q3'.
+    const initialDrop = resolveQueueDropPlan(['q1', 'q2', 'q3', 'q4'], 'q1', 'q2', 'after')
+    expect(initialDrop).toEqual({
+      itemId: 'q1',
+      beforeItemId: 'q3',
+      toIndex: 1,
+      targetItemId: 'q2',
+      position: 'after',
+    })
+
+    // Before pointer release, another client moves q3 to the end -> [q1, q2, q4, q3].
+    // The painted line below q2 now corresponds to beforeItemId: 'q4', not stale 'q3'.
+    const reconciled = reconcileActiveDrag(['q1', 'q2', 'q4', 'q3'], 'q1', initialDrop)
+    expect(reconciled).toEqual({
+      draggingId: 'q1',
+      dropTarget: {
+        itemId: 'q1',
+        beforeItemId: 'q4',
+        toIndex: 1,
+        targetItemId: 'q2',
+        position: 'after',
+      },
+    })
+    const applied = applyQueueMove(
+      [makePrompt('q1', 'A'), makePrompt('q2', 'B'), makePrompt('q4', 'D'), makePrompt('q3', 'C')],
+      reconciled.dropTarget!.itemId,
+      reconciled.dropTarget!.beforeItemId,
+    )
+    expect(applied?.queue.map((item) => item.id)).toEqual(['q2', 'q1', 'q4', 'q3'])
   })
 
   it('keeps optimistic order on moved:true, silently reverts without error on moved:false, and surfaces real errors', async () => {

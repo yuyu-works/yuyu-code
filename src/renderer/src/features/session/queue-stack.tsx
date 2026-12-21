@@ -2,6 +2,7 @@ import { appName } from '@renderer/lib/yuyu-name'
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -66,11 +67,15 @@ import { openSessionReport, sessionReportDisplay, useSender } from './entries/se
 import {
   applyQueueMove,
   computeQueueMenuMove,
+  queueIdsKey,
+  reconcileActiveDrag,
   reconcileOptimisticQueue,
+  reconcileOptimisticState,
   resolveQueueDropAtPoint,
   resolveQueueReorderShortcut,
   runQueueMove,
   useHostSupportsQueueReorder,
+  type OptimisticQueueState,
   type QueueDropSlot,
   type QueueReorderAction,
 } from './queue-reorder'
@@ -115,7 +120,8 @@ function sameDropSlot(a: QueueDropSlot | null, b: QueueDropSlot | null): boolean
     a.itemId === b.itemId &&
     a.beforeItemId === b.beforeItemId &&
     a.targetItemId === b.targetItemId &&
-    a.position === b.position
+    a.position === b.position &&
+    a.toIndex === b.toIndex
   )
 }
 
@@ -162,19 +168,12 @@ export function QueueStack({
   const phone = usePhoneWindow()
   const { queue, queuePaused, status } = session
   const sessionId = session.id
-  const serverIds = queue.map((item) => item.id).join('\0')
-  const [optimistic, setOptimistic] = useState<{
-    sessionId: string
-    baseIds: string
-    order: string[]
-    token: number
-  } | null>(null)
+  const serverIds = queueIdsKey(queue)
+  const [optimistic, setOptimistic] = useState<OptimisticQueueState | null>(null)
   const moveToken = useRef(0)
   const [announcement, setAnnouncement] = useState<{ text: string; seq: number } | null>(null)
-  const activeOptimistic =
-    optimistic && optimistic.sessionId === sessionId && optimistic.baseIds === serverIds
-      ? optimistic
-      : null
+  const activeOptimistic = reconcileOptimisticState(optimistic, sessionId, serverIds)
+  if (optimistic !== activeOptimistic) setOptimistic(activeOptimistic)
   const displayQueue = activeOptimistic
     ? reconcileOptimisticQueue(queue, activeOptimistic.order)
     : queue
@@ -494,10 +493,18 @@ function QueueList({
   const [dropTarget, setDropTarget] = useState<QueueDropSlot | null>(null)
   const draggingIdRef = useRef<string | null>(null)
   const dropTargetRef = useRef<QueueDropSlot | null>(null)
-  if (!canReorder && (draggingId !== null || dropTarget !== null)) {
-    setDraggingId(null)
-    setDropTarget(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
+  const queueIds = useMemo(() => queue.map((item) => item.id), [queue])
+  const queueIdsRef = useRef<string[]>(queueIds)
+  const reconciledDrag = canReorder
+    ? reconcileActiveDrag(queueIds, draggingId, dropTarget)
+    : { draggingId: null, dropTarget: null }
+  if (reconciledDrag.draggingId !== draggingId) setDraggingId(reconciledDrag.draggingId)
+  if (!sameDropSlot(reconciledDrag.dropTarget, dropTarget)) {
+    setDropTarget(reconciledDrag.dropTarget)
   }
+  const activeDraggingId = reconciledDrag.draggingId
+  const activeDropTarget = reconciledDrag.dropTarget
   const n = queue.length
   const compact = n > ROOMY_MAX
   const limit = compact
@@ -524,22 +531,6 @@ function QueueList({
 
   const rows = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-qi') ?? [])
 
-  useLayoutEffect(() => {
-    if (!canReorder) {
-      draggingIdRef.current = null
-      dropTargetRef.current = null
-    }
-  }, [canReorder])
-
-  useLayoutEffect(() => {
-    const focusId = pendingFocusId.current
-    if (!focusId) return
-    pendingFocusId.current = null
-    const el = rows().find((node) => node.dataset.queueItemId === focusId)
-    el?.focus({ preventScroll: true })
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [queue])
-
   const setDrop = useCallback((next: QueueDropSlot | null) => {
     if (sameDropSlot(dropTargetRef.current, next)) return
     dropTargetRef.current = next
@@ -552,7 +543,7 @@ function QueueList({
       if (!box) return null
       const rowEls = Array.from(box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]'))
       return resolveQueueDropAtPoint({
-        ids: queue.map((item) => item.id),
+        ids: queueIdsRef.current,
         draggedId: sourceId,
         point,
         listRect: box.getBoundingClientRect(),
@@ -567,16 +558,42 @@ function QueueList({
         }),
       })
     },
-    [queue],
+    [],
   )
+
+  useLayoutEffect(() => {
+    queueIdsRef.current = queueIds
+    if (!activeDraggingId) {
+      draggingIdRef.current = null
+      dropTargetRef.current = null
+      lastPointerRef.current = null
+      return
+    }
+    draggingIdRef.current = activeDraggingId
+    const nextDrop = lastPointerRef.current
+      ? resolveDropAt(activeDraggingId, lastPointerRef.current)
+      : reconcileActiveDrag(queueIds, activeDraggingId, dropTargetRef.current).dropTarget
+    setDrop(nextDrop)
+  }, [activeDraggingId, queueIds, resolveDropAt, setDrop])
+
+  useLayoutEffect(() => {
+    const focusId = pendingFocusId.current
+    if (!focusId) return
+    pendingFocusId.current = null
+    const el = rows().find((node) => node.dataset.queueItemId === focusId)
+    el?.focus({ preventScroll: true })
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [queue])
 
   const handleDragStart = useCallback(
     (event: DragStartEvent) => {
       const id = String(event.operation.source?.id ?? '')
-      if (!id) return
+      if (!id || !queueIdsRef.current.includes(id)) return
+      const point = pointerOf(event)
       draggingIdRef.current = id
+      lastPointerRef.current = point
       setDraggingId(id)
-      setDrop(resolveDropAt(id, pointerOf(event)))
+      setDrop(resolveDropAt(id, point))
     },
     [resolveDropAt, setDrop],
   )
@@ -584,21 +601,29 @@ function QueueList({
   const handleDragMove = useCallback(
     (event: DragMoveEvent) => {
       const id = draggingIdRef.current
-      if (!id) return
-      setDrop(resolveDropAt(id, pointerOf(event)))
+      if (!id || !queueIdsRef.current.includes(id)) return
+      const point = pointerOf(event)
+      lastPointerRef.current = point
+      setDrop(resolveDropAt(id, point))
     },
     [resolveDropAt, setDrop],
   )
 
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
-      const target = dropTargetRef.current
+      const activeId = draggingIdRef.current
+      const rawTarget = dropTargetRef.current
       draggingIdRef.current = null
       dropTargetRef.current = null
+      lastPointerRef.current = null
       setDraggingId(null)
       setDropTarget(null)
-      if (event.canceled || !target) return
-      const nextIndex = onMove(target.itemId, target.beforeItemId)
+      if (event.canceled || !activeId) return
+      // Re-validate the drop slot against the live queue right before committing so the RPC
+      // always matches the current queue and painted insertion line.
+      const validated = reconcileActiveDrag(queueIdsRef.current, activeId, rawTarget).dropTarget
+      if (!validated) return
+      const nextIndex = onMove(validated.itemId, validated.beforeItemId)
       if (nextIndex !== null) setActive(nextIndex)
     },
     [onMove],
@@ -678,7 +703,9 @@ function QueueList({
           ? 'bottom'
           : undefined
 
-  const draggedIndex = draggingId ? queue.findIndex((entry) => entry.id === draggingId) : -1
+  const draggedIndex = activeDraggingId
+    ? queue.findIndex((entry) => entry.id === activeDraggingId)
+    : -1
   const draggedItem = draggedIndex >= 0 ? queue[draggedIndex]! : null
 
   const listBody = (
@@ -686,7 +713,7 @@ function QueueList({
       className="ks-qlist"
       data-compact={compact ? '' : undefined}
       data-reorderable={canReorder ? '' : undefined}
-      data-queue-dragging={draggingId !== null ? '' : undefined}
+      data-queue-dragging={activeDraggingId !== null ? '' : undefined}
     >
       <div
         ref={scroller}
@@ -705,8 +732,10 @@ function QueueList({
             total={n}
             compact={compact}
             canReorder={canReorder}
-            isDragging={draggingId === item.id}
-            dropPosition={dropTarget?.targetItemId === item.id ? dropTarget.position : null}
+            isDragging={activeDraggingId === item.id}
+            dropPosition={
+              activeDropTarget?.targetItemId === item.id ? activeDropTarget.position : null
+            }
             tabbable={i === focused}
             onFocus={() => setActive(i)}
             actions={actions}

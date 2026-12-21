@@ -41,6 +41,64 @@ export type MoveQueuedRpc = (
   params: HostParams<'sessions.moveQueued'>,
 ) => Promise<HostResult<'sessions.moveQueued'>>
 
+export interface OptimisticQueueState {
+  sessionId: string
+  baseIds: string
+  order: string[]
+  token: number
+}
+
+export interface ActiveQueueDragState {
+  draggingId: string | null
+  dropTarget: QueueDropSlot | null
+}
+
+/** Stable sequence key for comparing a queue's item order across server pushes. */
+export function queueIdsKey(queue: readonly { id: string }[]): string {
+  return queue.map((item) => item.id).join('\0')
+}
+
+/**
+ * Reconciles stored optimistic state against the latest `(sessionId, serverIds)`.
+ * Returns `null` once the session changes or the host queue moves off `baseIds`, ensuring an
+ * earlier optimistic reorder cannot resurrect if the queue later returns to that prior order.
+ */
+export function reconcileOptimisticState(
+  optimistic: OptimisticQueueState | null,
+  sessionId: string,
+  serverIds: string,
+): OptimisticQueueState | null {
+  if (!optimistic) return null
+  if (optimistic.sessionId !== sessionId || optimistic.baseIds !== serverIds) return null
+  return optimistic
+}
+
+/**
+ * Reconciles active drag state (`draggingId`, `dropTarget`) against live queue IDs.
+ * Clears drag state immediately if fewer than two items remain or the dragged item was removed,
+ * and otherwise re-resolves `dropTarget` against `ids` so sibling removals or reorders keep
+ * `beforeItemId` aligned with the painted insertion slot (or clear a now-invalid/no-op slot).
+ */
+export function reconcileActiveDrag(
+  ids: readonly string[],
+  draggingId: string | null,
+  dropTarget: QueueDropSlot | null,
+): ActiveQueueDragState {
+  if (!draggingId || ids.length < 2 || !ids.includes(draggingId)) {
+    return { draggingId: null, dropTarget: null }
+  }
+  if (!dropTarget) {
+    return { draggingId, dropTarget: null }
+  }
+  const nextDrop = resolveQueueDropPlan(
+    ids,
+    draggingId,
+    dropTarget.targetItemId,
+    dropTarget.position,
+  )
+  return { draggingId, dropTarget: nextDrop }
+}
+
 /** Whether a single host connection is online and advertises `QUEUE_REORDER_FEATURE`. */
 export function hostConnectionSupportsQueueReorder(
   connection: HostConnection | null | undefined,
@@ -52,8 +110,8 @@ export function hostConnectionSupportsQueueReorder(
 
 /**
  * Whether `hostId` supports `sessions.moveQueued`.
- * Remote hosts and the web client's host check `connection.features`; the desktop app's own local
- * host currently assumes support until local host feature negotiation lands.
+ * Desktop local host (`hostId === null` outside the web client) supports it directly; the web
+ * client checks `useWebHostStore` and remote hosts check `useHostsStore` online `features`.
  */
 export function hostSupportsQueueReorder(
   hostId: string | null,
