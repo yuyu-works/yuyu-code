@@ -188,6 +188,70 @@ test('buildNotificationDeepLinkUri and parseExternalDeepLink round-trip navigati
   assert.equal(parseExternalDeepLink('https://example.com/unrelated'), null);
 });
 
+test('parseExternalDeepLink routes team, invite, org, and project links to team_unsupported without keeping secrets', () => {
+  const inviteUri = 'yuyu://team/invite/01000000-0000-4000-8000-000000000000#tok.secret-v.42.hash';
+  const parsedInvite = parseExternalDeepLink(inviteUri);
+  assert.deepEqual(parsedInvite, { kind: 'team_unsupported', teamTarget: 'invite' });
+  assert.equal(parsedInvite?.rawUri, undefined);
+
+  assert.deepEqual(parseExternalDeepLink('yuyu://team/t-123'), {
+    kind: 'team_unsupported',
+    teamTarget: 'team',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://team#fragment-only'), {
+    kind: 'team_unsupported',
+    teamTarget: 'team',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://team/t-123/project/p-456'), {
+    kind: 'team_unsupported',
+    teamTarget: 'project',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://teams/t-123/projects/p-456'), {
+    kind: 'team_unsupported',
+    teamTarget: 'project',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://project/p-456'), {
+    kind: 'team_unsupported',
+    teamTarget: 'project',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://projects/p-456?view=tasks#frag'), {
+    kind: 'team_unsupported',
+    teamTarget: 'project',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://org/org-1'), {
+    kind: 'team_unsupported',
+    teamTarget: 'team',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://orgs/org-1/projects/p-2'), {
+    kind: 'team_unsupported',
+    teamTarget: 'project',
+  });
+  assert.deepEqual(
+    parseExternalDeepLink('com.anzhiyu.yuyucode.harmonyos://team/invite/abc#tok.v.1.h'),
+    { kind: 'team_unsupported', teamTarget: 'invite' },
+  );
+  assert.deepEqual(
+    parseExternalDeepLink('COM.ANZHIYU.YUYUCODE.HARMONYOS://PROJECT/p-9'),
+    { kind: 'team_unsupported', teamTarget: 'project' },
+  );
+  assert.deepEqual(
+    parseExternalDeepLink('https://code.anzhiyu.com/team/invite#only-token'),
+    { kind: 'team_unsupported', teamTarget: 'invite' },
+  );
+  // Malformed percent-encoding and empty paths never throw.
+  assert.deepEqual(parseExternalDeepLink('yuyu://team/invite/%ZZ#broken'), {
+    kind: 'team_unsupported',
+    teamTarget: 'invite',
+  });
+  assert.deepEqual(parseExternalDeepLink('yuyu://project/'), {
+    kind: 'team_unsupported',
+    teamTarget: 'project',
+  });
+  // Unrelated schemes and paths stay null.
+  assert.equal(parseExternalDeepLink('yuyu://relay#key=abc'), null);
+  assert.equal(parseExternalDeepLink('https://example.com/team/about'), null);
+});
+
 test('resolveAdaptiveLayout and planTierNavigationTransition cover phone, foldable Mate X8, and MatePad Pro 13 tiers', () => {
   // Compact phone / folded Mate X8 outer screen
   const phone = resolveAdaptiveLayout(390, 844);
