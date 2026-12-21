@@ -331,6 +331,34 @@ test('RD node never prepares without consent and never follows changed authoriza
   assert.equal(opened.length, 0);
 });
 
+test('RD node reports an approval timeout after two minutes without an answer', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vectors.now });
+  const { options, log, watched } = await nodeFixture(t);
+  const prompted = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const dial = ClientDataLane.dial(options, {
+    ...rdRequest, consent: () => { prompted.resolve(); return answer.promise; },
+  });
+  await prompted.promise;
+  t.mock.timers.tick(119_999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(watched.size, 1);
+  t.mock.timers.tick(1);
+  await assert.rejects(dial, { relay: 'approval-timeout', nodeName: 'Test node' });
+  assert.equal(watched.size, 0);
+  answer.resolve(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(log, ['grant']);
+});
+
+test('RD node reports a connection failure when dialing fails after approval', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, log } = await nodeFixture(t);
+  options.dialer.dialRdRelay = async () => { throw new Error('offline'); };
+  await assert.rejects(ClientDataLane.dial(options, rdRequest), { relay: 'node-failed', nodeName: 'Test node' });
+  assert.equal(log.at(-1)[0], 'cancel');
+});
+
 test('RD node revocation interrupts outstanding consent, preparation and an active viewer', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
   for (const stage of ['consent', 'prepare', 'live']) {

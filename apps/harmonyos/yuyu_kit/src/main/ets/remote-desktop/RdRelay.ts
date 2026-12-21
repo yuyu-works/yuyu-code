@@ -11,7 +11,7 @@ export const RD_PLUGIN_ID = 'sh.kettu.remote-desktop';
 const reasons = ['signed-out', 'policy', 'unavailable', 'failed', 'forbidden', 'busy', 'account-limit'] as const;
 type Reply = typeof reasons[number];
 export type RdFailure = 'signed-out' | 'host-signed-out' | 'policy' | 'host-policy' | 'unsupported' |
-  'no-node' | 'declined' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
+  'no-node' | 'declined' | 'approval-timeout' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
 
 export interface RdRelayAccess {
   rdAccountCurrent(account: string): boolean;
@@ -145,14 +145,14 @@ export class RdSession {
     if (reason || this.ended || (this.grant && !this.valid(this.grant))) throw new RdDenied(reason ?? 'node-failed');
   }
 
-  private bounded<T>(work: Promise<T>, ms: number): Promise<T> {
+  private bounded<T>(work: Promise<T>, ms: number, timeoutReason: RdFailure = 'node-failed'): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let stop = (): void => {};
       const done = (): void => { clearTimeout(timer); stop(); };
-      const fail = (): void => { done(); reject(new RdDenied(this.failure ?? 'node-failed')); };
-      const timer = setTimeout(fail, ms);
-      stop = this.signal.onCancel(fail);
-      void work.then(value => { done(); resolve(value); }, fail);
+      const fail = (reason: RdFailure): void => { done(); reject(new RdDenied(this.failure ?? reason)); };
+      const timer = setTimeout(() => fail(timeoutReason), ms);
+      stop = this.signal.onCancel(() => fail('node-failed'));
+      void work.then(value => { done(); resolve(value); }, () => fail('node-failed'));
     });
   }
 
@@ -175,7 +175,9 @@ export class RdSession {
     const node = offered.node;
     this.name = localizedRegionName(node.name, node.names, request.language ?? '');
     this.maxStreams = node.maxStreams;
-    if (!request.consent || !await this.bounded(request.consent(this.name), 120000)) throw new RdDenied('declined');
+    if (!request.consent || !await this.bounded(request.consent(this.name), 120000, 'approval-timeout')) {
+      throw new RdDenied('declined');
+    }
     this.check();
     this.active = { regionId: node.id, generation: node.generation, viewerId: request.viewerId };
     const answer = await this.bounded(this.control.prepare(this.active), 31000);
