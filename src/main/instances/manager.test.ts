@@ -14,6 +14,8 @@ import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { Avatars, accountAvatarRequestUrl, avatarRequestUrl } from '../avatars'
 import { BrowserExtensionUpdater } from '../browser/extension-updates'
 import { SiteIcons } from '../browser/site-icons'
+import { ClientNativePluginHost } from '../native-plugins/host'
+import { readRelayFeatures } from '../relay-token'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager } from './manager'
 import { readInstanceCache, writeInstanceCache } from './storage'
@@ -529,6 +531,303 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
 
       // Strict zero-request proof: underlying public transport was NEVER invoked.
       expect(officialSpy).not.toHaveBeenCalled()
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('S1: never returns importedFingerprint for yuyu://server links or rotated certificates (changed-mismatch)', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa',
+      name: 'S1 Corp',
+      accountId: 'acct-s1',
+    })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-s1-'))
+    const manager = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog,
+      managedPolicyPath: join(userDataPath, 'no-managed.json'),
+      originOptions: { allowLoopbackHttp: true },
+    })
+
+    try {
+      // Deep link carrying sha256 must NOT prefill importedFingerprint.
+      const deepProbe = await manager.probeServer(
+        `yuyu://server?origin=${encodeURIComponent(server.origin)}&sha256=${server.certSha256}`,
+      )
+      expect(deepProbe.ok).toBe(true)
+      expect(deepProbe.importedFingerprint).toBeNull()
+
+      // Trust initial certificate normally.
+      const added = await manager.trustAndAddServer({
+        origin: server.origin,
+        instanceId: server.instanceId,
+        expectedSha256: server.certSha256,
+        activate: true,
+      })
+      expect(added.ok).toBe(true)
+
+      // Rotate certificate -> even JSON setup text with the new fingerprint must NOT auto-fill on changed-mismatch.
+      const rotatedSha = await server.rotateCert()
+      const rotatedProbe = await manager.probeServer(
+        JSON.stringify({ origin: server.origin, sha256: rotatedSha }),
+      )
+      expect(rotatedProbe.ok).toBe(true)
+      expect(rotatedProbe.comparison).toBe('changed-mismatch')
+      expect(rotatedProbe.importedFingerprint).toBeNull()
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('S3: enforces managedPolicy.lockedCertificateSha256 at startup and on every runtime request for saved instances', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb',
+      name: 'S3 Corp',
+      accountId: 'acct-s3',
+    })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-s3-'))
+    const managedPath = join(userDataPath, 'managed-policy.json')
+
+    // 1. User adds server BEFORE managed policy locks a different certificate.
+    const manager1 = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog,
+      managedPolicyPath: managedPath,
+      originOptions: { allowLoopbackHttp: true },
+    })
+    try {
+      const p = await manager1.probeServer(server.origin)
+      expect(p.ok).toBe(true)
+      const added = await manager1.trustAndAddServer({
+        origin: server.origin,
+        instanceId: server.instanceId,
+        expectedSha256: server.certSha256,
+        activate: true,
+      })
+      expect(added.ok).toBe(true)
+    } finally {
+      manager1.stop()
+    }
+
+    // 2. IT deploys managed-policy.json locking a different certificate SHA-256.
+    const expectedManagedSha = 'f'.repeat(64)
+    const managedPolicy: ManagedDevicePolicy = {
+      schemaVersion: 1,
+      policyVersion: 1,
+      disallowPersonalSpace: true,
+      lockedInstanceOrigin: server.origin,
+      lockedInstanceId: server.instanceId,
+      lockedCertificateSha256: expectedManagedSha,
+    }
+    writeFileSync(managedPath, JSON.stringify(managedPolicy))
+
+    // 3. Reloading must fail closed on the saved instance and reject requests against the old cert.
+    const manager2 = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog,
+      managedPolicyPath: managedPath,
+      originOptions: { allowLoopbackHttp: true },
+    })
+    try {
+      const snap = manager2.snapshot()
+      expect(snap.accounts[server.instanceId]?.failure).toBe('certificate-changed')
+
+      // Attempting any runtime fetch (e.g. invite preview after injecting a token or probing via runtime)
+      // must fail with certificate-changed rather than trusting the stale saved certificate.
+      const signInResult = await manager2.previewInvite(`${server.origin}/team/invite#tok-s3`)
+      // Without token it returns needs-sign-in or certificate-changed; force a check via signIn/token or verify instanceFetch rejects old cert:
+      expect(signInResult.ok).toBe(false)
+      // Directly verify runtime TLS refuses the old certificate even if we sign in or call instanceFetch:
+      const startUrls: string[] = []
+      const manager3 = await InstanceManager.load({
+        userDataPath,
+        clientVersion: '0.2.5',
+        officialAccountOrigin: ACCOUNT_URL,
+        openBrowser: async (url) => {
+          startUrls.push(url)
+          const parsed = new URL(url)
+          const redirectUri = parsed.searchParams.get('redirect_uri')!
+          const state = parsed.searchParams.get('state')!
+          void fetch(`${redirectUri}?code=test-code&state=${encodeURIComponent(state)}`).catch(
+            () => {},
+          )
+        },
+        bringToFront: () => {},
+        failureText: () => 'failed',
+        changed: () => {},
+        log: silentLog,
+        managedPolicyPath: managedPath,
+        originOptions: { allowLoopbackHttp: true },
+      })
+      try {
+        await manager3.signIn(server.instanceId)
+        await vi.waitFor(
+          () => {
+            const s = manager3.snapshot().accounts[server.instanceId]
+            expect(s?.state).not.toBe('signing-in')
+          },
+          { timeout: 5_000 },
+        )
+        const afterSignIn = manager3.snapshot().accounts[server.instanceId]
+        expect(afterSignIn?.state).not.toBe('signed-in')
+        expect(afterSignIn?.failure).toBe('certificate-changed')
+      } finally {
+        manager3.stop()
+      }
+    } finally {
+      manager2.stop()
+      await server.close()
+    }
+  })
+
+  it('S4: blocks native plugin downloads and official relay feature reads under private egress', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'cccccccc-3333-4333-8333-cccccccccccc',
+      name: 'S4 Corp',
+      accountId: 'acct-s4',
+    })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-s4-'))
+    const manager = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog,
+      managedPolicyPath: join(userDataPath, 'no-managed.json'),
+      originOptions: { allowLoopbackHttp: true },
+    })
+
+    try {
+      const p = await manager.probeServer(server.origin)
+      expect(p.ok).toBe(true)
+      await manager.trustAndAddServer({
+        origin: server.origin,
+        instanceId: server.instanceId,
+        expectedSha256: server.certSha256,
+        activate: true,
+      })
+
+      const publicFetchSpy = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+        async () => new Response('{}', { status: 200 }),
+      )
+      const guardedFetch = createInstanceEgressFetch(publicFetchSpy, () => manager.egressState())
+
+      // 1. ClientNativePluginHost must not touch network when downloads are disallowed.
+      const nativePlugins = new ClientNativePluginHost({
+        baseDir: join(userDataPath, 'native-plugins'),
+        appVersion: '0.2.5',
+        platform: 'darwin',
+        arch: 'arm64',
+        route: () => ({ downloadSource: 'auto', cloudEnabled: false }),
+        fetcher: guardedFetch as never,
+        allowDownloads: () => manager.allowsNativePluginDownloads(),
+      })
+      await nativePlugins.init()
+      await nativePlugins.checkForUpdates()
+      await expect(nativePlugins.install('dynamic-island')).rejects.toThrow()
+      expect(publicFetchSpy).not.toHaveBeenCalled()
+
+      // 2. readRelayFeatures with guarded fetcher must reject before touching network.
+      await expect(
+        readRelayFeatures(RELAY_URL, guardedFetch as unknown as typeof fetch),
+      ).rejects.toThrow()
+      expect(publicFetchSpy).not.toHaveBeenCalled()
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('S5 & F3: revokes server token on switch, transitions state to expired, and omits signInUrl unless openBrowser fails', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'dddddddd-4444-4444-8444-dddddddddddd',
+      name: 'S5 Corp',
+      accountId: 'acct-s5',
+    })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-s5-'))
+    let shouldFailOpen = false
+    let signInSnapshotDuringOpen: string | null | undefined
+
+    const manager = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async (url) => {
+        if (shouldFailOpen) throw new Error('no browser')
+        // Capture snapshot right when openBrowser runs (during signing-in)
+        signInSnapshotDuringOpen = manager.snapshot().accounts[server.instanceId]?.signInUrl
+        const parsed = new URL(url)
+        const redirectUri = parsed.searchParams.get('redirect_uri')!
+        const state = parsed.searchParams.get('state')!
+        void fetch(`${redirectUri}?code=test-code&state=${encodeURIComponent(state)}`).catch(
+          () => {},
+        )
+      },
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog,
+      managedPolicyPath: join(userDataPath, 'no-managed.json'),
+      originOptions: { allowLoopbackHttp: true },
+    })
+
+    try {
+      const p = await manager.probeServer(server.origin)
+      expect(p.ok).toBe(true)
+      await manager.trustAndAddServer({
+        origin: server.origin,
+        instanceId: server.instanceId,
+        expectedSha256: server.certSha256,
+        activate: true,
+      })
+
+      await manager.signIn(server.instanceId)
+      await vi.waitFor(
+        () => expect(manager.snapshot().accounts[server.instanceId]?.state).toBe('signed-in'),
+        { timeout: 5_000 },
+      )
+
+      // S5: Normal browser sign-in must not broadcast signInUrl in IPC snapshots.
+      expect(signInSnapshotDuringOpen ?? null).toBeNull()
+
+      // S5 & F3: Switching away must revoke token on the server AND transition UI state to expired.
+      const sw = await manager.switchInstance(OFFICIAL_INSTANCE_ID)
+      expect(sw.ok).toBe(true)
+      expect(server.revokedTokens).toContain('yca_acct-s5_token')
+      expect(manager.snapshot().accounts[server.instanceId]?.state).toBe('expired')
+      expect(manager.snapshot().accounts[server.instanceId]?.expiresAt).toBeNull()
+
+      // Check that openBrowser failure DOES expose signInUrl for manual copy.
+      shouldFailOpen = true
+      await manager.switchInstance(server.instanceId)
+      const failedSnap = await manager.signIn(server.instanceId)
+      expect(failedSnap.accounts[server.instanceId]?.failure).toBe('local')
+      expect(failedSnap.accounts[server.instanceId]?.signInUrl).toContain(server.origin)
+      manager.cancelSignIn(server.instanceId)
     } finally {
       manager.stop()
       await server.close()

@@ -37,6 +37,8 @@ export interface EgressGuardState {
   allowedInstanceOrigin: string | null
   /** Optional extra official/dev origins to treat as official service origins. */
   officialOrigins?: readonly string[]
+  /** Optional extra browser-only origins (e.g., active instance's configured OIDC issuer) allowed for `openExternal`. */
+  allowedExternalOrigins?: readonly string[]
 }
 
 /**
@@ -95,6 +97,20 @@ export function checkInstanceEgress(
   }
 
   return { allowed: false, reason: 'non-instance-origin' }
+}
+
+/**
+ * Evaluates whether opening an external `http(s):` URL in the system browser is allowed under
+ * `state`. When `allowPublicEgress` is false, blocks public internet and official URLs and permits
+ * only the active company server origin, loopback callbacks, and its configured OIDC sign-in origin.
+ */
+export function isExternalLinkAllowed(url: string, state: EgressGuardState): boolean {
+  const parsed = URL.parse(url)
+  if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) return false
+  if (state.allowPublicEgress) return true
+  if (checkInstanceEgress(url, state).allowed) return true
+  if (state.allowedExternalOrigins?.includes(parsed.origin)) return true
+  return false
 }
 
 /**

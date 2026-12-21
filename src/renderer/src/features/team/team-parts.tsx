@@ -546,7 +546,7 @@ export function CertChangedPanel({
   saving: boolean
   errorText?: string | null
   onTrustNew: () => void
-  onNotNow: () => void
+  onNotNow?: () => void
   onCopyDetails: () => void
   copiedDetails: boolean
 }) {
@@ -646,9 +646,11 @@ export function CertChangedPanel({
         <Button size="md" variant="secondary" onClick={onCopyDetails}>
           {copiedDetails ? t('teamInstances.common.copied') : t('teamInstances.common.copyDetails')}
         </Button>
-        <Button size="md" variant="secondary" onClick={onNotNow}>
-          {t('teamInstances.common.notNow')}
-        </Button>
+        {onNotNow && (
+          <Button size="md" variant="secondary" onClick={onNotNow}>
+            {t('teamInstances.common.notNow')}
+          </Button>
+        )}
         <Button size="md" disabled={!matches || saving} onClick={onTrustNew}>
           {saving ? <Spinner className="size-3.5" /> : t('teamInstances.home.certChangedCta')}
         </Button>

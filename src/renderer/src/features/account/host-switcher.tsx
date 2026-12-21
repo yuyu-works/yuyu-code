@@ -1,7 +1,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
+  Add01Icon,
   Building03Icon,
-  ComputerIcon,
   Layers01Icon,
   Link01Icon,
   ServerStack01Icon,
@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { OFFICIAL_INSTANCE_ID, type SavedInstanceRecord } from '@shared/instances'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { listed } from '@shared/session-groups'
 import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
@@ -74,7 +75,7 @@ function useComputerOffline(): boolean {
  * Top sidebar switcher for computers, company servers, and team invites (shared desktop & web).
  */
 export function HostSwitcher() {
-  const hasInstancesApi = Boolean(window.kettu?.instances)
+  const hasInstancesApi = TEAM_INSTANCES && Boolean(window.kettu?.instances)
   const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount: 0 })
   if (isWeb) {
     if (hasInstancesApi) return <WebSpaceSwitcher />
@@ -502,38 +503,43 @@ function HostMenu({
         },
       ]
 
-  const teamItems = buildTeamSectionItems({
-    snapshot,
-    activeCompany,
-    managedLocked,
-    lockedServerName,
-    computerOffline,
-    now,
-    locale: i18n.language,
-    ty,
-  })
+  const teamEnabled = TEAM_INSTANCES && Boolean(window.kettu?.instances)
+  const teamItems = teamEnabled
+    ? buildTeamSectionItems({
+        snapshot,
+        activeCompany,
+        managedLocked,
+        lockedServerName,
+        computerOffline,
+        now,
+        locale: i18n.language,
+        ty,
+      })
+    : []
 
   const addHostItem: MenuItem = allowPersonalSpace
     ? {
         label: t('account.addHost'),
-        icon: ComputerIcon,
+        icon: Add01Icon,
         divider: true,
         onSelect: () => openSettings('hosts'),
       }
     : {
         label: t('account.addHost'),
         description: ty('teamInstances.switcher.managedAddHostDesc'),
-        icon: ComputerIcon,
+        icon: Add01Icon,
         divider: true,
         focusableDisabled: true,
       }
 
-  const items: MenuItem[] = [
-    ...computerItems,
-    { label: ty('teamInstances.switcher.teamsTitle'), heading: true, divider: true },
-    ...teamItems,
-    addHostItem,
-  ]
+  const items: MenuItem[] = teamEnabled
+    ? [
+        ...computerItems,
+        { label: ty('teamInstances.switcher.teamsTitle'), heading: true, divider: true },
+        ...teamItems,
+        addHostItem,
+      ]
+    : [...computerItems, addHostItem]
 
   return (
     <>

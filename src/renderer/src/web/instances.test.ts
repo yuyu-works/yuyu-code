@@ -116,5 +116,22 @@ describe('WebInstanceManager: storage isolation, policy enforcement, and egress 
     })
     expect(manager.readCache('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'teams')).toBeNull()
     expect(manager.readCache('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'teams')).toEqual(['CorpOnly'])
+
+    // S5: signOut and removeInstance must purge all instance-scoped localStorage cache entries.
+    manager.writeCache('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'teams', ['OtherOnly'])
+    await manager.signOut('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
+    expect(manager.readCache('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'teams')).toBeNull()
+
+    manager.writeCache('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'recent', ['Item1'])
+    await manager.removeInstance('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
+    // Re-add and verify no stale cache keys survived removal.
+    const p2Again = await manager.probeServer('https://yuyu.other.example')
+    expect(p2Again.ok).toBe(true)
+    await manager.trustAndAddServer({
+      origin: 'https://yuyu.other.example',
+      instanceId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      activate: false,
+    })
+    expect(manager.readCache('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'recent')).toBeNull()
   })
 })

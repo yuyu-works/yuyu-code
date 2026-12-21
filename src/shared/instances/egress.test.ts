@@ -11,6 +11,7 @@ import {
   checkInstanceEgress,
   createInstanceEgressFetch,
   InstanceEgressBlockedError,
+  isExternalLinkAllowed,
 } from './egress'
 
 describe('private instance egress guard', () => {
@@ -78,5 +79,27 @@ describe('private instance egress guard', () => {
     const ok = await guarded('https://yuyu.company.internal/api/v1/me', {})
     expect(ok.status).toBe(200)
     expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('S4: blocks public external links while permitting company server and configured OIDC issuer', () => {
+    const stateWithOidc = {
+      ...privateState,
+      allowedExternalOrigins: ['https://sso.company.internal'],
+    }
+    expect(isExternalLinkAllowed('https://yuyu.company.internal/docs', stateWithOidc)).toBe(true)
+    expect(
+      isExternalLinkAllowed('https://sso.company.internal/oauth/authorize', stateWithOidc),
+    ).toBe(true)
+    expect(isExternalLinkAllowed('https://github.com/yuyu-works/yuyu-code', stateWithOidc)).toBe(
+      false,
+    )
+    expect(isExternalLinkAllowed(`${ACCOUNT_URL}/help`, stateWithOidc)).toBe(false)
+    expect(isExternalLinkAllowed('https://example.com/public', stateWithOidc)).toBe(false)
+    expect(
+      isExternalLinkAllowed('https://example.com/public', {
+        allowPublicEgress: true,
+        allowedInstanceOrigin: null,
+      }),
+    ).toBe(true)
   })
 })

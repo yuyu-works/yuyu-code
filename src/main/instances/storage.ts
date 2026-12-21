@@ -2,10 +2,15 @@
 // non-sensitive account metadata, instance-scoped caches, and managed device policy loading.
 
 import { createHash } from 'node:crypto'
-import { mkdir, rm } from 'node:fs/promises'
+import { chmod, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  isValidInstanceId,
+  normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
+  parseClientVersion,
+  parseInstanceEndpoints,
+  parseInstanceIdentityProviders,
   parseManagedDevicePolicy,
   parsePolicyDocument,
   type CertificateTrustRecord,
@@ -18,7 +23,15 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 const REGISTRY_VERSION = 1
 const ACCOUNT_META_VERSION = 1
 const FILE_MODE = 0o600
+const DIR_MODE = 0o700
 export const MANAGED_POLICY_ENV = 'YUYU_MANAGED_POLICY_FILE'
+
+async function ensurePrivateDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: DIR_MODE })
+  if (process.platform !== 'win32') {
+    await chmod(dir, DIR_MODE).catch(() => undefined)
+  }
+}
 
 export interface InstanceRegistryFile {
   version: 1
@@ -107,41 +120,80 @@ function parseCertificateTrustRecord(raw: unknown): CertificateTrustRecord | nul
   }
 }
 
-function parseSavedInstance(raw: unknown): SavedInstanceRecord | null {
-  if (!isRecord(raw)) return null
+function parseSavedInstance(
+  raw: unknown,
+  originOptions?: NormalizeOriginOptions,
+  warn: (msg: string) => void = () => {},
+): SavedInstanceRecord | null {
+  if (!isRecord(raw)) {
+    warn('Dropped malformed saved instance entry in registry.json')
+    return null
+  }
   if (
-    typeof raw.id !== 'string' ||
+    !isValidInstanceId(raw.id) ||
     typeof raw.storageKey !== 'string' ||
     !/^[0-9a-f]{32}$/.test(raw.storageKey) ||
     typeof raw.origin !== 'string' ||
     typeof raw.name !== 'string' ||
+    raw.name.trim().length === 0 ||
     (raw.mode !== 'hosted' && raw.mode !== 'self-hosted') ||
     (raw.egress !== 'hosted' && raw.egress !== 'internal') ||
     (raw.recovery !== 'members-only' && raw.recovery !== 'company-optional') ||
     typeof raw.minimumClientVersion !== 'string' ||
-    !Array.isArray(raw.identityProviders) ||
-    !isRecord(raw.endpoints) ||
+    !parseClientVersion(raw.minimumClientVersion, true) ||
     !Array.isArray(raw.modules)
   ) {
+    warn('Dropped saved instance with invalid metadata in registry.json')
+    return null
+  }
+  // Re-validate canonical HTTPS origin, same-origin endpoints, and identity providers on load.
+  const normalizedOrigin = normalizeInstanceOrigin(raw.origin, originOptions)
+  if (!normalizedOrigin || normalizedOrigin !== raw.origin) {
+    warn(`Dropped saved instance with invalid origin (${raw.origin}) in registry.json`)
     return null
   }
   // Verify storageKey still matches (origin, id) to reject tampered records.
-  if (raw.storageKey !== instanceStorageKey(raw.origin, raw.id)) return null
+  if (raw.storageKey !== instanceStorageKey(normalizedOrigin, raw.id)) {
+    warn(`Dropped saved instance with mismatched storageKey (${raw.id}) in registry.json`)
+    return null
+  }
+  const parsedEndpoints = parseInstanceEndpoints(raw.endpoints, normalizedOrigin, originOptions)
+  if (!parsedEndpoints.ok) {
+    warn(`Dropped saved instance (${raw.id}) with invalid endpoints: ${parsedEndpoints.reason}`)
+    return null
+  }
+  const parsedProviders = parseInstanceIdentityProviders(
+    raw.identityProviders,
+    raw.mode,
+    originOptions,
+  )
+  if (!parsedProviders.ok) {
+    warn(
+      `Dropped saved instance (${raw.id}) with invalid identityProviders: ${parsedProviders.reason}`,
+    )
+    return null
+  }
   const certificate = raw.certificate == null ? null : parseCertificateTrustRecord(raw.certificate)
-  if (raw.certificate != null && !certificate) return null
+  if (raw.certificate != null && !certificate) {
+    warn(`Dropped saved instance (${raw.id}) with invalid certificate trust record`)
+    return null
+  }
   const policy = raw.policy == null ? null : parsePolicyDocument(raw.policy)
-  if (raw.policy != null && !policy) return null
+  if (raw.policy != null && !policy) {
+    warn(`Dropped saved instance (${raw.id}) with invalid policy document`)
+    return null
+  }
   return {
     id: raw.id,
     storageKey: raw.storageKey,
-    origin: raw.origin,
+    origin: normalizedOrigin,
     name: raw.name,
     mode: raw.mode,
     egress: raw.egress,
     recovery: raw.recovery,
     minimumClientVersion: raw.minimumClientVersion,
-    identityProviders: raw.identityProviders as SavedInstanceRecord['identityProviders'],
-    endpoints: raw.endpoints as unknown as SavedInstanceRecord['endpoints'],
+    identityProviders: parsedProviders.providers,
+    endpoints: parsedEndpoints.endpoints,
     modules: raw.modules.filter((m): m is string => typeof m === 'string'),
     certificate,
     policy,
@@ -158,6 +210,7 @@ function parseSavedInstance(raw: unknown): SavedInstanceRecord | null {
 export async function readInstanceRegistry(
   userDataPath: string,
   warn: (msg: string) => void = () => {},
+  originOptions?: NormalizeOriginOptions,
 ): Promise<InstanceRegistryFile> {
   const path = registryFilePath(userDataPath)
   const read = await readJsonFile(path)
@@ -172,7 +225,7 @@ export async function readInstanceRegistry(
         : OFFICIAL_INSTANCE_ID
     if (rawInstances) {
       const instances = rawInstances
-        .map(parseSavedInstance)
+        .map((item) => parseSavedInstance(item, originOptions, warn))
         .filter((item): item is SavedInstanceRecord => item !== null)
       return { version: REGISTRY_VERSION, activeInstanceId, instances }
     }
@@ -186,6 +239,7 @@ export async function writeInstanceRegistry(
   userDataPath: string,
   registry: InstanceRegistryFile,
 ): Promise<void> {
+  await ensurePrivateDir(instancesRootDir(userDataPath))
   const path = registryFilePath(userDataPath)
   await writeFileAtomic(path, `${JSON.stringify(registry, null, 2)}\n`, FILE_MODE)
 }
@@ -226,6 +280,8 @@ export async function writeInstanceAccountMeta(
   storageKey: string,
   meta: StoredInstanceAccountMeta,
 ): Promise<void> {
+  await ensurePrivateDir(instancesRootDir(userDataPath))
+  await ensurePrivateDir(instanceDataDir(userDataPath, storageKey))
   const path = instanceAccountFilePath(userDataPath, storageKey)
   await writeFileAtomic(path, `${JSON.stringify(meta, null, 2)}\n`, FILE_MODE)
 }
@@ -257,8 +313,10 @@ export async function writeInstanceCache(
   value: unknown,
 ): Promise<void> {
   if (!/^[a-z0-9_-]{1,64}$/.test(cacheName)) throw new Error('Invalid cache name')
+  await ensurePrivateDir(instancesRootDir(userDataPath))
+  await ensurePrivateDir(instanceDataDir(userDataPath, storageKey))
   const dir = instanceCacheDirPath(userDataPath, storageKey)
-  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await ensurePrivateDir(dir)
   await writeFileAtomic(join(dir, `${cacheName}.json`), `${JSON.stringify(value)}\n`, FILE_MODE)
 }
 
@@ -282,9 +340,13 @@ export type ManagedPolicyLoadResult =
 export function defaultManagedPolicyPath(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  isPackaged = false,
 ): string {
-  const override = env[MANAGED_POLICY_ENV]?.trim()
-  if (override) return override
+  // Never allow local environment overrides to bypass OS-protected managed policies in packaged builds.
+  if (!isPackaged) {
+    const override = env[MANAGED_POLICY_ENV]?.trim()
+    if (override) return override
+  }
   if (platform === 'darwin') {
     return '/Library/Application Support/Yuyu Code/managed-policy.json'
   }
@@ -302,8 +364,11 @@ export function defaultManagedPolicyPath(
 export async function loadManagedPolicy(options?: {
   policyPath?: string
   originOptions?: NormalizeOriginOptions
+  isPackaged?: boolean
 }): Promise<ManagedPolicyLoadResult> {
-  const path = options?.policyPath ?? defaultManagedPolicyPath()
+  const path =
+    options?.policyPath ??
+    defaultManagedPolicyPath(process.platform, process.env, options?.isPackaged === true)
   const read = await readJsonFile(path)
   if (read.kind === 'missing') return { kind: 'none' }
   if (read.kind !== 'ok') {

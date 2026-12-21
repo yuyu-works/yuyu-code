@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -101,10 +102,10 @@ export function useAppCommands(): void {
             openArtifacts()
             break
           case 'open-team-server-add':
-            openTeamServerAdd({ initialUrl: command.initialUrl })
+            if (TEAM_INSTANCES) openTeamServerAdd({ initialUrl: command.initialUrl })
             break
           case 'open-team-invite':
-            openTeamInvite(command.initialLink)
+            if (TEAM_INSTANCES) openTeamInvite(command.initialLink)
             break
           case 'open-marketplace':
             openMarketplace()

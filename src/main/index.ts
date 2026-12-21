@@ -1,4 +1,4 @@
-import { ACCOUNT_POINTS, canShare, CLOUD_SYNC } from '@shared/yuyu/features'
+import { ACCOUNT_POINTS, canShare, CLOUD_SYNC, TEAM_INSTANCES } from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
@@ -156,6 +156,7 @@ import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
+import type { NativePluginFetcher } from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import {
   RemoteDesktopHostService,
@@ -320,6 +321,7 @@ import {
   isOverlayWindow,
   reloadMainWindow,
   setBeforeShowWindow,
+  setExternalLinkGuard,
   setWindowHistoryHandler,
   showMainWindow,
   watchTheme,
@@ -540,6 +542,8 @@ async function start(): Promise<void> {
   const instances = await InstanceManager.load({
     userDataPath,
     clientVersion: app.getVersion(),
+    disabled: !TEAM_INSTANCES,
+    isPackaged: app.isPackaged,
     officialAccountOrigin: accountBase,
     officialAccessToken: async () => {
       if (!accountRef || !cloudOn()) return null
@@ -564,6 +568,7 @@ async function start(): Promise<void> {
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
     log: createLogger('instances'),
   })
+  setExternalLinkGuard((url) => instances.isExternalLinkAllowed(url))
   const avatarsSession = session.fromPartition('kettu-avatars')
   let avatarsProxy = avatarsSession.setProxy(sessionProxy(settings.get().proxy))
   const avatarsFetch = createInstanceEgressFetch(
@@ -588,7 +593,11 @@ async function start(): Promise<void> {
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
-  // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
+  // Personal cloud services stay enabled on unmanaged machines even while viewing a company
+  // server, unless the user turns off cloud in Settings or a managed policy disallows personal space.
+  const personalCloudOn = (): boolean =>
+    settings.get().cloud.enabled && instances.allowsPersonalSpace()
+  // Official egress (marketplace, public updates, official relay probes) stops under internal servers.
   const cloudOn = (): boolean => settings.get().cloud.enabled && instances.allowsOfficialCloud()
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
@@ -1206,14 +1215,20 @@ async function start(): Promise<void> {
   let updaterMade: Updater | null = null
   const islandLog = createLogger('island')
   const nativePluginsLog = createLogger('native-plugins')
+  const nativePluginsFetch = createInstanceEgressFetch(
+    (url, init) => fetch(url, init),
+    () => instances.egressState(),
+  )
   // 客户端原生插件（Tier 3）通用宿主：负责按 OS 过滤目录、受管目录装卸、验签与生命周期管理。
   const nativePlugins = new ClientNativePluginHost({
     baseDir: join(app.getPath('userData'), 'native-plugins'),
     appVersion: app.getVersion(),
     route: () => ({
       downloadSource: settings.get().updates.source,
-      cloudEnabled: settings.get().cloud.enabled,
+      cloudEnabled: cloudOn() && instances.allowsNativePluginDownloads(),
     }),
+    allowDownloads: () => instances.allowsNativePluginDownloads(),
+    fetcher: nativePluginsFetch as unknown as NativePluginFetcher,
     // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
     bundledSource: (id) =>
       id === DYNAMIC_ISLAND_PLUGIN_ID
@@ -1469,7 +1484,7 @@ async function start(): Promise<void> {
     const own = file.remote.ownRelay
     const orderedOwns = orderedEnabledOwnRelays(file.remote)
     const resolved = resolveBotWebhookRoute({
-      cloudEnabled: file.cloud.enabled,
+      cloudEnabled: file.cloud.enabled && instances.allowsPersonalSpace(),
       signedIn: accountSignedInRef(),
       officialRelayEnabled: file.remote.relay,
       officialAccessToken: null,
@@ -1493,6 +1508,7 @@ async function start(): Promise<void> {
     }
   }
   const refreshOwnRelayCapabilities = (): Promise<void> => {
+    if (!instances.allowsOwnRelayProbes()) return Promise.resolve()
     const file = settings.get()
     const enabled = orderedEnabledOwnRelays(file.remote)
     if (enabled.length === 0) return Promise.resolve()
@@ -1545,7 +1561,10 @@ async function start(): Promise<void> {
         .boundSessionIds()
         .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
-    openBrowser: (url) => shell.openExternal(url),
+    openBrowser: (url) =>
+      instances.isExternalLinkAllowed(url)
+        ? shell.openExternal(url)
+        : Promise.reject(new Error('Blocked external link in private instance mode')),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
@@ -1857,7 +1876,7 @@ async function start(): Promise<void> {
     avatar: (url, accountId) => accountAvatars.load(url, { accountId }),
     resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
-    cloud: cloudOn,
+    cloud: personalCloudOn,
     changed: (status) => {
       agentHost.pushAccount(activeAccountId())
       agentHost.pushSettings(buildHostSettings())
@@ -1873,13 +1892,13 @@ async function start(): Promise<void> {
   const signedIn = (): boolean => account.status().state === 'signed-in'
   /** The active Kettu account id scoping artifact ownership and isolation, or null. */
   function activeAccountId(): string | null {
-    return cloudOn() ? (account.signedIn()?.id ?? null) : null
+    return personalCloudOn() ? (account.signedIn()?.id ?? null) : null
   }
   function marketAccount(): MarketAccount | null {
     return accountRef?.marketAccount() ?? null
   }
-  // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
-  const accountInUse = (): boolean => cloudOn() && signedIn()
+  // What the relay, push and the account's hosts go by: a sign-in with personal cloud allowed.
+  const accountInUse = (): boolean => personalCloudOn() && signedIn()
   // Per-entry self-hosted relay access keys, kept encrypted under OS keychain/DPAPI/0600 file.
   // Config sync must not take unreadable keys for deleted ones.
   let ownRelayKeysUnreadable = false
@@ -1894,7 +1913,15 @@ async function start(): Promise<void> {
   ownRelayKeysRef = () => ownRelayKeys
   accountSignedInRef = () => signedIn()
   void refreshOwnRelayCapabilities()
-  const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
+  const relayFeaturesFetch = createInstanceEgressFetch(
+    (url, init) => fetch(url, init),
+    () => instances.egressState(),
+  )
+  const mainRelay = new RelayFeatures(() =>
+    cloudOn() && instances.allowsOfficialRelay()
+      ? readRelayFeatures(relayUrl, relayFeaturesFetch as unknown as typeof fetch)
+      : Promise.resolve([]),
+  )
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
     exchange: async () =>
@@ -3429,13 +3456,19 @@ async function start(): Promise<void> {
     }
   })
 
+  let lastPersonalSpaceAllowed = instances.allowsPersonalSpace()
   onInstancePolicyChanged = () => {
     avatars.resetRetryState()
     accountAvatars.resetRetryState()
-    accountChanged()
     sharing.kettuChanged()
-    agentHost.pushAccount(activeAccountId())
     agentHost.pushMarketAccount(marketAccount())
+    const nextPersonalSpaceAllowed = instances.allowsPersonalSpace()
+    if (nextPersonalSpaceAllowed !== lastPersonalSpaceAllowed) {
+      lastPersonalSpaceAllowed = nextPersonalSpaceAllowed
+      accountChanged()
+      agentHost.pushAccount(activeAccountId())
+      agentHost.pushSettings(buildHostSettings())
+    }
   }
 
   registerIpcHandlers({
@@ -3745,8 +3778,11 @@ async function start(): Promise<void> {
   })
 
   agentHost.start()
-  // A sign-in left from before Kettu cloud was turned off is forgotten here, without the service.
-  if (!cloudOn() && account.status().state !== 'signed-out') void account.signOut()
+  // Only forget a personal sign-in when the user turned off cloud services in Settings,
+  // never merely because they last viewed a company server before restarting.
+  if (!settings.get().cloud.enabled && account.status().state !== 'signed-out') {
+    void account.signOut()
+  }
   if (accountInUse()) void account.syncClientName()
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {

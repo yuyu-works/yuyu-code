@@ -279,9 +279,7 @@ export default function CompanyHomePage() {
           saving={savingCert}
           errorText={certError}
           onTrustNew={() => void handleTrustRotatedCert()}
-          onNotNow={() => {
-            if (canBackToPersonal) void backToMyComputer()
-          }}
+          onNotNow={canBackToPersonal ? () => void backToMyComputer() : undefined}
           onCopyDetails={() => void handleCopyCertDetails(currentSha)}
           copiedDetails={copiedDetails}
         />

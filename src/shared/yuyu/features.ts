@@ -26,3 +26,6 @@ export const BETA_VERIFICATION: boolean = false
 export const ACCOUNT_POINTS: boolean = false
 export const PAID_PLANS: boolean = false
 export const ACCOUNT_EXPORT: boolean = false
+
+/** Company servers, certificate verification, and team invites; kept off until backend release. */
+export const TEAM_INSTANCES: boolean = false

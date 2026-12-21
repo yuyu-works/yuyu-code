@@ -17,11 +17,17 @@ import {
   type InvitePreviewResult,
   type TeamInvitePreview,
 } from '@shared/instances'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { isWeb } from '@renderer/lib/platform'
-import { cancelSignIn, signIn as signInOfficial, useAccountStore } from '@renderer/stores/account'
+import {
+  cancelSignIn,
+  signIn as signInOfficial,
+  signOut as signOutOfficial,
+  useAccountStore,
+} from '@renderer/stores/account'
 import {
   cancelInstanceSignIn,
   signInInstance,
@@ -266,6 +272,17 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     }
   }
 
+  const targetInstance =
+    flow.kind === 'needs-sign-in' && flow.instanceId !== OFFICIAL_INSTANCE_ID
+      ? (snapshot?.instances.find((item) => item.id === flow.instanceId) ?? null)
+      : null
+  const targetOidc = targetInstance?.identityProviders.find((p) => p.type === 'oidc')
+  const targetLoginHost =
+    flow.kind === 'needs-sign-in'
+      ? ((targetOidc ? URL.parse(targetOidc.issuer)?.host : null) ??
+        URL.parse(flow.origin)?.host ??
+        flow.origin)
+      : ''
   const targetSession =
     flow.kind === 'needs-sign-in' && flow.instanceId !== OFFICIAL_INSTANCE_ID
       ? snapshot?.accounts[flow.instanceId]
@@ -419,9 +436,30 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
             <Button
               size="md"
               onClick={async () => {
-                if (err.instanceId && err.instanceId !== OFFICIAL_INSTANCE_ID) {
-                  await signOutInstance(err.instanceId)
-                  await signInInstance(err.instanceId)
+                const targetId = err.instanceId
+                if (!targetId) return
+                // Sign out first so the completion effect does not immediately fire on the old session.
+                if (targetId === OFFICIAL_INSTANCE_ID) {
+                  await signOutOfficial()
+                  awaitingSignInIdRef.current = OFFICIAL_INSTANCE_ID
+                  setFlow({
+                    kind: 'needs-sign-in',
+                    instanceId: OFFICIAL_INSTANCE_ID,
+                    instanceName: PRODUCT_NAME,
+                    origin: err.origin ?? '',
+                  })
+                  await signInOfficial()
+                } else {
+                  const saved = snapshot?.instances.find((item) => item.id === targetId) ?? null
+                  await signOutInstance(targetId)
+                  awaitingSignInIdRef.current = targetId
+                  setFlow({
+                    kind: 'needs-sign-in',
+                    instanceId: targetId,
+                    instanceName: saved?.name ?? host,
+                    origin: saved?.origin ?? err.origin ?? '',
+                  })
+                  await signInInstance(targetId)
                 }
               }}
             >
@@ -625,7 +663,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
           {flow.kind === 'needs-sign-in' && isSigningInTarget && (
             <div className="mt-4">
               <BrowserSignInCard
-                loginHost={URL.parse(flow.origin)?.host ?? flow.origin}
+                loginHost={targetLoginHost}
                 signInUrl={targetSession?.signInUrl}
                 startedAt={targetSession?.signInStartedAt}
                 openFailed={targetSession?.failure === 'local'}

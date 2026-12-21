@@ -1,15 +1,18 @@
 // Browser-side per-instance manager for the shared web renderer.
 // Mirrors the desktop InstanceManager contract while using browser-scoped isolated storage,
-// standard WebCrypto PKCE, same-origin discovery, strict policy enforcement, and egress guards.
+// same-origin discovery, strict policy enforcement, and egress guards.
 
 import {
-  buildInstanceOidcStartUrl,
   checkInstanceEgress,
   compareClientVersions,
   evaluateEffectivePolicy,
+  isValidInstanceId,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
+  parseClientVersion,
   parseInstanceDiscovery,
+  parseInstanceEndpoints,
+  parseInstanceIdentityProviders,
   parseServerConfigImport,
   parseTeamInviteLink,
   type CertificateSummary,
@@ -29,28 +32,14 @@ import {
   type TrustServerInput,
   type TrustServerResult,
 } from '@shared/instances'
-import { encodeRelayBytes } from '@shared/remote/relay'
-import { WEB_CLIENT_ID } from '@shared/yuyu/brand'
 
 const REGISTRY_KEY = 'yuyu.instances.v1.registry'
-const PENDING_OIDC_KEY = 'yuyu.instances.v1.pending-oidc'
-const MAX_SELF_HOSTED_LIFETIME_SEC = 15 * 60
 const PROBE_TTL_MS = 10 * 60_000
 
 interface WebRegistry {
   version: 1
   activeInstanceId: string
   instances: SavedInstanceRecord[]
-}
-
-interface PendingWebOidc {
-  instanceId: string
-  origin: string
-  state: string
-  verifier: string
-  redirectUri: string
-  back: string
-  createdAt: number
 }
 
 interface WebProbeCache {
@@ -65,9 +54,6 @@ export interface WebInstanceManagerOptions {
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
   sessionStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
   fetcher?: (url: string, init?: RequestInit) => Promise<Response>
-  navigate?: (url: string) => void
-  pageOrigin?: () => string
-  pageLocation?: () => { pathname: string; search: string; hash: string }
   officialAccessToken?: () => Promise<string | null>
   managedPolicy?: ManagedDevicePolicy | null
   managedPolicyUnreadable?: boolean
@@ -100,8 +86,16 @@ function accountStorageKey(storageKey: string): string {
   return `yuyu.instances.v1.${storageKey}.account`
 }
 
+function cacheStoragePrefix(storageKey: string): string {
+  return `yuyu.instances.v1.${storageKey}.cache.`
+}
+
 function cacheStorageKey(storageKey: string, name: string): string {
-  return `yuyu.instances.v1.${storageKey}.cache.${name}`
+  return `${cacheStoragePrefix(storageKey)}${name}`
+}
+
+function cacheIndexKey(storageKey: string): string {
+  return `yuyu.instances.v1.${storageKey}.cache-index`
 }
 
 function emptySession(
@@ -115,15 +109,6 @@ function emptySession(
     expiresAt: null,
     failure: null,
   }
-}
-
-function randomBase64Url(bytes: number): string {
-  return encodeRelayBytes(crypto.getRandomValues(new Uint8Array(bytes)))
-}
-
-async function s256Challenge(verifier: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
-  return encodeRelayBytes(new Uint8Array(digest))
 }
 
 async function readJsonSafe(response: Response): Promise<Record<string, unknown> | null> {
@@ -146,7 +131,6 @@ export class WebInstanceManager {
   private listeners = new Set<(snapshot: InstancesSnapshot) => void>()
   private readonly now: () => number
   private readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
-  private readonly sessionStore: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
   private readonly fetcher: (url: string, init?: RequestInit) => Promise<Response>
 
   constructor(private readonly options: WebInstanceManagerOptions) {
@@ -156,12 +140,6 @@ export class WebInstanceManager {
         ? options.storage
         : typeof localStorage !== 'undefined'
           ? localStorage
-          : null
-    this.sessionStore =
-      options.sessionStorage !== undefined
-        ? options.sessionStorage
-        : typeof sessionStorage !== 'undefined'
-          ? sessionStorage
           : null
     this.fetcher = options.fetcher ?? ((url, init) => fetch(url, init))
     this.loadFromStorage()
@@ -173,13 +151,28 @@ export class WebInstanceManager {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<WebRegistry>
         if (parsed.version === 1 && Array.isArray(parsed.instances)) {
-          this.instances = parsed.instances.filter(
-            (item): item is SavedInstanceRecord =>
-              isRecord(item) &&
-              typeof item.id === 'string' &&
-              typeof item.origin === 'string' &&
-              typeof item.storageKey === 'string',
-          )
+          this.instances = parsed.instances.filter((item): item is SavedInstanceRecord => {
+            if (!isRecord(item)) return false
+            if (
+              !isValidInstanceId(item.id) ||
+              typeof item.origin !== 'string' ||
+              typeof item.storageKey !== 'string' ||
+              typeof item.name !== 'string' ||
+              (item.mode !== 'hosted' && item.mode !== 'self-hosted') ||
+              (item.egress !== 'hosted' && item.egress !== 'internal') ||
+              (item.recovery !== 'members-only' && item.recovery !== 'company-optional') ||
+              typeof item.minimumClientVersion !== 'string' ||
+              !parseClientVersion(item.minimumClientVersion, true)
+            ) {
+              return false
+            }
+            const normalizedOrigin = normalizeInstanceOrigin(item.origin)
+            if (!normalizedOrigin || normalizedOrigin !== item.origin) return false
+            if (item.storageKey !== webInstanceStorageKey(normalizedOrigin, item.id)) return false
+            if (!parseInstanceEndpoints(item.endpoints, normalizedOrigin).ok) return false
+            if (!parseInstanceIdentityProviders(item.identityProviders, item.mode).ok) return false
+            return true
+          })
           if (typeof parsed.activeInstanceId === 'string') {
             this.activeInstanceId = parsed.activeInstanceId
           }
@@ -329,8 +322,56 @@ export class WebInstanceManager {
     if (!instance) return
     try {
       this.storage?.setItem(cacheStorageKey(instance.storageKey, name), JSON.stringify(value))
+      const rawIndex = this.storage?.getItem(cacheIndexKey(instance.storageKey))
+      const parsedIndex: unknown = rawIndex ? JSON.parse(rawIndex) : []
+      const names = Array.isArray(parsedIndex)
+        ? parsedIndex.filter((item): item is string => typeof item === 'string')
+        : []
+      if (!names.includes(name)) {
+        names.push(name)
+        this.storage?.setItem(cacheIndexKey(instance.storageKey), JSON.stringify(names))
+      }
     } catch {
       // Ignore quota errors.
+    }
+  }
+
+  private clearInstanceCaches(storageKey: string): void {
+    if (!this.storage) return
+    try {
+      const rawIndex = this.storage.getItem(cacheIndexKey(storageKey))
+      if (rawIndex) {
+        const parsed: unknown = JSON.parse(rawIndex)
+        if (Array.isArray(parsed)) {
+          for (const name of parsed) {
+            if (typeof name === 'string') {
+              this.storage.removeItem(cacheStorageKey(storageKey, name))
+            }
+          }
+        }
+      }
+      this.storage.removeItem(cacheIndexKey(storageKey))
+      const fullStorage = this.storage as Partial<Storage>
+      if (typeof fullStorage.length === 'number' && typeof fullStorage.key === 'function') {
+        const prefix = cacheStoragePrefix(storageKey)
+        const toRemove: string[] = []
+        for (let i = 0; i < fullStorage.length; i++) {
+          const k = fullStorage.key(i)
+          if (k && k.startsWith(prefix)) toRemove.push(k)
+        }
+        for (const k of toRemove) this.storage.removeItem(k)
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  private expireSessionOnSwitch(instanceId: string): void {
+    if (instanceId === OFFICIAL_INSTANCE_ID) return
+    this.tokens.delete(instanceId)
+    const current = this.accounts.get(instanceId)
+    if (current && current.state === 'signed-in') {
+      this.accounts.set(instanceId, { ...current, state: 'expired', expiresAt: null })
     }
   }
 
@@ -404,7 +445,9 @@ export class WebInstanceManager {
         clientVersion: this.options.clientVersion,
         versionSupported: false,
         policyEvaluation: null,
-        importedFingerprint: imported?.fingerprint ?? null,
+        importedFingerprint: /^yuyu:\/\//i.test(rawInput.trim())
+          ? null
+          : (imported?.fingerprint ?? null),
         errorCode: 'unreachable',
         errorDetail: detail,
       }
@@ -500,7 +543,9 @@ export class WebInstanceManager {
       clientVersion: this.options.clientVersion,
       versionSupported,
       policyEvaluation,
-      importedFingerprint: imported?.fingerprint ?? null,
+      importedFingerprint: /^yuyu:\/\//i.test(rawInput.trim())
+        ? null
+        : (imported?.fingerprint ?? null),
     }
   }
 
@@ -575,7 +620,9 @@ export class WebInstanceManager {
 
     this.probes.delete(normalizedOrigin)
     if (input.activate !== false) {
-      if (this.activeInstanceId !== record.id) this.tokens.delete(this.activeInstanceId)
+      if (this.activeInstanceId !== record.id) {
+        this.expireSessionOnSwitch(this.activeInstanceId)
+      }
       this.activeInstanceId = record.id
     }
     this.saveRegistry()
@@ -595,7 +642,9 @@ export class WebInstanceManager {
       if (policy.managedLocked && (policy.lockedInstanceOrigin || policy.lockedInstanceId)) {
         return { ok: false, code: 'managed-locked', reason: policy.blockedReason }
       }
-      this.tokens.delete(this.activeInstanceId)
+      if (this.activeInstanceId !== OFFICIAL_INSTANCE_ID) {
+        this.expireSessionOnSwitch(this.activeInstanceId)
+      }
       this.activeInstanceId = OFFICIAL_INSTANCE_ID
       this.saveRegistry()
       this.emit()
@@ -616,7 +665,9 @@ export class WebInstanceManager {
       return { ok: false, code: 'managed-locked', reason: nextPolicy.blockedReason }
     }
 
-    if (this.activeInstanceId !== target.id) this.tokens.delete(this.activeInstanceId)
+    if (this.activeInstanceId !== target.id) {
+      this.expireSessionOnSwitch(this.activeInstanceId)
+    }
     this.activeInstanceId = target.id
     this.saveRegistry()
     this.emit()
@@ -634,6 +685,7 @@ export class WebInstanceManager {
     } catch {
       // Ignore storage errors.
     }
+    this.clearInstanceCaches(target.storageKey)
     this.instances = this.instances.filter((item) => item.id !== instanceId)
     if (this.activeInstanceId === instanceId) {
       this.activeInstanceId =
@@ -661,160 +713,12 @@ export class WebInstanceManager {
     return entry.accessToken
   }
 
-  async signIn(instanceId: string): Promise<InstancesSnapshot> {
-    const instance = this.instances.find((item) => item.id === instanceId)
-    if (!instance) return this.snapshot()
-    const oidc = instance.identityProviders.find(
-      (p): p is { type: 'oidc'; issuer: string; start: string } => p.type === 'oidc',
-    )
-    if (!oidc) return this.snapshot()
-
-    const verifier = randomBase64Url(32)
-    const state = randomBase64Url(24)
-    const challenge = await s256Challenge(verifier)
-    const pageOrigin =
-      this.options.pageOrigin?.() ?? (typeof location !== 'undefined' ? location.origin : '')
-    const redirectUri = `${pageOrigin}/signin/callback`
-    const loc =
-      this.options.pageLocation?.() ??
-      (typeof location !== 'undefined'
-        ? { pathname: location.pathname, search: location.search, hash: location.hash }
-        : { pathname: '/', search: '', hash: '' })
-
-    const pending: PendingWebOidc = {
-      instanceId: instance.id,
-      origin: instance.origin,
-      state,
-      verifier,
-      redirectUri,
-      back: `${loc.pathname}${loc.search}`,
-      createdAt: this.now(),
-    }
-    try {
-      this.sessionStore?.setItem(PENDING_OIDC_KEY, JSON.stringify(pending))
-    } catch {
-      // Ignore storage failure.
-    }
-
-    this.accounts.set(instance.id, {
-      ...(this.accounts.get(instance.id) ?? emptySession(instance.id)),
-      state: 'signing-in',
-      failure: null,
-    })
-    this.emit()
-
-    const startUrl = buildInstanceOidcStartUrl({
-      origin: instance.origin,
-      startPath: oidc.start,
-      clientId: WEB_CLIENT_ID,
-      clientVersion: this.options.clientVersion,
-      redirectUri,
-      codeChallenge: challenge,
-      state,
-    })
-    if (this.options.navigate) {
-      this.options.navigate(startUrl)
-    } else if (typeof location !== 'undefined') {
-      location.assign(startUrl)
-    }
+  /** Web company sign-in is status-only in Y1; users sign in via the desktop app. */
+  async signIn(): Promise<InstancesSnapshot> {
     return this.snapshot()
   }
 
-  /** Completes a pending web OIDC callback using the stored state and verifier. */
-  async completeOidcCallback(searchParams: URLSearchParams): Promise<boolean> {
-    let pending: PendingWebOidc | null = null
-    try {
-      const raw = this.sessionStore?.getItem(PENDING_OIDC_KEY)
-      this.sessionStore?.removeItem(PENDING_OIDC_KEY)
-      if (raw) pending = JSON.parse(raw) as PendingWebOidc
-    } catch {
-      return false
-    }
-    if (!pending) return false
-
-    const instance = this.instances.find(
-      (item) => item.id === pending!.instanceId && item.origin === pending!.origin,
-    )
-    if (!instance) return false
-
-    const returnedState = searchParams.get('state')
-    const code = searchParams.get('code')
-    if (!returnedState || returnedState !== pending.state || !code) return false
-
-    const tokenRes = await this.fetcher(`${instance.origin}${instance.endpoints.token}`, {
-      method: 'POST',
-      headers: { accept: 'application/json' },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        client_id: WEB_CLIENT_ID,
-        redirect_uri: pending.redirectUri,
-        code,
-        code_verifier: pending.verifier,
-      }),
-      redirect: 'error',
-    })
-    const tokenBody = await readJsonSafe(tokenRes)
-    if (!tokenRes.ok || !tokenBody) return false
-    const accessToken = typeof tokenBody.access_token === 'string' ? tokenBody.access_token : ''
-    const expiresIn = typeof tokenBody.expires_in === 'number' ? tokenBody.expires_in : 0
-    if (!accessToken || expiresIn <= 0) return false
-    const expiresAt = this.now() + Math.min(expiresIn, MAX_SELF_HOSTED_LIFETIME_SEC) * 1000
-
-    const meRes = await this.fetcher(`${instance.origin}${instance.endpoints.me}`, {
-      method: 'GET',
-      headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
-      redirect: 'error',
-    })
-    const meBody = await readJsonSafe(meRes)
-    if (!meRes.ok || !meBody || meBody.instanceId !== instance.id) return false
-    const acct = isRecord(meBody.account) ? meBody.account : null
-    const accountId = typeof acct?.id === 'string' ? acct.id : ''
-    if (!accountId) return false
-
-    const rawName = typeof acct?.name === 'string' ? acct.name.trim() : ''
-    const rawEmail = typeof acct?.email === 'string' ? acct.email.trim() : ''
-    const safeEmail = rawEmail && !rawEmail.toLowerCase().endsWith('.invalid') ? rawEmail : null
-
-    this.tokens.set(instance.id, { accessToken, expiresAt })
-    try {
-      this.storage?.setItem(
-        accountStorageKey(instance.storageKey),
-        JSON.stringify({
-          instanceId: instance.id,
-          origin: instance.origin,
-          accountId,
-          instanceAdmin: acct?.instanceAdmin === true,
-          name: rawName || null,
-          email: safeEmail,
-        }),
-      )
-    } catch {
-      // Ignore storage error.
-    }
-
-    this.accounts.set(instance.id, {
-      instanceId: instance.id,
-      state: 'signed-in',
-      account: {
-        id: accountId,
-        instanceAdmin: acct?.instanceAdmin === true,
-        name: rawName || null,
-        email: safeEmail,
-        avatar: null,
-      },
-      expiresAt,
-      failure: null,
-    })
-    this.emit()
-    return true
-  }
-
   cancelSignIn(instanceId: string): InstancesSnapshot {
-    try {
-      this.sessionStore?.removeItem(PENDING_OIDC_KEY)
-    } catch {
-      // Ignore.
-    }
     const prev = this.accounts.get(instanceId)
     if (prev?.state === 'signing-in') {
       this.accounts.set(instanceId, {
@@ -830,20 +734,13 @@ export class WebInstanceManager {
   async signOut(instanceId: string): Promise<InstancesSnapshot> {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return this.snapshot()
-    const mem = this.tokens.get(instanceId)
-    if (mem) {
-      await this.fetcher(`${instance.origin}${instance.endpoints.revoke}`, {
-        method: 'POST',
-        body: new URLSearchParams({ client_id: WEB_CLIENT_ID, token: mem.accessToken }),
-        redirect: 'error',
-      }).catch(() => undefined)
-    }
     this.tokens.delete(instanceId)
     try {
       this.storage?.removeItem(accountStorageKey(instance.storageKey))
     } catch {
       // Ignore.
     }
+    this.clearInstanceCaches(instance.storageKey)
     this.accounts.set(instanceId, emptySession(instanceId))
     this.emit()
     return this.snapshot()
@@ -853,7 +750,14 @@ export class WebInstanceManager {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return this.snapshot()
     const token = this.getAccessToken(instanceId)
-    if (!token) return this.snapshot()
+    if (!token) {
+      const current = this.accounts.get(instanceId)
+      if (current && current.state === 'signed-in') {
+        this.accounts.set(instanceId, { ...current, state: 'expired', expiresAt: null })
+        this.emit()
+      }
+      return this.snapshot()
+    }
     try {
       const res = await this.fetcher(`${instance.origin}${instance.endpoints.me}`, {
         method: 'GET',

@@ -157,7 +157,9 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         const result = await api.probe(target)
         if (probeSeqRef.current !== seq) return
         setProbe(result)
-        if (result.importedFingerprint) {
+        // Never auto-fill the IT fingerprint field when a server's certificate changed;
+        // replacement must always be verified out-of-band by a human.
+        if (result.comparison !== 'changed-mismatch' && result.importedFingerprint) {
           setExpectedFp(result.importedFingerprint)
         } else {
           setExpectedFp('')

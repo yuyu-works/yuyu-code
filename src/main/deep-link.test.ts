@@ -135,4 +135,86 @@ describe('registerDeepLinkArgvSecrets', () => {
     )
     expect(secrets).toEqual(['sk-argv-secret'])
   })
+
+  it('S5: registers team invite fragment tokens from argv deep links (raw and percent-encoded)', () => {
+    const secrets: string[] = []
+    registerDeepLinkArgvSecrets(
+      [
+        'YuyuCode',
+        'yuyu://team/invite?url=https://corp.example/team/invite#raw-invite-secret-111',
+        'yuyu://team/invite?url=https%3A%2F%2Fcorp.example%2Fteam%2Finvite%23encoded-invite-secret-222',
+      ],
+      (s) => secrets.push(s),
+    )
+    expect(secrets).toContain('raw-invite-secret-111')
+    expect(secrets).toContain('encoded-invite-secret-222')
+  })
+})
+
+describe('team deep links (S1, F1, F4)', () => {
+  it('S1: strips sha256 fingerprint from yuyu://server deep links so IT fingerprint is never prefilled', () => {
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: { info: () => {}, warn: () => {} },
+      teamInstancesEnabled: true,
+    })
+    dispatcher.markReady()
+
+    const fp = 'a'.repeat(64)
+    const handled = dispatcher.handle(`yuyu://server?origin=https://corp.example&sha256=${fp}`)
+    expect(handled).toBe(true)
+    expect(commands).toEqual([{ kind: 'open-team-server-add', initialUrl: 'https://corp.example' }])
+    expect(JSON.stringify(commands)).not.toContain(fp)
+  })
+
+  it('F4: parses yuyu://team/invite deep links with unencoded #token fragments and redacts the secret', () => {
+    const secrets: string[] = []
+    const logs: unknown[] = []
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: (s) => secrets.push(s),
+      sendCommand: (c) => commands.push(c),
+      log: {
+        info: (m, meta) => logs.push({ m, meta }),
+        warn: (m, meta) => logs.push({ m, meta }),
+      },
+      teamInstancesEnabled: true,
+    })
+    dispatcher.markReady()
+
+    const token = 'inv-unencoded-secret-789'
+    const handled = dispatcher.handle(
+      `yuyu://team/invite?url=https://corp.example/team/invite#${token}`,
+    )
+    expect(handled).toBe(true)
+    expect(secrets).toContain(token)
+    expect(JSON.stringify(logs)).not.toContain(token)
+    expect(commands).toEqual([
+      { kind: 'open-team-invite', initialLink: `https://corp.example/team/invite#${token}` },
+    ])
+  })
+
+  it('F1: ignores team server and invite deep links when teamInstancesEnabled is off by default', () => {
+    const secrets: string[] = []
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: (s) => secrets.push(s),
+      sendCommand: (c) => commands.push(c),
+      log: { info: () => {}, warn: () => {} },
+    })
+    dispatcher.markReady()
+
+    expect(dispatcher.handle('yuyu://server?origin=https://corp.example')).toBe(false)
+    expect(
+      dispatcher.handle('yuyu://team/invite?url=https://corp.example/team/invite#hidden-token-123'),
+    ).toBe(false)
+    expect(commands).toEqual([])
+    // Still redacts invite secret even when the feature flag is off.
+    expect(secrets).toContain('hidden-token-123')
+  })
 })

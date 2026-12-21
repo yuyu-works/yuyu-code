@@ -15,6 +15,7 @@ import {
   type WebContents,
 } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -1501,7 +1502,7 @@ export function registerIpcHandlers({
   handle('account:sign-out', 0, () => account.signOut())
 
   const requireInstances = (): InstanceManager => {
-    if (!instances) throw new Error('Instance manager is not available')
+    if (!TEAM_INSTANCES || !instances) throw new Error('Instance manager is not available')
     return instances
   }
   const parseInstanceIdArg = (value: unknown): string => {
@@ -2311,7 +2312,14 @@ export function registerIpcHandlers({
   // Opening a link from the thread selects a matching tab or opens a tab without disturbing the agent's.
   handle('browser:open-link', 2, async (_, id, url) => {
     const page = sessionId(id)
-    const outcome = await openSessionBrowserLink(page, url, { browserViews, externalBrowser })
+    const outcome = await openSessionBrowserLink(page, url, {
+      browserViews,
+      externalBrowser,
+      openExternal: async (targetUrl) => {
+        if (instances && !instances.isExternalLinkAllowed(targetUrl)) return
+        await shell.openExternal(targetUrl)
+      },
+    })
     // Following a thread link does not choose a new browser host for a remote session.
     if ((outcome === 'external' || outcome === 'builtin') && browserSessionHostOf(page) === null) {
       onLocalBrowserBound?.(page)

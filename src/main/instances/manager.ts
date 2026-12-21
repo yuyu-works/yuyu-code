@@ -8,6 +8,7 @@ import {
   compareClientVersions,
   evaluateEffectivePolicy,
   fingerprintsMatch,
+  isExternalLinkAllowed,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseInstanceDiscovery,
@@ -108,6 +109,10 @@ export interface InstanceManagerOptions {
   onPolicyOrInstanceChanged?: () => void
   log: Logger
   now?: () => number
+  /** When true, runs in official-only pass-through mode without reading disk registry or policies. */
+  disabled?: boolean
+  /** True in packaged production builds; disables YUYU_MANAGED_POLICY_FILE env override. */
+  isPackaged?: boolean
   managedPolicyPath?: string
   /** Test-only hooks for deterministic TLS/HTTP and loopback verification. */
   originOptions?: NormalizeOriginOptions
@@ -177,9 +182,15 @@ export class InstanceManager {
   }
 
   private async init(): Promise<void> {
+    if (this.options.disabled) {
+      this.activeInstanceId = OFFICIAL_INSTANCE_ID
+      this.instances = []
+      return
+    }
     const managed = await loadManagedPolicy({
       policyPath: this.options.managedPolicyPath,
       originOptions: this.options.originOptions,
+      isPackaged: this.options.isPackaged,
     })
     if (managed.kind === 'ok') {
       this.managedPolicy = managed.policy
@@ -193,22 +204,24 @@ export class InstanceManager {
       )
     }
 
-    const registry = await readInstanceRegistry(this.options.userDataPath, (msg) =>
-      this.options.log.warn(msg),
+    const registry = await readInstanceRegistry(
+      this.options.userDataPath,
+      (msg) => this.options.log.warn(msg),
+      this.options.originOptions,
     )
     this.instances = registry.instances
     this.activeInstanceId = registry.activeInstanceId
 
-    // Ensure managed locked instance is registered as locked if already present.
-    if (this.managedPolicy?.lockedInstanceOrigin) {
-      const locked = this.instances.find(
-        (item) =>
-          item.origin === this.managedPolicy!.lockedInstanceOrigin &&
-          (!this.managedPolicy!.lockedInstanceId ||
-            item.id === this.managedPolicy!.lockedInstanceId),
-      )
-      if (locked) {
-        locked.managedLocked = true
+    // Ensure managed locked instance is marked locked and check managed certificate lock at startup.
+    const managedLockedInstances = new Set<string>()
+    if (this.managedPolicy) {
+      for (const item of this.instances) {
+        if (this.matchesManagedCertificateScope(item)) {
+          if (this.managedPolicy.lockedInstanceOrigin || this.managedPolicy.lockedInstanceId) {
+            item.managedLocked = true
+          }
+          managedLockedInstances.add(item.id)
+        }
       }
     }
 
@@ -218,6 +231,13 @@ export class InstanceManager {
       const meta = await readInstanceAccountMeta(this.options.userDataPath, instance).catch(
         () => null,
       )
+      const lockedSha =
+        managedLockedInstances.has(instance.id) && this.managedPolicy?.lockedCertificateSha256
+          ? this.managedPolicy.lockedCertificateSha256
+          : null
+      const certMismatchesManagedPin =
+        lockedSha !== null &&
+        (!instance.certificate || !fingerprintsMatch(instance.certificate.sha256, lockedSha))
       if (meta) {
         this.accounts.set(instance.id, {
           instanceId: instance.id,
@@ -230,10 +250,17 @@ export class InstanceManager {
             avatar: null,
           },
           expiresAt: null,
-          failure: null,
+          failure: certMismatchesManagedPin ? 'certificate-changed' : null,
         })
       } else {
-        this.accounts.set(instance.id, emptySession(instance.id))
+        this.accounts.set(
+          instance.id,
+          emptySession(
+            instance.id,
+            'signed-out',
+            certMismatchesManagedPin ? 'certificate-changed' : null,
+          ),
+        )
       }
     }
 
@@ -294,11 +321,28 @@ export class InstanceManager {
   egressState(): EgressGuardState {
     const policy = this.effectivePolicy()
     const active = this.activeInstance()
+    const allowedExternalOrigins: string[] = []
+    if (active) {
+      for (const provider of active.identityProviders) {
+        if (provider.type === 'oidc') {
+          const parsed = URL.parse(provider.issuer)
+          if (parsed && !allowedExternalOrigins.includes(parsed.origin)) {
+            allowedExternalOrigins.push(parsed.origin)
+          }
+        }
+      }
+    }
     return {
       allowPublicEgress: policy.allowPublicEgress,
       allowedInstanceOrigin: active?.origin ?? this.managedPolicy?.lockedInstanceOrigin ?? null,
       officialOrigins: [this.options.officialAccountOrigin],
+      allowedExternalOrigins,
     }
+  }
+
+  /** Whether personal space (and personal account/remote hosts) is permitted by effective policy. */
+  allowsPersonalSpace(): boolean {
+    return this.effectivePolicy().allowPersonalSpace
   }
 
   allowsOfficialCloud(): boolean {
@@ -308,6 +352,19 @@ export class InstanceManager {
       policy.allowPersonalSpace &&
       policy.allowPublicEgress
     )
+  }
+
+  allowsOfficialRelay(): boolean {
+    return this.allowsOfficialCloud()
+  }
+
+  allowsOwnRelayProbes(): boolean {
+    const policy = this.effectivePolicy()
+    return policy.allowPersonalSpace && policy.allowPublicEgress
+  }
+
+  isExternalLinkAllowed(rawUrl: string): boolean {
+    return isExternalLinkAllowed(rawUrl, this.egressState())
   }
 
   allowsPublicUpdates(): boolean {
@@ -581,6 +638,12 @@ export class InstanceManager {
       probedAt: this.now(),
     })
 
+    const isExternalDeepLink = /^yuyu:\/\//i.test(rawInput.trim())
+    const importedFingerprint =
+      comparison === 'changed-mismatch' || isExternalDeepLink
+        ? null
+        : (imported?.fingerprint ?? this.managedPolicy?.lockedCertificateSha256 ?? null)
+
     return {
       ok: true,
       normalizedOrigin,
@@ -592,8 +655,7 @@ export class InstanceManager {
       clientVersion: this.options.clientVersion,
       versionSupported,
       policyEvaluation,
-      importedFingerprint:
-        imported?.fingerprint ?? this.managedPolicy?.lockedCertificateSha256 ?? null,
+      importedFingerprint,
     }
   }
 
@@ -744,7 +806,7 @@ export class InstanceManager {
     this.probes.delete(normalizedOrigin)
     if (input.activate !== false) {
       if (this.activeInstanceId !== record.id) {
-        this.clearMemoryToken(this.activeInstanceId)
+        await this.revokeAndExpireInstance(this.activeInstanceId)
       }
       this.activeInstanceId = record.id
     }
@@ -757,8 +819,9 @@ export class InstanceManager {
 
   /**
    * Switches the active space between `'official'` (personal) and a saved company server.
-   * Enforces `allowPersonalSpace` and managed locks, and wipes active in-memory bearer tokens
-   * from the outgoing instance so credentials never linger across instances.
+   * Enforces `allowPersonalSpace` and managed locks, revokes the outgoing instance's bearer
+   * token on its server, and transitions its local session to `'expired'` so stale credentials
+   * never linger across instances.
    */
   async switchInstance(targetId: string): Promise<SwitchInstanceResult> {
     const policy = this.effectivePolicy()
@@ -774,7 +837,7 @@ export class InstanceManager {
         return { ok: false, code: 'managed-locked', reason: policy.blockedReason }
       }
       if (this.activeInstanceId !== OFFICIAL_INSTANCE_ID) {
-        this.clearMemoryToken(this.activeInstanceId)
+        await this.revokeAndExpireInstance(this.activeInstanceId)
       }
       this.activeInstanceId = OFFICIAL_INSTANCE_ID
       await this.persistRegistry()
@@ -798,7 +861,7 @@ export class InstanceManager {
     }
 
     if (this.activeInstanceId !== target.id) {
-      this.clearMemoryToken(this.activeInstanceId)
+      await this.revokeAndExpireInstance(this.activeInstanceId)
     }
     this.activeInstanceId = target.id
     await this.persistRegistry()
@@ -874,8 +937,68 @@ export class InstanceManager {
     return mem.accessToken
   }
 
+  private matchesManagedCertificateScope(instance: SavedInstanceRecord): boolean {
+    if (!this.managedPolicy) return false
+    const { lockedInstanceOrigin, lockedInstanceId } = this.managedPolicy
+    if (lockedInstanceOrigin && instance.origin !== lockedInstanceOrigin) return false
+    if (lockedInstanceId && instance.id !== lockedInstanceId) return false
+    return Boolean(
+      lockedInstanceOrigin || lockedInstanceId || this.managedPolicy.lockedCertificateSha256,
+    )
+  }
+
+  /**
+   * Computes the effective TLS trust record for runtime requests, enforcing
+   * `managedPolicy.lockedCertificateSha256` even when an instance was saved earlier or with system trust.
+   */
+  private effectiveTrustFor(instance: SavedInstanceRecord): CertificateTrustRecord | null {
+    const lockedSha =
+      this.managedPolicy?.lockedCertificateSha256 && this.matchesManagedCertificateScope(instance)
+        ? this.managedPolicy.lockedCertificateSha256
+        : null
+    if (lockedSha) {
+      return {
+        sha256: lockedSha,
+        spkiSha256: instance.certificate?.spkiSha256 ?? '',
+        subject: instance.certificate?.subject ?? '',
+        issuer: instance.certificate?.issuer ?? '',
+        validFrom: instance.certificate?.validFrom ?? '',
+        validTo: instance.certificate?.validTo ?? '',
+        trustedAt: instance.certificate?.trustedAt ?? this.now(),
+        trustedBy: 'managed-policy',
+      }
+    }
+    return instance.certificate
+  }
+
   private instanceFetch(instance: SavedInstanceRecord): InstanceFetch {
-    return this.makeFetch(instance.origin, instance.certificate, this.options.tlsOptions)
+    return this.makeFetch(
+      instance.origin,
+      this.effectiveTrustFor(instance),
+      this.options.tlsOptions,
+    )
+  }
+
+  /**
+   * Clears the outgoing instance's in-memory token, transitions its UI state to `'expired'`,
+   * and best-effort revokes the token on the server so no live bearer credential lingers.
+   */
+  private async revokeAndExpireInstance(instanceId: string): Promise<void> {
+    if (instanceId === OFFICIAL_INSTANCE_ID) return
+    const prevInstance = this.instances.find((item) => item.id === instanceId) ?? null
+    const mem = this.tokens.get(instanceId)
+    this.clearMemoryToken(instanceId)
+    const current = this.accounts.get(instanceId)
+    if (current && current.state === 'signed-in') {
+      this.accounts.set(instanceId, {
+        ...current,
+        state: 'expired',
+        expiresAt: null,
+      })
+    }
+    if (prevInstance && mem) {
+      await this.revokeTokenBestEffort(prevInstance, mem.accessToken, 2_000)
+    }
   }
 
   private setSessionFailure(
@@ -972,7 +1095,9 @@ export class InstanceManager {
       state: 'signing-in',
       failure: null,
       changedCertificate: null,
-      signInUrl: startUrl,
+      // Do not broadcast signInUrl across windows while browser launch succeeds; only expose
+      // it for manual copy if openBrowser() fails locally.
+      signInUrl: null,
       signInStartedAt: this.now(),
     })
     this.emit()
@@ -1217,22 +1342,30 @@ export class InstanceManager {
     return this.snapshot()
   }
 
-  private async revokeMemoryTokenBestEffort(instance: SavedInstanceRecord): Promise<void> {
-    const mem = this.tokens.get(instance.id)
-    if (!mem) return
+  private async revokeTokenBestEffort(
+    instance: SavedInstanceRecord,
+    token: string,
+    timeoutMs = 5_000,
+  ): Promise<void> {
     try {
       const fetcher = this.instanceFetch(instance)
       await fetcher(`${instance.origin}${instance.endpoints.revoke}`, {
         method: 'POST',
         body: new URLSearchParams({
           client_id: DESKTOP_CLIENT_ID,
-          token: mem.accessToken,
+          token,
         }),
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch {
-      // Sign-out always clears local state even when offline.
+      // Sign-out / switch always clears local state even when offline.
     }
+  }
+
+  private async revokeMemoryTokenBestEffort(instance: SavedInstanceRecord): Promise<void> {
+    const mem = this.tokens.get(instance.id)
+    if (!mem) return
+    await this.revokeTokenBestEffort(instance, mem.accessToken)
   }
 
   /** Signs out of `instanceId`: revokes token, wipes in-memory token, account file, and cache. */
@@ -1259,7 +1392,18 @@ export class InstanceManager {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return this.snapshot()
     const token = this.getAccessToken(instanceId)
-    if (!token) return this.snapshot()
+    if (!token) {
+      const current = this.accounts.get(instanceId)
+      if (current && current.state === 'signed-in') {
+        this.accounts.set(instanceId, {
+          ...current,
+          state: 'expired',
+          expiresAt: null,
+        })
+        this.emit()
+      }
+      return this.snapshot()
+    }
 
     try {
       const res = await this.instanceFetch(instance)(`${instance.origin}${instance.endpoints.me}`, {

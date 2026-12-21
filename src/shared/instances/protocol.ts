@@ -260,6 +260,92 @@ export function parseManagedDevicePolicy(
   return out
 }
 
+export function isValidInstanceId(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value)
+}
+
+export type EndpointsParseResult =
+  | { ok: true; endpoints: InstanceEndpoints }
+  | { ok: false; code: 'invalid-discovery' | 'origin-mismatch'; reason: string }
+
+/** Validates discovery or persisted endpoints against the expected canonical instance origin. */
+export function parseInstanceEndpoints(
+  raw: unknown,
+  expectedOrigin: string,
+  options?: NormalizeOriginOptions,
+): EndpointsParseResult {
+  if (!isRecord(raw)) {
+    return { ok: false, code: 'invalid-discovery', reason: 'Missing endpoints object' }
+  }
+  const accountOrigin =
+    typeof raw.account === 'string' ? normalizeInstanceOrigin(raw.account, options) : null
+  if (!accountOrigin) {
+    return { ok: false, code: 'invalid-discovery', reason: 'Invalid endpoints.account' }
+  }
+  const normalizedExpected = normalizeInstanceOrigin(expectedOrigin, options)
+  if (!normalizedExpected || accountOrigin !== normalizedExpected) {
+    return {
+      ok: false,
+      code: 'origin-mismatch',
+      reason: `Instance endpoints.account (${accountOrigin}) does not match trusted origin (${expectedOrigin})`,
+    }
+  }
+  const { token, revoke, me } = raw
+  if (!isSafeRelativePath(token) || !isSafeRelativePath(revoke) || !isSafeRelativePath(me)) {
+    return {
+      ok: false,
+      code: 'invalid-discovery',
+      reason: 'Instance endpoints must be same-origin relative paths',
+    }
+  }
+  return { ok: true, endpoints: { account: accountOrigin, token, revoke, me } }
+}
+
+/** Validates discovery or persisted identity providers (ensuring OIDC start paths stay same-origin). */
+export function parseInstanceIdentityProviders(
+  raw: unknown,
+  mode: InstanceMode,
+  options?: NormalizeOriginOptions,
+): { ok: true; providers: InstanceIdentityProvider[] } | { ok: false; reason: string } {
+  if (!Array.isArray(raw) || raw.length > MAX_ARRAY_ITEMS) {
+    return { ok: false, reason: 'Invalid identityProviders list' }
+  }
+  const identityProviders: InstanceIdentityProvider[] = []
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.type !== 'string') {
+      return { ok: false, reason: 'Malformed identity provider entry' }
+    }
+    if (item.type === 'oidc') {
+      const issuer = typeof item.issuer === 'string' ? cleanText(item.issuer, MAX_URL_LENGTH) : null
+      const parsedIssuer = issuer ? URL.parse(issuer) : null
+      const validIssuer =
+        parsedIssuer &&
+        (parsedIssuer.protocol === 'https:' ||
+          (options?.allowLoopbackHttp &&
+            parsedIssuer.protocol === 'http:' &&
+            isLoopbackHost(parsedIssuer.hostname))) &&
+        !parsedIssuer.username &&
+        !parsedIssuer.password &&
+        !parsedIssuer.search &&
+        !parsedIssuer.hash
+      if (!issuer || !validIssuer || !isSafeRelativePath(item.start)) {
+        return { ok: false, reason: 'Invalid OIDC provider definition' }
+      }
+      identityProviders.push({ type: 'oidc', issuer, start: item.start })
+    } else if (HOSTED_PROVIDERS.has(item.type)) {
+      identityProviders.push({
+        type: item.type as 'email' | 'github' | 'google' | 'apple',
+      })
+    } else {
+      return { ok: false, reason: `Unknown provider type: ${item.type}` }
+    }
+  }
+  if (mode === 'self-hosted' && !identityProviders.some((p) => p.type === 'oidc')) {
+    return { ok: false, reason: 'Self-hosted instance must advertise an OIDC provider' }
+  }
+  return { ok: true, providers: identityProviders }
+}
+
 export type DiscoveryParseResult =
   | { ok: true; document: InstanceDiscoveryDocument }
   | { ok: false; code: 'invalid-discovery' | 'origin-mismatch'; reason: string }
@@ -316,74 +402,19 @@ export function parseInstanceDiscovery(
   if (!modules || !modules.includes('account')) {
     return { ok: false, code: 'invalid-discovery', reason: 'Missing account module' }
   }
-  if (!isRecord(raw.endpoints)) {
-    return { ok: false, code: 'invalid-discovery', reason: 'Missing endpoints object' }
-  }
-  const accountOrigin =
-    typeof raw.endpoints.account === 'string'
-      ? normalizeInstanceOrigin(raw.endpoints.account, options)
-      : null
-  if (!accountOrigin) {
-    return { ok: false, code: 'invalid-discovery', reason: 'Invalid endpoints.account' }
-  }
-  const normalizedExpected = normalizeInstanceOrigin(expectedOrigin, options)
-  if (!normalizedExpected || accountOrigin !== normalizedExpected) {
-    return {
-      ok: false,
-      code: 'origin-mismatch',
-      reason: `Instance endpoints.account (${accountOrigin}) does not match trusted origin (${expectedOrigin})`,
-    }
-  }
-  const { token, revoke, me } = raw.endpoints
-  if (!isSafeRelativePath(token) || !isSafeRelativePath(revoke) || !isSafeRelativePath(me)) {
-    return {
-      ok: false,
-      code: 'invalid-discovery',
-      reason: 'Instance endpoints must be same-origin relative paths',
-    }
-  }
-  const endpoints: InstanceEndpoints = { account: accountOrigin, token, revoke, me }
+  const parsedEndpoints = parseInstanceEndpoints(raw.endpoints, expectedOrigin, options)
+  if (!parsedEndpoints.ok) return parsedEndpoints
+  const endpoints = parsedEndpoints.endpoints
 
-  if (!Array.isArray(raw.identityProviders) || raw.identityProviders.length > MAX_ARRAY_ITEMS) {
-    return { ok: false, code: 'invalid-discovery', reason: 'Invalid identityProviders list' }
+  const parsedProviders = parseInstanceIdentityProviders(
+    raw.identityProviders,
+    mode as InstanceMode,
+    options,
+  )
+  if (!parsedProviders.ok) {
+    return { ok: false, code: 'invalid-discovery', reason: parsedProviders.reason }
   }
-  const identityProviders: InstanceIdentityProvider[] = []
-  for (const item of raw.identityProviders) {
-    if (!isRecord(item) || typeof item.type !== 'string') {
-      return { ok: false, code: 'invalid-discovery', reason: 'Malformed identity provider entry' }
-    }
-    if (item.type === 'oidc') {
-      const issuer = typeof item.issuer === 'string' ? cleanText(item.issuer, MAX_URL_LENGTH) : null
-      const parsedIssuer = issuer ? URL.parse(issuer) : null
-      const validIssuer =
-        parsedIssuer &&
-        (parsedIssuer.protocol === 'https:' ||
-          (options?.allowLoopbackHttp &&
-            parsedIssuer.protocol === 'http:' &&
-            isLoopbackHost(parsedIssuer.hostname))) &&
-        !parsedIssuer.username &&
-        !parsedIssuer.password &&
-        !parsedIssuer.search &&
-        !parsedIssuer.hash
-      if (!issuer || !validIssuer || !isSafeRelativePath(item.start)) {
-        return { ok: false, code: 'invalid-discovery', reason: 'Invalid OIDC provider definition' }
-      }
-      identityProviders.push({ type: 'oidc', issuer, start: item.start })
-    } else if (HOSTED_PROVIDERS.has(item.type)) {
-      identityProviders.push({
-        type: item.type as 'email' | 'github' | 'google' | 'apple',
-      })
-    } else {
-      return { ok: false, code: 'invalid-discovery', reason: `Unknown provider type: ${item.type}` }
-    }
-  }
-  if (mode === 'self-hosted' && !identityProviders.some((p) => p.type === 'oidc')) {
-    return {
-      ok: false,
-      code: 'invalid-discovery',
-      reason: 'Self-hosted instance must advertise an OIDC provider',
-    }
-  }
+  const identityProviders = parsedProviders.providers
 
   let policy: InstancePolicyDocument | undefined
   if (raw.policy !== undefined) {
