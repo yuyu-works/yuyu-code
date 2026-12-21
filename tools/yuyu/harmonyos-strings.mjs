@@ -64,10 +64,27 @@ const HARMONY_ADDRESSES = [
   [/\bkettu\/\{slug\}/g, 'yuyu/{slug}'],
 ]
 
-// Whole-string overrides specific to HarmonyOS copy (our fish icon and geometric monster avatars).
+// Whole-string overrides specific to HarmonyOS copy (our fish icon and Help FAQ answers, which
+// share answerEn/answerZh keys across entries).
 const HARMONY_OWN_TEXT = new Map([
   ['Origami Fox', 'Origami Fish'],
   ['折纸狐', '折纸白鱼'],
+  [
+    'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure Yuyu Code Relay or your own relay is enabled on that computer.',
+    'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure the official relay or your own relay is enabled on that computer.',
+  ],
+  [
+    '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启鱼鱼 Code 官方中继或自建中继。',
+    '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启官方中继或自建中继。',
+  ],
+  [
+    'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using Yuyu Code Relay, traffic is opaque ciphertext.',
+    'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using the official relay, traffic is opaque ciphertext.',
+  ],
+  [
+    '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过鱼鱼 Code 官方中继也只是密文转发。',
+    '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过官方中继也只是密文转发。',
+  ],
 ])
 
 // Keyed overrides for terms where Yuyu Code uses its own wording in both languages or in Chinese.

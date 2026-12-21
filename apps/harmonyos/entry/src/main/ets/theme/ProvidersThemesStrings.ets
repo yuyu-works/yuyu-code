@@ -963,16 +963,16 @@ export const HELP_FAQ_ITEMS: HelpFaqItem[] = [
   {
     id: 'offline',
     questionEn: 'Why does my computer show as offline?',
-    answerEn: 'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure Yuyu Code Relay or your own relay is enabled on that computer.',
+    answerEn: 'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure the official relay or your own relay is enabled on that computer.',
     questionZh: '为什么我的电脑显示离线？',
-    answerZh: '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启鱼鱼 Code 官方中继或自建中继。',
+    answerZh: '请确保电脑上的鱼鱼 Code 桌面端正在运行且已开启远程访问。如果您不在同一局域网内，还需要在该电脑开启官方中继或自建中继。',
   },
   {
     id: 'encryption',
     questionEn: 'Is my code or prompt history stored on Yuyu Code servers?',
-    answerEn: 'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using Yuyu Code Relay, traffic is opaque ciphertext.',
+    answerEn: 'No. Connections between your phone and computer are end-to-end encrypted with Noise keys generated on your devices. Even when using the official relay, traffic is opaque ciphertext.',
     questionZh: '我的代码或对话历史会保存在鱼鱼 Code 服务器上吗？',
-    answerZh: '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过鱼鱼 Code 官方中继也只是密文转发。',
+    answerZh: '不会。手机与电脑之间的通信由设备本地生成的 Noise 密钥端到端加密，即使经过官方中继也只是密文转发。',
   },
   {
     id: 'providers',
