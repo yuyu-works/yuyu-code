@@ -116,7 +116,24 @@ export interface LastTurnInfo {
   summary?: string;
   exitCode?: number;
   error?: string;
+  rateLimited?: boolean;
+  switchAgentNoticeId?: string;
+  continuesAt?: number | null;
   limit?: LastTurnLimit;
+}
+
+export interface BotWorkBackup {
+  agentId: string;
+  name: string;
+  options: Record<string, string | boolean>;
+}
+
+export interface RetrySwitchAgentParams {
+  agentId: string;
+  options?: Record<string, string | boolean>;
+  provider?: SessionProviderView | null;
+  summarize?: boolean;
+  language?: string;
 }
 
 export type SessionSort = 'activity' | 'created' | 'name' | 'custom' | 'pin';
@@ -387,6 +404,8 @@ export interface SessionSummary {
   lastTurn?: LastTurnInfo;
   plan?: PlanProgress;
   bot?: BotSessionRef;
+  canRetryBotWorkWithAgent?: boolean;
+  botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
   mcpChanged?: string[];
   provider?: SessionProviderView | null;
@@ -701,6 +720,7 @@ export interface ThreadEntry {
   noticeDescription?: string;
   noticeCause?: string;
   noticeAfter?: string;
+  dismissed?: boolean;
   images?: string[];
   imageBlobs?: ImageBlobRef[];
   attachments?: AttachmentRecord[];

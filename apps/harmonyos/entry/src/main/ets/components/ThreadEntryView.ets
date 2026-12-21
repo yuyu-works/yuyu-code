@@ -28,6 +28,7 @@ import type {
   MarketPublishVisibility,
   McpChangeDecision,
   MediaItem,
+  NoticeCardActions,
   ProblemReportOutcome,
   ProjectHooksChoice,
   ProjectMcpChoice,
@@ -73,9 +74,9 @@ import { ChangesCard } from './ChangesCard';
 import { DecisionThreadCard } from './DecisionCards';
 import { ElicitationCard } from './ElicitationCards';
 import { MarkdownText } from './MarkdownText';
+import { NoticeCard } from './NoticeCard';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { ProblemReportCard, PublishCard } from './PublishReportCards';
-import { formatNoticeEntryText } from '../yuyu/YuyuServerCopy';
 import { QuestionCard } from './QuestionCard';
 import { SshAccessCard, SshAlertCard, SshExecCard } from './SshSessionCards';
 import { ThreadSubagentCard } from './SubagentViews';
@@ -127,6 +128,10 @@ export struct ThreadEntryView {
   @Prop parentAgentName: string = '';
   @Prop blobUrls: Record<string, string> = {};
   @Prop blobsRevision: number = 0;
+  @Prop noticeActions: NoticeCardActions | undefined = undefined;
+  @Prop noticeActionBusy: boolean = false;
+  @Prop noticeCanSwitchAgent: boolean = false;
+  @Prop noticeBackupName: string = '';
   onEditFromHere: (entryId: string) => void = () => {};
   onForkFromEntry: (entryId: string) => void = () => {};
   onEnsureBlob: (hash: string) => void = () => {};
@@ -134,6 +139,11 @@ export struct ThreadEntryView {
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenPullRequestUrl?: (url: string) => void;
+  onRetryNotice: () => void = () => {};
+  onResumeNotice: () => void = () => {};
+  onSwitchAgentNotice: () => void = () => {};
+  onRetryNoticeWithBackup: () => void = () => {};
+  onViewUsageNotice: () => void = () => {};
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
 
@@ -420,21 +430,22 @@ export struct ThreadEntryView {
               .fontColor(this.palette.threadMuted).fontSize(scaledFont(13, this.textSizeIndex));
           }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10).backgroundColor(this.palette.subtle);
         }, (_result: QuestionResult, index: number): string => String(index));
-      } else if (this.row.entries[0].kind === 'notice') {
-        Text(formatNoticeEntryText(
-          this.row.entries[0].noticeTitle,
-          this.row.entries[0].noticeDescription,
-          this.row.entries[0].severity,
-          this.row.entries[0].noticeCause,
-          this.row.entries[0].noticeAfter,
-          this.row.entries[0].text,
-          this.strings.language,
-        ))
-          .fontSize(scaledFont(13.5, this.textSizeIndex))
-          .fontColor(this.row.entries[0].severity === 'error' ? this.palette.danger :
-            this.row.entries[0].severity === 'warning' ? this.palette.warning : this.palette.ink2)
-          .padding(10).width('100%').borderRadius(10)
-          .backgroundColor(this.row.entries[0].severity === 'error' ? this.palette.dangerTint : this.palette.subtle);
+      } else if (this.row.entries[0].kind === 'notice' && this.row.entries[0].dismissed !== true) {
+        NoticeCard({
+          entry: this.row.entries[0],
+          actions: this.noticeActions,
+          actionBusy: this.noticeActionBusy,
+          canSwitchAgent: this.noticeCanSwitchAgent,
+          backupName: this.noticeBackupName,
+          palette: this.palette,
+          lang: this.strings.language,
+          textSizeIndex: this.textSizeIndex,
+          onRetry: (): void => this.onRetryNotice(),
+          onResume: (): void => this.onResumeNotice(),
+          onSwitchAgent: (): void => this.onSwitchAgentNotice(),
+          onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(),
+          onViewUsage: (): void => this.onViewUsageNotice(),
+        });
       } else if (this.row.entries[0].kind === 'unsupported' && swarmReceiptOf(this.row.entries[0]) === undefined) {
         UnknownEntryCard({
           hostName: this.hostName,

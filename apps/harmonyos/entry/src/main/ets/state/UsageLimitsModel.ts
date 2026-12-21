@@ -27,6 +27,7 @@ export interface UsageLimitsWindow {
   state: string;
   observedAt: number;
   models?: string[];
+  extraUsage?: boolean;
 }
 
 export interface UsageLimitsBalance {

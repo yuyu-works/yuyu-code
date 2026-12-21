@@ -66,6 +66,7 @@ export * from './model/ConfigOptions';
 export * from './model/ModelFacts';
 export * from './model/ArtifactPaper';
 export * from './model/SessionMenuModel';
+export * from './model/SessionFailureRecovery';
 export * from './model/PairingRequestQueue';
 export * from './model/ConnectionUiModel';
 export * from './model/ProjectIcon';

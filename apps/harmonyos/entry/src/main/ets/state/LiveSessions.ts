@@ -7,6 +7,7 @@ import type {
   BotDraft, BotExportResult, BotGrantLevel, BotHostProjectMode, BotHostTarget, BotList, BotMemoryProposal,
   BotNewChatResult, BotPairingCode, BotRequest, BotRoutineSummary, BotSendMainResult, BotSpaceList,
   BotSshAccessDecision, BotSshGrantLevel, BotTargetAccessDecision, BotView, BotWebhookInput, BotWebhookSecretResult,
+  BotWorkBackup,
   BotWorkspaceEntry, BotWorkspaceFileContent, BotWorkspaceList, BranchList, BuiltReportResult, ClaudeSettings,
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
@@ -23,7 +24,7 @@ import type {
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
-  ReportExtra, ReportRange, RichAgentStatus, Routine,
+  ReportExtra, ReportRange, RetrySwitchAgentParams, RichAgentStatus, Routine,
   RoutineChangeDecision, RoutineDraft, RoutineRun, RoutineRunPage, RoutineUpdatePatch, RunningWork,
   SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionOrigin, SessionOutputs, SessionPromptCache,
   SessionProviderSwitchResult, SessionProviderView, SessionPullRequest,
@@ -151,7 +152,12 @@ export interface LiveAgentStatus {
   state: string;
   registered: boolean;
   uninstalled: boolean;
+  disabled?: boolean;
+  hidden?: boolean;
+  signIn?: string;
+  credentialExpired?: boolean;
   cliInstalled: boolean;
+  cliTooOld?: boolean;
   packageInstalled?: boolean;
   packageIsSdk?: boolean;
   hasInstallMethods: boolean;
@@ -1967,7 +1973,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const noticeDescription = text(raw.description) || undefined;
     const noticeCause = text(raw.cause) || undefined;
     const noticeAfter = text(raw.after) || undefined;
-    return {
+    const entry: ThreadEntry = {
       id,
       kind: 'notice',
       createdAt,
@@ -1978,6 +1984,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       noticeAfter,
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
     };
+    if (raw.dismissed === true) entry.dismissed = true;
+    return entry;
   }
   if (raw.kind === 'compaction') return { id, kind: 'compaction', createdAt, text: text(raw.summary),
     streaming: raw.status === 'in_progress' };
@@ -3509,6 +3517,31 @@ export class LiveSessions {
 
   sessionAction(method: 'cancel' | 'resumeQueue' | 'retry', sessionId: string): LiveSessionRequest {
     return this.request(`sessions.${method}`, { sessionId });
+  }
+
+  /**
+   * Retries the latest failed turn, optionally switching to another agent atomically on the host.
+   * Never resumes paused queued user messages; those remain paused until the user taps Resume.
+   */
+  retrySession(sessionId: string, switchAgent?: RetrySwitchAgentParams): LiveSessionRequest {
+    const params: WireObject = { sessionId: identifier(sessionId) };
+    if (switchAgent !== undefined) {
+      const target: WireObject = { agentId: identifier(switchAgent.agentId) };
+      if (switchAgent.options !== undefined && Object.keys(switchAgent.options).length > 0) {
+        target.options = switchAgent.options;
+      }
+      if (switchAgent.provider !== undefined) {
+        target.provider = encodeSessionProviderView(switchAgent.provider);
+      }
+      if (switchAgent.summarize === true) {
+        target.summarize = true;
+      }
+      if (switchAgent.language !== undefined && switchAgent.language.length > 0) {
+        target.language = switchAgent.language;
+      }
+      params.switchAgent = target;
+    }
+    return this.request('sessions.retry', params);
   }
 
   queueAction(method: 'unqueue' | 'sendNow' | 'steer', sessionId: string, itemId: string): LiveSessionRequest {
@@ -5197,6 +5230,8 @@ export class LiveSessions {
         const capabilities = optionalObject(agent.capabilities);
         const stateStr = text(agent.state);
         const accountEmail = text(accountObj?.email) || undefined;
+        const cliInstalledObj = optionalObject(cli?.installed);
+        const cliProblemObj = optionalObject(cliInstalledObj?.problem);
         const statusEntry: LiveAgentStatus = {
           id,
           name,
@@ -5205,7 +5240,12 @@ export class LiveSessions {
           state: stateStr,
           registered: agent.registered !== false,
           uninstalled: agent.uninstalled === true,
+          disabled: agent.disabled === true ? true : undefined,
+          hidden: agent.hidden === true ? true : undefined,
+          signIn: text(agent.signIn) || undefined,
+          credentialExpired: agent.credentialExpired === true ? true : undefined,
           cliInstalled: cli !== undefined && cli.installed !== undefined && cli.installed !== null,
+          cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
           packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
           packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
           hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
@@ -5770,6 +5810,8 @@ export class LiveSessions {
       ? (trimmedTitle || description || '')
       : (trimmedTitle || projectName || agentId);
     const bot = parseBotSessionRef(raw.bot);
+    const canRetryBotWorkWithAgent = raw.canRetryBotWorkWithAgent === true ? true : undefined;
+    const botWorkBackup = mapBotWorkBackup(raw.botWorkBackup);
     const createdAt = optionalNumber(raw.createdAt);
     const archivedAt = optionalNumber(raw.archivedAt);
     const pinnedAt = optionalNumber(raw.pinnedAt);
@@ -5851,7 +5893,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, canRetryBotWorkWithAgent, botWorkBackup, archivedAt, mcpChanged, provider, pendingProvider,
     };
   }
 }
@@ -6025,6 +6067,17 @@ function mapLastTurn(value: unknown): LastTurnInfo | undefined {
   if (exitCode !== undefined) out.exitCode = Math.round(exitCode);
   const err = text(obj.error);
   if (err.length > 0) out.error = err;
+  if (obj.rateLimited === true) out.rateLimited = true;
+  const switchAgentNoticeId = text(obj.switchAgentNoticeId).trim();
+  if (reason === 'failed' && switchAgentNoticeId.length > 0) {
+    out.switchAgentNoticeId = switchAgentNoticeId;
+  }
+  if (obj.continuesAt === null) {
+    out.continuesAt = null;
+  } else {
+    const continuesAt = optionalNumber(obj.continuesAt);
+    if (continuesAt !== undefined) out.continuesAt = continuesAt;
+  }
   const limObj = optionalObject(obj.limit);
   if (limObj !== undefined) {
     const lim: LastTurnLimit = {
@@ -6036,4 +6089,25 @@ function mapLastTurn(value: unknown): LastTurnInfo | undefined {
     out.limit = lim;
   }
   return out;
+}
+
+function mapBotWorkBackup(value: unknown): BotWorkBackup | undefined {
+  const obj = optionalObject(value);
+  if (obj === undefined) return undefined;
+  const agentId = text(obj.agentId).trim();
+  const name = text(obj.name).trim();
+  if (agentId.length === 0 || name.length === 0) return undefined;
+  const options: Record<string, string | boolean> = {};
+  const rawOptions = optionalObject(obj.options);
+  if (rawOptions !== undefined) {
+    const keys = Object.keys(rawOptions);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = rawOptions[k];
+      if (typeof v === 'string' || typeof v === 'boolean') {
+        options[k] = v;
+      }
+    }
+  }
+  return { agentId, name, options };
 }

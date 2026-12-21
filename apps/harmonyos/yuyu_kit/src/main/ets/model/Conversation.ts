@@ -173,6 +173,9 @@ export class ConversationRows {
         }
         continue;
       }
+      if (entry.kind === 'notice' && entry.dismissed === true) {
+        continue;
+      }
       if (entry.kind === 'git') {
         const ev = entry.gitEntry?.event ?? '';
         if (ev !== 'branch' && ev !== 'commit' && ev !== 'push' && ev !== 'pull_request') continue;

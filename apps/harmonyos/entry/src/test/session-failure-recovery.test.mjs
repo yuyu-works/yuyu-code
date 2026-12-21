@@ -1,0 +1,1322 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  canRetrySession,
+  ConversationRows,
+  formatNoticeCopyText,
+  isQuotaTurnLimit,
+  isShortRateLimitFailure,
+  isTransientRateLimitText,
+  isWorktreeGone,
+  isWorktreeUnreadable,
+  NOTICE_CAUSES,
+  resolveBotWorkFailure,
+  resolveNoticeCardActionsMap,
+  resolveNoticePresentation,
+  resolveSwitchAgentExecution,
+  resolveSwitchAgentTargets,
+  resolveWorktreeGoneBarState,
+} from '@yuyu/kit';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import {
+  isBackupAccountAvailable,
+  resolveComposerTightestLimit,
+  resolveSessionLimitNotice,
+} from '../main/ets/state/SessionLimitRecovery.ts';
+import { UsageLimitsFeed } from '../main/ets/state/UsageLimitsFeed.ts';
+import {
+  noticeContinuePromptText,
+  noticeRetryWithBackupText,
+  rateLimitWindowNameText,
+  worktreeGoneCannotContinueText,
+  worktreeGoneCanRetryText,
+} from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
+
+const NOW = Date.UTC(2026, 11, 21, 10, 0, 0);
+const HOUR = 60 * 60_000;
+
+function makeWire(hostId = 'h1', hostName = 'Work Mac') {
+  const wire = new LiveSessions(hostId, hostName);
+  wire.identify(hostName, 'dev-harmony', false);
+  return wire;
+}
+
+function sendAndReceive(wire, request, result) {
+  return wire.receive({ type: 'response', id: request.id, ok: true, result });
+}
+
+function openSessionFromWire(wire, { summary, session, entries = [], older = null }) {
+  const listReq = wire.listSessions();
+  const listUpdate = sendAndReceive(wire, listReq, [summary]);
+  const [watchReq, openReq] = wire.openSession(summary.id);
+  sendAndReceive(wire, watchReq, null);
+  const snapUpdate = sendAndReceive(wire, openReq, {
+    session: {
+      id: summary.id,
+      agentId: summary.agentId,
+      projectPath: summary.projectPath,
+      status: summary.status,
+      origin: summary.origin ?? 'user',
+      queue: [],
+      queuePaused: false,
+      config: [],
+      ...session,
+    },
+    entries,
+    seq: 1,
+    older,
+  });
+  return {
+    listUpdate,
+    summary: snapUpdate.summary,
+    thread: snapUpdate.thread,
+  };
+}
+
+function listAgentsFromWire(wire, rawAgents) {
+  const req = wire.listAgents();
+  return sendAndReceive(wire, req, rawAgents);
+}
+
+test('#399: quota pool exhaustion without live reading or reset time shows quota card and switches agent to retry while keeping paused queue', () => {
+  const wire = makeWire();
+  const agentsUpdate = listAgentsFromWire(wire, [
+    { id: 'antigravity', name: 'Antigravity', state: 'ready', registered: true, package: { installed: true } },
+    { id: 'codex', name: 'Codex', state: 'ready', registered: true, package: { installed: true } },
+    { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, signIn: 'required', package: { installed: true } },
+    { id: 'gemini', name: 'Gemini', state: 'ready', registered: true, disabled: true, package: { installed: true } },
+    {
+      id: 'pi',
+      name: 'Pi',
+      state: 'ready',
+      registered: true,
+      cli: { command: 'pi', installed: { path: '/bin/pi', problem: { kind: 'too-old' } } },
+    },
+  ]);
+
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's-quota',
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      model: 'gemini-4-neon',
+      attention: 'error',
+      updatedAt: NOW,
+      lastTurn: {
+        reason: 'limit',
+        endedAt: NOW - 10_000,
+        error: 'Quota pool exhausted. Contact your administrator to enable overages.',
+        limit: {
+          window: 'quota',
+          label: 'Quota',
+          account: 'Google Antigravity',
+          resetsAt: null,
+        },
+      },
+    },
+    session: {
+      queuePaused: true,
+      queue: [
+        { id: 'q-1', content: [{ type: 'text', text: 'Wait for my approval before deploying' }] },
+      ],
+    },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 20_000, content: [{ type: 'text', text: 'Fix tests' }] },
+      {
+        id: 'n-1',
+        kind: 'notice',
+        createdAt: NOW - 10_000,
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'This turn failed',
+        description: 'Quota pool exhausted. Contact your administrator to enable overages.',
+      },
+    ],
+  });
+
+  // Wire decoded notice fields and limit stop cleanly.
+  assert.equal(thread.entries[1].noticeCause, NOTICE_CAUSES.TURN_FAILED);
+  assert.equal(thread.entries[1].noticeTitle, 'This turn failed');
+  assert.equal(thread.entries[1].noticeDescription, 'Quota pool exhausted. Contact your administrator to enable overages.');
+  assert.equal(thread.queuePaused, true);
+  assert.equal(thread.queuedMessages.length, 1);
+  assert.equal(summary.lastTurn?.reason, 'limit');
+  assert.equal(summary.lastTurn?.limit?.window, 'quota');
+  assert.equal(summary.lastTurn?.limit?.resetsAt, undefined);
+
+  // Even with zero live usage readings and no reset time, the quota card resolves.
+  const limitNotice = resolveSessionLimitNotice({
+    hosts: [],
+    summary,
+    thread,
+    online: true,
+    hasPendingSwitch: false,
+    effectiveProvider: null,
+    now: NOW,
+  });
+  assert.ok(limitNotice);
+  assert.equal(limitNotice.source, 'last_turn');
+  assert.equal(limitNotice.limit.window, 'quota');
+  assert.equal(limitNotice.limit.resetsAt, null);
+  assert.equal(limitNotice.account, 'Google Antigravity');
+  assert.equal(rateLimitWindowNameText('en', limitNotice.limit.window, limitNotice.limit.label), 'Usage');
+  assert.equal(rateLimitWindowNameText('zh-CN', limitNotice.limit.window, limitNotice.limit.label), '用量');
+
+  // Composer limit pill also sees the reached quota window.
+  const tightest = resolveComposerTightestLimit({
+    hosts: [],
+    summary,
+    thread,
+    online: true,
+    hasPendingSwitch: false,
+    effectiveProvider: null,
+    now: NOW,
+  });
+  assert.equal(tightest?.reached, true);
+
+  // Only usable alternative agents appear (codex ok; claude-code needs sign-in, gemini disabled, pi too-old).
+  const choices = resolveSwitchAgentTargets({
+    summary,
+    currentAgentId: 'antigravity',
+    allAgents: agentsUpdate.allAgents ?? [],
+    liveAgents: agentsUpdate.agents ?? [],
+    agentOptions: [
+      {
+        agentId: 'codex',
+        config: [{ id: 'model', category: 'model', name: 'Model', value: 'gpt-5.4', choices: [] }],
+        remembered: { model: 'gpt-5.4' },
+      },
+    ],
+    providers: [],
+    agentProviders: {},
+    language: 'zh-CN',
+  });
+  assert.deepEqual(choices.targets.map((t) => t.agentId), ['codex']);
+
+  // Picking Codex from the quota card retries the failed turn in one sessions.retry call
+  // and does NOT send sessions.resumeQueue, keeping queued user prompts paused.
+  const execution = resolveSwitchAgentExecution({
+    source: 'limit_card',
+    selectedAgentId: 'codex',
+    choices,
+    entries: thread.entries,
+    hasOlder: thread.older !== undefined,
+    status: thread.status,
+    origin: thread.origin ?? summary.origin,
+    summary,
+    activeAgentId: 'antigravity',
+    heldOutside: thread.heldOutside === true,
+    online: true,
+  });
+  assert.equal(execution?.kind, 'retry');
+  const retryReq = wire.retrySession(summary.id, execution.target);
+  assert.equal(retryReq.method, 'sessions.retry');
+  assert.deepEqual(retryReq.params, {
+    sessionId: 's-quota',
+    switchAgent: {
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+      provider: null,
+      language: 'zh-CN',
+    },
+  });
+
+  // User later explicitly taps Resume in the paused queue bar -> sends sessions.resumeQueue.
+  const resumeReq = wire.sessionAction('resumeQueue', summary.id);
+  assert.equal(resumeReq.method, 'sessions.resumeQueue');
+  assert.deepEqual(resumeReq.params, { sessionId: 's-quota' });
+});
+
+test('#399: account or model failure notice offers Switch agent on the marked notice only and retries via sessions.retry', () => {
+  const wire = makeWire();
+  const agentsUpdate = listAgentsFromWire(wire, [
+    { id: 'antigravity', name: 'Antigravity', state: 'ready', registered: true, package: { installed: true } },
+    { id: 'codex', name: 'Codex', state: 'ready', registered: true, package: { installed: true } },
+  ]);
+
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's-model-err',
+      agentId: 'antigravity',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      attention: 'error',
+      updatedAt: NOW,
+      lastTurn: {
+        reason: 'failed',
+        endedAt: NOW - 5_000,
+        error: 'API Error: 403 MODEL_NOT_ALLOWED',
+        switchAgentNoticeId: 'n-2',
+      },
+    },
+    session: {
+      queuePaused: true,
+      queue: [{ id: 'q-1', content: [{ type: 'text', text: 'Next step after fix' }] }],
+    },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 30_000, content: [{ type: 'text', text: 'First' }] },
+      {
+        id: 'n-1',
+        kind: 'notice',
+        createdAt: NOW - 25_000,
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'This turn failed',
+        description: 'Earlier error',
+      },
+      { id: 'u-2', kind: 'user', createdAt: NOW - 15_000, content: [{ type: 'text', text: 'Second' }] },
+      {
+        id: 'n-2',
+        kind: 'notice',
+        createdAt: NOW - 5_000,
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'This turn failed',
+        description: 'API Error: 403 MODEL_NOT_ALLOWED',
+      },
+    ],
+  });
+
+  assert.equal(summary.lastTurn?.switchAgentNoticeId, 'n-2');
+
+  const actionsMap = resolveNoticeCardActionsMap({
+    entries: thread.entries,
+    hasOlder: false,
+    status: thread.status,
+    origin: summary.origin,
+    online: true,
+    summary,
+    activeAgentId: 'antigravity',
+  });
+  assert.deepEqual(Object.keys(actionsMap), ['n-2']);
+  assert.equal(actionsMap['n-2'].primaryAction, 'retry');
+  assert.equal(actionsMap['n-2'].allowAgentSwitch, true);
+  assert.equal(actionsMap['n-2'].showCopyDetails, true);
+
+  // Copy details includes title + description and never leaks raw protocol cause.
+  const copied = formatNoticeCopyText(thread.entries[3]);
+  assert.equal(copied, 'This turn failed\nAPI Error: 403 MODEL_NOT_ALLOWED');
+  assert.equal(copied.includes('turn_failed'), false);
+
+  // Mismatched switchAgentNoticeId, limit reason, or non-turn_failed cause does not allow inline switch on user notice.
+  const mismatched = resolveNoticeCardActionsMap({
+    entries: thread.entries,
+    hasOlder: false,
+    status: thread.status,
+    origin: summary.origin,
+    online: true,
+    summary: { ...summary, lastTurn: { reason: 'failed', endedAt: NOW, switchAgentNoticeId: 'n-1' } },
+    activeAgentId: 'antigravity',
+  });
+  assert.equal(mismatched['n-2'].allowAgentSwitch, false);
+
+  const asLimit = resolveNoticeCardActionsMap({
+    entries: thread.entries,
+    hasOlder: false,
+    status: thread.status,
+    origin: summary.origin,
+    online: true,
+    summary: { ...summary, lastTurn: { reason: 'limit', endedAt: NOW, switchAgentNoticeId: 'n-2' } },
+    activeAgentId: 'antigravity',
+  });
+  assert.equal(asLimit['n-2'].allowAgentSwitch, false);
+
+  // Switching agent from the notice retries immediately via sessions.retry, keeping paused queue intact.
+  const choices = resolveSwitchAgentTargets({
+    summary,
+    currentAgentId: 'antigravity',
+    allAgents: agentsUpdate.allAgents ?? [],
+    liveAgents: agentsUpdate.agents ?? [],
+    agentOptions: [],
+    providers: [],
+    agentProviders: {},
+    language: 'en',
+  });
+  const execution = resolveSwitchAgentExecution({
+    source: 'notice_card',
+    selectedAgentId: 'codex',
+    choices,
+    entries: thread.entries,
+    hasOlder: false,
+    status: thread.status,
+    origin: summary.origin,
+    summary,
+    activeAgentId: 'antigravity',
+    heldOutside: false,
+    online: true,
+  });
+  assert.equal(execution?.kind, 'retry');
+  const req = wire.retrySession(summary.id, execution.target);
+  assert.equal(req.method, 'sessions.retry');
+  assert.equal(req.params.switchAgent.agentId, 'codex');
+  assert.equal(thread.queuePaused, true);
+});
+
+test('#399: short-term rate limits are never treated as exhausted quota or switchable quota failures', () => {
+  const transientSamples = [
+    '429 Too Many Requests',
+    'Rate limit exceeded. Try again in 20s.',
+    'Too many requests per minute (RPM limit)',
+    '请求过于频繁，请稍后再试',
+    '触发限速，请稍后重试',
+    'RESOURCE_EXHAUSTED: Retry-After: 45',
+    'HTTP 429: Quota exceeded. Try again in 30s.',
+    '429 quota exceeded, retry in 45 seconds',
+  ];
+  for (const sample of transientSamples) {
+    assert.equal(isTransientRateLimitText(sample), true, `expected transient: ${sample}`);
+  }
+
+  const realQuotaSamples = [
+    'Quota pool exhausted. Contact your administrator to enable overages.',
+    'Individual quota reached. Resets in 4h37m44s.',
+    'You have reached your weekly usage limit.',
+    'HTTP 429: Quota exceeded. Try again in 2m 10s.',
+    'Quota limit exceeded. Try again in 1m 30s.',
+  ];
+  for (const sample of realQuotaSamples) {
+    assert.equal(isTransientRateLimitText(sample), false, `expected real quota: ${sample}`);
+  }
+
+  const wire = makeWire();
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's-throttle',
+      agentId: 'gemini',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      attention: 'error',
+      updatedAt: NOW,
+      lastTurn: {
+        reason: 'failed',
+        endedAt: NOW - 5_000,
+        error: 'HTTP 429: Too Many Requests. Try again in 30s.',
+        rateLimited: true,
+      },
+    },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Check build' }] },
+      {
+        id: 'n-1',
+        kind: 'notice',
+        createdAt: NOW - 5_000,
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'This turn failed',
+        description: 'HTTP 429: Too Many Requests. Try again in 30s.',
+      },
+    ],
+  });
+
+  assert.equal(summary.lastTurn?.rateLimited, true);
+  assert.equal(isShortRateLimitFailure(summary.lastTurn), true);
+  assert.equal(isQuotaTurnLimit(summary.lastTurn), false);
+
+  // No quota-exhausted card for a short-term throttle.
+  const limitNotice = resolveSessionLimitNotice({
+    hosts: [],
+    summary,
+    thread,
+    online: true,
+    hasPendingSwitch: false,
+    effectiveProvider: null,
+    now: NOW,
+  });
+  assert.equal(limitNotice, null);
+
+  // Even if an older host sent reason='limit' with a short throttle message, do not treat it as exhausted quota.
+  const olderHostThrottle = {
+    ...summary,
+    lastTurn: {
+      reason: 'limit',
+      endedAt: NOW - 5_000,
+      error: '429 Too Many Requests. Retry in 30s.',
+      limit: { window: 'quota', label: 'Quota', account: 'Gemini' },
+    },
+  };
+  assert.equal(isQuotaTurnLimit(olderHostThrottle.lastTurn), false);
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: [],
+      summary: olderHostThrottle,
+      thread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: null,
+      now: NOW,
+    }),
+    null,
+  );
+
+  // Notice card offers plain Retry + Copy details, without Switch agent.
+  const actionsMap = resolveNoticeCardActionsMap({
+    entries: thread.entries,
+    hasOlder: false,
+    status: thread.status,
+    origin: summary.origin,
+    online: true,
+    summary,
+    activeAgentId: 'gemini',
+  });
+  assert.equal(actionsMap['n-1']?.primaryAction, 'retry');
+  assert.equal(actionsMap['n-1']?.allowAgentSwitch, false);
+});
+
+test('#399: live limit card on idle completed turn stages switch for next message and respects extraUsage / recovery / provider', () => {
+  const wire = makeWire();
+  const agentsUpdate = listAgentsFromWire(wire, [
+    { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, package: { installed: true } },
+    { id: 'codex', name: 'Codex', state: 'ready', registered: true, package: { installed: true } },
+  ]);
+
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's-idle-limit',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      updatedAt: NOW,
+      lastTurn: { reason: 'end_turn', endedAt: NOW - 60_000 },
+    },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 70_000, content: [{ type: 'text', text: 'Done' }] },
+      { id: 't-1', kind: 'turn_end', createdAt: NOW - 60_000, stopReason: 'end_turn', durationMs: 1000 },
+    ],
+  });
+
+  const reachedHost = {
+    id: 'h1',
+    name: 'Work Mac',
+    connected: true,
+    agents: [
+      {
+        id: 'claude-code',
+        name: 'Claude Code',
+        account: { kind: 'account', label: 'Claude Max' },
+        limits: [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt: NOW + 2 * HOUR,
+            state: 'reached',
+            observedAt: NOW - 5_000,
+          },
+        ],
+      },
+    ],
+  };
+
+  const liveNotice = resolveSessionLimitNotice({
+    hosts: [reachedHost],
+    summary,
+    thread,
+    online: true,
+    hasPendingSwitch: false,
+    effectiveProvider: null,
+    now: NOW,
+  });
+  assert.equal(liveNotice?.source, 'live');
+  assert.equal(liveNotice?.limit.window, 'five_hour');
+
+  // No failed turn -> picking an agent stages the composer switch rather than retrying a non-existent failure.
+  const choices = resolveSwitchAgentTargets({
+    summary,
+    currentAgentId: 'claude-code',
+    allAgents: agentsUpdate.allAgents ?? [],
+    liveAgents: agentsUpdate.agents ?? [],
+    agentOptions: [],
+    providers: [],
+    agentProviders: {},
+    language: 'en',
+  });
+  const execution = resolveSwitchAgentExecution({
+    source: 'limit_card',
+    selectedAgentId: 'codex',
+    choices,
+    entries: thread.entries,
+    hasOlder: false,
+    status: thread.status,
+    origin: summary.origin,
+    summary,
+    activeAgentId: 'claude-code',
+    heldOutside: false,
+    online: true,
+  });
+  assert.deepEqual(execution, { kind: 'stage', agentId: 'codex' });
+
+  // Custom provider or extraUsage suppresses the official plan-limit notice.
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: [reachedHost],
+      summary,
+      thread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: { providerId: 'custom', model: 'sonnet', protocol: 'anthropic' },
+      now: NOW,
+    }),
+    null,
+  );
+  const extraUsageHost = {
+    ...reachedHost,
+    agents: [
+      {
+        ...reachedHost.agents[0],
+        limits: [{ ...reachedHost.agents[0].limits[0], extraUsage: true }],
+      },
+    ],
+  };
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: [extraUsageHost],
+      summary,
+      thread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: null,
+      now: NOW,
+    }),
+    null,
+  );
+});
+
+test('#418: cleaned worktree keeps Retry and explains new worktree; unreadable worktree hides Retry, Switch agent, and Resume', () => {
+  const wire = makeWire();
+  const baseSummary = {
+    id: 's-wt',
+    agentId: 'codex',
+    projectPath: '/repo',
+    status: 'closed',
+    origin: 'bot_work',
+    attention: 'error',
+    updatedAt: NOW,
+    canRetryBotWorkWithAgent: true,
+    botWorkBackup: { agentId: 'codex~2', name: 'Codex Work', options: { model: 'gpt-5.4' } },
+    lastTurn: { reason: 'failed', endedAt: NOW - 5_000, error: 'Quota pool exhausted.' },
+  };
+  const failedEntries = [
+    { id: 'u-1', kind: 'user', createdAt: NOW - 15_000, content: [{ type: 'text', text: 'Run CI checks' }] },
+    {
+      id: 'n-1',
+      kind: 'notice',
+      createdAt: NOW - 5_000,
+      severity: 'error',
+      cause: 'turn_failed',
+      title: 'This turn failed',
+      description: 'Quota pool exhausted.',
+    },
+  ];
+
+  // 1. Cleanly removed worktree (path & branch readable): Retry + Switch agent stay available and bar explains new worktree.
+  const cleanedOpen = openSessionFromWire(wire, {
+    summary: {
+      ...baseSummary,
+      worktree: { path: '/tmp/wt/bot', branch: 'yuyu/bot', base: 'main', baseOid: '', state: 'gone' },
+    },
+    entries: failedEntries,
+  });
+  assert.equal(isWorktreeGone(cleanedOpen.summary.worktree), true);
+  assert.equal(isWorktreeUnreadable(cleanedOpen.summary.worktree), false);
+  assert.equal(cleanedOpen.summary.canRetryBotWorkWithAgent, true);
+  assert.deepEqual(cleanedOpen.summary.botWorkBackup, {
+    agentId: 'codex~2',
+    name: 'Codex Work',
+    options: { model: 'gpt-5.4' },
+  });
+
+  const cleanedActions = resolveNoticeCardActionsMap({
+    entries: cleanedOpen.thread.entries,
+    hasOlder: false,
+    status: cleanedOpen.thread.status,
+    origin: 'bot_work',
+    online: true,
+    summary: cleanedOpen.summary,
+    activeAgentId: 'codex',
+  });
+  assert.equal(cleanedActions['n-1']?.primaryAction, 'retry');
+  assert.equal(cleanedActions['n-1']?.allowAgentSwitch, true);
+  assert.equal(canRetrySession(cleanedOpen.thread, true, cleanedOpen.summary), true);
+
+  const cleanedBotFailure = resolveBotWorkFailure(
+    cleanedOpen.thread.entries,
+    cleanedOpen.thread.status,
+    'bot_work',
+    cleanedOpen.summary,
+    'codex',
+    false,
+    true,
+  );
+  assert.deepEqual(cleanedBotFailure, { kind: 'notice', entryId: 'n-1' });
+
+  const cleanedBar = resolveWorktreeGoneBarState(cleanedOpen.summary, cleanedActions, cleanedBotFailure);
+  assert.deepEqual(cleanedBar, {
+    showBar: true,
+    canRetryInNewWorktree: true,
+    canArchive: true,
+  });
+  assert.equal(
+    worktreeGoneCanRetryText('en'),
+    "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.",
+  );
+  assert.equal(
+    worktreeGoneCanRetryText('zh-CN'),
+    '这个会话的工作树和分支已被删除。重试会在新工作树里重新执行这项任务。',
+  );
+
+  // Backup account availability check (available when limits ok, suppressed when exhausted).
+  const backupHostOk = [{
+    id: 'h1',
+    name: 'Work Mac',
+    connected: true,
+    agents: [{ id: 'codex~2', name: 'Codex Work', limits: [] }],
+  }];
+  assert.equal(isBackupAccountAvailable(backupHostOk, 'h1', cleanedOpen.summary.botWorkBackup, [], NOW), true);
+  const backupHostReached = [{
+    id: 'h1',
+    name: 'Work Mac',
+    connected: true,
+    agents: [{
+      id: 'codex~2',
+      name: 'Codex Work',
+      limits: [{ window: 'five_hour', label: '5-hour', usedPercent: 100, resetsAt: NOW + HOUR, state: 'reached', observedAt: NOW }],
+    }],
+  }];
+  assert.equal(isBackupAccountAvailable(backupHostReached, 'h1', cleanedOpen.summary.botWorkBackup, [], NOW), false);
+  assert.equal(noticeRetryWithBackupText('en', 'Codex Work'), 'Retry with Codex Work');
+  assert.equal(noticeRetryWithBackupText('zh-CN', 'Codex Work'), '使用 Codex Work 重试');
+
+  // 2. Unreadable worktree record (empty path and/or branch): hides Retry, Switch agent, and Resume everywhere.
+  for (const badWorktree of [
+    { path: '', branch: '', base: '', baseOid: '', state: 'gone' },
+    { path: '/tmp/wt/bot', branch: '', base: 'main', baseOid: '', state: 'gone' },
+    { path: '', branch: 'yuyu/bot', base: 'main', baseOid: '', state: 'gone' },
+  ]) {
+    assert.equal(isWorktreeUnreadable(badWorktree), true);
+
+    const unreadableBot = openSessionFromWire(wire, {
+      summary: { ...baseSummary, id: 's-bad-bot', worktree: badWorktree },
+      entries: failedEntries,
+    });
+    assert.deepEqual(
+      resolveNoticeCardActionsMap({
+        entries: unreadableBot.thread.entries,
+        hasOlder: false,
+        status: 'closed',
+        origin: 'bot_work',
+        online: true,
+        summary: unreadableBot.summary,
+        activeAgentId: 'codex',
+      }),
+      {},
+    );
+    assert.equal(
+      resolveBotWorkFailure(
+        unreadableBot.thread.entries,
+        'closed',
+        'bot_work',
+        unreadableBot.summary,
+        'codex',
+        false,
+        true,
+      ),
+      null,
+    );
+    assert.equal(canRetrySession(unreadableBot.thread, true, unreadableBot.summary), false);
+
+    // User session with unreadable worktree: hides Retry + Switch agent on turn_failed AND Resume on agent_stopped / update_resume_blocked.
+    const unreadableUser = openSessionFromWire(wire, {
+      summary: {
+        ...baseSummary,
+        id: 's-bad-user',
+        origin: 'user',
+        worktree: badWorktree,
+        lastTurn: { reason: 'failed', endedAt: NOW, switchAgentNoticeId: 'n-1' },
+      },
+      entries: failedEntries,
+    });
+    assert.deepEqual(
+      resolveNoticeCardActionsMap({
+        entries: unreadableUser.thread.entries,
+        hasOlder: true,
+        status: 'closed',
+        origin: 'user',
+        online: true,
+        summary: unreadableUser.summary,
+        activeAgentId: 'codex',
+      }),
+      {},
+    );
+
+    const cutEntries = [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Hi' }] },
+      {
+        id: 'n-cut',
+        kind: 'notice',
+        createdAt: NOW - 5_000,
+        severity: 'error',
+        cause: 'agent_stopped',
+        title: 'Agent stopped',
+      },
+    ];
+    const unreadableCut = openSessionFromWire(wire, {
+      summary: { ...baseSummary, id: 's-bad-cut', origin: 'user', worktree: badWorktree },
+      entries: cutEntries,
+    });
+    assert.deepEqual(
+      resolveNoticeCardActionsMap({
+        entries: unreadableCut.thread.entries,
+        hasOlder: false,
+        status: 'closed',
+        origin: 'user',
+        online: true,
+        summary: unreadableCut.summary,
+        activeAgentId: 'codex',
+      }),
+      {},
+    );
+
+    const unreadableBar = resolveWorktreeGoneBarState(unreadableBot.summary, {}, null);
+    assert.deepEqual(unreadableBar, {
+      showBar: true,
+      canRetryInNewWorktree: false,
+      canArchive: true,
+    });
+  }
+
+  assert.equal(
+    worktreeGoneCannotContinueText('en'),
+    "This session's worktree and its branch were removed, so it can't continue.",
+  );
+  assert.equal(
+    worktreeGoneCannotContinueText('zh-CN'),
+    '这个会话的工作树和分支已被删除，无法继续。',
+  );
+});
+
+test('notice actions match desktop/iOS/Android for Resume, out_of_credit, bot_work agent_stopped, and historical notices', () => {
+  const wire = makeWire();
+
+  // agent_stopped on readable user session offers Resume and sends sessions.queue with Continue prompt.
+  const cutOpen = openSessionFromWire(wire, {
+    summary: { id: 's-cut', agentId: 'codex', projectPath: '/repo', status: 'ready', origin: 'user', updatedAt: NOW },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Work' }] },
+      { id: 'n-cut', kind: 'notice', createdAt: NOW - 5_000, severity: 'warning', cause: 'agent_stopped', title: 'Agent stopped' },
+    ],
+  });
+  const cutActions = resolveNoticeCardActionsMap({
+    entries: cutOpen.thread.entries,
+    hasOlder: false,
+    status: 'ready',
+    origin: 'user',
+    online: true,
+    summary: cutOpen.summary,
+    activeAgentId: 'codex',
+  });
+  assert.equal(cutActions['n-cut']?.primaryAction, 'resume');
+  assert.equal(cutActions['n-cut']?.allowAgentSwitch, false);
+  const queueReq = wire.queueText('s-cut', noticeContinuePromptText('en'));
+  assert.equal(queueReq.method, 'sessions.queue');
+  assert.deepEqual(queueReq.params.content, [{ type: 'text', text: 'Continue' }]);
+
+  // out_of_credit offers Retry + View usage + Copy details with warning tone.
+  const creditOpen = openSessionFromWire(wire, {
+    summary: { id: 's-credit', agentId: 'claude-code', projectPath: '/repo', status: 'ready', origin: 'user', updatedAt: NOW },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Hi' }] },
+      { id: 'n-credit', kind: 'notice', createdAt: NOW - 5_000, severity: 'error', cause: 'out_of_credit', title: 'Out of credit' },
+    ],
+  });
+  const creditActions = resolveNoticeCardActionsMap({
+    entries: creditOpen.thread.entries,
+    hasOlder: false,
+    status: 'ready',
+    origin: 'user',
+    online: true,
+    summary: creditOpen.summary,
+    activeAgentId: 'claude-code',
+  });
+  assert.deepEqual(creditActions['n-credit'], {
+    primaryAction: 'retry',
+    showUsageAction: true,
+    showCopyDetails: true,
+    allowAgentSwitch: false,
+  });
+  assert.deepEqual(resolveNoticePresentation(creditOpen.thread.entries[1]), {
+    tone: 'warning',
+    icon: 'usage',
+  });
+
+  // bot_work agent_stopped with failed lastTurn offers Switch agent only (no Retry), and cancelled offers nothing.
+  const botStopFailed = openSessionFromWire(wire, {
+    summary: {
+      id: 's-bot-stop',
+      agentId: 'codex',
+      projectPath: '/repo',
+      status: 'closed',
+      origin: 'bot_work',
+      updatedAt: NOW,
+      canRetryBotWorkWithAgent: true,
+      lastTurn: { reason: 'failed', endedAt: NOW },
+    },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Build' }] },
+      { id: 'n-stop', kind: 'notice', createdAt: NOW - 5_000, severity: 'error', cause: 'agent_stopped', title: 'Agent exited' },
+    ],
+  });
+  const botStopActions = resolveNoticeCardActionsMap({
+    entries: botStopFailed.thread.entries,
+    hasOlder: false,
+    status: 'closed',
+    origin: 'bot_work',
+    online: true,
+    summary: botStopFailed.summary,
+    activeAgentId: 'codex',
+  });
+  assert.deepEqual(botStopActions['n-stop'], {
+    primaryAction: null,
+    showUsageAction: false,
+    showCopyDetails: true,
+    allowAgentSwitch: true,
+  });
+  assert.deepEqual(
+    resolveNoticeCardActionsMap({
+      entries: botStopFailed.thread.entries,
+      hasOlder: false,
+      status: 'closed',
+      origin: 'bot_work',
+      online: true,
+      summary: { ...botStopFailed.summary, lastTurn: { reason: 'cancelled', endedAt: NOW } },
+      activeAgentId: 'codex',
+    }),
+    {},
+  );
+});
+
+test('#399: UsageLimitsFeed decodes extraUsage and lastTurn fallback clears on fresher live reading, expired reset, or model change', async () => {
+  const wire = makeWire();
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's-recover',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      model: 'claude-sonnet-4-6',
+      updatedAt: NOW,
+      lastTurn: {
+        reason: 'limit',
+        endedAt: NOW - 60_000,
+        continuesAt: NOW + HOUR,
+        limit: {
+          window: 'seven_day_sonnet',
+          label: 'Weekly Sonnet',
+          account: 'Claude Pro',
+          resetsAt: NOW + 2 * HOUR,
+        },
+      },
+    },
+    session: {
+      config: [
+        {
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          value: 'claude-sonnet-4-6',
+          choices: [
+            { value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+            { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+          ],
+        },
+      ],
+    },
+  });
+
+  // Decoded continuesAt propagates through resolveSessionLimitNotice.
+  const initial = resolveSessionLimitNotice({
+    hosts: [],
+    summary,
+    thread,
+    online: true,
+    hasPendingSwitch: false,
+    effectiveProvider: null,
+    now: NOW,
+  });
+  assert.equal(initial?.source, 'last_turn');
+  assert.equal(initial?.continuesAt, NOW + HOUR);
+
+  // Expired reset time clears the notice.
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: [],
+      summary,
+      thread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: null,
+      now: NOW + 3 * HOUR,
+    }),
+    null,
+  );
+
+  // Switching to an unaffected model (Opus vs seven_day_sonnet) clears the notice.
+  const opusThread = {
+    ...thread,
+    config: [{ ...thread.config[0], value: 'claude-opus-4-6' }],
+  };
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: [],
+      summary: { ...summary, model: 'claude-opus-4-6' },
+      thread: opusThread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: null,
+      now: NOW,
+    }),
+    null,
+  );
+
+  // UsageLimitsFeed parses extraUsage: true and fresher live readings clear lastTurn fallback.
+  let feedHosts = [];
+  const feed = new UsageLimitsFeed(
+    async (_hostId, method) => {
+      if (method === 'agents.list') {
+        return [
+          {
+            id: 'claude-code',
+            name: 'Claude Code',
+            state: 'ready',
+            account: { kind: 'account', label: 'Claude Pro' },
+            limits: [
+              {
+                window: 'seven_day_sonnet',
+                label: 'Weekly Sonnet',
+                usedPercent: 100,
+                resetsAt: NOW + 2 * HOUR,
+                state: 'reached',
+                observedAt: NOW - 120_000,
+                extraUsage: true,
+              },
+            ],
+            balances: [],
+          },
+        ];
+      }
+      return [];
+    },
+    (state) => {
+      feedHosts = state.hosts;
+    },
+    () => NOW,
+  );
+  feed.updateHosts([{ id: 'h1', name: 'Work Mac', online: true }]);
+  feed.ensureHostAgents('h1');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(feedHosts[0]?.agents?.[0]?.limits?.[0]?.extraUsage, true);
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: feedHosts,
+      summary,
+      thread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: null,
+      now: NOW,
+    }),
+    null,
+  );
+
+  // A fresher live reading showing recovery (under 100%, extraUsage false) also clears stale lastTurn fallback.
+  const recoveredHosts = [
+    {
+      id: 'h1',
+      name: 'Work Mac',
+      connected: true,
+      agents: [
+        {
+          id: 'claude-code',
+          name: 'Claude Code',
+          limits: [
+            {
+              window: 'seven_day_sonnet',
+              label: 'Weekly Sonnet',
+              usedPercent: 15,
+              resetsAt: NOW + 2 * HOUR,
+              state: 'ok',
+              observedAt: NOW - 5_000,
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  assert.equal(
+    resolveSessionLimitNotice({
+      hosts: recoveredHosts,
+      summary,
+      thread,
+      online: true,
+      hasPendingSwitch: false,
+      effectiveProvider: null,
+      now: NOW,
+    }),
+    null,
+  );
+});
+
+test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-session WorktreeGoneBar, and bot_work startup failures', () => {
+  const wire = makeWire();
+
+  // Dismissed notices are skipped by ConversationRows and ignored for notice actions.
+  const dismissedOpen = openSessionFromWire(wire, {
+    summary: { id: 's-dismiss', agentId: 'codex', projectPath: '/repo', status: 'ready', origin: 'user', updatedAt: NOW },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 20_000, content: [{ type: 'text', text: 'Run' }] },
+      {
+        id: 'n-dismissed',
+        kind: 'notice',
+        createdAt: NOW - 5_000,
+        severity: 'error',
+        cause: 'turn_failed',
+        title: 'Old failure',
+        dismissed: true,
+      },
+    ],
+  });
+  assert.equal(dismissedOpen.thread.entries[1].dismissed, true);
+  const rows = new ConversationRows().build(dismissedOpen.thread.entries, 'idle');
+  assert.deepEqual(rows.map((r) => r.entries[0].id), ['u-1']);
+  assert.deepEqual(
+    resolveNoticeCardActionsMap({
+      entries: dismissedOpen.thread.entries,
+      hasOlder: false,
+      status: 'ready',
+      origin: 'user',
+      online: true,
+      summary: dismissedOpen.summary,
+      activeAgentId: 'codex',
+    }),
+    {},
+  );
+
+  // update_resume_blocked offers Resume on readable worktree, hides Resume on unreadable worktree.
+  const updateBlockedEntries = [
+    { id: 'u-1', kind: 'user', createdAt: NOW - 15_000, content: [{ type: 'text', text: 'Continue task' }] },
+    {
+      id: 'n-upd',
+      kind: 'notice',
+      createdAt: NOW - 5_000,
+      severity: 'warning',
+      cause: 'update_resume_blocked',
+      title: 'Update interrupted turn',
+    },
+  ];
+  const readableBlocked = openSessionFromWire(wire, {
+    summary: {
+      id: 's-upd-ok',
+      agentId: 'codex',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      updatedAt: NOW,
+      worktree: { path: '/tmp/wt/ok', branch: 'feat/ok', base: 'main', baseOid: '', state: 'ready' },
+    },
+    entries: updateBlockedEntries,
+  });
+  assert.equal(
+    resolveNoticeCardActionsMap({
+      entries: readableBlocked.thread.entries,
+      hasOlder: false,
+      status: 'ready',
+      origin: 'user',
+      online: true,
+      summary: readableBlocked.summary,
+      activeAgentId: 'codex',
+    })['n-upd']?.primaryAction,
+    'resume',
+  );
+  const unreadableBlocked = openSessionFromWire(wire, {
+    summary: {
+      id: 's-upd-bad',
+      agentId: 'codex',
+      projectPath: '/repo',
+      status: 'closed',
+      origin: 'user',
+      updatedAt: NOW,
+      worktree: { path: '', branch: '', base: '', baseOid: '', state: 'gone' },
+    },
+    entries: updateBlockedEntries,
+  });
+  assert.deepEqual(
+    resolveNoticeCardActionsMap({
+      entries: unreadableBlocked.thread.entries,
+      hasOlder: false,
+      status: 'closed',
+      origin: 'user',
+      online: true,
+      summary: unreadableBlocked.summary,
+      activeAgentId: 'codex',
+    }),
+    {},
+  );
+
+  // Paged thread (hasOlder: true) without opening user entry still offers Retry; unpaged (hasOlder: false) does not.
+  const pagedOnlyNotice = [
+    {
+      id: 'n-paged',
+      kind: 'notice',
+      createdAt: NOW - 5_000,
+      severity: 'error',
+      noticeCause: 'turn_failed',
+      noticeTitle: 'Turn failed',
+    },
+  ];
+  assert.equal(
+    resolveNoticeCardActionsMap({
+      entries: pagedOnlyNotice,
+      hasOlder: true,
+      status: 'ready',
+      origin: 'user',
+      online: true,
+      summary: readableBlocked.summary,
+      activeAgentId: 'codex',
+    })['n-paged']?.primaryAction,
+    'retry',
+  );
+  assert.deepEqual(
+    resolveNoticeCardActionsMap({
+      entries: pagedOnlyNotice,
+      hasOlder: false,
+      status: 'ready',
+      origin: 'user',
+      online: true,
+      summary: readableBlocked.summary,
+      activeAgentId: 'codex',
+    }),
+    {},
+  );
+
+  // Sub-session with gone worktree cannot archive directly (parent owns archive).
+  const subGone = openSessionFromWire(wire, {
+    summary: {
+      id: 's-sub-gone',
+      parentId: 's-parent',
+      agentId: 'codex',
+      projectPath: '/repo',
+      status: 'closed',
+      origin: 'user',
+      updatedAt: NOW,
+      worktree: { path: '/tmp/wt/sub', branch: 'feat/sub', base: 'main', baseOid: '', state: 'gone' },
+    },
+  });
+  assert.deepEqual(resolveWorktreeGoneBarState(subGone.summary, {}, null), {
+    showBar: true,
+    canRetryInNewWorktree: false,
+    canArchive: false,
+  });
+
+  // bot_work startup failure (auth_required / failed) offers startup switch on readable worktree and hides on unreadable.
+  const startupBot = openSessionFromWire(wire, {
+    summary: {
+      id: 's-bot-start',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      status: 'auth_required',
+      origin: 'bot_work',
+      updatedAt: NOW,
+      canRetryBotWorkWithAgent: true,
+      worktree: { path: '/tmp/wt/start', branch: 'yuyu/start', base: 'main', baseOid: '', state: 'ready' },
+    },
+    session: { status: 'auth_required', error: 'Sign in required' },
+  });
+  assert.deepEqual(
+    resolveBotWorkFailure(
+      startupBot.thread.entries,
+      startupBot.thread.status,
+      'bot_work',
+      startupBot.summary,
+      'claude-code',
+      false,
+      true,
+    ),
+    { kind: 'startup' },
+  );
+  const startupChoices = resolveSwitchAgentTargets({
+    summary: startupBot.summary,
+    currentAgentId: 'claude-code',
+    allAgents: [
+      { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, uninstalled: false, signIn: 'required' },
+      { id: 'codex', name: 'Codex', state: 'ready', registered: true, uninstalled: false, signIn: 'required' },
+    ],
+    liveAgents: [],
+    agentOptions: [],
+    providers: [
+      {
+        id: 'prov-1',
+        name: 'Custom OpenAI',
+        enabled: true,
+        endpoints: { openaiResponses: 'https://example.invalid/v1' },
+        models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+      },
+    ],
+    agentProviders: {
+      codex: {
+        officialDisabled: true,
+        bindings: [{ providerId: 'prov-1', mainModel: 'gpt-5.4' }],
+        defaultProviderId: 'prov-1',
+      },
+    },
+    language: 'en',
+  });
+  assert.equal(startupChoices.targets.length, 1);
+  assert.equal(startupChoices.targets[0].agentId, 'codex');
+  assert.equal(startupChoices.targets[0].officialRoute, false);
+  assert.deepEqual(startupChoices.targets[0].retryParams.provider, {
+    providerId: 'prov-1',
+    model: 'gpt-5.4',
+    protocol: 'responses',
+  });
+  const startupExec = resolveSwitchAgentExecution({
+    source: 'startup_card',
+    selectedAgentId: 'codex',
+    choices: startupChoices,
+    entries: startupBot.thread.entries,
+    hasOlder: false,
+    status: 'auth_required',
+    origin: 'bot_work',
+    summary: startupBot.summary,
+    activeAgentId: 'claude-code',
+    heldOutside: false,
+    online: true,
+  });
+  assert.equal(startupExec?.kind, 'retry');
+  assert.deepEqual(wire.retrySession(startupBot.summary.id, startupExec.target).params, {
+    sessionId: 's-bot-start',
+    switchAgent: {
+      agentId: 'codex',
+      provider: { providerId: 'prov-1', model: 'gpt-5.4', protocol: 'responses' },
+      language: 'en',
+    },
+  });
+
+  // Unreadable worktree suppresses bot_work startup failure too.
+  assert.equal(
+    resolveBotWorkFailure(
+      startupBot.thread.entries,
+      'auth_required',
+      'bot_work',
+      { ...startupBot.summary, worktree: { path: '', branch: '', base: '', baseOid: '', state: 'gone' } },
+      'claude-code',
+      false,
+      true,
+    ),
+    null,
+  );
+});

@@ -205,6 +205,7 @@ import {
   PairingQueueNotificationSummary,
   PairingRequestQueue,
   ParentSubSessionStats,
+  RetrySwitchAgentParams,
   parseHomeProjectLayout,
   parseHomeProjectSort,
   parseHomeProjectStyle,
@@ -1325,6 +1326,12 @@ export class AppStore {
     }
     if (session && this.hostOnline(session.hostId)) {
       limitsFeed.ensureHostAgents(session.hostId);
+      if ((this.allAgentsByHost[session.hostId] ?? []).length === 0) {
+        void this.refreshHostAgents(session.hostId);
+      }
+      if ((this.agentOptionsByHost[session.hostId] ?? []).length === 0) {
+        void this.refreshAgentOptions(session.hostId);
+      }
     }
   }
 
@@ -6745,6 +6752,39 @@ export class AppStore {
     if (!this.isLive(id)) return;
     const target = this.target(id);
     if (target !== undefined) await this.call(id, target, target.client.wire.sessionAction(action, target.id));
+  }
+
+  /**
+   * Retries a failed turn, optionally handing over to another agent atomically on the host.
+   * Keeps queued user messages paused until the user explicitly taps Resume.
+   */
+  async retrySessionTurn(id: string, switchAgent?: RetrySwitchAgentParams): Promise<boolean> {
+    if (!this.isLive(id)) return false;
+    this.clearIssue(id);
+    const target = this.target(id);
+    if (target === undefined) return false;
+    try {
+      await target.client.call(target.client.wire.retrySession(target.id, switchAgent));
+      return true;
+    } catch {
+      this.issue(id, 'action');
+      return false;
+    }
+  }
+
+  /** Resumes a cut turn (`agent_stopped` / `update_resume_blocked`) by queueing a continue message. */
+  async resumeCutTurn(id: string, promptText: string): Promise<boolean> {
+    if (!this.isLive(id) || promptText.trim().length === 0) return false;
+    this.clearIssue(id);
+    const target = this.target(id);
+    if (target === undefined) return false;
+    try {
+      await target.client.call(target.client.wire.queueText(target.id, promptText));
+      return true;
+    } catch {
+      this.issue(id, 'action');
+      return false;
+    }
   }
 
   private async sendNow(id: string, target: LiveSessionTarget, itemId: string): Promise<void> {

@@ -51,6 +51,12 @@ import { sessionStrings } from '../theme/SessionStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import {
+  noticeRetryWithBackupText,
+  noticeSwitchAgentText,
+  noticeViewUsageText,
+  rateLimitWindowNameText,
+} from '../yuyu/YuyuSessionRecoveryText';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
@@ -1327,10 +1333,14 @@ export struct RateLimitCard {
   @Prop accountLabel: string = '';
   @Prop limit: UsageLimitsWindow;
   @Prop continuesAt: number = 0;
+  @Prop canSwitchAgent: boolean = true;
+  @Prop backupName: string = '';
+  @Prop retrying: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onSwitchAgent: () => void = () => {};
+  onRetryWithBackup: () => void = () => {};
   onViewUsage: () => void = () => {};
   onContinueCancelled: () => void = () => {};
 
@@ -1339,13 +1349,7 @@ export struct RateLimitCard {
   @State private spendingReset: boolean = false;
 
   private windowName(): string {
-    switch (this.limit.window) {
-      case 'five_hour': return usageLimitsText(this.lang, '5-hour', '5 小时');
-      case 'seven_day':
-      case 'weekly': return usageLimitsText(this.lang, 'weekly', '每周');
-      case 'monthly': return usageLimitsText(this.lang, 'monthly', '每月');
-      default: return this.limit.label;
-    }
+    return rateLimitWindowNameText(this.lang, this.limit.window, this.limit.label);
   }
 
   private detailText(): string {
@@ -1519,10 +1523,30 @@ export struct RateLimitCard {
             .onClick((): void => { this.confirmResetOpen = true; });
           }
 
+          if (this.backupName.length > 0) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.primaryInk });
+                Text(noticeRetryWithBackupText(this.lang, this.backupName))
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
+            .height(32)
+            .padding({ left: 10, right: 10 })
+            .margin({ right: 6, bottom: 4 })
+            .borderRadius(9)
+            .backgroundColor(this.palette.primaryBg)
+            .enabled(!this.retrying)
+            .opacity(this.retrying ? 0.55 : 1)
+            .onClick((): void => this.onRetryWithBackup());
+          }
+
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
               YuyuIcon({ icon: 'swap', iconSize: 13, tint: this.palette.ink });
-              Text(usageLimitsText(this.lang, 'Switch agent', '切换智能体'))
+              Text(noticeSwitchAgentText(this.lang))
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink);
@@ -1533,12 +1557,14 @@ export struct RateLimitCard {
           .margin({ right: 6, bottom: 4 })
           .borderRadius(9)
           .backgroundColor(this.palette.subtle)
+          .enabled(this.canSwitchAgent && !this.retrying)
+          .opacity(this.canSwitchAgent && !this.retrying ? 1 : 0.45)
           .onClick((): void => this.onSwitchAgent());
 
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
               YuyuIcon({ icon: 'usage', iconSize: 13, tint: this.palette.ink });
-              Text(usageLimitsText(this.lang, 'View usage', '查看用量'))
+              Text(noticeViewUsageText(this.lang))
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink);
