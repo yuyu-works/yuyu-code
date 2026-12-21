@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
@@ -6,6 +7,7 @@ import {
   encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import { RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { rdApprovalRetryText, rdApprovalTimeoutText } from '../main/ets/yuyu/YuyuDesktopText.ts';
 
 const ready = { supported: true, installed: true, enabled: true, permissionsReady: true };
 const viewerId = 'test-viewer';
@@ -514,4 +516,19 @@ test('binary selection and host display changes require a fresh presentation on 
   await setImmediate();
   assert.equal(f.messages.filter(m => m.type === 'input').length, 1);
   assert.equal(f.state.phase, 'live');
+});
+
+test('approval timeout copy stays outside upstream string tables and covers both languages', () => {
+  assert.equal(rdApprovalTimeoutText('en'), 'Approval timed out.');
+  assert.equal(rdApprovalTimeoutText('zh-CN'), '批准已超时。');
+  assert.match(rdApprovalRetryText('en'), /Retry/);
+  assert.match(rdApprovalRetryText('zh-CN'), /重试/);
+  const page = readFileSync(new URL('../main/ets/pages/RemoteDesktopPage.ets', import.meta.url), 'utf8');
+  assert.match(page, /case 'approval-timeout':\s*return rdApprovalTimeoutText\(this\.language\);/);
+  assert.match(page, /relay === 'approval-timeout'[\s\S]*rdApprovalRetryText\(this\.language\)/);
+  const upstreamTable = readFileSync(
+    new URL('../main/ets/theme/RemoteDesktopStrings.ets', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(upstreamTable, /\brdApprovalTimeout\b|\brdApprovalRetry\b/);
 });

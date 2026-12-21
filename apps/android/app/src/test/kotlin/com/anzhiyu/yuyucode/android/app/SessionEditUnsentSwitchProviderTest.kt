@@ -821,4 +821,151 @@ class SessionEditUnsentSwitchProviderTest {
             coldDrafts.flushNow()
         }
     }
+
+    @Test
+    fun `editUnsent does not restore switch state after session already switched`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val openRouterView = SessionProviderView(
+            providerId = openRouter.id,
+            model = "anthropic/claude-sonnet-4-6",
+            protocol = ProviderProtocol.ANTHROPIC,
+        )
+        var switchCalls = 0
+        val drafts = DraftStore(folder = tempDir, delayMillis = 0L)
+        val host = sampleHost(
+            channel = baseChannel(
+                sessionId = "sess-edit-after-switched",
+                agentId = "codex",
+                onSwitchAgent = { switchCalls += 1 },
+            ),
+            drafts = drafts,
+        )
+        try {
+            val session = host.sessionModel("sess-edit-after-switched")
+            val deliveredSwitch = UnsentMessage(
+                id = "u-delivered-switch",
+                text = "deliver switch",
+                content = listOf(UserContent.Text("deliver switch")),
+                createdAt = 100L,
+                switchAgentId = "claude-code",
+                failure = "Offline",
+            )
+            val staleFailedSwitch = UnsentMessage(
+                id = "u-stale-switch",
+                text = "older failed switch",
+                content = listOf(UserContent.Text("older failed switch")),
+                createdAt = 200L,
+                switchAgentId = "gemini",
+                switchOptions = mapOf("model" to ConfigValue.Text("gemini-2.5-pro")),
+                switchProvider = openRouterView,
+                switchProviderOfficial = false,
+                summarize = false,
+                failure = "Temporary failure",
+            )
+            session.adoptPreSessionDraft(
+                text = "",
+                attachments = emptyList(),
+                unsent = listOf(deliveredSwitch, staleFailedSwitch),
+            )
+
+            // Delivering the first switch marks `switched = true` before a live thread arrives.
+            session.retryUnsent(deliveredSwitch.id)
+            assertEquals(1, switchCalls)
+            assertTrue(session.state.value.switched)
+            assertNull(session.state.value.pendingSwitchAgentId)
+
+            // Editing the remaining failed switch message restores text, not the stale switch target.
+            session.editUnsent(staleFailedSwitch.id)
+            val state = session.state.value
+            assertEquals("older failed switch", state.draft)
+            assertTrue(state.unsent.isEmpty())
+            assertTrue(state.switched)
+            assertNull(state.pendingSwitchAgentId)
+            assertNull(state.pendingSwitchProvider)
+            assertTrue(state.pendingSwitchOptions.isEmpty())
+        } finally {
+            host.stop()
+            drafts.flushNow()
+        }
+    }
+
+    @Test
+    fun `messageOf and request ignore blank switchAgentId instead of sending empty agentId`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val openRouter = openRouterProvider()
+        val openRouterView = SessionProviderView(
+            providerId = openRouter.id,
+            model = "anthropic/claude-sonnet-4-6",
+            protocol = ProviderProtocol.ANTHROPIC,
+        )
+        var switchCalls = 0
+        var queueCalls = 0
+        val drafts = DraftStore(folder = tempDir, delayMillis = 0L)
+        val channel = baseChannel(
+            sessionId = "sess-blank-switch",
+            agentId = "codex",
+            onSwitchAgent = { switchCalls += 1 },
+        ).handle("sessions.queue") {
+            queueCalls += 1
+            JsonNull
+        }
+        val host = sampleHost(channel = channel, drafts = drafts)
+        try {
+            val session = host.sessionModel("sess-blank-switch")
+
+            // messageOf drops empty and whitespace-only pendingSwitchAgentId values.
+            for (blank in listOf("", "   ")) {
+                val built = session.messageOf(
+                    cur = session.state.value.copy(
+                        pendingSwitchAgentId = blank,
+                        pendingSwitchOptions = mapOf("effort" to ConfigValue.Text("high")),
+                        pendingSwitchProvider = SessionProviderArg.Provider(openRouterView),
+                        summarizeBeforeSwitch = false,
+                    ),
+                    text = "plain text",
+                    content = listOf(UserContent.Text("plain text")),
+                )
+                assertNull(built.switchAgentId)
+                assertNull(built.switchProvider)
+                assertFalse(built.switchProviderOfficial)
+                assertTrue(built.switchOptions.isEmpty())
+            }
+
+            // request ignores blank switchAgentId on unsent items and routes via sessions.queue.
+            val emptySwitch = UnsentMessage(
+                id = "u-empty-switch",
+                text = "empty switch",
+                content = listOf(UserContent.Text("empty switch")),
+                createdAt = 100L,
+                switchAgentId = "",
+                failure = "Not sent yet",
+            )
+            val spacesSwitch = UnsentMessage(
+                id = "u-spaces-switch",
+                text = "spaces switch",
+                content = listOf(UserContent.Text("spaces switch")),
+                createdAt = 200L,
+                switchAgentId = "   ",
+                failure = "Not sent yet",
+            )
+            session.adoptPreSessionDraft(
+                text = "",
+                attachments = emptyList(),
+                unsent = listOf(emptySwitch, spacesSwitch),
+            )
+            session.retryUnsent(emptySwitch.id)
+            session.retryUnsent(spacesSwitch.id)
+
+            assertEquals(0, switchCalls)
+            assertEquals(2, queueCalls)
+            assertTrue(session.state.value.unsent.isEmpty())
+            assertFalse(session.state.value.switched)
+        } finally {
+            host.stop()
+            drafts.flushNow()
+        }
+    }
 }
