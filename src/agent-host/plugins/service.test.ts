@@ -1,8 +1,9 @@
+import type { KeyObject } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketSkill } from '@shared/marketplace'
@@ -23,6 +24,9 @@ import {
   type PluginSettings,
 } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
+
+const build = vi.hoisted(() => ({ MARKET_PUBLIC_KEY: undefined as KeyObject | undefined }))
+vi.mock('./market-key', () => build)
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
@@ -91,7 +95,8 @@ async function host(
   data: PluginsFile = emptyPluginsFile(),
   options: {
     appVersion?: { kettu: string; app: string }
-    untrusted?: boolean
+    withoutKey?: boolean
+    runtimeKey?: boolean
     restoredSettings?: PluginSettings
     published?: Record<string, Files>
     autoUpdateSafeExtensions?: boolean
@@ -109,6 +114,7 @@ async function host(
   let saved = structuredClone(data)
   // What the Kettu Marketplace lists under the one listing, as the service would download it.
   const signer = reviewFixture()
+  build.MARKET_PUBLIC_KEY = options.withoutKey ? undefined : signer.publicKey
   const market = {
     version: '1.0.0',
     files: packageFiles(),
@@ -190,7 +196,7 @@ async function host(
       remove: (id, keep) => library.removePlugin(id, keep),
       changed: () => library.pluginChanged(),
     },
-    marketPublicKey: options.untrusted ? undefined : signer.publicKey,
+    ...(options.runtimeKey && { marketPublicKey: signer.publicKey }),
     kettu: async (_id, version) => {
       const entry = { ...listing(), version: version ?? market.version }
       const files = Object.entries(version ? options.published![version]! : market.files).map(
@@ -716,6 +722,139 @@ describe('updating a plugin', () => {
     return { ...files, 'plugin.json': JSON.stringify(manifest) }
   }
 
+  const syncItem = {
+    id: 'kettu:' + LISTING,
+    source: fromMarket,
+    enabled: true,
+    version: '1.0.0',
+    hasScript: false,
+    hasNativeBinary: true,
+    permissions: [],
+    values: {},
+    channelKinds: {},
+    toolAgents: 'all' as const,
+    name: 'review-kit',
+    title: 'Review kit',
+    origin: '@bea/review-kit',
+    revision: '1.0.0',
+    needsCredentials: false,
+  }
+
+  async function legacyUpdate() {
+    const h = await host(undefined, { withoutKey: true })
+    h.market.attack = 'unsigned'
+    h.market.official = true
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    next(h, '1.1.0', packageFiles({ 'sh.kettu/commands/audit.md': 'Audit.' }))
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.1.0',
+      previous: { version: '1.0.0', revision: '1.0.0' },
+    })
+    return { h, id }
+  }
+
+  it('keeps unsigned official API 1 installs, updates and rollback before key rollout', async () => {
+    const { h, id } = await legacyUpdate()
+    expect(h.counted).toEqual([`install ${LISTING} 1.0.0`, `update ${LISTING} 1.1.0`])
+    expect(existsSync(path.join(root, 'state', 'plugin-index.json'))).toBe(false)
+    const back = await h.plugins.rollBack(id)
+    expect(back).toMatchObject({ revision: '1.0.0', previous: null })
+    expect((await h.plugins.resources('commands')).map((item) => item.name)).toEqual(['ship'])
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({ revision: '1.0.0' })
+  })
+
+  it('does not roll back to a cached platform 2 package before key rollout', async () => {
+    const { h, id } = await legacyUpdate()
+    const previous = h.saved().plugins[id]!.previous!
+    await writeTree(path.join(h.plugins.folderOf(id), previous.dir), platformPackage())
+    await expect(h.plugins.rollBack(id)).rejects.toThrow(/marketplace/i)
+    expect((await h.plugins.view(id)).revision).toBe('1.1.0')
+  })
+
+  it('refuses unsigned API 1 updates and cached rollback as soon as a key ships', async () => {
+    const { h, id } = await legacyUpdate()
+    const pinned = await host(h.saved())
+    expect((await pinned.plugins.view(id)).previous).toBeNull()
+    await expect(pinned.plugins.rollBack(id)).rejects.toMatchObject({ code: 'conflict' })
+    next(pinned, '1.2.0', packageFiles())
+    pinned.market.official = true
+    pinned.market.attack = 'unsigned'
+    expect((await pinned.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.1.0',
+      updateError: expect.stringMatching(/marketplace/i),
+    })
+    expect(pinned.saved().plugins[id]!.dir).toBe(h.saved().plugins[id]!.dir)
+  })
+
+  it('restores unsigned API 1 sync records with missing source metadata before key rollout', async () => {
+    const h = await host(undefined, { withoutKey: true })
+    h.market.attack = 'unsigned'
+    const result = await h.plugins.syncUpsert({ ...syncItem, revision: null, origin: null })
+    expect(result.status).toBe('installed')
+    expect((await h.plugins.list())[0]).toMatchObject({ revision: '1.0.0' })
+  })
+
+  it('requires review for official API 1 installs with a built-in key', async () => {
+    const h = await host()
+    h.market.official = true
+    h.market.attack = 'unsigned'
+    await expect(h.plugins.inspect(fromMarket)).rejects.toThrow(/marketplace/i)
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it('refuses platform 2 previews and sync before key rollout even with a runtime key', async () => {
+    const h = await host(undefined, { withoutKey: true, runtimeKey: true })
+    h.market.files = platformPackage()
+    await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
+    const result = await h.plugins.syncUpsert({ ...syncItem, hasScript: true })
+    expect(result.status).toBe('skipped')
+    expect(result.warning).toMatch(/marketplace/i)
+    expect(await h.plugins.list()).toEqual([])
+  })
+
+  it('stops a platform 2 update to an API 1 script before key rollout', async () => {
+    const h = await host(undefined, { withoutKey: true })
+    h.market.files = packageFiles(main, script)
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    next(h, '1.1.0', platformPackage())
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.0.0',
+      held: null,
+      updateError: expect.stringMatching(/marketplace/i),
+    })
+  })
+
+  it('does not replace an installed platform 2 plugin with an unsigned API 1 package', async () => {
+    const pinned = await host()
+    pinned.market.files = platformPackage()
+    const { id } = await pinned.plugins.install(
+      (await pinned.plugins.inspect(fromMarket, true)).token,
+    )
+    const h = await host(pinned.saved(), { withoutKey: true })
+    next(h, '1.1.0', packageFiles())
+    h.market.attack = 'unsigned'
+    await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
+    expect((await h.plugins.checkUpdates(id))[0]).toMatchObject({
+      revision: '1.0.0',
+      updateError: expect.stringMatching(/marketplace/i),
+    })
+  })
+
+  it('restores a reviewed API 1 version with a built-in key', async () => {
+    const h = await host()
+    expect((await h.plugins.syncUpsert(syncItem)).status).toBe('installed')
+    expect((await h.plugins.list())[0]).toMatchObject({ revision: '1.0.0' })
+  })
+
+  it('only accepts API 1 compatibility candidates before key rollout', async () => {
+    const h = await host(undefined, { withoutKey: true, published: { '1.0.0': packageFiles() } })
+    h.market.attack = 'unsigned'
+    next(h, '2.0.0', packageFiles(main, { ...script, api: 99 }))
+    expect((await h.plugins.inspect(fromMarket, true)).contents.version).toBe('1.0.0')
+    next(h, '2.1.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
+  })
+
   it.each([
     'unsigned',
     'signer',
@@ -730,9 +869,8 @@ describe('updating a plugin', () => {
     'index',
     'approval',
     'pending',
-    'untrusted',
   ])('rejects an unverified official release (%s)', async (attack) => {
-    const h = await host(undefined, { untrusted: attack === 'untrusted' })
+    const h = await host()
     h.market.official = true
     h.market.files = platformPackage()
     h.market.attack = attack
@@ -772,23 +910,7 @@ describe('updating a plugin', () => {
   it('refuses a sync install without review', async () => {
     const h = await host()
     h.market.attack = 'unsigned'
-    const result = await h.plugins.syncUpsert({
-      id: 'kettu:' + LISTING,
-      source: fromMarket,
-      enabled: true,
-      version: '1.0.0',
-      hasScript: false,
-      hasNativeBinary: true,
-      permissions: [],
-      values: {},
-      channelKinds: {},
-      toolAgents: 'all',
-      name: 'review-kit',
-      title: 'Review kit',
-      origin: '@bea/review-kit',
-      revision: '1.0.0',
-      needsCredentials: false,
-    })
+    const result = await h.plugins.syncUpsert(syncItem)
     expect(result.status).toBe('skipped')
     expect(result.warning).toMatch(/marketplace/i)
     expect(await h.plugins.list()).toEqual([])
@@ -825,20 +947,12 @@ describe('updating a plugin', () => {
     'checks the previously reviewed sync source and version for %s',
     async (origin) => {
       const h = await host()
+      const revision = origin.startsWith('@other') ? '1.0.0' : '1.1.0'
       const result = await h.plugins.syncUpsert({
-        id: 'kettu:' + LISTING,
-        source: fromMarket,
-        enabled: true,
-        version: origin.startsWith('@other') ? '1.0.0' : '1.1.0',
-        hasScript: false,
-        hasNativeBinary: true,
-        permissions: [],
-        values: {},
-        name: 'review-kit',
-        title: 'Review kit',
+        ...syncItem,
         origin,
-        revision: origin.startsWith('@other') ? '1.0.0' : '1.1.0',
-        needsCredentials: false,
+        revision,
+        version: revision,
       })
       expect(result.status).toBe('skipped')
       expect(await h.plugins.list()).toEqual([])

@@ -27,6 +27,8 @@
     "marketplace.review": {
       "since": "unreleased",
       "stability": "trial",
+      "activation": "builtInPublicKey",
+      "withoutKey": "platform1Only",
       "domain": "yuyu.market.plugin.v1",
       "status": "approved",
       "scope": "version",

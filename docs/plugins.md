@@ -211,12 +211,16 @@ first-use approval for optional access.
 
 ### Marketplace review (trial)
 
-The `marketplace.review` policy covers every Marketplace plugin release, including official
-packages, compatibility candidates and installations restored by sync. The separate Tier 3
-native channel keeps its existing checks. The installer needs a built-in public key and a signed
-index entry for the selected version. Until both are available, Marketplace plugin installs and
-updates fail closed. Existing installations stay in place. Platform 2 submissions remain blocked
-until the service can enforce per-version review.
+Builds without a built-in Marketplace public key retain API 1 installs, updates, sync restore
+and manual rollback. They reject platform 2 packages, even if a response includes a review.
+Both generations can declare script API 1. The normalized platform declaration distinguishes them.
+
+The first build with the key activates `marketplace.review` for every Marketplace plugin
+version, including API 1, official packages, compatibility candidates and sync restores. A
+missing or invalid signed review blocks installation or update and leaves the installed version
+in place. Runtime settings and downloaded data cannot turn verification off. Ship the key with
+the signed index and per-version review service. Platform 2 submissions remain blocked until
+then. The separate Tier 3 native channel keeps its existing checks.
 
 The version response supplies `pluginReview` alongside `files`. Its fields are `indexVersion`
 (a positive safe integer shared across the index), `current` (the current version of this listing),
@@ -248,10 +252,10 @@ JSON.stringify([
   JSON string and number encoding, recursively sorted object keys in the same order, no
   whitespace and unchanged array order. Omit undefined properties. The offline kit produces
   both digests. The installer recomputes them from the download.
-- The host remembers the highest authenticated index and current version and pins the source
-  and installed version's bytes across restarts and removal. It rejects rollback, including
-  manual rollback of a Marketplace plugin. A fresh install may select a compatible older
-  release from the same signed index if it meets the saved minimum.
+- With the key built in, the host remembers the highest authenticated index and current version.
+  It pins the source and installed version's bytes across restarts and removal. It rejects
+  rollback, including manual rollback of a Marketplace plugin. A fresh install may select a
+  compatible older release from the same signed index if it meets the saved minimum.
 
 For each version, submit replayable examples for first use, populated data, loading, failure,
 denied access and full storage. Review tool descriptions for instructions to the model. Check

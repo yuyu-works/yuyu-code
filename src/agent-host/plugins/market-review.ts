@@ -1,4 +1,4 @@
-import { createHash, verify, type KeyObject } from 'node:crypto'
+import { createHash, verify } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import compare from 'semver/functions/compare'
@@ -12,12 +12,11 @@ import {
 import type { DownloadedFile } from '../marketplace/community'
 import { writeFileAtomic } from '../storage'
 import type { PluginManifest } from './manifest'
+import { MARKET_PUBLIC_KEY } from './market-key'
 import { isRecord, refusal } from './platform-fields'
 import type { PluginRecord } from './store'
 
 export const REVIEW_DOMAIN = 'yuyu.market.plugin.v1'
-// A release must pin the marketplace public key here before accepting downloads.
-export const MARKET_PUBLIC_KEY: KeyObject | undefined = undefined
 
 const SHA256 = /^[a-f0-9]{64}$/
 const indexNumber = (value: unknown): value is number =>
@@ -68,7 +67,6 @@ function invalid() {
 
 /** Authenticate the candidate set and the bytes before even considering a compatibility fallback. */
 export function verifyDownload(
-  key: KeyObject | undefined,
   id: string,
   { listing, files, pluginReview: review }: MarketDownload,
   latest?: ReviewedRelease,
@@ -99,15 +97,15 @@ export function verifyDownload(
   )
     throw invalid()
   const entry = structuredClone({ listing, review })
-  verifyEvidence(key, entry, files)
+  verifyEvidence(entry, files)
   return entry
 }
 
 export function verifyEvidence(
-  key: KeyObject | undefined,
   { listing, review }: ReviewedRelease,
   files: readonly DownloadedFile[],
 ) {
+  const key = MARKET_PUBLIC_KEY
   if (!key || key.type !== 'public' || key.asymmetricKeyType !== 'ed25519') throw invalid()
 
   const data = JSON.stringify([

@@ -243,6 +243,8 @@ describe('the plugin API contract', () => {
   it('requires a signed review of every marketplace version and fresh grants on reload', () => {
     expect(contract.policies).toMatchObject({
       'marketplace.review': {
+        activation: 'builtInPublicKey',
+        withoutKey: 'platform1Only',
         domain: REVIEW_DOMAIN,
         status: 'approved',
         scope: 'version',

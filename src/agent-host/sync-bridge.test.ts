@@ -31,7 +31,6 @@ import { BotManager, type BotSessionBridge } from './bots/manager'
 import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
 import { MemoryService } from './memory/service'
-import { reviewFixture } from './plugins/market-review-fixture'
 import { PluginsService } from './plugins/service'
 import { emptyPluginsFile, type PluginsFile } from './plugins/store'
 import { ProviderLibrary } from './providers/library'
@@ -259,9 +258,7 @@ async function createTestHarness(options?: {
     mine: false,
   })
 
-  const signer = reviewFixture()
   const plugins: PluginsService = new PluginsService({
-    marketPublicKey: signer.publicKey,
     userDataPath,
     file: {
       load: async () => structuredClone(pluginsSaved),
@@ -286,13 +283,13 @@ async function createTestHarness(options?: {
     kettu: async (listingId) => {
       const spec = marketPackages[listingId]
       if (!spec) throw new Error(`Listing ${listingId} not found`)
-      return signer.publish(
-        listingFor(spec),
-        Object.entries(spec.files).map(([filePath, data]) => ({
+      return {
+        listing: listingFor(spec),
+        files: Object.entries(spec.files).map(([filePath, data]) => ({
           path: filePath,
           data: typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data),
         })),
-      )
+      }
     },
     listing: async (listingId): Promise<CommunityListing> => {
       const spec = marketPackages[listingId]

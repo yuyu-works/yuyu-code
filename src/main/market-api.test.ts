@@ -191,6 +191,13 @@ describe('MarketApi requests', () => {
     }
   })
 
+  it('treats incomplete review metadata as absent for the legacy marketplace', async () => {
+    for (const pluginReview of [null, { status: 'approved' }]) {
+      const { fetch } = fake(() => json(200, { files: [], pluginReview }))
+      expect(await api(fetch).version('abcdefgh23', '1.0.0')).toEqual({ files: [] })
+    }
+  })
+
   it('carries the detached review with a plugin version, never a key from the response', async () => {
     const pluginReview = {
       indexVersion: 42,

@@ -40,7 +40,6 @@ import {
   skillsCatalogFile,
 } from '../../agent-host/marketplace/skills'
 import { MemoryService } from '../../agent-host/memory/service'
-import { reviewFixture } from '../../agent-host/plugins/market-review-fixture'
 import { PluginsService } from '../../agent-host/plugins/service'
 import { emptyPluginsFile, type PluginsFile } from '../../agent-host/plugins/store'
 import { ProviderLibrary } from '../../agent-host/providers/library'
@@ -509,9 +508,7 @@ async function createDesktopDevice(params: {
     mine: false,
   })
 
-  const signer = reviewFixture()
   const plugins: PluginsService = new PluginsService({
-    marketPublicKey: signer.publicKey,
     userDataPath,
     file: {
       load: async () => structuredClone(pluginsSaved),
@@ -543,13 +540,13 @@ async function createDesktopDevice(params: {
     kettu: async (listingId) => {
       const spec = params.marketPackages[listingId]
       if (!spec) throw new Error(`Listing ${listingId} not found`)
-      return signer.publish(
-        listingFor(spec),
-        Object.entries(spec.files).map(([filePath, data]) => ({
+      return {
+        listing: listingFor(spec),
+        files: Object.entries(spec.files).map(([filePath, data]) => ({
           path: filePath,
           data: typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data),
         })),
-      )
+      }
     },
     listing: async (listingId): Promise<CommunityListing> => {
       const spec = params.marketPackages[listingId]

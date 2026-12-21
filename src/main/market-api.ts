@@ -500,7 +500,8 @@ function parseVersionFiles(body: Fields | null): MarketVersionFiles {
       typeof review.manifestSha256 !== 'string' ||
       typeof review.signature !== 'string'
     ) {
-      throw unexpected('versionFiles')
+      // Legacy builds ignore this optional field. A pinned host rejects a missing proof.
+      return result
     }
     const { indexVersion, current, status, packageSha256, manifestSha256, signature } = review
     result.pluginReview = {
