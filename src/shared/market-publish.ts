@@ -370,7 +370,18 @@ export interface VersionFile {
   sha256: string
 }
 
+/** Detached evidence from the version endpoint. Only the installing host verifies it. */
+export interface MarketPluginReview {
+  indexVersion: number
+  current: string
+  status: string
+  packageSha256: string
+  manifestSha256: string
+  signature: string
+}
+
 export interface MarketVersionFiles {
+  pluginReview?: MarketPluginReview
   files: VersionFile[]
   server?: Record<string, unknown>
 }

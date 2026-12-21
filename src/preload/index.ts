@@ -17,6 +17,7 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
 import { hostTransport, invoke, send, subscribe } from './ipc'
@@ -267,6 +268,7 @@ const onArtifactNavigated = subscribe('artifact:navigated')
 const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
+const onInstancesChanged = subscribe('instances:changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
@@ -548,6 +550,26 @@ const api: YuyuApi = {
     signOut: () => invoke('account:sign-out'),
     onChanged: onAccountChanged,
   },
+  ...(TEAM_INSTANCES
+    ? {
+        instances: {
+          snapshot: () => invoke('instances:snapshot'),
+          probe: (rawInput: string) => invoke('instances:probe', rawInput),
+          trustAndAdd: (input: Parameters<NonNullable<YuyuApi['instances']>['trustAndAdd']>[0]) =>
+            invoke('instances:trust-and-add', input),
+          switchInstance: (targetId: string) => invoke('instances:switch', targetId),
+          removeInstance: (instanceId: string) => invoke('instances:remove', instanceId),
+          signIn: (instanceId: string) => invoke('instances:sign-in', instanceId),
+          cancelSignIn: (instanceId: string) => invoke('instances:cancel-sign-in', instanceId),
+          signOut: (instanceId: string) => invoke('instances:sign-out', instanceId),
+          checkSession: (instanceId: string) => invoke('instances:check-session', instanceId),
+          previewInvite: (rawLink: string) => invoke('instances:invite-preview', rawLink),
+          claimInvite: (rawLink: string) => invoke('instances:invite-claim', rawLink),
+          declineInvite: (rawLink: string) => invoke('instances:invite-decline', rawLink),
+          onChanged: onInstancesChanged,
+        },
+      }
+    : {}),
   sharing: {
     status: () => invoke('sharing:status'),
     refresh: () => invoke('sharing:refresh'),

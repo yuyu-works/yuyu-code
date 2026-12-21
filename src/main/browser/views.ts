@@ -3,7 +3,7 @@
 // sits.
 
 import { randomUUID } from 'node:crypto'
-import { BrowserWindow, session as electronSession, shell, WebContentsView } from 'electron'
+import { BrowserWindow, session as electronSession, WebContentsView } from 'electron'
 import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
 import {
   AGENT_VIEWPORT,
@@ -50,6 +50,7 @@ import {
   type SurfaceControl,
 } from '@shared/control'
 import type { SettingsFile } from '@shared/settings'
+import { openIfExternal } from '../window'
 import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
@@ -2163,7 +2164,7 @@ export class BrowserViews {
   openExternal(sessionId: string): void {
     const tab = this.selected(sessionId)
     const url = tab?.view?.webContents.getURL() || tab?.lastUrl
-    if (url && isHttp(url)) void shell.openExternal(url)
+    if (url && isHttp(url)) openIfExternal(url)
   }
 
   /** Captures the shown page and hides the view, so the pane can show the still in its place. */
@@ -4239,7 +4240,7 @@ export class BrowserViews {
     const dtContents = dtView.webContents
     if (typeof dtContents.setWindowOpenHandler === 'function') {
       dtContents.setWindowOpenHandler(({ url }) => {
-        if (url && isHttp(url)) void shell.openExternal(url)
+        if (url && isHttp(url)) openIfExternal(url)
         return { action: 'deny' }
       })
     }

@@ -866,13 +866,17 @@ export class AcpV2Connection implements AgentConnection {
           options: mapped.options,
           ...(mapped.reason ? { reason: mapped.reason } : {}),
         }
+        let pluginChecked = false
         if (!traeEdit && this.isSessionFullAccess(ctx.params.sessionId, target)) {
           const allowOption =
             mapped.options.find((option) => option.kind === 'allow_once') ??
             mapped.options.find((option) => option.kind === 'allow_always')
           if (allowOption) {
-            // Respect PLUG-7: permission plugins may still deny before auto-allowing.
+            let stillAllowed = true
+            // Respect PLUG-7: permission plugins may still deny before auto-allowing, and live
+            // attachment, mode, and authorization must be rechecked after async preflight.
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const { scope } = target.context()
               const denied = await target.checkPermissionPlugin(request, ctx.signal)
               if (denied !== null) {
                 const picked = optionAnswer(denied)
@@ -880,10 +884,22 @@ export class AcpV2Connection implements AgentConnection {
                   ? { outcome: { outcome: 'cancelled' as const } }
                   : { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
               }
+              if (
+                ctx.signal.aborted ||
+                this.targets.get(ctx.params.sessionId) !== target ||
+                target.context().scope !== scope
+              ) {
+                return { outcome: { outcome: 'cancelled' as const } }
+              }
+              pluginChecked = true
+              stillAllowed = this.isSessionFullAccess(ctx.params.sessionId, target)
             }
-            return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
+            if (stillAllowed) {
+              return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
+            }
           }
         }
+        const askRequest = pluginChecked ? { ...request, pluginChecked: true as const } : request
         let answer: PermissionAnswer
         try {
           answer = traeEdit
@@ -893,7 +909,7 @@ export class AcpV2Connection implements AgentConnection {
                 ctx.signal,
                 () => this.targets.get(ctx.params.sessionId) === target,
               )
-            : await target.requestPermission(request, ctx.signal)
+            : await target.requestPermission(askRequest, ctx.signal)
         } catch {
           return { outcome: { outcome: 'cancelled' as const } }
         }
@@ -3850,6 +3866,20 @@ export class AcpV2Connection implements AgentConnection {
     if (!isOwnerDirectTarget(target) && !(this.agy && target.isOwnerDelegatedFullAccess?.())) {
       return false
     }
+    const config = target.context().thread.session.config
+    const modeOption = config.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    if (modeOption && typeof modeOption.value === 'string') {
+      if (
+        modeOption.pending &&
+        typeof modeOption.pending.value === 'string' &&
+        !isFullAccessMode(modeOption.pending.value)
+      ) {
+        return false
+      }
+      if (!isFullAccessMode(modeOption.value)) return false
+    }
     const direct = this.fullAccessSessions.get(sessionId)
     if (direct !== undefined) return direct
     const rootId = this.rootOf(sessionId)
@@ -3857,10 +3887,6 @@ export class AcpV2Connection implements AgentConnection {
       const root = this.fullAccessSessions.get(rootId)
       if (root !== undefined) return root
     }
-    const config = target.context().thread.session.config
-    const modeOption = config.find(
-      (option) => option.category === 'mode' && option.type === 'select',
-    )
     return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
   }
 

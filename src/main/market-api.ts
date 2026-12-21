@@ -587,7 +587,32 @@ function parseVersionFiles(body: Fields | null): MarketVersionFiles {
     }
     return { path, size: fields.size, sha256 }
   })
-  return { files, ...parseServer(body.server) }
+  const result: MarketVersionFiles = { files, ...parseServer(body.server) }
+  if (body.pluginReview !== undefined) {
+    const review = record(body.pluginReview)
+    if (
+      !review ||
+      !isCount(review.indexVersion) ||
+      typeof review.current !== 'string' ||
+      typeof review.status !== 'string' ||
+      typeof review.packageSha256 !== 'string' ||
+      typeof review.manifestSha256 !== 'string' ||
+      typeof review.signature !== 'string'
+    ) {
+      // Legacy builds ignore this optional field. A pinned host rejects a missing proof.
+      return result
+    }
+    const { indexVersion, current, status, packageSha256, manifestSha256, signature } = review
+    result.pluginReview = {
+      indexVersion,
+      current,
+      status,
+      packageSha256,
+      manifestSha256,
+      signature,
+    }
+  }
+  return result
 }
 
 function parseProblems(value: unknown): MarketProblem[] | undefined {

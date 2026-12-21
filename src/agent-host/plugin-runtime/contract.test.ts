@@ -61,6 +61,7 @@ import {
   PLUGIN_STORAGE_LIMITS,
   PLUGIN_TOOL_LIMITS,
 } from '@shared/plugins'
+import { REVIEW_DOMAIN } from '../plugins/market-review'
 import { MANIFEST_SURFACE, parseManifest } from '../plugins/manifest'
 import { PERMISSION_CAPABILITY, PLATFORM_VALUES } from '../plugins/platform'
 import {
@@ -239,6 +240,23 @@ describe('the plugin API contract', () => {
       optionalPermissions: { grant: 'firstUse', scope: 'script' },
       'yuyu.settings': { when: { inject: { sync: false } } },
       'yuyu.profiles.secret': { require: { access: 'inject', sync: false } },
+    })
+  })
+
+  it('requires a signed review of every marketplace version and fresh grants on reload', () => {
+    expect(contract.policies).toMatchObject({
+      'marketplace.review': {
+        activation: 'builtInPublicKey',
+        withoutKey: 'platform1Only',
+        domain: REVIEW_DOMAIN,
+        status: 'approved',
+        scope: 'version',
+        officialExempt: false,
+        algorithm: 'Ed25519',
+        digests: ['packageSha256', 'manifestSha256'],
+        rollback: 'reject',
+      },
+      'development.reload': { addedAccess: 'reinstall', optionalGrants: 'reset' },
     })
   })
 

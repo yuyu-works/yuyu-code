@@ -453,6 +453,8 @@ export interface UpdaterDeps {
   arch?: string
   /** Test seam for macOS bundle writability check; defaults to `fs/promises.access(W_OK)`. */
   checkBundleWritable?: (bundlePath: string) => Promise<void>
+  /** When returning false (e.g. private internal instance policy), blocks all public update requests. */
+  publicUpdatesAllowed?: () => boolean
   /** The status changed, which the windows hear too. */
   changed?(status: UpdateStatus): void
 }
@@ -675,6 +677,7 @@ export class Updater {
    * failed check leaves as it was. Resolves once it has finished.
    */
   async check(): Promise<UpdateStatus> {
+    if (this.deps.publicUpdatesAllowed?.() === false) return this.status
     const { kind } = this.status.state
     if (kind === 'off' || kind === 'moving') return this.status
     if (kind === 'downloading' && this.downloadActive) return this.status
@@ -694,6 +697,7 @@ export class Updater {
    * downloading or moving without racing on async status waiters, returning the updated status.
    */
   startRemoteDownload(initiator: UpdateInitiator): UpdateStatus {
+    if (this.deps.publicUpdatesAllowed?.() === false) return this.status
     if (this.confirmation) {
       this.checkConfirmationExpiry()
     }
@@ -906,6 +910,9 @@ export class Updater {
   }
 
   private beginDownload(initiator: UpdateInitiator): { run: Promise<void> | null } {
+    if (this.deps.publicUpdatesAllowed?.() === false) {
+      throw new Error('Updates are disabled by instance policy')
+    }
     const off = this.status.state
     if (off.kind === 'off') {
       if (this.buildBlock) throw new Error(this.buildBlock.message)
@@ -1649,6 +1656,10 @@ export class Updater {
     if (hot && !revalidate && !this.shouldRevalidateReleaseNotes(hot)) {
       return toReleaseNotes(hot)
     }
+    if (this.deps.publicUpdatesAllowed?.() === false) {
+      if (hot) return toReleaseNotes(hot)
+      throw new Error('Public release notes are disabled by instance policy')
+    }
 
     const pending = this.releaseNotesPending.get(version)
     if (pending) return pending
@@ -1671,6 +1682,7 @@ export class Updater {
     rawVersion: unknown,
     options: ReleaseHighlightRequestOptions,
   ): Promise<string | null> {
+    if (this.deps.publicUpdatesAllowed?.() === false) return Promise.resolve(null)
     if (this.buildBlock) return Promise.resolve(null)
     return this.releaseNotesHighlightLoader.load(rawVersion, options)
   }
@@ -1685,6 +1697,9 @@ export class Updater {
     rawToVersion: unknown,
     options?: ReleaseNotesRangeRequestOptions,
   ): Promise<ReleaseNotesRange> {
+    if (this.deps.publicUpdatesAllowed?.() === false) {
+      throw new Error('Release notes are disabled by instance policy')
+    }
     if (this.buildBlock) throw new Error(this.buildBlock.message)
     const toVersion = normalizeReleaseVersion(rawToVersion)
     if (!toVersion) throw new Error(t('updater.invalidVersion'))
@@ -2787,6 +2802,10 @@ export class Updater {
 
   /** The first launch after Update moved the app: carries on with that Update at once. */
   private async continueAfterMove(): Promise<void> {
+    if (this.deps.publicUpdatesAllowed?.() === false) {
+      this.afterMove = null
+      return
+    }
     await this.located
     if (this.readOnly) {
       log.warn('Still on a read-only volume after moving to /Applications')
@@ -3068,6 +3087,7 @@ export class Updater {
   }
 
   private async automaticCheck(): Promise<void> {
+    if (this.deps.publicUpdatesAllowed?.() === false) return
     if (this.deps.settings().updates.automatic === 'off') return
     const { kind } = this.status.state
     // A ready update is checked past too, so a newer release replaces it before the restart.

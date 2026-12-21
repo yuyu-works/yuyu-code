@@ -583,6 +583,32 @@ describe('the host files', () => {
 
   it('validates every session field', () => {
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })
+    const validGrant = {
+      targetId: session.id,
+      agentId: session.agentId,
+      starterId: 'parent-1',
+      hostId: null,
+    }
+    const granted = { ...session, ownerDelegatedFullAccess: validGrant }
+    expect(parseSessionsFile({ sessions: [granted] })).toEqual({ version: 1, sessions: [granted] })
+    const remoteGrant = { ...validGrant, hostId: 'peer-1' }
+    const remoteGranted = { ...session, ownerDelegatedFullAccess: remoteGrant }
+    expect(parseSessionsFile({ sessions: [remoteGranted] })).toEqual({
+      version: 1,
+      sessions: [remoteGranted],
+    })
+    for (const invalidGrant of [
+      true,
+      { ...validGrant, targetId: 'other' },
+      { ...validGrant, agentId: 'codex' },
+      { ...validGrant, starterId: '' },
+      { ...validGrant, hostId: '' },
+      { ...validGrant, hostId: 123 },
+    ]) {
+      expect(
+        parseSessionsFile({ sessions: [{ ...session, ownerDelegatedFullAccess: invalidGrant }] }),
+      ).toEqual({ version: 1, sessions: [session] })
+    }
     for (const titleSource of ['agent', 'written', 'given'] as const) {
       const sourced = { ...session, titleSource }
       expect(parseSessionsFile({ sessions: [sourced] })).toEqual({

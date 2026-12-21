@@ -7,15 +7,18 @@ import {
   FolderAddIcon,
   Gps01Icon,
   Layers01Icon,
+  Link01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RoboticIcon,
+  ServerStack01Icon,
   Settings02Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { useTeamText } from '@renderer/features/team/team-i18n'
 import { useShallow } from 'zustand/react/shallow'
 import type {
   AgentStatus,
@@ -99,6 +102,7 @@ import { loadProjectRepositories } from '@renderer/stores/git'
 import { isMultiRepoProject, isProjectRepository } from '@renderer/stores/project-repos'
 import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { useInsecureState } from '@renderer/stores/insecure-notice'
+import { useActiveCompanyInstance, useInstancesStore } from '@renderer/stores/instances'
 import {
   activeProjects,
   canManageProjectGroups,
@@ -156,6 +160,8 @@ import {
   openBotEditor,
   openSettings,
   openSettingsItem,
+  openTeamInvite,
+  openTeamServerInfo,
   PINNED_GROUP,
   selectHasActiveSidebarViewOptions,
   setProjectSort,
@@ -312,8 +318,13 @@ export const SidebarTabStopSync = memo(function SidebarTabStopSync({
  */
 export function SidebarList() {
   const { t } = useTranslation(['sidebar', 'common'])
+  const { t: ty } = useTeamText()
   const listRef = useRef<HTMLDivElement>(null)
   useSidebarGlide(listRef)
+  const activeCompany = useActiveCompanyInstance()
+  const instancesLoaded = useInstancesStore((s) => s.loaded)
+  const checkingInstanceId = useInstancesStore((s) => s.checkingInstanceId)
+  const switchEpoch = useInstancesStore((s) => s.switchEpoch)
   const projects = useProjectsStore((s) => s.projects)
   const visibleProjects = useMemo(() => activeProjects(projects), [projects])
   const nameHints = useMemo(() => projectNameHints(visibleProjects), [visibleProjects])
@@ -463,6 +474,56 @@ export function SidebarList() {
     ? (projects.find((item) => item.path === editing.path) ?? null)
     : null
 
+  if (activeCompany) {
+    return (
+      <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
+        <div
+          key={`company-${activeCompany.id}-${switchEpoch}`}
+          role="group"
+          aria-label={ty('teamInstances.switcher.teamsTitle')}
+          className="flex flex-col motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)"
+        >
+          {!instancesLoaded || checkingInstanceId === activeCompany.id ? (
+            <div className="ui-as-side__group">
+              <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
+                <Skeleton className="h-3 w-16" />
+              </span>
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="flex h-(--sidebar-row-height) items-center gap-2 px-1.5">
+                  <Skeleton className="size-4 rounded-sm" />
+                  <Skeleton className="h-3" style={{ width: `${55 + ((i * 17) % 30)}%` }} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="ui-as-side__group">
+              <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
+                {ty('teamInstances.switcher.teamsTitle')}
+              </span>
+              <p className="ui-as-side__empty px-2 py-1.5 text-small text-(--shell-muted)">
+                {ty('teamInstances.home.emptyTitle')}
+              </p>
+              <button type="button" className="ui-as-side__item" onClick={() => openTeamInvite()}>
+                <Glyph icon={Link01Icon} size={15} />
+                <span className="truncate">{ty('teamInstances.switcher.joinWithInvite')}</span>
+              </button>
+              <button
+                type="button"
+                className="ui-as-side__item"
+                onClick={() => openTeamServerInfo(activeCompany.id)}
+              >
+                <Glyph icon={ServerStack01Icon} size={15} />
+                <span className="truncate">
+                  {ty('teamInstances.account.serverInfo', { server: activeCompany.name })}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
       <AutoFollowActiveSession />
@@ -477,6 +538,7 @@ export function SidebarList() {
       )}
       <HostSwitchBar />
       <div
+        key={`personal-${switchEpoch}`}
         role="group"
         aria-label={t('nav.sessions')}
         className={cn(

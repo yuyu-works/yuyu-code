@@ -110,6 +110,12 @@ export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
  */
 export const SESSION_SCOPE_FEATURE = 'session-scope'
 
+/** A host advertising this in welcome.features accepts sessions.moveQueued. */
+export const QUEUE_REORDER_FEATURE = 'queue-reorder'
+
+/** The host accepts an explicit botFullAccess choice on Bot routines. */
+export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
+
 /**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
  * `projectPath` within `authorizedRoots` for remote Bot subdirectory dispatches.

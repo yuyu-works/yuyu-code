@@ -691,8 +691,13 @@ export interface SessionRecord {
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
-  /** Verified at dispatch, before the starter's turn or the child's startup mode can change. */
-  ownerDelegatedFullAccess?: true
+  /** Bound dispatch identity for owner-delegated Full access, re-verified on each use. */
+  ownerDelegatedFullAccess?: {
+    targetId: string
+    agentId: AgentId
+    starterId: string
+    hostId: string | null
+  }
   /** TRAE dispatch identity. Inherited access must be checked at the source on each edit. */
   ownerDelegatedTraeEdits?: {
     targetId: string
@@ -2020,6 +2025,28 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   }
 }
 
+function ownerDelegatedFullAccessOf(
+  item: Record<string, unknown>,
+): Pick<SessionRecord, 'ownerDelegatedFullAccess'> {
+  const grant = item.ownerDelegatedFullAccess
+  if (
+    !isRecord(grant) ||
+    !isString(grant.targetId) ||
+    grant.targetId !== item.id ||
+    !isAgentId(grant.agentId) ||
+    grant.agentId !== item.agentId ||
+    !isString(grant.starterId) ||
+    !grant.starterId ||
+    !(grant.hostId === null || (isString(grant.hostId) && grant.hostId !== ''))
+  ) {
+    return {}
+  }
+  const { targetId, agentId, starterId, hostId } = grant
+  return {
+    ownerDelegatedFullAccess: { targetId, agentId, starterId, hostId },
+  }
+}
+
 function traeEditGrantOf(
   item: Record<string, unknown>,
 ): Pick<SessionRecord, 'ownerDelegatedTraeEdits'> {
@@ -2155,9 +2182,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTime(item.settledAt) && !isTime(item.archivedAt) ? { settledAt: item.settledAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
-      ...(item.ownerDelegatedFullAccess === true
-        ? { ownerDelegatedFullAccess: true as const }
-        : {}),
+      ...ownerDelegatedFullAccessOf(item),
       ...traeEditGrantOf(item),
       ...(parseRemoteStarter(item.remoteStartedBy)
         ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }

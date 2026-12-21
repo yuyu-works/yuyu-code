@@ -32,6 +32,7 @@ import {
   type MarketDirectorySort,
   type MarketIcon,
   type MarketListing,
+  type MarketPluginReview,
   type MarketResults,
   type MarketRuntimeTier,
   type MineListing,
@@ -880,7 +881,11 @@ export class MarketCommunityService {
     id: string,
     kind: PublishableKind,
     publishedVersion?: string,
-  ): Promise<{ listing: MarketListing; files: DownloadedFile[] }> {
+  ): Promise<{
+    listing: MarketListing
+    files: DownloadedFile[]
+    pluginReview?: MarketPluginReview
+  }> {
     if (!isPublishableKind(kind)) throw refuse(t('marketCommunity.otherKind'))
     const current = await this.listed(id)
     if (current.kind !== kind) throw refuse(t('marketCommunity.otherKind'))
@@ -922,7 +927,12 @@ export class MarketCommunityService {
       }
     }
     await Promise.all(Array.from({ length: Math.min(PARALLEL, files.length) }, worker))
-    return { listing, files }
+    return {
+      listing,
+      files,
+      ...(kind === 'agent-plugin' &&
+        version.pluginReview && { pluginReview: version.pluginReview }),
+    }
   }
 
   /**

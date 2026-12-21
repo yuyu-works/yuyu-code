@@ -195,6 +195,12 @@ type PageView =
   | { kind: 'remote-desktop-hub' }
   // Built-in desktop & web Remote Desktop viewer targeting a paired host (or connected host on web).
   | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
+  // Full-page company server setup & TLS certificate verification.
+  | { kind: 'team-server-add'; initialUrl?: string; returnToInvite?: string }
+  // Read-only company server info & remove confirmation.
+  | { kind: 'team-server-info'; instanceId: string }
+  // Full-page team login & invitation confirmation.
+  | { kind: 'team-invite'; initialLink?: string }
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -3140,6 +3146,60 @@ export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
   )
 }
 
+/** Opens the full-page company server setup and certificate verification screen. */
+export function openTeamServerAdd(options?: {
+  initialUrl?: string
+  returnToInvite?: string
+}): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: {
+          kind: 'team-server-add',
+          ...(options?.initialUrl ? { initialUrl: options.initialUrl } : {}),
+          ...(options?.returnToInvite ? { returnToInvite: options.returnToInvite } : {}),
+        },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: before.main.kind !== 'team-server-add' },
+  )
+}
+
+/** Opens the read-only company server information and removal page. */
+export function openTeamServerInfo(instanceId: string): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: { kind: 'team-server-info', instanceId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    {
+      leavesMain: before.main.kind !== 'team-server-info' || before.main.instanceId !== instanceId,
+    },
+  )
+}
+
+/** Opens the full-page team sign-in and invitation confirmation screen. */
+export function openTeamInvite(initialLink?: string): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: {
+          kind: 'team-invite',
+          ...(initialLink ? { initialLink } : {}),
+        },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: before.main.kind !== 'team-invite' },
+  )
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>
@@ -5244,6 +5304,12 @@ export function viewKey(view: HistoryView): string {
       return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${view.hostId ?? 'self'}`
+    case 'team-server-add':
+      return `team-server-add:${view.initialUrl ?? ''}`
+    case 'team-server-info':
+      return `team-server-info:${view.instanceId}`
+    case 'team-invite':
+      return 'team-invite'
     default:
       return view.kind
   }

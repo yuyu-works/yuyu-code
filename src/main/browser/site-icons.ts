@@ -811,6 +811,8 @@ export interface SiteIconsDeps {
   /** Loads through the browser's partition, with its cache. */
   fetch: IconFetch
   changed(event: SiteIconEvent): void
+  /** When returning false (private instance policy), skips all external favicon fetches. */
+  allowExternalIcons?: () => boolean
 }
 
 /**
@@ -1011,6 +1013,7 @@ export class SiteIcons {
    * and only the latest of it loads.
    */
   async favicons(pageUrl: string, favicons: readonly unknown[]): Promise<void> {
+    if (this.deps.allowExternalIcons?.() === false) return
     const origin = originOf(pageUrl)
     const source = pickFavicon(favicons, pageUrl)
     if (origin === null || source === null) return
@@ -1028,6 +1031,7 @@ export class SiteIcons {
    * has passed. Only the hosts `linkIconUrls` allows.
    */
   async link(url: string): Promise<void> {
+    if (this.deps.allowExternalIcons?.() === false) return
     const sources = linkIconUrls(url)
     const origin = originOf(url)
     if (sources.length === 0 || origin === null || this.sites.get(origin)?.icon) return

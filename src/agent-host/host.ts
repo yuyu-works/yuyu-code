@@ -11620,6 +11620,10 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.unqueue(sessionId, itemId, holdForUndo === true, holdForEdit === true)
       },
+      'sessions.moveQueued': ({ sessionId, itemId, beforeItemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.moveQueued(sessionId, itemId, beforeItemId)
+      },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.restoreUnqueued(sessionId, itemId)

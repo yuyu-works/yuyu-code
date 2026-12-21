@@ -45,6 +45,8 @@ actor TestHost {
   private(set) var hellos: [JSONValue] = []
   private(set) var requests: [JSONValue] = []
   private(set) var desktopPreparations: [JSONValue] = []
+  private var desktopPrepareReason = "account-limit"
+  func setDesktopPrepareReason(_ reason: String) { desktopPrepareReason = reason }
   private(set) var connections = 0
   /// First messages the host dropped: neither a paired device's nor the open code's.
   private(set) var refusals = 0
@@ -470,7 +472,7 @@ actor TestHost {
       desktopPreparations.append(value)
       var prepared = value.objectValue!
       prepared["type"] = "rd.prepared"
-      prepared["reason"] = "account-limit"
+      prepared["reason"] = .string(desktopPrepareReason)
       try send(.object(prepared), on: transport)
       return
     case "rd.cancel":

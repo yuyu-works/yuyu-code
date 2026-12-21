@@ -3,6 +3,7 @@ import {
   createDeepLinkNavigationCoordinator,
   type DeepLinkFailureReason,
 } from '@shared/deep-link-navigation'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -40,6 +41,8 @@ import {
   openSettings,
   openSettingsRow,
   openTask,
+  openTeamInvite,
+  openTeamServerAdd,
   openUsage,
   placeOf,
   toggleSidebar,
@@ -259,6 +262,14 @@ export function useAppCommands(): void {
         case 'open-artifacts':
           coordinator.cancel()
           openArtifacts()
+          break
+        case 'open-team-server-add':
+          coordinator.cancel()
+          if (TEAM_INSTANCES) openTeamServerAdd({ initialUrl: command.initialUrl })
+          break
+        case 'open-team-invite':
+          coordinator.cancel()
+          if (TEAM_INSTANCES) openTeamInvite(command.initialLink)
           break
         case 'open-marketplace':
           coordinator.cancel()

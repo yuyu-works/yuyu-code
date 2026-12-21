@@ -9,10 +9,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import compare from 'semver/functions/compare'
 import { isAgentId, type AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
-import { compareVersions, VERSION, type MarketListing } from '@shared/market-publish'
+import { compareVersions, VERSION } from '@shared/market-publish'
 import { keepOwnAgents } from '@shared/left-out-values'
 import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -84,7 +85,7 @@ import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { pathKey } from '../paths'
-import { modeOf, type DownloadedFile } from '../marketplace/community'
+import { modeOf } from '../marketplace/community'
 import {
   branchHead,
   downloadTarball,
@@ -96,6 +97,16 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
+import { MARKET_PUBLIC_KEY } from './market-key'
+import {
+  isRelease,
+  verifyEvidence,
+  rememberRelease,
+  verifyDownload,
+  verifyManifest,
+  type MarketDownload,
+  type ReviewedRelease,
+} from './market-review'
 import { packagePath, refusal, type PluginAppVersion } from './manifest'
 import { serverSpec, type PortableServer } from './mcp'
 import {
@@ -225,10 +236,7 @@ export interface PluginsDeps {
     changed(): void
   }
   /** A plugin listing of the Kettu Marketplace, its current version downloaded and checked. */
-  kettu(
-    id: string,
-    publishedVersion?: string,
-  ): Promise<{ listing: MarketListing; files: DownloadedFile[] }>
+  kettu(id: string, publishedVersion?: string): Promise<MarketDownload>
   listing(id: string): Promise<CommunityListing>
   /** Counts an install or update of a listing's version. */
   count?(id: string, version: string, reason: 'install' | 'update'): void
@@ -294,6 +302,7 @@ export interface InstalledTool extends PluginTool {
 
 /** A source's package as fetched: nothing of it is written or has run. */
 interface Fetched {
+  release?: ReviewedRelease
   pkg: PluginPackage
   revision: string | null
   origin: string | null
@@ -361,6 +370,17 @@ function incompatible(error: unknown): boolean {
   if (!(error instanceof HostError)) return false
   const refused = (error.data as { refused?: unknown } | undefined)?.refused
   return INCOMPATIBLE.has(refused as PluginRefusalCode)
+}
+
+function requiresReview(source: PluginSource): boolean {
+  return source.kind === 'kettu' && MARKET_PUBLIC_KEY !== undefined
+}
+
+// Both platforms can declare script API 1. Only the normalized platform field distinguishes them.
+function requireLegacyPackage(contents: PluginContents, before?: PluginRecord): void {
+  if (contents.platform !== undefined || before?.contents.platform !== undefined) {
+    throw refusal('Platform 2 requires a signed Marketplace release.')
+  }
 }
 
 function highRisk(contents: PluginContents): boolean {
@@ -1221,15 +1241,15 @@ export class PluginsService {
   }
 
   /**
-   * Reads a source's package and says what it holds and would run. Fetching it is all that
-   * happens: nothing is written into the host's data and nothing of it runs.
+   * Reads a package without installing or running it. Signed Marketplace reads advance the trusted index.
    */
   async inspect(input: PluginSource, platformAware = false): Promise<PluginPlan> {
     const source = { ...input }
     const file = await this.load()
     const id = pluginId(source, this.platform)
     const before = file.plugins[id]
-    const fetched = await this.fetch(source, true, platformAware && !before)
+    const inspect = () => this.fetch(source, true, platformAware && !before)
+    const fetched = requiresReview(source) ? await this.queued(inspect) : await inspect()
     const issues = this.platformIssues(fetched.pkg.contents)
     if (fetched.pkg.contents.platform && !platformAware) {
       issues.push('Update this client to review platform 2 permissions.')
@@ -1591,6 +1611,14 @@ export class PluginsService {
       let fetched: Fetched
       try {
         fetched = await this.fetch(source)
+        if (
+          requiresReview(source) &&
+          (item.origin !== fetched.origin ||
+            !isRelease(item.revision) ||
+            !isRelease(fetched.revision) ||
+            compare(fetched.revision, item.revision) < 0)
+        )
+          throw refusal('Marketplace sync source or revision changed')
       } catch (error) {
         const message = `Failed to download synced plugin ${item.id}: ${logText(error)}`
         this.deps.log('warn', message)
@@ -1726,7 +1754,17 @@ export class PluginsService {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
       const fetched = await this.fetch(record.source)
-      if (reviewPackageChange(record.source, record.contents, fetched.pkg.contents)) {
+      const added = addedAccess(record.contents, fetched.pkg.contents, {
+        before: await this.baselineAccessDigests(record),
+        after: computePackageAccessDigests(fetched.pkg),
+      })
+      if (
+        added.script ||
+        added.permissions.length ||
+        added.servers.length ||
+        added.native ||
+        reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
+      ) {
         throw new HostError(
           'conflict',
           'Review and reinstall this folder to approve the new package.',
@@ -1796,9 +1834,11 @@ export class PluginsService {
       const file = await this.load()
       const record = await this.record(id)
       const { previous } = record
-      if (!previous) throw new HostError('conflict', t('plugins.noPrevious'))
+      if (!previous || requiresReview(record.source))
+        throw new HostError('conflict', t('plugins.noPrevious'))
       const dir = this.packageDir({ id, dir: previous.dir })
       const pkg = readPackage(await readPackageFolder(dir), this.deps.appVersion)
+      if (record.source.kind === 'kettu') requireLegacyPackage(pkg.contents, record)
       const left = { dir: record.dir, revision: record.revision }
       await this.apply(record, pkg, previous.dir)
       record.revision = previous.revision
@@ -1953,6 +1993,22 @@ export class PluginsService {
     keep: boolean,
     automatic = false,
   ): Promise<PluginRecord> {
+    if (source.kind === 'kettu') {
+      if (!requiresReview(source)) {
+        requireLegacyPackage(fetched.pkg.contents, before)
+      } else {
+        const { release, pkg } = fetched
+        if (
+          !release ||
+          release.listing.id !== source.id ||
+          release.listing.version !== fetched.revision
+        )
+          throw refusal('Marketplace package changed')
+        verifyEvidence(release, pkg.files)
+        verifyManifest(release, pkg.manifest)
+        await rememberRelease(this.deps.userDataPath, release, before, true)
+      }
+    }
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
     if (!before && file.pendingRemovals?.includes(id)) {
@@ -2018,7 +2074,7 @@ export class PluginsService {
         }
       : null
     const stale = record.previous?.dir
-    record.previous = keep && old ? old : null
+    record.previous = keep && !requiresReview(source) && old ? old : null
     record.revision = fetched.revision
     record.origin = fetched.origin
     record.held = null
@@ -2263,23 +2319,37 @@ export class PluginsService {
       }
     }
     if (source.kind === 'kettu') {
-      const read = (listing: MarketListing, files: DownloadedFile[]): Fetched => {
-        const copied = files.map((file) => ({
+      const before = (await this.load()).plugins[pluginId(source, this.platform)]
+      const review = (download: MarketDownload, latest?: ReviewedRelease) =>
+        requiresReview(source) ? verifyDownload(source.id, download, latest) : undefined
+      const read = async (
+        download: MarketDownload,
+        release: ReviewedRelease | undefined,
+      ): Promise<Fetched> => {
+        const { listing } = release ?? download
+        const copied = download.files.map((file) => ({
           ...file,
           data: Buffer.from(file.data),
           mode: modeOf(file.data),
         }))
+        if (release) await rememberRelease(this.deps.userDataPath, release, before, false)
+        const pkg = readPackage(copied, this.deps.appVersion, preview)
+        if (release) verifyManifest(release, pkg.manifest)
+        else requireLegacyPackage(pkg.contents, before)
         return {
-          pkg: readPackage(copied, this.deps.appVersion, preview),
+          pkg,
+          release,
           revision: listing.version,
           origin: `@${listing.handle}/${listing.slug}`,
         }
       }
-      const { listing, files } = await this.deps.kettu(source.id)
+      const download = await this.deps.kettu(source.id)
+      const current = review(download)
+      const { listing } = current ?? download
       let latest: Fetched | undefined
       let refused: unknown
       try {
-        latest = read(listing, files)
+        latest = await read(download, current)
       } catch (error) {
         if (!chooseCompatible || !incompatible(error)) throw error
         refused = error
@@ -2287,16 +2357,17 @@ export class PluginsService {
       // Only a fresh install may select an older published package. Never silently roll back
       // an installed version or treat a malformed declaration as a compatibility problem.
       if (chooseCompatible && (!latest || this.platformIssues(latest.pkg.contents).length)) {
+        const order = current ? compare : compareVersions
         const versions = listing.versions
-          .filter((v) => VERSION.test(v) && compareVersions(v, listing.version) < 0)
-          .sort((a, b) => compareVersions(b, a))
+          .filter((v) => VERSION.test(v) && order(v, listing.version) < 0)
+          .sort((a, b) => order(b, a))
         for (const version of versions) {
           const candidate = await this.deps.kettu(source.id, version)
           if (candidate.listing.version !== version || candidate.listing.id !== listing.id)
             throw refusal('Marketplace version changed')
           let older: Fetched
           try {
-            older = read(candidate.listing, candidate.files)
+            older = await read(candidate, review(candidate, current))
           } catch (error) {
             // A version this host cannot run is skipped; a broken one stops the search.
             if (incompatible(error)) continue
@@ -2375,13 +2446,14 @@ export class PluginsService {
         servers: [...record.kept.servers],
         workflows: [...record.kept.workflows],
       },
-      previous: record.previous
-        ? {
-            version: record.previous.version,
-            revision: record.previous.revision,
-            ...(record.previous.automatic ? { automatic: true } : {}),
-          }
-        : null,
+      previous:
+        !requiresReview(record.source) && record.previous
+          ? {
+              version: record.previous.version,
+              revision: record.previous.revision,
+              ...(record.previous.automatic ? { automatic: true } : {}),
+            }
+          : null,
       held: record.held
         ? { ...record.held, ...this.promptPermissions(record.held.contents) }
         : null,

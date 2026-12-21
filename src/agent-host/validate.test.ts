@@ -3672,6 +3672,21 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
   })
 
+  it('validates sessions.moveQueued and requires an explicit destination or null', () => {
+    const move = posix['sessions.moveQueued']
+    const item = { sessionId: 's', itemId: 'first' }
+    for (const beforeItemId of ['second', null]) {
+      const params = { ...item, beforeItemId }
+      expect(move(params)).toEqual(params)
+    }
+    rejects(() => move(item))
+    for (const beforeItemId of ['', 'x'.repeat(257), 0, false, {}]) {
+      rejects(() => move({ ...item, beforeItemId }))
+    }
+    rejects(() => move({ ...item, sessionId: '', beforeItemId: null }))
+    rejects(() => move({ ...item, itemId: null, beforeItemId: null }))
+  })
+
   it("runs only a reply's code block that shows all it runs", () => {
     expect(
       posix['sessions.runCommand']({

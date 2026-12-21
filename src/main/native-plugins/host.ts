@@ -1063,6 +1063,8 @@ export interface ClientNativePluginHostDeps {
   /** 当受管原生插件声明流总线能力或 `remote.stream` 权限时分配并绑定本地数据套接字。 */
   provisionDataSocket?: NativePluginDataSocketProvisioner
   route: () => DownloadRouteOptions
+  /** Optional policy guard; when false, remote manifest/binary downloads are blocked fail-closed. */
+  allowDownloads?: () => boolean
   /** 用于校验签名清单与条目的 Ed25519 公钥列表；默认使用 Kettu 发布公钥。 */
   keys?: readonly string[]
   fetcher?: NativePluginFetcher
@@ -1244,6 +1246,7 @@ export class ClientNativePluginHost {
    * 仅拉取独立频道清单并按宿主协议兼容范围匹配，不依赖 Kettu 主版本号升级。
    */
   async checkForUpdates(id?: NativePluginId, signal?: AbortSignal): Promise<NativePluginRecord[]> {
+    if (this.deps.allowDownloads?.() === false) return this.list()
     const targets: NativePluginId[] = id
       ? [id]
       : [...this.channelPluginIds].filter((pluginId) => {
@@ -1341,6 +1344,13 @@ export class ClientNativePluginHost {
   ): Promise<NativePluginRecord> {
     if (!isNativePluginId(id)) {
       throw new NativePluginError('invalid', { key: 'invalidId', id })
+    }
+    if (this.deps.allowDownloads?.() === false) {
+      throw new NativePluginError('network', {
+        key: 'downloadFailed',
+        id,
+        reason: { kind: 'raw', text: 'Downloads are disabled by instance policy' },
+      })
     }
     return this.startInflightOperation(id, (gen, signal) =>
       this.runUpdate(id, gen, signal, onProgress),
@@ -1526,6 +1536,13 @@ export class ClientNativePluginHost {
   ): Promise<NativePluginRecord> {
     if (!isNativePluginId(id)) {
       throw new NativePluginError('invalid', { key: 'invalidId', id })
+    }
+    if (this.deps.allowDownloads?.() === false && !this.deps.bundledSource?.(id)) {
+      throw new NativePluginError('network', {
+        key: 'downloadFailed',
+        id,
+        reason: { kind: 'raw', text: 'Downloads are disabled by instance policy' },
+      })
     }
     return this.startInflightOperation(id, (gen, signal) =>
       this.runInstall(id, gen, signal, onProgress),

@@ -123,6 +123,10 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   omp: ['default', 'auto', 'plan', 'full-access'],
 }
 
+export const RANKED_HARNESSES: readonly RankedHarness[] = Object.keys(
+  RANKED_MODES,
+) as RankedHarness[]
+
 export function isRankedHarness(harness: HarnessId): harness is RankedHarness {
   return Object.hasOwn(MODE_RANKS, harness)
 }

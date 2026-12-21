@@ -3,12 +3,18 @@
 import type { AppCommand } from '@shared/ipc'
 import { parseNavigationDeepLink } from '@shared/deep-links'
 import {
+  parseServerConfigImport,
+  parseTeamInviteLink,
+  redactTeamInviteUrl,
+} from '@shared/instances'
+import {
   YUYU_URL_SCHEME,
   extractDeepLinkSecrets,
   isYuyuDeepLink,
   parseProviderImportLink,
   redactYuyuDeepLink,
 } from '@shared/provider-links'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 
 export interface ProtocolClientApp {
   isPackaged: boolean
@@ -25,6 +31,8 @@ export interface DeepLinkDispatcherOptions {
   registerSecret: (secret: string) => void
   sendCommand: (command: AppCommand) => void
   log: DeepLinkLogger
+  /** Enables company server & team invite deep links; defaults to `TEAM_INSTANCES`. */
+  teamInstancesEnabled?: boolean
 }
 
 export interface DeepLinkDispatcher {
@@ -57,6 +65,24 @@ export function registerYuyuProtocolClient(app: ProtocolClientApp, log?: DeepLin
   }
 }
 
+/**
+ * Extracts and reconstructs the target invite URL from `yuyu://team/invite?url=...#<token>`,
+ * reattaching an unencoded outer `#fragment` when the inner `url` query parameter omits `#`.
+ */
+function resolveTeamInviteDeepLink(rawUrl: string): { link: string; token: string } | null {
+  const parsedLink = URL.parse(rawUrl)
+  if (!parsedLink || parsedLink.hostname.toLowerCase() !== 'team') return null
+  const path = parsedLink.pathname.replace(/\/+$/, '')
+  if (path !== '/invite') return null
+  let target = parsedLink.searchParams.get('url') ?? ''
+  if (target && !target.includes('#') && parsedLink.hash.length > 1) {
+    target = `${target}${parsedLink.hash}`
+  }
+  const invite = parseTeamInviteLink(target)
+  if (!invite) return null
+  return { link: target, token: invite.token }
+}
+
 /** Extracts and registers any embedded deep-link secrets before logging starts. */
 export function registerDeepLinkArgvSecrets(
   argv: readonly string[],
@@ -66,6 +92,10 @@ export function registerDeepLinkArgvSecrets(
     if (typeof arg !== 'string' || !isYuyuDeepLink(arg)) continue
     for (const secret of extractDeepLinkSecrets(arg)) {
       registerSecret(secret)
+    }
+    const invite = resolveTeamInviteDeepLink(arg)
+    if (invite) {
+      registerSecret(invite.token)
     }
   }
 }
@@ -92,12 +122,40 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
     handle(rawUrl: string): boolean {
       if (!isYuyuDeepLink(rawUrl)) return false
 
-      // Register any embedded API key with the log redactor before doing anything else.
+      // Register any embedded API key or team invite token with the log redactor before logging.
       for (const secret of extractDeepLinkSecrets(rawUrl)) {
         options.registerSecret(secret)
       }
+      const inviteLink = resolveTeamInviteDeepLink(rawUrl)
+      if (inviteLink) {
+        options.registerSecret(inviteLink.token)
+      }
 
       const safeUrl = redactYuyuDeepLink(rawUrl)
+      const teamEnabled = options.teamInstancesEnabled ?? TEAM_INSTANCES
+
+      if (teamEnabled) {
+        // Handle `yuyu://server` company server links: pass only the normalized origin so external
+        // deep links can never prefill or bypass out-of-band certificate fingerprint verification.
+        const serverImport = parseServerConfigImport(rawUrl)
+        if (serverImport) {
+          options.log.info('Received company server deep link', {
+            origin: serverImport.origin,
+          })
+          dispatch({ kind: 'open-team-server-add', initialUrl: serverImport.origin })
+          return true
+        }
+
+        // Handle `yuyu://team/invite?url=https://.../team/invite#<token>` links; secret already redacted.
+        if (inviteLink) {
+          options.log.info('Received team invite deep link', {
+            url: redactTeamInviteUrl(inviteLink.link),
+          })
+          dispatch({ kind: 'open-team-invite', initialLink: inviteLink.link })
+          return true
+        }
+      }
+
       const navigation = parseNavigationDeepLink(rawUrl)
       if (navigation.ok) {
         if (navigation.target.kind === 'session') {

@@ -63,7 +63,11 @@ import {
   sanitizeSessionEndedFailure,
   type SessionEndedFailure,
 } from '@shared/session-failure'
-import type { StartedSessionLimits } from '@shared/started-sessions'
+import {
+  SESSION_TEXT_CHARS,
+  SESSION_TITLE_CHARS,
+  type StartedSessionLimits,
+} from '@shared/started-sessions'
 import {
   isAgentId,
   type AgentId,
@@ -108,8 +112,8 @@ import {
   type StartedScope,
 } from './started-mode'
 
-export const TITLE_CHARS = 120
-export const TEXT_CHARS = 100_000
+export const TITLE_CHARS = SESSION_TITLE_CHARS
+export const TEXT_CHARS = SESSION_TEXT_CHARS
 export const LIST_LIMIT = 200
 export const LIST_DEFAULT = 50
 const QUERY_CHARS = 200

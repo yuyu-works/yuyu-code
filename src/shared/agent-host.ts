@@ -3753,6 +3753,10 @@ export interface HostContract {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean; holdForEdit?: boolean }
     result: void
   }
+  'sessions.moveQueued': {
+    params: { sessionId: string; itemId: string; beforeItemId: string | null }
+    result: { moved: boolean }
+  }
   'sessions.restoreUnqueued': {
     params: { sessionId: string; itemId: string }
     result: { restored: boolean }
@@ -5062,6 +5066,7 @@ export const HOST_METHODS = [
   'sessions.runCommand',
   'sessions.runProjectScript',
   'sessions.unqueue',
+  'sessions.moveQueued',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',

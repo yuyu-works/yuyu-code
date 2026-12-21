@@ -17,7 +17,7 @@ import type {
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
-  MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, NewWorktree, NoProject,
+  MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingPairingRequest, PendingSessionProvider, PermissionOption,
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
@@ -25,7 +25,7 @@ import type {
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
   ReportExtra, ReportRange, RichAgentStatus, Routine,
   RoutineChangeDecision, RoutineDraft, RoutineRun, RoutineRunPage, RoutineUpdatePatch, RunningWork,
-  SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionOrigin, SessionOutputs, SessionPromptCache,
+  SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionCostAmount, SessionOrigin, SessionOutputs, SessionPromptCache,
   SessionProviderSwitchResult, SessionProviderView, SessionPullRequest,
   SessionRewound, SessionSort, SessionSortGroup, SessionStatus, SessionSummary, SessionTaskRef, SessionThread,
   SessionTokenTotals, SessionUsage, SessionViewer, SessionWorktree, SettingsChangeDecision, SharingStatus, SideChatAgent,
@@ -39,9 +39,10 @@ import type {
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
-  botRoutineTitle, DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parsePermissionRisk, parseProjectIcon,
-  parseSessionBrowserTabs, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
+  botRoutineTitle, buildMoveQueuedParams,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseMoveQueuedResult, parsePermissionRisk, parseProjectIcon,
+  parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -120,6 +121,7 @@ import type { MediaReadResult } from './MediaProtocol';
 import {
   encodeSessionProviderView, parsePendingSessionProvider, parseSessionProviderSwitchResult, parseSessionProviderView,
 } from './ProvidersProtocol';
+import type { RawSessionThreadState } from './DraftTypes';
 import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
@@ -399,9 +401,22 @@ export interface LiveSessionError {
   code: string;
   message: string;
   reason?: string;
+  serverMessage?: string;
   requestId?: number;
   method?: string;
   sessionId?: string;
+}
+
+export class ReportNotSubmittedError extends Error {
+  readonly reason: string;
+  readonly serverMessage: string | undefined;
+
+  constructor(reason: string, serverMessage?: string, message?: string) {
+    super(message ?? (reason || 'Failed to submit problem report'));
+    this.name = 'ReportNotSubmittedError';
+    this.reason = reason || 'failed';
+    this.serverMessage = serverMessage;
+  }
 }
 
 export interface ArtifactFile {
@@ -601,6 +616,7 @@ export interface LiveSessionUpdate {
   hostLoad?: HostLoad;
   sharingStatus?: SharingStatus;
   cloudflareConnection?: CloudflareConnectionResult;
+  moveQueuedResult?: MoveQueuedResult;
   sharedOpenUrl?: string;
   shareVisitors?: number | null;
   installedPlugins?: InstalledYuyuPlugin[];
@@ -730,7 +746,7 @@ function mapTokenTotals(value: unknown): SessionTokenTotals | undefined {
   return totals;
 }
 
-function mapSessionUsage(value: unknown): SessionUsage | undefined {
+export function mapSessionUsage(value: unknown): SessionUsage | undefined {
   const raw = optionalObject(value);
   if (raw === undefined) return undefined;
   const used = Math.max(0, Math.round(number(raw.used)));
@@ -740,8 +756,27 @@ function mapSessionUsage(value: unknown): SessionUsage | undefined {
   let cost: SessionCost | undefined;
   if (rawCost !== undefined) {
     const amount = optionalNumber(rawCost.amount);
-    const currency = text(rawCost.currency);
-    if (amount !== undefined && currency.length > 0) cost = { amount, currency };
+    const currency = text(rawCost.currency).trim();
+    if (amount !== undefined && amount >= 0 && currency.length > 0) {
+      const parsedCost: SessionCost = { amount, currency };
+      if (Array.isArray(rawCost.others)) {
+        const others: SessionCostAmount[] = [];
+        for (let i = 0; i < rawCost.others.length; i++) {
+          const item = optionalObject(rawCost.others[i]);
+          if (item === undefined) continue;
+          const otherAmount = optionalNumber(item.amount);
+          const otherCurrency = text(item.currency).trim();
+          if (otherAmount !== undefined && otherAmount >= 0 && otherCurrency.length > 0) {
+            others.push({ currency: otherCurrency, amount: otherAmount });
+          }
+        }
+        if (others.length > 0) parsedCost.others = others;
+      }
+      if (rawCost.custom === true) {
+        parsedCost.custom = true;
+      }
+      cost = parsedCost;
+    }
   }
   const tokens = mapTokenTotals(raw.tokens);
   const cache = mapPromptCache(raw.cache);
@@ -3534,6 +3569,19 @@ export class LiveSessions {
     return this.request(`sessions.${method}`, { sessionId, itemId });
   }
 
+  moveQueued(sessionId: string, itemId: string, beforeItemId: string | null): LiveSessionRequest {
+    const params = buildMoveQueuedParams(
+      identifier(sessionId),
+      identifier(itemId),
+      beforeItemId === null ? null : identifier(beforeItemId),
+    );
+    return this.request(MOVE_QUEUED_METHOD, {
+      sessionId: params.sessionId,
+      itemId: params.itemId,
+      beforeItemId: params.beforeItemId,
+    });
+  }
+
   setConfig(sessionId: string, optionId: string, value: string | boolean): LiveSessionRequest {
     return this.request('sessions.setConfigOption', { sessionId, optionId, value });
   }
@@ -4102,8 +4150,34 @@ export class LiveSessions {
 
   hasOptimistic(sessionId: string): boolean { return this.optimistic.get(sessionId)?.waiting === true; }
 
-  beginOptimistic(sessionId: string, id: string, message: string, steered: boolean, at: number,
-    receipt?: OptimisticReceipt, attachments: AttachmentRecord[] = []): SessionThread | undefined {
+  ownDeviceId(): string { return this.deviceId; }
+
+  rawThreadState(sessionId: string): RawSessionThreadState | undefined {
+    const raw = this.threads.get(sessionId);
+    if (raw === undefined) return undefined;
+    return {
+      entries: raw.entries,
+      queue: array(raw.session.queue ?? []).map(object),
+      older: raw.older,
+      agentId: text(raw.session.agentId) || undefined,
+      provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
+    };
+  }
+
+  takeSettledOptimistic(sessionId: string): string[] {
+    return this.optimistic.get(sessionId)?.takeSettled() ?? [];
+  }
+
+  beginOptimistic(
+    sessionId: string,
+    id: string,
+    message: string,
+    steered: boolean,
+    at: number,
+    receipt?: OptimisticReceipt,
+    attachments: AttachmentRecord[] = [],
+    refs: ContentRefItem[] = [],
+  ): SessionThread | undefined {
     const thread = this.threads.get(sessionId);
     if (thread === undefined) return undefined;
     let queue = this.optimistic.get(sessionId);
@@ -4111,7 +4185,7 @@ export class LiveSessions {
       queue = new OptimisticSend();
       this.optimistic.set(sessionId, queue);
     }
-    queue.append(thread.entries, id, message, steered, at, receipt, attachments);
+    queue.append(thread.entries, id, message, steered, at, receipt, attachments, refs);
     return this.mapThread(thread);
   }
 
@@ -4484,6 +4558,18 @@ export class LiveSessions {
       return null;
     } catch (cause) {
       if (request !== undefined) this.releaseBuffer(request);
+      if (cause instanceof ReportNotSubmittedError) {
+        const error: LiveSessionError = {
+          code: 'report_not_submitted',
+          message: cause.message,
+          reason: cause.reason,
+          serverMessage: cause.serverMessage,
+          requestId: request?.id,
+          method: request?.method,
+          sessionId,
+        };
+        return { error, resyncSessionId };
+      }
       const error: LiveSessionError = {
         code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
         requestId: request?.id, method: request?.method, sessionId,
@@ -4494,6 +4580,9 @@ export class LiveSessions {
 
   private response(pending: PendingRequest, result: unknown): LiveSessionUpdate {
     const request = pending.request;
+    if (request.method === MOVE_QUEUED_METHOD) {
+      return { moveQueuedResult: parseMoveQueuedResult(result as Object | null | undefined) };
+    }
     if (request.method === 'sessions.search') {
       const raw = object(result);
       if (raw.indexing !== undefined && raw.indexing !== null) {
@@ -4835,7 +4924,13 @@ export class LiveSessions {
     if (request.method === 'host.submitReport') {
       const raw = optionalObject(result);
       if (raw?.ok !== true || !text(raw?.id)) {
-        throw new Error(text(raw?.reason) || 'Failed to submit problem report');
+        const reason = text(raw?.reason);
+        const serverMessage = text(raw?.message);
+        throw new ReportNotSubmittedError(
+          reason.length > 0 ? reason : 'failed',
+          serverMessage.length > 0 ? serverMessage : undefined,
+          reason.length > 0 ? reason : 'Failed to submit problem report',
+        );
       }
       return {
         submittedReport: { id: text(raw.id), version: text(raw.version), system: text(raw.system) },
@@ -5669,6 +5764,7 @@ export class LiveSessions {
       mcpChanged: mapMcpChanged(raw.session.mcpChanged),
       provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
       pendingProvider: raw.session.pendingProvider === null ? null : parsePendingSessionProvider(raw.session.pendingProvider),
+      computer: parseSessionComputerUseState(raw.session.computer),
       error: text(optionalObject(raw.session.error)?.message) || undefined,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
@@ -5891,6 +5987,7 @@ export class LiveSessions {
     const mcpChanged = mapMcpChanged(raw.mcpChanged);
     const provider = raw.provider === null ? null : parseSessionProviderView(raw.provider);
     const pendingProvider = raw.pendingProvider === null ? null : parsePendingSessionProvider(raw.pendingProvider);
+    const computer = raw.computer === undefined ? undefined : parseSessionComputerUseState(raw.computer);
     return {
       id, hostId: this.hostId, hostName: this.hostName,
       title, rawTitle, projectName, projectPath, scratch,
@@ -5903,7 +6000,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider, computer,
     };
   }
 }

@@ -2728,7 +2728,7 @@ li[data-row-exit='dust'] > * {
 .kettu-host-menu .ui-as-menu__item:has(.kettu-host-tile[data-away]) .ui-as-menu__text {
   opacity: 0.5;
 }
-.kettu-host-menu .ui-as-menu__item[role='menuitem'] {
+.kettu-host-menu .ui-as-menu__item[role='menuitem']:not(:disabled) {
   color: var(--muted);
 }
 /* The account row is the person alone on one line, the avatar on the nav icons' column and the

@@ -1770,6 +1770,8 @@ export type MenuItem = {
   heading?: boolean;
   /** Shown but not pickable, e.g. a host that is offline */
   disabled?: boolean;
+  /** Shown as unavailable while remaining focusable by keyboard and screen readers */
+  focusableDisabled?: boolean;
   onSelect?: () => void;
 };
 
@@ -1883,7 +1885,7 @@ export function MenuList({
         }
         const row = target.closest(".ui-as-menu__item");
         if (row && row.closest(".ui-as-menu__list") === list) {
-          return row.matches(":disabled") ? null : row;
+          return row.matches(':disabled, [aria-disabled="true"]') ? null : row;
         }
         if (target.closest(".ui-as-menu__heading, .ui-as-menu__empty")) return null;
         return undefined;
@@ -1966,7 +1968,9 @@ export function MenuList({
                 data-danger={item.danger || undefined}
                 data-rich={item.description ? true : undefined}
                 disabled={item.disabled}
+                aria-disabled={item.focusableDisabled || undefined}
                 onClick={() => {
+                  if (item.focusableDisabled) return;
                   item.onSelect?.();
                   onPick();
                 }}
@@ -3872,7 +3876,7 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-menu__item[aria-checked="true"] { color: var(--ink); font-weight: 500; }
 .ui-as-menu__item[aria-checked="true"] small { font-weight: 400; }
 .ui-as-menu__item[data-danger] { color: #dc2626; }
-.ui-as-menu__item:disabled { opacity: 0.45; cursor: default; background: none; }
+.ui-as-menu__item:disabled, .ui-as-menu__item[aria-disabled="true"] { opacity: 0.45; cursor: default; background: none; }
 /* Shortcuts, dividers and menus that open to the side */
 .ui-as-menu__kbd { flex: none; margin-left: auto; padding-left: 16px; font: inherit; font-size: 12px; letter-spacing: 0.04em; color: var(--faint); }
 .ui-as-menu__item > .ui-as-menu__kbd + svg { margin-left: 8px; }

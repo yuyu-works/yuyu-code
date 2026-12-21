@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { HostBridgeCreateSessionParams } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -259,6 +260,118 @@ describe('main host-bridge', () => {
     })
     expect(offline.ok).toBe(false)
     if (!offline.ok) expect(offline.code).toBe('offline')
+  })
+
+  it('strips create_session compatibility fields only when the peer reports them as unknown', async () => {
+    const hosts: HostStatus[] = [makeHost({ id: 'peer', name: 'Peer', platform: 'linux' })]
+    const openHostIds = new Set(['peer'])
+    const baseParams: HostBridgeCreateSessionParams = {
+      agentId: 'antigravity',
+      projectPath: '/srv/app',
+      prompt: [{ type: 'text', text: 'hello' }],
+      from: { sessionId: 's0', title: 'Origin', hostId: 'h0', hostName: 'Mac' },
+      remoteStartedBy: { hostId: 'h0', hostName: 'Mac', sessionId: 's0' },
+      permissionMode: 'ask',
+    }
+
+    for (const message of [
+      'unknown field remoteStartedBy',
+      'unrecognized property "from"',
+      'unexpected key: permissionMode',
+      '"permissionMode" is not supported',
+    ]) {
+      const payloads: unknown[] = []
+      const answer = await handleHostBridgeCall({
+        hosts,
+        openHostIds,
+        callHost: async (_hostId, method, payload) => {
+          expect(method).toBe('sessions.create')
+          payloads.push(payload)
+          if (payloads.length === 1) {
+            throw new PortRequestError({ code: 'invalid_params', message })
+          }
+          return { id: 'legacy-ok', title: 'Legacy' }
+        },
+        call: { kind: 'create_session', hostId: 'peer', params: baseParams },
+      })
+      expect(answer.ok).toBe(true)
+      expect(payloads).toHaveLength(2)
+      expect(payloads[1]).not.toHaveProperty('from')
+      expect(payloads[1]).not.toHaveProperty('remoteStartedBy')
+      expect(payloads[1]).not.toHaveProperty('permissionMode')
+    }
+
+    const rejectedCases: Array<[string, PortRequestError, HostBridgeCreateSessionParams]> = [
+      [
+        'invalid permissionMode value',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'permissionMode must be ask, accept-edits, auto, full-access or null',
+        }),
+        baseParams,
+      ],
+      [
+        'invalid from value',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'from must be a valid session origin',
+        }),
+        baseParams,
+      ],
+      [
+        'unrelated invalid_params',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'projectPath must be an absolute path',
+        }),
+        baseParams,
+      ],
+      [
+        'unknown non-compatibility field',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'unknown field worktree',
+        }),
+        baseParams,
+      ],
+      [
+        'unknown field not sent in request',
+        new PortRequestError({
+          code: 'invalid_params',
+          message: 'unknown field permissionMode',
+        }),
+        {
+          agentId: 'antigravity',
+          projectPath: '/srv/app',
+          prompt: [{ type: 'text', text: 'hello' }],
+          from: baseParams.from,
+          remoteStartedBy: baseParams.remoteStartedBy,
+        },
+      ],
+      [
+        'non-invalid_params code',
+        new PortRequestError({
+          code: 'restricted',
+          message: 'unknown field remoteStartedBy',
+        }),
+        baseParams,
+      ],
+    ]
+
+    for (const [label, error, params] of rejectedCases) {
+      const payloads: unknown[] = []
+      const answer = await handleHostBridgeCall({
+        hosts,
+        openHostIds,
+        callHost: async (_hostId, _method, payload) => {
+          payloads.push(payload)
+          throw error
+        },
+        call: { kind: 'create_session', hostId: 'peer', params },
+      })
+      expect(answer.ok, label).toBe(false)
+      expect(payloads, label).toHaveLength(1)
+    }
   })
 
   it('路由 mark_session_read 到 sessions.toolMarkRead，透传 conflict，并对旧版主机执行安全降级', async () => {

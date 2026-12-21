@@ -3,9 +3,46 @@
 export * from './yuyu/YuyuBrand';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
+export * from './yuyu/QueueReorder';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';
+export * from './crypto/TeamCbor';
+export * from './crypto/TeamEd25519';
+export {
+  decryptTeamObject,
+  deriveTeamRecoveryKeys,
+  encryptTeamObject,
+  formatTeamNumericCode,
+  hkdfSha256,
+  hkdfSha256Expand,
+  hkdfSha256Extract,
+  hpkeOpenBase,
+  hpkeSealBase,
+  isValidTeamKemKey,
+  openTeamEnvelope,
+  padIso7816,
+  sealTeamEnvelope,
+  teamDeriveKey,
+  teamDeviceId,
+  teamDomainDigest,
+  teamDomainMessage,
+  teamEnvelopeInfo,
+  teamFingerprint,
+  teamKeyCheck,
+  teamObjectAad,
+  teamRecipientsHash,
+  teamWrapAad,
+  unpadIso7816,
+  unwrapTeamDek,
+  wrapTeamDek,
+} from './crypto/TeamHpke';
+export type {
+  TeamDerivedRecoveryKeys,
+  TeamEnvelopeContext,
+  TeamObjectContext,
+  TeamScope,
+} from './crypto/TeamHpke';
 export * from './protocol/ProtocolTypes';
 export * from './protocol/Relay';
 export * from './protocol/RelayDial';
@@ -15,6 +52,7 @@ export * from './protocol/AccountClient';
 export * from './protocol/AccountDevices';
 export * from './model/AccountPresentation';
 export * from './protocol/RelayRegions';
+export * from './protocol/RelayMeasureScheduler';
 export * from './protocol/RdCatalog';
 export * from './protocol/RdGrantStore';
 export * from './remote-desktop/RdRelay';
@@ -91,6 +129,7 @@ export * from './model/SiteIcon';
 export * from './model/LocalFileLink';
 export * from './model/MediaReferences';
 export * from './model/GitFilesModels';
+export * from './model/ArtifactLink';
 export * from './model/ArtifactModels';
 export * from './model/TerminalModels';
 export * from './model/MobileDeviceModels';
@@ -100,6 +139,7 @@ export * from './remote-desktop/DataLane';
 export * from './remote-desktop/StreamMux';
 export * from './remote-desktop/P2P';
 export * from './remote-desktop/ClientDataLane';
+export * from './remote-desktop/ComputerLive';
 export * from './remote-desktop/RemoteDesktopBinary';
 export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';

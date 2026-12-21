@@ -4,6 +4,7 @@
 // page hides it, and a call that comes anyway is refused.
 
 import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import {
   ATTENTION_SETTING,
   attentionNotice,
@@ -74,6 +75,7 @@ import { folderOf, homeStart } from './host-path'
 import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
 import { HOSTED, accountUrl, relayUrl } from './hosted/config'
+import { WebInstanceManager } from './instances'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -290,6 +292,18 @@ function askPath(
 }
 
 export function webApi(link: HostLink, settings: WebSettings, context: WebHostContext): YuyuApi {
+  const instances = TEAM_INSTANCES
+    ? new WebInstanceManager({
+        clientVersion: typeof __KETTU_VERSION__ === 'string' ? __KETTU_VERSION__ : '0.0.0',
+        officialAccountOrigin: accountUrl,
+      })
+    : null
+  const guardedWebFetch = (source: string, init?: RequestInit): Promise<Response> => {
+    if (instances && /^https?:/i.test(source)) {
+      return instances.guardedFetch(source, init)
+    }
+    return fetch(source, init)
+  }
   // The last welcome's, kept while the link reconnects.
   let hostSystem: Platform | null = null
   const webTransferListeners = new Set<(item: RemoteTransferItem) => void>()
@@ -596,6 +610,28 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       signOut: () => unsupported('sign in to a Yuyu Code account'),
       onChanged: never,
     },
+    ...(instances
+      ? {
+          instances: {
+            snapshot: () => Promise.resolve(instances.snapshot()),
+            probe: (rawInput: string) => instances.probeServer(rawInput),
+            trustAndAdd: (input: Parameters<NonNullable<YuyuApi['instances']>['trustAndAdd']>[0]) =>
+              instances.trustAndAddServer(input),
+            switchInstance: (targetId: string) => instances.switchInstance(targetId),
+            removeInstance: (instanceId: string) => instances.removeInstance(instanceId),
+            signIn: () => instances.signIn(),
+            cancelSignIn: (instanceId: string) =>
+              Promise.resolve(instances.cancelSignIn(instanceId)),
+            signOut: (instanceId: string) => instances.signOut(instanceId),
+            checkSession: (instanceId: string) => instances.checkSession(instanceId),
+            previewInvite: (rawLink: string) => instances.previewInvite(rawLink),
+            claimInvite: (rawLink: string) => instances.claimInvite(rawLink),
+            declineInvite: (rawLink: string) => instances.declineInvite(rawLink),
+            onChanged: (listener: Parameters<NonNullable<YuyuApi['instances']>['onChanged']>[0]) =>
+              instances.onChanged(listener),
+          },
+        }
+      : {}),
     sharing: {
       status: () => admin('sharing.status'),
       refresh: () => admin('sharing.refresh'),
@@ -975,7 +1011,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       copyImage: async (source) => {
         let blob: Blob
         if (typeof source === 'string') {
-          const response = await fetch(source)
+          const response = await guardedWebFetch(source)
           if (!response.ok) throw new Error(`Could not read image (${response.status})`)
           blob = await response.blob()
         } else {
@@ -1015,7 +1051,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (typeof source === 'string') {
           const saved = await saveMedia(link, source, saveProgress)
           if (saved !== null) return saved
-          downloadFile(await (await fetch(source)).blob(), '')
+          downloadFile(await (await guardedWebFetch(source)).blob(), '')
         } else {
           const blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], {
             type: source.mimeType,

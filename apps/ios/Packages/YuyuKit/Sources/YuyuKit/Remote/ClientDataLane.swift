@@ -81,7 +81,7 @@ public struct DataLaneFailure: Hashable, Sendable {
     case hostICEFailed(local: P2pFailureReason)
   }
   public enum Relay: Hashable, Sendable {
-    case unavailable, failed, declined
+    case unavailable, failed, declined, approvalTimeout
     case bandwidth(String), streams(Int), nodeFailed(String)
     case updateHost, hostSignedOut, accountMismatch, disabledByHost
   }
@@ -218,6 +218,19 @@ public final class ClientDataLane: Sendable {
     onStage: (@Sendable (DialStage) -> Void)? = nil,
     onClose: @escaping @Sendable (HostRequestError) -> Void = { _ in }
   ) async throws -> (lane: ClientDataLane, stream: MuxStream) {
+    try await openComputerLive(
+      via: remote, viewerId: viewerId, approveNode: approveNode,
+      approvalTimeout: RDViewerBinding.approvalTimeout, onStage: onStage, onClose: onClose)
+  }
+
+  static func openComputerLive(
+    via remote: RemoteChannel,
+    viewerId: String,
+    approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
+    approvalTimeout: Duration,
+    onStage: (@Sendable (DialStage) -> Void)? = nil,
+    onClose: @escaping @Sendable (HostRequestError) -> Void = { _ in }
+  ) async throws -> (lane: ClientDataLane, stream: MuxStream) {
     try Task.checkCancellation()
     guard UUID(uuidString: viewerId) != nil else {
       throw HostRequestError(code: "forbidden", message: "Invalid window viewer.")
@@ -242,6 +255,7 @@ public final class ClientDataLane: Sendable {
       let (dedicated, _) = try await dialViewer(
         via: remote, context: context, viewerId: viewerId,
         purpose: .computerLive, original: error, approve: approveNode,
+        approvalTimeout: approvalTimeout,
         onAttempt: { onStage?(.dialingRelay) }, onClose: onClose)
       lane = dedicated
     }
