@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "This session may be out of date. Retrying…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话内容可能已过期，正在重试…"
+          }
+        }
+      }
+    },
     "Paused for you": {
       "extractionState": "manual",
       "localizations": {

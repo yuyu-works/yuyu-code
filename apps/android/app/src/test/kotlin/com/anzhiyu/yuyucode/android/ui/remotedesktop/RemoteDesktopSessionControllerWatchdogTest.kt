@@ -80,9 +80,18 @@ class RemoteDesktopSessionControllerWatchdogTest {
             runCurrent()
             val state = harness.controller.uiState.value
             assertEquals(
-                RemoteDesktopSessionUiState.Phase.Failed(YuyuStrings.t("No new picture arrived. Try again.")),
+                RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
                 state.phase,
             )
+            val prevLocale = YuyuStrings.currentLocale
+            try {
+                YuyuStrings.currentLocale = "en"
+                assertEquals("No new picture arrived. Try again.", (state.phase as RemoteDesktopSessionUiState.Phase.Failed).message)
+                YuyuStrings.currentLocale = "zh-CN"
+                assertEquals("未能及时收到画面，请重试。", (state.phase as RemoteDesktopSessionUiState.Phase.Failed).message)
+            } finally {
+                YuyuStrings.currentLocale = prevLocale
+            }
             assertNull(state.viewerId)
             assertTrue(port.isClosed)
         }
@@ -256,6 +265,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
                 RemoteDesktopSessionUiState.Phase.Failed("Capture pipeline crashed"),
                 harness.controller.uiState.value.phase,
             )
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
 
             advanceTimeBy(20_000L)
             runCurrent()
@@ -263,6 +273,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
                 RemoteDesktopSessionUiState.Phase.Failed("Capture pipeline crashed"),
                 harness.controller.uiState.value.phase,
             )
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
         }
     }
 
@@ -361,7 +372,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             advanceTimeBy(1L)
             runCurrent()
             assertEquals(
-                RemoteDesktopSessionUiState.Phase.Failed(YuyuStrings.t("No new picture arrived. Try again.")),
+                RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
                 harness.controller.uiState.value.phase,
             )
         }

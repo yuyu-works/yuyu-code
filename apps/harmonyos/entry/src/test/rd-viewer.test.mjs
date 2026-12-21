@@ -308,6 +308,18 @@ test('a stalled binary viewer resumes video once without extending the first pic
   assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
 });
 
+test('an active display frame cancels recovery while presentation is pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  t.mock.timers.tick(2000);
+  assert.equal(f.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(f.state.phase, 'opening');
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+});
+
 test('a presented picture or closed viewer cancels startup recovery', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);

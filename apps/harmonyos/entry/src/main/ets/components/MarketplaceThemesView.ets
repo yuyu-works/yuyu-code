@@ -65,11 +65,15 @@ import {
   ThemePalette,
   ThemePreviewColors,
 } from '../theme/Palette';
+import { formatThemeInstallError } from '../state/ThemesProtocol';
 import {
   MarketplaceStrings,
   marketplaceStrings,
   marketThemePartLabel,
 } from '../theme/MarketplaceStrings';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -1172,7 +1176,7 @@ export struct InstalledThemesSection {
     const author = m !== null ? (m.author ?? '') : (theme.author ?? '');
     const ver = theme.version !== undefined && theme.version.length > 0 ? ` \u00B7 v${theme.version}` : '';
     if (theme.source === 'plugin' || theme.plugin !== undefined) {
-      return ms.themeSourcePlugin.replace('{name}', theme.plugin?.title ?? theme.plugin?.id ?? 'Plugin');
+      return ms.themeSourcePlugin.replace('{name}', theme.plugin?.title ?? theme.plugin?.id ?? yuyuUiCopy(this.lang).themePluginFallback);
     }
     if (theme.source === 'marketplace') {
       const pub: string = theme.marketplace?.handle ?? author;
@@ -1217,7 +1221,7 @@ export struct InstalledThemesSection {
       } else if (res.status === 'installed') {
         this.store.showToast(this.ms().themeInstalledToast.replace('{name}', notice.name), '', undefined, 'check');
       } else if (res.error !== undefined) {
-        this.store.showToast(res.error, '', undefined, 'alert');
+        this.store.showToast(formatThemeInstallError(res, this.lang), '', undefined, 'alert');
       }
     } finally {
       this.reinstallingBroken = false;
@@ -1244,7 +1248,7 @@ export struct InstalledThemesSection {
       } else if (res.status === 'installed') {
         this.store.showToast(this.ms().themeUpdatedToast.replace('{name}', theme.name), '', undefined, 'check');
       } else if (res.error !== undefined) {
-        this.store.showToast(res.error, '', undefined, 'alert');
+        this.store.showToast(formatThemeInstallError(res, this.lang), '', undefined, 'alert');
       }
     } finally {
       this.busyId = '';
@@ -1264,7 +1268,7 @@ export struct InstalledThemesSection {
         this.store.showToast(this.ms().themeRemovedToast.replace('{name}', theme.name), '', undefined, 'check');
       }
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+      this.store.showToast(rpcFailureWords(err, this.lang), '', undefined, 'alert');
     } finally {
       this.busyId = '';
       this.syncMirror();
@@ -1278,7 +1282,7 @@ export struct InstalledThemesSection {
     try {
       await themeStore.removeTheme(this.store, entry.id, this.hostId.length > 0 ? this.hostId : undefined);
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+      this.store.showToast(rpcFailureWords(err, this.lang), '', undefined, 'alert');
     } finally {
       this.busyId = '';
       this.syncMirror();
@@ -1300,7 +1304,7 @@ export struct InstalledThemesSection {
         const stat = fileIo.statSync(file.fd);
         if (lower.endsWith('.zip')) {
           if (stat.size > THEME_PACKAGE_MAX_BYTES) {
-            this.importError = 'Theme package exceeds the 20 MB limit.';
+            this.importError = yuyuUiCopy(this.lang).themeImportZipTooLarge;
             return;
           }
           const buf = new ArrayBuffer(stat.size);
@@ -1312,7 +1316,7 @@ export struct InstalledThemesSection {
           this.importJsonText = '';
         } else {
           if (stat.size > KETTU_THEME_MAX_BYTES) {
-            this.importError = 'Theme JSON file exceeds the 128 KB limit.';
+            this.importError = yuyuUiCopy(this.lang).themeImportJsonTooLarge;
             return;
           }
           const buf = new ArrayBuffer(stat.size);
@@ -1328,7 +1332,7 @@ export struct InstalledThemesSection {
         fileIo.closeSync(file);
       }
     } catch (err) {
-      this.importError = err instanceof Error ? err.message : String(err);
+      this.importError = rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).themeImportFailed);
     }
   }
 
@@ -1358,10 +1362,10 @@ export struct InstalledThemesSection {
           'check',
         );
       } else {
-        this.importError = res.error ?? 'Could not import theme.';
+        this.importError = formatThemeInstallError(res, this.lang, yuyuUiCopy(this.lang).themeImportFailed);
       }
     } catch (err) {
-      this.importError = err instanceof Error ? err.message : String(err);
+      this.importError = rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).themeImportFailed);
     } finally {
       this.importBusy = false;
       this.syncMirror();
@@ -1389,7 +1393,7 @@ export struct InstalledThemesSection {
           'check',
         );
       } else if (res.error !== undefined) {
-        this.store.showToast(res.error, '', undefined, 'alert');
+        this.store.showToast(formatThemeInstallError(res, this.lang), '', undefined, 'alert');
       }
     } finally {
       this.conflictBusy = false;
@@ -1860,7 +1864,7 @@ export struct InstalledThemesSection {
 
             Column({ space: 2 }) {
               Row({ space: 6 }) {
-                Text('Yuyu Code')
+                Text(providersThemesStrings(this.lang).themeBuiltinName)
                   .fontSize(scaledFont(15, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink);
@@ -2075,7 +2079,7 @@ export struct InstalledThemesSection {
                     .fontSize(scaledFont(14.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
-                  Text(formatThemeLoadFailure(entry.failure))
+                  Text(formatThemeLoadFailure(entry.failure, this.lang))
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontColor(this.palette.warning);
                 }
@@ -2109,7 +2113,7 @@ export struct InstalledThemesSection {
                     .fontSize(scaledFont(14, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
-                  Text(formatThemeLoadFailure(entry.failure))
+                  Text(formatThemeLoadFailure(entry.failure, this.lang))
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontColor(this.palette.warning);
                 }

@@ -24,6 +24,8 @@ import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
+import { sharingErrorWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { askLinkConfirmation } from './LinkConfirmationSheet';
@@ -407,7 +409,7 @@ export struct ArtifactVersionsSheet {
 
                 Column({ space: 2 }) {
                   Row({ space: 6 }) {
-                    Text(v.note ?? `Version ${v.version}`)
+                    Text(v.note ?? yuyuUiCopy(this.language).versionNumber.replace('{n}', String(v.version)))
                       .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                     if (v.version === this.headVersion) {
@@ -495,7 +497,7 @@ export struct ArtifactShareSheet {
         if (existing.target === 'cloudflare') this.target = 'cloudflare';
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = sharingErrorWords(err, this.language, undefined, this.art.hostName);
     } finally {
       this.loading = false;
     }
@@ -509,7 +511,7 @@ export struct ArtifactShareSheet {
       await task();
       await this.reload();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = sharingErrorWords(err, this.language, undefined, this.art.hostName);
     } finally {
       this.busy = false;
     }
@@ -517,7 +519,7 @@ export struct ArtifactShareSheet {
 
   private copyShareLink(pub: PublishedArtifact): void {
     const text = pub.access === 'code' && pub.code !== undefined
-      ? `${pub.url}\nAccess code: ${pub.code}`
+      ? `${pub.url}\n${this.copy().accessCode}: ${pub.code}`
       : pub.url;
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
     void pasteboard.getSystemPasteboard().setData(data);

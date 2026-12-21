@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.kit.client.completePath
 import com.anzhiyu.yuyucode.kit.client.listDrives
@@ -317,7 +318,8 @@ private fun HostFolderBrowserContent(
             }
     }
 
-    val headerTitle = remember(shownDir, homePath, platform, atDrives) {
+    val langVersion = LocalLanguageVersion.current
+    val headerTitle = remember(shownDir, homePath, platform, atDrives, langVersion) {
         if (atDrives) return@remember YuyuStrings.t("This PC")
         val normalized = HostFolderPath.normalizedForComparison(shownDir, platform)
         if (homePath != null && normalized == HostFolderPath.normalizedForComparison(homePath!!, platform)) {

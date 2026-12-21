@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 
 const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 const source = path => stripTypeScriptTypes(read(path).replace(/^@Observed\r?\n/gm, ''))
@@ -304,7 +305,8 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+  const deps = { ...kit, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
+    AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
     i18n: { System: { getSystemLanguage: () => 'en' } },
@@ -328,6 +330,237 @@ function storeFixture() {
   f.store = new Store();
   return f;
 }
+
+function sessionFixture() {
+  const { store } = storeFixture();
+  const host = { id: 'host', name: 'Desk', platform: 'linux', addresses: [], signal: 'connected' };
+  const link = store.newLink(host.id);
+  store.connections.set(host.id, link);
+  store.hosts = [host];
+  store.activeSessionId = store.readySession = 'host/s1';
+  store.activeHost = host;
+  store.scheduleHeld = store.scheduleNotificationSync = store.refreshPendingAsks = store.countSessionOpen = () => {};
+  store.refreshWorkflowSuggestions = store.refreshBrowserTabs = async () => {};
+  store.loadDraft = () => ({ text: '', held: [] });
+  const calls = [];
+  const cancelled = [];
+  const client = new HostSessions(host.id, host.name, async raw => { calls.push(JSON.parse(raw)); },
+    update => store.receiveUpdate(host.id, update), id => cancelled.push(id));
+  store.clients.set(host.id, client);
+  const send = message => link.callbacks.onReceive(JSON.stringify(message));
+  const requests = method => calls.filter(req => req.method === method);
+  const snapshots = () => requests('sessions.snapshot');
+  const shows = () => requests('sessions.show');
+  const answer = (request, error) => send(error
+    ? { type: 'error', id: request.id, error: { code: error, message: 'try again' } }
+    : { type: 'response', id: request.id, result: null });
+  const resync = seq => send({ type: 'resync', sessionId: 's1', seq });
+  async function reply(seq, markdown, request = snapshots().at(-1)) {
+    const id = request.id;
+    if (seq === null) send({ type: 'error', id, error: { code: 'unavailable', message: 'try again' } });
+    else send({ type: 'response', id, result: {
+      session: { id: request.params.sessionId, agentId: 'claude', status: 'ready', projectPath: '/repo' }, seq,
+      entries: [{ kind: 'agent', id: 'entry', at: 1000, markdown }],
+    } });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { store, host, link, client, calls, cancelled, requests, send, answer, snapshots, shows, resync, reply };
+}
+
+test('session visibility retries a busy show after the previous empty set was accepted', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.store.closeSession();
+  f.answer(f.shows()[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  const opening = f.store.openSession('host/s2');
+  f.answer(f.requests('sessions.watch')[0]);
+  await f.reply(1, 'ready', f.requests('sessions.open')[0]);
+  await opening;
+  assert.equal(f.store.readySession, 'host/s2');
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], ['s2']]);
+  f.answer(f.shows()[1], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(999);
+  assert.equal(f.shows().length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.shows()[2]?.params, { sessionIds: ['s2'], patchResync: true });
+  f.answer(f.shows()[2]);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(120000);
+  assert.equal(f.shows().length, 3);
+});
+
+test('session visibility serializes updates and never retries a screen after leaving it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  const opening = f.store.openSession('host/s2');
+  f.answer(f.requests('sessions.watch')[0]);
+  await f.reply(1, 'ready', f.requests('sessions.open')[0]);
+  await opening;
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[]]);
+  f.answer(f.shows()[0], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], ['s2']]);
+  f.answer(f.shows()[1], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  f.store.closeSession();
+  f.answer(f.shows()[2]);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(120000);
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], ['s2'], []]);
+});
+
+test('session visibility retries an unanswered show and cancels the retry on disconnect', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.store.closeSession();
+  t.mock.timers.tick(60000);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1000);
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], []]);
+  f.answer(f.shows()[1], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  f.link.callbacks.onState('reconnecting');
+  t.mock.timers.tick(60000);
+  assert.equal(f.shows().length, 2);
+});
+
+test('session resync expires an unanswered snapshot and ignores the late reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.resync(2);
+  const expired = f.snapshots()[0];
+  t.mock.timers.tick(60000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.threadError, 'host/s1');
+  assert.equal(f.store.sessionSyncPending, true);
+  assert.equal(f.store.readySession, null);
+  assert.equal(f.client.calls.size, 0);
+  assert.equal(f.client.wire.pending.size, 0);
+  assert.deepEqual(f.cancelled, [expired.id]);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(2, 'current');
+  await f.reply(3, 'late', expired);
+  assert.equal(f.store.activeThread.entries[0].text, 'current');
+  assert.equal(f.store.readySession, 'host/s1');
+  assert.equal(f.store.sessionSyncPending, false);
+});
+
+test('session resync during a stalled open keeps the gap until a fresh read succeeds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  const opening = f.store.openSession('host/s2');
+  f.answer(f.shows()[0]);
+  f.answer(f.requests('sessions.watch')[0]);
+  const expired = f.requests('sessions.open')[0];
+  f.send({ type: 'resync', sessionId: 's2', seq: 4 });
+  t.mock.timers.tick(119999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.threadError, null);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.threadError, 'host/s2');
+  assert.equal(f.store.sessionSyncPending, true);
+  await opening;
+  t.mock.timers.tick(1000);
+  assert.equal(f.requests('sessions.open').length, 2);
+  f.answer(f.requests('sessions.watch')[1]);
+  await f.reply(4, 'current', f.requests('sessions.open')[1]);
+  await f.reply(5, 'late', expired);
+  assert.equal(f.store.activeThread.entries[0].text, 'current');
+  assert.equal(f.store.readySession, 'host/s2');
+  assert.equal(f.store.sessionSyncPending, false);
+});
+
+test('session resync retains the highest sequence while a snapshot is in flight', async () => {
+  const f = sessionFixture();
+  f.resync(1);
+  f.resync(2);
+  f.resync(1);
+  assert.equal(f.snapshots().length, 1);
+  await f.reply(1, 'old');
+  assert.equal(f.store.activeThread.entries[0].text, 'old');
+  assert.equal(f.store.readySession, null);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(2, 'old' + 'x'.repeat(300 * 1024));
+  assert.equal(f.store.activeThread.entries[0].text.length, 307203);
+  assert.equal(f.store.readySession, 'host/s1');
+  assert.equal(f.store.threadError, null);
+  f.send({ type: 'resync', sessionId: 'other', seq: 3 });
+  f.resync(2);
+  assert.equal(f.snapshots().length, 2);
+});
+
+test('session resync retries a failed final snapshot without another event', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.resync(1);
+  await f.reply(null);
+  assert.equal(f.store.readySession, null);
+  assert.equal(f.store.threadError, 'host/s1');
+  assert.equal(f.snapshots().length, 1);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(1, 'recovered');
+  assert.equal(f.store.activeThread.entries[0].text, 'recovered');
+  assert.equal(f.store.readySession, 'host/s1');
+  assert.equal(f.store.threadError, null);
+  t.mock.timers.tick(60000);
+  assert.equal(f.snapshots().length, 2);
+});
+
+test('session resync follows up a legacy invalidation without reloading an already covered sequence', async () => {
+  const f = sessionFixture();
+  f.resync(1);
+  f.resync(2);
+  await f.reply(2, 'current');
+  assert.equal(f.snapshots().length, 1);
+  f.send({ type: 'resync' });
+  f.send({ type: 'resync' });
+  await f.reply(3, 'old');
+  assert.equal(f.snapshots().length, 3);
+  await f.reply(4, 'current again');
+  assert.equal(f.store.activeThread.entries[0].text, 'current again');
+  assert.equal(f.store.readySession, 'host/s1');
+});
+
+test('session resync stops backing off when the watch closes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.send({ type: 'resync' });
+  await f.reply(null);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(null);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  f.store.closeSession();
+  t.mock.timers.tick(60000);
+  assert.equal(f.snapshots().length, 2);
+});
+
+test('session resync opts in again when resuming a ready session', async () => {
+  const f = sessionFixture();
+  for (const method of ['refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
+    'refreshArtifacts', 'refreshDevices', 'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows',
+    'refreshBots', 'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
+    'refreshStarState', 'reconcileHostUpdateOnConnect']) {
+    f.store[method] = async () => {};
+  }
+  f.store.showHost = () => {};
+  f.store.connected(f.host, true, 'phone');
+  assert.deepEqual(f.calls.find(r => r.method === 'sessions.show')?.params, { sessionIds: ['s1'], patchResync: true });
+  assert.equal(f.snapshots().length, 0);
+  f.store.closeSession();
+  f.calls.length = 0;
+  f.store.connected(f.host, true, 'phone');
+  assert.deepEqual(f.calls.find(r => r.method === 'sessions.show')?.params, { sessionIds: [], patchResync: true });
+  f.answer(f.shows()[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  f.client.close();
+});
 
 function daemonFixture() {
   const f = storeFixture();
@@ -382,7 +615,7 @@ test('phone sign-in and reconnect never attempt to sign in a paired computer', a
   const f = daemonFixture();
   const id = f.host.id;
   f.store.connections.set(id, f.link);
-  f.store.clients.set(id, { wire: { identify() {} } });
+  f.store.clients.set(id, { wire: { identify() {}, show() {} }, async call() {} });
   f.store.savedHosts.set(id, f.host);
   f.store.hosts = [f.host];
   f.store.hostOnline = () => true;
@@ -642,7 +875,7 @@ test('store forwards host relay information and resends preferences on every con
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
   link.callbacks.onReceive(JSON.stringify({ type: 'relay.own', own: null }));
   assert.equal(f.notices[0][0], 'hostOwn');
   for (let round = 0; round < 2; round++) {
@@ -659,7 +892,7 @@ function listHost(f, id, answer) {
   const link = f.store.newLink(id);
   f.store.connections.set(id, link);
   let requests = 0;
-  const client = { wire: { identify() {}, listSessions: () => ({ id: ++requests }) }, call: answer };
+  const client = { wire: { identify() {}, show: () => ({ id: 0 }), listSessions: () => ({ id: ++requests }) }, call: answer };
   f.store.clients.set(id, client);
   return { link, client, host, requests: () => requests };
 }
@@ -824,7 +1057,7 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] }, lastRelay: 'https://hk.yuyu-code-relay.anzhiyu.com' };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
   f.store.connected(host, true, 'phone');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(link.controls.length, 0);

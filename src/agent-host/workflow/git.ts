@@ -1,6 +1,7 @@
 // The git a task needs beyond worktrees: whether a folder is a repository, its commit, what is not
 // committed, and merging a parallel branch into the folder where its steps join.
 
+import type { ErrorTemplate } from '@shared/message-templates'
 import {
   commandFailureText,
   failureText,
@@ -12,7 +13,7 @@ import {
 const MERGE_TIMEOUT_MS = 120_000
 const MAX_LISTED = 50
 
-export interface MergeResult {
+export interface MergeResult extends ErrorTemplate {
   merged: boolean
   /** The files in conflict, left for the step's agent to resolve. */
   conflicts: string[]

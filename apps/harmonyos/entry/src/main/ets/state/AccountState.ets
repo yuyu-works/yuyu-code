@@ -61,6 +61,16 @@ class HarmonyAccountCrypto implements AccountCrypto {
   }
 }
 
+type AccountStateObserver = (state: AccountViewState) => void;
+const accountStateObservers: AccountStateObserver[] = [];
+
+export function observeAccountState(observer: AccountStateObserver): void {
+  if (!accountStateObservers.includes(observer)) {
+    accountStateObservers.push(observer);
+  }
+  observer(accountSession.state);
+}
+
 // AppStorage contains the public view state only. Credentials stay inside AccountSession and Asset Store.
 const accountVault: SecureAccountVault = new SecureAccountVault();
 export const accountTransport: AccountTransport = new HarmonyAccountTransport();
@@ -68,6 +78,9 @@ export const accountSession: AccountSession = new AccountSession(
   new AccountService(accountTransport), accountVault, new HarmonyAccountCrypto(),
   (state: AccountViewState): void => {
     AppStorage.setOrCreate<AccountViewState>(ACCOUNT_STATE_KEY, state);
+    for (let i = 0; i < accountStateObservers.length; i++) {
+      accountStateObservers[i](state);
+    }
   },
 );
 

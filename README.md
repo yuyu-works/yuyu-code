@@ -93,6 +93,8 @@ Create a persistent bot, choose its agent, and describe its responsibilities in 
 
 Yuyu Code works with over 40 coding agents, including **Claude Code, Codex, OpenCode, Gemini CLI, Pi, and Cline**. Pick one when you start a session and follow its installation or sign-in requirements.
 
+To use Doubao, choose **TRAE CLI** — ByteDance’s official coding CLI, which on TRAE CN works with Doubao accounts and Doubao (Seed) models — or select **Volcengine Ark** or **Ark Coding Plan** under **Settings › Model providers** in any compatible agent.
+
 To hand off a session, let the current turn finish. Choose another agent for your next message and carry over the conversation context.
 
 ## Run from source

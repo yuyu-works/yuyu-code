@@ -365,7 +365,7 @@ describe('Computer window input gate', () => {
     ).resolves.toMatchObject({ mode: 'view' })
     await expect(desktop.rpc('remoteDesktop.takeOver', { viewerId })).rejects.toMatchObject({
       code: 'busy',
-      data: { errorReason: 'window_viewer_busy' },
+      data: { errorReason: 'window_viewer_busy', reason: 'rd_window_busy' },
     })
     expect(await gate.check('verify')).toBeNull()
     await service.demoteActiveControllerToReadOnly()
@@ -519,11 +519,11 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       service.handleRequest(botCaller, 'remoteDesktop.status', {}),
     ).rejects.toMatchObject({
       code: 'forbidden',
-      data: { errorReason: 'bot_forbidden' },
+      data: { errorReason: 'bot_forbidden', reason: 'rd_bot_forbidden' },
     })
     await expect(service.handleRequest(botCaller, 'remoteDesktop.open', {})).rejects.toMatchObject({
       code: 'forbidden',
-      data: { errorReason: 'bot_forbidden' },
+      data: { errorReason: 'bot_forbidden', reason: 'rd_bot_forbidden' },
     })
 
     const ownerCaller: RemoteDesktopCaller = {
@@ -578,13 +578,13 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       }),
     ).rejects.toMatchObject({
       code: 'unsupported',
-      data: { errorReason: 'host_unsupported' },
+      data: { errorReason: 'host_unsupported', reason: 'rd_host_unsupported' },
     })
     await expect(
       service.handleRequest(localCaller, 'remoteDesktop.open', {}),
     ).rejects.toMatchObject({
       code: 'unavailable',
-      data: { errorReason: 'host_unsupported' },
+      data: { errorReason: 'host_unsupported', reason: 'rd_host_unsupported' },
     })
     await service.dispose()
 
@@ -606,13 +606,13 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       }),
     ).rejects.toMatchObject({
       code: 'unavailable',
-      data: { errorReason: 'plugin_not_installed' },
+      data: { errorReason: 'plugin_not_installed', reason: 'rd_not_installed' },
     })
     await expect(
       supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
     ).rejects.toMatchObject({
       code: 'unavailable',
-      data: { errorReason: 'plugin_not_installed' },
+      data: { errorReason: 'plugin_not_installed', reason: 'rd_not_installed' },
     })
 
     installed = true
@@ -620,7 +620,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
     ).rejects.toMatchObject({
       code: 'forbidden',
-      data: { errorReason: 'host_disabled' },
+      data: { errorReason: 'host_disabled', reason: 'rd_disabled' },
     })
 
     enabled = true
@@ -628,7 +628,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
     ).rejects.toMatchObject({
       code: 'forbidden',
-      data: { errorReason: 'permissions_missing' },
+      data: { errorReason: 'permissions_missing', reason: 'rd_permissions_missing' },
     })
 
     await expect(
@@ -637,7 +637,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       }),
     ).rejects.toMatchObject({
       code: 'not_found',
-      data: { errorReason: 'viewer_not_active' },
+      data: { errorReason: 'viewer_not_active', reason: 'rd_viewer_not_active' },
     })
 
     await supportedService.dispose()
@@ -1910,7 +1910,10 @@ describe('Remote Desktop Data Lane', () => {
             rejected = err
           },
         })
-        expect(rejected).toEqual(portError('restricted', 'remoteDesktop.officialRelayRestricted'))
+        expect(rejected).toEqual({
+          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+          data: { reason: 'rd_restricted' },
+        })
       }
     }
 
@@ -2030,6 +2033,8 @@ describe('Remote Desktop Data Lane', () => {
     const handle = bridge.viewerHandles.get('rd_p2p_1')!
     expect(handle).toBeDefined()
     expect(handle.sentControls).toEqual([])
+    const mapPrimaryModifier = !settings.smartModifierMap
+    service.onSettingsChanged({ ...settings, smartModifierMap: mapPrimaryModifier })
 
     const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
       handle.emitVideo(
@@ -2075,7 +2080,10 @@ describe('Remote Desktop Data Lane', () => {
       },
     })
 
-    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+    expect(handle.sentControls.find((msg) => msg.type === 'session.start')).toMatchObject({
+      localCursor: true,
+      mapPrimaryModifier,
+    })
     expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
       kind: 'config',
       seq: 0,

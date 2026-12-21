@@ -75,11 +75,13 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -179,7 +181,10 @@ private fun closingReasonNotice(reason: ClosingReason?): String? = when (reason)
 
 private class OfflineSeenFormatters(locale: Locale) {
     val time: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", locale)
-    val sameYear: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm", locale)
+    val sameYear: DateTimeFormatter = DateTimeFormatter.ofPattern(
+        if (locale.language.startsWith("zh")) "M月d日 HH:mm" else "MMM d, HH:mm",
+        locale,
+    )
     val otherYear: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", locale)
 }
 
@@ -189,7 +194,7 @@ internal fun formatOfflineSeen(
     epochMs: Long,
     nowMs: Long = System.currentTimeMillis(),
     zoneId: ZoneId = ZoneId.systemDefault(),
-    locale: Locale = Locale.getDefault(),
+    locale: Locale = YuyuStrings.activeLocale(),
 ): String {
     val dt = Instant.ofEpochMilli(epochMs).atZone(zoneId)
     val nowDate = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
@@ -711,7 +716,8 @@ internal fun ComputerPickerSheet(
                                     )
                                 }
                                 val dragShape = RoundedCornerShape(12.dp)
-                                val a11yActions = remember(canReorderHosts, index, orderedHosts.size) {
+                                val langVersion = LocalLanguageVersion.current
+                                val a11yActions = remember(canReorderHosts, index, orderedHosts.size, langVersion) {
                                     if (!canReorderHosts) emptyList() else buildList {
                                         if (index > 0) {
                                             add(
