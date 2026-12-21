@@ -590,8 +590,11 @@ import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
 import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
-import type { HeldMessage, SessionDraft } from './DraftStore';
+import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftStore';
+import { normalizeLoadedDraft } from './DraftTypes';
 import type { OptimisticReceipt } from './OptimisticSend';
+import { SessionSendCoordinator } from './SessionSendCoordinator';
+import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
 import type { DeviceCache } from './DeviceCache';
 import {
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
@@ -766,6 +769,11 @@ class SubIndexCache {
 export class ActiveDraft implements SessionDraft {
   text: string = '';
   held: HeldMessage[] = [];
+  switchAgentId: string = '';
+  switchSummarize: boolean = false;
+  handingOver: boolean = false;
+  switchTaken: boolean = false;
+  switched: boolean = false;
 }
 
 function recordSet<T>(source: Record<string, T>, key: string, value: T): Record<string, T> {
@@ -1151,8 +1159,7 @@ export class AppStore {
   private drafts: Map<string, SessionDraft> = new Map();
   private draftTimers: Map<string, number> = new Map();
   private heldTimer: number = -1;
-  private flushing: Set<string> = new Set();
-  private inFlightHeld: Set<string> = new Set();
+  private readonly sendCoordinator: SessionSendCoordinator = this.createSendCoordinator();
   private queueSends: Map<string, string> = new Map();
   private configOverrides: Map<string, Map<string, DeferredConfig>> = new Map();
   private loadingPage: Set<string> = new Set();
@@ -3595,6 +3602,26 @@ export class AppStore {
     return restored;
   }
 
+  stageSessionSwitch(
+    sessionId: string,
+    agentId: string,
+    options?: Record<string, string | boolean>,
+    provider?: SessionProviderView | null,
+  ): void {
+    const pick: SessionSwitchPick = { agentId, summarize: false };
+    if (options !== undefined && Object.keys(options).length > 0) pick.options = options;
+    if (provider !== undefined) pick.provider = provider;
+    this.sendCoordinator.stageSwitch(sessionId, pick);
+  }
+
+  setSessionSwitchSummarize(sessionId: string, summarize: boolean): void {
+    this.sendCoordinator.setSwitchSummarize(sessionId, summarize);
+  }
+
+  cancelSessionSwitch(sessionId: string): void {
+    this.sendCoordinator.cancelSwitch(sessionId);
+  }
+
   async switchSessionAgent(
     sessionId: string,
     agentId: string,
@@ -3603,36 +3630,35 @@ export class AppStore {
     summarize: boolean = false,
     refs: ContentRefItem[] = [],
     provider?: SessionProviderView | null,
+    fromDraft: boolean = false,
   ): Promise<boolean> {
-    const trimmed = text.trim();
     const box = this.attachmentDrafts.get(sessionId);
+    if (box?.ready === false) return false;
     const attachments = box?.records() ?? [];
-    if ((trimmed.length === 0 && attachments.length === 0 && refs.length === 0) || !this.isLive(sessionId)) {
-      return false;
-    }
-    const target = this.target(sessionId);
-    if (target === undefined) return false;
-    const slash = sessionId.indexOf('/');
-    const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
-    const resolvedProvider = hostId.length > 0
-      ? this.resolveProviderForStart(hostId, agentId, provider)
-      : provider;
-    const taken = this.loadDraft(sessionId).text;
-    const tiles = box?.take() ?? [];
-    if (taken.trim() === trimmed) this.setDraft(sessionId, '');
-    try {
-      await target.client.call(
-        target.client.wire.switchSessionAgent(
-          target.id, agentId, trimmed, options, summarize, attachments, refs, resolvedProvider,
-        ),
-      );
-      return true;
-    } catch {
-      box?.putBack(tiles);
-      this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
-      this.issue(sessionId, 'send');
-      return false;
-    }
+    const staged = this.loadDraft(sessionId).switchTo;
+    const pick: SessionSwitchPick = {
+      agentId,
+      summarize,
+    };
+    const mergedOptions = Object.keys(options).length > 0 ? options : staged?.options;
+    if (mergedOptions !== undefined && Object.keys(mergedOptions).length > 0) pick.options = mergedOptions;
+    const mergedProvider = provider !== undefined ? provider : staged?.provider;
+    if (mergedProvider !== undefined) pick.provider = mergedProvider;
+    let tiles: DraftTile[] = [];
+    const req: SendRequestInput = {
+      text,
+      attachments,
+      refs,
+      explicitSwitch: pick,
+      fromDraft,
+      onTaken: (): void => {
+        tiles = box?.take() ?? [];
+      },
+      onPutBackAttachments: (): void => {
+        if (tiles.length > 0) box?.putBack(tiles);
+      },
+    };
+    return await this.sendCoordinator.send(sessionId, req);
   }
 
   async fetchSessionOutline(sessionId: string): Promise<OutlineEntry[]> {
@@ -6011,17 +6037,168 @@ export class AppStore {
     return res.genUiPromotedArtifactId;
   }
 
+  private createSendCoordinator(): SessionSendCoordinator {
+    const adapter: SessionSendAdapter = {
+      now: (): number => Date.now(),
+      nextId: (): string => util.generateRandomUUID(),
+      isLive: (sessionId: string): boolean => this.isLive(sessionId),
+      canSend: (sessionId: string): boolean => this.canSendBase(sessionId),
+      isRunning: (sessionId: string): boolean => {
+        const target = this.target(sessionId);
+        const current = target !== undefined ? (target.client.wire.thread(target.id) ?? this.getThread(sessionId))
+          : this.getThread(sessionId);
+        return current.status === 'running' || current.status === 'awaiting_permission';
+      },
+      hasOptimistic: (sessionId: string): boolean => {
+        const target = this.target(sessionId);
+        return target !== undefined && target.client.wire.hasOptimistic(target.id);
+      },
+      ownDeviceId: (sessionId: string): string => {
+        const target = this.target(sessionId);
+        const fromWire = target?.client.wire.ownDeviceId() ?? '';
+        if (fromWire.length > 0) return fromWire;
+        const slash = sessionId.indexOf('/');
+        const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
+        return hostId.length > 0 ? this.deviceIdForHost(hostId) : '';
+      },
+      rawThread: (sessionId: string): RawSessionThreadState | undefined => {
+        const target = this.target(sessionId);
+        return target?.client.wire.rawThreadState(target.id);
+      },
+      loadDraft: (sessionId: string): SessionDraft => this.loadDraft(sessionId),
+      updateDraft: (sessionId: string, draft: SessionDraft): void => this.updateDraft(sessionId, draft),
+      persistDraft: (sessionId: string): Promise<boolean> => this.persistDraft(sessionId),
+      clearIssue: (sessionId: string): void => this.clearIssue(sessionId),
+      setIssue: (sessionId: string, code: string): void => this.issue(sessionId, code),
+      putBackDraft: (
+        sessionId: string,
+        text: string,
+        attachments: AttachmentRecord[],
+        switchTo?: SessionSwitchPick,
+      ): void => this.putBack(sessionId, text, attachments, switchTo),
+      beginOptimistic: (
+        sessionId: string,
+        id: string,
+        text: string,
+        steered: boolean,
+        at: number,
+        receipt: OptimisticReceipt,
+        attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
+      ): void => {
+        const target = this.target(sessionId);
+        if (target === undefined) return;
+        const thread = target.client.wire.beginOptimistic(
+          target.id, id, text, steered, at, receipt, attachments, refs,
+        );
+        if (thread !== undefined) this.installThread(sessionId, thread);
+      },
+      rollbackOptimistic: (sessionId: string, id: string): void => {
+        const target = this.target(sessionId);
+        if (target === undefined) return;
+        target.client.wire.rollbackOptimistic(target.id, id);
+        const thread = target.client.wire.thread(target.id);
+        if (thread !== undefined) this.installThread(sessionId, thread);
+      },
+      sendSwitchAgent: async (
+        sessionId: string,
+        switchTo: SessionSwitchPick,
+        text: string,
+        attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
+      ): Promise<void> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        const slash = sessionId.indexOf('/');
+        const hostId = this.findSession(sessionId)?.hostId ?? (slash > 0 ? sessionId.substring(0, slash) : '');
+        const resolvedProvider = hostId.length > 0
+          ? this.resolveProviderForStart(hostId, switchTo.agentId, switchTo.provider)
+          : switchTo.provider;
+        const opts: Record<string, string | boolean> = switchTo.options ?? {};
+        await target.client.call(
+          target.client.wire.switchSessionAgent(
+            target.id,
+            switchTo.agentId,
+            text,
+            opts,
+            switchTo.summarize === true,
+            attachments,
+            refs,
+            resolvedProvider,
+          ),
+        );
+      },
+      sendQueue: async (
+        sessionId: string,
+        text: string,
+        attachments: AttachmentRecord[],
+        refs: ContentRefItem[],
+      ): Promise<string | null> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        const update = await target.client.call(
+          target.client.wire.queueText(target.id, text, attachments, refs),
+        );
+        return update.ack?.itemId ?? null;
+      },
+      sendNow: async (sessionId: string, itemId: string): Promise<void> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        await this.sendNow(sessionId, target, itemId);
+      },
+      respondDeny: async (
+        sessionId: string,
+        text: string,
+        attachments: AttachmentRecord[],
+      ): Promise<boolean> => {
+        const target = this.target(sessionId);
+        if (target === undefined) throw new Error('offline');
+        const current = target.client.wire.thread(target.id) ?? this.getThread(sessionId);
+        const reject = current.entries.find((entry) => entry.permission !== undefined &&
+          entry.permission.resolvedOptionId === undefined &&
+          entry.permission.options.some((opt) => opt.tone === 'danger'))?.permission;
+        const option = reject?.options.find((opt) => opt.kind === 'reject_once') ??
+          reject?.options.find((opt) => opt.kind === 'reject_always') ??
+          reject?.options.find((opt) => opt.tone === 'danger');
+        if (reject === undefined || option === undefined) return false;
+        const takesNote: boolean = option.takesNote === true && attachments.length === 0;
+        await target.client.call(
+          target.client.wire.respond(target.id, reject.requestId, option.optionId, takesNote ? text : undefined),
+        );
+        return takesNote;
+      },
+      resyncSession: (sessionId: string): void => {
+        if (this.activeSessionId === sessionId && this.readySession === sessionId) {
+          this.readySession = null;
+          void this.loadSession(sessionId, true);
+        }
+      },
+      onStateChanged: (sessionId: string): void => {
+        if (sessionId === this.activeSessionId) this.syncActiveDraftState(sessionId);
+      },
+    };
+    return new SessionSendCoordinator(adapter);
+  }
+
+  private syncActiveDraftState(id: string): void {
+    const draft = this.loadDraft(id);
+    this.activeDraft.text = draft.text;
+    this.activeDraft.held = draft.held;
+    this.activeDraft.switchAgentId = draft.switchTo?.agentId ?? '';
+    this.activeDraft.switchSummarize = draft.switchTo?.summarize === true;
+    this.activeDraft.handingOver = this.sendCoordinator.isHandingOver(id);
+    this.activeDraft.switchTaken = this.sendCoordinator.isSwitchTaken(id);
+    this.activeDraft.switched = this.sendCoordinator.isSwitched(id);
+  }
+
   private loadDraft(id: string): SessionDraft {
     const cached = this.drafts.get(id);
     if (cached !== undefined) return cached;
     let draft: SessionDraft = { text: '', held: [] };
     try { draft = readDraft(id); } catch { this.issue(id, 'draft'); }
-    const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
-    if (uncertain.length > 0) {
-      draft = { text: uncertain.map((item: HeldMessage): string => item.text).concat([draft.text]).filter(Boolean).join('\n\n'),
-        held: draft.held.filter((item: HeldMessage): boolean => item.sending !== true),
-        attachments: uncertain.flatMap((item: HeldMessage): AttachmentRecord[] => item.attachments ?? [])
-          .concat(draft.attachments ?? []), attachmentHost: draft.attachmentHost };
+    const normalized = normalizeLoadedDraft(draft);
+    draft = normalized.draft;
+    if (normalized.legacyUncertain) {
       this.issue(id, 'delivery');
     }
     this.drafts.set(id, draft);
@@ -6175,8 +6352,7 @@ export class AppStore {
   private updateDraft(id: string, draft: SessionDraft): void {
     this.drafts.set(id, draft);
     if (id === this.activeSessionId) {
-      this.activeDraft.text = draft.text;
-      this.activeDraft.held = draft.held;
+      this.syncActiveDraftState(id);
     }
   }
 
@@ -6192,40 +6368,29 @@ export class AppStore {
     }
   }
 
-  private putBack(id: string, text: string, attachments: AttachmentRecord[] = []): void {
+  private putBack(
+    id: string,
+    text: string,
+    attachments: AttachmentRecord[] = [],
+    switchTo?: SessionSwitchPick,
+  ): void {
     if (attachments.length > 0) {
       const hostId = this.findSession(id)?.hostId ?? id.split('/')[0];
       const box = this.attachmentBox(id, hostId);
       box.putBack(attachments.map((record: AttachmentRecord): DraftTile => restoredTile(record, false)));
     }
-    const current = this.loadDraft(id).text;
-    this.setDraft(id, current.length > 0 && text.length > 0 ? `${text}\n\n${current}` : text || current);
+    const current = this.loadDraft(id);
+    const mergedText = current.text.length > 0 && text.length > 0 ? `${text}\n\n${current.text}` : text || current.text;
+    const nextDraft = switchTo !== undefined && current.switchTo === undefined
+      ? withSessionChanges(current, { text: mergedText, switchTo })
+      : withSessionChanges(current, { text: mergedText });
+    this.updateDraft(id, nextDraft);
     void this.persistDraft(id);
   }
 
-  private async queueHeld(sessionId: string, message: string, attachments: AttachmentRecord[]): Promise<boolean> {
-    const state = this.loadDraft(sessionId);
-    const item: HeldMessage = { id: util.generateRandomUUID(), text: message, attachments };
-    this.updateDraft(sessionId, withSessionChanges(state, { held: state.held.concat([item]) }));
-    if (!await this.persistDraft(sessionId)) {
-      const current = this.loadDraft(sessionId);
-      this.updateDraft(sessionId, withSessionChanges(current, { held: current.held.filter((held: HeldMessage): boolean => held.id !== item.id) }));
-      this.putBack(sessionId, message, attachments);
-      return false;
-    }
-    return true;
-  }
-
   async removeHeld(id: string, itemId: string): Promise<void> {
-    if (this.inFlightHeld.has(itemId)) return;
-    const current = this.loadDraft(id);
-    const removed = current.held.find((item: HeldMessage): boolean => item.id === itemId);
-    if (removed === undefined) return;
-    this.updateDraft(id, withSessionChanges(current, { held: current.held.filter((item: HeldMessage): boolean => item.id !== itemId) }));
-    if (!await this.persistDraft(id)) {
-      const latest = this.loadDraft(id);
-      this.updateDraft(id, withSessionChanges(latest, { held: [removed].concat(latest.held) }));
-    } else {
+    const removed = await this.sendCoordinator.removeHeld(id, itemId);
+    if (removed !== undefined) {
       for (const record of removed.attachments ?? []) this.discardAttachment(id.split('/')[0], record.id);
     }
   }
@@ -6237,54 +6402,9 @@ export class AppStore {
   }
 
   private async flushHeld(id: string): Promise<void> {
-    if (this.flushing.has(id) || this.activeSessionId !== id || !this.isLive(id) || !this.foreground) return;
-    this.flushing.add(id);
-    try {
-      while (this.activeSessionId === id && this.foreground && this.isLive(id) && this.canSend(id)) {
-        const first = this.loadDraft(id).held[0];
-        if (first === undefined) break;
-        const target = this.target(id);
-        this.inFlightHeld.add(first.id);
-        try {
-          const current = this.loadDraft(id);
-          this.updateDraft(id, withSessionChanges(current, { held: current.held.map((item: HeldMessage): HeldMessage =>
-            item.id === first.id ? withSessionChanges(item, { sending: true }) : item) }));
-          if (!await this.persistDraft(id)) {
-            const latest = this.loadDraft(id);
-            this.updateDraft(id, withSessionChanges(latest, { held: latest.held.map((item: HeldMessage): HeldMessage =>
-              item.id === first.id ? withSessionChanges(item, { sending: false }) : item) }));
-            break;
-          }
-          if (target !== undefined) {
-            await target.client.call(target.client.wire.queueText(target.id, first.text, first.attachments));
-          } else break;
-          const latest = this.loadDraft(id);
-          this.updateDraft(id, withSessionChanges(latest, { held: latest.held.filter((item: HeldMessage): boolean => item.id !== first.id) }));
-          if (!await this.persistDraft(id)) {
-            this.putBack(id, first.text, first.attachments);
-            this.issue(id, 'delivery');
-            break;
-          }
-        } catch (error) {
-          this.inFlightHeld.delete(first.id);
-          if ((error as Error).message === 'offline') {
-            const current = this.loadDraft(id);
-            this.updateDraft(id, withSessionChanges(current, { held: current.held.map((item: HeldMessage): HeldMessage =>
-              item.id === first.id ? withSessionChanges(item, { sending: false }) : item) }));
-            await this.persistDraft(id);
-            break;
-          }
-          const latest = this.loadDraft(id);
-          this.updateDraft(id, withSessionChanges(latest, { held: latest.held.filter((item: HeldMessage): boolean => item.id !== first.id) }));
-          this.putBack(id, first.text, first.attachments);
-          this.issue(id, 'send');
-        } finally {
-          this.inFlightHeld.delete(first.id);
-        }
-      }
-    } finally {
-      this.flushing.delete(id);
-    }
+    if (this.activeSessionId !== id || !this.isLive(id) || !this.foreground) return;
+    clearTimeout(this.heldTimer);
+    await this.sendCoordinator.flushHeld(id);
   }
 
   async sendMessage(
@@ -6292,68 +6412,26 @@ export class AppStore {
     text: string,
     action: 'send' | 'now' | 'deny' = 'send',
     refs: ContentRefItem[] = [],
+    fromDraft: boolean = false,
   ): Promise<boolean> {
-    const trimmed = text.trim();
     const box = this.attachmentDrafts.get(sessionId);
+    if (box?.ready === false) return false;
     const attachments = box?.records() ?? [];
-    if ((trimmed.length === 0 && attachments.length === 0 && refs.length === 0) || box?.ready === false || !this.canSend(sessionId)) {
-      return false;
-    }
-    const target = this.target(sessionId);
-    if (target === undefined && this.isLive(sessionId)) return false;
-    const taken = this.loadDraft(sessionId).text;
-    this.clearIssue(sessionId);
-    const tiles = box?.take() ?? [];
-    if (taken.trim() === trimmed) this.setDraft(sessionId, '');
-    if (!this.isLive(sessionId) || this.loadDraft(sessionId).held.length > 0) {
-      const saved = await this.queueHeld(sessionId, trimmed, attachments);
-      if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
-      return saved;
-    }
-    if (target === undefined) return false;
-    const client = target.client;
-    const wire = client.wire;
-    const current = wire.thread(target.id) ?? this.getThread(sessionId);
-    const running = current.status === 'running' || current.status === 'awaiting_permission' || wire.hasOptimistic(target.id);
-    const reject = action === 'deny' ? current.entries.find((entry) => entry.permission !== undefined &&
-      entry.permission.resolvedOptionId === undefined && entry.permission.options.some((opt) => opt.tone === 'danger'))?.permission : undefined;
-    const option = reject?.options.find((opt) => opt.kind === 'reject_once') ??
-      reject?.options.find((opt) => opt.kind === 'reject_always') ?? reject?.options.find((opt) => opt.tone === 'danger');
-    const steered = action === 'now';
-    const optimisticId = !running || steered ? `optimistic:${util.generateRandomUUID()}` : undefined;
-    const receipt: OptimisticReceipt = { echoed: false };
-    if (optimisticId !== undefined) {
-      const thread = wire.beginOptimistic(target.id, optimisticId, trimmed, steered, Date.now(), receipt, attachments);
-      if (thread !== undefined) this.installThread(sessionId, thread);
-    }
-    let accepted = false;
-    try {
-      if (reject !== undefined && option !== undefined) {
-        await client.call(wire.respond(target.id, reject.requestId, option.optionId, option.takesNote && attachments.length === 0 ? trimmed : undefined));
-        if (option.takesNote && attachments.length === 0) return true;
-      }
-      if (running || action !== 'send') {
-        const update = await client.call(wire.queueText(target.id, trimmed, attachments, refs));
-        accepted = true;
-        if (action !== 'send' && update.ack?.itemId) await this.sendNow(sessionId, target, update.ack.itemId);
-      } else {
-        await client.call(wire.sendText(target.id, trimmed, attachments, refs));
-      }
-      return true;
-    } catch (error) {
-      if (optimisticId !== undefined) wire.rollbackOptimistic(target.id, optimisticId);
-      const thread = wire.thread(target.id);
-      if (thread !== undefined) this.installThread(sessionId, thread);
-      if (!receipt.echoed && !accepted) {
-        if ((error as Error).message === 'offline' && this.canSend(sessionId) && !this.isLive(sessionId)) {
-          return await this.queueHeld(sessionId, trimmed, attachments);
-        }
-        box?.putBack(tiles);
-        this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
-      }
-      this.issue(sessionId, 'send');
-      return false;
-    }
+    let tiles: DraftTile[] = [];
+    const req: SendRequestInput = {
+      text,
+      attachments,
+      refs,
+      action,
+      fromDraft,
+      onTaken: (): void => {
+        tiles = box?.take() ?? [];
+      },
+      onPutBackAttachments: (): void => {
+        if (tiles.length > 0) box?.putBack(tiles);
+      },
+    };
+    return await this.sendCoordinator.send(sessionId, req);
   }
 
   running(id: string): boolean {
@@ -6376,7 +6454,7 @@ export class AppStore {
     return host?.signal ?? (host !== undefined && host.connection !== 'offline' ? 'connected' : 'offline');
   }
 
-  canSend(id: string): boolean {
+  private canSendBase(id: string): boolean {
     const session = this.findSession(id);
     if (session === undefined) return false;
     const thread = this.getThread(id);
@@ -6384,6 +6462,10 @@ export class AppStore {
     if (thread.heldOutside || thread.status === 'starting' || thread.status === 'auth_required') return false;
     const signal = this.signal(this.hosts.find((host: HostSummary): boolean => host.id === session.hostId));
     return this.isLive(id) || signal === 'reconnecting' || signal === 'connecting';
+  }
+
+  canSend(id: string): boolean {
+    return this.sendCoordinator.canAcceptSend(id);
   }
 
   async setConfig(id: string, optionId: string, value: string | boolean): Promise<void> {
@@ -6719,6 +6801,7 @@ export class AppStore {
     this.closePairingSheet();
     this.clearAllPairingRequests();
     this.closeSession();
+    this.sendCoordinator.disposeAll();
     this.deviceCache?.flush();
     for (const client of this.clients.values()) { client.close(); }
     this.clients.clear();
@@ -7122,6 +7205,8 @@ export class AppStore {
       const id = hostId + '/' + thread.sessionId;
       const resumeHeld = id === this.activeSessionId && this.activeDraft.held.length > 0 && !this.canSend(id);
       this.installThread(id, thread);
+      const settled = this.clients.get(hostId)?.wire.takeSettledOptimistic(thread.sessionId) ?? [];
+      this.sendCoordinator.onThreadUpdated(id, settled, false);
       if (resumeHeld && this.canSend(id)) this.scheduleHeld(id);
       this.saveThreadToCache(hostId, thread.sessionId);
     }
@@ -7222,6 +7307,11 @@ export class AppStore {
     this.syncSelection();
     this.activeDraft.text = '';
     this.activeDraft.held = [];
+    this.activeDraft.switchAgentId = '';
+    this.activeDraft.switchSummarize = false;
+    this.activeDraft.handingOver = false;
+    this.activeDraft.switchTaken = false;
+    this.activeDraft.switched = false;
     this.activeTiles = [];
     this.queuedSend = '';
     this.pageLoading = false;
@@ -7280,6 +7370,7 @@ export class AppStore {
       await Promise.all(requests.map((request) => client.call(request)));
       if (generation === this.openGeneration && this.activeSessionId === id) {
         this.readySession = id;
+        this.sendCoordinator.onThreadUpdated(id, client.wire.takeSettledOptimistic(target.id), true);
         if (!snapshotOnly) {
           void client.call(client.wire.show([target.id])).catch((): void => {});
           void this.refreshWorkflowSuggestions(id);
@@ -7289,7 +7380,7 @@ export class AppStore {
           const slash = id.indexOf('/');
           if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
         }
-        this.scheduleHeld(id);
+        void this.flushHeld(id);
       }
     } catch {
       if (generation === this.openGeneration && this.signal(this.activeHost) === 'connected') this.threadError = id;
@@ -8754,7 +8845,7 @@ export class AppStore {
     });
     const active = this.activeSessionId;
     if (active?.startsWith(host.id + '/')) {
-      if (!resumed || this.readySession !== active) {
+      if (!resumed || this.readySession !== active || this.sendCoordinator.hasUnverifiedHeld(active)) {
         this.openGeneration++;
         this.readySession = null;
         void this.loadSession(active);

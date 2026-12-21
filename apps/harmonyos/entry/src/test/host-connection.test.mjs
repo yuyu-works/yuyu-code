@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 
 const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 const source = path => stripTypeScriptTypes(read(path).replace(/^@Observed\r?\n/gm, ''))
@@ -302,7 +304,7 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+  const deps = { ...kit, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
     i18n: { System: { getSystemLanguage: () => 'en' } },
