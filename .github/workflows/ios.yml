@@ -59,10 +59,25 @@ jobs:
       - name: Select Xcode 26 or later
         id: xcode
         run: |
-          major="$(xcodebuild -version | awk 'NR == 1 { split($2, v, "."); print v[1] }')"
-          if [ "$major" -lt 26 ]; then
-            xcode="$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -1)"
-            if [ ! -d "$xcode" ]; then
+          major="$(xcodebuild -version 2>/dev/null | awk 'NR == 1 { split($2, v, "."); print v[1] }')"
+          if ! [[ "$major" =~ ^[0-9]+$ ]] || [ "$major" -lt 26 ]; then
+            xcode=""
+            prerelease=""
+            while IFS= read -r candidate; do
+              [ -d "$candidate" ] || continue
+              ver="${candidate#/Applications/Xcode_}"
+              ver="${ver%.app}"
+              cand_major="${ver%%[^0-9]*}"
+              if [[ "$cand_major" =~ ^[0-9]+$ ]] && [ "$cand_major" -ge 26 ]; then
+                if [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+                  xcode="$candidate"
+                else
+                  prerelease="$candidate"
+                fi
+              fi
+            done < <(printf '%s\n' /Applications/Xcode_*.app | sort -V)
+            xcode="${xcode:-$prerelease}"
+            if [ -z "$xcode" ]; then
               echo '::error::Xcode 26 or later is not installed on this runner.'
               exit 1
             fi
@@ -93,6 +108,8 @@ jobs:
           -destination "generic/platform=iOS Simulator"
           -derivedDataPath "$RUNNER_TEMP/DerivedData"
           -clonedSourcePackagesDirPath "$HOME/Library/Caches/yuyu-ios-spm"
+          ARCHS=arm64
+          ONLY_ACTIVE_ARCH=YES
           CODE_SIGN_IDENTITY=-
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
