@@ -93,7 +93,7 @@ import kotlin.math.abs
 // ============================================================================
 
 /**
- * Squircle Bot avatar rendering one of the 12 programmatic monsters,
+ * Squircle Bot avatar rendering one of the 12 characters in its set,
  * a monogram tile, or an uploaded custom photo (`bots.readAvatar`) with crop support,
  * plus optional status dot overlay and top-right private lock badge.
  */
@@ -141,13 +141,15 @@ fun BotAvatarView(
                             .background(avatar.palette.tileBackground(colors.isDark)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuMonsterAvatar(
-                            small = size < 20.dp,
+                        BotFigure(
                             preset = avatar.preset,
                             palette = avatar.palette,
-                            status = status,
+                            size = size,
+                            set = avatar.drawnSet,
+                            outfit = avatar.drawnOutfit,
+                            status = if (offline) null else status,
                             unread = unread,
-                            modifier = Modifier.fillMaxSize(),
+                            quiet = offline,
                         )
                     }
                 }

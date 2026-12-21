@@ -139,6 +139,16 @@ public enum BotAvatarPalette: String, Codable, Hashable, Sendable, CaseIterable 
   }
 }
 
+/// The sets this app draws a preset in; each fills the twelve preset ids with its own cast.
+public enum BotAvatarSet: String, Hashable, Sendable, CaseIterable {
+  case geo, blob
+}
+
+/// What a geometric monster can wear.
+public enum BotAvatarOutfit: String, Hashable, Sendable, CaseIterable {
+  case none, glasses, phones, party, crown, bowtie
+}
+
 /// Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image.
 public enum BotAvatar: Codable, Hashable, Sendable {
   public struct Crop: Codable, Hashable, Sendable {
@@ -153,22 +163,43 @@ public enum BotAvatar: Codable, Hashable, Sendable {
     }
   }
 
-  case preset(preset: BotAvatarPreset, palette: BotAvatarPalette)
+  /// `set` and `outfit` are kept as written, ids only a newer app draws included, so a save keeps
+  /// them; nil when the avatar names none, which the host reads as keeping the stored one.
+  case preset(preset: BotAvatarPreset, palette: BotAvatarPalette, set: String? = nil, outfit: String? = nil)
   case monogram(text: String, palette: BotAvatarPalette)
   case image(file: String, crop: Crop?)
 
   /// 面向旧版宿主机的头像兼容版本：将 12 只新折纸预设 ID 映射为旧 8 个预设 ID。
   public var legacyCompat: BotAvatar {
     switch self {
-    case .preset(let preset, let palette):
-      .preset(preset: preset.legacyCompatPreset, palette: palette)
+    case .preset(let preset, let palette, let set, let outfit):
+      .preset(preset: preset.legacyCompatPreset, palette: palette, set: set, outfit: outfit)
     case .monogram, .image:
       self
     }
   }
 
+  /// The set a preset is drawn in here: `geo` when it names none, or one this app does not draw.
+  public var drawnSet: BotAvatarSet {
+    guard case .preset(_, _, let set, _) = self else { return .geo }
+    return set.flatMap(BotAvatarSet.init(rawValue:)) ?? .geo
+  }
+
+  /// What a preset wears here: only the `geo` set has outfits.
+  public var drawnOutfit: BotAvatarOutfit {
+    guard case .preset(_, _, _, let outfit) = self, drawnSet == .geo else { return .none }
+    return outfit.flatMap(BotAvatarOutfit.init(rawValue:)) ?? .none
+  }
+
+  /// Whether `value` can be a set or outfit id, as the host checks it.
+  static func isLookId(_ value: String) -> Bool {
+    let chars = value.unicodeScalars
+    guard let first = chars.first, ("a"..."z").contains(first), chars.count <= 32 else { return false }
+    return chars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+  }
+
   enum CodingKeys: String, CodingKey {
-    case kind, preset, palette, text, file, crop
+    case kind, preset, palette, text, file, crop, set, outfit
   }
 
   public init(from decoder: any Decoder) throws {
@@ -186,17 +217,24 @@ public enum BotAvatar: Codable, Hashable, Sendable {
     default:
       let preset = try c.decodeIfPresent(BotAvatarPreset.self, forKey: .preset) ?? .architect
       let palette = try c.decodeIfPresent(BotAvatarPalette.self, forKey: .palette) ?? .fox
-      self = .preset(preset: preset, palette: palette)
+      // One that is not an id is dropped, as the host drops it, rather than the whole avatar.
+      let look = { (key: CodingKeys) -> String? in
+        guard let value = try? c.decodeIfPresent(String.self, forKey: key) else { return nil }
+        return Self.isLookId(value) ? value : nil
+      }
+      self = .preset(preset: preset, palette: palette, set: look(.set), outfit: look(.outfit))
     }
   }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     switch self {
-    case .preset(let preset, let palette):
+    case .preset(let preset, let palette, let set, let outfit):
       try c.encode("preset", forKey: .kind)
       try c.encode(preset, forKey: .preset)
       try c.encode(palette, forKey: .palette)
+      try c.encodeIfPresent(set, forKey: .set)
+      try c.encodeIfPresent(outfit, forKey: .outfit)
     case .monogram(let text, let palette):
       try c.encode("monogram", forKey: .kind)
       try c.encode(text, forKey: .text)

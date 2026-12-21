@@ -18,6 +18,7 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
+import { figureColors } from './yuyu/palette'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -34,52 +35,9 @@ const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
   plum: { backgroundColor: 'var(--bot-avatar-plum-bg)', color: 'var(--bot-avatar-plum-fg)' },
 }
 
-/** The palette's main color fills the body. */
-const PAPER: Record<BotAvatarPalette, string> = {
-  fox: 'var(--bot-avatar-fox-paper)',
-  slate: 'var(--bot-avatar-slate-paper)',
-  sage: 'var(--bot-avatar-sage-paper)',
-  indigo: 'var(--bot-avatar-indigo-paper)',
-  amber: 'var(--bot-avatar-amber-paper)',
-  rose: 'var(--bot-avatar-rose-paper)',
-  cyan: 'var(--bot-avatar-cyan-paper)',
-  plum: 'var(--bot-avatar-plum-paper)',
-}
-
-/**
- * The palette across the wheel, for what a figure wears and the plush set's signs: blue on warm
- * bodies, orange on cool ones.
- */
-const ACCENT: Record<BotAvatarPalette, BotAvatarPalette> = {
-  fox: 'indigo',
-  slate: 'amber',
-  sage: 'rose',
-  indigo: 'amber',
-  amber: 'indigo',
-  rose: 'cyan',
-  cyan: 'fox',
-  plum: 'amber',
-}
-const BADGE: Record<BotAvatarPalette, BotAvatarPalette> = {
-  fox: 'indigo',
-  amber: 'indigo',
-  rose: 'indigo',
-  plum: 'indigo',
-  slate: 'fox',
-  sage: 'fox',
-  indigo: 'fox',
-  cyan: 'fox',
-}
-
 function figureStyle(palette: BotAvatarPalette): CSSProperties {
   const style = PALETTE_STYLE[palette] ?? PALETTE_STYLE.fox
-  const paper = PAPER[palette] ?? PAPER.fox
-  return {
-    ...style,
-    '--c': paper,
-    '--ym-accent': PAPER[ACCENT[palette] ?? 'indigo'],
-    '--ym-badge': PAPER[BADGE[palette] ?? 'indigo'],
-  } as CSSProperties
+  return { ...style, ...figureColors(palette) } as CSSProperties
 }
 
 /** A preset's figure, resting, for the picker's grid. */

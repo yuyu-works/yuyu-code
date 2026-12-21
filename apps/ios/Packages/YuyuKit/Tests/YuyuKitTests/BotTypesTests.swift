@@ -208,7 +208,7 @@ import Testing
     #expect(bot.binding(for: "plugin:kettu-telegram:bot")?.enabled == true)
     #expect(bot.binding(for: "plugin:kettu-telegram:bot")?.replyMode == "summary")
     #expect(bot.binding(for: "plugin:kettu-github:issues")?.scope == ["KettuAI/kettu", "KettuAI/ios"])
-    if case .preset(let preset, let palette) = bot.avatar {
+    if case .preset(let preset, let palette, _, _) = bot.avatar {
       #expect(preset == .architect)
       #expect(preset.animalName == "fox")
       #expect(preset.assetName == "BotAvatar-fox")
@@ -269,6 +269,44 @@ import Testing
       #expect(preset.assetName == "BotAvatar-\(animal)")
     }
     #expect(BotAvatarPreset.allPresets.count == 12)
+  }
+
+  @Test func keepsAvatarSetAndOutfitThroughASave() throws {
+    func saved(_ json: String) throws -> [String: Any] {
+      let avatar = try JSONDecoder().decode(BotAvatar.self, from: Data(json.utf8))
+      let data = try JSONEncoder().encode(avatar)
+      return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    let plush = try saved(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"glasses"}"#)
+    #expect(plush["set"] as? String == "blob")
+    #expect(plush["outfit"] as? String == "glasses")
+    // A set or outfit only a newer app draws goes back as it came.
+    let newer = try saved(#"{"kind":"preset","preset":"fox","palette":"fox","set":"robot","outfit":"cape"}"#)
+    #expect(newer["set"] as? String == "robot")
+    #expect(newer["outfit"] as? String == "cape")
+    // Saved before sets: none is added, so the host keeps the look it stores.
+    let before = try saved(#"{"kind":"preset","preset":"owl","palette":"indigo"}"#)
+    #expect(before["set"] == nil)
+    #expect(before["outfit"] == nil)
+    // One that is not an id is dropped, not the whole avatar.
+    let odd = try saved(#"{"kind":"preset","preset":"fox","palette":"fox","set":42,"outfit":"<b>"}"#)
+    #expect(odd["preset"] as? String == "fox")
+    #expect(odd["set"] == nil)
+    #expect(odd["outfit"] == nil)
+  }
+
+  @Test func drawsAnUnknownSetAsAMonsterAndPlushWearingNothing() throws {
+    func look(_ json: String) throws -> (BotAvatarSet, BotAvatarOutfit) {
+      let avatar = try JSONDecoder().decode(BotAvatar.self, from: Data(json.utf8))
+      return (avatar.drawnSet, avatar.drawnOutfit)
+    }
+    #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo"}"#) == (.geo, .none))
+    #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo","outfit":"crown"}"#) == (.geo, .crown))
+    #expect(
+      try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"crown"}"#) == (.blob, .none))
+    #expect(
+      try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"robot","outfit":"cape"}"#) == (.geo, .none))
+    #expect(try look(#"{"kind":"monogram","text":"PR","palette":"indigo"}"#) == (.geo, .none))
   }
 
   @Test func requestSourceBadgeFallsBackToChannelTitle() {

@@ -61,12 +61,14 @@ struct BotAvatarView: View {
 
   @ViewBuilder private var content: some View {
     switch avatar {
-    case .preset(let preset, let palette):
+    case .preset(let preset, let palette, _, _):
       ZStack {
         palette.tileBackground
-        YuyuMonsterView(
+        BotFigureView(
           preset: preset,
           palette: palette,
+          set: avatar.drawnSet,
+          outfit: avatar.drawnOutfit,
           size: size,
           status: offline ? nil : status,
           unread: unread,

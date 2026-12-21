@@ -47,6 +47,17 @@ node tools/agent-marks/generate.mjs ../..
 
 It renders each mark's component, takes the brand colors from the desktop's tokens in light and dark, turns any text into outlines with the Mac's fonts (`tools/agent-marks/text.swift`) and formats the file. The gallery (`-KettuGallery YES`) shows every mark.
 
+## Bot avatars
+
+`BotFigureView` draws a preset Bot as the desktop does, in its set: the geometric monsters, which can wear an outfit, or the plush blobs. The shapes are in `YuyuCode/Bots/BotFigures.json`, compiled from the desktop's figure components for every set, preset, state and outfit at the two sizes the desktop draws; up to 30 points it draws only the face. A color names the part of the palette it takes, so one figure serves every palette. The plush felt is a pair of gray images per shape in `Resources/Assets.xcassets/BotFelt`: a mask the body color shows through, and the light and shade over it. After the desktop changes a figure, write them again from the Yuyu Code repository with desktop dependencies installed:
+
+```sh
+node ../../tools/yuyu/bot-figures.mjs
+node ../../tools/yuyu/bot-felt.mjs
+```
+
+The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
+
 ## Notifications
 
 From protocol 4 a host whose welcome offers `push` takes this device's APNs token, its Live Activity tokens and its choices over the channel, with `notifications.get` and `notifications.set`, and posts each notification to the project's push gateway sealed to the device's key and signed with its own. The app sends its token with each host's choices on every connection, the sandbox's for a build signed for development and production's for one signed for distribution, as the embedded provisioning profile says; `YuyuNotifications` opens each envelope with the device key and shows the host's title and body, or the fallback text the push names (`push.fallback.title`, `push.fallback.body`, and for a Live Activity `push.activity.title`, `push.activity.body`, all in the app's string catalog). Answers from a notification run in the app in the background, on a connection of its own.

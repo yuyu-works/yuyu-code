@@ -593,9 +593,13 @@ internal fun buildBotChanges(
     val clearModel = cleanModel == null && !existing.model.isNullOrBlank()
     val modelChanged = cleanModel != existing.model?.trim()?.takeIf { it.isNotEmpty() }
     val agentChanged = agentId != existing.agentId
+    // The form names the set and outfit, which the stored avatar may leave out, so only another
+    // character or palette is a change.
+    val stored = existing.avatar as? BotAvatar.Preset
     val avatarToSend = when {
         avatarEdited -> selectedAvatar
-        existing.avatar is BotAvatar.Preset && selectedAvatar != existing.avatar -> selectedAvatar
+        stored != null && selectedAvatar is BotAvatar.Preset &&
+            (selectedAvatar.preset != stored.preset || selectedAvatar.palette != stored.palette) -> selectedAvatar
         else -> null
     }
     val selectedKeys = selectedTargets.mapTo(linkedSetOf()) { targetKeyOf(it, homeHostId) }
