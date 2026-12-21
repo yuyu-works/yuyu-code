@@ -711,6 +711,69 @@ describe("a device's notifications", () => {
     })
   })
 
+  it('resyncs a retained watch only when that phone shows it again', async () => {
+    const t = await setup()
+    const ports: PortChannel[] = []
+    t.server.options.openAgentPort = async () => {
+      const [remote, agent] = memoryPorts()
+      ports.push(agent)
+      agent.onMessage((message) => {
+        const { id } = message as { id: number }
+        agent.send({ type: 'response', id })
+      })
+      return remote
+    }
+    const second = await generateKeyPair()
+    await t.devices.add({ ...t.phone, publicKey: base64(second.publicKey), name: 'Second' })
+    const hello = { protocol: { min: 1, max: PROTOCOL_VERSION } }
+    const first = await t.connect(undefined, hello)
+    await first.first
+    const other = await t.connect(second, hello)
+    await other.first
+    const show = (device: TestDevice, sessionIds: string[]) =>
+      device.port.request('sessions.show', { sessionIds })
+    await show(first, ['a'])
+    await show(other, ['a', 'b'])
+    // Leaving a screen can keep the old watch alive without a new open on return.
+    await show(first, ['b'])
+    const patch = (seq: number, size: number) => ({
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'a',
+          seq,
+          patches: [{ op: 'entry.appendText', id: 'e', text: 'x'.repeat(size) }],
+        },
+      },
+    })
+    const summary = { type: 'event', event: { type: 'session.summary', summary: { id: 'a' } } }
+    for (const port of ports) {
+      port.send(patch(1, 90 * 1024))
+      port.send(patch(2, 1))
+      port.send(summary)
+    }
+    await show(first, ['b'])
+    await show(other, ['a', 'b'])
+    expect(first.messages).toContainEqual(summary)
+    expect(first.port.events.filter((event) => event.type === 'session.patches')).toHaveLength(0)
+    expect(other.port.events.filter((event) => event.type === 'session.patches')).toHaveLength(2)
+    expect(first.messages).not.toContainEqual({ type: 'resync' })
+    await show(first, ['a'])
+    await show(first, ['a'])
+    expect(first.messages.filter((m) => (m as { type: string }).type === 'resync')).toHaveLength(1)
+    expect(other.messages).not.toContainEqual({ type: 'resync' })
+
+    // An explicit unwatch ends the retained copy. The next visit reads its own snapshot.
+    await show(other, [])
+    ports[1]!.send(patch(3, 90 * 1024))
+    await other.port.request('sessions.unwatch', { sessionId: 'a' })
+    await other.port.request('sessions.watch', { sessionId: 'a' })
+    await other.port.request('sessions.open', { sessionId: 'a' })
+    await show(other, ['a'])
+    expect(other.messages).not.toContainEqual({ type: 'resync' })
+  })
+
   it('know which sessions a device shows in front while it is in the foreground', async () => {
     const t = await setup({ push: true, withAgent: true })
     const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })

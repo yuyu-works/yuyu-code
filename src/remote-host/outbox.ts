@@ -177,6 +177,9 @@ export class Outbox {
   private overflowBytesAt: number
   private readonly drains = new Set<() => void>()
   private readonly flushes = new Set<() => void>()
+  /** Null until a phone reports its first screen. An empty set means no session is visible. */
+  private shown: ReadonlySet<string> | null = null
+  private readonly deferred = new Set<string>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
   private closed = false
@@ -221,17 +224,64 @@ export class Outbox {
     return this.queuedBytes + this.writingBytes + (this.connection?.transport.buffered() ?? 0)
   }
 
+  /**
+   * A retained watch can return without an open. Wait until then to request a fresh snapshot
+   * since resync refreshes every visible thread, including unrelated ones.
+   */
+  showSessions(shown: ReadonlySet<string>): void {
+    if (!this.options.acks || this.closed) return
+    this.shown = shown
+    let refresh = false
+    for (const id of shown) {
+      if (this.deferred.delete(id)) refresh = true
+    }
+    // Already numbered entries must survive a resume. Only prune unsent batches.
+    this.queued = this.queued.filter((entry) => {
+      if (!entry.batch) return true
+      if (!this.deferPatch(entry.batch.sessionId, entry.size)) {
+        if (entry.size <= this.limits.mergedBytes) return true
+        refresh = true
+      }
+      this.queuedBytes -= entry.size
+      return false
+    })
+    if (refresh) this.resync()
+    else if (this.queued.length === 0 && this.unacked.length === 0) this.flushed()
+    else this.pump()
+  }
+
+  unwatch(sessionId: string): void {
+    this.deferred.delete(sessionId)
+  }
+
+  private deferPatch(sessionId: string, size: number): boolean {
+    if (!this.shown || this.shown.has(sessionId)) return false
+    // After a gap even a small delta would make the client reload the hidden thread.
+    if (size > BULK_MESSAGE_BYTES) this.deferred.add(sessionId)
+    return this.deferred.has(sessionId)
+  }
+
   /** Sends a message after every one before it; rejects when it cannot go, as when too long. */
   push(message: ChannelMessage, trace?: OutboxTrace): Promise<void> {
     if (this.closed) return Promise.reject(new Error('The device session ended'))
     let size: number
+    let batch: Batch | null = null
     if (message.kind === 'bytes') {
       size = message.data.length
     } else {
+      if (this.options.acks) batch = batchOf(message.value)
+      if (batch && this.deferred.has(batch.sessionId)) return Promise.resolve()
       const text = JSON.stringify(message.value) as string | undefined
       if (text === undefined) return Promise.reject(new TypeError('Channel message is not JSON'))
       // Checked here, as the channel would, so a message that cannot go never takes a number.
       size = Buffer.byteLength(text)
+      if (batch && this.shown) {
+        if (this.deferPatch(batch.sessionId, size)) return Promise.resolve()
+        if (size > this.limits.mergedBytes) {
+          this.resync()
+          return Promise.resolve()
+        }
+      }
       if (size > MAX_MESSAGE) {
         return Promise.reject(new RangeError('Channel message is longer than 32 MiB'))
       }
@@ -266,7 +316,15 @@ export class Outbox {
       return sent
     }
     this.enqueue(
-      entryOf(message, size, trace ?? null, enqueuedAt, aheadBytes, this.limits.smallMessageBytes),
+      entryOf(
+        message,
+        size,
+        trace ?? null,
+        enqueuedAt,
+        aheadBytes,
+        this.limits.smallMessageBytes,
+        batch,
+      ),
     )
     return Promise.resolve()
   }
@@ -357,6 +415,7 @@ export class Outbox {
     this.detach()
     this.queued = []
     this.unacked = []
+    this.deferred.clear()
     this.queuedOther = 0
     this.queuedBytes = 0
     this.unackedBytes = 0
@@ -417,6 +476,12 @@ export class Outbox {
       if (waiting.batch.sessionId !== batch.sessionId) continue
       if (waiting.batch.seq + 1 !== batch.from) return false
       if (waiting.size + size > this.limits.mergedBytes) return false
+      if (
+        this.shown &&
+        !this.shown.has(batch.sessionId) &&
+        waiting.size + size > BULK_MESSAGE_BYTES
+      )
+        return false
       waiting.batch.seq = batch.seq
       for (const patch of batch.patches) waiting.batch.patches.push(patch)
       waiting.size += size
@@ -432,6 +497,27 @@ export class Outbox {
       return true
     }
     return false
+  }
+
+  private resync(): void {
+    if (!this.queued.some((entry) => entry.resync)) this.enqueue(this.resyncEntry())
+    else this.pump()
+  }
+
+  private resyncEntry(): Entry {
+    const value: Resync = { type: 'resync' }
+    return {
+      ...entryOf(
+        { kind: 'json', value },
+        JSON.stringify(value).length,
+        null,
+        this.now(),
+        0,
+        this.limits.smallMessageBytes,
+        null,
+      ),
+      resync: true,
+    }
   }
 
   /**
@@ -452,20 +538,7 @@ export class Outbox {
     const dropped = this.queued.length - kept.length
     this.queued = kept
     if (patches > 0 && !kept.some((entry) => entry.resync)) {
-      const resync: Resync = { type: 'resync' }
-      const size = JSON.stringify(resync).length
-      kept.push({
-        ...entryOf(
-          { kind: 'json', value: resync },
-          size,
-          null,
-          this.now(),
-          0,
-          this.limits.smallMessageBytes,
-        ),
-        priority: 'high',
-        resync: true,
-      })
+      kept.push(this.resyncEntry())
     }
     this.queuedOther = kept.length
     this.queuedBytes = kept.reduce((sum, item) => sum + item.size, 0)
@@ -636,9 +709,9 @@ function entryOf(
   enqueuedAt: number,
   queuedBytes: number,
   smallMessageBytes: number,
+  batch: Batch | null,
 ): Entry {
   const value = message.kind === 'json' ? message.value : null
-  const batch = batchOf(value)
   const isAnswer =
     typeof value === 'object' &&
     value !== null &&
@@ -749,7 +822,7 @@ function eventSessionId(value: unknown): string | null {
 /** The message an entry sends: a merged batch says the first seq it covers. */
 function finished(entry: Entry): ChannelMessage {
   const { batch } = entry
-  if (!batch || batch.from === batch.seq) return entry.message
+  if (!batch || entry.merged === 1) return entry.message
   const { sessionId, from, seq } = batch
   const merged = { sessionId, seq, from, patches: coalescePatches(batch.patches) }
   return {
@@ -766,11 +839,12 @@ function batchOf(value: unknown): Batch | null {
   const { type: kind, batch } = event as { type?: unknown; batch?: unknown }
   if (kind !== 'session.patches' || typeof batch !== 'object' || batch === null) return null
   const { sessionId, seq, from, patches } = batch as Record<string, unknown>
-  if (typeof sessionId !== 'string' || !Number.isSafeInteger(seq) || from !== undefined) {
+  if (typeof sessionId !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq))
     return null
-  }
+  if (from !== undefined && (typeof from !== 'number' || !Number.isSafeInteger(from) || from > seq))
+    return null
   if (!Array.isArray(patches)) return null
-  return { sessionId, from: seq as number, seq: seq as number, patches: [...(patches as Patch[])] }
+  return { sessionId, from: from ?? seq, seq, patches: [...(patches as Patch[])] }
 }
 
 /** Events whose newest one says all their kind does, of the agent host's and the host's own. */

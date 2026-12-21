@@ -30,6 +30,7 @@ import { forbiddenToDevices } from '@shared/remote/allow-list'
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
+  isMobileApprovalDevice,
   normalizeDeviceName,
   otherAccount,
   type NewDevice,
@@ -2670,6 +2671,13 @@ class DeviceSession {
         : []
       // The agent host refuses a list that is not one, and the device then shows nothing.
       this.shown = new Set(list)
+      if (
+        isMobileApprovalDevice(this.device) &&
+        Array.isArray(ids) &&
+        ids.every((id) => typeof id === 'string')
+      ) {
+        this.outbox.showSessions(this.shown)
+      }
       this.shownFocused = typeof focused === 'boolean' ? focused : undefined
       if (this.connection) this.server.computerLive.revoke(this.connection, true)
       this.server.setFocusedSessions(this.device.id, list)
@@ -2680,6 +2688,9 @@ class DeviceSession {
       } else {
         this.hostShown = list.length > 0
       }
+    } else if (method === 'sessions.unwatch') {
+      const sessionId = (params as { sessionId?: unknown } | null)?.sessionId
+      if (typeof sessionId === 'string') this.outbox.unwatch(sessionId)
     } else if (method === 'bots.show') {
       const botParams = params as { botId?: unknown; chatSessionId?: unknown } | null
       const botId =
@@ -3295,6 +3306,9 @@ class DeviceSession {
     // The welcome is sent directly. Keep the rest of the owner stream private until commit.
     if (!this.live || this.server.options.devices.isProvisional(this.device.id)) return
     const trace = this.traceFor(value)
+    if (trace?.kind === 'live' && trace.eventType === 'session.removed' && trace.sessionId) {
+      this.outbox.unwatch(trace.sessionId)
+    }
     this.outbox.push({ kind: 'json', value }, trace).catch((error: unknown) => {
       if (!this.live) return
       const { type, id } = value as { type?: unknown; id?: unknown }
