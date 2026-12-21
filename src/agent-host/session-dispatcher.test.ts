@@ -267,32 +267,35 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
     expect(env.eventsNeededTransitions).toEqual([true, false])
   })
 
-  it('distinguishes owner and unattended agy starts with the same remote Full access tier', async () => {
-    const starts: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
-    const env = await createDispatcher({
-      isOwnerDelegationSource: (id) => id === 'owner',
-      bridge: async (call) => {
-        if (call.kind !== 'create_session') throw new Error('Expected a session start')
-        starts.push(call)
-        return { ok: true, data: makeSummary('running', 100) }
-      },
-    })
-    for (const originSessionId of ['owner', 'routine']) {
-      await env.dispatcher.startRemoteFromTool({
-        originSessionId,
-        targetHost: REMOTE_TARGET,
-        targetProjectPath: '/repo',
-        targetProjectName: 'repo',
-        agentId: 'antigravity',
-        agentName: 'Antigravity',
-        prompt: 'Build',
-        permissionMode: 'full-access',
-        report: false,
+  it.each(['antigravity', 'trae'] as const)(
+    'distinguishes owner and unattended %s starts with the same remote Full access tier',
+    async (agentId) => {
+      const starts: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []
+      const env = await createDispatcher({
+        isOwnerDelegationSource: (id) => id === 'owner',
+        bridge: async (call) => {
+          if (call.kind !== 'create_session') throw new Error('Expected a session start')
+          starts.push(call)
+          return { ok: true, data: makeSummary('running', 100) }
+        },
       })
-    }
-    expect(starts[0]!.params.remoteStartedBy?.ownerInitiated).toBe(true)
-    expect(starts[1]!.params.remoteStartedBy?.ownerInitiated).toBeUndefined()
-  })
+      for (const originSessionId of ['owner', 'routine']) {
+        await env.dispatcher.startRemoteFromTool({
+          originSessionId,
+          targetHost: REMOTE_TARGET,
+          targetProjectPath: '/repo',
+          targetProjectName: 'repo',
+          agentId,
+          agentName: agentId,
+          prompt: 'Build',
+          permissionMode: 'full-access',
+          report: false,
+        })
+      }
+      expect(starts[0]!.params.remoteStartedBy?.ownerInitiated).toBe(true)
+      expect(starts[1]!.params.remoteStartedBy?.ownerInitiated).toBeUndefined()
+    },
+  )
 
   it('propagates permissionMode alongside remoteStartedBy on create_session bridge calls (#6374, #6375)', async () => {
     const createCalls: Extract<HostBridgeCall, { kind: 'create_session' }>[] = []

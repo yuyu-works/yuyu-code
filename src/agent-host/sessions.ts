@@ -2051,6 +2051,8 @@ interface Live {
   botTurn: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
   startedMode: StartedModeHold | null
+  /** TRAE's edit grant belongs to this live target and cannot authorize a further delegation. */
+  ownerDelegatedTraeEdits?: true
   /** Task-level permission policy handed to a workflow step session, if any. */
   taskPermission: TaskPermissionPolicy | null
   /** True when this task step session lacks Kettu MCP and reports via a fenced JSON block. */
@@ -14988,7 +14990,12 @@ export class SessionManager {
     const target: SessionTarget = {
       isOwnerDirect: () => this.isOwnerDirectSession(live.id),
       isOwnerDelegatedFullAccess: () =>
-        live.record.ownerDelegatedFullAccess === true &&
+        (harnessOf(live.record.agentId) === 'trae'
+          ? live.ownerDelegatedTraeEdits === true &&
+            !live.botTurn &&
+            live.routineScope === null &&
+            live.record.permissionPolicy?.level === 'full-access'
+          : live.record.ownerDelegatedFullAccess === true) &&
         live.record.origin === 'user' &&
         (live.record.remoteStartedBy
           ? live.record.permissionPolicy?.level === 'full-access'
@@ -18571,7 +18578,7 @@ export class SessionManager {
     if (params.projectPath === null && params.parentId !== undefined) {
       throw invalidParams(t('session.subSessionProject'))
     }
-    const ownerInitiated = this.isOwnerAgyStart(params)
+    const ownerInitiated = this.isOwnerAcpStart(params)
     if (params.parentId !== undefined) {
       this.assertValidParentForChild(params.parentId, {
         allowNonUserOrigin: params.startedBy !== undefined,
@@ -18862,10 +18869,21 @@ export class SessionManager {
         live.record.permissionPolicy = { source: 'inherited', level: enforcedLevel }
       }
     }
-    // The startup hold is cleared before the first prompt. A remembered default alone
-    // does not count as an inherited or explicitly requested mode.
+    // TRAE has no ranked startup mode. Verify the inherited tier here and its live mode
+    // at each ACP edit request, after the startup hold has been cleared.
     if (
       ownerInitiated &&
+      targetHarness === 'trae' &&
+      live.startedMode?.scope === 'same-scope' &&
+      live.record.permissionPolicy?.level === 'full-access' &&
+      (live.startedMode.wanted === null || isFullAccessMode(live.startedMode.wanted))
+    ) {
+      live.ownerDelegatedTraeEdits = true
+    }
+    // A remembered default alone does not count as an inherited or explicitly requested mode.
+    if (
+      ownerInitiated &&
+      targetHarness === 'antigravity' &&
       live.startedMode &&
       (live.startedMode.starter === FULL_ACCESS_RANK || live.startedMode.wanted !== null) &&
       this.startsInFullAccess(live, options)
@@ -41694,9 +41712,11 @@ export class SessionManager {
     return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
   }
 
-  private isOwnerAgyStart(params: Parameters<SessionManager['create']>[0]): boolean {
+  private isOwnerAcpStart(params: Parameters<SessionManager['create']>[0]): boolean {
     const { from, startedBy, remoteStartedBy } = params
-    if (harnessOf(params.agentId) !== 'antigravity' || params.bot || params.scope) return false
+    const harness = harnessOf(params.agentId)
+    if ((harness !== 'antigravity' && harness !== 'trae') || params.bot || params.scope)
+      return false
     if (!from || from.bot || from.ended || from.event || from.handoff) return false
     if (isExternalStarter(from.sessionId) || isPluginStarter(from.sessionId)) return false
     if (!remoteStartedBy) {

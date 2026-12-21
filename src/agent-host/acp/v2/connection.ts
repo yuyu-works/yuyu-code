@@ -85,6 +85,7 @@ import {
   type MapperOutput,
 } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
+import { isDelegatedTraeEdit } from '../trae-access'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -676,10 +677,19 @@ export class AcpV2Connection implements AgentConnection {
           terminals: this.terminals,
           echoedUserMessages: run.echoedUserMessages,
         })
-        if (this.isSessionFullAccess(ctx.params.sessionId, target)) {
+        const fullAccess = this.isSessionFullAccess(ctx.params.sessionId, target)
+        const subject = ctx.params.subject
+        if (
+          fullAccess ||
+          (subject &&
+            RequestPermissionSubject.isToolCall(subject) &&
+            isDelegatedTraeEdit(this.hooks.agentId, target, subject.toolCall.kind))
+        ) {
           const allowOption =
             mapped.options.find((option) => option.kind === 'allow_once') ??
-            mapped.options.find((option) => option.kind === 'allow_always')
+            (fullAccess
+              ? mapped.options.find((option) => option.kind === 'allow_always')
+              : undefined)
           if (allowOption) {
             // Respect PLUG-7: permission plugins may still deny before auto-allowing.
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
