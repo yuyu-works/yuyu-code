@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { previewFiles, sideload } from '../../../tools/preview.mjs';
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'preview test '));
+  const dir = mkdtempSync(join(tmpdir(), 'preview ✨ (build) $&; '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bytes = Buffer.from('unsigned fixture');
   const release = previewFiles('0.2.5', bytes, 'preview');
@@ -18,7 +20,7 @@ function fixture(t) {
   for (const file of files) writeFileSync(file, 'fixture');
   const target = '127.0.0.1:12345';
   const args = [target, hap, release.manifest.sha256, '--tool', files[0], '--keystore', files[1],
-    '--alias', 'local signing', '--cert', files[2], '--profile', files[3]];
+    '--alias', "local 'signing' & $key", '--cert', files[2], '--profile', files[3]];
   const f = { args, hap, sums, calls: [], bundle: 'com.anzhiyu.yuyucode.harmonyos', answer: '[Info]App install path:/tmp/entry-signed.hap msg:install bundle successfully. \nAppMod finish' };
   const run = (command, argv, options) => {
     f.calls.push(command);
@@ -38,7 +40,7 @@ function fixture(t) {
       assert.equal(option('-mode'), 'localSign');
       assert.equal(option('-pwdInputMode'), '1');
       assert.equal(option('-compatibleVersion'), '60100023');
-      assert.equal(option('-keyAlias'), 'local signing');
+      assert.equal(option('-keyAlias'), "local 'signing' & $key");
       assert.equal(option('-appCertFile'), files[2]);
       assert.equal(option('-profileFile'), files[3]);
       assert.equal(option('-keystoreFile'), files[1]);
@@ -63,17 +65,17 @@ function fixture(t) {
   return f;
 }
 
-test('sideload signs the checked bytes with an interactive prompt and updates just the selected device', t => {
+test('sideload signs the checked bytes with an interactive prompt and updates just the selected device', async t => {
   for (const file of [false, true]) {
     const f = fixture(t);
     if (file) f.args[2] = f.sums;
-    f.start();
+    await f.start();
     assert.deepEqual(f.calls, ['unzip', 'java', 'hdc']);
     assert.equal(existsSync(dirname(f.signed)), false);
   }
 });
 
-test('sideload refuses a bad digest, another filename, implicit device, password flags or noninteractive input', t => {
+test('sideload refuses a bad digest, another filename, implicit device, password flags or noninteractive input', async t => {
   for (const problem of ['digest', 'filename', 'target', 'wildcard', 'alias', 'password', 'tty']) {
     const f = fixture(t);
     if (problem === 'digest') f.args[2] = '0'.repeat(64);
@@ -85,12 +87,12 @@ test('sideload refuses a bad digest, another filename, implicit device, password
     if (problem === 'wildcard') f.args[0] = 'any';
     if (problem === 'alias') f.args[8] = '-keyPwd';
     if (problem === 'password') f.args.push('--keyPwd', 'dummy');
-    assert.throws(() => f.start(problem !== 'tty'));
+    await assert.rejects(() => f.start(problem !== 'tty'));
     assert.deepEqual(f.calls, []);
   }
 });
 
-test('sideload stops on a foreign bundle, signer failure, missing output or a failed hdc result and removes temporary files', t => {
+test('sideload stops on a foreign bundle, signer failure, missing output or a failed hdc result and removes temporary files', async t => {
   const deviceErrors = ['device', 'ambiguous', 'unconfirmed'];
   for (const problem of ['bundle', 'fail', 'missing', ...deviceErrors]) {
     const f = fixture(t);
@@ -100,9 +102,42 @@ test('sideload stops on a foreign bundle, signer failure, missing output or a fa
     if (problem === 'device') f.answer = '[Failure] install failed.\nAppMod finish';
     if (problem === 'unconfirmed') f.answer = 'AppMod finish';
     if (problem === 'ambiguous') f.answer += '\n[Fail] install failed';
-    assert.throws(() => f.start());
+    await assert.rejects(() => f.start());
     assert.deepEqual(f.calls, problem === 'bundle' ? ['unzip'] :
       deviceErrors.includes(problem) ? ['unzip', 'java', 'hdc'] : ['unzip', 'java']);
     assert.equal(existsSync(dirname(f.copy)), false);
   }
 });
+
+test('sideload keeps the hdc failure reason even when hdc exits successfully', async t => {
+  const f = fixture(t);
+  f.answer = '[Fail] install failed due to an incompatible signature.\nAppMod finish';
+  await assert.rejects(() => f.start(), /hdc.*incompatible signature/s);
+  assert.equal(existsSync(dirname(f.signed)), false);
+});
+
+const preview = fileURLToPath(new URL('../../../tools/preview.mjs', import.meta.url));
+
+test('sideload refuses a redirected terminal before starting any tools', t => {
+  const f = fixture(t);
+  const result = spawnSync(process.execPath, [preview, 'sideload', ...f.args], {
+    stdio: 'pipe', encoding: 'utf8', timeout: 3000, env: { ...process.env, PATH: dirname(f.hap) },
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /interactive terminal/);
+  assert.doesNotMatch(result.stderr, /ENOENT/);
+});
+
+for (const [step, title] of [
+  ['sign', 'Ctrl-C at the SDK prompt removes private HAPs with terminal echo disabled'],
+  ['install', 'Ctrl-C during installation removes both temporary HAPs'],
+  ['failure', 'sideload reports an hdc error on stderr even when stdout says success'],
+]) {
+  test(title, {
+    skip: process.platform === 'win32' && 'Requires a POSIX terminal',
+  }, () => {
+    const helper = fileURLToPath(new URL('./fixtures/sideload-tty.py', import.meta.url));
+    execFileSync('python3', [helper, process.execPath, preview, step], { timeout: 6500 });
+  });
+}

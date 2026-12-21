@@ -4,6 +4,7 @@
 
 1. **For `@yuyu/kit` protocol & model tests (no IDE required)**
    - Node.js 24 (provides WebCrypto X25519, Ed25519, AES-256-GCM, SHA-256, HMAC-SHA256, and `node:test`).
+   - On macOS and Linux, the sideload terminal tests use Python 3.9+ (`python3`) and its standard library. They use local stand-ins for the SDK and device.
 2. **For building & running the HarmonyOS HAP**
    - [DevEco Studio 6.1.0+](https://developer.huawei.com/consumer/en/deveco-studio/) or HarmonyOS Command Line Tools (`ohpm`, `hvigorw`, `hdc`).
    - HarmonyOS NEXT SDK **API 23** (`6.1.0(23)`) or newer.

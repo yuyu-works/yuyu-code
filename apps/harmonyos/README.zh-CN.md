@@ -32,6 +32,8 @@
 
 [华为调试证书](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)的有效期取决于账号是否实名。未实名 **14 天**，已实名 **1 年**。Profile 以实际有效期为准，关联证书失效时也会失效。证书到期后需重新申请证书和 Profile，再签名安装。
 
+我们用 DevEco Studio 26.0.1.450 的 SDK 自动签名，用 `hap-sign-tool.jar` 1.0.0 验签，再用 `hdc` 3.2.0f 安装到 HarmonyOS 7.0.0.130 模拟器（API 26）。用 HapSign 0.3.0 将已签名的 HAP 覆盖安装到同一模拟器后，语言设置保留。命令行签名交互只用模拟程序测试过，尚未验证实际手动签名、真机安装或通过第三方工具授权账号。
+
 ## 基于 Kettu 鸿蒙版
 
 这个 App 是在 Amigoer 的 [Kettu 鸿蒙版](https://github.com/KettuAI/harmonyos) 基础上修改的版本。它和你电脑上的鱼鱼 Code（桌面端或守护进程）配对。
