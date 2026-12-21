@@ -14,9 +14,10 @@ const viewerId = 'test-viewer';
 const displays = [{ index: 0 }, { index: 1 }];
 const opened = { viewerId, mode: 'control', activeDisplayIndex: 0, displays };
 const move = { kind: 'mouseMove', x: 0.4, y: 0.2 };
-const frame = (seq, displayIndex = 0) => ({
-  kind: 'jpeg', displayIndex, seq, timestampUs: seq * 1000, width: 640, height: 480,
-  cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
+const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
+const frame = (seq, displayIndex = 0, kind = 'jpeg') => ({
+  kind, displayIndex, seq, timestampUs: seq * 1000, width: 640, height: 480,
+  cursorIncluded: false, hardwareEncoded: false, payload: kind === 'config' ? avcConfig : Uint8Array.of(seq),
 });
 
 function fixture(t, route = 'direct', version = '1.1.1') {
@@ -292,7 +293,8 @@ async function binary(t) {
   assert.equal(f.state.route, 'p2p');
   f.control = (type, data = {}) => streams.get('rd/control')(
     encodeRemoteDesktopControlMessage({ type, viewerId: f.id, ...data }));
-  f.video = (seq, index = 0) => streams.get('rd/video')(encodeRemoteDesktopVideoFrame(frame(seq, index)));
+  f.video = (seq, index = 0, kind = 'jpeg') =>
+    streams.get('rd/video')(encodeRemoteDesktopVideoFrame(frame(seq, index, kind)));
   f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
   return f;
 }
@@ -308,16 +310,106 @@ test('a stalled binary viewer resumes video once without extending the first pic
   assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
 });
 
-test('an active display frame cancels recovery while presentation is pending', async t => {
+test('a keyframe or JPEG for the selected display cancels startup retry while presentation is pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // H.264: config + keyframe entering the decoder cancels startup retry even if presentation lags > 2s.
+  const h264 = await binary(t);
+  h264.ready();
+  h264.video(1, 0, 'config');
+  h264.video(2, 0, 'key');
+  assert.deepEqual(h264.packets.map(p => p.kind), ['config', 'key']);
+  t.mock.timers.tick(2000);
+  assert.equal(h264.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(h264.state.phase, 'opening');
+  t.mock.timers.tick(13001);
+  assert.equal(h264.state.issue, 'timeout');
+
+  // JPEG entering the decoder cancels startup retry even if presentation lags > 2s.
+  const jpeg = await binary(t);
+  jpeg.ready();
+  jpeg.video(1, 0, 'jpeg');
+  assert.deepEqual(jpeg.packets.map(p => p.kind), ['jpeg']);
+  t.mock.timers.tick(2000);
+  assert.equal(jpeg.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(jpeg.state.phase, 'opening');
+  t.mock.timers.tick(13001);
+  assert.equal(jpeg.state.issue, 'timeout');
+});
+
+test('a config-only packet still allows startup recovery retry', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);
   f.ready();
-  f.video(1);
+  f.video(1, 0, 'config');
+  assert.deepEqual(f.packets.map(p => p.kind), ['config']);
   t.mock.timers.tick(2000);
-  assert.equal(f.messages.some(m => m.type === 'video.pause'), false);
-  assert.equal(f.state.phase, 'opening');
+  assert.equal(f.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
   t.mock.timers.tick(13001);
   assert.equal(f.state.issue, 'timeout');
+});
+
+test('switching displays re-evaluates startup recovery for the newly selected display', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // 1. After display 0 goes live, switching to display 1 retries if only stale display-0 frames or config arrive.
+  const stalled = await binary(t);
+  stalled.ready();
+  stalled.video(1, 0, 'config');
+  stalled.video(2, 0, 'key');
+  stalled.presented();
+  assert.equal(stalled.state.phase, 'live');
+  stalled.viewer.selectDisplay(1);
+  stalled.control('displays.changed', { activeDisplayIndex: 1, displays });
+  stalled.video(3, 0, 'key');
+  stalled.video(4, 1, 'config');
+  t.mock.timers.tick(2000);
+  assert.equal(stalled.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
+
+  // 2. Switching to display 1 suppresses recovery once a keyframe or JPEG for display 1 enters the decoder.
+  const h264Switch = await binary(t);
+  h264Switch.ready();
+  h264Switch.video(1, 0, 'jpeg');
+  h264Switch.presented();
+  h264Switch.viewer.selectDisplay(1);
+  h264Switch.control('displays.changed', { activeDisplayIndex: 1, displays });
+  h264Switch.video(2, 1, 'config');
+  h264Switch.video(3, 1, 'key');
+  t.mock.timers.tick(2000);
+  assert.equal(h264Switch.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(h264Switch.state.phase, 'opening');
+
+  const jpegSwitch = await binary(t);
+  jpegSwitch.ready();
+  jpegSwitch.video(1, 0, 'config');
+  jpegSwitch.video(2, 0, 'key');
+  jpegSwitch.presented();
+  jpegSwitch.viewer.selectDisplay(1);
+  jpegSwitch.control('displays.changed', { activeDisplayIndex: 1, displays });
+  jpegSwitch.video(3, 1, 'jpeg');
+  t.mock.timers.tick(2000);
+  assert.equal(jpegSwitch.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(jpegSwitch.state.phase, 'opening');
+
+  // 3. A host display change mid-startup resets display 0's pending timer and re-evaluates for display 1.
+  const midStartup = await binary(t);
+  midStartup.ready();
+  midStartup.video(1, 0, 'config');
+  midStartup.video(2, 0, 'key');
+  midStartup.control('displays.changed', { activeDisplayIndex: 1, displays });
+  midStartup.video(3, 1, 'config');
+  t.mock.timers.tick(2000);
+  assert.equal(midStartup.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
+
+  // 4. A host display change while waiting clears display 0's old timer so display 1 gets a full 2s window.
+  const resetTimer = await binary(t);
+  resetTimer.ready();
+  t.mock.timers.tick(1500);
+  resetTimer.control('displays.changed', { activeDisplayIndex: 1, displays });
+  t.mock.timers.tick(500);
+  assert.equal(resetTimer.messages.some(m => m.type === 'video.pause'), false);
+  t.mock.timers.tick(1500);
+  assert.equal(resetTimer.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
 });
 
 test('a presented picture or closed viewer cancels startup recovery', async t => {
