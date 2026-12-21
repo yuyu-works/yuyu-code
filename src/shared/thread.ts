@@ -40,6 +40,7 @@ import type {
   SshServerTier,
 } from './ssh-vault'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
+import { isThreadNoticeCopy, type ThreadNoticeCopy } from './yuyu/thread-notices'
 import type { BrowserOriginAnswer } from './browser'
 import {
   isControlOutcome,
@@ -1316,6 +1317,9 @@ export type ThreadEntry =
       // Structured metadata for an agent configuration warning; optional so older clients still
       // render `title` and `description` cleanly.
       configWarning?: ConfigWarningDetail
+      // Structured metadata for display-time re-localization when the UI language changes;
+      // optional so older clients and mobile apps continue rendering `title` and `description`.
+      noticeCopy?: ThreadNoticeCopy
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
     }
@@ -3706,6 +3710,13 @@ export function applyPatches(
         ) {
           delete merged.rawInputDigest
         }
+        if (
+          merged.kind === 'notice' &&
+          ('title' in patch.changes || 'description' in patch.changes) &&
+          !('noticeCopy' in patch.changes)
+        ) {
+          delete merged.noticeCopy
+        }
         preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
@@ -3765,6 +3776,13 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
       const merged = { ...entry, ...patch.changes } as ThreadEntry
+      if (
+        merged.kind === 'notice' &&
+        ('title' in patch.changes || 'description' in patch.changes) &&
+        !('noticeCopy' in patch.changes)
+      ) {
+        delete merged.noticeCopy
+      }
       preserveUnchangedTextLineage(entry, merged, patch.changes)
       state.byId[patch.id] = merged
       return state
@@ -4271,6 +4289,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.noticeCopy === undefined || isThreadNoticeCopy(value.noticeCopy)) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean')
       )
     case 'compaction':
@@ -5338,10 +5357,17 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
         const at = open.get(patch.id)
         const earlier = at === undefined ? undefined : out[at]
         if (at !== undefined && earlier?.op === 'entry.update') {
+          const mergedChanges = { ...earlier.changes, ...patch.changes } as Record<string, unknown>
+          if (
+            ('title' in patch.changes || 'description' in patch.changes) &&
+            !('noticeCopy' in patch.changes)
+          ) {
+            delete mergedChanges.noticeCopy
+          }
           out[at] = {
             op: 'entry.update',
             id: patch.id,
-            changes: { ...earlier.changes, ...patch.changes } as EntryChanges,
+            changes: mergedChanges as EntryChanges,
           }
         } else {
           open.set(patch.id, out.length)

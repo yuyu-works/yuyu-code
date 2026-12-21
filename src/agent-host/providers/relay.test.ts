@@ -247,6 +247,14 @@ it('says what is wrong and what to do when a relay refuses a turn', () => {
   const broke = refused('403 Forbidden', { code: 'INSUFFICIENT_BALANCE', message: 'No money.' })
   expect(broke?.kind).toBe('balance')
   expect(broke?.description).toContain(`${BASE}/dashboard\nHTTP 403 · No money.`)
+  expect(broke?.noticeCopy).toEqual({
+    kind: 'provider_failure',
+    failure: 'balance',
+    provider: 'Relay',
+    model: 'gpt-6.2-sol',
+    link: `${BASE}/dashboard`,
+    detail: 'HTTP 403 · No money.',
+  })
   expect(refused('401 Unauthorized', { code: 'INVALID_API_KEY', message: 'x' })?.kind).toBe('key')
   expect(refused('403 Forbidden', { code: 'API_KEY_MODEL_NOT_ALLOWED' })?.kind).toBe('denied')
   expect(refused('503 Service Unavailable', { error: { message: 'Busy.' } })?.kind).toBe('server')
@@ -254,9 +262,16 @@ it('says what is wrong and what to do when a relay refuses a turn', () => {
   expect(notice('exceeded retry limit, last status: 429 Too Many Requests')?.kind).toBe(
     'rateLimited',
   )
-  expect(notice('stream disconnected before completion: error sending request')?.kind).toBe(
-    'offline',
-  )
+  const offline = notice('stream disconnected before completion: error sending request')
+  expect(offline?.kind).toBe('offline')
+  expect(offline?.noticeCopy).toEqual({
+    kind: 'provider_failure',
+    failure: 'offline',
+    provider: 'Relay',
+    model: 'gpt-6.2-sol',
+    hasRoutes: true,
+    detail: 'stream disconnected before completion: error sending request',
+  })
   expect(notice('The agent lost its place.')).toBeNull()
 })
 

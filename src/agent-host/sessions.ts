@@ -590,7 +590,13 @@ import {
 } from './connection'
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
-import { formatExitReason, type AgentExitDetail } from './exit-reason'
+import { describeExitReason, type AgentExitDetail } from './exit-reason'
+import {
+  PROTOCOL_BRIDGE_REASONS,
+  type ProtocolBridgeReasonCode,
+  type ThreadNoticeCopy,
+  type ThreadNoticeWorkItem,
+} from '@shared/yuyu/thread-notices'
 import { answeredFields, checkedValues } from './elicitation'
 import { holdsNothing, mayBeEmpty } from './empty-sessions'
 import type { McpTransports } from './marketplace/servers'
@@ -10542,6 +10548,7 @@ export class SessionManager {
           cause: 'turn_failed',
           title: t('notice.turnFailed'),
           description: mapped.message,
+          noticeCopy: { kind: 'turn_failed' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -10635,6 +10642,7 @@ export class SessionManager {
       title: string
       description?: string
       cause?: 'reports_paused'
+      noticeCopy?: ThreadNoticeCopy
     },
   ): Promise<void> {
     const record = this.records.get(sessionId)
@@ -10657,6 +10665,7 @@ export class SessionManager {
           title: notice.title,
           ...(notice.description ? { description: notice.description } : {}),
           ...(notice.cause ? { cause: notice.cause } : {}),
+          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -13082,6 +13091,7 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.computerStopped.title'),
           description: t('notice.computerStopped.description'),
+          noticeCopy: { kind: 'computer_stopped' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -13725,6 +13735,7 @@ export class SessionManager {
             severity: 'error',
             title,
             description,
+            noticeCopy: { kind: 'disk_full' },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -20881,6 +20892,7 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.closedBeforeSent.title'),
           description: t('notice.closedBeforeSent.description'),
+          noticeCopy: { kind: 'closed_before_sent' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -20915,6 +20927,10 @@ export class SessionManager {
           severity: 'error',
           title: t('notice.signInNeeded', { agent: this.deps.agents.name(live.record.agentId) }),
           description: error.message,
+          noticeCopy: {
+            kind: 'sign_in_needed',
+            agent: this.deps.agents.name(live.record.agentId),
+          },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -21969,6 +21985,7 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.fullAccessNotCarried.title'),
           description: t('notice.fullAccessNotCarried.description', { mode: name }),
+          noticeCopy: { kind: 'full_access_not_carried', mode: name },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -22472,6 +22489,10 @@ export class SessionManager {
               description: t('notice.historyUnavailable.description', {
                 agent: this.deps.agents.name(live.record.agentId),
               }),
+              noticeCopy: {
+                kind: 'history_unavailable',
+                agent: this.deps.agents.name(live.record.agentId),
+              },
               after: agentEntryBefore(live.thread),
             },
           },
@@ -22732,6 +22753,7 @@ export class SessionManager {
           severity: notice.severity,
           title: notice.title,
           description: notice.description,
+          noticeCopy: notice.noticeCopy,
           after: agentEntryBefore(live.thread),
         },
       },
@@ -23310,7 +23332,10 @@ export class SessionManager {
             {
               op: 'entry.update',
               id: cutNoticeId,
-              changes: { description: notice.description },
+              changes: {
+                description: notice.description,
+                noticeCopy: notice.noticeCopy,
+              },
             },
           ])
           this.checkpoint(live, { final: true })
@@ -23606,6 +23631,7 @@ export class SessionManager {
       title: t('notice.signedIn.title', { agent }),
       // A description is replaced rather than dropped, since a patch sent as JSON drops undefined.
       description: t('notice.signedIn.description'),
+      noticeCopy: { kind: 'signed_in' as const, agent },
     }
     this.emit(
       live,
@@ -27322,6 +27348,10 @@ export class SessionManager {
       ...added.skills.map((name) => t('commands.added.skill', { name })),
       ...added.mcp.map((name) => t('commands.added.mcp', { name })),
     ]
+    const structuredItems = [
+      ...added.skills.map((name) => ({ kind: 'skill' as const, name })),
+      ...added.mcp.map((name) => ({ kind: 'mcp' as const, name })),
+    ]
     this.emit(live, [
       {
         op: 'entry.add',
@@ -27331,6 +27361,7 @@ export class SessionManager {
           severity: 'info',
           title: t('commands.added.title', { command }),
           description: listOf(items),
+          noticeCopy: { kind: 'command_added', command, items: structuredItems },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -27376,6 +27407,10 @@ export class SessionManager {
       ...(added?.skills ?? []).map((name) => t('commands.added.skill', { name })),
       ...(added?.mcp ?? []).map((name) => t('commands.added.mcp', { name })),
     ]
+    const structuredItems = [
+      ...(added?.skills ?? []).map((name) => ({ kind: 'skill' as const, name })),
+      ...(added?.mcp ?? []).map((name) => ({ kind: 'mcp' as const, name })),
+    ]
     this.emit(live, [
       {
         op: 'entry.add',
@@ -27385,6 +27420,11 @@ export class SessionManager {
           severity: 'info',
           title: t('roles.started', { role: title }),
           ...(items.length > 0 ? { description: listOf(items) } : {}),
+          noticeCopy: {
+            kind: 'role_started',
+            role: title,
+            ...(structuredItems.length > 0 ? { items: structuredItems } : {}),
+          },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -28040,6 +28080,7 @@ export class SessionManager {
                 description: t('notice.pendingModelSwitchFailed.description', {
                   detail: failureDetail,
                 }),
+                noticeCopy: { kind: 'pending_model_switch_failed', detail: failureDetail },
                 after: agentEntryBefore(live.thread),
               },
             },
@@ -28660,6 +28701,32 @@ export class SessionManager {
       })
     }
     return detail || fallback
+  }
+
+  private conversionFailureNoticeCopy(failure: {
+    statusCode: number | null
+    detail: string
+    stage: string | null
+  }): Extract<ThreadNoticeCopy, { kind: 'protocol_conversion_failed' }> {
+    const stage =
+      failure.stage === 'download'
+        ? 'download'
+        : failure.stage === 'upstream'
+          ? 'upstream'
+          : 'conversion'
+    const detail = failure.detail.trim()
+    let bridgeReason: ProtocolBridgeReasonCode | undefined
+    if (stage === 'download' && detail) {
+      bridgeReason = PROTOCOL_BRIDGE_REASONS.find(
+        (code) => t(`notice.protocolBridgeReason.${code}`) === detail,
+      )
+    }
+    return {
+      kind: 'protocol_conversion_failed',
+      stage,
+      ...(failure.statusCode !== null ? { statusCode: failure.statusCode } : {}),
+      ...(bridgeReason ? { bridgeReason } : detail ? { detail } : {}),
+    }
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
@@ -31784,6 +31851,7 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.forkCarried.title'),
           description: t('notice.forkCarried.description'),
+          noticeCopy: { kind: 'fork_carried' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -33698,8 +33766,9 @@ export class SessionManager {
         const left = this.workLeft(live)
         // After the turn's own entries, so the notice and the close come once it has ended. A
         // session being closed or deleted already is left as the user asked.
-        if (left && !live.closing) queueMicrotask(() => this.notArchivedNotice(live, byAgent, left))
-        else if (!live.closing) {
+        if (left && !live.closing) {
+          queueMicrotask(() => this.notArchivedNotice(live, byAgent, left.text, left.items))
+        } else if (!live.closing) {
           // The archive would cancel the next prompt's turn, so it waits for Resume, as after Stop.
           this.pauseQueue(live)
           queueMicrotask(() => {
@@ -34105,6 +34174,7 @@ export class SessionManager {
             severity: 'warning',
             title: t('notice.continueColdCachePaused.title'),
             description: t('notice.continueColdCachePaused.description', { tokens: contextK }),
+            noticeCopy: { kind: 'continue_cold_cache_paused', tokens: contextK },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -35031,6 +35101,7 @@ export class SessionManager {
               severity: 'info',
               title: t('notice.contextOverflow.title'),
               description: t('notice.contextOverflow.compacting'),
+              noticeCopy: { kind: 'context_overflow', variant: 'compacting' },
             },
           },
         ])
@@ -35158,6 +35229,8 @@ export class SessionManager {
           description:
             providerFailure?.description ?? conversionDescription ?? conversionFailure.detail,
           cause: 'protocol_conversion_failed' as const,
+          noticeCopy:
+            providerFailure?.noticeCopy ?? this.conversionFailureNoticeCopy(conversionFailure),
         }
       : authRequired
         ? {
@@ -35165,6 +35238,7 @@ export class SessionManager {
               agent: agentName,
             }),
             description: mapped.message,
+            noticeCopy: { kind: 'sign_in_needed' as const, agent: agentName },
           }
         : cutNotice
           ? cutNotice
@@ -35172,7 +35246,11 @@ export class SessionManager {
             ? {
                 ...outOfCreditNotice(agentName, live.thread.session.config, mapped.message),
                 ...(providerFailure
-                  ? { title: providerFailure.title, description: providerFailure.description }
+                  ? {
+                      title: providerFailure.title,
+                      description: providerFailure.description,
+                      noticeCopy: providerFailure.noticeCopy,
+                    }
                   : {}),
               }
             : contextOverflow
@@ -35190,11 +35268,13 @@ export class SessionManager {
                 ? {
                     title: error.noticeTitle,
                     description: error.noticeDescription,
+                    noticeCopy: { kind: 'bot_report_stalled' as const, agent: agentName },
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
                 : {
                     title: providerFailure?.title ?? t('notice.turnFailed'),
                     description: providerFailure?.description ?? mapped.message,
+                    noticeCopy: providerFailure?.noticeCopy ?? ({ kind: 'turn_failed' } as const),
                     // A turn of a message has Retry, which sends it again; the agent's own has none.
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
@@ -35218,7 +35298,8 @@ export class SessionManager {
       const nextDescription = noticeDetails.description ?? ''
       if (
         reusedErrorNotice.title !== noticeDetails.title ||
-        (reusedErrorNotice.description ?? '') !== nextDescription
+        (reusedErrorNotice.description ?? '') !== nextDescription ||
+        JSON.stringify(reusedErrorNotice.noticeCopy) !== JSON.stringify(noticeDetails.noticeCopy)
       ) {
         this.emit(live, [
           {
@@ -35230,6 +35311,7 @@ export class SessionManager {
               ...(noticeDetails.description !== undefined
                 ? { description: noticeDetails.description }
                 : {}),
+              ...(noticeDetails.noticeCopy ? { noticeCopy: noticeDetails.noticeCopy } : {}),
             },
           },
         ])
@@ -35413,6 +35495,7 @@ export class SessionManager {
             title,
             description,
             cause: 'protocol_conversion_failed',
+            noticeCopy: this.conversionFailureNoticeCopy(conversionFailure),
             after: agentEntryBefore(live.thread),
           },
         },
@@ -36539,6 +36622,11 @@ export class SessionManager {
             description: t('notice.cancelUnconfirmed.description', {
               seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
             }),
+            noticeCopy: {
+              kind: 'cancel_unconfirmed',
+              agent: this.deps.agents.name(live.record.agentId),
+              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
+            },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -42374,20 +42462,43 @@ export class SessionManager {
    * What an archive at the end of this turn would stop, named as the notice lists it: the
    * session's background work and anything its sub-sessions run. Null when nothing.
    */
-  private workLeft(live: Live): string | null {
+  private workLeft(live: Live): { text: string; items: ThreadNoticeWorkItem[] } | null {
     const names: string[] = []
+    const items: ThreadNoticeWorkItem[] = []
     for (const work of this.runningWork([live.id])) {
       const own = work.sessionId === live.id
-      if (!own && (work.turn || work.waiting > 0)) names.push(work.title ?? t('session.untitled'))
-      names.push(...work.commands, ...work.tasks, ...work.subagents)
-      if (work.scheduled > 0) names.push(t('notice.scheduledJobs', { count: work.scheduled }))
-      if (work.unnamed) names.push(t('notice.backgroundWork'))
+      if (!own && (work.turn || work.waiting > 0)) {
+        if (work.title) {
+          names.push(work.title)
+          items.push({ kind: 'text', text: work.title })
+        } else {
+          names.push(t('session.untitled'))
+          items.push({ kind: 'untitled' })
+        }
+      }
+      for (const label of [...work.commands, ...work.tasks, ...work.subagents]) {
+        names.push(label)
+        items.push({ kind: 'text', text: label })
+      }
+      if (work.scheduled > 0) {
+        names.push(t('notice.scheduledJobs', { count: work.scheduled }))
+        items.push({ kind: 'scheduled', count: work.scheduled })
+      }
+      if (work.unnamed) {
+        names.push(t('notice.backgroundWork'))
+        items.push({ kind: 'background' })
+      }
     }
-    return names.length > 0 ? names.join(t('notice.listSeparator')) : null
+    return names.length > 0 ? { text: names.join(t('notice.listSeparator')), items } : null
   }
 
   /** The archive an agent asked for did not happen: the turn left work running. */
-  private notArchivedNotice(live: Live, byAgent: string, work: string): void {
+  private notArchivedNotice(
+    live: Live,
+    byAgent: string,
+    work: string,
+    workItems?: readonly ThreadNoticeWorkItem[],
+  ): void {
     if (this.live.get(live.id) !== live) return
     this.emit(live, [
       {
@@ -42398,6 +42509,12 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
           description: t('notice.notArchivedByAgent.description', { work }),
+          noticeCopy: {
+            kind: 'not_archived_by_agent',
+            agent: byAgent,
+            reason: 'busy',
+            ...(workItems && workItems.length > 0 ? { work: workItems } : {}),
+          },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -42416,6 +42533,11 @@ export class SessionManager {
           severity: 'info',
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
           description: t('notice.notArchivedByAgent.disabledDescription'),
+          noticeCopy: {
+            kind: 'not_archived_by_agent',
+            agent: byAgent,
+            reason: 'disabled',
+          },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -42434,6 +42556,7 @@ export class SessionManager {
           id: this.nextId(live),
           severity: 'info',
           title: t('notice.archivedByAgent', { agent: byAgent }),
+          noticeCopy: { kind: 'archived_by_agent', agent: byAgent },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -44743,6 +44866,7 @@ export class SessionManager {
             title: t('notice.reportsPaused.title'),
             description: t('notice.reportsPaused.description', { count: sent }),
             cause: 'reports_paused',
+            noticeCopy: { kind: 'reports_paused', scope: 'session', count: sent },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -48779,18 +48903,25 @@ function outOfCreditNotice(
   description: string
   cause: 'out_of_credit'
   model?: string
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'out_of_credit' }>
 } {
   const model = modelOf(config)
   const option = config.find((o) => o.category === 'model')
   const name = model && (option?.choices?.find((c) => c.value === model)?.name ?? model)
+  const shortModel = name ? name.slice(name.lastIndexOf('/') + 1) : undefined
   return {
     severity: 'warning',
-    title: name
-      ? t('notice.outOfCredit.title', { model: name.slice(name.lastIndexOf('/') + 1) })
+    title: shortModel
+      ? t('notice.outOfCredit.title', { model: shortModel })
       : t('notice.outOfCredit.titleNoModel', { agent }),
     description: message,
     cause: 'out_of_credit',
     ...(model ? { model } : {}),
+    noticeCopy: {
+      kind: 'out_of_credit',
+      agent,
+      ...(shortModel ? { model: shortModel } : {}),
+    },
   }
 }
 
@@ -48806,21 +48937,34 @@ function contextOverflowNotice(
   title: string
   description: string
   cause?: 'turn_failed'
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'context_overflow' }>
 } {
-  const guidance = options.compactFailed
-    ? t('notice.contextOverflow.descriptionCompactFailed')
+  const variant = options.compactFailed
+    ? 'compact_failed'
     : options.compactSupported
-      ? t('notice.contextOverflow.description')
-      : t('notice.contextOverflow.descriptionNoCompact', { agent })
+      ? 'default'
+      : 'no_compact'
+  const guidance =
+    variant === 'compact_failed'
+      ? t('notice.contextOverflow.descriptionCompactFailed')
+      : variant === 'default'
+        ? t('notice.contextOverflow.description')
+        : t('notice.contextOverflow.descriptionNoCompact', { agent })
   const detail = options.detail?.trim() ?? ''
-  const description =
-    detail && detail !== guidance
-      ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail })
-      : guidance
+  const extraDetail = detail && detail !== guidance ? detail : undefined
+  const description = extraDetail
+    ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail: extraDetail })
+    : guidance
   return {
     title: t('notice.contextOverflow.title'),
     description,
     ...(options.retryable ? { cause: 'turn_failed' as const } : {}),
+    noticeCopy: {
+      kind: 'context_overflow',
+      variant,
+      ...(variant === 'no_compact' ? { agent } : {}),
+      ...(extraDetail ? { detail: extraDetail } : {}),
+    },
   }
 }
 
@@ -48829,12 +48973,22 @@ function contextOverflowNotice(
 function stoppedNotice(
   name: string,
   detail?: AgentExitDetail,
-): { title: string; description?: string; cause: 'agent_stopped' } {
-  const description = detail ? formatExitReason(detail) : undefined
+): {
+  title: string
+  description?: string
+  cause: 'agent_stopped'
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'agent_stopped' }>
+} {
+  const described = detail ? describeExitReason(detail) : undefined
   return {
     title: t('notice.stopped.title', { agent: name }),
-    ...(description ? { description } : {}),
+    ...(described?.description ? { description: described.description } : {}),
     cause: 'agent_stopped',
+    noticeCopy: {
+      kind: 'agent_stopped',
+      agent: name,
+      ...(described?.exit ? { exit: described.exit } : {}),
+    },
   }
 }
 

@@ -1,6 +1,7 @@
 // What to tell the user when a turn over a model provider fails. Harnesses pass a provider's
 // refusal on as a status line with raw JSON, which says neither what is wrong nor what to do.
 
+import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { tYuyu } from '../i18n'
 
 export type ProviderFailure =
@@ -86,7 +87,12 @@ function ownWords(message: string): string {
 export function providerFailureNotice(
   message: string,
   provider: FailedProvider,
-): { kind: ProviderFailure; title: string; description: string } | null {
+): {
+  kind: ProviderFailure
+  title: string
+  description: string
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'provider_failure' }>
+} | null {
   const kind = providerFailureOf(message)
   if (!kind) return null
   const names = { provider: provider.name, model: provider.model }
@@ -97,11 +103,21 @@ export function providerFailureNotice(
       : kind === 'quota' || kind === 'key' || kind === 'denied'
         ? provider.keyUrl
         : undefined
-  const route =
-    kind === 'offline' && provider.hasRoutes ? tYuyu('turnFailure.offline.route', names) : ''
+  const hasRoutes = kind === 'offline' && Boolean(provider.hasRoutes)
+  const route = hasRoutes ? tYuyu('turnFailure.offline.route', names) : ''
+  const detail = ownWords(message)
   return {
     kind,
     title: tYuyu(`turnFailure.${kind}.title`, names),
-    description: [`${steps}${route}`, link, ownWords(message)].filter(Boolean).join('\n'),
+    description: [`${steps}${route}`, link, detail].filter(Boolean).join('\n'),
+    noticeCopy: {
+      kind: 'provider_failure',
+      failure: kind,
+      provider: provider.name,
+      model: provider.model,
+      ...(link ? { link } : {}),
+      ...(hasRoutes ? { hasRoutes: true } : {}),
+      ...(detail ? { detail } : {}),
+    },
   }
 }
