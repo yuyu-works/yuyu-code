@@ -436,13 +436,13 @@ export struct BotFigureCanvas {
     const gen = this.motionGen;
     if (next === 'float') {
       // Avatars side by side would otherwise float in step.
-      this.float(gen, Math.floor(Math.random() * 1200));
+      this.startFloat(gen, Math.floor(Math.random() * 1200));
     } else if (next === 'sway') {
-      this.sway(gen, 2.5);
+      this.startSway(gen, 2.5);
     } else if (next === 'hop') {
-      this.hop(gen);
+      this.startHop(gen);
     } else if (next === 'bounce') {
-      this.bounce(gen);
+      this.startBounce(gen);
     }
   }
 
@@ -450,7 +450,7 @@ export struct BotFigureCanvas {
     return this.alive && gen === this.motionGen;
   }
 
-  private float(gen: number, delay: number): void {
+  private startFloat(gen: number, delay: number): void {
     const ui = this.getUIContext();
     ui.animateTo({
       duration: 1800,
@@ -462,7 +462,7 @@ export struct BotFigureCanvas {
           duration: 1800,
           curve: Curve.EaseInOut,
           onFinish: (): void => {
-            if (this.moving(gen)) this.float(gen, 0);
+            if (this.moving(gen)) this.startFloat(gen, 0);
           },
         }, (): void => {
           this.lift = 0;
@@ -473,19 +473,19 @@ export struct BotFigureCanvas {
     });
   }
 
-  private sway(gen: number, to: number): void {
+  private startSway(gen: number, to: number): void {
     this.getUIContext().animateTo({
       duration: 550,
       curve: Curve.EaseInOut,
       onFinish: (): void => {
-        if (this.moving(gen)) this.sway(gen, -to);
+        if (this.moving(gen)) this.startSway(gen, -to);
       },
     }, (): void => {
       this.tilt = to;
     });
   }
 
-  private hop(gen: number): void {
+  private startHop(gen: number): void {
     const ui = this.getUIContext();
     ui.animateTo({
       duration: 180,
@@ -499,7 +499,7 @@ export struct BotFigureCanvas {
             if (!this.moving(gen)) return;
             this.hopTimer = setTimeout((): void => {
               this.hopTimer = -1;
-              if (this.moving(gen)) this.hop(gen);
+              if (this.moving(gen)) this.startHop(gen);
             }, 2420);
           },
         }, (): void => {
@@ -511,7 +511,7 @@ export struct BotFigureCanvas {
     });
   }
 
-  private bounce(gen: number): void {
+  private startBounce(gen: number): void {
     const ui = this.getUIContext();
     ui.animateTo({
       duration: 200,
