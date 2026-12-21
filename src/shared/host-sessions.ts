@@ -22,6 +22,8 @@ const METHODS: ReadonlySet<string> = new Set([
  */
 export function isOtherHostMethod(method: unknown): method is string {
   if (typeof method !== 'string') return false
+  // Team isolated execution controls and per-tool confirmations are strictly local desktop only.
+  if (method.startsWith('teamIsolation.')) return false
   if (
     method.startsWith('browser.') &&
     method !== 'browser.answerOrigin' &&

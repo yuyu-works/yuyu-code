@@ -350,6 +350,53 @@ export type {
   ProjectDeclaredMcpServer,
   ProjectMcpOverview,
 } from './project-mcp-view'
+import type {
+  TeamCheckSupportParams,
+  TeamExecutionManifest,
+  TeamExecutionSupport,
+  TeamIsolatedRunSnapshot,
+  TeamPreviewManifestParams,
+  TeamRevokeTarget,
+  TeamStartRunParams,
+  TeamToolConfirmationDecision,
+  TeamToolConfirmationRequest,
+  TeamWorktreeInspection,
+} from './team-isolation'
+export type {
+  TeamApprovedPromptInput,
+  TeamApprovedSkillInput,
+  TeamAuditAction,
+  TeamAuditEvent,
+  TeamCheckSupportParams,
+  TeamEffectivePermissions,
+  TeamExcludedPersonalState,
+  TeamExecutionManifest,
+  TeamExecutionSupport,
+  TeamExecutionUnsupportedCode,
+  TeamForbiddenCapability,
+  TeamIsolatedRunSnapshot,
+  TeamIsolatedRunStatus,
+  TeamManifestPrompt,
+  TeamManifestSkill,
+  TeamModelCredentialSource,
+  TeamModelDestinationInput,
+  TeamModelDestinationView,
+  TeamPermissionInputs,
+  TeamPermissionLevel,
+  TeamPermissionSource,
+  TeamPolicyLimits,
+  TeamPreviewManifestParams,
+  TeamProjectRole,
+  TeamRepoInstructionEntry,
+  TeamRevokeTarget,
+  TeamSandboxBackend,
+  TeamStartRunParams,
+  TeamTaskScope,
+  TeamToolConfirmationDecision,
+  TeamToolConfirmationOption,
+  TeamToolConfirmationRequest,
+  TeamWorktreeInspection,
+} from './team-isolation'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -4545,6 +4592,51 @@ export interface HostContract {
     }
     result: SessionProviderSwitchResult
   }
+  // Local-only isolated team execution boundary (Phase 1 verification and "Will Load" manifest).
+  'teamIsolation.checkSupport': {
+    params: TeamCheckSupportParams
+    result: TeamExecutionSupport
+  }
+  'teamIsolation.previewManifest': {
+    params: TeamPreviewManifestParams
+    result: TeamExecutionManifest
+  }
+  'teamIsolation.startRun': {
+    params: TeamStartRunParams
+    result: TeamIsolatedRunSnapshot
+  }
+  'teamIsolation.sendPrompt': {
+    params: { runId: string; text: string }
+    result: { ok: true }
+  }
+  'teamIsolation.getRun': {
+    params: { runId: string }
+    result: TeamIsolatedRunSnapshot | null
+  }
+  'teamIsolation.listRuns': {
+    params: void
+    result: TeamIsolatedRunSnapshot[]
+  }
+  'teamIsolation.answerToolConfirmation': {
+    params: { runId: string; requestId: string; decision: TeamToolConfirmationDecision }
+    result: TeamIsolatedRunSnapshot
+  }
+  'teamIsolation.emergencyStop': {
+    params: { runId: string; reason?: string }
+    result: TeamIsolatedRunSnapshot
+  }
+  'teamIsolation.revoke': {
+    params: { target: TeamRevokeTarget; reason?: string }
+    result: { revokedRunIds: string[]; verifiedDead: boolean }
+  }
+  'teamIsolation.inspectWorktree': {
+    params: { runId: string }
+    result: TeamWorktreeInspection
+  }
+  'teamIsolation.cleanupWorktree': {
+    params: { runId: string; confirmed: boolean }
+    result: { removed: boolean }
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -5227,6 +5319,17 @@ export const HOST_METHODS = [
   'agentProviders.import',
   'protocolBridge.ensure',
   'sessions.setProvider',
+  'teamIsolation.checkSupport',
+  'teamIsolation.previewManifest',
+  'teamIsolation.startRun',
+  'teamIsolation.sendPrompt',
+  'teamIsolation.getRun',
+  'teamIsolation.listRuns',
+  'teamIsolation.answerToolConfirmation',
+  'teamIsolation.emergencyStop',
+  'teamIsolation.revoke',
+  'teamIsolation.inspectWorktree',
+  'teamIsolation.cleanupWorktree',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -5396,6 +5499,14 @@ export type HostEvent =
       item?: AgentInboxItem
       removedId?: string
       allRead?: boolean
+    }
+  | { type: 'teamIsolation.changed'; run: TeamIsolatedRunSnapshot }
+  | { type: 'teamIsolation.confirmationAsked'; request: TeamToolConfirmationRequest }
+  | {
+      type: 'teamIsolation.confirmationSettled'
+      runId: string
+      requestId: string
+      outcome: 'allowed' | 'rejected' | 'timeout' | 'cancelled'
     }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
