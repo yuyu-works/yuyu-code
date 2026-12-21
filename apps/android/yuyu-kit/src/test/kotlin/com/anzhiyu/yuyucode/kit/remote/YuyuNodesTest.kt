@@ -9,7 +9,10 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -115,6 +118,7 @@ class YuyuNodesTest {
             initialTickRead.await()
             service.token()
             service.measureAll()
+            awaitAllMeasured(service)
         }
 
         suspend fun ids(): Set<String> = service.snapshot().regions.mapTo(HashSet()) { it.id }
@@ -132,6 +136,30 @@ class YuyuNodesTest {
     )
 
     private val sponsorsMessage = message("relay.sponsors", response.obj("sponsors")!!, listOf("s-1a2b3c4d", "s-5e6f7a8b"))
+
+    private suspend fun awaitAllMeasured(service: RelayRegionService) {
+        val ready = CompletableDeferred<Unit>()
+        coroutineScope {
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                service.changes().collect {
+                    val snap = service.snapshot()
+                    if (snap.regions.isNotEmpty() && snap.regions.all { it.origin in snap.roundTrips }) {
+                        ready.complete(Unit)
+                    }
+                }
+            }
+            try {
+                // Check after subscribing so no change emitted while measurements settle is missed.
+                val snap = service.snapshot()
+                if (snap.regions.isNotEmpty() && snap.regions.all { it.origin in snap.roundTrips }) {
+                    ready.complete(Unit)
+                }
+                ready.await()
+            } finally {
+                watcher.cancel()
+            }
+        }
+    }
 
     private fun withCloud(cloud: Cloud = Cloud(), test: suspend (Cloud) -> Unit) = runBlocking {
         try {
@@ -296,10 +324,15 @@ class YuyuNodesTest {
             fixture.beforeReply = { initialTickRead.complete(Unit) }
             service.setActive(true)
             service.setForeground(true)
-            withTimeout(10_000) { initialTickRead.await() }
-            fixture.beforeReply = {}
-            service.token()
-            service.measureAll()
+            withTimeout(10_000) {
+                initialTickRead.await()
+                fixture.beforeReply = {}
+                service.token()
+                service.measureAll()
+                // Background measure() spawned when the catalog changes can hold `measuring` while
+                // measureAll() skips those regions; wait until all visible RTTs are recorded.
+                awaitAllMeasured(service)
+            }
             service.hostRegions(HOST, message("relay.regions", fixture.response(), listOf("main")))
             val ids = listOf(fixture.id, fixture.secondId)
             service.hostSponsors(HOST, message("relay.sponsors", fixture.sponsors().toJson(), ids))
@@ -344,9 +377,12 @@ class YuyuNodesTest {
         val refreshTickRead = CompletableDeferred<Unit>()
         f.beforeReply = { refreshTickRead.complete(Unit) }
         f.service.setForeground(true)
-        withTimeout(10_000) { refreshTickRead.await() }
-        f.beforeReply = {}
-        f.service.measureAll()
+        withTimeout(10_000) {
+            refreshTickRead.await()
+            f.beforeReply = {}
+            f.service.measureAll()
+            awaitAllMeasured(f.service)
+        }
         f.service.hostSponsors(HOST, message("relay.sponsors", forwarded, listOf(f.id, f.secondId)))
         val expected = listOf(f.secondOrdinary, f.main, f.ordinary)
         assertEquals(expected, f.service.ranked(HOST)!!.map { it.origin })
