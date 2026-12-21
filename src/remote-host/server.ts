@@ -173,7 +173,13 @@ import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
-import { Outbox, type OutboxLimits, type OutboxTrace, type OutboxWriteTiming } from './outbox'
+import {
+  CONTROL_SIGNAL_TYPES,
+  Outbox,
+  type OutboxLimits,
+  type OutboxTrace,
+  type OutboxWriteTiming,
+} from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -3169,6 +3175,13 @@ class DeviceSession {
   private traceFor(value: unknown): OutboxTrace | undefined {
     if (typeof value !== 'object' || value === null) return undefined
     const msg = value as Record<string, unknown>
+    if (typeof msg.type === 'string' && CONTROL_SIGNAL_TYPES.has(msg.type)) {
+      return {
+        kind: 'control',
+        eventType: msg.type,
+        startedAt: this.now(),
+      }
+    }
     if (
       (msg.type === 'response' || msg.type === 'response.stream' || msg.type === 'error') &&
       typeof msg.id === 'number'
@@ -3216,6 +3229,17 @@ class DeviceSession {
     const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
+    if (trace.kind === 'control') {
+      logDeviceLiveUpdate(trace.eventType, {
+        device: this.device.id,
+        ms,
+        queueMs,
+        writeMs,
+        queuedBytes,
+        bytes,
+      })
+      return
+    }
     if (trace.kind === 'answer') {
       const hostMs = Math.max(0, Math.round(enqueuedAt - trace.startedAt))
       const payload = {

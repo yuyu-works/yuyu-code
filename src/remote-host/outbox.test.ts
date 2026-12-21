@@ -219,6 +219,39 @@ describe('Outbox 送达计时与前方队列字节统计', () => {
 })
 
 describe('Outbox 按字节流控与高优插队调度', () => {
+  it('在大 patch 占满普通窗口时仍立即发送控制信令并保持 P2P 顺序', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlight: 16,
+        inFlightBytes: 1024,
+        highPriorityReserveBytes: 512,
+        controlPriorityReserveBytes: 2048,
+        smallMessageBytes: 512,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
+    await outbox.push({
+      kind: 'json',
+      value: { type: 'response', id: 10, result: { data: 'x'.repeat(1200) } },
+    })
+    const signaling = [
+      { type: 'p2p.answer', id: 'attempt-1', sdp: 'answer' },
+      { type: 'p2p.candidate', id: 'attempt-1', candidate: 'candidate' },
+      { type: 'p2p.close', id: 'attempt-1', reason: 'timeout' },
+    ]
+    for (const value of signaling) await outbox.push({ kind: 'json', value })
+
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual(
+      signaling.map((value) => ({ kind: 'json', value })),
+    )
+  })
+
   it('按 inFlightBytes 限流，允许高优小消息越过排队大快照且严守同会话补丁不越过自身回答', async () => {
     const conn = fakeConnection(0)
     const outbox = new Outbox({
