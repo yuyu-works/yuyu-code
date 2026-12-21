@@ -176,7 +176,15 @@ export class AccountPairing {
       await handshake.readMessage(reply);
       const hash = handshake.handshakeHash;
       const channel = new EncryptedChannel(await handshake.split(), {
-        write: (frame: Uint8Array): Promise<void> => transport.send(frame),
+        write: async (frame: Uint8Array): Promise<void> => {
+          try {
+            await transport.send(frame);
+          } catch (error) {
+            throw error instanceof PairingTransportClosed
+              ? error
+              : new PairingTransportClosed(error instanceof Error ? error.message : String(error));
+          }
+        },
         message: (message: ChannelMessage): void => {
           // A computer that ends the request says why first, then closes the connection;
           // the reason is recorded as it decrypts so the close cannot race it away.

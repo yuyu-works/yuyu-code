@@ -1114,6 +1114,23 @@ test('a bare close before account confirmation reports void', async () => {
   assert.deepEqual(steps.at(-1), { kind: 'failed', failure: 'void' });
 });
 
+test('confirming on a disconnected transport reports incomplete pairing', async () => {
+  const fixture = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  fixture.deviceTransport.send = () => Promise.reject(new Error('Transport closed'));
+  await pairing.confirm(true);
+  await running;
+  assert.equal(steps.some((step) => step.kind === 'compare' && step.matched), false);
+  assert.deepEqual(steps.at(-1), { kind: 'failed', failure: 'confirmation_incomplete' });
+});
+
 test('rejecting the comparison or cancelling ends the pairing without a host', async () => {
   const fixture = await discoveryHostFixture();
   const steps = [];
