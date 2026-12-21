@@ -5,6 +5,7 @@
 // incoming pairing links, deep links, and NotificationKit action Wants into AppStorage.
 
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { accessibility } from '@kit.AccessibilityKit';
 import { display, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
@@ -35,6 +36,7 @@ export const PENDING_NOTIFICATION_ACTION_KEY = 'kettu_pending_notification_actio
 export const SYSTEM_DARK_MODE_KEY = 'kettu_system_dark_mode';
 export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
 export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
+export const SYSTEM_REDUCE_MOTION_KEY = 'kettu_system_reduce_motion';
 export const TOP_INSET_KEY = 'kettu_top_inset';
 export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
 export const NAV_INDICATOR_INSET_KEY = 'kettu_nav_indicator_inset';
@@ -72,6 +74,10 @@ export default class EntryAbility extends UIAbility {
   private deepLinkSeq: number = 0;
   private demoSeq: number = 0;
   private foldListenerRegistered: boolean = false;
+  private reduceMotionListenerRegistered: boolean = false;
+  private readonly onAnimationReduceChange = (enabled: boolean): void => {
+    AppStorage.setOrCreate<boolean>(SYSTEM_REDUCE_MOTION_KEY, enabled);
+  };
   private readonly onFoldStatusChange = (status: display.FoldStatus): void => {
     this.publishFoldStatus(status);
     if (this.mainWindow !== undefined) {
@@ -100,6 +106,7 @@ export default class EntryAbility extends UIAbility {
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     this.observeFoldStatus();
+    this.observeSystemReduceMotion();
     this.completeSignInFrom(want);
     this.syncColorMode(this.context.config);
     this.syncFontScale(this.context.config);
@@ -124,6 +131,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.syncNetwork();
+    this.syncSystemReduceMotion();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     inlineMathStore.retryRetainedFailures();
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
@@ -150,6 +158,14 @@ export default class EntryAbility extends UIAbility {
       }
       this.foldListenerRegistered = false;
     }
+    if (this.reduceMotionListenerRegistered) {
+      try {
+        accessibility.offAnimationReduceStateChange(this.onAnimationReduceChange);
+      } catch {
+        // Ignore teardown errors when the accessibility observer is unavailable.
+      }
+      this.reduceMotionListenerRegistered = false;
+    }
     this.mainWindow = undefined;
   }
 
@@ -160,6 +176,24 @@ export default class EntryAbility extends UIAbility {
     network.on('netLost', (): void => this.syncNetwork());
     network.on('netCapabilitiesChange', (): void => this.syncNetwork());
     network.register((): void => this.syncNetwork());
+  }
+
+  private observeSystemReduceMotion(): void {
+    this.syncSystemReduceMotion();
+    try {
+      accessibility.onAnimationReduceStateChange(this.onAnimationReduceChange);
+      this.reduceMotionListenerRegistered = true;
+    } catch {
+      // Ignore on systems where animation-reduce change subscription is unavailable.
+    }
+  }
+
+  private syncSystemReduceMotion(): void {
+    try {
+      AppStorage.setOrCreate<boolean>(SYSTEM_REDUCE_MOTION_KEY, accessibility.isAnimationReduceEnabledSync());
+    } catch {
+      AppStorage.setOrCreate<boolean>(SYSTEM_REDUCE_MOTION_KEY, false);
+    }
   }
 
   private observeFoldStatus(): void {

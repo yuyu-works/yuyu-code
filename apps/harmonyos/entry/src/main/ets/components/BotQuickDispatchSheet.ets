@@ -406,6 +406,7 @@ export struct BotQuickDispatchSheet {
           customImageUrl: this.store.botAvatars[`${this.hostId}/${this.liveBot().id}`] ?? '',
           palette: this.palette,
           isDark: this.isDark,
+          interactive: true,
           reduceMotion: this.store.reduceMotion,
         });
 

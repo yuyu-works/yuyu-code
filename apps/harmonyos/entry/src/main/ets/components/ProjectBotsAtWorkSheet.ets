@@ -97,6 +97,7 @@ export struct ProjectBotsAtWorkSheet {
                       customImageUrl: this.store.botAvatars[`${this.resolveHomeHostId(s)}/${this.resolveBot(s)!.id}`] ?? '',
                       palette: this.palette,
                       isDark: this.isDark,
+                      listItem: true,
                       reduceMotion: this.store.reduceMotion,
                     });
                   } else {

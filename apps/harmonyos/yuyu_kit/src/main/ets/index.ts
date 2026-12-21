@@ -3,6 +3,7 @@
 export * from './yuyu/YuyuBrand';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
+export * from './yuyu/BotAvatarMotion';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';

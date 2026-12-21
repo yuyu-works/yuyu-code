@@ -198,7 +198,9 @@ export struct HomeBotsStrip {
           customImageUrl: this.botAvatarUrl(bot),
           palette: this.palette,
           isDark: this.isDark,
+          listItem: true,
           reduceMotion: this.store.reduceMotion,
+          ownerTab: 0,
         })
           .opacity(this.botDimmed(bot) ? 0.45 : 1);
 
