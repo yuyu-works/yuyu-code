@@ -9,8 +9,12 @@ import SwiftUI
 @MainActor
 final class TabletWorkbenchState {
   var isOpen = false
-  /// Whether Column 3 is currently docked beside Column 2 (wide landscape) rather than floating.
-  var isDocked = false
+  /// True when `SplitMain` is wide enough (`>= 820 pt`) to dock Column 3 beside Column 2.
+  private(set) var canDock = false
+  /// Whether Column 3 is currently docked beside Column 2 rather than presented as a floating card.
+  /// Computed synchronously from `canDock && isOpen` so detail-pane toolbars never suffer a
+  /// second-frame invalidation from a deferred `.onChange` mutation.
+  var isDocked: Bool { canDock && isOpen }
   /// The tool page open inside Column 3 (`nil` shows the Workbench grid).
   var selectedPanel: WorkbenchPanel? = nil
   /// Active Bot panel tab when viewing a Bot in Column 2.
@@ -18,10 +22,17 @@ final class TabletWorkbenchState {
   /// Active Inbox item displayed in Column 3 when Inbox is open in Column 2.
   var overviewDetail: InboxDetailRoute? = nil
 
+  func setCanDock(_ next: Bool) {
+    if canDock != next { canDock = next }
+  }
+
   func toggle() {
-    withAnimation(.snappy(duration: 0.24)) {
-      isOpen.toggle()
-    }
+    let transition = TabletWorkbenchPanelMachine.toggle(
+      isOpen: isOpen,
+      selectedPanel: selectedPanel,
+      canDock: canDock
+    )
+    apply(transition, duration: 0.22)
   }
 
   /// What the example does in place of opening a panel, none of which it has.
@@ -29,10 +40,13 @@ final class TabletWorkbenchState {
 
   func open(_ panel: WorkbenchPanel? = nil) {
     if panel != nil, let turnDown { return turnDown() }
-    withAnimation(.snappy(duration: 0.24)) {
-      selectedPanel = panel
-      isOpen = true
-    }
+    let transition = TabletWorkbenchPanelMachine.open(
+      currentOpen: isOpen,
+      currentPanel: selectedPanel,
+      targetPanel: panel,
+      canDock: canDock
+    )
+    apply(transition, duration: 0.22)
   }
 
   func open(_ panel: SessionPanel) {
@@ -40,24 +54,91 @@ final class TabletWorkbenchState {
   }
 
   func close() {
-    withAnimation(.snappy(duration: 0.22)) {
-      isOpen = false
-    }
+    let transition = TabletWorkbenchPanelMachine.close(
+      isOpen: isOpen,
+      selectedPanel: selectedPanel,
+      canDock: canDock
+    )
+    apply(transition, duration: 0.22)
   }
 
   func backToGrid() {
-    withAnimation(.snappy(duration: 0.2)) {
-      selectedPanel = nil
+    let transition = TabletWorkbenchPanelMachine.backToGrid(
+      isOpen: isOpen,
+      currentPanel: selectedPanel
+    )
+    apply(transition, duration: 0.2)
+  }
+
+  func openOverviewDetail(_ route: InboxDetailRoute) {
+    let openChanged = !isOpen
+    let detailChanged = overviewDetail != route
+    guard openChanged || detailChanged else { return }
+    let animate = openChanged && !canDock
+    perform(animated: animate, duration: 0.22) {
+      if detailChanged { overviewDetail = route }
+      if openChanged { isOpen = true }
+    }
+  }
+
+  func dismissForSidebar() {
+    if isOpen { isOpen = false }
+    if overviewDetail != nil { overviewDetail = nil }
+  }
+
+  func resetForContextChange(isOverview: Bool) {
+    if selectedPanel != nil { selectedPanel = nil }
+    if !isOverview && overviewDetail != nil { overviewDetail = nil }
+  }
+
+  private func apply(_ transition: TabletWorkbenchPanelMachine.Transition<WorkbenchPanel>, duration: Double) {
+    guard transition.changed else { return }
+    perform(animated: transition.animate, duration: duration) {
+      if selectedPanel != transition.selectedPanel {
+        selectedPanel = transition.selectedPanel
+      }
+      if isOpen != transition.isOpen {
+        isOpen = transition.isOpen
+      }
+    }
+  }
+
+  private func perform(animated: Bool, duration: Double, _ updates: () -> Void) {
+    if animated {
+      withAnimation(.snappy(duration: duration), updates)
+    } else {
+      updates()
     }
   }
 }
 
-/// Value-type action wrapper for selecting an Inbox item into iPad Column 3 without storing a raw closure in `@Entry`.
-struct TabletInboxSelectAction {
-  let select: @MainActor (InboxDetailRoute) -> Void
+/// Reference-backed action wrapper for selecting an Inbox item into iPad Column 3 without
+/// allocating fresh closures into the SwiftUI environment on every `SplitMain` render.
+@MainActor
+final class TabletInboxSelectAction {
+  var select: ((InboxDetailRoute) -> Void)?
 
-  @MainActor func callAsFunction(_ route: InboxDetailRoute) {
-    select(route)
+  init(select: ((InboxDetailRoute) -> Void)? = nil) {
+    self.select = select
+  }
+
+  func callAsFunction(_ route: InboxDetailRoute) {
+    select?(route)
+  }
+}
+
+/// Reference-backed Workbench grid builder injected once via the environment so `MainView` renders
+/// never invalidate descendants with newly allocated closures.
+@MainActor
+final class TabletWorkbenchGridBuilder {
+  let build: (SessionModel, @escaping (WorkbenchPanel) -> Void) -> AnyView
+
+  init(_ build: @escaping (SessionModel, @escaping (WorkbenchPanel) -> Void) -> AnyView) {
+    self.build = build
+  }
+
+  func callAsFunction(_ session: SessionModel, _ onSelect: @escaping (WorkbenchPanel) -> Void) -> AnyView {
+    build(session, onSelect)
   }
 }
 
@@ -67,7 +148,7 @@ extension EnvironmentValues {
 
   /// Optional custom Workbench grid builder hook for Workstream 3 (`w3-session-workbench`).
   /// When provided, `TabletWorkbenchColumn` renders this builder whenever `selectedPanel == nil`.
-  @Entry var tabletWorkbenchGridBuilder: ((SessionModel, @escaping (WorkbenchPanel) -> Void) -> AnyView)? = nil
+  @Entry var tabletWorkbenchGridBuilder: TabletWorkbenchGridBuilder? = nil
 
   /// Hook injected on iPad when Inbox is open in Column 2 so tapping an inbox row displays
   /// `InboxDetailPage` side-by-side in Column 3 instead of pushing over the list.
@@ -76,7 +157,7 @@ extension EnvironmentValues {
 
 /// Convenience host modifier for Workstream 3 to plug its hi-fi Workbench grid into iPad Column 3.
 struct TabletWorkbenchHost<Content: View>: View {
-  let gridBuilder: (SessionModel, @escaping (WorkbenchPanel) -> Void) -> AnyView
+  let gridBuilder: TabletWorkbenchGridBuilder
   @ViewBuilder let content: () -> Content
 
   var body: some View {

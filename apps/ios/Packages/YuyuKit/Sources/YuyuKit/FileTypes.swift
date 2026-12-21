@@ -91,14 +91,29 @@ public struct MediaFile: Codable, Hashable, Sendable {
   /// Pixels, when the header holds them.
   public var width: Int?
   public var height: Int?
+  /// Last modified time on disk (ms), when reported by the host.
+  public var mtimeMs: Double?
+  /// Opaque content/stat fingerprint reported by the host that changes when overwritten in place.
+  public var version: String?
 
-  public init(name: String, kind: MediaKind, mimeType: String, size: Int, width: Int? = nil, height: Int? = nil) {
+  public init(
+    name: String,
+    kind: MediaKind,
+    mimeType: String,
+    size: Int,
+    width: Int? = nil,
+    height: Int? = nil,
+    mtimeMs: Double? = nil,
+    version: String? = nil
+  ) {
     self.name = name
     self.kind = kind
     self.mimeType = mimeType
     self.size = size
     self.width = width
     self.height = height
+    self.mtimeMs = mtimeMs
+    self.version = version
   }
 }
 

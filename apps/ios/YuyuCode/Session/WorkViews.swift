@@ -253,13 +253,28 @@ private struct Thumb: View {
   let item: MediaItem
   let model: SessionModel
   @State private var image: UIImage?
+  @State private var loadedSource: MediaItem.Source?
+  @State private var loadedScale: CGFloat?
+  @State private var loadedRevision: UInt64?
+  @State private var refreshGeneration: UInt64 = 0
   @Environment(\.displayScale) private var scale
   private static let size = CGSize(width: 38, height: 26)
+
+  private struct LoadKey: Equatable {
+    let id: MediaItem.Source
+    let scale: CGFloat
+    let refreshGeneration: UInt64
+  }
+
+  private var fileMediaGeneration: UInt64 {
+    item.isMutableFile ? model.mediaGeneration : 0
+  }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
     // One decoded before, as for a row drawn again, shows at once.
-    let shown = image ?? MediaLoading.keptThumbnail(item, host: model.host, filling: Self.size, scale: scale)
+    let currentImage = (loadedSource == item.source && loadedScale == scale) ? image : nil
+    let shown = currentImage ?? MediaLoading.keptThumbnail(item, host: model.host, filling: Self.size, scale: scale)
     Group {
       if shown != nil || item.kind == .video {
         Button {
@@ -287,14 +302,64 @@ private struct Thumb: View {
         Color.clear.frame(width: 0, height: 0)
       }
     }
-    .task(id: item.id) {
-      guard item.kind != .video, image == nil else { return }
-      if let kept = MediaLoading.keptThumbnail(item, host: model.host, filling: Self.size, scale: scale) {
-        image = kept
+    .task(id: LoadKey(id: item.id, scale: scale, refreshGeneration: refreshGeneration)) {
+      guard item.kind != .video else { return }
+      let sameTarget = loadedSource == item.source && loadedScale == scale
+      if !sameTarget {
+        image = nil
+        loadedSource = nil
+        loadedScale = nil
+        loadedRevision = nil
+      }
+      if let kept = MediaLoading.keptThumbnailPayload(item, host: model.host, filling: Self.size, scale: scale) {
+        if image == nil || loadedRevision != kept.revision {
+          image = kept.thumbnail
+          loadedSource = item.source
+          loadedScale = scale
+          loadedRevision = kept.revision
+        }
+        if !MediaLoading.needsRevalidation(item, host: model.host) {
+          return
+        }
+      } else if image != nil && !item.isMutableFile {
         return
       }
-      let loaded = try? await MediaLoading.thumbnail(item, host: model.host, filling: Self.size, scale: scale)
-      withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+      do {
+        let loaded = try await MediaLoading.thumbnailPayload(item, host: model.host, filling: Self.size, scale: scale)
+        guard !Task.isCancelled else { return }
+        if image == nil {
+          withAnimation(.easeOut(duration: 0.2)) { image = loaded.thumbnail }
+        } else if loadedRevision != loaded.revision {
+          image = loaded.thumbnail
+        }
+        loadedSource = item.source
+        loadedScale = scale
+        loadedRevision = loaded.revision
+      } catch is CancellationError {
+      } catch let failure as MediaFailure {
+        switch failure {
+        case .notFound, .forbidden, .notMedia:
+          guard !Task.isCancelled else { return }
+          image = nil
+          loadedSource = nil
+          loadedScale = nil
+          loadedRevision = nil
+        case .tooLarge, .unreadable, .unsupported:
+          break
+        }
+      } catch {
+      }
+    }
+    .onChange(of: fileMediaGeneration) { _, _ in
+      guard item.isMutableFile else { return }
+      refreshGeneration &+= 1
+    }
+    .onReceive(NotificationCenter.default.publisher(for: MediaLoading.didChangeFileNotification)) { notification in
+      guard item.isMutableFile,
+        let changedKey = MediaLoading.changedCacheKey(from: notification),
+        changedKey == item.cacheKey(hostId: model.host.id)
+      else { return }
+      refreshGeneration &+= 1
     }
   }
 }
