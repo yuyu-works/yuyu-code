@@ -302,8 +302,10 @@ import Testing
     }
     #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo"}"#) == (.geo, .none))
     #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo","outfit":"crown"}"#) == (.geo, .crown))
-    #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"crown"}"#) == (.blob, .none))
-    #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"robot","outfit":"cape"}"#) == (.geo, .none))
+    #expect(
+      try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"crown"}"#) == (.blob, .none))
+    #expect(
+      try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"robot","outfit":"cape"}"#) == (.geo, .none))
     #expect(try look(#"{"kind":"monogram","text":"PR","palette":"indigo"}"#) == (.geo, .none))
   }
 
