@@ -11,6 +11,8 @@ import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.StopReason
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
@@ -50,6 +52,35 @@ class NoticeCardLogicTest {
             cause = cause,
         ),
     )
+
+    @Test
+    fun `a cleaned up worktree keeps Retry only while the host can make it again (#418)`() {
+        val work = SessionSummary(
+            id = "w", agentId = "codex", projectPath = "/p", status = SessionStatus.CLOSED,
+            origin = SessionOrigin.BOT_WORK, canRetryBotWorkWithAgent = true,
+            lastTurn = LastTurn(LastTurn.Reason.FAILED, 1.0),
+        )
+        val cleaned = SessionWorktree(
+            path = "/tmp/wt/bot", branch = "kettu/bot", base = "main", baseOid = "", state = "gone",
+        )
+        fun actions(origin: SessionOrigin, cause: String, worktree: SessionWorktree) = resolveNoticeCardActionsMap(
+            entries = listOf(user("u"), notice("n", cause = cause)),
+            hasOlder = false, status = SessionStatus.CLOSED, origin = origin, isOnline = true,
+            botWorkRetry = work.takeIf { origin == SessionOrigin.BOT_WORK }, worktree = worktree,
+        )
+        // A clean worktree removed with its branch is made again from the default branch on Retry.
+        val kept = actions(SessionOrigin.BOT_WORK, NoticeCauses.TURN_FAILED, cleaned).getValue("n")
+        assertEquals(NoticePrimaryAction.RETRY, kept.primaryAction)
+        assertTrue(kept.allowAgentSwitch)
+        // The host never makes one again from a record it could not read, so nothing could run.
+        val unreadable = cleaned.copy(path = "", branch = "")
+        assertTrue(unreadable.isUnreadable)
+        assertFalse(cleaned.isUnreadable)
+        val none = emptyMap<String, NoticeCardActions>()
+        assertEquals(none, actions(SessionOrigin.BOT_WORK, NoticeCauses.TURN_FAILED, unreadable))
+        assertEquals(none, actions(SessionOrigin.USER, NoticeCauses.TURN_FAILED, unreadable))
+        assertEquals(none, actions(SessionOrigin.USER, NoticeCauses.AGENT_STOPPED, unreadable))
+    }
 
     @Test
     fun `only the current marked account or model failure offers an inline switch`() {

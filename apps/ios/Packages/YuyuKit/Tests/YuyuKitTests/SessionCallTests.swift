@@ -425,6 +425,35 @@ private let session: JSONObject = [
     #expect(thread.botWorkFailure(work) == nil)
   }
 
+  /// #418: Retry stays while the host can make the worktree again.
+  @Test func botWorkOffersNoRetryOnceItsWorktreeCannotBeMadeAgain() throws {
+    var json = summary
+    json["origin"] = "bot_work"
+    json["canRetryBotWorkWithAgent"] = true
+    json["lastTurn"] = ["reason": "failed", "endedAt": 10]
+    let base = json
+    func work(path: String, branch: String) throws -> SessionSummary {
+      var json = base
+      json["worktree"] = [
+        "path": .string(path), "branch": .string(branch), "base": "main", "baseOid": "", "state": "gone",
+      ]
+      return try JSONValue.object(json).decode()
+    }
+    let error: JSONObject = [
+      "kind": "notice", "id": "n", "severity": "error", "title": "Failed", "cause": "turn_failed",
+    ]
+    let failed = try workThread("closed", [error])
+    // A clean worktree removed with its branch is made again from the default branch on Retry.
+    let cleaned = try work(path: "/tmp/wt/bot", branch: "kettu/bot")
+    #expect(cleaned.worktree?.isUnreadable == false)
+    #expect(failed.botWorkFailure(cleaned) == .notice("n"))
+    // The host never makes one again from a record it could not read.
+    let unreadable = try work(path: "", branch: "")
+    #expect(unreadable.worktree?.isUnreadable == true)
+    #expect(failed.botWorkFailure(unreadable) == nil)
+    #expect(try workThread("failed").botWorkFailure(unreadable) == nil)
+  }
+
   @Test func botWorkRetryRequiresAnImmediatelyUsableRoute() throws {
     var json: JSONObject = ["id": "other", "name": "Work", "state": "ready", "limits": []]
     var agent: AgentStatus = try JSONValue.object(json).decode()

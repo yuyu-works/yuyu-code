@@ -792,9 +792,12 @@ struct NoticeCard: View {
   @State private var copied = false
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
-  /// to the usage page.
+  /// to the usage page. Not once the worktree's record is unreadable: the host never runs the
+  /// session again then.
   private var endsLastTurn: Bool {
-    guard entry.cause != nil || entry.severity == .error, model.entries.last?.id == entry.id else {
+    guard entry.cause != nil || entry.severity == .error, model.entries.last?.id == entry.id,
+      model.summary?.worktree?.isUnreadable != true
+    else {
       return false
     }
     return model.status?.isRunning == false && model.host.state.isConnected
@@ -810,7 +813,7 @@ struct NoticeCard: View {
   /// The agent's exit can be picked up while it ends the latest turn and the session is free.
   private var resumable: Bool {
     guard agentStopped, model.origin == .user, model.status == .ready || model.status == .closed,
-      model.host.state.isConnected,
+      model.host.state.isConnected, model.summary?.worktree?.isUnreadable != true,
       let at = model.entries.firstIndex(where: { $0.id == entry.id })
     else { return false }
     return !model.entries[(at + 1)...].contains { if case .user = $0 { true } else { false } }

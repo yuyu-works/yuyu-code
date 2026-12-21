@@ -3671,6 +3671,17 @@
           }
         }
       }
+    },
+    "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个会话的工作树和分支已被删除。重试会在新工作树里重新执行这项任务。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

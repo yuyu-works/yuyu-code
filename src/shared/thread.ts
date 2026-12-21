@@ -26,6 +26,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -3469,9 +3470,12 @@ export const EMPTY_RETRY_CONTENT: readonly UserContent[] = []
 export function failedTurnRetryContent(
   replica: { state: ThreadState | null; older: number | null } | undefined,
   entryId: string,
+  worktree?: Pick<SessionWorktree, 'state' | 'path' | 'branch'>,
 ): readonly UserContent[] | null {
   const state = replica?.state
   if (!state || state.session.origin === 'subagent') return null
+  // The host never makes a worktree again from a record it could not read: Retry would only fail.
+  if (worktree?.state === 'gone' && isWorktreeUnreadable(worktree)) return null
   const { status } = state.session
   // 优先检查状态，避免流式输出期间扫描整条线程。
   if (status !== 'ready' && status !== 'closed') return null

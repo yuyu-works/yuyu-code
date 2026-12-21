@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 
 /** Machine-readable `NoticeEntry.cause` values from Kettu's thread protocol. */
@@ -138,6 +139,7 @@ internal fun formatNoticeCopyText(entry: NoticeEntry): String =
  *   `out_of_credit`).
  * - `agent_stopped` and `update_resume_blocked` offer Resume on top-level `user` sessions while
  *   still in the latest turn.
+ * - Nothing once the worktree's record is unreadable: the host never runs the session again then.
  */
 internal fun resolveNoticeCardActionsMap(
     entries: List<ThreadEntry>,
@@ -148,8 +150,10 @@ internal fun resolveNoticeCardActionsMap(
     isArchived: Boolean = false,
     botWorkRetry: SessionSummary? = null,
     lastTurn: LastTurn? = null,
+    worktree: SessionWorktree? = null,
 ): Map<String, NoticeCardActions> {
     if (!isOnline || isArchived || origin == SessionOrigin.SUBAGENT) return emptyMap()
+    if (worktree?.isUnreadable == true) return emptyMap()
     val canSwitch = origin == SessionOrigin.BOT_WORK && botWorkRetry?.canRetryBotWorkWithAgent == true
     val failedStop = canSwitch &&
         (botWorkRetry?.endedReason == LastTurn.Reason.FAILED || botWorkRetry?.endedReason == LastTurn.Reason.LIMIT)

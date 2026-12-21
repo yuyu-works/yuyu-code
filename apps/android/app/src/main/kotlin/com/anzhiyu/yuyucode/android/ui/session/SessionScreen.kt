@@ -414,6 +414,7 @@ fun SessionScreen(
         sessionOrigin,
         isOnline,
         isArchived,
+        summary?.worktree,
     ) {
         resolveNoticeCardActionsMap(
             entries = displayEntries,
@@ -424,6 +425,7 @@ fun SessionScreen(
             origin = sessionOrigin,
             isOnline = isOnline,
             isArchived = isArchived,
+            worktree = summary?.worktree,
         )
     }
     val retryNoticeId = noticeActionsById.entries.firstOrNull { it.value.allowAgentSwitch }?.key
