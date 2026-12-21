@@ -216,20 +216,24 @@ struct AccountAvatar: View {
   var pending = false
 
   @Environment(AppModel.self) private var app: AppModel?
+  @Environment(\.displayScale) private var displayScale
 
   private var cacheKey: AvatarKey? {
-    guard let url else { return nil }
-    if let accountId {
-      return .account(id: accountId, url: url)
-    }
-    if !remote, let profile = app?.account.account?.profile, profile.avatarURL == url {
-      return .account(id: profile.id, url: url)
-    }
-    return .remote(url)
+    let profile = app?.account.account?.profile
+    return AvatarKey.resolve(
+      url: url,
+      accountId: accountId,
+      signedInAccountId: profile?.id,
+      signedInAvatarURL: profile?.avatarURL,
+      remote: remote)
+  }
+
+  private var maxPixelSize: Int {
+    AvatarImageDecoder.targetPixelSize(displayPoints: size, displayScale: displayScale)
   }
 
   var body: some View {
-    AvatarPicture(key: cacheKey, pending: pending, shape: Circle()) {
+    AvatarPicture(key: cacheKey, pending: pending, maxPixelSize: maxPixelSize, shape: Circle()) {
       initial
     }
     .frame(width: size, height: size)

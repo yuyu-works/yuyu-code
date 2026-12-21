@@ -102,6 +102,7 @@ struct SwarmMemberMark: View {
 struct SwarmYouMark: View {
   var size: CGFloat = 16
   @Environment(AppModel.self) private var app
+  @Environment(\.displayScale) private var displayScale
 
   var body: some View {
     let profile = app.account.account?.profile
@@ -112,8 +113,9 @@ struct SwarmYouMark: View {
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .first
       .map { String($0).uppercased() }
+    let maxPixelSize = AvatarImageDecoder.targetPixelSize(displayPoints: size, displayScale: displayScale)
 
-    AvatarPicture(key: key, shape: Circle()) {
+    AvatarPicture(key: key, maxPixelSize: maxPixelSize, shape: Circle()) {
       Circle()
         .fill(Palette.control)
         .overlay {

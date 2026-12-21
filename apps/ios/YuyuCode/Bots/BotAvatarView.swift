@@ -22,6 +22,8 @@ struct BotAvatarView: View {
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
 
+  @Environment(\.displayScale) private var displayScale
+
   private var cornerRadius: CGFloat { size * 0.265 }
 
   var body: some View {
@@ -51,7 +53,8 @@ struct BotAvatarView: View {
 
   private var imageKey: AvatarKey? {
     guard case .image(let file, _) = avatar, let host, let botId, !file.isEmpty else { return nil }
-    return .bot(hostId: host.id, botId: botId, file: file)
+    let version = AvatarKey.botVersion(updatedAt: host.bot(botId)?.updatedAt)
+    return .bot(hostId: host.id, botId: botId, file: file, version: version)
   }
 
   @ViewBuilder private func content(shape: RoundedRectangle) -> some View {
@@ -73,16 +76,23 @@ struct BotAvatarView: View {
     case .monogram(let text, let palette):
       monogramTile(text: text, palette: palette)
     case .image(_, let crop):
-      AvatarPicture(key: imageKey, canLoad: host?.state.isConnected ?? false, shape: shape, loader: botLoader()) {
-        uiImage in
-        let scale = max(1.0, min(4.0, crop?.scale ?? 1.0))
+      let cropScale = max(1.0, min(4.0, crop?.scale ?? 1.0))
+      let maxPixelSize = AvatarImageDecoder.targetPixelSize(
+        displayPoints: size, displayScale: displayScale, cropScale: cropScale)
+      AvatarPicture(
+        key: imageKey,
+        canLoad: host?.state.isConnected ?? false,
+        maxPixelSize: maxPixelSize,
+        shape: shape,
+        loader: botLoader()
+      ) { uiImage in
         let offsetX = (crop?.x ?? 0) * size
         let offsetY = (crop?.y ?? 0) * size
         Image(uiImage: uiImage)
           .resizable()
           .interpolation(.high)
           .scaledToFill()
-          .scaleEffect(scale)
+          .scaleEffect(cropScale)
           .offset(x: offsetX, y: offsetY)
       } fallback: {
         monogramTile(text: fallbackInitials, palette: .slate)

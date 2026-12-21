@@ -4,9 +4,10 @@ import YuyuKit
 
 /// Shared in-memory and on-disk avatar cache for SwiftUI views.
 ///
-/// Reads are synchronous so any avatar previously loaded in this session or persisted on disk
-/// renders on the first frame without a placeholder or fallback flash. Per-key observation ensures
-/// only views displaying a given avatar redraw when its fetch settles.
+/// `phase(for:)` is a pure in-memory read so previously loaded avatars draw synchronously on the
+/// first frame without touching disk or decoding on the main thread. Disk hydration, ImageIO
+/// downsampling to display size, and disk writes all run off the main thread, and decoded bitmaps
+/// are purged on system memory warnings.
 @MainActor
 final class AvatarImageStore {
   static let shared = AvatarImageStore()
@@ -16,25 +17,56 @@ final class AvatarImageStore {
   private let cache: AvatarCache<UIImage>
   private let session: URLSession
   private let revisions = ObservedByKey<AvatarKey, Int>()
+  private let invalidations = ObservedByKey<AvatarKey, Int>()
+  private let trimEpoch = ObservedValue<Int>()
   private let gitURLCache = GitAvatarURLCache()
   private let gitRevisions = ObservedByKey<GitAuthorKey, Int>()
+  private var memoryWarningObserver: (any NSObjectProtocol)?
 
   private init() {
     self.session = AvatarCache<UIImage>.makeEphemeralSession()
     self.cache = AvatarCache<UIImage>(
       folder: Self.folder,
-      decode: { UIImage(data: $0) })
+      decode: { data, maxPixelSize in
+        AvatarImageDecoder.decodeThumbnail(from: data, maxPixelSize: maxPixelSize).map { UIImage(cgImage: $0) }
+      })
+    self.memoryWarningObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.trimMemory()
+      }
+    }
   }
 
-  /// Synchronously returns the display phase for `key` and subscribes the calling view to updates
-  /// for that key alone.
+  /// Synchronously returns the in-memory display phase for `key` and subscribes the calling view
+  /// to updates for that key alone.
   func phase(for key: AvatarKey) -> AvatarPhase<UIImage> {
     _ = revisions[key]
     return cache.phase(for: key)
   }
 
-  /// Loads or revalidates a remote avatar URL (`.account` or `.remote`) when needed.
-  func loadRemote(for key: AvatarKey) async {
+  /// Monotonic token observed by `AvatarPicture`'s `.task(id:)` so explicit invalidations or a
+  /// memory-warning purge trigger re-hydration even when `key` stays unchanged.
+  func reloadToken(for key: AvatarKey) -> Int {
+    (invalidations[key] ?? 0) &+ (trimEpoch.value ?? 0)
+  }
+
+  /// Whether `key` already has a fresh decoded thumbnail in memory.
+  func hasFreshMemoryImage(for key: AvatarKey) -> Bool {
+    cache.hasFreshMemoryImage(for: key)
+  }
+
+  /// Releases decoded thumbnails from memory on a system memory warning while retaining disk files.
+  func trimMemory() {
+    cache.clearMemory()
+    trimEpoch.value = (trimEpoch.value ?? 0) &+ 1
+  }
+
+  /// Loads or revalidates a remote avatar URL (`.account` or `.remote`) off the main thread.
+  func loadRemote(for key: AvatarKey, maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize) async {
     let url: URL
     switch key {
     case .account(_, let remoteURL), .remote(let remoteURL):
@@ -42,56 +74,91 @@ final class AvatarImageStore {
     case .bot:
       return
     }
-    guard cache.needsLoad(for: key) else { return }
+    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize) else { return }
     let session = self.session
-    _ = await cache.load(for: key) {
+    _ = await cache.load(
+      for: key,
+      maxPixelSize: maxPixelSize,
+      onUpdate: { [weak self] in
+        Task { @MainActor in self?.bump(key) }
+      }
+    ) {
       await AvatarCache<UIImage>.fetchRemote(url: url, session: session)
     }
     bump(key)
   }
 
-  /// Loads or revalidates a custom Bot photo via its host RPC loader when needed.
-  func loadCustom(for key: AvatarKey, fetch: @escaping @Sendable () async -> AvatarFetchResult) async {
-    guard cache.needsLoad(for: key) else { return }
-    _ = await cache.load(for: key, fetch: fetch)
+  /// Loads or revalidates a custom Bot photo via its host RPC loader off the main thread.
+  func loadCustom(
+    for key: AvatarKey,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    fetch: @escaping @Sendable () async -> AvatarFetchResult
+  ) async {
+    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize) else { return }
+    _ = await cache.load(
+      for: key,
+      maxPixelSize: maxPixelSize,
+      onUpdate: { [weak self] in
+        Task { @MainActor in self?.bump(key) }
+      },
+      fetch: fetch)
     bump(key)
   }
 
-  /// Warms the signed-in account's avatar in the background so screens that open later already hit
-  /// memory on their first frame.
+  /// Warms the signed-in account's avatar in the background (hydrating from disk first when
+  /// present) so screens that open later already hit memory on their first frame.
   func prefetch(accountId: String, url: URL) {
     let key = AvatarKey.account(id: accountId, url: url)
     guard cache.needsLoad(for: key) else { return }
     Task { await loadRemote(for: key) }
   }
 
-  /// Synchronously populates the cache from local image bytes (for example right after uploading a
-  /// Bot photo) and notifies observers of `key`.
-  func store(_ data: Data, for key: AvatarKey) {
-    if cache.store(data, for: key) != nil {
+  /// Decodes raw bytes off the main thread, stores the thumbnail in memory, writes original bytes
+  /// to disk asynchronously, and notifies observers of `key`.
+  func store(
+    _ data: Data,
+    for key: AvatarKey,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize
+  ) async {
+    if await cache.store(data, for: key, maxPixelSize: maxPixelSize) != nil {
       bump(key)
     }
   }
 
-  /// Evicts one cached avatar key and notifies any view observing it.
+  /// Evicts one cached avatar key and triggers mounted views to re-evaluate.
   func forget(_ key: AvatarKey) {
     cache.forget(key)
-    bump(key)
+    markInvalidated(key)
   }
 
-  /// Evicts all cached avatars (memory + disk) and cancels in-flight loads for `accountId`.
+  /// Evicts all cached avatars (memory + disk) for `accountId` AND shared `.remote` (`r-*`) entries
+  /// and clears resolved GitHub author URLs so signing out or switching accounts leaves nothing behind.
   func forgetAccount(_ accountId: String) {
     let affected = cache.forgetAccount(accountId)
     for key in affected {
-      bump(key)
+      markInvalidated(key)
+    }
+    let clearedGit = gitURLCache.clear()
+    for key in clearedGit {
+      gitRevisions[key] = (gitRevisions[key] ?? 0) &+ 1
     }
   }
 
-  /// Evicts all cached photos for a Bot across filename versions.
+  /// Evicts all cached photos for a Bot across filename and timestamp versions.
   func forgetBot(hostId: String, botId: String) {
     let affected = cache.forgetBot(hostId: hostId, botId: botId)
     for key in affected {
-      bump(key)
+      markInvalidated(key)
+    }
+  }
+
+  /// Invalidates stale versions of a Bot's photo while carrying over any currently displayed image
+  /// under the new version key so background revalidation fetches the updated photo without flashing.
+  func refreshBot(hostId: String, botId: String, file: String, version: String?) {
+    let nextKey = AvatarKey.bot(hostId: hostId, botId: botId, file: file, version: version)
+    let affected = cache.refreshBot(hostId: hostId, botId: botId, nextKey: nextKey)
+    for key in affected {
+      markInvalidated(key)
     }
   }
 
@@ -112,7 +179,7 @@ final class AvatarImageStore {
     let before = gitURLCache.state(for: key)
     let after = await gitURLCache.resolve(for: key, using: resolve)
     if after != before {
-      gitRevisions[key] = (gitRevisions[key] ?? 0) + 1
+      gitRevisions[key] = (gitRevisions[key] ?? 0) &+ 1
     }
     if case .url(let url) = after {
       await loadRemote(for: .remote(url))
@@ -120,7 +187,12 @@ final class AvatarImageStore {
   }
 
   private func bump(_ key: AvatarKey) {
-    revisions[key] = (revisions[key] ?? 0) + 1
+    revisions[key] = (revisions[key] ?? 0) &+ 1
+  }
+
+  private func markInvalidated(_ key: AvatarKey) {
+    invalidations[key] = (invalidations[key] ?? 0) &+ 1
+    bump(key)
   }
 }
 
@@ -145,24 +217,28 @@ struct AvatarPlaceholder<ClipShape: Shape>: View {
 
 /// Shared avatar picture view backed by `AvatarImageStore`.
 ///
-/// Draws a cached picture synchronously on frame 1 (from memory or disk), shows a neutral
-/// same-size placeholder while a first load or upstream URL lookup is pending, and renders
-/// `fallback` only when no source exists or loading settled without a picture.
+/// Draws a cached thumbnail synchronously on frame 1 from memory, shows a neutral same-size
+/// placeholder while background disk hydration or first-time network loading is pending, and
+/// renders `fallback` only when no source exists or loading settled without a picture.
 struct AvatarPicture<ClipShape: Shape, ImageContent: View, Fallback: View>: View {
   private struct LoadTrigger: Equatable {
     let key: AvatarKey?
     let canLoad: Bool
+    let reloadToken: Int
+    let maxPixelSize: Int
   }
 
   let key: AvatarKey?
   var pending = false
   var canLoad = true
+  var maxPixelSize = AvatarImageDecoder.defaultMaxPixelSize
   let shape: ClipShape
   var loader: (@Sendable () async -> AvatarFetchResult)? = nil
   @ViewBuilder let image: (UIImage) -> ImageContent
   @ViewBuilder let fallback: () -> Fallback
 
   var body: some View {
+    let reloadToken = key.map { AvatarImageStore.shared.reloadToken(for: $0) } ?? 0
     Group {
       if let key {
         switch AvatarImageStore.shared.phase(for: key) {
@@ -184,12 +260,15 @@ struct AvatarPicture<ClipShape: Shape, ImageContent: View, Fallback: View>: View
       }
     }
     .clipShape(shape)
-    .task(id: LoadTrigger(key: key, canLoad: canLoad)) {
+    .task(
+      id: LoadTrigger(
+        key: key, canLoad: canLoad, reloadToken: reloadToken, maxPixelSize: maxPixelSize)
+    ) {
       guard canLoad, let key else { return }
       if let loader {
-        await AvatarImageStore.shared.loadCustom(for: key, fetch: loader)
+        await AvatarImageStore.shared.loadCustom(for: key, maxPixelSize: maxPixelSize, fetch: loader)
       } else {
-        await AvatarImageStore.shared.loadRemote(for: key)
+        await AvatarImageStore.shared.loadRemote(for: key, maxPixelSize: maxPixelSize)
       }
     }
   }
@@ -200,6 +279,7 @@ extension AvatarPicture where ImageContent == AnyView {
     key: AvatarKey?,
     pending: Bool = false,
     canLoad: Bool = true,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
     shape: ClipShape,
     loader: (@Sendable () async -> AvatarFetchResult)? = nil,
     @ViewBuilder fallback: @escaping () -> Fallback
@@ -208,6 +288,7 @@ extension AvatarPicture where ImageContent == AnyView {
       key: key,
       pending: pending,
       canLoad: canLoad,
+      maxPixelSize: maxPixelSize,
       shape: shape,
       loader: loader,
       image: { uiImage in

@@ -266,9 +266,12 @@ final class HostModel: Identifiable {
     if publishedBotsById != cache.bots {
       let before = publishedBotsById
       publishedBotsById = cache.bots
-      for id in Set(before.keys).union(publishedBotsById.keys)
-      where before[id] != publishedBotsById[id] {
-        botById[id] = publishedBotsById[id]
+      for botId in Set(before.keys).union(publishedBotsById.keys)
+      where before[botId] != publishedBotsById[botId] {
+        let oldBot = before[botId]
+        let newBot = publishedBotsById[botId]
+        botById[botId] = newBot
+        syncBotAvatarCache(botId: botId, before: oldBot, after: newBot)
       }
       let nextBots = BotView.homeOrdered(Array(publishedBotsById.values))
       if bots != nextBots { bots = nextBots }
@@ -1294,7 +1297,12 @@ final class HostModel: Identifiable {
     if case .image(let file, _) = updated.avatar, !file.isEmpty,
       let raw = Data(base64Encoded: dataBase64, options: .ignoreUnknownCharacters)
     {
-      AvatarImageStore.shared.store(raw, for: .bot(hostId: id, botId: botId, file: file))
+      let version = AvatarKey.botVersion(updatedAt: updated.updatedAt)
+      let maxPixelSize =
+        crop == nil ? AvatarImageDecoder.defaultMaxPixelSize : AvatarImageDecoder.maxZoomedPixelSize
+      await AvatarImageStore.shared.store(
+        raw, for: .bot(hostId: id, botId: botId, file: file, version: version),
+        maxPixelSize: maxPixelSize)
     }
     cache.apply(.botChanged(updated))
     saveLists()
@@ -1771,6 +1779,42 @@ final class HostModel: Identifiable {
     return updated
   }
 
+  /// Keeps cached custom Bot photos synchronized with `.botChanged`, `.botRemoved`, and full
+  /// `bots.list` refreshes, including when desktop overwrites the same `avatar.<ext>` filename.
+  private func syncBotAvatarCache(botId: String, before: BotView?, after: BotView?) {
+    guard let before else { return }
+    guard let after else {
+      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+      return
+    }
+    switch (before.avatar, after.avatar) {
+    case (.image(let oldFile, _), .image(let newFile, _)):
+      guard !newFile.isEmpty else {
+        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+        return
+      }
+      if oldFile != newFile {
+        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+      } else if before.updatedAt != after.updatedAt {
+        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
+          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
+        }
+      }
+    case (.image, _):
+      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    case (_, .image(let newFile, _)):
+      let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+      let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+      if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
+        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+      }
+    default:
+      break
+    }
+  }
+
   /// Fetches raw image bytes for a custom uploaded Bot avatar via `bots.readAvatar`.
   func readBotAvatarResult(_ botId: String) async -> AvatarFetchResult {
     guard state.isConnected else { return .failure }
@@ -2024,6 +2068,8 @@ final class HostModel: Identifiable {
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
+        case .botRemoved(let botId):
+          AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
         default: break

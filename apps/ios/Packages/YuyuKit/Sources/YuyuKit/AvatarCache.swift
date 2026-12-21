@@ -1,5 +1,7 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
+import ImageIO
 import Synchronization
 
 /// Identifies a cached avatar picture while keeping separate accounts, remote authors, and
@@ -10,8 +12,8 @@ public enum AvatarKey: Hashable, Sendable {
   case account(id: String, url: URL)
   /// A public remote avatar URL (such as a GitHub pull request or issue author photo).
   case remote(URL)
-  /// A custom uploaded Bot photo on a specific host, versioned by filename.
-  case bot(hostId: String, botId: String, file: String)
+  /// A custom uploaded Bot photo on a specific host, versioned by filename and host `updatedAt`.
+  case bot(hostId: String, botId: String, file: String, version: String? = nil)
 
   /// Deterministic, ASCII-safe filename used on disk inside the avatar cache folder.
   public var diskFileName: String {
@@ -19,11 +21,13 @@ public enum AvatarKey: Hashable, Sendable {
     case .account(let id, let url):
       "\(Self.accountDiskPrefix(id: id))\(Self.hashHex(url.absoluteString, bytes: 16))"
     case .remote(let url):
-      "r-\(Self.hashHex(url.absoluteString, bytes: 24))"
-    case .bot(let hostId, let botId, let file):
-      "\(Self.botDiskPrefix(hostId: hostId, botId: botId))\(Self.hashHex(file, bytes: 16))"
+      "\(Self.remoteDiskPrefix)\(Self.hashHex(url.absoluteString, bytes: 24))"
+    case .bot(let hostId, let botId, let file, let version):
+      "\(Self.botDiskPrefix(hostId: hostId, botId: botId))\(Self.hashHex(Self.botVariant(file: file, version: version), bytes: 16))"
     }
   }
+
+  public static let remoteDiskPrefix = "r-"
 
   public static func accountDiskPrefix(id: String) -> String {
     "a-\(hashHex(id, bytes: 16))-"
@@ -33,19 +37,114 @@ public enum AvatarKey: Hashable, Sendable {
     "b-\(hashHex("\(hostId)\0\(botId)", bytes: 16))-"
   }
 
+  /// Stable version token derived from a `BotView`'s host-reported `updatedAt` millisecond
+  /// timestamp. Hosts save uploaded Bot photos at a fixed `avatar.<ext>` path, so keying by
+  /// `updatedAt` prevents an updated photo with the same filename from colliding with a stale one.
+  public static func botVersion(updatedAt: Double?) -> String? {
+    guard let updatedAt, updatedAt.isFinite, updatedAt > 0 else { return nil }
+    return String(Int64(updatedAt.rounded()))
+  }
+
+  /// Resolves the cache key for an avatar view.
+  ///
+  /// Account avatars (`remote == false`) require a matching account scope and never fall back to
+  /// `.remote(url)`, preventing an account picture from landing in the shared `r-*` namespace
+  /// during sign-out, account switch, or stale view transitions.
+  public static func resolve(
+    url: URL?,
+    accountId: String? = nil,
+    signedInAccountId: String? = nil,
+    signedInAvatarURL: URL? = nil,
+    remote: Bool = false
+  ) -> AvatarKey? {
+    guard let url else { return nil }
+    if remote {
+      return .remote(url)
+    }
+    if let accountId, !accountId.isEmpty {
+      return .account(id: accountId, url: url)
+    }
+    if let signedInAccountId, !signedInAccountId.isEmpty, signedInAvatarURL == url {
+      return .account(id: signedInAccountId, url: url)
+    }
+    return nil
+  }
+
   fileprivate var accountId: String? {
     if case .account(let id, _) = self { return id }
     return nil
   }
 
+  fileprivate var isRemote: Bool {
+    if case .remote = self { return true }
+    return false
+  }
+
   fileprivate var botScope: String? {
-    if case .bot(let hostId, let botId, _) = self { return "\(hostId)\0\(botId)" }
+    if case .bot(let hostId, let botId, _, _) = self { return "\(hostId)\0\(botId)" }
     return nil
+  }
+
+  private static func botVariant(file: String, version: String?) -> String {
+    if let version, !version.isEmpty {
+      return "\(file)\0\(version)"
+    }
+    return file
   }
 
   private static func hashHex(_ text: String, bytes: Int) -> String {
     let digest = SHA256.hash(data: Data(text.utf8))
     return digest.prefix(bytes).map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+/// ImageIO thumbnail decoder used off the main thread so avatars are downsampled to their display
+/// pixel size during decode instead of allocating full-resolution bitmaps.
+public enum AvatarImageDecoder {
+  /// Covers standard avatars up to 84pt at 3x Retina (252 px).
+  public static let defaultMaxPixelSize = 256
+  /// Upper bound for cropped/zoomed Bot photos (up to 4x crop on large tiles).
+  public static let maxZoomedPixelSize = 512
+
+  /// Computes a clamped pixel edge length for a view size in points, rounded up to 64 px buckets
+  /// so small avatars decode to small bitmaps while avoiding micro-redecodes across nearby sizes.
+  public static func targetPixelSize(
+    displayPoints: CGFloat,
+    displayScale: CGFloat = 3,
+    cropScale: CGFloat = 1,
+    maxPixelSize: Int = maxZoomedPixelSize
+  ) -> Int {
+    let safePoints = max(16, displayPoints.isFinite ? displayPoints : 44)
+    let safeScale = max(1, min(3, displayScale.isFinite ? displayScale : 3))
+    let safeCrop = max(1, min(4, cropScale.isFinite ? cropScale : 1))
+    let requested = Int((safePoints * safeScale * safeCrop).rounded(.up))
+    let bucketed = ((max(64, requested) + 63) / 64) * 64
+    let ceiling = max(64, maxPixelSize)
+    return min(ceiling, bucketed)
+  }
+
+  /// Decodes raw image bytes into an orientation-corrected thumbnail capped to `maxPixelSize`
+  /// without upscaling images that are already smaller.
+  public static func decodeThumbnail(
+    from data: Data,
+    maxPixelSize: Int = defaultMaxPixelSize
+  ) -> CGImage? {
+    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+      let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+      width > 0, height > 0
+    else { return nil }
+    let naturalMax = Int(max(width, height).rounded(.up))
+    let clampedMax = max(1, min(maxPixelSize, naturalMax))
+    let thumbOptions: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: clampedMax,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
   }
 }
 
@@ -59,26 +158,27 @@ public enum AvatarFetchResult: Sendable, Equatable {
   case failure
 }
 
-/// The display state of one avatar slot, readable synchronously on the first frame.
+/// The display state of one avatar slot, readable synchronously from memory on the first frame.
 public enum AvatarPhase<Image: Sendable>: Sendable {
   /// No source exists or loading settled without a picture: draw the fallback (initial or icon).
   case empty
-  /// First load is still pending with no cached picture yet: draw a neutral same-size placeholder.
+  /// First load or background disk hydration is pending: draw a neutral same-size placeholder.
   case loading
-  /// A picture is ready from memory, disk, or network: draw it immediately with no placeholder.
+  /// A decoded picture is ready in memory: draw it immediately with no placeholder.
   case ready(Image)
 }
 
 extension AvatarPhase: Equatable where Image: Equatable {}
 
-/// Memory- and disk-backed avatar cache with synchronous reads for first-frame rendering,
-/// stale-while-revalidate background refreshes, request deduplication, failure backoff, and
-/// per-account / per-Bot eviction.
+/// Memory- and disk-backed avatar cache with pure in-memory synchronous reads for first-frame
+/// rendering, background disk hydration and thumbnail decoding, asynchronous serial disk writes,
+/// stale-while-revalidate background refreshes, request deduplication, failure backoff, memory
+/// warning eviction, and per-account / per-Bot invalidation.
 public final class AvatarCache<Image: Sendable>: Sendable {
   /// Maximum image payload kept in memory or on disk.
   public static var maxBytes: Int { 2 * 1024 * 1024 }
-  /// Maximum decoded pictures kept in memory at once.
-  public static var maxMemoryEntries: Int { 128 }
+  /// Maximum decoded thumbnails kept in memory at once.
+  public static var maxMemoryEntries: Int { 64 }
   /// Maximum cached files kept on disk at once.
   public static var maxDiskEntries: Int { 256 }
   /// Soft freshness window before a cached picture silently revalidates in the background.
@@ -91,7 +191,7 @@ public final class AvatarCache<Image: Sendable>: Sendable {
   public static var failureBackoff: TimeInterval { 30 }
 
   public typealias Clock = @Sendable () -> Date
-  public typealias Decoder = @Sendable (Data) -> Image?
+  public typealias Decoder = @Sendable (Data, Int) -> Image?
   public typealias Fetcher = @Sendable () async -> AvatarFetchResult
 
   private enum LoadAction {
@@ -109,6 +209,7 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     let image: Image
     let cachedAt: Date
     let refreshAt: Date
+    let maxPixelSize: Int
   }
 
   private struct FailureEntry {
@@ -120,11 +221,13 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     let global: UInt64
     let key: UInt64
     let account: UInt64
+    let remote: UInt64
     let bot: UInt64
   }
 
   private struct InFlightEntry {
     let id: UInt64
+    let maxPixelSize: Int
     let task: Task<Image?, Never>
   }
 
@@ -135,11 +238,10 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     var inFlight: [AvatarKey: InFlightEntry] = [:]
     var nextLoadId: UInt64 = 0
     var inFlightJoinCount = 0
-    var diskIndex: Set<String> = []
-    var diskIndexLoaded = false
     var globalGeneration: UInt64 = 0
     var keyGeneration: [AvatarKey: UInt64] = [:]
     var accountGeneration: [String: UInt64] = [:]
+    var remoteGeneration: UInt64 = 0
     var botGeneration: [String: UInt64] = [:]
   }
 
@@ -154,6 +256,9 @@ public final class AvatarCache<Image: Sendable>: Sendable {
   private let now: Clock
   private let decode: Decoder
   private let state = Mutex(State())
+  /// Serial background queue ordering all disk reads, atomic writes, trimming, and deletions off
+  /// the main thread without write-after-delete races.
+  private let diskQueue = DispatchQueue(label: "com.anzhiyu.yuyucode.avatar-cache.disk", qos: .utility)
 
   // Explicit nonisolated deinit avoids the synthesized back-deployed MainActor isolated deinit
   // crash on generic classes in Swift 6.3 under -O for iOS 18 targets (swiftlang/swift#87462).
@@ -183,111 +288,113 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     self.decode = decode
   }
 
-  /// Synchronously returns the current display phase for `key`.
-  ///
-  /// When a previously fetched picture is present in memory or on disk, this returns `.ready`
-  /// immediately on the first frame so callers never flash a placeholder or fallback initial.
-  public func phase(for key: AvatarKey) -> AvatarPhase<Image> {
-    let check = state.withLock { s -> (phase: AvatarPhase<Image>?, diskCheck: (URL, GenerationToken)?) in
-      if let entry = s.memory[key] {
-        Self.touchOrder(&s.order, key: key)
-        return (.ready(entry.image), nil)
-      }
-      if let folder = self.folder {
-        Self.ensureDiskIndexLoaded(&s, folder: folder)
-        let name = key.diskFileName
-        if s.diskIndex.contains(name) {
-          let token = Self.generationToken(for: key, in: s)
-          return (nil, (folder.appending(path: name), token))
-        }
-      }
-      if s.failures[key] != nil {
-        return (.empty, nil)
-      }
-      return (.loading, nil)
-    }
-
-    if let immediate = check.phase {
-      return immediate
-    }
-
-    if let (file, token) = check.diskCheck {
-      let current = now()
-      if let disk = Self.readDiskFile(
-        file, now: current, maxBytes: maxBytes, diskRetention: diskRetention, decode: decode)
-      {
-        return state.withLock { s in
-          if let entry = s.memory[key] {
-            Self.touchOrder(&s.order, key: key)
-            return .ready(entry.image)
-          }
-          guard Self.generationToken(for: key, in: s) == token else {
-            return s.failures[key] != nil ? .empty : .loading
-          }
-          let effectiveCachedAt = min(disk.modifiedAt, current)
-          let entry = MemoryEntry(
-            image: disk.image,
-            cachedAt: effectiveCachedAt,
-            refreshAt: effectiveCachedAt.addingTimeInterval(refreshInterval))
-          Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
-          s.failures.removeValue(forKey: key)
-          return .ready(disk.image)
-        }
-      } else {
-        // Disk entry was expired, unreadable, or corrupt: remove it and fall through cleanly.
-        try? FileManager.default.removeItem(at: file)
-        return state.withLock { s in
-          s.diskIndex.remove(key.diskFileName)
-          if let entry = s.memory[key] {
-            Self.touchOrder(&s.order, key: key)
-            return .ready(entry.image)
-          }
-          return s.failures[key] != nil ? .empty : .loading
-        }
-      }
-    }
-
-    return .loading
+  public convenience init(
+    folder: URL? = nil,
+    maxBytes: Int = AvatarCache.maxBytes,
+    maxMemoryEntries: Int = AvatarCache.maxMemoryEntries,
+    maxDiskEntries: Int = AvatarCache.maxDiskEntries,
+    refreshInterval: TimeInterval = AvatarCache.refreshInterval,
+    diskRetention: TimeInterval = AvatarCache.diskRetention,
+    missBackoff: TimeInterval = AvatarCache.missBackoff,
+    failureBackoff: TimeInterval = AvatarCache.failureBackoff,
+    now: @escaping Clock = Date.init,
+    decode: @escaping @Sendable (Data) -> Image?
+  ) {
+    self.init(
+      folder: folder,
+      maxBytes: maxBytes,
+      maxMemoryEntries: maxMemoryEntries,
+      maxDiskEntries: maxDiskEntries,
+      refreshInterval: refreshInterval,
+      diskRetention: diskRetention,
+      missBackoff: missBackoff,
+      failureBackoff: failureBackoff,
+      now: now,
+      decode: { data, _ in decode(data) })
   }
 
-  /// Synchronously stores raw bytes into both memory and disk caches, returning the decoded image
-  /// if valid. Useful immediately after uploading a new Bot photo so no round-trip is needed.
-  @discardableResult
-  public func store(_ data: Data, for key: AvatarKey) -> Image? {
-    guard !data.isEmpty, data.count <= maxBytes, let image = decode(data) else { return nil }
-    let timestamp = now()
+  /// Pure in-memory synchronous lookup for the current display phase of `key`.
+  ///
+  /// Never performs disk I/O or image decoding on the caller's thread. Memory hits return `.ready`
+  /// immediately on frame 1; cold misses return `.loading` until background disk hydration or
+  /// network loading completes.
+  public func phase(for key: AvatarKey) -> AvatarPhase<Image> {
     state.withLock { s in
+      if let entry = s.memory[key] {
+        Self.touchOrder(&s.order, key: key)
+        return .ready(entry.image)
+      }
+      if s.failures[key] != nil {
+        return .empty
+      }
+      return .loading
+    }
+  }
+
+  /// Decodes raw bytes off the calling thread, stores the thumbnail in memory, and writes the
+  /// original bytes to disk asynchronously on the background disk queue.
+  @discardableResult
+  public func store(
+    _ data: Data,
+    for key: AvatarKey,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize
+  ) async -> Image? {
+    guard !data.isEmpty, data.count <= maxBytes else { return nil }
+    let token = state.withLock { Self.generationToken(for: key, in: $0) }
+    let decode = self.decode
+    let image = await Task.detached(priority: .utility) {
+      decode(data, maxPixelSize)
+    }.value
+    guard let image else { return nil }
+    let timestamp = now()
+    let committed = state.withLock { s -> Bool in
+      guard Self.generationToken(for: key, in: s) == token else { return false }
       let entry = MemoryEntry(
         image: image,
         cachedAt: timestamp,
-        refreshAt: timestamp.addingTimeInterval(refreshInterval))
+        refreshAt: timestamp.addingTimeInterval(refreshInterval),
+        maxPixelSize: maxPixelSize)
       Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
       s.failures.removeValue(forKey: key)
-      if let folder = self.folder {
-        Self.ensureDiskIndexLoaded(&s, folder: folder)
-        s.diskIndex.insert(key.diskFileName)
-      }
+      return true
     }
+    guard committed else { return nil }
     if let folder = self.folder {
-      Self.writeDiskFile(data: data, name: key.diskFileName, folder: folder, modifiedAt: timestamp)
-      trimDiskCacheIfNeeded(folder: folder)
+      enqueueDiskWrite(data: data, name: key.diskFileName, folder: folder, modifiedAt: timestamp)
     }
     return image
   }
 
-  /// Whether a background or initial load should be triggered for `key` right now.
-  public func needsLoad(for key: AvatarKey) -> Bool {
-    _ = phase(for: key)
+  /// Whether a background disk hydration, initial fetch, size upgrade, or stale revalidation
+  /// should run for `key`. Pure in-memory check (never performs disk I/O).
+  public func needsLoad(for key: AvatarKey, maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize) -> Bool {
     let current = now()
     return state.withLock { s in
-      if s.inFlight[key] != nil { return false }
+      if let existing = s.inFlight[key], existing.maxPixelSize >= maxPixelSize {
+        return false
+      }
       if let entry = s.memory[key] {
-        if current < entry.refreshAt { return false }
+        if current < entry.refreshAt && entry.maxPixelSize >= maxPixelSize {
+          return false
+        }
       }
       if let failure = s.failures[key], current < failure.until {
+        if let entry = s.memory[key], entry.maxPixelSize < maxPixelSize {
+          return true
+        }
         return false
       }
       return true
+    }
+  }
+
+  /// Whether `key` already has a fresh in-memory picture (used to skip redundant invalidation
+  /// right after a local upload committed the exact new version).
+  public func hasFreshMemoryImage(for key: AvatarKey) -> Bool {
+    let current = now()
+    return state.withLock { s in
+      guard let entry = s.memory[key] else { return false }
+      return current < entry.refreshAt
     }
   }
 
@@ -296,43 +403,70 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     state.withLock { $0.inFlightJoinCount }
   }
 
-  /// Ensures `key` is loaded or revalidated if stale, deduplicating concurrent requests for the
-  /// same key. Returns the resulting phase once settled.
+  /// Hydrates `key` from disk off the main thread when present, and fetches/revalidates over the
+  /// network if missing or stale, deduplicating concurrent requests for the same key.
+  ///
+  /// - Parameters:
+  ///   - maxPixelSize: target maximum edge length in pixels passed to `decode`.
+  ///   - onUpdate: optional hook called if a disk-cached picture is hydrated into memory before a
+  ///     stale background network revalidation finishes.
   @discardableResult
-  public func load(for key: AvatarKey, fetch: @escaping Fetcher) async -> AvatarPhase<Image> {
-    // Hydrate from disk synchronously first so fresh disk entries never hit the network.
-    _ = phase(for: key)
+  public func load(
+    for key: AvatarKey,
+    maxPixelSize: Int = AvatarImageDecoder.defaultMaxPixelSize,
+    onUpdate: (@Sendable () -> Void)? = nil,
+    fetch: @escaping Fetcher
+  ) async -> AvatarPhase<Image> {
     let current = now()
 
     let action = state.withLock { s -> LoadAction in
-      if let entry = s.memory[key], current < entry.refreshAt {
+      if let entry = s.memory[key], current < entry.refreshAt, entry.maxPixelSize >= maxPixelSize {
         Self.touchOrder(&s.order, key: key)
         return .settled(.ready(entry.image))
       }
       if let failure = s.failures[key], current < failure.until {
-        if let entry = s.memory[key] {
+        if let entry = s.memory[key], entry.maxPixelSize >= maxPixelSize {
           return .settled(.ready(entry.image))
         }
-        return .settled(.empty)
+        if s.memory[key] == nil {
+          return .settled(.empty)
+        }
       }
-      if let existing = s.inFlight[key] {
+      if let existing = s.inFlight[key], existing.maxPixelSize >= maxPixelSize {
         s.inFlightJoinCount += 1
         return .awaitTask(existing.task)
       }
+      let effectiveMaxPixelSize = max(maxPixelSize, s.memory[key]?.maxPixelSize ?? 0)
       let token = Self.generationToken(for: key, in: s)
       s.nextLoadId &+= 1
       let loadId = s.nextLoadId
+      let priorTask = s.inFlight[key]?.task
       // Detached so a disappearing view does not abort a fetch shared by another screen;
       // explicit invalidation (`forget*` / `clear`) cancels it directly.
       let task = Task.detached(priority: .utility) { [self] () -> Image? in
+        priorTask?.cancel()
+        if let hydrated = self.hydrateFromDisk(
+          key: key, maxPixelSize: effectiveMaxPixelSize, token: token)
+        {
+          onUpdate?()
+          if !hydrated.needsRefresh {
+            self.clearInFlight(for: key, loadId: loadId)
+            return hydrated.image
+          }
+        }
+        if Task.isCancelled {
+          self.clearInFlight(for: key, loadId: loadId)
+          return nil
+        }
         let result = await fetch()
         if Task.isCancelled {
           self.clearInFlight(for: key, loadId: loadId)
           return nil
         }
-        return self.finishLoad(key: key, loadId: loadId, token: token, result: result)
+        return self.finishLoad(
+          key: key, loadId: loadId, token: token, maxPixelSize: effectiveMaxPixelSize, result: result)
       }
-      s.inFlight[key] = InFlightEntry(id: loadId, task: task)
+      s.inFlight[key] = InFlightEntry(id: loadId, maxPixelSize: effectiveMaxPixelSize, task: task)
       return .awaitTask(task)
     }
 
@@ -345,6 +479,15 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     }
   }
 
+  /// Releases all decoded pictures from memory (for example on a system memory warning) while
+  /// keeping disk cache files intact so subsequent loads hydrate without hitting the network.
+  public func clearMemory() {
+    state.withLock { s in
+      s.memory.removeAll()
+      s.order.removeAll()
+    }
+  }
+
   /// Removes a single key from memory and disk and cancels any in-flight load for it.
   public func forget(_ key: AvatarKey) {
     let task = state.withLock { s -> Task<Image?, Never>? in
@@ -352,55 +495,57 @@ public final class AvatarCache<Image: Sendable>: Sendable {
       s.memory.removeValue(forKey: key)
       s.order.removeAll { $0 == key }
       s.failures.removeValue(forKey: key)
-      s.diskIndex.remove(key.diskFileName)
       return s.inFlight.removeValue(forKey: key)?.task
     }
     task?.cancel()
     if let folder {
-      try? FileManager.default.removeItem(at: folder.appending(path: key.diskFileName))
+      let name = key.diskFileName
+      diskQueue.async {
+        try? FileManager.default.removeItem(at: folder.appending(path: name))
+      }
     }
   }
 
-  /// Evicts all memory and disk entries for `accountId` and cancels its in-flight loads so a
-  /// sign-out or account switch can never reveal or repopulate the previous account's picture.
+  /// Evicts all memory and disk entries for `accountId` AND all shared `.remote` (`r-*`) entries,
+  /// and cancels their in-flight loads so signing out or switching accounts leaves no prior user
+  /// or session remote avatar behind.
   @discardableResult
   public func forgetAccount(_ accountId: String) -> [AvatarKey] {
-    let prefix = AvatarKey.accountDiskPrefix(id: accountId)
-    let (keys, tasks, filesToDelete) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>], [String]) in
+    let accountPrefix = AvatarKey.accountDiskPrefix(id: accountId)
+    let remotePrefix = AvatarKey.remoteDiskPrefix
+    let (keys, tasks) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>]) in
       s.accountGeneration[accountId, default: 0] &+= 1
+      s.remoteGeneration &+= 1
       var affected = Set<AvatarKey>()
-      for key in s.memory.keys where key.accountId == accountId { affected.insert(key) }
-      for key in s.failures.keys where key.accountId == accountId { affected.insert(key) }
-      for key in s.inFlight.keys where key.accountId == accountId { affected.insert(key) }
+      for key in s.memory.keys where key.accountId == accountId || key.isRemote { affected.insert(key) }
+      for key in s.failures.keys where key.accountId == accountId || key.isRemote { affected.insert(key) }
+      for key in s.inFlight.keys where key.accountId == accountId || key.isRemote { affected.insert(key) }
       var cancelled: [Task<Image?, Never>] = []
       for key in affected {
         s.memory.removeValue(forKey: key)
         s.failures.removeValue(forKey: key)
         if let entry = s.inFlight.removeValue(forKey: key) { cancelled.append(entry.task) }
       }
-      s.order.removeAll { $0.accountId == accountId }
-      if let folder = self.folder {
-        Self.ensureDiskIndexLoaded(&s, folder: folder)
-      }
-      let matchingFiles = s.diskIndex.filter { $0.hasPrefix(prefix) }
-      for file in matchingFiles { s.diskIndex.remove(file) }
-      return (Array(affected), cancelled, Array(matchingFiles))
+      s.order.removeAll { $0.accountId == accountId || $0.isRemote }
+      return (Array(affected), cancelled)
     }
     for task in tasks { task.cancel() }
     if let folder {
-      for file in filesToDelete {
-        try? FileManager.default.removeItem(at: folder.appending(path: file))
+      diskQueue.async {
+        Self.removeDiskFiles(in: folder) { name in
+          name.hasPrefix(accountPrefix) || name.hasPrefix(remotePrefix)
+        }
       }
     }
     return keys
   }
 
-  /// Evicts all cached custom photos for a specific Bot on a host (across any filename version).
+  /// Evicts all cached custom photos for a specific Bot on a host (across any filename or version).
   @discardableResult
   public func forgetBot(hostId: String, botId: String) -> [AvatarKey] {
     let scope = "\(hostId)\0\(botId)"
     let prefix = AvatarKey.botDiskPrefix(hostId: hostId, botId: botId)
-    let (keys, tasks, filesToDelete) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>], [String]) in
+    let (keys, tasks) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>]) in
       s.botGeneration[scope, default: 0] &+= 1
       var affected = Set<AvatarKey>()
       for key in s.memory.keys where key.botScope == scope { affected.insert(key) }
@@ -413,17 +558,62 @@ public final class AvatarCache<Image: Sendable>: Sendable {
         if let entry = s.inFlight.removeValue(forKey: key) { cancelled.append(entry.task) }
       }
       s.order.removeAll { $0.botScope == scope }
-      if let folder = self.folder {
-        Self.ensureDiskIndexLoaded(&s, folder: folder)
-      }
-      let matchingFiles = s.diskIndex.filter { $0.hasPrefix(prefix) }
-      for file in matchingFiles { s.diskIndex.remove(file) }
-      return (Array(affected), cancelled, Array(matchingFiles))
+      return (Array(affected), cancelled)
     }
     for task in tasks { task.cancel() }
     if let folder {
-      for file in filesToDelete {
-        try? FileManager.default.removeItem(at: folder.appending(path: file))
+      diskQueue.async {
+        Self.removeDiskFiles(in: folder) { $0.hasPrefix(prefix) }
+      }
+    }
+    return keys
+  }
+
+  /// Invalidates stale versions of a Bot's photo (deleting old disk files and cancelling stale
+  /// loads) while optionally carrying over the currently displayed in-memory image under `nextKey`
+  /// with an expired `refreshAt` so non-avatar `updatedAt` ticks revalidate without flashing a
+  /// placeholder and real photo replacements swap seamlessly once fetched.
+  @discardableResult
+  public func refreshBot(hostId: String, botId: String, nextKey: AvatarKey) -> [AvatarKey] {
+    let scope = "\(hostId)\0\(botId)"
+    let prefix = AvatarKey.botDiskPrefix(hostId: hostId, botId: botId)
+    let keepName = nextKey.diskFileName
+    let (keys, tasks) = state.withLock { s -> ([AvatarKey], [Task<Image?, Never>]) in
+      s.botGeneration[scope, default: 0] &+= 1
+      var affected = Set<AvatarKey>()
+      var carried: MemoryEntry?
+      for (key, entry) in s.memory where key.botScope == scope {
+        affected.insert(key)
+        if carried == nil || entry.cachedAt > (carried?.cachedAt ?? .distantPast) {
+          carried = entry
+        }
+      }
+      for key in s.failures.keys where key.botScope == scope { affected.insert(key) }
+      for key in s.inFlight.keys where key.botScope == scope { affected.insert(key) }
+      var cancelled: [Task<Image?, Never>] = []
+      for key in affected {
+        s.memory.removeValue(forKey: key)
+        s.failures.removeValue(forKey: key)
+        if let entry = s.inFlight.removeValue(forKey: key) { cancelled.append(entry.task) }
+      }
+      s.order.removeAll { $0.botScope == scope }
+      if let carried {
+        let stale = MemoryEntry(
+          image: carried.image,
+          cachedAt: .distantPast,
+          refreshAt: .distantPast,
+          maxPixelSize: carried.maxPixelSize)
+        Self.storeMemory(&s, key: nextKey, entry: stale, limit: maxMemoryEntries)
+      }
+      affected.insert(nextKey)
+      return (Array(affected), cancelled)
+    }
+    for task in tasks { task.cancel() }
+    if let folder {
+      diskQueue.async {
+        Self.removeDiskFiles(in: folder) { name in
+          name.hasPrefix(prefix) && name != keepName
+        }
       }
     }
     return keys
@@ -431,24 +621,28 @@ public final class AvatarCache<Image: Sendable>: Sendable {
 
   /// Evicts all entries from memory and disk and cancels all in-flight loads.
   public func clear() {
-    let (tasks, filesToDelete) = state.withLock { s -> ([Task<Image?, Never>], [String]) in
+    let tasks = state.withLock { s -> [Task<Image?, Never>] in
       s.globalGeneration &+= 1
       let tasks = s.inFlight.values.map(\.task)
       s.inFlight.removeAll()
       s.memory.removeAll()
       s.order.removeAll()
       s.failures.removeAll()
-      if let folder = self.folder {
-        Self.ensureDiskIndexLoaded(&s, folder: folder)
-      }
-      let files = Array(s.diskIndex)
-      s.diskIndex.removeAll()
-      return (tasks, files)
+      return tasks
     }
     for task in tasks { task.cancel() }
     if let folder {
-      for file in filesToDelete {
-        try? FileManager.default.removeItem(at: folder.appending(path: file))
+      diskQueue.async {
+        Self.removeDiskFiles(in: folder) { _ in true }
+      }
+    }
+  }
+
+  /// Waits for all previously enqueued background disk operations to finish.
+  public func flushDiskOperations() async {
+    await withCheckedContinuation { continuation in
+      diskQueue.async {
+        continuation.resume()
       }
     }
   }
@@ -514,13 +708,58 @@ public final class AvatarCache<Image: Sendable>: Sendable {
 
   // MARK: Private implementation
 
-  private func finishLoad(key: AvatarKey, loadId: UInt64, token: GenerationToken, result: AvatarFetchResult) -> Image? {
+  private func hydrateFromDisk(
+    key: AvatarKey,
+    maxPixelSize: Int,
+    token: GenerationToken
+  ) -> (image: Image, needsRefresh: Bool)? {
+    guard let folder else { return nil }
+    let existingFresh = state.withLock { s -> Bool in
+      guard let entry = s.memory[key] else { return false }
+      return entry.maxPixelSize >= maxPixelSize
+    }
+    guard !existingFresh else { return nil }
+
+    let file = folder.appending(path: key.diskFileName)
+    let current = now()
+    let diskPayload: (data: Data, modifiedAt: Date)? = diskQueue.sync {
+      Self.readDiskBytes(file, now: current, maxBytes: maxBytes, diskRetention: diskRetention)
+    }
+    guard let diskPayload else { return nil }
+    guard let image = decode(diskPayload.data, maxPixelSize) else {
+      diskQueue.async { try? FileManager.default.removeItem(at: file) }
+      return nil
+    }
+    let effectiveCachedAt = min(diskPayload.modifiedAt, current)
+    let refreshAt = effectiveCachedAt.addingTimeInterval(refreshInterval)
+    let committed = state.withLock { s -> Bool in
+      guard Self.generationToken(for: key, in: s) == token else { return false }
+      let entry = MemoryEntry(
+        image: image,
+        cachedAt: effectiveCachedAt,
+        refreshAt: refreshAt,
+        maxPixelSize: maxPixelSize)
+      Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
+      s.failures.removeValue(forKey: key)
+      return true
+    }
+    guard committed else { return nil }
+    return (image, current >= refreshAt)
+  }
+
+  private func finishLoad(
+    key: AvatarKey,
+    loadId: UInt64,
+    token: GenerationToken,
+    maxPixelSize: Int,
+    result: AvatarFetchResult
+  ) -> Image? {
     let decodedImage: Image?
     let validBytes: Data?
     let normalizedResult: AvatarFetchResult
     switch result {
     case .image(let data) where !data.isEmpty && data.count <= maxBytes:
-      if let image = decode(data) {
+      if let image = decode(data, maxPixelSize) {
         decodedImage = image
         validBytes = data
         normalizedResult = .image(data)
@@ -558,12 +797,11 @@ public final class AvatarCache<Image: Sendable>: Sendable {
         let entry = MemoryEntry(
           image: image,
           cachedAt: done,
-          refreshAt: done.addingTimeInterval(refreshInterval))
+          refreshAt: done.addingTimeInterval(refreshInterval),
+          maxPixelSize: maxPixelSize)
         Self.storeMemory(&s, key: key, entry: entry, limit: maxMemoryEntries)
         s.failures.removeValue(forKey: key)
-        if let folder = self.folder {
-          Self.ensureDiskIndexLoaded(&s, folder: folder)
-          s.diskIndex.insert(key.diskFileName)
+        if self.folder != nil {
           return (image, .write(bytes, key.diskFileName, done))
         }
         return (image, .none)
@@ -571,9 +809,7 @@ public final class AvatarCache<Image: Sendable>: Sendable {
         s.failures[key] = FailureEntry(until: done.addingTimeInterval(missBackoff), isMissing: true)
         s.memory.removeValue(forKey: key)
         s.order.removeAll { $0 == key }
-        let name = key.diskFileName
-        let hadDisk = s.diskIndex.remove(name) != nil
-        return (nil, hadDisk ? .remove(name) : .none)
+        return (nil, self.folder != nil ? .remove(key.diskFileName) : .none)
       case .failure:
         s.failures[key] = FailureEntry(until: done.addingTimeInterval(failureBackoff), isMissing: false)
         // Retain any previously cached picture when a background revalidation fails offline.
@@ -586,10 +822,11 @@ public final class AvatarCache<Image: Sendable>: Sendable {
       case .none:
         break
       case .write(let bytes, let name, let modifiedAt):
-        Self.writeDiskFile(data: bytes, name: name, folder: folder, modifiedAt: modifiedAt)
-        trimDiskCacheIfNeeded(folder: folder)
+        enqueueDiskWrite(data: bytes, name: name, folder: folder, modifiedAt: modifiedAt)
       case .remove(let name):
-        try? FileManager.default.removeItem(at: folder.appending(path: name))
+        diskQueue.async {
+          try? FileManager.default.removeItem(at: folder.appending(path: name))
+        }
       }
     }
     return returned
@@ -603,15 +840,21 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     }
   }
 
-  private func trimDiskCacheIfNeeded(folder: URL) {
-    let count = state.withLock { $0.diskIndex.count }
-    guard count > maxDiskEntries else { return }
+  private func enqueueDiskWrite(data: Data, name: String, folder: URL, modifiedAt: Date) {
+    let limit = maxDiskEntries
+    diskQueue.async {
+      Self.writeDiskFile(data: data, name: name, folder: folder, modifiedAt: modifiedAt)
+      Self.trimDiskCache(in: folder, limit: limit)
+    }
+  }
+
+  private static func trimDiskCache(in folder: URL, limit: Int) {
     let fm = FileManager.default
     guard
       let urls = try? fm.contentsOfDirectory(
-        at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
+        at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]),
+      urls.count > limit
     else { return }
-    guard urls.count > maxDiskEntries else { return }
     let sorted = urls.sorted { lhs, rhs in
       let lDate =
         (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -619,13 +862,16 @@ public final class AvatarCache<Image: Sendable>: Sendable {
         (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
       return lDate < rDate
     }
-    let excess = sorted.count - maxDiskEntries
-    let removedNames = sorted.prefix(excess).map { url -> String in
+    for url in sorted.prefix(sorted.count - limit) {
       try? fm.removeItem(at: url)
-      return url.lastPathComponent
     }
-    state.withLock { s in
-      for name in removedNames { s.diskIndex.remove(name) }
+  }
+
+  private static func removeDiskFiles(in folder: URL, matching predicate: (String) -> Bool) {
+    let fm = FileManager.default
+    guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+    for name in names where !name.hasPrefix(".") && predicate(name) {
+      try? fm.removeItem(at: folder.appending(path: name))
     }
   }
 
@@ -634,6 +880,7 @@ public final class AvatarCache<Image: Sendable>: Sendable {
       global: s.globalGeneration,
       key: s.keyGeneration[key] ?? 0,
       account: key.accountId.flatMap { s.accountGeneration[$0] } ?? 0,
+      remote: key.isRemote ? s.remoteGeneration : 0,
       bot: key.botScope.flatMap { s.botGeneration[$0] } ?? 0)
   }
 
@@ -651,30 +898,24 @@ public final class AvatarCache<Image: Sendable>: Sendable {
     order.append(key)
   }
 
-  private static func ensureDiskIndexLoaded(_ s: inout State, folder: URL) {
-    guard !s.diskIndexLoaded else { return }
-    s.diskIndexLoaded = true
-    if let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
-      s.diskIndex = Set(names.filter { !$0.hasPrefix(".") })
-    }
-  }
-
-  private static func readDiskFile(
+  private static func readDiskBytes(
     _ file: URL,
     now: Date,
     maxBytes: Int,
-    diskRetention: TimeInterval,
-    decode: Decoder
-  ) -> (image: Image, modifiedAt: Date)? {
+    diskRetention: TimeInterval
+  ) -> (data: Data, modifiedAt: Date)? {
     guard
-      let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-      now.timeIntervalSince(modified) < diskRetention,
-      let data = try? Data(contentsOf: file),
-      !data.isEmpty,
-      data.count <= maxBytes,
-      let image = decode(data)
+      let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     else { return nil }
-    return (image, modified)
+    guard now.timeIntervalSince(modified) < diskRetention else {
+      try? FileManager.default.removeItem(at: file)
+      return nil
+    }
+    guard let data = try? Data(contentsOf: file), !data.isEmpty, data.count <= maxBytes else {
+      try? FileManager.default.removeItem(at: file)
+      return nil
+    }
+    return (data, modified)
   }
 
   private static func writeDiskFile(data: Data, name: String, folder: URL, modifiedAt: Date) {
@@ -770,6 +1011,7 @@ public final class GitAvatarURLCache: Sendable {
     var order: [GitAuthorKey] = []
     var inFlight: [GitAuthorKey: InFlightEntry] = [:]
     var nextLoadId: UInt64 = 0
+    var globalGeneration: UInt64 = 0
     var hostGeneration: [String: UInt64] = [:]
   }
 
@@ -810,6 +1052,7 @@ public final class GitAvatarURLCache: Sendable {
     using resolve: @escaping @Sendable () async throws -> String?
   ) async -> GitAvatarURLState {
     let current = now()
+
     let action = state.withLock { s -> ResolveAction in
       if let entry = s.entries[key], current < entry.expiresAt {
         Self.touch(&s.order, key: key)
@@ -818,6 +1061,7 @@ public final class GitAvatarURLCache: Sendable {
       if let existing = s.inFlight[key] {
         return .awaitTask(existing.task)
       }
+      let globalGen = s.globalGeneration
       let hostGen = s.hostGeneration[key.hostId] ?? 0
       s.nextLoadId &+= 1
       let loadId = s.nextLoadId
@@ -840,7 +1084,7 @@ public final class GitAvatarURLCache: Sendable {
           if s.inFlight[key]?.id == loadId {
             s.inFlight.removeValue(forKey: key)
           }
-          guard (s.hostGeneration[key.hostId] ?? 0) == hostGen else { return nil }
+          guard s.globalGeneration == globalGen, (s.hostGeneration[key.hostId] ?? 0) == hostGen else { return nil }
           switch result {
           case .success(let url):
             let entry = Entry(url: url, expiresAt: done.addingTimeInterval(self.entryTTL))
@@ -886,6 +1130,22 @@ public final class GitAvatarURLCache: Sendable {
       return cancelled
     }
     for task in tasks { task.cancel() }
+  }
+
+  /// Clears all cached GitHub author URL lookups and cancels in-flight RPCs (e.g. on sign-out).
+  @discardableResult
+  public func clear() -> [GitAuthorKey] {
+    let (keys, tasks) = state.withLock { s -> ([GitAuthorKey], [Task<URL?, Never>]) in
+      s.globalGeneration &+= 1
+      let keys = Array(Set(s.entries.keys).union(s.inFlight.keys))
+      let tasks = s.inFlight.values.map(\.task)
+      s.entries.removeAll()
+      s.order.removeAll()
+      s.inFlight.removeAll()
+      return (keys, tasks)
+    }
+    for task in tasks { task.cancel() }
+    return keys
   }
 
   private static func store(_ s: inout State, key: GitAuthorKey, entry: Entry, limit: Int) {
