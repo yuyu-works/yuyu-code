@@ -1324,7 +1324,8 @@ export function useHarnessesSection(): SectionDef {
     }
     const row = (item: (typeof items)[number], grp: GroupDef): RowDef => {
       const aliases = harnessSearchAliases(item.harnessId).join(' ')
-      const description = item.harnessId === 'trae' ? t('harnesses.about.trae') : undefined
+      const description =
+        item.harnessId === 'trae' ? i18n.t('yuyu:harnesses.about.trae') : undefined
       return {
         id: item.harnessId,
         setting: 'harnesses.installed',
@@ -1389,7 +1390,7 @@ export function useHarnessesSection(): SectionDef {
           ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
           : undefined,
     }
-  }, [harnessMetaKey, environment, hostId, locale, missingQuery, t])
+  }, [harnessMetaKey, environment, hostId, i18n, locale, missingQuery, t])
 }
 
 export function useTerminalSection(): SectionDef {

@@ -387,7 +387,7 @@ export function modelSearchAliases(modelId: string): string {
 export function modelHaystack(read: ModelRead): string {
   const { choice } = read
   const decoded = decodeProviderModelChoice(choice.value)
-  const aliases = modelSearchAliases(choice.modelId ?? decoded?.modelId ?? choice.value)
+  const aliases = modelSearchAliases(choice.modelId || decoded?.modelId || choice.value)
   const parts = [read.provider, choice.name, choice.value, choice.modelId ?? '']
   if (aliases) parts.push(aliases)
   return parts.join(' ')

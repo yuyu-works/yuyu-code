@@ -4105,9 +4105,6 @@
     "searchPlaceholder": "搜索 Harness",
     "noMatches": "没有匹配的 Harness",
     "keywords": "安装 更新 程序 可执行文件 cli node npm",
-    "about": {
-      "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
-    },
     "methods": {
       "archive": "下载",
       "brew": "Homebrew",
@@ -4917,7 +4914,7 @@
     }
   },
   "providers": {
-    "keywords": "模型 API 模型服务商 服务商 API key 反代 自定义 接口 DeepSeek Kimi OpenRouter Anthropic OpenAI 火山方舟 方舟 豆包 Volcengine Ark Doubao 本机反代 Magpie CLIProxy Ollama",
+    "keywords": "模型 API 模型服务商 服务商 API key 反代 自定义 接口 DeepSeek Kimi OpenRouter Anthropic OpenAI 本机反代 Magpie CLIProxy Ollama",
     "protocols": {
       "anthropic": "Anthropic",
       "anthropicFull": "Anthropic 接口",

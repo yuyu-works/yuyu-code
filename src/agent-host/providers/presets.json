@@ -808,16 +808,7 @@
       },
       "authKind": "bearer",
       "balance": null,
-      "modelKeywords": [
-        "doubao",
-        "豆包",
-        "seed",
-        "ark",
-        "volcengine",
-        "bytedance",
-        "字节",
-        "coding"
-      ],
+      "modelKeywords": ["doubao", "豆包", "seed", "volcengine", "bytedance", "字节", "coding"],
       "models": [
         {
           "id": "ark-code-latest",

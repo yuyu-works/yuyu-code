@@ -4157,9 +4157,6 @@
     "searchPlaceholder": "Search harnesses",
     "noMatches": "No matching harnesses",
     "keywords": "install update program binary cli node npm",
-    "about": {
-      "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
-    },
     "methods": {
       "archive": "Download",
       "brew": "Homebrew",
@@ -4999,7 +4996,7 @@
     }
   },
   "providers": {
-    "keywords": "model provider api key proxy custom endpoint deepseek kimi openrouter anthropic openai volcengine ark doubao local magpie cliproxy ollama",
+    "keywords": "model provider api key proxy custom endpoint deepseek kimi openrouter anthropic openai local magpie cliproxy ollama",
     "protocols": {
       "anthropic": "Anthropic",
       "anthropicFull": "Anthropic endpoint",

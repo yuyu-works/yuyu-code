@@ -662,7 +662,7 @@ export function menuGroups(
         if (byName) return true
         const decoded = decodeProviderModelChoice(c.value)
         const searchableId = decoded ? decoded.modelId : c.value
-        const aliases = modelSearchAliases(c.modelId ?? searchableId)
+        const aliases = modelSearchAliases(c.modelId || searchableId)
         return contains(
           `${c.name} ${searchableId} ${c.modelId ?? ''} ${c.description ?? ''} ${c.group ?? ''} ${aliases}`,
           q,
