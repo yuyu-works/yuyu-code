@@ -412,6 +412,19 @@ test('switching displays re-evaluates startup recovery for the newly selected di
   assert.equal(resetTimer.messages.filter(m => m.type === 'video.pause' && m.paused === false).length, 1);
 });
 
+test('a same-display displays.changed event during startup does not cancel the 2s recovery retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  t.mock.timers.tick(500);
+  f.control('displays.changed', { activeDisplayIndex: 0, displays: [{ index: 0 }, { index: 1 }, { index: 2 }] });
+  t.mock.timers.tick(1500);
+  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
+});
+
 test('a presented picture or closed viewer cancels startup recovery', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);

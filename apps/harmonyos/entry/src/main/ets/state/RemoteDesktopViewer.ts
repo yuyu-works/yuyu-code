@@ -102,6 +102,7 @@ export class RemoteDesktopViewer {
   private closed = false;
   private revision = 0;
   private displayRevision = 0;
+  private startupRecoveryRevision = 0;
   private selecting?: number;
   private presentation?: () => void;
   private pictureQueued = false;
@@ -154,6 +155,7 @@ export class RemoteDesktopViewer {
   }
 
   private clearStartupRecovery(): void {
+    this.startupRecoveryRevision++;
     if (this.startupRecovery !== undefined) {
       clearTimeout(this.startupRecovery);
       this.startupRecovery = undefined;
@@ -164,11 +166,11 @@ export class RemoteDesktopViewer {
     this.clearStartupRecovery();
     const session = this.binary;
     if (!session || this.closed || this.streaming() || this.selecting !== undefined || this.pictureQueued) return;
-    const revision = this.displayRevision;
+    const revision = this.startupRecoveryRevision;
     this.startupRecovery = setTimeout(() => {
+      if (this.startupRecoveryRevision !== revision) return;
       this.startupRecovery = undefined;
-      if (this.closed || this.streaming() || this.selecting !== undefined ||
-          this.pictureQueued || this.displayRevision !== revision) return;
+      if (this.closed || this.streaming() || this.selecting !== undefined || this.pictureQueued) return;
       this.send(session.pause(false));
     }, 2000);
   }
