@@ -169,13 +169,11 @@ export class RelayMeasureScheduler {
       if (run === null && this.pending.size > 0) {
         const roundId = ++this.nextToken;
         const controller = new CancelController();
-        let resolveCancel: (() => void) | null = null;
-        const cancelGate = new Promise<void>((resolve): void => {
-          resolveCancel = resolve;
-        });
         this.activeRound = roundId;
         this.controller = controller;
-        this.activeCancelResolve = resolveCancel;
+        const cancelGate = new Promise<void>((resolve): void => {
+          this.activeCancelResolve = resolve;
+        });
         const drainRun = this.drain(roundId, epoch, controller);
         void drainRun.catch((): void => {});
         run = Promise.race([drainRun, cancelGate]);
@@ -392,23 +390,10 @@ export class RelayMeasureScheduler {
     const unsubRound = roundSignal.onCancel((): void => {
       probeController.abort();
     });
-    let cancelTimer: RelayMeasureTimerCancel | null = null;
+    let cancelTimer: RelayMeasureTimerCancel = (): void => {};
     let timedOut = false;
 
-    const settled = new Promise<ProbeOutcome>((resolve): void => {
-      let done = false;
-      const finish = (outcome: ProbeOutcome): void => {
-        if (done) {
-          return;
-        }
-        done = true;
-        resolve(outcome);
-      };
-
-      probeController.signal.onCancel((): void => {
-        finish({ completed: false, rtt: null });
-      });
-
+    try {
       if (this.probeTimeoutMs > 0) {
         cancelTimer = this.scheduleTimer((): void => {
           timedOut = true;
@@ -416,34 +401,50 @@ export class RelayMeasureScheduler {
         }, this.probeTimeoutMs);
       }
 
-      let probePromise: Promise<number | null>;
-      try {
-        probePromise = this.hooks.probe(target, probeController.signal);
-      } catch {
-        finish({ completed: false, rtt: null });
-        return;
-      }
-
-      probePromise.then(
-        (rtt: number | null): void => {
-          if (probeController.signal.aborted || roundSignal.aborted || timedOut) {
-            finish({ completed: false, rtt: null });
-          } else {
-            finish({ completed: true, rtt });
+      const settled = new Promise<ProbeOutcome>((resolve): void => {
+        let done = false;
+        const finish = (outcome: ProbeOutcome): void => {
+          if (done) {
+            return;
           }
-        },
-        (): void => {
-          finish({ completed: false, rtt: null });
-        },
-      );
-    });
+          done = true;
+          resolve(outcome);
+        };
 
-    try {
+        probeController.signal.onCancel((): void => {
+          finish({ completed: false, rtt: null });
+        });
+
+        if (probeController.signal.aborted || roundSignal.aborted) {
+          finish({ completed: false, rtt: null });
+          return;
+        }
+
+        let probePromise: Promise<number | null>;
+        try {
+          probePromise = this.hooks.probe(target, probeController.signal);
+        } catch {
+          finish({ completed: false, rtt: null });
+          return;
+        }
+
+        probePromise.then(
+          (rtt: number | null): void => {
+            if (probeController.signal.aborted || roundSignal.aborted || timedOut) {
+              finish({ completed: false, rtt: null });
+            } else {
+              finish({ completed: true, rtt });
+            }
+          },
+          (): void => {
+            finish({ completed: false, rtt: null });
+          },
+        );
+      });
+
       return await settled;
     } finally {
-      if (cancelTimer !== null) {
-        cancelTimer();
-      }
+      cancelTimer();
       unsubRound();
       if (this.activeProbes.get(key)?.token === token) {
         this.activeProbes.delete(key);
