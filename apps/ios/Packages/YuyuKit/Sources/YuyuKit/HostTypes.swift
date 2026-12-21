@@ -89,6 +89,11 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// grouped and named by.
   public var folder: String { worktree?.path ?? projectPath }
 
+  public func canSwitchAgent(after noticeId: String) -> Bool {
+    origin == .user && archivedAt == nil && (status == .ready || status == .closed)
+      && lastTurn?.reason == .failed && lastTurn?.switchAgentNoticeId == noticeId
+  }
+
   /// True for a Bot coordinator main session (`bot_main`).
   public var isBotMain: Bool { origin == .botMain || bot?.role == .main }
 
@@ -163,6 +168,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
+  public var switchAgentNoticeId: String?
   public var limit: Limit?
 }
 
@@ -180,6 +186,10 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
 
   /// Kettu made it and has not removed it, so it is on disk or should be.
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }
+
+  /// Gone with a record the host could not read, which it never makes a worktree from again, so
+  /// nothing can run in the session any more. A readable one is made again on Retry.
+  public var isUnreadable: Bool { state == "gone" && (path.isEmpty || branch.isEmpty) }
 
   /// The session menu offers Remove worktree: not while it is being made or prepared.
   public var canRemove: Bool { isLive && ["ready", "setup-failed", "missing"].contains(state) }
@@ -609,6 +619,12 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     public var created: Bool
   }
 
+  public struct AuthMethod: Codable, Hashable, Sendable {
+    public var id: String
+    public var type: String
+    public var delegated: Bool?
+  }
+
   public struct Capabilities: Codable, Hashable, Sendable {
     /// It reports plan limits from its own report, such as Claude Code's `/usage`.
     public var reports: Bool?
@@ -670,6 +686,7 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var disabled: Bool?
   /// `unknown`, `signed-in` or `required`.
   public var signIn: String?
+  public var authMethods: [AuthMethod]?
   public var credentialExpired: Bool?
   public var canLogout: Bool?
   /// The program picked on the host, if any.

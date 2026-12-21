@@ -27,7 +27,7 @@ import {
 } from '@shared/settings'
 import { appIconPath } from './app-icon'
 import { isDebugRun } from './debug-mode'
-import { t } from './i18n'
+import { appName, t } from './i18n'
 import { appUpdatesDisabled } from './yuyu/update-policy'
 import { createLogger } from './log'
 import { buildAppIconTrayImage, buildTintedNativeImage } from './tray-image'
@@ -317,7 +317,7 @@ export class YuyuTray {
     // Until the async OS query answers, Linux defaults to white and Windows uses Electron's hint.
     this.white = whiteGlyph(this.platform)
     this.tray = new Tray(this.image())
-    this.tray.setToolTip(app.name)
+    this.tray.setToolTip(appName())
     if (this.platform === 'darwin') {
       // No context menu is set, since macOS would open it on a left click as well.
       this.tray.on('click', (event, bounds) => {
@@ -384,6 +384,8 @@ export class YuyuTray {
       clearTimeout(this.menuTimer)
       this.menuTimer = null
     }
+    // yuyu: so does the name the tooltip gives.
+    if (this.tray && !this.tray.isDestroyed()) this.tray.setToolTip(appName())
     if (this.platform !== 'darwin' && this.tray && !this.tray.isDestroyed()) {
       this.tray.setContextMenu(this.menu())
     }
@@ -412,7 +414,7 @@ export class YuyuTray {
     return Menu.buildFromTemplate([
       ...status,
       {
-        label: t('tray.open', { name: app.name }),
+        label: t('tray.open', { name: appName() }),
         ...key('CmdOrCtrl+O'),
         click: () => this.deps.open(),
       },
@@ -435,7 +437,7 @@ export class YuyuTray {
         ? []
         : [{ label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() }]),
       {
-        label: t('tray.quit', { name: app.name }),
+        label: t('tray.quit', { name: appName() }),
         ...key('CmdOrCtrl+Q'),
         click: () => this.deps.quit(),
       },

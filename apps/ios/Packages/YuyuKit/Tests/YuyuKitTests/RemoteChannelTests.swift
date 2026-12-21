@@ -44,6 +44,7 @@ actor TestHost {
   func ignoreRollback() { ignoresRollback = true }
   private(set) var hellos: [JSONValue] = []
   private(set) var requests: [JSONValue] = []
+  private(set) var desktopPreparations: [JSONValue] = []
   private(set) var connections = 0
   /// First messages the host dropped: neither a paired device's nor the open code's.
   private(set) var refusals = 0
@@ -107,6 +108,9 @@ actor TestHost {
   /// device's `standby.promote` messages, in order.
   private var standbyConnection: MemoryTransport?
   private(set) var promotes: [Int] = []
+  /// Optional custom responder for request methods not built into `TestHost`.
+  var customAnswer:
+    (@Sendable (_ method: String, _ params: JSONValue, _ connection: Int) -> Result<JSONValue, HostRequestError>?)?
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
   private var losingWelcome = false
 
@@ -254,6 +258,13 @@ actor TestHost {
   private var keepsStandby: Bool { features.contains(standbyFeature) }
 
   func loseNextWelcome() { losingWelcome = true }
+  func onRequest(
+    _ handler: (
+      @Sendable (_ method: String, _ params: JSONValue, _ connection: Int) -> Result<JSONValue, HostRequestError>?
+    )?
+  ) {
+    customAnswer = handler
+  }
 
   func close(_ reason: ClosingReason) throws {
     try send(["type": "closing", "reason": .string(reason.rawValue)])
@@ -454,6 +465,15 @@ actor TestHost {
       return
     case "pace":
       paces.append(value["ms"]?.intValue ?? -1)
+      return
+    case "rd.prepare":
+      desktopPreparations.append(value)
+      var prepared = value.objectValue!
+      prepared["type"] = "rd.prepared"
+      prepared["reason"] = "account-limit"
+      try send(.object(prepared), on: transport)
+      return
+    case "rd.cancel":
       return
     case "relay.prefer":
       prefers.append(value)
@@ -723,7 +743,18 @@ actor TestHost {
           "type": "stream.cancel", "stream": .int(Int(stream)),
           "error": ["code": "internal", "message": "Stream aborted"],
         ], on: transport)
-    default: break
+    default:
+      if let method = value["method"]?.stringValue, let outcome = customAnswer?(method, params, connections) {
+        switch outcome {
+        case .success(let result):
+          try send(["type": "response", "id": id, "result": result], on: transport)
+        case .failure(let error):
+          try send(
+            ["type": "error", "id": id, "error": ["code": .string(error.code), "message": .string(error.message)]],
+            on: transport)
+        }
+      }
+      break
     }
   }
 
@@ -926,7 +957,10 @@ struct Setup {
         [
           "type": "hello", "protocol": ["min": 1, "max": 4],
           "client": ["kind": "ios", "version": "1.2.3", "platform": "ios"],
-          "features": ["image-refs", "tool-digests", "tool-output-append", "response-stream", "device-list-watch"],
+          "features": [
+            "image-refs", "tool-digests", "tool-output-append", "response-stream", "data-lane", "computer-live-v1",
+            "device-list-watch",
+          ],
         ]
       ])
 
@@ -1450,6 +1484,134 @@ struct Setup {
     await #expect(throws: HostRequestError(code: "internal", message: "Stream aborted")) {
       _ = try await channel.request("streamed.cancel", .null)
     }
+    await channel.stop()
+  }
+
+  @Test func reconnectTearsDownLiveSessionAndStartsFreshNonResumedConnection() async throws {
+    let setup = await Setup()
+    await setup.host.speak(3)
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    // Calling `retry()` while a live session exists must remain a no-op so sign-in retries never
+    // disrupt an already-healthy direct or own-relay connection.
+    await channel.retry()
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await setup.host.connections == 1)
+    #expect(recorder.states == [.connecting, .connected])
+
+    // Calling `reconnect()` tears down the active session and dials a fresh non-resumed session.
+    await channel.reconnect()
+    try await recorder.until { $0.states.count == 4 }
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .connected])
+    #expect(recorder.resumes == 0)
+    #expect(await setup.host.connections == 2)
+    #expect(await setup.host.hellos.count == 2)
+    #expect(await setup.host.hellos.last?["resume"] == nil)
+    #expect(try await channel.request("echo", "recovered") == "recovered")
+    await channel.stop()
+  }
+
+  @Test func reconnectRecoversSilencedHalfOpenSessionImmediatelyWithoutWaitingForKeepalive() async throws {
+    let setup = await Setup()
+    await setup.host.speak(3)
+    var timing = fastTiming
+    timing.quiet = .seconds(60)
+    timing.answer = .seconds(60)
+    timing.waitingQuiet = .seconds(60)
+    timing.waitingAnswer = .seconds(60)
+    let channel = setup.channel(timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    // Make the live socket silently half-open (accepting writes, never replying).
+    await setup.host.silence()
+    let stalled = Task { try await channel.request("echo", "stalled") }
+    try await Task.sleep(for: .milliseconds(30))
+
+    let started = ContinuousClock.now
+    await channel.reconnect()
+    await #expect(throws: HostRequestError(code: "host_restarted", message: "The connection to the host dropped.")) {
+      try await stalled.value
+    }
+    try await recorder.until { $0.states.count == 4 }
+    #expect(ContinuousClock.now - started < .seconds(2))
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .connected])
+    #expect(recorder.resumes == 0)
+    #expect(await setup.host.connections == 2)
+    #expect(try await channel.request("echo", "fresh") == "fresh")
+    await channel.stop()
+  }
+
+  @Test func reconnectWhenHostUnavailableTransitionsToUnreachableThenRetryWakesImmediately() async throws {
+    let setup = await Setup()
+    await setup.host.speak(3)
+    let host = setup.host
+    let accepting = Mutex(true)
+    var timing = fastTiming
+    timing.reconnecting = .milliseconds(120)
+    timing.backoff = .seconds(30)
+    timing.maxBackoff = .seconds(30)
+    let channel = setup.channel(timing: timing) { _ in
+      guard accepting.withLock({ $0 }) else { throw TransportError.closed }
+      return await host.connect()
+    }
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    // Half-open session while the host becomes completely unreachable: reconnect must not wedge.
+    await setup.host.silence()
+    accepting.withLock { $0 = false }
+    await channel.reconnect()
+    try await recorder.until { $0.states.last == .unreachable }
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .unreachable])
+
+    // Once the host is back, normal offline `retry()` (session == nil) wakes immediately out of
+    // the 30s backoff and reconnects cleanly.
+    accepting.withLock { $0 = true }
+    let started = ContinuousClock.now
+    await channel.retry()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(ContinuousClock.now - started < .seconds(2))
+    #expect(try await channel.request("echo", "back") == "back")
+    await channel.stop()
+  }
+
+  @Test func reconnectAbortsQuietDropAndStartsFreshNonResumedSession() async throws {
+    let setup = await Setup()
+    let host = setup.host
+    let slow = Mutex(false)
+    let (channel, recorder) = try await awayPastTheHostsSilence(setup) { _ in
+      if slow.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(300)) }
+      return await host.connect()
+    }
+    slow.withLock { $0 = true }
+    await channel.setForeground(true)
+    // Allow the quiet resuming attempt to start, then request a clean reconnect.
+    try await Task.sleep(for: .milliseconds(40))
+    slow.withLock { $0 = false }
+    await channel.reconnect()
+    try await recorder.until { $0.states.count == 4 }
+    #expect(recorder.states == [.connecting, .connected, .reconnecting, .connected])
+    #expect(recorder.resumes == 0)
+    #expect(await setup.host.hellos.last?["resume"] == nil)
+    #expect(try await channel.request("echo", "after-quiet") == "after-quiet")
+    await channel.stop()
+  }
+
+  @Test func reconnectDoesNotResurrectEndedChannel() async throws {
+    let setup = await Setup()
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try await setup.host.close(.removed)
+    try await recorder.until { $0.states.last == .unreachable }
+
+    await channel.reconnect()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await setup.host.connections == 1)
+    #expect(recorder.states == [.connecting, .connected, .unreachable])
     await channel.stop()
   }
 }

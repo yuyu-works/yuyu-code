@@ -1,0 +1,209 @@
+// 30-day Idle Bots Cleanup Sheet — 1:1 port of Kettu for iOS IdleBotsCleanupSheet in HomeBotsSection.swift:
+// Lets the user dismiss (remind in 30 days via store.dismissIdleBots), Pause, Open, or Delete idle Bots.
+
+import { botLastWorkTimestamp } from '@yuyu/kit';
+import type { BotView } from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import type { AppLanguage } from '../theme/Strings';
+import { botV2Strings, relativeTimeText } from '../theme/BotV2Strings';
+import { scaledFont } from '../theme/Typography';
+import { BotAvatarView } from './BotAvatarView';
+import { YuyuIcon } from './YuyuIcon';
+
+@Component
+export struct IdleBotsCleanupSheet {
+  @ObjectLink store: AppStore;
+  @Prop idleBots: BotView[] = [];
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  @State busyId: string = '';
+
+  onDismiss: () => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
+
+  private async dismissAll(): Promise<void> {
+    const byHost = new Map<string, string[]>();
+    for (let i = 0; i < this.idleBots.length; i++) {
+      const b = this.idleBots[i];
+      const arr = byHost.get(b.hostId) ?? [];
+      arr.push(b.id);
+      byHost.set(b.hostId, arr);
+    }
+    const entries = Array.from(byHost.entries());
+    for (let i = 0; i < entries.length; i++) {
+      try {
+        await this.store.dismissIdleBots(entries[i][0], entries[i][1]);
+      } catch { /* ignore */ }
+    }
+    this.onDismiss();
+  }
+
+  private async dismissOne(bot: BotView): Promise<void> {
+    if (this.busyId.length > 0) return;
+    this.busyId = bot.id;
+    try {
+      await this.store.dismissIdleBots(bot.hostId, [bot.id]);
+    } catch { /* ignore */ }
+    this.busyId = '';
+  }
+
+  private async pauseOne(bot: BotView): Promise<void> {
+    if (this.busyId.length > 0) return;
+    this.busyId = bot.id;
+    try {
+      await this.store.setBotPaused(bot.hostId, bot.id, true);
+      await this.store.dismissIdleBots(bot.hostId, [bot.id]);
+    } catch { /* ignore */ }
+    this.busyId = '';
+  }
+
+  private confirmDeleteOne(bot: BotView): void {
+    const s = botV2Strings(this.lang);
+    this.getUIContext().showAlertDialog({
+      title: s.deleteBotTitle.replace('{name}', bot.name),
+      message: s.idleDeleteConfirmBody,
+      primaryButton: { value: s.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: s.deletePermanently,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => {
+          void this.store.deleteBot(bot.hostId, bot.id, true).catch(() => {});
+        },
+      },
+    });
+  }
+
+  private idleSubtitle(bot: BotView): string {
+    const hostName = this.store.hostById(bot.hostId)?.name ?? bot.hostId;
+    const last = botLastWorkTimestamp(bot);
+    if (last !== undefined && last > 0) {
+      return `${hostName} · ${botV2Strings(this.lang).lastUsedPrefix} ${relativeTimeText(last, this.lang)}`;
+    }
+    return `${hostName} · ${botV2Strings(this.lang).neverDispatchedLabel}`;
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text(botV2Strings(this.lang).cleanUpIdleBots)
+          .fontSize(scaledFont(16.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .layoutWeight(1);
+        if (this.idleBots.length > 0) {
+          Text(botV2Strings(this.lang).keepAllAction)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.control)
+            .onClick((): void => { void this.dismissAll(); });
+        }
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(this.palette.subtle)
+        .onClick((): void => this.onDismiss());
+      }
+      .width('100%')
+      .padding({ left: 18, right: 16, top: 8 });
+
+      Text(botV2Strings(this.lang).idleCleanupBody)
+        .fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .padding({ left: 18, right: 18 })
+        .width('100%');
+
+      Scroll() {
+        Column({ space: 8 }) {
+          ForEach(this.idleBots, (bot: BotView) => {
+            Column({ space: 9 }) {
+              Row({ space: 10 }) {
+                BotAvatarView({
+                  avatar: bot.avatar,
+                  avatarSize: 34,
+                  status: bot.status,
+                  fallbackName: bot.name,
+                  customImageUrl: this.store.botAvatars[`${bot.hostId}/${bot.id}`] ?? '',
+                  palette: this.palette,
+                  isDark: this.isDark,
+                  quiet: true,
+                  reduceMotion: this.store.reduceMotion,
+                });
+                Column({ space: 2 }) {
+                  Text(bot.name)
+                    .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink)
+                    .maxLines(1);
+                  Text(this.idleSubtitle(bot))
+                    .fontSize(scaledFont(12, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3)
+                    .maxLines(1);
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start);
+              }
+              .width('100%')
+              .onClick((): void => {
+                this.onDismiss();
+                this.onOpenBot(bot.hostId, bot.id);
+              });
+
+              Row({ space: 8 }) {
+                Button(botV2Strings(this.lang).keepAction, { type: ButtonType.Normal })
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink)
+                  .backgroundColor(this.palette.card)
+                  .borderRadius(9)
+                  .border({ width: 0.5, color: this.palette.line })
+                  .enabled(this.busyId.length === 0)
+                  .onClick((): void => { void this.dismissOne(bot); });
+
+                if (!bot.paused) {
+                  Button(botV2Strings(this.lang).pauseAction, { type: ButtonType.Normal })
+                    .layoutWeight(1)
+                    .height(34)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink)
+                    .backgroundColor(this.palette.card)
+                    .borderRadius(9)
+                    .border({ width: 0.5, color: this.palette.line })
+                    .enabled(this.busyId.length === 0)
+                    .onClick((): void => { void this.pauseOne(bot); });
+                }
+
+                Button(botV2Strings(this.lang).deleteAction, { type: ButtonType.Normal })
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .backgroundColor(this.palette.dangerTint)
+                  .borderRadius(9)
+                  .enabled(this.busyId.length === 0)
+                  .onClick((): void => this.confirmDeleteOne(bot));
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.palette.subtle)
+            .borderRadius(14);
+          }, (b: BotView): string => `idle-${b.hostId}-${b.id}`);
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 26 });
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.card);
+  }
+}

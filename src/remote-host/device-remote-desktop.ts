@@ -5,12 +5,14 @@ import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
+import type { ChannelMessage } from '@shared/remote/channel'
 import type { PortDevice } from '@shared/remote/device'
 import {
   isRemoteDesktopLocalMethod,
   isRemoteDesktopMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
+  type RemoteDesktopEvent,
 } from '@shared/remote-desktop'
 import type { LogFn } from '../agent-host/storage'
 import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-service'
@@ -26,6 +28,7 @@ const unavailable = (): PortError => ({
 const tooMany = (): PortError => ({
   code: 'busy',
   message: 'Too many remote desktop requests in flight',
+  data: { errorReason: 'too_many_requests' },
 })
 
 const forbiddenLocalOnly = (method: string): PortError => ({
@@ -36,12 +39,24 @@ const forbiddenLocalOnly = (method: string): PortError => ({
 const officialRelayRestricted = (): PortError =>
   portError('restricted', 'remoteDesktop.officialRelayRestricted')
 
-function isRemoteDesktopFrameEvent(data: unknown): boolean {
+function isRemoteDesktopFrameEvent(data: unknown): data is { event: { viewerId?: unknown } } {
   if (typeof data !== 'object' || data === null) return false
   const message = data as Record<string, unknown>
   if (message.type !== 'event') return false
   const event = message.event as Record<string, unknown> | null
   return event?.type === 'remoteDesktop.frame'
+}
+
+/** Queued and unacknowledged RPC frames keep their sequence number across a path change. */
+export function withoutRemoteDesktopFrame(message: ChannelMessage): ChannelMessage {
+  if (message.kind !== 'json' || !isRemoteDesktopFrameEvent(message.value)) return message
+  const { viewerId } = message.value.event
+  const event: RemoteDesktopEvent = {
+    type: 'remoteDesktop.closed',
+    viewerId: typeof viewerId === 'string' ? viewerId : '',
+    reason: 'host_disconnected',
+  }
+  return { kind: 'json', value: { type: 'event', event } }
 }
 
 type Request = { type: 'request'; id?: unknown; method: string; params?: unknown }
@@ -224,6 +239,7 @@ export type OpenRemoteDesktopLanePort = (params: {
   device: PortDevice
   via: 'direct' | 'p2p' | 'relay'
   channel: string
+  rdSessionId?: string
   meta?: Record<string, unknown>
 }) => Promise<PortChannel<RemoteDesktopLanePortMessage> | null>
 
@@ -234,7 +250,11 @@ export type OpenRemoteDesktopLanePort = (params: {
  */
 export function isBlockedRemoteDesktopLane(request: IncomingLaneRequest): boolean {
   if (request.acceptVia !== undefined) {
-    return request.acceptVia === 'community-relay' || request.acceptVia === 'main-relay'
+    return (
+      request.acceptVia === 'rd-relay' ||
+      request.acceptVia === 'community-relay' ||
+      request.acceptVia === 'main-relay'
+    )
   }
   return (
     request.viaCommunityRelay === true ||
@@ -251,10 +271,35 @@ export function bridgeRemoteDesktopDataLane(
   router: DataLaneRouter,
   openLanePort: OpenRemoteDesktopLanePort,
   log: LogFn,
+  dedicated?: {
+    viewerId: string
+    rdSessionId: string
+    signal: AbortSignal
+    active(): void
+    release(): void
+    rejected(): void
+  },
 ): () => void {
+  let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
     const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
-    if (isBlockedRemoteDesktopLane(request)) {
+    if (dedicated) {
+      if (
+        request.acceptVia !== 'rd-relay' ||
+        dedicated.signal.aborted ||
+        request.target.kind !== 'plugin' ||
+        request.target.pluginId !== REMOTE_DESKTOP_PLUGIN_ID ||
+        request.target.channel !== channel ||
+        request.meta?.viewerId !== dedicated.viewerId ||
+        channel !== expected
+      ) {
+        log('info', `${stage} rejected`)
+        request.reject({ code: 'forbidden', message: 'Invalid Remote Desktop stream' })
+        return
+      }
+      // Reserve before crossing the process boundary, including while waiting for lane.ack.
+      expected = null
+    } else if (isBlockedRemoteDesktopLane(request)) {
       log('info', `${stage} blocked by relay policy`)
       request.reject(officialRelayRestricted())
       return
@@ -264,12 +309,18 @@ export function bridgeRemoteDesktopDataLane(
       device: { id: request.device.id, name: request.device.name },
       via: request.acceptVia === 'p2p' ? 'p2p' : request.via,
       channel,
+      ...(dedicated ? { rdSessionId: dedicated.rdSessionId } : {}),
       ...(request.meta !== undefined ? { meta: request.meta } : {}),
     }).catch(() => null)
 
+    if (dedicated?.signal.aborted) {
+      port?.close()
+      return
+    }
     if (!port) {
       log('info', `${stage} unavailable`)
       request.reject(unavailable())
+      dedicated?.rejected()
       return
     }
 
@@ -288,11 +339,18 @@ export function bridgeRemoteDesktopDataLane(
         }
       }
 
+      const aborted = (): void => {
+        done()
+        port.close()
+      }
       const done = (): void => {
         if (settled) return
         settled = true
+        dedicated?.signal.removeEventListener('abort', aborted)
+        if (!stream && !dedicated?.signal.aborted) dedicated?.rejected()
         resolve()
       }
+      dedicated?.signal.addEventListener('abort', aborted, { once: true })
 
       port.onMessage((raw) => {
         if (!raw || typeof raw !== 'object') return
@@ -310,6 +368,10 @@ export function bridgeRemoteDesktopDataLane(
           stream = request.accept({
             initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
           })
+          if (dedicated) {
+            if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) expected = REMOTE_DESKTOP_VIDEO_CHANNEL
+            else dedicated.active()
+          }
           done()
           for (const chunk of pendingFromMain.splice(0)) {
             void stream.write(chunk).catch(() => {})
@@ -320,10 +382,12 @@ export function bridgeRemoteDesktopDataLane(
           })
           stream.onEnd(() => {
             port.send({ type: 'lane.end' })
+            dedicated?.release()
           })
           stream.onClose((error) => {
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
             port.close()
+            dedicated?.release()
           })
           return
         }

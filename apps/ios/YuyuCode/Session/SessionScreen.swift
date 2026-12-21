@@ -42,7 +42,9 @@ struct SessionScreen: View {
   @State private var removingWorktree: SessionSummary?
   /// What a copy or a removal just did, for a moment over the composer.
   @State private var toast: MarketToast?
-  @State private var panelSummary = PanelSummary()
+  /// Shared per-session panel summary reused by `SessionScreen`, `SessionWorkbenchSheet`, and
+  /// `TabletSessionWorkbenchGrid` so opening Column 3 starts warm without duplicate `GitWatch` RPCs.
+  private var panelSummary: PanelSummary { PanelSummary.of(model) }
   /// The host's mobile devices, once the screen has asked what the host can run.
   @State private var devices: MobileDevicesModel?
   @State private var renaming = false
@@ -363,6 +365,14 @@ struct SessionScreen: View {
     return session.isActivelyRunning ? .running : .ended
   }
 
+  private var coversComposer: Bool {
+    menu != nil || planOpen || outlineOpen || renaming || renameAlertOpen || deleting
+      || removingWorktree != nil || pullRequest != nil || pluginLink != nil || openedFile != nil || openedAudio != nil
+      || model.reportDraft != nil || model.pendingEditFacts != nil || model.viewing != nil
+      || workbenchSheetOpen || outlineSheetOpen || branchesSheetOpen || exportSheetOpen || delegateSheetOpen
+      || forkChoice != nil
+  }
+
   var body: some View {
     Group {
       if let thread = model.thread {
@@ -380,6 +390,7 @@ struct SessionScreen: View {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
+    .coversVoiceInput(coversComposer, sessionInfo: model.infoOpen, sideChat: model.sideChatOpen)
     // Split long modifier chains across concrete ViewModifier boundaries so Swift's runtime
     // TypeDecoder never overflows the main-thread stack when instantiating SessionScreen.body.
     .modifier(
@@ -429,8 +440,12 @@ struct SessionScreen: View {
       ToolbarItem(placement: .topBarTrailing) {
         if let botHeader {
           BotNavTrailingActions(context: botHeader)
-        } else if !(tabletWorkbench?.isOpen == true && tabletWorkbench?.isDocked == true) {
-          panelButton
+        } else {
+          SessionWorkbenchToolbarButton(
+            panelSummary: panelSummary,
+            onToggle: togglePanelButton,
+            onLongPress: openLastPart
+          )
         }
       }
       if showsVerticalRail {
@@ -799,6 +814,7 @@ struct SessionScreen: View {
         replyRuns: replyRuns,
         answersInDock: docks(thread.session),
         userBubbleLeadingInset: userBubbleLeadingInset,
+        userBubbleAvailableWidth: userBubbleAvailableWidth,
         topMargin: topMargin,
         hideTopScrollEdgeEffect: showsVerticalRail,
         listScroller: listScroller
@@ -1210,6 +1226,9 @@ struct SessionScreen: View {
 
   private var reconnecting: Bool { model.host.state == .reconnecting || model.host.state == .connecting }
 
+  /// The bar over the composer says it where a message hands the session over.
+  private var saysSlow: Bool { model.host.isSlow && model.handover?.isSending != true }
+
   /// Only earlier entries came, put before the ones there.
   private static func olderOnly(_ old: EntriesMark, _ new: EntriesMark) -> Bool {
     new.count > old.count && new.edits == old.edits
@@ -1358,28 +1377,16 @@ struct SessionScreen: View {
     withAnimation(.easeOut(duration: 0.15)) { menu = nil }
   }
 
-  /// The panel button; on iPad toggles Column 3 Workbench, on iPhone opens `SessionWorkbenchSheet`.
-  /// A long press opens the part last used.
-  private var panelButton: some View {
-    Button {
-      if let tabletWorkbench {
-        planOpen = false
-        menu = nil
-        tabletWorkbench.toggle()
-      } else {
-        planOpen = false
-        menu = nil
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        workbenchSheetOpen = true
-      }
-    } label: {
-      PanelButtonLabel(dot: panelSummary.hasNew, sidebar: tabletWorkbench != nil)
+  /// Toggles Column 3 Workbench on iPad/foldable split or opens `SessionWorkbenchSheet` on iPhone.
+  private func togglePanelButton() {
+    planOpen = false
+    menu = nil
+    if let tabletWorkbench {
+      tabletWorkbench.toggle()
+    } else {
+      UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+      workbenchSheetOpen = true
     }
-    .simultaneousGesture(
-      LongPressGesture(minimumDuration: 0.5).onEnded { _ in openLastPart() }
-    )
-    .accessibilityLabel("Workbench")
-    .accessibilityAction(named: Text("Open the last part used")) { openLastPart() }
   }
 
   /// The panel's parts, each with what it holds now at the end of its row, then the session's own
@@ -1557,7 +1564,7 @@ struct SessionScreen: View {
       Button {
         openVerticalBarPanel(.changes)
       } label: {
-        VerticalBarPanelIcon(icon: .gitCompare, dot: panelSummary.hasNewChanges)
+        SessionVerticalBarSummaryIcon(icon: .gitCompare, panelSummary: panelSummary, kind: .changes)
       }
       .accessibilityLabel("Changes")
     }
@@ -1566,7 +1573,7 @@ struct SessionScreen: View {
       Button {
         openVerticalBarPanel(.artifacts)
       } label: {
-        VerticalBarPanelIcon(icon: .artifacts, dot: panelSummary.hasNewArtifacts)
+        SessionVerticalBarSummaryIcon(icon: .artifacts, panelSummary: panelSummary, kind: .artifacts)
       }
       .accessibilityLabel("Artifacts")
     }
@@ -1590,6 +1597,17 @@ struct SessionScreen: View {
   /// scaling smoothly on narrower outer displays.
   private var userBubbleLeadingInset: CGFloat {
     CGFloat(SessionViewportLayout.userBubbleLeadingInset(containerWidth: viewportMeasurement.width))
+  }
+
+  /// Available horizontal width for right-aligned user bubbles and sent-attachment grids inside
+  /// a thread row, excluding both row margins and the bubble's leading inset.
+  private var userBubbleAvailableWidth: CGFloat {
+    CGFloat(
+      SessionViewportLayout.userBubbleAvailableWidth(
+        containerWidth: viewportMeasurement.width,
+        horizontalInset: Double(threadHorizontalInset)
+      )
+    )
   }
 
   /// 计划气泡宽度：常规屏保持 326 pt，窄外屏按安全边距自动收窄避免越界。
@@ -1685,7 +1703,7 @@ struct SessionScreen: View {
           projectName: project?.name, projectIcon: project?.icon,
           hostName: hostName, hostInfo: model.host.info,
           subSessionOf: parent?.shownTitle,
-          connecting: model.host.signal.isBusy || backOnline ? model.host : nil, back: backOnline,
+          connecting: model.host.signal.isBusy || backOnline || saysSlow ? model.host : nil, back: backOnline,
           openOn: (viewers?.count ?? 0) + 1,
           hideViewersInSubtitle: showsAlsoOpenPill,
           showViewers: { toggle(.viewers) }
@@ -2900,11 +2918,6 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
         guard now, !was else { return }
         backOnline = true
         Task {
-          // Once the session is live again, what was written meanwhile goes in order.
-          try? await Task.sleep(for: .seconds(1))
-          model.sendHeld()
-        }
-        Task {
           try? await Task.sleep(for: .seconds(2.5))
           backOnline = false
         }
@@ -2996,6 +3009,7 @@ private struct SessionListStyleModifier: ViewModifier {
   let replyRuns: ReplyRuns?
   let answersInDock: Bool
   let userBubbleLeadingInset: CGFloat
+  let userBubbleAvailableWidth: CGFloat
   let topMargin: CGFloat
   let hideTopScrollEdgeEffect: Bool
   let listScroller: ThreadListScroller
@@ -3019,6 +3033,7 @@ private struct SessionListStyleModifier: ViewModifier {
       )
       .environment(\.answersInDock, answersInDock)
       .environment(\.sessionUserBubbleLeadingInset, userBubbleLeadingInset)
+      .environment(\.sessionUserBubbleAvailableWidth, userBubbleAvailableWidth)
       .buttonStyle(.borderless)
       // Room for the capsule that floats over the top of the thread; the task's crumb takes its own.
       .contentMargins(.top, topMargin, for: .scrollContent)
@@ -3195,5 +3210,41 @@ private struct SessionListSyncModifier: ViewModifier {
           }
         }
       }
+  }
+}
+
+/// Isolated trailing Workbench toolbar button so toggling `tabletWorkbench` or updating
+/// `panelSummary.hasNew` redraws only this button and never invalidates `SessionScreen.body`.
+private struct SessionWorkbenchToolbarButton: View {
+  let panelSummary: PanelSummary
+  let onToggle: () -> Void
+  let onLongPress: () -> Void
+  @Environment(\.tabletWorkbench) private var tabletWorkbench
+
+  var body: some View {
+    if !(tabletWorkbench?.isOpen == true && tabletWorkbench?.isDocked == true) {
+      Button(action: onToggle) {
+        PanelButtonLabel(dot: panelSummary.hasNew, sidebar: tabletWorkbench != nil)
+      }
+      .simultaneousGesture(
+        LongPressGesture(minimumDuration: 0.5).onEnded { _ in onLongPress() }
+      )
+      .accessibilityLabel("Workbench")
+      .accessibilityAction(named: Text("Open the last part used")) { onLongPress() }
+    }
+  }
+}
+
+/// Isolated vertical-bar icon observing a single `PanelSummary` badge without invalidating `SessionScreen.body`.
+private struct SessionVerticalBarSummaryIcon: View {
+  enum Kind { case changes, artifacts }
+
+  let icon: ImageResource
+  let panelSummary: PanelSummary
+  let kind: Kind
+
+  var body: some View {
+    let dot = kind == .changes ? panelSummary.hasNewChanges : panelSummary.hasNewArtifacts
+    VerticalBarPanelIcon(icon: icon, dot: dot)
   }
 }

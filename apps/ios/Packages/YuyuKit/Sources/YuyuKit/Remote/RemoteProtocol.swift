@@ -343,6 +343,9 @@ public let deviceListWatchFeature = "device-list-watch"
 /// Welcome feature advertised by a host that accepts independent binary Data Lanes (`role: "data"`).
 public let dataLaneFeature = "data-lane"
 
+/// Negotiated on both the paired control connection and the independent window stream.
+public let computerLiveFeature = RDViewerPurpose.computerLive.rawValue
+
 /// Role declared in `hello.role`: defaults to `"control"`; `"data"` opens an independent Data Lane.
 public enum HelloRole: String, Sendable, Hashable {
   case control
@@ -368,17 +371,24 @@ enum StandbyRequest: String, Sendable {
 func helloMessage(
   _ client: ClientInfo, pairing device: PairingDevice? = nil, resume: ResumeRequest? = nil, regions: Bool = false,
   standby: StandbyRequest? = nil, deviceListWatch: Bool = false, role: HelloRole = .control, p2p: Bool = false,
-  pairingRollback: Bool = false
+  pairingRollback: Bool = false, rd: RDViewerBinding? = nil, computerLive: Bool = false
 ) -> JSONValue {
   var features: [JSONValue] = [
     .string(imageRefsFeature), .string(toolDigestsFeature), .string(toolOutputAppendFeature),
     .string(responseStreamFeature),
   ]
+  if computerLive || rd?.purpose == .computerLive {
+    features.append(.string(dataLaneFeature))
+    features.append(.string(computerLiveFeature))
+  }
   if pairingRollback, device != nil { features.append(.string(pairingRollbackFeature)) }
   if deviceListWatch { features.append(.string(deviceListWatchFeature)) }
   if regions {
     features.append(.string(RelayRegions.channelFeature))
     if YuyuBrand.SPONSOR_NODES { features.append(.string(RelayRegions.sponsorsFeature)) }
+  }
+  if (role == .control && regions || role == .data && rd != nil) && YuyuBrand.SPONSOR_NODES {
+    features.append(.string(rdRelayFeature))
   }
   if p2p {
     features.append(.string(P2PConstants.feature))
@@ -390,7 +400,7 @@ func helloMessage(
     "client": ["kind": .string(client.kind), "version": .string(client.version), "platform": .string(client.platform)],
     "features": .array(features),
   ]
-  if role == .data { hello["role"] = .string(role.rawValue) }
+  if role == .data { hello["role"] = .string(role.rawValue); hello["rd"] = rd?.message() }
   if let account = client.account, isAccountId(account) { hello["account"] = .string(account) }
   if let device { hello["device"] = ["name": .string(device.name), "model": .string(device.model)] }
   if let resume {

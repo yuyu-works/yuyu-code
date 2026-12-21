@@ -1567,11 +1567,12 @@ struct InboxDetailPage: View {
         } else if isApproval {
           Button {
             guard let host else { return }
+            let submission = AgentInboxApprovalSubmission.resolve(action: .decline, note: replyText)
             submitMessageAnswer(
               host: host,
               item: item,
-              answer: trimmed.isEmpty ? .decline : .reply(option: nil, text: trimmed),
-              label: trimmed.isEmpty ? String(localized: "Declined") : nil,
+              answer: submission.answer,
+              label: approvalLabelText(submission.label),
               routes: routes,
               index: index
             )
@@ -1586,11 +1587,12 @@ struct InboxDetailPage: View {
 
           Button {
             guard let host else { return }
+            let submission = AgentInboxApprovalSubmission.resolve(action: .primary, note: replyText)
             submitMessageAnswer(
               host: host,
               item: item,
-              answer: trimmed.isEmpty ? .approve : .reply(option: nil, text: trimmed),
-              label: trimmed.isEmpty ? String(localized: "Approved") : nil,
+              answer: submission.answer,
+              label: approvalLabelText(submission.label),
               routes: routes,
               index: index
             )
@@ -1715,6 +1717,14 @@ struct InboxDetailPage: View {
     .padding(.bottom, dockBottomPadding)
   }
 
+  private func approvalLabelText(_ label: AgentInboxApprovalLabel?) -> String? {
+    switch label {
+    case .approved: String(localized: "Approved")
+    case .declined: String(localized: "Declined")
+    case nil: nil
+    }
+  }
+
   private func submitMessageAnswer(
     host: HostModel,
     item: AgentInboxItem,
@@ -1729,7 +1739,10 @@ struct InboxDetailPage: View {
     Task { @MainActor in
       defer { busy = false }
       let ok = await app.agentInbox.answer(host: host, item: item, answer: answer, label: label)
-      if ok { advanceAfterAction(from: routes, index: index) }
+      if ok {
+        replyText = ""
+        advanceAfterAction(from: routes, index: index)
+      }
     }
   }
 
@@ -2022,7 +2035,15 @@ private struct InboxGlassDock<Actions: View>: View {
 }
 
 /// Dock action button matching `.ix-acts .btn` (`height: 46pt`, `radius: 20pt`, `16pt medium`).
-private struct InboxDockButtonStyle: ButtonStyle {
+private struct InboxDockButtonStyle: PrimitiveButtonStyle {
+  let kind: InboxDockButtonLook.Kind
+
+  func makeBody(configuration: Configuration) -> some View {
+    AskingButtonStyle(look: InboxDockButtonLook(kind: kind)).makeBody(configuration: configuration)
+  }
+}
+
+private struct InboxDockButtonLook: ButtonStyle {
   enum Kind {
     case later
     case secondary

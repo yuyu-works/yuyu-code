@@ -103,6 +103,64 @@ What Yuyu Code has and upstream Kettu does not. An app before 0.2.2 passes over 
 | ----- | ------------------------------------------------------------------------------ |
 | `app` | Semver range of the Yuyu Code versions the plugin works with (e.g., `>=0.2.2`) |
 
+#### Platform 2 manifest trial
+
+Platform `1` remains the default for packages with only the original fields. To opt in to
+platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
+`format` and `api` at `1`. The only capability currently available is `yuyu.manifest@1`.
+It covers negotiation, review and permission requests. No release includes this trial yet.
+
+This example targets a development host with no release version. The deliberately high `app`
+minimum keeps version-aware released hosts from installing it. Before publishing, set the
+minimum to the first release that provides every required capability.
+
+```json
+{
+  "app": ">=999.0.0",
+  "platform": 2,
+  "requires": ["yuyu.manifest@1"],
+  "optional": ["yuyu.media@1"],
+  "optionalPermissions": ["usage.read"]
+}
+```
+
+- `app`, `platform` and `requires` are mandatory. Each capability includes a major version.
+  An unknown requirement prevents installation. A missing `optional` capability disables only
+  its feature. Declaring a capability never grants permission.
+- Keep required script permissions in `sh.kettu`. List required platform `permissions` here.
+  Put permissions the plugin can do without in `optionalPermissions`. The sets must be disjoint.
+  Unknown optional entries stay unavailable. The first supported call that needs optional
+  access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
+  until the plugin is disabled, reloaded or updated.
+- A host may recognize a declaration for review before it implements its feature. Today
+  `yuyu.pages`, `yuyu.files.pick`, `yuyu.library`, `yuyu.profiles.use`, `yuyu.jobs.submit`,
+  `yuyu.media.export` and `yuyu.sessions.attach` describe access in the preview. None is
+  granted in this trial. Each required permission must also name its capability in
+  `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
+  one of those unavailable capabilities blocks installation.
+
+The installer checks the following declarations even when the capability is optional.
+Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
+They do not create runtime pages, settings, tools or network operations in this trial.
+
+- `pages` declare an `id`, `title` and optional `icon`. Each `sidebar` entry links its `id` to
+  a declared `page` and can specify a `title` and `icon`. Name `yuyu.pages@1` in the capability
+  lists. The limits are eight pages and one sidebar entry.
+- Static `settings` and the `secret` field of each profile declare `key`,
+  `type` (`secret`), `title`, `required`, `access` and `sync`. By default a static secret is
+  optional, readable (`read`) and eligible for encrypted sync. `inject` always requires an
+  explicit `"sync": false`. The installer rejects an implicit or true value on both install
+  and update. These fields never expose the secret through API 1. The contract records
+  these policies as `yuyu.settings` and `yuyu.profiles.secret`.
+- `profiles` declare `id`, `kind` (`endpoint`), `auth`, an inline `secret` or a reference
+  (`secretKey`) to a static injected secret, exact `downloadDomains` and `operations`.
+  Inline secrets require explicit `inject` access. An operation declares `id`, `method`,
+  relative `path`, `body`, `parameters` and `result`. Name `yuyu.profiles@1`. The limits are
+  eight profiles and eight operations per profile.
+- `tools` declare `name`, `description`, `input` and optional `intent` and `page`. Name
+  `yuyu.tools@1` and request the original `tools` permission. Both tool lists share the
+  16-tool limit.
+
 ### Localized Settings Example
 
 `settings` entries accept either a plain string or a BCP-47 language map for `title`, `description`, and `select` option `title` fields:
@@ -141,7 +199,15 @@ Secrets never accept a `default`, are stored in the host key store (max 8,192 by
 
 ## 4. Permissions and Update Security
 
-A plugin script may only invoke APIs covered by permissions declared in `extensions["sh.kettu"].permissions` and approved by the user at install or update time.
+The installing host shows the package source, version, minimum host version, required
+capabilities, required and optional access, full tool descriptions, service destinations,
+download domains, possible charges and access to history. For a plugin with pages and network
+access, review each domain that can receive text entered on a page.
+
+On a host that needs upgrading, the user can upgrade or cancel. Installation checks the
+reviewed package and host again. A client that cannot display the full platform 2 review
+cannot approve it. API 1 scripts keep their existing permissions. Platform 2 also supports
+first-use approval for optional access.
 
 ### Complete Permission Table
 
@@ -170,6 +236,8 @@ A plugin script may only invoke APIs covered by permissions declared in `extensi
 
 Background safe auto-updates (`updates.autoUpdateSafeExtensions`) only install revisions whose privileged surface has not expanded or mutated. An update is **always held** for explicit user review when it:
 
+- Comes from GitHub or requests high-risk access in either version, even for a script-only update.
+- Changes any normalized platform 2 declaration, including labels, tool descriptions, parameter or result mappings, authentication, domains and secret policies.
 - Introduces a `script` where none was installed before;
 - Requests any permission not granted to the installed version;
 - Adds any `mcp.json` server, or modifies an existing server's transport, `command`, `args`, `env`, `cwd`, `url`, `headers`, or referenced bundled executable/script file contents;
@@ -259,11 +327,26 @@ A user who says no is not an error: `projects.add` answers with `outcome: 'decli
 ```js
 const info = await kettu.call('yuyu.api.info').catch(() => null)
 // null: not told, as by an app older than 0.2.2 and by upstream Kettu. Use only what 0.2.1 has.
-// { app, appVersion, kettuVersion, api, apiVersions, calls, events, granted }
+// { app, appVersion, kettuVersion, api, apiVersions, calls, events, granted, platforms, capabilities, limits }
 if (info?.calls.includes('some.newCall')) {
   // ...
 }
 ```
+
+For a platform 2 script, check `platforms` and `capabilities` before starting work. A host
+with `appVersion` set to `null` still checks capabilities. The host reports manifest quotas
+in `limits`. The fields `api` and `apiVersions` still refer to script versions.
+
+```js
+const info = await kettu.call('yuyu.api.info').catch(() => null)
+if (!info?.platforms?.includes(2) || !info.capabilities?.includes('yuyu.manifest@1')) {
+  throw new Error('Upgrade Yuyu Code')
+}
+```
+
+This check also covers older sideloads. Upstream Kettu and Yuyu Code through 0.2.1 can
+ignore the entire Yuyu extension. Later hosts may support `app` and omit `platforms`.
+Stop initialization in both cases. A legacy permission cannot replace a missing capability.
 
 ### Exporting Agent Tools (`tools` permission)
 
@@ -412,6 +495,11 @@ Payloads and answers are in [`index.d.ts`](../packages/plugin-api/index.d.ts) un
 ## 12. Versions and Compatibility
 
 [`packages/plugin-api/contract.json`](../packages/plugin-api/contract.json) lists every permission, call, event, manifest field, accepted value and limit, with `since`, the Yuyu Code version it arrived in, and `stability`.
+
+The platform 2 declarations above are on trial. The `unreleased` marker belongs only to
+trial entries. Replace it with the first shipping version when the feature ships.
+The `policies` table records conditional approval and defaults. A stable policy, permission
+risk, type or default must stay compatible.
 
 | Stability | What it promises                                                                                        |
 | --------- | ------------------------------------------------------------------------------------------------------- |

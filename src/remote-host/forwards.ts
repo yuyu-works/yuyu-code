@@ -29,7 +29,7 @@ export interface HostForwardsOptions {
   sendBytes(stream: number, data: Uint8Array): void
   /** The session's outbox, which a connection waits on while it holds more than `highWater`. */
   transport: Pick<Transport, 'buffered' | 'drained'>
-  highWater?: number
+  highWater?: () => number
   max?: number
   connect?: Connect
   log: LogFn
@@ -170,7 +170,7 @@ export class HostForwards {
   private toDevice(stream: number, forwarded: Forwarded, data: Buffer): void {
     if (this.forwards.get(stream) !== forwarded) return
     this.options.sendBytes(stream, new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
-    if (this.options.transport.buffered() <= (this.options.highWater ?? HIGH_WATER)) return
+    if (this.options.transport.buffered() <= (this.options.highWater?.() ?? HIGH_WATER)) return
     // Every connection waits until the device has read what the session holds for it.
     for (const { socket } of this.forwards.values()) socket.pause()
     if (this.draining) return

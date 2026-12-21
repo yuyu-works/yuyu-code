@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -32,6 +33,8 @@ import java.net.URLDecoder
  */
 class AccountStore(
     private val store: SecretStore,
+    private val voice: VoiceInputSecretStore = VoiceInputSecretStore(store),
+    private val resetVoiceEngine: () -> Unit = {},
 ) {
     @Serializable
     internal data class Stored(
@@ -51,6 +54,18 @@ class AccountStore(
 
     internal fun remove() {
         store.delete(ITEM_KEY)
+    }
+
+    internal fun clearVoiceInput() {
+        try {
+            try {
+                voice.clear()
+            } catch (_: IllegalStateException) {
+                voice.clear()
+            }
+        } finally {
+            resetVoiceEngine()
+        }
     }
 
     /** A browser sign-in waiting for its callback: its PKCE verifier and state. */
@@ -144,7 +159,22 @@ class YuyuAccount(
     private var dirtyStored: Boolean = false
 
     /** 每次切换账号、取消或登出递增，用于丢弃过期并发请求的返回结果。 */
-    @Volatile private var generation: Long = 0L
+    class Session internal constructor(val generation: Long) {
+        internal val ended = CompletableDeferred<Unit>()
+        val isCurrent: Boolean get() = !ended.isCompleted
+    }
+
+    private val activeSession = MutableStateFlow(Session(0L))
+    val sessions = activeSession.asStateFlow()
+
+    private val generation get() = activeSession.value.generation
+
+    private fun advanceSession(signingOut: Boolean = false) {
+        val old = activeSession.value
+        old.ended.complete(Unit)
+        if (signingOut) runCatching { store.clearVoiceInput() }
+        activeSession.value = Session(old.generation + 1L)
+    }
 
     /** Identity of the login, including sign-out followed by a return to the same account. */
     val sessionGeneration: Long get() = generation
@@ -201,7 +231,7 @@ class YuyuAccount(
             }
             val p = PKCE.generate()
             val s = randomToken(24)
-            generation += 1L
+            advanceSession()
             val gen = generation
             setStatusLocked(AccountStatus.SigningIn)
             val url = service.signInUrl(challenge = p.challenge, state = s, client = client, language = language())
@@ -238,7 +268,7 @@ class YuyuAccount(
         dropPending()
         val signingGen = mutex.withLock {
             if (_status.value !is AccountStatus.SignedOut) return null
-            generation += 1L
+            advanceSession()
             setStatusLocked(AccountStatus.SigningIn)
             generation
         }
@@ -305,7 +335,7 @@ class YuyuAccount(
     suspend fun cancelSignIn() {
         mutex.withLock {
             if (_status.value !is AccountStatus.SigningIn) return
-            generation += 1L
+            advanceSession()
             setStatusLocked(AccountStatus.PlainSignedOut)
         }
         dropPending()
@@ -316,18 +346,13 @@ class YuyuAccount(
         val revoking = withStoredLock {
             // 立即递增 generation 并清空本地登录态：
             // 若此时有在途 refresh，它返回后检测到 refreshGen != generation 会自动 revoke 刚换出的新令牌，绝不覆盖登出态。
-            generation += 1L
             if (_status.value is AccountStatus.SigningIn) {
+                advanceSession()
                 setStatusLocked(AccountStatus.PlainSignedOut)
                 return@withStoredLock null
             }
             val currentToken = stored?.refreshToken
-            stored = null
-            access = null
-            dirtyStored = false
-            resetClientMetadataSyncLocked()
-            setStatusLocked(AccountStatus.PlainSignedOut)
-            runCatching { store.remove() }
+            forgetStateLocked(null)
             // On its own, so leaving the page that signed out does not leave the token valid.
             currentToken?.let { backgroundScope.launch { runCatching { service.revoke(it) } } }
         }
@@ -352,7 +377,7 @@ class YuyuAccount(
                     throw e
                 }
             }
-            updateAccount(checkingGen) { reading.account }
+            updateAccount(checkingGen) { mergeCheckedAccount(it, reading) }
             val stillSameGen = mutex.withLock { checkingGen == generation && stored != null }
             if (stillSameGen) {
                 syncClientMetadata()
@@ -604,10 +629,10 @@ class YuyuAccount(
     }
 
     /** 获取短期中继令牌；当 `/api/v1/me` 未返回 `relayGroups` 时将令牌中的分组权限同步回已登录账号。 */
-    suspend fun relayToken(): RelayToken {
+    suspend fun relayToken(rd: Boolean = false): RelayToken {
         val startGen = mutex.withLock { generation }
         val result = authorized { token ->
-            service.relayToken(token)
+            service.relayToken(token, rd)
         }
         val tokenGroups = result.relayGroups?.takeIf { it.isNotEmpty() }
             ?: Relay.relayTokenGroups(result.token)?.takeIf { it.isNotEmpty() }
@@ -750,14 +775,14 @@ class YuyuAccount(
         }
     }
 
-    /** 提交问题诊断报告并返回报告编号（如 `KR-XXXXXX`）。 */
+    /** Submits a diagnostic report bundle and returns its report id (e.g. `KR-XXXXXX`). */
     suspend fun submitReport(
         bundle: ByteArray,
         description: String,
         version: String,
         platform: String,
     ): String = authorized { token ->
-        service.submitReport(token, bundle, description, version, platform)
+        service.submitReport(token, bundle, description, version, platform, language = language())
     }
 
     /**
@@ -895,10 +920,20 @@ class YuyuAccount(
             false
         }
 
+    private fun mergeCheckedAccount(previous: SignedInAccount, reading: AccountReading): SignedInAccount {
+        val incoming = reading.account
+        if (previous.profile.id != incoming.profile.id) return incoming
+        val mergedProfile = incoming.profile.copy(
+            name = if (reading.nameAuthoritative) incoming.profile.name else previous.profile.name,
+            avatarUrl = if (reading.avatarUrlAuthoritative) incoming.profile.avatarUrl else previous.profile.avatarUrl,
+        )
+        return if (mergedProfile == incoming.profile) incoming else incoming.copy(profile = mergedProfile)
+    }
+
     private fun keepLocked(tokens: TokenSet, account: SignedInAccount) {
         val kept = AccountStore.Stored(refreshToken = tokens.refreshToken, account = account)
         store.write(kept)
-        generation += 1L
+        advanceSession()
         stored = kept
         dirtyStored = false
         access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
@@ -918,17 +953,17 @@ class YuyuAccount(
                 else -> return@withStoredLock
             }
             forgetStateLocked(reason)
-            runCatching { store.remove() }
         }
     }
 
     private fun forgetStateLocked(reason: SignedOutReason?) {
-        generation += 1L
+        advanceSession(signingOut = stored != null)
         stored = null
         access = null
         dirtyStored = false
         resetClientMetadataSyncLocked()
         setStatusLocked(AccountStatus.SignedOut(reason = reason, failure = null))
+        runCatching { store.remove() }
     }
 
     private fun setStatusLocked(next: AccountStatus): AccountStatus {

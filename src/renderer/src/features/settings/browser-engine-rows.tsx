@@ -42,7 +42,7 @@ import {
   useBrowserExtensionUpdatesStore,
 } from '@renderer/stores/browser-extension-updates'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { useBrowserProfileHostName } from '@renderer/stores/hosts'
 import { loadSources } from '@renderer/stores/sign-ins'
 import {
   ControlError,
@@ -104,7 +104,7 @@ function ExtensionProfileRow({
   updateTarget?: BrowserExtensionDownloadTarget
 }) {
   const { t } = useTranslation('settings')
-  const hostName = useHostsStore((s) => s.status?.self.name)
+  const hostName = useBrowserProfileHostName()
   const label = browserProfileLabel(inst.browserName, inst.profileName, hostName)
   const pingRefresh = useRefresh()
   const [ping, setPing] = useState<{ result: ExternalExtensionPingResult; seq: number } | null>(

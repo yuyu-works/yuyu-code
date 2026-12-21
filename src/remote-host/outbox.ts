@@ -9,6 +9,8 @@ import { MAX_MESSAGE, type Channel, type ChannelMessage } from '@shared/remote/c
 import { MAX_PACE_MS, type Resync } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
 import { coalescePatches, type Patch } from '@shared/thread'
+import { HIGH_WATER } from './downloads'
+import { StreamWindow, type Departure } from './stream-window'
 
 export interface OutboxLimits {
   /** Messages written and not acknowledged, past which the next ones wait. */
@@ -17,6 +19,8 @@ export interface OutboxLimits {
   inFlightBytes: number
   /** 高优小消息在普通字节窗口被大消息占满时可额外使用的在途预留字节预算。 */
   highPriorityReserveBytes: number
+  /** Extra in-flight bytes reserved exclusively for connection signaling. */
+  controlPriorityReserveBytes: number
   /** 认定为高优小消息的单条字节阈值（小回答与小补丁批次）。 */
   smallMessageBytes: number
   /** Messages waiting, past which the patches among them are dropped. */
@@ -33,6 +37,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
   inFlight: 256,
   inFlightBytes: 512 * 1024,
   highPriorityReserveBytes: 64 * 1024,
+  controlPriorityReserveBytes: 64 * 1024,
   smallMessageBytes: 16 * 1024,
   queued: 1024,
   queuedBytes: 8 * 1024 * 1024,
@@ -42,9 +47,6 @@ export const OUTBOX_LIMITS: OutboxLimits = {
 
 /** 视为大块消息的字节阈值，高于该值的 JSON 回答排入低优大块通道。 */
 const BULK_MESSAGE_BYTES = 64 * 1024
-
-/** Stream bytes a device of version 2 may have on their way before downloads wait. */
-export const IN_FLIGHT_BYTES = 1024 * 1024
 
 export interface OutboxConnection {
   channel: Pick<Channel, 'send'>
@@ -67,6 +69,11 @@ export type OutboxTrace =
       eventType: string
       sessionId?: string
       /** 实时更新刷出进入发件箱的时刻（毫秒）。 */
+      startedAt: number
+    }
+  | {
+      kind: 'control'
+      eventType: string
       startedAt: number
     }
 
@@ -103,7 +110,7 @@ interface Batch {
   patches: Patch[]
 }
 
-type Priority = 'high' | 'normal' | 'bulk'
+type Priority = 'control' | 'high' | 'normal' | 'bulk'
 
 interface Entry {
   message: ChannelMessage
@@ -133,6 +140,8 @@ interface Entry {
   merged: number
   /** 是否已上报首次写出完成，避免断线重传重复记录。 */
   recorded: boolean
+  /** When it was written to the connection that has it now. */
+  departure: Departure | null
 }
 
 export class Outbox {
@@ -151,12 +160,16 @@ export class Outbox {
   private unackedBytes = 0
   /** 已写出但尚未确认的高优消息字节数（计入高优预留窗口）。 */
   private unackedHighBytes = 0
+  /** Signaling bytes awaiting acknowledgement. */
+  private unackedControlBytes = 0
   /** 已交给 channel.send 但最后一帧尚未写完的总字节数。 */
   private writingBytes = 0
   private written = 0
   private acked = 0
   /** Stream bytes waiting or not acknowledged. */
   private streamBytes = 0
+  /** How many of them the device's link takes without holding up everything else. */
+  private readonly streamWindow = new StreamWindow()
   private paceMs = 0
   private lastPatches = Number.NEGATIVE_INFINITY
   private paceTimer: ReturnType<typeof setTimeout> | null = null
@@ -188,6 +201,9 @@ export class Outbox {
     if (this.closed) return
     this.connection = connection
     if (!this.options.acks) return
+    // How long the last connection's messages took says nothing about this one.
+    for (const entry of this.unacked) entry.departure = null
+    this.streamWindow.moved()
     this.trim(received)
     for (const entry of this.unacked) this.transmit(connection, entry)
     this.pump()
@@ -268,20 +284,26 @@ export class Outbox {
     if (received <= this.acked || received > this.written) return false
     this.acked = received
     let done = 0
-    let freed = false
+    let freed = 0
+    let departure: Departure | null = null
     while (done < this.unacked.length && this.unacked[done]!.seq <= received) {
       const entry = this.unacked[done++]!
+      departure = entry.departure
       this.unackedBytes = Math.max(0, this.unackedBytes - entry.size)
       if (entry.priority === 'high') {
         this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.size)
       }
+      if (entry.priority === 'control') {
+        this.unackedControlBytes = Math.max(0, this.unackedControlBytes - entry.size)
+      }
       if (entry.stream) {
         this.streamBytes -= entry.size
-        freed = true
+        freed += entry.size
       }
     }
     this.unacked = this.unacked.slice(done)
-    if (freed) this.wake()
+    if (departure) this.streamWindow.acknowledged(departure, freed, this.now())
+    if (freed > 0) this.wake()
     if (this.unacked.length === 0 && this.queued.length === 0) this.flushed()
     return true
   }
@@ -298,6 +320,11 @@ export class Outbox {
   buffered(): number {
     if (this.options.acks) return this.streamBytes
     return this.connection?.transport.buffered() ?? 0
+  }
+
+  /** The stream bytes past which streams wait for some to arrive, as the device's link goes. */
+  highWater(): number {
+    return this.options.acks ? this.streamWindow.bytes : HIGH_WATER
   }
 
   /** Settles once some stream bytes on their way have arrived, or the session ended. */
@@ -334,6 +361,7 @@ export class Outbox {
     this.queuedBytes = 0
     this.unackedBytes = 0
     this.unackedHighBytes = 0
+    this.unackedControlBytes = 0
     this.writingBytes = 0
     this.streamBytes = 0
     this.wake()
@@ -468,6 +496,7 @@ export class Outbox {
       this.unacked.push(entry)
       this.unackedBytes += entry.size
       if (entry.priority === 'high') this.unackedHighBytes += entry.size
+      if (entry.priority === 'control') this.unackedControlBytes += entry.size
       this.transmit(connection, entry)
     }
     if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
@@ -484,7 +513,11 @@ export class Outbox {
     const paceBlocked =
       this.queuedOther === 0 && this.paceMs > 0 && this.lastPatches + this.paceMs - this.now() > 0
 
-    // 1. 优先扫描高优消息（允许合法插队，或在普通窗口已满时使用高优预留窗口）
+    // Only the first signal may go. A small candidate must never pass a larger answer.
+    const control = this.queued.findIndex((entry) => entry.priority === 'control')
+    if (control >= 0 && this.fitsByteWindow(this.queued[control]!)) return control
+
+    // Other high-priority messages can use their own reserve.
     for (let i = 0; i < this.queued.length; i++) {
       const entry = this.queued[i]!
       if (entry.priority !== 'high') continue
@@ -494,7 +527,7 @@ export class Outbox {
       return i
     }
 
-    // 2. 没有可立即发出的高优消息时，按队首 FIFO 尝试发送普通/大块消息
+    // Fall back to the head of the queue.
     const head = this.queued[0]
     if (!head) return -1
     if (head.batch && paceBlocked) return 'pace'
@@ -507,6 +540,12 @@ export class Outbox {
     if (this.unacked.length === 0) return true
     if (this.unackedBytes + entry.size <= this.limits.inFlightBytes) return true
     if (
+      entry.priority === 'control' &&
+      this.unackedControlBytes + entry.size <= this.limits.controlPriorityReserveBytes
+    ) {
+      return true
+    }
+    if (
       entry.priority === 'high' &&
       this.unackedHighBytes + entry.size <= this.limits.highPriorityReserveBytes
     ) {
@@ -515,7 +554,7 @@ export class Outbox {
     return false
   }
 
-  /** 检查位于队列 `index` 处的高优消息是否可以安全越过其前面的全部排队消息。 */
+  /** Check whether this high-priority message can safely pass earlier entries. */
   private canOvertake(index: number, entry: Entry): boolean {
     for (let i = 0; i < index; i++) {
       const earlier = this.queued[i]!
@@ -539,6 +578,7 @@ export class Outbox {
   private transmit(connection: OutboxConnection, entry: Entry): void {
     const sendStartedAt = this.now()
     const bytes = entry.size
+    entry.departure = this.streamWindow.departed(entry.stream ? bytes : 0, sendStartedAt)
     this.writingBytes += bytes
     // A channel fails only as its connection ends, and the entry waits for the next one.
     connection.channel.send(entry.message).then(
@@ -605,7 +645,10 @@ function entryOf(
     ((value as { type?: unknown }).type === 'response' ||
       (value as { type?: unknown }).type === 'response.stream' ||
       (value as { type?: unknown }).type === 'error')
-  const sessionId = batch?.sessionId ?? trace?.sessionId ?? eventSessionId(value)
+  const sessionId =
+    batch?.sessionId ??
+    (trace?.kind === 'control' ? null : trace?.sessionId) ??
+    eventSessionId(value)
   return {
     message,
     size,
@@ -622,8 +665,18 @@ function entryOf(
     queuedBytes,
     merged: 1,
     recorded: false,
+    departure: null,
   }
 }
+
+/** Connection signaling shares one FIFO and a dedicated byte reserve. */
+export const CONTROL_SIGNAL_TYPES: ReadonlySet<string> = new Set([
+  'p2p.answer',
+  'p2p.candidate',
+  'p2p.close',
+  'rd.prepared',
+  'computer.live.status',
+])
 
 /** 通道控制类高优消息类型。 */
 const HIGH_CONTROL_TYPES: ReadonlySet<string> = new Set([
@@ -649,6 +702,7 @@ function classifyPriority(
     return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
   }
   const { type, event } = value as { type?: unknown; event?: unknown }
+  if (typeof type === 'string' && CONTROL_SIGNAL_TYPES.has(type)) return 'control'
   if (typeof type === 'string' && HIGH_CONTROL_TYPES.has(type)) return 'high'
   if (type === 'response' || type === 'response.stream' || type === 'error') {
     if (size <= smallMessageBytes) return 'high'

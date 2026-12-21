@@ -39,6 +39,12 @@ import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/re
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
+import {
+  isComputerLiveBinding,
+  type ComputerLiveBinding,
+  type FromComputerLive,
+} from '@shared/remote/computer-live-port'
 import { isDirectStatus } from '@shared/remote/address'
 import {
   parseDiscoveredHosts,
@@ -234,6 +240,10 @@ export interface RemoteHostDeps {
   }): void
   /** A port to the agent host for a device's session, or null while it is not running. */
   openPort(device: PortDevice): MessagePortMain | null
+  computerLive?: {
+    unavailable(): ComputerLiveReason | null
+    connect(binding: ComputerLiveBinding): MessagePortMain | null
+  }
   /**
    * A port to the terminal host for a device's terminals, or null while devices may not use it or
    * it cannot run.
@@ -248,6 +258,7 @@ export interface RemoteHostDeps {
   ): MessagePortMain | null
   /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop`. */
   openRemoteDesktopLanePort?(params: {
+    rdSessionId?: string
     device: PortDevice
     via: 'direct' | 'p2p' | 'relay'
     channel: string
@@ -2336,6 +2347,34 @@ export class RemoteHost {
         if (!host.post(answer, port ? [port] : [])) port?.close()
         break
       }
+      case 'remote-host:open-computer-live': {
+        const { requestId, binding } = message
+        if (this.host !== host || !Number.isSafeInteger(requestId)) return
+        const answer: MainToRemoteHost = { type: 'remote-host:port', requestId }
+        if (!isComputerLiveBinding(binding)) {
+          host.post(answer)
+          break
+        }
+        const live = this.deps.computerLive
+        const reason =
+          this.enabled && this.serving && !this.quitting && live
+            ? live.unavailable()
+            : 'remote_disabled'
+        if (reason) {
+          const { port1, port2 } = new MessageChannelMain()
+          if (host.post(answer, [port2])) {
+            port1.postMessage({
+              type: 'status',
+              state: { state: 'unavailable', reason, rev: 1, retryable: false },
+            } satisfies FromComputerLive)
+          } else port2.close()
+          port1.close()
+          break
+        }
+        const port = live?.connect(binding)
+        if (!host.post(answer, port ? [port] : [])) port?.close()
+        break
+      }
       case 'remote-host:open-terminal-port': {
         const device = parsePortDevice(message.device)
         if (!Number.isSafeInteger(message.requestId) || !device) {
@@ -2387,6 +2426,7 @@ export class RemoteHost {
             device,
             via,
             channel: message.channel,
+            ...(message.rdSessionId !== undefined ? { rdSessionId: message.rdSessionId } : {}),
             ...(message.meta !== undefined ? { meta: message.meta } : {}),
           }) ?? null
         const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }

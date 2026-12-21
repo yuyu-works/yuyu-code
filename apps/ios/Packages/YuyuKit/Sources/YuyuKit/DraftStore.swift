@@ -4,7 +4,7 @@ import Synchronization
 import os
 
 /// What a session's composer holds and has not sent: its text and the attachments the host keeps
-/// for it, by reference, and the messages held while the computer was away. The bytes stay on the
+/// for it, by reference, and the messages the computer has not answered yet. The bytes stay on the
 /// host.
 public struct SessionDraft: Codable, Hashable, Sendable {
   /// An attachment the host holds for the draft, and the word an `@` mention wrote for it in the
@@ -30,7 +30,27 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     }
   }
 
-  /// A message written while the computer was being reached again, which goes once it is back.
+  /// The agent picked to take over with a message, and what was chosen for it.
+  public struct Switch: Codable, Hashable, Sendable {
+    public var agentId: String
+    public var options: [String: ConfigValue]
+    /// It sums up the earlier conversation first.
+    public var summarize: Bool
+    public var provider: SessionProviderArg?
+
+    public init(
+      agentId: String, options: [String: ConfigValue] = [:], summarize: Bool = false,
+      provider: SessionProviderArg? = nil
+    ) {
+      self.agentId = agentId
+      self.options = options
+      self.summarize = summarize
+      self.provider = provider
+    }
+  }
+
+  /// A message the computer has not answered: one written while it was being reached again, which
+  /// goes once it is back, or one on its way.
   public struct Held: Codable, Hashable, Sendable {
     /// A passage of a reply the message comments on, and the note on it.
     public struct Comment: Codable, Hashable, Sendable {
@@ -47,12 +67,20 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var comments: [Comment]
     public var items: [Item]
     public var surfaces: [Surface]
+    public var switchTo: Switch?
+    /// Where the thread was when it went, which tells later whether it arrived; nil while it never did.
+    public var sent: SentMark?
 
-    public init(text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = []) {
+    public init(
+      text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [], switchTo: Switch? = nil,
+      sent: SentMark? = nil
+    ) {
       self.text = text
       self.comments = comments
       self.items = items
       self.surfaces = surfaces
+      self.switchTo = switchTo
+      self.sent = sent
     }
   }
 
@@ -143,9 +171,16 @@ public final class DraftStore: Sendable {
     }
   }
 
-  /// Keeps the draft in place of the one saved; an empty one removes it.
-  public func save(_ draft: SessionDraft, for sessionId: String, on hostId: String) {
-    put(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId)
+  /// Keeps the draft in place of the one saved; an empty one removes it. With `immediate`,
+  /// dispatches the write right away instead of coalescing behind `delay`.
+  public func save(_ draft: SessionDraft, for sessionId: String, on hostId: String, immediate: Bool = false) {
+    put(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId, immediate: immediate)
+  }
+
+  /// Keeps the draft in place of the one saved and waits until the write pass finishes on disk.
+  public func saveAndFlush(_ draft: SessionDraft, for sessionId: String, on hostId: String) async {
+    stage(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId)
+    await flushAndWait()
   }
 
   /// Removes the session's draft, as once its message went or the session was deleted.
@@ -167,21 +202,43 @@ public final class DraftStore: Sendable {
     put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId)
   }
 
-  private func put(_ draft: SessionDraft?, in file: URL, hostId: String?) {
-    let schedule = state.withLock { state in
+  private func stage(_ draft: SessionDraft?, in file: URL, hostId: String?) {
+    state.withLock { state in
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
+    }
+  }
+
+  private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false) {
+    let schedule = state.withLock { state -> Bool in
+      state.pending[file] = Pending(
+        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)
+      if immediate { return false }
       guard !state.scheduled else { return false }
       state.scheduled = true
       return true
     }
-    if schedule { queue.asyncAfter(deadline: .now() + delay) { self.write() } }
+    if immediate {
+      queue.async { self.write() }
+    } else if schedule {
+      queue.asyncAfter(deadline: .now() + delay) { self.write() }
+    }
   }
 
   /// Writes what is waiting now, as before the app is suspended, and tries again what could not be
   /// written while the phone was locked.
   public func flush() {
     queue.async { self.write() }
+  }
+
+  /// Writes what is waiting now and resumes once the write pass has completed on disk.
+  public func flushAndWait() async {
+    await withCheckedContinuation { continuation in
+      queue.async {
+        self.write()
+        continuation.resume()
+      }
+    }
   }
 
   /// Deletes every draft of the host, and what was still waiting to be written. New session's
@@ -270,7 +327,13 @@ public final class DraftStore: Sendable {
     values.isExcludedFromBackup = true
     try root.setResourceValues(values)
     // Unless open, so a write in the background after the phone locks still lands.
-    try data.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
+    // macOS (used only to run `swift test` on the host) rejects `completeFileProtectionUnlessOpen`.
+    #if os(iOS)
+      let options: Data.WritingOptions = [.atomic, .completeFileProtectionUnlessOpen]
+    #else
+      let options: Data.WritingOptions = [.atomic]
+    #endif
+    try data.write(to: file, options: options)
   }
 
   private func hostFolder(_ hostId: String) -> URL {

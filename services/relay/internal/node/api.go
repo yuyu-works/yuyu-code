@@ -55,17 +55,31 @@ type joinAnswer struct {
 }
 
 type heartbeatRequest struct {
-	RevocationNonce string `json:"revocationNonce"`
-	BootID          string `json:"bootId"`
-	Version         string `json:"version"`
-	BytesOut        uint64 `json:"bytesOut"`
-	BytesIn         uint64 `json:"bytesIn"`
-	Computers       int    `json:"computers"`
-	Devices         int    `json:"devices"`
-	Uptime          int64  `json:"uptimeSeconds"`
+	RDCores             int     `json:"rdCores,omitempty"`
+	RDMemoryBytes       int64   `json:"rdMemoryBytes,omitempty"`
+	RDVersion           int     `json:"rdVersion"`
+	RDGeneration        int64   `json:"rdGeneration"`
+	RDBytesOut          uint64  `json:"rdBytesOut"`
+	RDStreams           int     `json:"rdStreams"`
+	RDRejectedBandwidth uint64  `json:"rdRejectedBandwidth"`
+	RDRejectedStreams   uint64  `json:"rdRejectedStreams"`
+	RevocationNonce     string  `json:"revocationNonce"`
+	BootID              string  `json:"bootId"`
+	Version             string  `json:"version"`
+	BytesOut            uint64  `json:"bytesOut"`
+	BytesIn             uint64  `json:"bytesIn"`
+	Computers           int     `json:"computers"`
+	Devices             int     `json:"devices"`
+	TCPConnections      int     `json:"tcpConnections"`
+	UDPConnections      int     `json:"udpConnections"`
+	UDPPort             int     `json:"udpPort,omitempty"`
+	MeasuredMbps        float64 `json:"measuredMbps,omitempty"`
+	Uptime              int64   `json:"uptimeSeconds"`
 }
 
 type heartbeatAnswer struct {
+	STUNAllowed bool                    `json:"stunAllowed"`
+	RDPolicy    json.RawMessage         `json:"rdPolicy"`
 	Revocations *tokencheck.Revocations `json:"revocations"`
 	State       string                  `json:"state"`
 	Yield       bool                    `json:"yield"`

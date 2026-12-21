@@ -269,11 +269,6 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
     "protocolBridgeUpstreamFallback": "模型服务商拒绝了该请求。",
-    "limitAutoSwitched": {
-      "title": "已自动切换至 {{to}} 继续",
-      "description": "{{from}} 触发{{limit}}限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
-      "descriptionNoLimit": "{{from}} 触发套餐限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。"
-    },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
       "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
@@ -544,6 +539,9 @@
     "antigravityMediaBudgetExceeded": "本次请求附带的图片或媒体超过了 {{agent}} 单次请求的 {{limit}} 内联媒体上限。请减少单轮发送的媒体数量或文件体积，或新建会话继续。",
     "initializeTimeout": "{{agent}} 没有在 {{seconds}} 秒内响应 initialize。",
     "initializeFailed": "{{agent}} 初始化失败：{{reason}}",
+    "openclawGatewayUnavailable": "{{agent}} 无法连接 OpenClaw Gateway。请启动 Gateway 或检查已配置的地址，然后重试。",
+    "openclawGatewayAuth": "{{agent}} 无法通过 OpenClaw Gateway 的身份验证。请检查 Gateway token 或密码，然后重试。",
+    "openclawCapabilities": "OpenClaw 的 ACP bridge 会把当前会话转发到 OpenClaw Gateway。它不接受每会话 MCP，不调用客户端文件读写方法，也不创建客户端终端。因此本会话无法使用 Kettu 的浏览器、制品、派会话和终端工具。请使用 OpenClaw 自己暴露的工具，避免请求这些不支持的客户端方法。",
     "hostStopping": "{{agent}} 没有启动：Kettu 正在停止。",
     "noNpm": "在 PATH 中找不到 npm。",
     "incompleteInstall": "{{name}} 的安装不完整。",
@@ -559,6 +557,7 @@
     "installFailed": "无法安装 {{agent}}。{{message}}",
     "sdkInstallFailed": "已找到你的 {{command}}，但没能安装驱动 {{agent}} 的 SDK。{{message}}",
     "runningFallback": "正在使用 {{fallback}}：{{version}} 安装失败。{{message}}",
+    "installLocationUnavailable": "智能体安装文件夹不可用，请检查磁盘或到设置里重新选择安装位置。",
     "installStopped": "安装已停止。",
     "busyTask": "{{agent}} 正在安装或更新",
     "alreadyInstalled": "{{agent}} 已安装",
@@ -668,6 +667,8 @@
     "opencodeInstallNotice": "Kettu 运行的是 OpenCode 2。OpenCode 1 用同一个命令，所以安装前请先卸载用 Homebrew 或 npm 装的 OpenCode 1；用安装脚本装会直接替换它。",
     "geminiAudience": "Gemini CLI 供 Gemini Code Assist Standard 和 Enterprise、Code Assist for GitHub 以及付费的 Gemini API 或 Vertex AI key 使用。自 2026 年 6 月 18 日起，Google 把个人 Google 账号（免费版和 Google AI Pro、Ultra）转到了 Google Antigravity。",
     "hermesInstallNotice": "官方安装程序会修改你的 Shell 配置文件，将 ~/.local/bin 加入 PATH。安装包含 ACP，会跳过浏览器和 computer-use 组件。",
+    "devecoInstallNotice": "在 macOS 或 Windows 上需要 Node.js 22 或更高版本。请在终端中运行 `deveco` 查看使用条款并登录华为账号。DevEco Code 使用自身的工具权限。",
+    "openclawInstallNotice": "OpenClaw 需要单独安装并完成 onboard，以配置它的 Gateway。Kettu 只检测并运行你已有的 `openclaw` 命令。",
     "hint": {
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
@@ -691,7 +692,9 @@
       "fakeAgent": "Fake agent 运行仓库中的 tools/fake-agent/main.ts。",
       "claudeCode": "请在「设置 › Harness」中安装 Claude Code，或在那里选择它的程序。",
       "codex": "请在「设置 › Harness」中安装 Codex，或在那里选择它的程序。",
-      "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。"
+      "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。",
+      "deveco": "请用 `npm install -g @deveco/deveco-code` 安装 DevEco Code，然后在终端中运行 `deveco` 完成设置。",
+      "openclaw": "请从 openclaw.ai 安装 OpenClaw，完成 onboard 配置 Gateway，然后在设置中重新加载环境。"
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",
@@ -1012,6 +1015,13 @@
       }
     }
   },
+  "deveco": {
+    "noModel": "DevEco Code 没有可用的模型。请在终端中运行 `deveco auth login` 或在 DevEco Code 中配置模型，然后重试。",
+    "auth": {
+      "login": "使用 DevEco Code 登录",
+      "description": "在终端中运行 `deveco auth login`。账号与凭据由 DevEco Code 自行管理。"
+    }
+  },
   "trae": {
     "auth": {
       "personal": "使用 TRAE 账号登录",
@@ -1118,13 +1128,14 @@
       "keepPlanning": "否，继续规划"
     },
     "auth": {
+      "failed": "Codex 未能完成登录。请重试或换一种登录方式。",
       "chatGpt": {
-        "name": "ChatGPT",
-        "description": "在浏览器里用 ChatGPT 账号登录"
+        "name": "浏览器登录 ChatGPT",
+        "description": "请在运行 Codex 的电脑上打开链接，也可以粘贴到这台电脑的无痕窗口。如果浏览器无法回到 Codex，请改用设备码。"
       },
       "deviceCode": {
-        "name": "ChatGPT（设备码）",
-        "description": "打开验证页面并输入一次性代码来登录 ChatGPT"
+        "name": "ChatGPT 设备码登录",
+        "description": "使用无痕窗口、其他浏览器或其他设备时，推荐用设备码登录。"
       },
       "apiKey": {
         "name": "API key",

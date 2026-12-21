@@ -104,6 +104,7 @@ export default defineConfig({
           tray: resolve('src/preload/tray.ts'),
           overlay: resolve('src/preload/overlay.ts'),
           'computer-overlay': resolve('src/preload/computer-overlay.ts'),
+          'plugin-media': resolve('src/preload/plugin-media.ts'),
         },
       },
     },

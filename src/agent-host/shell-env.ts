@@ -1,7 +1,7 @@
 // The environment agents run in: the login shell's, resolved once the way VS Code does it,
 // because apps started from the Dock or a desktop launcher get a minimal PATH.
 
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,12 +15,12 @@ import {
   type ProxySettings,
 } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
+import { programFailure, runProgram } from './adapter-install' // yuyu: bound the whole node probe.
 import {
   deleteEnv,
   findCommand,
   getEnv,
   isExecutableFile,
-  needsShell,
   pathEntries,
   type Env,
 } from './find-command'
@@ -31,7 +31,7 @@ import {
   type NpmGlobalPrefixReader,
   type PosixToolchainFs,
 } from './posix-toolchain-path'
-import { quoteCmd, quotePosix } from './quote'
+import { quotePosix } from './quote'
 import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 
@@ -115,6 +115,8 @@ export function withoutElectronVars(env: Env, platform: Platform): Env {
   const out: Env = {}
   for (const [key, value] of Object.entries(env)) {
     const upper = platform === 'win32' ? key.toUpperCase() : key
+    // yuyu: A fresh tool invocation must let Volta select its version again.
+    if (upper === '_VOLTA_TOOL_RECURSION') continue
     if (upper.startsWith('ELECTRON_') || value === undefined) continue
     out[key] = value
   }
@@ -513,11 +515,14 @@ function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Pr
   const mark = randomBytes(8).toString('hex')
   const args = shellProbeArgs(shell, options.nodeRuntime.command, mark)
   return new Promise((resolve, reject) => {
+    // yuyu: Shell profiles may run shims before the shell prints its environment.
+    const env = { ...options.baseEnv, ...options.nodeRuntime.env }
+    delete env._VOLTA_TOOL_RECURSION
     const child = spawn(shell, args, {
       // No controlling terminal, so an interactive profile cannot stop the probe for input.
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...options.baseEnv, ...options.nodeRuntime.env },
+      env,
       windowsHide: true,
     })
     let stdout = ''
@@ -656,26 +661,22 @@ export async function probeNode(env: Env, platform: Platform): Promise<NodeProbe
     findCommand('npm', lookup),
   ])
   if (!nodePath) return { nodeVersion: null, npmPath, nodePath }
-  // yuyu: a version manager's or npm's `node.cmd` runs only through cmd.exe.
-  const shell = needsShell(nodePath, platform)
-  const answer = await new Promise<{ version: string } | { error: string }>((resolve) => {
-    execFile(
-      shell ? `${quoteCmd(nodePath)} --version` : nodePath,
-      shell ? [] : ['--version'],
-      { env: env as NodeJS.ProcessEnv, timeout: 10_000, windowsHide: true, shell },
-      (error, stdout) => {
-        const version = stdout.trim()
-        // An empty error is a node that printed nothing.
-        if (error || !version) resolve({ error: error?.message ?? '' })
-        else resolve({ version })
-      },
-    )
-    // yuyu: Node.js throws at a start that fails for any reason but a missing or forbidden file,
-    // such as a file Windows cannot run (`spawn UNKNOWN`). Every agent waits for this answer.
-  }).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
-  return 'version' in answer
-    ? { nodeVersion: answer.version, npmPath, nodePath }
-    : { nodeVersion: null, npmPath, nodePath, nodeError: answer.error }
+  // yuyu: runProgram also quotes node.cmd on Windows and reports synchronous spawn failures.
+  const timeoutMs = 10_000
+  const run = await runProgram({
+    program: nodePath,
+    args: ['--version'],
+    cwd: '.',
+    env,
+    platform,
+    timeoutMs,
+    probe: { maxBuffer: 1024 * 1024 },
+  })
+  const error = programFailure('node', run, timeoutMs)
+  const version = run.stdout.trim()
+  return error || !version
+    ? { nodeVersion: null, npmPath, nodePath, nodeError: error ?? '' }
+    : { nodeVersion: version, npmPath, nodePath }
 }
 
 /** Whether a `v24.1.0`-style version satisfies a `>=22.19.0`-style requirement, or a bare `22`. */

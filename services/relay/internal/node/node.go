@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/certs"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/stunserver"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
@@ -85,12 +86,13 @@ func (t Timing) withDefaults() Timing {
 // Options configure a Node.
 type Options struct {
 	// Account is the account service's origin.
-	Account string
-	Dir     string
-	Listen  string
-	Port    int
-	Version string
-	Logf    func(string, ...any)
+	Account    string
+	Dir        string
+	Listen     string
+	STUNListen string
+	Port       int
+	Version    string
+	Logf       func(string, ...any)
 	// Relay holds the limits; the node fills in the rest.
 	Relay  relay.Options
 	Timing Timing
@@ -122,7 +124,13 @@ type Node struct {
 	joining bool
 	// distrusted is set while the service refuses the node's heartbeats.
 	distrusted bool
-	mode       mode
+	// Sponsor approval comes from the latest heartbeat and is never saved.
+	stunApproved bool
+	throughput   throughput
+	mode         mode
+	rd           *rdListener
+	lastRD       rdPolicy
+	stopping     bool
 }
 
 // mode is what the node does for clients.
@@ -171,10 +179,13 @@ func New(opts Options) (*Node, error) {
 		bootID: relay.NewToken()[:22], started: time.Now(), client: newClient(),
 		state: state, meter: newMeter(state.Usage),
 	}
+	n.throughput.at = n.started
 	n.verifier = tokencheck.NewNodeVerifier(n.now)
 	core := opts.Relay
 	core.Admission = tokencheck.Admission{Verifier: n.verifier}
 	core.Origin = func(*http.Request) string { return "https://" + n.address() }
+	core.RDAdmission = tokencheck.RDAdmission{Verifier: n.verifier}
+	core.RDOrigin = n.rdOrigin
 	core.Address = remoteAddress
 	core.Features = func() []string { return []string{relay.FeatureRelayTokens, relay.FeatureDrain} }
 	core.Version = opts.Version
@@ -267,6 +278,24 @@ func (n *Node) hello(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+func (n *Node) tlsServer(handler http.Handler) *http.Server {
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// Its errors name client addresses, which a node does not keep.
+		ErrorLog:  log.New(io.Discard, "", 0),
+		Protocols: &protocols,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{n.cert},
+			MinVersion:   tls.VersionTLS12,
+			NextProtos:   []string{"http/1.1"},
+		},
+	}
+}
+
 // Run listens, joins when a code waits, and reports until ctx is done.
 func (n *Node) Run(ctx context.Context) error {
 	code, err := n.store.code()
@@ -296,21 +325,7 @@ func (n *Node) Run(ctx context.Context) error {
 		n.status("state=failed", "error=port_in_use")
 		return err
 	}
-	var protocols http.Protocols
-	protocols.SetHTTP1(true)
-	server := &http.Server{
-		Handler:           n,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		// Its errors name client addresses, which a node does not keep.
-		ErrorLog:  log.New(io.Discard, "", 0),
-		Protocols: &protocols,
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{n.cert},
-			MinVersion:   tls.VersionTLS12,
-			NextProtos:   []string{"http/1.1"},
-		},
-	}
+	server := n.tlsServer(n)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, 2)
@@ -325,6 +340,10 @@ func (n *Node) Run(ctx context.Context) error {
 	<-watched
 	stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
+	n.mu.Lock()
+	n.stopping = true
+	n.stopRDLocked()
+	n.mu.Unlock()
 	n.relay.Shutdown(stop)
 	server.Shutdown(stop)
 	n.refresh()
@@ -336,6 +355,8 @@ func (n *Node) Run(ctx context.Context) error {
 
 // live is the node's talk with the account service; nil when ctx is done.
 func (n *Node) live(ctx context.Context, code string) error {
+	var stun *stunserver.Server
+	defer func() { stun.Close() }()
 	if code != "" {
 		if err := n.join(ctx, code); err != nil {
 			if ctx.Err() != nil {
@@ -345,9 +366,27 @@ func (n *Node) live(ctx context.Context, code string) error {
 		}
 	}
 	for {
-		wait, err := n.beat(ctx)
-		if err != nil {
-			return err
+		wait, removed := n.beat(ctx, stun)
+		if removed {
+			// Only existing relay connections get time to move.
+			stun.Close()
+			stun = nil
+			return n.leave(ctx)
+		}
+		if n.opts.STUNListen != "" {
+			n.mu.Lock()
+			allowed := !n.distrusted && (n.state.Operator == operatorOfficial || n.stunApproved)
+			n.mu.Unlock()
+			if !allowed && stun != nil {
+				stun.Close()
+				stun = nil
+			} else if allowed && stun == nil {
+				var err error
+				stun, err = stunserver.Start(n.opts.STUNListen, n.opts.Logf)
+				if err != nil {
+					return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
+				}
+			}
 		}
 		if !sleep(ctx, wait) {
 			return nil
@@ -379,9 +418,11 @@ func (n *Node) watch(ctx context.Context) {
 // refresh counts what passed and settles what the node does for clients.
 func (n *Node) refresh() {
 	st := n.relay.Stats()
+	sampledAt := time.Now()
 	n.meter.count(st.BytesOut, st.BytesIn)
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.throughput.sample(sampledAt, st.WrittenBytes, n.opts.Timing.Tick)
 	now := n.nowLocked()
 	left := n.meter.level(now)
 	next := serving
@@ -394,6 +435,9 @@ func (n *Node) refresh() {
 		next = closed
 	case left == yielding:
 		next = moving
+	}
+	if n.rd != nil && (next != serving || !n.rd.expires.After(time.Now()) || now.UnixMilli() >= n.lastRD.ExpiresAt) {
+		n.stopRDLocked()
 	}
 	if next == n.mode {
 		if next == cut {
@@ -557,8 +601,8 @@ func (n *Node) giveUp(reason, address string) error {
 	return ErrStopped
 }
 
-// beat sends one heartbeat and returns how long to wait for the next.
-func (n *Node) beat(ctx context.Context) (time.Duration, error) {
+// beat reports when to try again or whether the node was removed.
+func (n *Node) beat(ctx context.Context, stun *stunserver.Server) (wait time.Duration, removed bool) {
 	t := n.opts.Timing
 	every := t.Heartbeat
 	if every <= 0 {
@@ -572,7 +616,7 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 	}
 	every += rand.N(t.Jitter)
 
-	err := n.report(ctx)
+	err := n.report(ctx, stun)
 	var refused *refusal
 	if errors.As(err, &refused) && refused.Code == "clock_skew" && refused.ServerTime > 0 {
 		n.mu.Lock()
@@ -580,17 +624,22 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 		n.mu.Unlock()
 		n.opts.Logf("this computer's clock is off; going by the account service's time")
 		refused = nil
-		err = n.report(ctx)
+		err = n.report(ctx, stun)
 		errors.As(err, &refused)
+	}
+	if err != nil {
+		n.mu.Lock()
+		n.stunApproved = false
+		n.mu.Unlock()
 	}
 	switch {
 	case ctx.Err() != nil:
-		return 0, nil
+		return 0, false
 	case err == nil:
 	case refused == nil:
 		n.opts.Logf("heartbeat not sent: %v", err)
 	case refused.Status == http.StatusGone:
-		return 0, n.leave(ctx)
+		return 0, true
 	case refused.Status == http.StatusUnauthorized && refused.Code != "clock_skew":
 		n.distrust("the account service no longer knows this node's key")
 		every = t.Distrust
@@ -606,7 +655,7 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 	if err := n.save(); err != nil {
 		n.opts.Logf("could not keep the node's state: %v", err)
 	}
-	return every, nil
+	return every, false
 }
 
 func (n *Node) distrust(why string) {
@@ -620,25 +669,32 @@ func (n *Node) distrust(why string) {
 }
 
 // report sends one heartbeat and takes its answer.
-func (n *Node) report(ctx context.Context) error {
+func (n *Node) report(ctx context.Context, stun *stunserver.Server) error {
+	rd := n.relay.RDStats()
+	udp, port := stun.Load()
 	st := n.relay.Stats()
 	out, in := n.meter.count(st.BytesOut, st.BytesIn)
-	nonce := relay.NewToken()
-	body, err := json.Marshal(heartbeatRequest{
-		RevocationNonce: nonce,
-		BootID:          n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
-		Computers: st.Hosts, Devices: st.Pairs, Uptime: int64(time.Since(n.started).Seconds()),
-	})
-	if err != nil {
-		return err
-	}
 	n.mu.Lock()
+	peak := n.throughput.report()
 	// Each time is above the last, also when the clock went back a little.
 	at := max(n.nowLocked().UnixMilli(), n.state.LastTime+1)
 	n.state.LastTime = at
 	id := n.state.Node
 	n.mu.Unlock()
-
+	nonce := relay.NewToken()
+	body, err := json.Marshal(heartbeatRequest{
+		RevocationNonce: nonce,
+		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
+		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
+		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
+		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
+		Computers: st.Hosts, Devices: st.Devices, Uptime: int64(time.Since(n.started).Seconds()),
+		TCPConnections: st.Sockets, UDPConnections: udp, UDPPort: port, MeasuredMbps: peak,
+	})
+	if err != nil {
+		return err
+	}
+	started := time.Now()
 	var answer heartbeatAnswer
 	err = n.post(ctx, heartbeatPath, body, http.Header{
 		"X-Node": {id}, "X-Node-Time": {strconv.FormatInt(at, 10)}, "X-Node-Signature": {signHeartbeat(n.key, at, body)},
@@ -658,11 +714,13 @@ func (n *Node) report(ctx context.Context) error {
 	}
 	n.meter.answer(out, in, answer.Used, answer.Limit, answer.ResetsAt, answer.Yield)
 	n.mu.Lock()
+	n.throughput.pending = 0
 	back := n.distrusted
 	n.distrusted = false
 	n.state.ClockOffset = answer.ServerTime - n.opts.Now().UnixMilli()
 	n.state.LastContact = answer.ServerTime
 	n.state.LimitMbps = answer.LimitMbps
+	n.stunApproved = answer.Operator == operatorSponsor && answer.State == "online" && answer.STUNAllowed
 	if answer.Operator == operatorOfficial || answer.Operator == operatorSponsor {
 		n.state.Operator = answer.Operator
 	}
@@ -674,9 +732,12 @@ func (n *Node) report(ctx context.Context) error {
 	// Use the token keys from this authenticated heartbeat even on the first
 	// snapshot after a key rotation.
 	n.applyRole()
-	if answer.Revocations != nil && !n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations) {
+	revocationsOK := answer.Revocations != nil && n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations)
+	if answer.Revocations != nil && !revocationsOK {
 		n.opts.Logf("ignored invalid revocation snapshot")
 	}
+	n.refresh()
+	n.applyRD(answer, started, revocationsOK)
 	if back {
 		n.status("state=online", "address="+address, "port="+strconv.Itoa(n.opts.Port))
 	}

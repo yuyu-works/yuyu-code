@@ -7,6 +7,7 @@ import { TwoWayPairing } from './two-way'
 import { isTwoWayTarget, type TwoWayResult } from '@shared/remote/two-way'
 import { DAEMON_GRANT_TIMEOUT_MS, PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import os from 'node:os'
+import { RdRelay } from './rd-relay'
 import path from 'node:path'
 import type {
   AdminAnswer,
@@ -31,6 +32,7 @@ import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
+import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { DEVICE_ID, deviceId, type PairedDevice, type PortDevice } from '@shared/remote/device'
 import type { InboxOffer } from '@shared/remote/inbox'
@@ -186,6 +188,8 @@ async function fetchRelayJson(
 export interface RemoteHostDeps {
   /** A port to the agent host for a device's session, or null while the agent host is down. */
   openAgentPort(device: PortDevice): Promise<PortChannel | null>
+  /** Electron-only. A headless host never advertises window streams. */
+  openComputerLive?(binding: ComputerLiveBinding): Promise<PortChannel | null>
   /**
    * A port to the terminal host for a device's terminals, or null while devices may not use it or
    * it cannot run.
@@ -422,12 +426,28 @@ export function startRemoteHost(
   let nodeTokens: NodeTokens = {}
   let officialOnly = false
   let nodeTokensAskedAt = -Infinity
+  let finishNodeRefresh: (() => void) | undefined
+  let pendingNodeRefresh: Promise<void> | undefined
+  const refreshRdGrant = (): Promise<void> => {
+    if (pendingNodeRefresh) return pendingNodeRefresh
+    if (!relayOnlyToken || Date.now() - nodeTokensAskedAt < NODE_TOKENS_GAP_MS)
+      return Promise.resolve()
+    pendingNodeRefresh = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => finishNodeRefresh?.(), 6_000)
+      finishNodeRefresh = () => {
+        clearTimeout(timer)
+        finishNodeRefresh = undefined
+        pendingNodeRefresh = undefined
+        resolve()
+      }
+    })
+    nodeTokensAskedAt = Date.now()
+    send({ type: 'remote-host:node-tokens-missing' })
+    return pendingNodeRefresh
+  }
   /** Asks the parent for new node tokens, at most once a minute. */
   const askNodeTokens = (): void => {
-    const now = Date.now()
-    if (relayOnlyToken === null || now - nodeTokensAskedAt < NODE_TOKENS_GAP_MS) return
-    nodeTokensAskedAt = now
-    send({ type: 'remote-host:node-tokens-missing' })
+    void refreshRdGrant()
   }
   /** What the cloud relay at `url` gets: the main relay the credential, a node its own token. */
   const relayTokenFor = (url: string): string | null => {
@@ -572,6 +592,8 @@ export function startRemoteHost(
   }
   // The region list, the host's regions, this computer's leg to each and the day's report.
   let regions: RemoteRegions | null = null
+  let rdRelay: RdRelay | null = null
+  let rdLocale = 'en'
   // What serves devices now, for the regions to reach.
   let live: Serving | null = null
   const twoWay = new TwoWayPairing({
@@ -1158,9 +1180,28 @@ export function startRemoteHost(
       },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),
+      ...(deps.openComputerLive ? { openComputerLive: deps.openComputerLive } : {}),
       terminal,
       openTerminalPort: (device) => deps.openTerminalPort(device),
       openDevicePort: (device) => deps.openDevicePort?.(device) ?? Promise.resolve(null),
+      ...(deps.openRemoteDesktopLanePort
+        ? { openRemoteDesktopLanePort: deps.openRemoteDesktopLanePort }
+        : {}),
+      prepareRdRelay: (binding, signal) => {
+        if (!rdRelay || !relayId || !relayKey) return Promise.resolve('unavailable')
+        if (officialOnly || !communityPoolActive()) return Promise.resolve('policy')
+        return rdRelay.prepare(
+          {
+            id: relayId,
+            key: relayKey,
+            accept: (transport, grant) =>
+              server.acceptRdRelay(transport, { regionId: grant.id, generation: grant.generation }),
+            lost: () => server.resetRdRelay(binding),
+          },
+          binding,
+          signal,
+        )
+      },
       openRemoteDesktopPort: (device, via) =>
         deps.openRemoteDesktopPort?.(device, via) ?? Promise.resolve(null),
       admin,
@@ -1679,6 +1720,7 @@ export function startRemoteHost(
     const started: HostClient = new HostClient({
       key,
       hosts,
+      ...(rdRelay ? { rdRelay, rdNodeName: (grant) => grant.names?.[rdLocale] || grant.name } : {}),
       client: { kind: device.kind ?? 'desktop', version: appVersion, platform: device.platform },
       ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
@@ -1843,6 +1885,7 @@ export function startRemoteHost(
       nodeTokens = relayOnlyToken ? parseNodeTokens(message.relay.nodeTokens) : {}
       officialOnly = message.relay.officialOnly === true
       regions = await loadRegions(message, relayUrl)
+      if (regions && SPONSOR_NODES) rdRelay = new RdRelay(regions)
     }
     // Without its own key the app still serves devices, and the other way round.
     let reportHosts: (() => void) | null = null
@@ -1880,6 +1923,10 @@ export function startRemoteHost(
         relayToken: () => relayOnlyToken,
         nodeTokens: () => nodeTokens,
         nodeTokenMissing: askNodeTokens,
+        rdEnabled: () => SPONSOR_NODES && communityPoolActive() && account !== null,
+        rdAccount: () => account,
+        rdRefresh: refreshRdGrant,
+        rdChanged: () => rdRelay?.changed(),
         officialOnly: () => officialOnly,
         relayOn: () => anyCloudEnabled(),
         plan: () => {},
@@ -1964,7 +2011,10 @@ export function startRemoteHost(
           log('warn', 'remote-host:init arrived twice; ignored')
           break
         }
-        if (isLocale(message.locale)) setLocale(message.locale)
+        if (isLocale(message.locale)) {
+          rdLocale = message.locale
+          setLocale(message.locale)
+        }
         running = begin(message)
         running.catch((error: unknown) => {
           // Without its key or its devices the host cannot answer anyone; main restarts it.
@@ -1973,7 +2023,10 @@ export function startRemoteHost(
         })
         break
       case 'remote-host:locale':
-        if (isLocale(message.locale)) setLocale(message.locale)
+        if (isLocale(message.locale)) {
+          rdLocale = message.locale
+          setLocale(message.locale)
+        }
         break
       case 'remote-host:serve': {
         const { privateKey, plainTextKey, direct } = message
@@ -2151,6 +2204,8 @@ export function startRemoteHost(
             ? message.relay
             : null
         nodeTokens = relayOnlyToken ? parseNodeTokens(message.nodes) : {}
+        finishNodeRefresh?.()
+        rdRelay?.changed()
         if (relayToken === null) relayGroupsFromMain = null
         const now = relayCredential()
         const nowOfficial = officialPoolActive()
@@ -2196,6 +2251,10 @@ export function startRemoteHost(
         if (next === account) break
         account = next
         relayGroupsFromMain = null
+        nodeTokensAskedAt = -Infinity
+        finishNodeRefresh?.()
+        regions?.update()
+        rdRelay?.changed()
         withServing(({ server: s }) => s.accountChanged())
         withRunning(() => client?.accountChanged())
         break
@@ -2227,6 +2286,7 @@ export function startRemoteHost(
         relayPreference = next
         const officialOnlyBefore = officialOnly
         officialOnly = message.officialOnly === true
+        rdRelay?.changed()
         withRunning(() => {
           if (client) client.setRelayPreference(next)
           else regions?.setPreference(parseRelayPreference(next))
@@ -2917,6 +2977,7 @@ export function startRemoteHost(
           userForwards.closeAll()
           clientForwards.closeAll('Remote host stopped')
           remoteBridge.dispose()
+          finishNodeRefresh?.()
           const kept = regions?.stop()
           const stopped = serving.then((current) => stopServing(current, reason))
           serving = stopped
@@ -2944,10 +3005,12 @@ export function startRemoteHost(
     },
     openRemoteDesktopViewer: (hostId, params, port) => {
       if (running) {
-        void running.then(() => attachRemoteDesktopViewerPort(client, hostId, params, port, log))
+        void running.then(() =>
+          attachRemoteDesktopViewerPort(client, hostId, params, port, log, init?.userDataPath),
+        )
         return
       }
-      attachRemoteDesktopViewerPort(client, hostId, params, port, log)
+      attachRemoteDesktopViewerPort(client, hostId, params, port, log, init?.userDataPath)
     },
     dataLaneRouter,
     userForwards,

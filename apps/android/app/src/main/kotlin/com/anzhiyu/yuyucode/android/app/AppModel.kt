@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -29,7 +30,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,10 +43,10 @@ import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.system.ApkInstallController
 import com.anzhiyu.yuyucode.android.system.AppIconSwitcher
 import com.anzhiyu.yuyucode.android.system.AppLockController
-import com.anzhiyu.yuyucode.android.system.AppShortcutsController
 import com.anzhiyu.yuyucode.android.system.AppUpdateController
 import com.anzhiyu.yuyucode.android.system.CachedPendingApproval
 import com.anzhiyu.yuyucode.android.system.CrashReports
+import com.anzhiyu.yuyucode.android.system.KeepAlivePolicy
 import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
 import com.anzhiyu.yuyucode.android.system.YuyuKeepAliveService
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
@@ -61,19 +65,22 @@ import com.anzhiyu.yuyucode.android.theme.AppearanceMode
 import com.anzhiyu.yuyucode.android.theme.TextSizeStep
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
 import com.anzhiyu.yuyucode.android.theme.ThemeStore
+import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarRegistry
 import com.anzhiyu.yuyucode.android.ui.common.YuyuToast
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
+import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
 import com.anzhiyu.yuyucode.android.ui.files.FilePreviewKind
 import com.anzhiyu.yuyucode.android.ui.files.FilePreviewPreferencesBackend
 import com.anzhiyu.yuyucode.android.ui.files.FilePreviewPreferencesStore
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateBackend
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateStore
-import com.anzhiyu.yuyucode.android.widget.WidgetPlanAccount
-import com.anzhiyu.yuyucode.android.widget.WidgetPlanSnapshot
+import com.anzhiyu.yuyucode.android.widget.WidgetPlanHostInput
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionsSnapshot
 import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
+import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
+import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
 import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
 import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
@@ -118,7 +125,6 @@ import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
-import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
@@ -159,6 +165,8 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
+import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
+import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.File
 import java.util.Locale
@@ -312,6 +320,12 @@ class AppModel(val context: Context) {
 
     val secureStore = AndroidSecureStore(context)
     private val secretBridge = KeyStoreSecretBridge(secureStore)
+    /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
+    val voiceSecrets = VoiceInputSecretStore(
+        object : SecretStore by secretBridge {
+            override fun delete(account: String) = secureStore.checkedRemove(account)
+        },
+    )
     val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretBridge)
     val deviceKeyStore = DeviceKeyStore(secretBridge)
     val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
@@ -331,6 +345,17 @@ class AppModel(val context: Context) {
             validate = validator,
             scope = scope,
             fetch = SiteIconStore.okHttpFetcher(client = httpClient, validate = validator),
+        )
+    }
+    val accountAvatars: AccountAvatarStore = run {
+        val validator: (ByteArray) -> Boolean = ::isDecodableAvatarImage
+        // Stored under filesDir rather than cacheDir so OS cache cleaners or expired third-party
+        // HTTP Cache-Control headers never drop a signed-in user's avatar.
+        AccountAvatarStore(
+            folder = File(context.filesDir, "account_avatars"),
+            validate = validator,
+            scope = scope,
+            fetch = AccountAvatarStore.okHttpFetcher(validate = validator),
         )
     }
     val lock = AppLockController(context)
@@ -380,7 +405,9 @@ class AppModel(val context: Context) {
     val accountService = AccountService()
     val account = YuyuAccount(
         service = accountService,
-        store = AccountStore(secretBridge),
+        store = AccountStore(secretBridge, voiceSecrets) {
+            prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) }
+        },
         clientProvider = {
             buildAccountClientInfo(
                 chosenDeviceName = prefs.getString("chosenDeviceName", null),
@@ -392,7 +419,9 @@ class AppModel(val context: Context) {
     val regions = RelayRegionService(
         file = File(context.filesDir, "relay_regions.json"),
         accessToken = { refused -> account.accessToken(refused) },
-        exchangeRelayToken = { account.relayToken() },
+        exchangeRelayToken = { account.relayToken(rd = true) },
+        rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
+        accountSession = { account.sessionGeneration },
         initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
             .normalizeOfficialOnly(),
         initialOfficialOnly = prefs.getBoolean("officialNodesOnly", false),
@@ -465,6 +494,7 @@ class AppModel(val context: Context) {
     private var publishingPairing = false
     private val demoHostIds = LinkedHashSet<String>()
     private var demoChannel: FixtureChannel? = null
+    internal val isDemoMode: Boolean get() = demoChannel != null
     private var pairingPaused = false
     private val liveUpdateReducer = LiveUpdateReducer()
     private val liveDigestsByKey = LinkedHashMap<String, LiveSessionDigest>()
@@ -474,10 +504,28 @@ class AppModel(val context: Context) {
     private val liveDigestInFlightKeys = LinkedHashSet<String>()
     /** 记录各会话最新待审批请求的快捷操作载荷与可读摘要，供流体云展开卡片挂载快捷审批按钮。 */
     private val livePendingApprovalsByKey = java.util.concurrent.ConcurrentHashMap<String, LivePendingApproval>()
+    @Volatile
+    private var keepAliveManuallyStoppedInBackground: Boolean = false
+    private var keepAliveGraceTimerJob: Job? = null
+    /** True once visible host models have been populated from [knownHostStore] or demo fixtures. */
+    @Volatile
+    private var visibleHostsInitialized: Boolean = false
+
+    private data class PendingWidgetSync(
+        val sessionsSnapshot: WidgetSessionsSnapshot,
+        val visibleHostsInitialized: Boolean,
+        val planHosts: List<WidgetPlanHostInput>,
+        val planDisplayMode: String,
+    )
+
+    private val widgetSyncLock = Any()
+    private var pendingWidgetSync: PendingWidgetSync? = null
+    private var widgetSyncJob: Job? = null
 
     init {
         YuyuStrings.currentLocale = _state.value.language
         SiteIconRegistry.attach(siteIcons)
+        AccountAvatarRegistry.attach(accountAvatars)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
@@ -587,6 +635,12 @@ class AppModel(val context: Context) {
             clearAllLiveDigests()
             liveUpdates.cancel()
         }
+        notifications.onKeepAlivePreferenceChanged = {
+            if (notifications.keepAliveInBackgroundEnabled) {
+                keepAliveManuallyStoppedInBackground = false
+            }
+            syncWidgetsAndLiveNotifications()
+        }
         YuyuKeepAliveService.liveUpdateProvider = {
             liveUpdates.currentActiveNotification()
         }
@@ -594,6 +648,11 @@ class AppModel(val context: Context) {
             scope.launch {
                 liveUpdateReducer.dismissTransient(dismissedKey)
                 syncWidgetsAndLiveNotifications()
+            }
+        }
+        NotificationActionReceiver.onKeepAliveStoppedByUser = {
+            scope.launch {
+                onKeepAliveStoppedByUser()
             }
         }
         // 当用户切换「允许前需生物识别验证」开关时，立即同步刷新流体云展开卡上的「允许一次」按钮可见性
@@ -737,6 +796,14 @@ class AppModel(val context: Context) {
             }
         }
         scope.launch {
+            account.status
+                .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
+                .distinctUntilChanged()
+                .collectLatest { avatarUrl ->
+                    AccountAvatarRegistry.syncForUrl(avatarUrl)
+                }
+        }
+        scope.launch {
             initialRegionsReady.await()
             knownHostStore.hostsFlow.collect {
                 // A synchronous emission during commit is handled by the explicit rebuild below.
@@ -813,6 +880,7 @@ class AppModel(val context: Context) {
                 otherAccountHostCount = otherCount,
             )
         }
+        visibleHostsInitialized = true
         syncOwnRelays((toRemove + removedHostIds).distinct())
         syncWidgetsAndLiveNotifications()
     }
@@ -861,10 +929,12 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.IO) {
             runCatching { OkHttpRelaySocket.evictConnections() }
             runCatching { AccountService.evictConnections() }
+            runCatching { AccountAvatarStore.evictConnections() }
             runCatching { RelayRegionService.evictConnections() }
             runCatching { Discovery.evictConnections() }
             if (recoveredOrChanged) {
                 runCatching { regions.onNetworkRecovered() }
+                runCatching { refreshAccountAvatar(force = false, resetRetry = true, cancelInFlight = true) }
             }
         }
         scope.launch {
@@ -983,6 +1053,7 @@ class AppModel(val context: Context) {
             hostModels[linuxModel.id] = linuxModel
         }
 
+        visibleHostsInitialized = true
         _state.update {
             it.copy(
                 phase = AppPhase.Main,
@@ -1368,6 +1439,30 @@ class AppModel(val context: Context) {
         _state.update { it.copy(runningSendMode = mode) }
     }
 
+    fun voiceInputUsesVolcengine(): Boolean = !isDemoMode && prefs.getBoolean(KEY_VOICE_VOLCENGINE, false)
+
+    fun setVoiceInputUsesVolcengine(enabled: Boolean) {
+        if (isDemoMode) return
+        prefs.edit().putBoolean(KEY_VOICE_VOLCENGINE, enabled).apply()
+    }
+
+    fun voicePolish(): VolcenginePolishOptions = VolcenginePolishOptions(
+        enablePunctuation = prefs.getBoolean("voicePunctuation", true),
+        enableItn = prefs.getBoolean("voiceItn", true),
+        enableDisfluencyCorrection = prefs.getBoolean("voiceDdc", true),
+        enableTwoPass = prefs.getBoolean("voiceTwoPass", true),
+    )
+
+    fun setVoicePolish(options: VolcenginePolishOptions) {
+        if (isDemoMode) return
+        prefs.edit()
+            .putBoolean("voicePunctuation", options.enablePunctuation)
+            .putBoolean("voiceItn", options.enableItn)
+            .putBoolean("voiceDdc", options.enableDisfluencyCorrection)
+            .putBoolean("voiceTwoPass", options.enableTwoPass)
+            .apply()
+    }
+
     fun dismissStar() {
         prefs.edit().putBoolean("starDismissed", true).apply()
         _state.update { it.copy(starDismissed = true) }
@@ -1385,6 +1480,13 @@ class AppModel(val context: Context) {
     }
 
     /**
+     * Runs a user-triggered action (such as Undo or an optimistic inbox decision) on [AppModel]'s
+     * long-lived [SupervisorJob] scope so closing a detail sheet or leaving a screen cannot cancel
+     * the in-flight RPC.
+     */
+    internal fun launchPersistentAction(block: suspend () -> Unit): Job = scope.launch { block() }
+
+    /**
      * Shows a global toast whose action runs on [AppModel]'s long-lived scope so Undo and similar
      * actions still execute after the originating screen or dialog leaves composition.
      */
@@ -1397,7 +1499,7 @@ class AppModel(val context: Context) {
             message = message,
             actionLabel = actionLabel,
             onAction = {
-                scope.launch { onAction() }
+                launchPersistentAction(onAction)
             },
         )
     }
@@ -1887,6 +1989,9 @@ class AppModel(val context: Context) {
 
     /** Activity 回到可见态时调用：立即退出后台态并停止按需保活服务。 */
     fun onActivityStarted() {
+        keepAliveManuallyStoppedInBackground = false
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
         foregroundState.onActivityStarted()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -1895,6 +2000,9 @@ class AppModel(val context: Context) {
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
     fun onActivityResumed() {
         pairingPaused = false
+        keepAliveManuallyStoppedInBackground = false
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -2377,6 +2485,9 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterForeground() {
+        keepAliveManuallyStoppedInBackground = false
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
         foregroundState.onEnterForeground()
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
@@ -2392,12 +2503,34 @@ class AppModel(val context: Context) {
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
-            scope.launch { account.check() }
+            scope.launch {
+                account.check()
+                refreshAccountAvatar(force = false, resetRetry = true)
+            }
             scope.launch {
                 regionsForegroundJob.join()
                 healOfflineHostsIfNeeded()
             }
         }
+    }
+
+    /**
+     * Retries or force-revalidates the signed-in account's avatar without discarding any valid
+     * durable cached image when the remote host is unreachable or rate-limited.
+     */
+    suspend fun refreshAccountAvatar(
+        force: Boolean = false,
+        resetRetry: Boolean = false,
+        cancelInFlight: Boolean = false,
+    ) {
+        val avatarUrl = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl
+        if (avatarUrl.isNullOrBlank()) return
+        AccountAvatarRegistry.refresh(
+            rawUrl = avatarUrl,
+            force = force,
+            resetRetry = resetRetry,
+            cancelInFlight = cancelInFlight,
+        )
     }
 
     fun onEnterBackground() {
@@ -2413,11 +2546,22 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
     }
 
+    /** Invoked when the user taps Stop on the background keep-alive notification. */
+    internal fun onKeepAliveStoppedByUser() {
+        keepAliveManuallyStoppedInBackground = true
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = null
+        YuyuKeepAliveService.stop(context)
+        syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+    }
+
     /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
         val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
         val appInForeground = foregroundState.isInForeground()
+        val keepAliveEnabled = notifications.keepAliveInBackgroundEnabled
+        val manuallyStopped = keepAliveManuallyStoppedInBackground
 
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
@@ -2443,19 +2587,70 @@ class AppModel(val context: Context) {
                 }
                 .map { h to it }
         }
+        val keepAliveRunningSessions = allHosts.flatMap { h ->
+            val hostState = h.state.value
+            val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
+            hostState.sessions
+                .filter {
+                    (it.status.isRunning || it.status == SessionStatus.STARTING) &&
+                        it.prepared == null &&
+                        !hostState.isSessionArchived(it.id) &&
+                        it.task?.taskId !in archivedTaskIds
+                }
+                .map { h to it }
+        }
         val totalWaiting = waitingSessions.sumOf { it.second.permissionCount }
 
         // 仅允许已完成在线实时同步且未超断线宽限期的主机驱动后台保活与旧版等待横幅，防止冷启动离线缓存复活僵尸通知
-        fun isHostEligibleForLiveBackground(h: HostModel): Boolean {
-            if (!h.hasLiveListsSnapshot) return false
-            if (h.isOnline) return true
-            val disconnectedAt = h.state.value.disconnectedAtMs ?: return false
-            return nowMs - disconnectedAt < LiveUpdateReducer.OFFLINE_GRACE_MS
-        }
+        fun isHostEligibleForLiveBackground(h: HostModel): Boolean =
+            KeepAlivePolicy.isHostEligibleForBackgroundKeepAlive(
+                hasLiveListsSnapshot = h.hasLiveListsSnapshot,
+                isOnline = h.isOnline,
+                disconnectedAtMs = h.state.value.disconnectedAtMs,
+                nowMs = nowMs,
+            )
 
         val liveEligibleWaitingSessions = waitingSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
-        val liveEligibleRunningSessions = runningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
+        val liveEligibleKeepAliveRunningSessions = keepAliveRunningSessions.filter { (h, _) -> isHostEligibleForLiveBackground(h) }
         val liveEligibleTotalWaiting = liveEligibleWaitingSessions.sumOf { it.second.permissionCount }
+
+        val keepAliveRunningCountByHost = liveEligibleKeepAliveRunningSessions.groupingBy { it.first.id }.eachCount()
+        val keepAliveWaitingCountByHost = HashMap<String, Int>()
+        for ((h, s) in liveEligibleWaitingSessions) {
+            keepAliveWaitingCountByHost[h.id] = (keepAliveWaitingCountByHost[h.id] ?: 0) + s.permissionCount
+        }
+        val offlineGraceTimestamps = ArrayList<Long>()
+        for (h in allHosts) {
+            val hostEligible = isHostEligibleForLiveBackground(h)
+            val hostKeepAlive = KeepAlivePolicy.shouldKeepHostConnectedInBackground(
+                featureEnabled = keepAliveEnabled,
+                hostRunningSessions = keepAliveRunningCountByHost[h.id] ?: 0,
+                hostWaitingRequests = keepAliveWaitingCountByHost[h.id] ?: 0,
+                hostEligible = hostEligible,
+                manuallyStopped = manuallyStopped,
+            )
+            h.setBackgroundKeepAlive(hostKeepAlive)
+            if (hostKeepAlive && !h.isOnline) {
+                h.state.value.disconnectedAtMs?.let { offlineGraceTimestamps.add(it) }
+            }
+        }
+        val nextGraceDelayMs = KeepAlivePolicy.nextOfflineGraceExpiryDelayMs(
+            featureEnabled = keepAliveEnabled,
+            manuallyStopped = manuallyStopped,
+            inBackground = !appInForeground,
+            offlineDisconnectedAtMs = offlineGraceTimestamps,
+            nowMs = nowMs,
+        )
+        keepAliveGraceTimerJob?.cancel()
+        keepAliveGraceTimerJob = if (nextGraceDelayMs != null) {
+            scope.launch {
+                delay(nextGraceDelayMs)
+                keepAliveGraceTimerJob = null
+                syncWidgetsAndLiveNotifications(allowKeepAliveStart = false)
+            }
+        } else {
+            null
+        }
 
         val snapshots = ArrayList<LiveSessionSnapshot>()
         val presentKeys = LinkedHashSet<String>()
@@ -2584,12 +2779,13 @@ class AppModel(val context: Context) {
         YuyuKeepAliveService.sync(
             context = context,
             notificationsEnabled = notifications.enabled,
-            featureEnabled = notifications.keepAliveInBackgroundEnabled,
+            featureEnabled = keepAliveEnabled,
             hasNotificationPermission = notifications.hasPermission(),
             inBackground = !appInForeground,
             allowStart = allowKeepAliveStart,
-            runningSessions = liveEligibleRunningSessions.size,
+            runningSessions = liveEligibleKeepAliveRunningSessions.size,
             waitingRequests = liveEligibleTotalWaiting,
+            manuallyStopped = manuallyStopped,
         )
 
         val waitingTasks = allHosts.flatMap { h ->
@@ -2696,37 +2892,15 @@ class AppModel(val context: Context) {
                 taskWidgetItems.filterNot { it.waiting }
             ).take(3)
 
-        val planAccounts = allHosts
-            .flatMap { h -> h.state.value.agents.map { h to it } }
-            .filter { (_, agent) -> agent.limits.isNotEmpty() }
-            .take(4)
-            .map { (h, agent) ->
-                val resolved = com.anzhiyu.yuyucode.kit.model.WidgetWindowResolver.resolve(
-                    limits = agent.limits,
-                    selection = null,
-                    now = nowMs.toDouble(),
-                )
-                val primary = resolved.primaryWindow
-                val tightest = primary?.limit ?: agent.limits.maxByOrNull {
-                    if (it.state == PlanLimit.State.REACHED) 100.0 else (it.usedPercent ?: 0.0)
-                }
-                val usedPct = when {
-                    primary != null -> if (primary.reached) 100 else primary.percent.coerceIn(0, 100)
-                    tightest == null -> 0
-                    tightest.state == PlanLimit.State.REACHED -> 100
-                    else -> (tightest.usedPercent ?: 0.0).toInt().coerceIn(0, 100)
-                }
-                WidgetPlanAccount(
-                    name = agent.name,
-                    plan = agent.account?.tier ?: agent.account?.label.orEmpty(),
-                    windowLabel = tightest?.label ?: "Weekly",
-                    percent = usedPct,
-                    resetText = tightest?.resetsAt?.let { formatResetCountdown(it) }.orEmpty(),
-                    hostId = h.id,
-                    agentId = agent.id,
-                    limits = agent.limits,
-                )
-            }
+        val planHostInputs = allHosts.map { h ->
+            buildWidgetPlanHostInput(
+                hostId = h.id,
+                agents = h.state.value.agents,
+                authoritative = h.hasAuthoritativeAgents || h.isDeviceForgotten,
+                nowMs = nowMs,
+                formatResetCountdown = ::formatResetCountdown,
+            )
+        }
         val planDisplayMode = _state.value.planLimitDisplayMode.rawValue
         val hasPairedHosts = allHosts.isNotEmpty()
         val startOfTodayMs = java.util.Calendar.getInstance().apply {
@@ -2746,30 +2920,53 @@ class AppModel(val context: Context) {
             }
         }
         val combinedWaitingCount = totalWaiting + waitingTasks.size
-        scope.launch(Dispatchers.IO) {
-            AppShortcutsController.sync(
-                context = context,
-                waitingCount = combinedWaitingCount,
-                hasPairedHosts = hasPairedHosts,
-            )
-            WidgetSnapshotStore.saveSessions(
-                context,
-                WidgetSessionsSnapshot(
+        enqueueWidgetSync(
+            PendingWidgetSync(
+                sessionsSnapshot = WidgetSessionsSnapshot(
                     waitingCount = combinedWaitingCount,
                     runningCount = runningSessions.size + runningTasks.size,
                     topSessions = topItems,
                     hasPairedHosts = hasPairedHosts,
                     finishedToday = finishedToday,
                 ),
-            )
-            if (planAccounts.isNotEmpty()) {
-                WidgetSnapshotStore.savePlan(
-                    context,
-                    WidgetPlanSnapshot(
-                        accounts = planAccounts,
-                        displayMode = planDisplayMode,
-                    ),
-                )
+                visibleHostsInitialized = visibleHostsInitialized,
+                planHosts = planHostInputs,
+                planDisplayMode = planDisplayMode,
+            ),
+        )
+    }
+
+    /** Serializes widget snapshot writes on IO with latest-wins conflation so rapid syncs cannot reorder. */
+    private fun enqueueWidgetSync(pending: PendingWidgetSync) {
+        synchronized(widgetSyncLock) {
+            pendingWidgetSync = pending
+            if (widgetSyncJob?.isActive == true) return
+            widgetSyncJob = scope.launch(Dispatchers.IO) {
+                try {
+                    while (true) {
+                        val next = synchronized(widgetSyncLock) {
+                            val current = pendingWidgetSync
+                            pendingWidgetSync = null
+                            if (current == null) {
+                                widgetSyncJob = null
+                            }
+                            current
+                        } ?: break
+                        WidgetSnapshotStore.syncSnapshots(
+                            context = context,
+                            sessions = next.sessionsSnapshot,
+                            visibleHostsInitialized = next.visibleHostsInitialized,
+                            planHosts = next.planHosts,
+                            planDisplayMode = next.planDisplayMode,
+                        )
+                    }
+                } finally {
+                    synchronized(widgetSyncLock) {
+                        if (widgetSyncJob === coroutineContext[Job]) {
+                            widgetSyncJob = null
+                        }
+                    }
+                }
             }
         }
     }
@@ -2986,6 +3183,7 @@ class AppModel(val context: Context) {
         private const val KEY_SHOW_TAB_BAR_LABELS = "showTabBarLabelsV2"
         private const val KEY_TASK_DEFAULT_VIEW_MODE = "taskDefaultViewMode"
         private const val KEY_TASK_VIEW_MODES = "taskViewModes"
+        private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
         private const val COLD_START_LINK_WAIT_MS = 2_500L

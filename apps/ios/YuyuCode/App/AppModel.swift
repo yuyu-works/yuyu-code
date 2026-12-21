@@ -1,9 +1,9 @@
-import YuyuKit
-import YuyuP2P
 import Network
 import Observation
 import SwiftUI
 import UIKit
+import YuyuKit
+import YuyuP2P
 import os
 
 /// A session on one of the hosts, as the list and the navigation name it.
@@ -289,6 +289,7 @@ final class AppModel {
         MarkdownText.trimMemory()
         BlockRenderer.shared.trimMemory()
         MediaLoading.trimMemory()
+        DraftAttachmentPreviewRegistry.shared.handleMemoryWarning()
       }
     }
   }

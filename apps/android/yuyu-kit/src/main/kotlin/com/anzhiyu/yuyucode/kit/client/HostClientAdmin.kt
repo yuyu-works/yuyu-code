@@ -1,5 +1,14 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -91,7 +100,11 @@ fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
 suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings {
     val remote = patch.json["remote"]
     if (remote != null && (remote !is JsonObject || !remote.keys.all(::canUpdateRemoteSetting))) {
-        throw HostRpcException("forbidden", "Change remote access, permissions, direct connections and relays on the host computer.")
+        throw HostRpcException(
+            "forbidden",
+            "Change remote access, permissions, direct connections and relays on the host computer.",
+            reason = HostRpcException.REASON_HOST_ONLY_SETTING,
+        )
     }
     return call("settings.update", buildJsonObject { put("patch", patch.json) })
 }
@@ -139,15 +152,15 @@ suspend fun HostClient.setAgentColor(agentId: String, color: String) {
 
 suspend fun HostClient.remoteStatus(): RemoteAccessStatus = call("remote.status")
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or desktop/web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.openPairing(): Int? = callNullable("remote.pair")
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or desktop/web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.closePairing(codeId: Int) {
     send("remote.closePairing", buildJsonObject { put("codeId", codeId) })
 }
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or desktop/web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.answerPairing(codeId: Int, add: Boolean, name: String) {
     send("remote.answerPairing", buildJsonObject {
         put("codeId", codeId)
@@ -217,7 +230,11 @@ suspend fun HostClient.accountAttach(delegated: DelegatedDaemon): AccountAttachR
         },
     ) as? JsonObject
     val status = AccountAttachResult.Status.fromRaw(result?.str("status"))
-        ?: throw HostRpcException("internal", "Invalid account.attach result")
+        ?: throw HostRpcException(
+            "internal",
+            "Invalid account.attach result",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return AccountAttachResult(
         status = status,
         accountId = result?.str("accountId"),
@@ -276,7 +293,7 @@ private fun parseOwnRelayCheck(result: JsonObject?, fallbackUrl: String): OwnRel
     return OwnRelayCheck.Failed(OwnRelayProblem.fromRaw(result?.str("problem")))
 }
 
-/** Host-only RPC: paired devices receive `forbidden` on current hosts. */
+/** Host-only (or web-admin daemon) RPC: Android paired devices receive `forbidden`. */
 suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): OwnRelayCheck {
     val result = channel.request("remote.useOwnRelay", buildJsonObject {
         put("url", url)
@@ -286,7 +303,7 @@ suspend fun HostClient.useOwnRelay(url: String, key: String?, pin: String?): Own
     return parseOwnRelayCheck(result, url)
 }
 
-/** Adds a self-hosted relay entry to a multi-relay host (`remote.addOwnRelay`). */
+/** Host-only (or web-admin daemon) RPC: adds a self-hosted relay (`remote.addOwnRelay`; `forbidden` for Android). */
 suspend fun HostClient.addOwnRelay(
     url: String,
     key: String?,
@@ -302,7 +319,7 @@ suspend fun HostClient.addOwnRelay(
     return parseOwnRelayCheck(result, url)
 }
 
-/** Updates an existing self-hosted relay entry by ID (`remote.updateOwnRelay`). */
+/** Host-only (or web-admin daemon) RPC: updates a self-hosted relay (`remote.updateOwnRelay`; `forbidden` for Android). */
 suspend fun HostClient.updateOwnRelay(
     id: String,
     name: String? = null,
@@ -325,19 +342,19 @@ suspend fun HostClient.updateOwnRelay(
     return parseOwnRelayCheck(result, url ?: "")
 }
 
-/** Removes a self-hosted relay entry by ID (`remote.removeOwnRelay`). */
+/** Host-only (or web-admin daemon) RPC: removes a self-hosted relay (`remote.removeOwnRelay`; `forbidden` for Android). */
 suspend fun HostClient.removeOwnRelay(id: String) {
     send("remote.removeOwnRelay", buildJsonObject { put("id", id) })
 }
 
-/** Reorders the host's relay combination priority slots (`remote.reorderRelays`). */
+/** Host-only (or web-admin daemon) RPC: reorders relay slots (`remote.reorderRelays`; `forbidden` for Android). */
 suspend fun HostClient.reorderRelays(order: List<String>) {
     send("remote.reorderRelays", buildJsonObject {
         put("order", JsonArray(order.map { JsonPrimitive(it) }))
     })
 }
 
-/** Switches the host's relay routing mode (`priority` or `auto`) via `remote.setRelayMode`. */
+/** Host-only (or web-admin daemon) RPC: sets relay routing mode (`remote.setRelayMode`; `forbidden` for Android). */
 suspend fun HostClient.setRelayMode(mode: RelayRoutingMode) {
     send("remote.setRelayMode", buildJsonObject { put("mode", mode.rawValue) })
 }
@@ -428,7 +445,7 @@ suspend fun HostClient.clearVerboseRecords() {
 
 /** Restarts the desktop app normally (leaving debug mode); never enables debug mode. */
 suspend fun HostClient.restartNormally() {
-    send("diagnostics.restartNormally")
+    channel.requestNull("diagnostics.restartNormally")
 }
 
 suspend fun HostClient.buildReport(
@@ -477,6 +494,42 @@ suspend fun HostClient.submitReport(ref: String): SubmittedReport {
 // ----------------------------------------------------------------------------
 // Harnesses 生命周期、环境、认证、供应商凭据、自动压缩与重置额度
 // ----------------------------------------------------------------------------
+
+const val CODEX_DEVICE_URL = "https://auth.openai.com/codex/device"
+private val codexDeviceCode = Regex("[A-Z0-9]{4}-[A-Z0-9]{4,5}")
+
+/** Subscribe before sending the request. Only the final RPC response confirms sign-in. */
+suspend fun HostClient.signInToCodex(agentId: String, onCode: (String) -> Unit) = coroutineScope {
+    val id = UUID.randomUUID().toString()
+    val target = buildJsonObject {
+        put("agentId", agentId)
+        put("signInId", id)
+    }
+    val reader = launch(start = CoroutineStart.UNDISPATCHED) {
+        val code = channel.events.mapNotNull { event ->
+            val payload = event.payload
+            if (event.name != "agents.signInLink" || payload.str("agentId") != agentId ||
+                payload.str("signInId") != id || payload.str("url") != CODEX_DEVICE_URL
+            ) return@mapNotNull null
+            payload.str("deviceCode")?.takeIf { codexDeviceCode.matches(it) }
+        }.first()
+        onCode(code)
+    }
+    try {
+        send("agents.authenticate", buildJsonObject {
+            put("agentId", agentId)
+            put("signInId", id)
+            put("methodId", "chat-gpt-device-code")
+        })
+    } catch (cancelled: CancellationException) {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(3_000L) { runCatching { send("agents.cancelSignIn", target) } }
+        }
+        throw cancelled
+    } finally {
+        reader.cancel()
+    }
+}
 
 suspend fun HostClient.logOut(agentId: String) {
     send("agents.logout", buildJsonObject { put("agentId", agentId) })

@@ -1,0 +1,220 @@
+import { TrackpadViewport } from '@yuyu/kit';
+import type { RemoteDesktopInputEvent, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
+import { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
+
+function modifier(event: KeyEvent, name: string): boolean {
+  try {
+    return event.getModifierKeyState !== undefined && event.getModifierKeyState([name]);
+  } catch {
+    return false;
+  }
+}
+
+@Component
+export struct RemoteDesktopCanvas {
+  controller: RemoteDesktopVideoController = new RemoteDesktopVideoController();
+  @Prop @Watch('layoutVideo') videoWidth: number = 0;
+  @Prop @Watch('layoutVideo') videoHeight: number = 0;
+  @Prop @Watch('syncMode') trackpad: boolean = true;
+  @Prop @Watch('syncMode') canControl: boolean = false;
+  @Prop @Watch('syncMode') imeOpen: boolean = false;
+  @Prop @Watch('syncCursor') cursorX: number = -1;
+  @Prop @Watch('syncCursor') cursorY: number = -1;
+  @Prop cursorIncluded: boolean = false;
+  @Prop cursorVisible: boolean = true;
+  @Prop @Watch('resetView') resetId: number = 0;
+  onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
+  onRelease: () => void = (): void => {};
+  onToggleChrome: () => void = (): void => {};
+  onZoom: (scale: number) => void = (): void => {};
+
+  @State private viewport: TrackpadViewport = new TrackpadViewport();
+  @State private pointerX: number = 0;
+  @State private pointerY: number = 0;
+  @State private inView: boolean = false;
+  private areaWidth: number = 0;
+  private areaHeight: number = 0;
+  private wheelScale: number = 1;
+  private canvasReady: boolean = false;
+  private dragging: boolean = false;
+  private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
+    input: (event: RemoteDesktopInputEvent): void => { if (this.canControl) this.onInput(event); },
+    release: (): void => this.onRelease(),
+    toggleChrome: (): void => this.onToggleChrome(),
+    changed: (): void => this.project(),
+  });
+
+  aboutToAppear(): void {
+    this.syncMode();
+    this.syncCursor();
+  }
+
+  aboutToDisappear(): void {
+    this.canvasReady = false;
+    this.gestures.cancel();
+  }
+
+  private layoutVideo(): void {
+    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoWidth, this.videoHeight);
+  }
+
+  private syncMode(): void {
+    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen);
+  }
+
+  private syncCursor(): void {
+    this.gestures.remote(this.cursorX, this.cursorY);
+  }
+
+  private resetView(): void {
+    this.wheelScale = 1;
+    this.gestures.reset();
+    this.syncCursor();
+  }
+
+  private project(): void {
+    const next = this.gestures.viewport;
+    const zoomChanged = next.zoom !== this.viewport.zoom;
+    if (zoomChanged || next.panX !== this.viewport.panX || next.panY !== this.viewport.panY) {
+      this.viewport = next;
+      if (zoomChanged) this.onZoom(next.zoom);
+    }
+    const point = this.gestures.cursor();
+    this.inView = point !== null && this.areaWidth > 0 && this.areaHeight > 0;
+    if (point) {
+      this.pointerX = point.x;
+      this.pointerY = point.y;
+    }
+    if (this.dragging !== this.gestures.dragging) {
+      this.dragging = this.gestures.dragging;
+      this.paintPointer();
+    }
+  }
+
+  // Move a small transparent layer by its hotspot instead of repainting the video area.
+  private paintPointer(): void {
+    if (!this.canvasReady) return;
+    const ctx = this.context2d;
+    ctx.clearRect(0, 0, 44, 44);
+    if (this.dragging) {
+      ctx.beginPath();
+      ctx.arc(15, 15, 12, 0, 2 * Math.PI);
+      ctx.fillStyle = '#5539C9F6';
+      ctx.fill();
+      ctx.strokeStyle = '#6CE3FF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(15, 15);
+    ctx.lineTo(16, 36);
+    ctx.lineTo(21, 31);
+    ctx.lineTo(25, 39);
+    ctx.lineTo(29, 37);
+    ctx.lineTo(25, 29);
+    ctx.lineTo(33, 29);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = '#11151C';
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+  }
+
+  private touch(event: TouchEvent): void {
+    if (event.source === SourceType.Mouse) return;
+    if (event.type === TouchType.Cancel) {
+      this.gestures.cancel();
+      return;
+    }
+    if (event.type !== TouchType.Down && event.type !== TouchType.Move && event.type !== TouchType.Up) return;
+    const active: TrackpadPoint[] = [];
+    for (const touch of event.touches) {
+      if (event.type === TouchType.Up && event.changedTouches.some((up: TouchObject): boolean => up.id === touch.id)) {
+        continue;
+      }
+      active.push({ x: touch.x, y: touch.y });
+    }
+    const up = event.changedTouches[0];
+    let lifted: TrackpadPoint | undefined = undefined;
+    if (event.type === TouchType.Up && up) lifted = { x: up.x, y: up.y };
+    this.gestures.touch(active, event.type === TouchType.Down, lifted);
+    event.stopPropagation();
+  }
+
+  private mouse(event: MouseEvent): void {
+    if (event.action === MouseAction.CANCEL || event.action === MouseAction.LEAVE_WINDOW) {
+      this.gestures.cancel();
+      return;
+    }
+    const point: TrackpadPoint = { x: event.x, y: event.y };
+    if (event.action === MouseAction.Move) {
+      this.gestures.mouse(point);
+    } else if (event.action === MouseAction.Press || event.action === MouseAction.Release) {
+      let button: RemoteDesktopMouseButton;
+      if (event.button === MouseButton.Left) button = 'left';
+      else if (event.button === MouseButton.Right) button = 'right';
+      else if (event.button === MouseButton.Middle) button = 'middle';
+      else return;
+      this.gestures.mouse(point, button, event.action === MouseAction.Press);
+    }
+  }
+
+  private axis(event: AxisEvent): void {
+    if (event.action === AxisAction.END || event.action === AxisAction.CANCEL) {
+      this.wheelScale = 1;
+      return;
+    }
+    if (event.action === AxisAction.BEGIN) this.wheelScale = 1;
+    const point: TrackpadPoint = { x: event.x, y: event.y };
+    const scale = event.getPinchAxisScaleValue();
+    if (scale > 0) {
+      this.gestures.pinch(point, scale / this.wheelScale);
+      this.wheelScale = scale;
+    } else {
+      this.gestures.wheel(point, event.getHorizontalAxisValue(), event.getVerticalAxisValue());
+    }
+  }
+
+  private handleHardwareKey(event: KeyEvent): boolean {
+    if (!this.canControl || this.imeOpen) return false;
+    if (event.type !== KeyType.Down && event.type !== KeyType.Up) {
+      this.gestures.cancel();
+      return false;
+    }
+    return this.gestures.key(event.keyCode, event.type === KeyType.Down, modifier(event, 'Ctrl'),
+      modifier(event, 'Alt'), modifier(event, 'Shift'), event.metaKey === 1);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      RemoteDesktopVideoSurface({ controller: this.controller, viewport: this.viewport })
+      Canvas(this.context2d)
+        .width(44).height(44)
+        .position({ x: this.pointerX - 15, y: this.pointerY - 15 })
+        .visibility(this.inView && this.cursorVisible && (this.trackpad || !this.cursorIncluded)
+          ? Visibility.Visible : Visibility.Hidden)
+        .hitTestBehavior(HitTestMode.None)
+        .onReady((): void => {
+          this.canvasReady = true;
+          this.paintPointer();
+        })
+    }
+    .width('100%').height('100%').clip(true)
+    .hitTestBehavior(HitTestMode.Block)
+    .focusable(true).defaultFocus(true).focusOnTouch(!this.imeOpen)
+    .onAreaChange((_old: Area, next: Area): void => {
+      this.areaWidth = Number(next.width);
+      this.areaHeight = Number(next.height);
+      this.layoutVideo();
+    })
+    .onTouch((event: TouchEvent): void => this.touch(event))
+    .onMouse((event: MouseEvent): void => this.mouse(event))
+    .onAxisEvent((event: AxisEvent): void => this.axis(event))
+    .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
+    .onBlur((): void => this.gestures.cancel())
+  }
+}

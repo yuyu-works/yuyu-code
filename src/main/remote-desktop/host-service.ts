@@ -24,6 +24,8 @@ import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/nat
 import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
+import type { ComputerLiveCheck } from '@shared/remote/computer-live-port'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
   byteToFrameKind,
@@ -91,6 +93,8 @@ export interface RemoteDesktopCaller {
   deviceId: string
   deviceName: string
   via: 'direct' | 'p2p' | 'relay' | 'local'
+  /** Opaque, host-only identity of the dedicated socket owning both streams. */
+  rdSessionId?: string
   /** Caller authorization role; isolated external Bot sessions are always rejected. */
   role?: 'owner' | 'bot'
   /** Present when `kind === 'agent'`: identifies the calling Agent & session for overlay/hub provenance. */
@@ -111,6 +115,10 @@ export interface RemoteDesktopHostServiceDeps {
   getSettings(): RemoteDesktopSettings
   /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
   getComputerUseEnabled?: () => boolean
+  isScreenLocked?(): boolean
+  hasAccessibility?(): boolean
+  hasScreenRecording?(): boolean
+  revokeComputerLive?(reason: ComputerLiveReason): void
   /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
   getAllowRemoteAgentAutomation?: () => boolean
   /** Display name of this host for clear cross-host setup/error guidance. */
@@ -203,8 +211,8 @@ interface ViewerRecord {
   needsConfigReplay: boolean
   /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
   lastDeliveredWasConfig: boolean
-  /** Deferred `session.start` control frame flushed right after `remoteDesktop.open` responds. */
-  pendingStart: RemoteDesktopHostToPluginControl | null
+  /** Start after the RPC reply or the standalone video lane acknowledgement. */
+  pendingStart: Extract<RemoteDesktopHostToPluginControl, { type: 'session.start' }> | null
   /** Key codes currently pressed down by this viewer (fallback release for plugins <= 1.1.0). */
   readonly pressedKeys: Set<string>
   closing: boolean
@@ -288,6 +296,10 @@ function agentStoppedFailure(): RemoteComputerCallResult {
   )
 }
 
+function agentWindowBusy(): RemoteComputerCallResult {
+  return agentFailure('busy', 'The user holds a window on this computer. Wait for hand-back.')
+}
+
 const EMPTY_U8 = new Uint8Array(0)
 
 const SILENT_LOG: NativePluginLogger = {
@@ -348,6 +360,7 @@ export class RemoteDesktopHostService {
 
   private readonly ports = new Set<ClientPortEntry>()
   private readonly viewers = new Map<string, ViewerRecord>()
+  private readonly openingViewerIds = new Set<string>()
   private readonly agentSessions = new Map<string, AgentVisionSession>()
   private readonly agentByViewerId = new Map<string, AgentVisionSession>()
   private readonly stoppedAgentKeys = new Set<string>()
@@ -357,6 +370,8 @@ export class RemoteDesktopHostService {
   private lastNotifiedViewerCount = 0
 
   private activeControllerId: string | null = null
+  private readonly windowGates = new Set<PortChannel>()
+  private windowController: PortChannel | null = null
   private pluginState: RemoteDesktopPluginState
   private hasProbedState: boolean
   private initialProbeInFlight: Promise<boolean> | null = null
@@ -413,6 +428,8 @@ export class RemoteDesktopHostService {
       if (runState.state === 'failed' || runState.state === 'off') {
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
+        } else if (this.windowGates.size > 0) {
+          this.revokeComputerLive('remote_disabled')
         }
       }
       this.broadcastStatus()
@@ -493,6 +510,91 @@ export class RemoteDesktopHostService {
     }
   }
 
+  /** Check local viewing consent without starting the desktop plugin or a capture session. */
+  computerLiveUnavailable(): ComputerLiveReason | null {
+    if (this.disposed || !this.deps.supported || !this.deps.getSettings().enabled) {
+      return 'remote_disabled'
+    }
+    const plugin = this.deps.getInstalledBinary()
+    if (
+      !plugin.installed ||
+      !plugin.enabled ||
+      !plugin.binaryPath ||
+      !this.deps.hasPermission?.('remote.stream')
+    )
+      return 'remote_disabled'
+    if (this.deps.getComputerUseEnabled?.() === false) return 'disabled'
+    if (this.deps.isScreenLocked?.()) return 'locked'
+    if (this.platform === 'darwin' && this.deps.hasScreenRecording?.() === false)
+      return 'screen_recording'
+    return null
+  }
+
+  /** Each transferred port represents one viewer. No identity is accepted in a check. */
+  connectComputerLiveGate(port: PortChannel): void {
+    this.windowGates.add(port)
+    let last = 0
+    const release = (): void => {
+      if (this.windowController === port) this.windowController = null
+    }
+    const close = (): void => {
+      if (!this.windowGates.delete(port)) return
+      release()
+      port.close()
+    }
+    port.onClose(close)
+    port.onMessage((raw) => {
+      if (!this.windowGates.has(port)) return
+      if (!raw || typeof raw !== 'object') return close()
+      const { type, id, action } = raw as Record<string, unknown>
+      if (type === 'release') return release()
+      if (
+        type !== 'check' ||
+        typeof id !== 'number' ||
+        id !== last + 1 ||
+        (action !== 'inspect' && action !== 'claim' && action !== 'verify')
+      )
+        return close()
+      last = id
+      try {
+        const reason = this.checkWindowControl(port, action)
+        if (reason) release()
+        port.send({ type: 'checked', id, reason })
+      } catch {
+        close()
+      }
+    })
+  }
+
+  private checkWindowControl(
+    port: PortChannel,
+    action: ComputerLiveCheck,
+  ): ComputerLiveReason | null {
+    const unavailable = this.computerLiveUnavailable()
+    if (unavailable) return unavailable
+    if (!this.hasDesktopControlPermission()) {
+      return action === 'inspect' ? 'input_unsupported' : 'forbidden'
+    }
+    if (this.platform === 'darwin' && !this.deps.hasAccessibility?.()) return 'accessibility'
+    if (action === 'inspect') return null
+    if (action === 'verify' && this.windowController !== port) return 'not_controller'
+    if (
+      this.activeControllerId !== null ||
+      (this.windowController && this.windowController !== port)
+    ) {
+      return 'control_busy'
+    }
+    this.windowController = port
+    return null
+  }
+
+  revokeComputerLive(reason: ComputerLiveReason): void {
+    this.windowController = null
+    this.deps.revokeComputerLive?.(reason)
+    for (const gate of this.windowGates) gate.close()
+    this.windowGates.clear()
+  }
+
   /** Returns the current host status snapshot (safe to expose to local UI and paired owner devices). */
   getStatus(): RemoteDesktopHostStatus {
     const settings = this.deps.getSettings()
@@ -548,8 +650,9 @@ export class RemoteDesktopHostService {
 
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
-    if (!next.enabled && this.viewers.size > 0) {
-      void this.disconnectAll('disabled')
+    if (!next.enabled) {
+      if (this.viewers.size > 0) void this.disconnectAll('disabled')
+      else this.revokeComputerLive('remote_disabled')
     }
     for (const viewer of this.viewers.values()) {
       if (viewer.mapPrimaryModifier !== next.smartModifierMap) {
@@ -581,6 +684,7 @@ export class RemoteDesktopHostService {
    * `allowRemoteAgentAutomation` off immediately terminates cross-host agent vision sessions.
    */
   onComputerUseSettingsChanged(next: ComputerUseSettings): void {
+    if (!next.enabled) this.revokeComputerLive('disabled')
     if (next.enabled && next.allowRemoteAgentAutomation) return
     for (const session of [...this.agentSessions.values()]) {
       if (next.enabled && session.deviceId === 'local') continue
@@ -598,6 +702,12 @@ export class RemoteDesktopHostService {
         )
       }
     }
+  }
+
+  /** The window's pause outlives its input port, including for the agent's own session. */
+  private userHoldsWindow(): boolean {
+    const hold = this.deps.getComputerHold?.()
+    return this.windowController !== null || (hold?.control === 'you' && !hold.targetHostName)
   }
 
   /**
@@ -664,6 +774,7 @@ export class RemoteDesktopHostService {
       return agentFailure('invalid', error instanceof Error ? error.message : String(error))
     }
 
+    if (this.userHoldsWindow()) return agentWindowBusy()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
     let pluginState: RemoteDesktopPluginState
     try {
@@ -689,6 +800,7 @@ export class RemoteDesktopHostService {
       )
     }
 
+    if (this.userHoldsWindow()) return agentWindowBusy()
     let session = this.agentSessions.get(key)
     let viewer = session ? this.viewers.get(session.viewerId) : undefined
 
@@ -718,6 +830,7 @@ export class RemoteDesktopHostService {
       }
     }
 
+    if (this.userHoldsWindow()) return agentWindowBusy()
     if (!session || !viewer || viewer.closing) {
       // Shared single-controller mutex: never steal control from an active human viewer or another Agent.
       if (this.activeControllerId !== null) {
@@ -755,14 +868,17 @@ export class RemoteDesktopHostService {
         caller,
         parsed.displayIndex ?? 0,
       )
+      if (!opened) return agentWindowBusy()
       session = opened.session
       viewer = opened.viewer
     }
 
     this.touchAgentIdleTimer(session)
+    if (this.userHoldsWindow()) return agentWindowBusy()
 
     if (parsed.displayIndex !== undefined && parsed.displayIndex !== viewer.displayIndex) {
       await this.handleSelectDisplay(viewer, parsed.displayIndex).catch(() => {})
+      if (this.userHoldsWindow()) return agentWindowBusy()
     }
 
     if (parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user') {
@@ -869,6 +985,7 @@ export class RemoteDesktopHostService {
       if (parsed.tool === 'computer_screen_snapshot') {
         session.lastAction = 'read'
         const frame = await this.captureAgentJpegFrame(session, viewer)
+        if (!frame || this.userHoldsWindow()) return agentWindowBusy()
         const displays = this.pluginState.displays.map((d) => ({
           index: d.index,
           name: d.name,
@@ -905,6 +1022,7 @@ export class RemoteDesktopHostService {
         )
       }
       await this.reacquireAgentControlIfFree(viewer)
+      if (this.userHoldsWindow()) return agentWindowBusy()
       if (viewer.mode !== 'control') {
         const active = this.activeControllerInfo()
         return agentFailure(
@@ -922,6 +1040,8 @@ export class RemoteDesktopHostService {
         y: parsed.actPoint?.y ?? null,
       }
       for (const event of parsed.events) {
+        if (this.activeControllerId !== viewer.viewerId || this.userHoldsWindow())
+          return agentFailure('busy', 'Desktop control changed.')
         await viewer.pluginStreams.sendControl({ type: 'input', event })
       }
 
@@ -938,6 +1058,7 @@ export class RemoteDesktopHostService {
       }
       if (parsed.includeScreenshot) {
         const frame = await this.captureAgentJpegFrame(session, viewer)
+        if (!frame || this.userHoldsWindow()) return agentWindowBusy()
         content.push({
           type: 'image',
           data: Buffer.from(frame.payload).toString('base64'),
@@ -1181,6 +1302,7 @@ export class RemoteDesktopHostService {
    * indicator pill's "Read-only" button).
    */
   async demoteActiveControllerToReadOnly(): Promise<void> {
+    if (this.windowController) this.revokeComputerLive('not_controller')
     if (!this.activeControllerId) return
     const controller = this.viewers.get(this.activeControllerId)
     this.activeControllerId = null
@@ -1207,6 +1329,9 @@ export class RemoteDesktopHostService {
 
   /** Immediately disconnects all active remote desktop viewers and stops capture. */
   async disconnectAll(reason: RemoteDesktopCloseReason = 'host_disconnected'): Promise<void> {
+    this.revokeComputerLive(
+      reason === 'plugin_stopped' || reason === 'disabled' ? 'remote_disabled' : 'idle',
+    )
     const active = [...this.viewers.values()]
     const hadRemoteController = active.some(
       (v) => v.mode === 'control' && v.caller.via !== 'local' && v.caller.kind !== 'agent',
@@ -1309,8 +1434,18 @@ export class RemoteDesktopHostService {
         await this.disconnectAll('host_disconnected')
         return { ok: true }
 
-      case 'remoteDesktop.open':
-        return this.handleOpen(caller, asRecord(params) as RemoteDesktopOpenParams, portEntry)
+      case 'remoteDesktop.open': {
+        const opened = await this.handleOpen(
+          caller,
+          asRecord(params) as RemoteDesktopOpenParams,
+          portEntry,
+        )
+        if (!portEntry) {
+          const viewer = this.viewers.get(opened.viewerId)
+          if (viewer) this.flushViewerStart(viewer)
+        }
+        return opened
+      }
 
       case 'remoteDesktop.close': {
         const viewerId = requireViewerId(asRecord(params))
@@ -1487,6 +1622,8 @@ export class RemoteDesktopHostService {
         this.assertDesktopControlPermission()
         this.trackViewerInput(viewer, sanitized)
         await this.pauseAgentComputerUseIfNeeded()
+        if (this.activeControllerId !== viewer.viewerId || this.windowController)
+          return { ok: true }
         await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
         return { ok: true }
       }
@@ -1563,7 +1700,9 @@ export class RemoteDesktopHostService {
   ): Promise<void> {
     const blockedRdRelay =
       request.acceptVia !== undefined
-        ? request.acceptVia === 'community-relay' || request.acceptVia === 'main-relay'
+        ? request.acceptVia === 'rd-relay' ||
+          request.acceptVia === 'community-relay' ||
+          request.acceptVia === 'main-relay'
         : request.viaCommunityRelay === true ||
           request.viaMainRelay === true ||
           request.viaOfficialRelay === true
@@ -1640,6 +1779,9 @@ export class RemoteDesktopHostService {
     const requestedViewerId =
       typeof meta?.viewerId === 'string' && meta.viewerId.trim() ? meta.viewerId.trim() : null
 
+    if (caller.rdSessionId !== undefined && (!requestedViewerId || caller.via !== 'relay')) {
+      throw new PortRequestError({ code: 'forbidden', message: 'Missing dedicated viewer' })
+    }
     if (channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
       if (!requestedViewerId) {
         throw new PortRequestError({
@@ -1648,6 +1790,9 @@ export class RemoteDesktopHostService {
         })
       }
       const viewer = this.requireOwnedViewer(caller, requestedViewerId)
+      if (caller.rdSessionId !== undefined && (!viewer.dataLaneControl || viewer.dataLaneVideo)) {
+        throw new PortRequestError({ code: 'forbidden', message: 'Invalid dedicated video stream' })
+      }
       viewer.dataLaneVideo?.close()
       viewer.dataLaneVideo = sink
       viewer.dataLanePacketRemaining = 0
@@ -1659,9 +1804,14 @@ export class RemoteDesktopHostService {
           viewer.dataLaneVideo = null
         }
       })
-      // Replay cached avcC config (if available) and request a fresh keyframe once accepted.
       return () => {
         if (viewer.closing || viewer.dataLaneVideo !== sink) return
+        // Standalone viewers have no RPC sink. Starting at control open can exhaust the
+        // encoder's unacked frame budget before rd/video arrives, blocking even a new IDR.
+        if (!viewer.portEntry && viewer.pendingStart) {
+          this.flushViewerStart(viewer)
+          return
+        }
         if (viewer.lastConfigPacket !== null) {
           void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
         }
@@ -1672,10 +1822,15 @@ export class RemoteDesktopHostService {
     // `rd/control`: attach to an existing viewer if owned, or open a fresh standalone viewer session.
     let viewer = requestedViewerId ? this.viewers.get(requestedViewerId) : undefined
     if (viewer) {
-      if (viewer.caller.deviceId !== caller.deviceId) {
+      if (
+        viewer.caller.deviceId !== caller.deviceId ||
+        viewer.caller.rdSessionId !== undefined ||
+        caller.rdSessionId !== undefined
+      ) {
         throw new PortRequestError({
           code: 'forbidden',
-          message: 'Viewer belongs to another device',
+          message: 'Viewer belongs to another device or connection',
+          data: { errorReason: 'viewer_not_owned' },
         })
       }
     } else {
@@ -1693,8 +1848,22 @@ export class RemoteDesktopHostService {
           : {}),
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
       }
-      const opened = await this.handleOpen(caller, openParams, null, requestedViewerId ?? undefined)
-      viewer = this.viewers.get(opened.viewerId)
+      // Plugin startup can yield. Reserve the id across all paths until the viewer exists.
+      if (requestedViewerId && this.openingViewerIds.has(requestedViewerId)) {
+        throw new PortRequestError({ code: 'conflict', message: 'Viewer already opening' })
+      }
+      if (requestedViewerId) this.openingViewerIds.add(requestedViewerId)
+      try {
+        const opened = await this.handleOpen(
+          caller,
+          openParams,
+          null,
+          requestedViewerId ?? undefined,
+        )
+        viewer = this.viewers.get(opened.viewerId)
+      } finally {
+        if (requestedViewerId) this.openingViewerIds.delete(requestedViewerId)
+      }
       if (!viewer) {
         throw new PortRequestError({ code: 'internal', message: 'Failed to create viewer' })
       }
@@ -1775,6 +1944,7 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
         this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
+        if (this.activeControllerId !== viewer.viewerId || this.windowController) return
         await viewer.pluginStreams
           .sendControl({ type: 'input', event: parsed.event })
           .catch(() => {})
@@ -1840,6 +2010,7 @@ export class RemoteDesktopHostService {
         break
       }
       case 'session.setLocalCursor': {
+        if (viewer.pendingStart) viewer.pendingStart.localCursor = parsed.localCursor
         await viewer.pluginStreams
           .sendControl({ type: 'session.setLocalCursor', localCursor: parsed.localCursor })
           .catch(() => {})
@@ -1885,6 +2056,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unsupported',
         message: 'Remote Desktop is not supported on this host',
+        data: { errorReason: 'host_unsupported' },
       })
     }
     const plugin = this.deps.getInstalledBinary()
@@ -1892,6 +2064,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Install the Remote Desktop plugin first',
+        data: { errorReason: 'plugin_not_installed' },
       })
     }
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
@@ -1920,6 +2093,7 @@ export class RemoteDesktopHostService {
         code: 'forbidden',
         message:
           'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+        data: { errorReason: 'permissions_missing' },
       })
     }
 
@@ -1933,6 +2107,7 @@ export class RemoteDesktopHostService {
           code: 'forbidden',
           message:
             'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+          data: { errorReason: 'permissions_missing' },
         })
       }
     }
@@ -1987,7 +2162,7 @@ export class RemoteDesktopHostService {
     // Enforce Single-Controller Mutex atomically.
     let grantedMode: RemoteDesktopMode = 'view'
     let demotedPrevious: ViewerRecord | null = null
-    if (requestedMode === 'control') {
+    if (requestedMode === 'control' && !this.windowController) {
       if (this.activeControllerId === null) {
         grantedMode = 'control'
         this.activeControllerId = viewerId
@@ -2070,14 +2245,7 @@ export class RemoteDesktopHostService {
       localCursor,
       transportHint: transportHintFromVia(caller.via),
     }
-    // Defer `session.start` until after the `remoteDesktop.open` RPC response is dispatched so the
-    // initial `H264_CONFIG` + `H264_KEY` packets do not race ahead of the open reply.
     viewer.pendingStart = startMsg
-    if (portEntry === null) {
-      queueMicrotask(() => {
-        this.flushViewerStart(viewer)
-      })
-    }
 
     this.syncIndicator()
     this.broadcastStatus()
@@ -2099,6 +2267,13 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
   ): Promise<{ mode: 'control'; activeController: RemoteDesktopControllerInfo }> {
     this.assertDesktopControlPermission()
+    if (this.windowController) {
+      throw new PortRequestError({
+        code: 'busy',
+        message: 'A window viewer holds control.',
+        data: { errorReason: 'window_viewer_busy' },
+      })
+    }
     const previousId = this.activeControllerId
     if (previousId !== viewer.viewerId) {
       const previous = previousId ? this.viewers.get(previousId) : undefined
@@ -2173,7 +2348,10 @@ export class RemoteDesktopHostService {
 
     // Requesting `control` via `setMode` only succeeds when no other viewer holds control;
     // taking over from another controller requires explicit `remoteDesktop.takeOver`.
-    if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
+    if (
+      !this.windowController &&
+      (this.activeControllerId === null || this.activeControllerId === viewer.viewerId)
+    ) {
       return this.promoteToController(viewer)
     }
 
@@ -2538,11 +2716,18 @@ export class RemoteDesktopHostService {
     const startMsg = viewer.pendingStart
     if (!startMsg || viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) return
     viewer.pendingStart = null
+    // Control messages can change these while a standalone viewer opens its video lane.
+    startMsg.mode = viewer.mode
+    startMsg.quality = viewer.quality
+    startMsg.displayIndex = viewer.displayIndex
     void viewer.pluginStreams.sendControl(startMsg).catch(() => {
       if (!viewer.closing) {
         void this.closeViewer(viewer, 'plugin_stopped', true)
       }
     })
+    if (viewer.paused) {
+      void viewer.pluginStreams.sendControl({ type: 'video.pause', paused: true }).catch(() => {})
+    }
   }
 
   private async closeViewer(
@@ -2614,6 +2799,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
+        data: { errorReason: 'control_permission_missing' },
       })
     }
   }
@@ -2623,6 +2809,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'External bot sessions may not access Remote Desktop',
+        data: { errorReason: 'bot_forbidden' },
       })
     }
   }
@@ -2637,6 +2824,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop is not supported on this host',
+        data: { errorReason: 'host_unsupported' },
       })
     }
     const plugin = this.deps.getInstalledBinary()
@@ -2644,12 +2832,14 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop plugin is not installed on this computer',
+        data: { errorReason: 'plugin_not_installed' },
       })
     }
     if (!plugin.enabled || !this.deps.getSettings().enabled) {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Remote Desktop is disabled on this computer; enable it locally first',
+        data: { errorReason: 'host_disabled' },
       })
     }
     return plugin
@@ -2661,12 +2851,18 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'not_found',
         message: `Remote Desktop viewer "${viewerId}" is not active`,
+        data: { errorReason: 'viewer_not_active' },
       })
     }
-    if (caller.kind === 'remote' && viewer.caller.deviceId !== caller.deviceId) {
+    if (
+      caller.kind === 'remote' &&
+      (viewer.caller.deviceId !== caller.deviceId ||
+        viewer.caller.rdSessionId !== caller.rdSessionId)
+    ) {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'You may only control your own Remote Desktop viewer session',
+        data: { errorReason: 'viewer_not_owned' },
       })
     }
     return viewer
@@ -2763,7 +2959,7 @@ export class RemoteDesktopHostService {
     deviceId: string,
     caller: RemoteComputerCaller,
     requestedDisplay: number,
-  ): Promise<{ session: AgentVisionSession; viewer: ViewerRecord }> {
+  ): Promise<{ session: AgentVisionSession; viewer: ViewerRecord } | null> {
     const displays = this.pluginState.displays
     const activeDisplay = displays.find((d) => d.index === requestedDisplay) ??
       displays.find((d) => d.primary) ??
@@ -2799,7 +2995,12 @@ export class RemoteDesktopHostService {
       via: fullCaller.via === 'p2p' ? 'direct' : fullCaller.via,
     })
 
-    const initialMode: RemoteDesktopMode = this.hasDesktopControlPermission() ? 'control' : 'view'
+    if (this.userHoldsWindow()) {
+      await pluginStreams.close().catch(() => {})
+      return null
+    }
+    const initialMode: RemoteDesktopMode =
+      this.hasDesktopControlPermission() && !this.activeControllerId ? 'control' : 'view'
     const viewer: ViewerRecord = {
       viewerId,
       caller: fullCaller,
@@ -2893,26 +3094,28 @@ export class RemoteDesktopHostService {
   private async captureAgentJpegFrame(
     session: AgentVisionSession,
     viewer: ViewerRecord,
-  ): Promise<RemoteDesktopVideoPacket> {
+  ): Promise<RemoteDesktopVideoPacket | null> {
+    if (this.userHoldsWindow()) return null
     const timeoutMs = this.deps.agentFrameTimeoutMs ?? DEFAULT_AGENT_FRAME_TIMEOUT_MS
-    const framePromise = new Promise<RemoteDesktopVideoPacket>((resolve, reject) => {
-      const waiter: AgentFrameWaiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          session.frameWaiters.delete(waiter)
-          reject(new Error('Timed out waiting for a Remote Desktop frame'))
-        }, timeoutMs),
-      }
-      session.frameWaiters.add(waiter)
-    })
+    // The viewer can close or time out while a control write is still pending.
+    const frame = Promise.withResolvers<RemoteDesktopVideoPacket | Error>()
+    const waiter: AgentFrameWaiter = {
+      resolve: frame.resolve,
+      reject: frame.resolve,
+      timer: setTimeout(() => {
+        frame.resolve(new Error('Timed out waiting for a Remote Desktop frame'))
+      }, timeoutMs),
+    }
+    session.frameWaiters.add(waiter)
 
     viewer.paused = false
     this.syncDisplaySleepBlocker()
     try {
       await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: false })
+      if (this.userHoldsWindow()) return null
       await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' })
-      const packet = await framePromise
+      const packet = await frame.promise
+      if (packet instanceof Error) throw packet
       if (packet.payload.byteLength > MAX_AGENT_SNAPSHOT_BYTES) {
         throw new Error('Captured screenshot exceeded the 3 MiB limit')
       }
@@ -2921,6 +3124,8 @@ export class RemoteDesktopHostService {
       viewer.displayIndex = packet.displayIndex
       return packet
     } finally {
+      clearTimeout(waiter.timer)
+      session.frameWaiters.delete(waiter)
       viewer.paused = true
       this.syncDisplaySleepBlocker()
       if (!viewer.closing) {
@@ -2946,7 +3151,7 @@ export class RemoteDesktopHostService {
   }
 
   private async reacquireAgentControlIfFree(viewer: ViewerRecord): Promise<void> {
-    if (viewer.closing || !this.hasDesktopControlPermission()) return
+    if (viewer.closing || this.userHoldsWindow() || !this.hasDesktopControlPermission()) return
     if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
       this.activeControllerId = viewer.viewerId
       if (viewer.mode !== 'control') {

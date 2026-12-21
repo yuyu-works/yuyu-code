@@ -1,11 +1,12 @@
 // Relays each window's port to the sessions on other hosts: a request goes to the port of the
 // host it names under an id of main's own, so windows never share one, and its answer comes back
-// to the window that asked; each host's events and resyncs go to every window. A host's browser
+// to the window that asked. Sign-in prompts follow the request too. A host's browser
 // calls are main's to run, and its answers to them main's own requests, and what it says needs
 // the user main's to notify about. Main also asks hosts on the same ports, and answers a window's
 // media from them on its media scheme.
 
 import { MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
+import { harnessOf, type AgentId } from '@shared/agents'
 import type { BotWorkspaceFileContent, DeviceBotWorkspaceFileContent } from '@shared/bots'
 import type { DeviceFileContent, FileContent } from '@shared/files'
 import { isOtherHostMethod, type FromHosts, type HostSessionMessage } from '@shared/host-sessions'
@@ -50,6 +51,7 @@ interface InFlight {
   hostId: string
   method: string
   asker: Asker
+  signIn?: { agentId: AgentId; signInId?: string }
 }
 
 interface Held {
@@ -298,6 +300,19 @@ export class HostSessions {
         error: { code: 'unknown_method', message: `Unknown method "${String(method)}"` },
       })
     }
+    if (method === 'agents.submitCodexCallback') {
+      const target = params as InFlight['signIn']
+      const active =
+        target?.signInId &&
+        [...this.inFlight.values()].some(
+          (request) =>
+            request.asker.window === window &&
+            request.hostId === hostId &&
+            request.signIn?.agentId === target.agentId &&
+            request.signIn?.signInId === target.signInId,
+        )
+      if (!active) return asker.answer({ type: 'response', result: false })
+    }
     const media = this.options.media
     if (media && method === 'media.open') return this.openMedia(media, asker, hostId, params)
     if (media && method === 'files.read') {
@@ -396,7 +411,14 @@ export class HostSessions {
     const port = this.hosts.get(hostId)
     if (!port) return asker.answer({ type: 'error', error: offline() })
     const mainId = this.nextId++
-    this.inFlight.set(mainId, { hostId, method, asker })
+    const request: InFlight = { hostId, method, asker }
+    if (method === 'agents.authenticate') {
+      const signIn = params as InFlight['signIn']
+      if (typeof signIn?.agentId === 'string') {
+        request.signIn = { agentId: signIn.agentId, signInId: signIn.signInId }
+      }
+    }
+    this.inFlight.set(mainId, request)
     try {
       port.postMessage({ type: 'request', id: mainId, method, params })
     } catch (error) {
@@ -460,7 +482,37 @@ export class HostSessions {
       (message.type === 'terminals.restarted' && Array.isArray(message.ids))
     if (!passed) return
     const event = message.event as
-      { type?: unknown; call?: unknown; attention?: unknown } | undefined
+      | {
+          type?: unknown
+          call?: unknown
+          attention?: unknown
+          agentId?: unknown
+          signInId?: unknown
+        }
+      | undefined
+    if (message.type === 'event' && event?.type === 'agents.signInLink') {
+      // Windows share one connection to this host. Never broadcast a login URL or device code.
+      for (const request of this.inFlight.values()) {
+        const { signIn, asker } = request
+        if (
+          request.hostId !== hostId ||
+          !asker.window ||
+          !signIn ||
+          signIn.agentId !== event.agentId
+        )
+          continue
+        // Legacy hosts return only the agent ID. Their Codex login runs in a terminal.
+        if (
+          event.signInId === undefined
+            ? harnessOf(signIn.agentId) === 'codex'
+            : event.signInId !== signIn.signInId
+        )
+          continue
+        this.post(asker.window, { kind: 'message', hostId, message: message as HostSessionMessage })
+        break
+      }
+      return
+    }
     if (message.type === 'event' && typeof event === 'object' && event !== null) {
       this.learnSessionsFromEvent(hostId, event as Record<string, unknown>)
     }

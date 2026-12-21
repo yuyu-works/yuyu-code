@@ -34,10 +34,13 @@ export function isOtherHostMethod(method: unknown): method is string {
 
 /**
  * Remote RPC methods that must stay on Electron main's `HostSessions` relay:
+ * - Sign-ins whose prompts must go only to the requesting window.
  * - Media-grant intercepted methods whose responses main rewrites into `kettu-media://` grants.
  * - Multi-session discovery and creation methods whose responses main walks to learn session hosts.
  */
 export const MAIN_ONLY_REMOTE_METHODS: ReadonlySet<string> = new Set([
+  'agents.authenticate',
+  'agents.submitCodexCallback',
   'media.open',
   'files.read',
   'bots.workspaceRead',

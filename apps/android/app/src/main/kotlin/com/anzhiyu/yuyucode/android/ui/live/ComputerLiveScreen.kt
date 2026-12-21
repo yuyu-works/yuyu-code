@@ -1,5 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.live
 
+import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,9 +11,11 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,10 +26,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,35 +40,47 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
-import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRelayConsent
+import com.anzhiyu.yuyucode.android.ui.settings.applySecureScreen
+import com.anzhiyu.yuyucode.android.ui.settings.hideFromRecents
+import com.anzhiyu.yuyucode.android.ui.settings.readSecureScreenEnabled
 import com.anzhiyu.yuyucode.kit.client.handBackComputer
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.stopComputer
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.ComputerUse
 import com.anzhiyu.yuyucode.kit.model.setComputerUseEnabled
-import com.anzhiyu.yuyucode.kit.model.takeOverComputer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 // ============================================================================
 // Dedicated Computer-Use Live Stream Page (D4 / `g6-live` & iOS ComputerLiveView)
@@ -87,6 +107,7 @@ fun ComputerLiveScreen(
 
     val hostUi by host.state.collectAsState()
     val session = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
+    DisposableEffect(session) { onDispose(session.retainScreen()) }
     val sessionUi by session.state.collectAsState()
     val summary = remember(hostUi.sessions, sessionRef.sessionId) {
         hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
@@ -99,12 +120,10 @@ fun ComputerLiveScreen(
     var lastUsedApp by remember(host.id, sessionRef.sessionId) { mutableStateOf<String?>(null) }
     var activeSinceMs by remember(host.id, sessionRef.sessionId) { mutableLongStateOf(0L) }
     var elapsedSec by remember(host.id, sessionRef.sessionId) { mutableLongStateOf(0L) }
-    var localTakenOver by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
 
     var computerUseEnabled by remember(host.id) { mutableStateOf<Boolean?>(null) }
     var togglingSetting by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var showTapGuard by remember { mutableStateOf(false) }
+    var busy by remember(session) { mutableStateOf(false) }
 
     LaunchedEffect(liveComputer?.app) {
         val currentApp = liveComputer?.app
@@ -113,7 +132,6 @@ fun ComputerLiveScreen(
             if (activeSinceMs == 0L) activeSinceMs = System.currentTimeMillis()
         } else {
             activeSinceMs = 0L
-            localTakenOver = false
         }
     }
 
@@ -135,18 +153,42 @@ fun ComputerLiveScreen(
             }
     }
 
-    LaunchedEffect(showTapGuard) {
-        if (showTapGuard) {
-            delay(2200)
-            showTapGuard = false
+    val isUsing = liveComputer != null
+    val consent = rememberRelayConsent(host.id)
+    val stream = remember(session, consent) { ComputerWindowStream(host, sessionRef.sessionId, scope, consent) }
+    val locked by app.lock.locked.collectAsState()
+    val obscured by app.lock.obscured.collectAsState()
+    val generation = host.remote?.computerLiveConnection?.collectAsState()?.value
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val activity = LocalActivity.current as? ComponentActivity
+    DisposableEffect(activity, isUsing) {
+        val restore = if (isUsing && activity != null) hideFromRecents(activity) else null
+        onDispose {
+            restore?.invoke()
+            if (isUsing && activity != null && Build.VERSION.SDK_INT < 33) {
+                applySecureScreen(activity, readSecureScreenEnabled(activity))
+            }
         }
     }
-
-    val isUsing = liveComputer != null && !liveComputer.app.isNullOrBlank()
-    val control = when {
-        !isUsing -> SurfaceControlState.IDLE
-        liveComputer?.heldByYou == true || localTakenOver -> SurfaceControlState.YOU
-        else -> SurfaceControlState.AGENT
+    DisposableEffect(stream, lifecycle, isUsing, locked, obscured, hostUi.linkVisual, generation) {
+        fun resume() {
+            if (isUsing && !app.lock.locked.value && !app.lock.obscured.value) {
+                if (activity != null && Build.VERSION.SDK_INT < 33) applySecureScreen(activity, true)
+                stream.start()
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resume()
+                Lifecycle.Event.ON_PAUSE -> stream.stop()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            stream.stop()
+        }
     }
 
     Column(
@@ -289,253 +331,333 @@ fun ComputerLiveScreen(
                 )
             }
         } else {
-            val activeApp = liveComputer!!.app!!
-            val actionLabel = when (liveComputer.action) {
-                "read" -> YuyuStrings.t("Reading window")
-                "act" -> YuyuStrings.t("Working in app")
-                else -> YuyuStrings.t("Using app")
-            }
-
-            // App context header row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.card)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.primaryBg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YuyuIconView(icon = YuyuIcon.Computer, size = 16.dp, tint = colors.primaryInk)
-                }
-                Text(
-                    text = activeApp,
-                    style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                LiveStatusPill()
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-
-            // Window stage on diagonal tray with outer halo
-            SurfaceDiagonalTray(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 18.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    SurfaceOuterHalo(
-                        control = control,
-                        cornerRadius = 16.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(250.dp)
-                            .pointerInput(control) {
-                                detectTapGestures {
-                                    if (control == SurfaceControlState.AGENT) {
-                                        showTapGuard = true
-                                    }
-                                }
-                            },
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(colors.card),
-                        ) {
-                            // Window titlebar chrome
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.subtle)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    repeat(3) {
-                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(colors.lineStrong))
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    Text(
-                                        text = activeApp,
-                                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.ink2,
-                                        maxLines = 1,
-                                    )
-                                    Spacer(Modifier.weight(1f))
-                                }
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                        .padding(20.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        if (control == SurfaceControlState.AGENT) {
-                                            TurnDots(size = 20.dp, color = colors.paneAgent, animated = true)
-                                        } else {
-                                            YuyuIconView(icon = YuyuIcon.Hand, size = 26.dp, tint = colors.paneYou)
-                                        }
-                                        Text(
-                                            text = if (control == SurfaceControlState.YOU) {
-                                                YuyuStrings.tf("You have control of %@", activeApp)
-                                            } else {
-                                                YuyuStrings.tf("%@ is active on %@", activeApp, hostUi.name)
-                                            },
-                                            style = YuyuType.rowTitle,
-                                            color = colors.ink,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                        Text(
-                                            text = if (control == SurfaceControlState.YOU) {
-                                                YuyuStrings.t("Agent actions are paused while you work on the computer.")
-                                            } else {
-                                                actionLabel
-                                            },
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                    if (control == SurfaceControlState.AGENT) {
-                                        AgentPointerBadge(
-                                            agentName = agentName,
-                                            modifier = Modifier.align(Alignment.BottomEnd),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // Current action + elapsed capsule
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line, CircleShape)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        if (control == SurfaceControlState.AGENT) {
-                            TurnDots(size = 12.dp, color = colors.paneAgent, animated = true)
-                        } else {
-                            YuyuIconView(icon = YuyuIcon.Hand, size = 13.dp, tint = colors.paneYou)
-                        }
-                        Text(
-                            text = if (control == SurfaceControlState.YOU) YuyuStrings.t("Paused for you") else actionLabel,
-                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
-                        )
-                        if (elapsedSec > 0L) {
-                            val mins = elapsedSec / 60L
-                            val secs = elapsedSec % 60L
-                            val fmt = if (mins > 0L) "${mins}m ${secs.toString().padStart(2, '0')}s" else "${secs}s"
-                            Text(text = "· $fmt", style = YuyuType.tag, color = colors.ink3)
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Privacy note
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                    ) {
-                        YuyuIconView(icon = YuyuIcon.Eye, size = 14.dp, tint = colors.ink3)
-                        Text(
-                            text = YuyuStrings.tf(
-                                "Only the window %@ uses shows here. Your other windows stay out of it.",
-                                agentName,
-                            ),
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-
-                SurfaceTapGuardBubble(
-                    visible = showTapGuard,
-                    message = YuyuStrings.t("Take over to click and type in it yourself"),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp),
-                )
-            }
-
-            // Bottom operator control card: separated Stop using + Take over / Hand back
-            SurfaceOperatorCard(
-                control = control,
-                title = if (control == SurfaceControlState.YOU) {
-                    YuyuStrings.tf("You're using %@", activeApp)
-                } else {
-                    YuyuStrings.tf("%@ is using %@", agentName, activeApp)
-                },
-                subtitle = if (control == SurfaceControlState.YOU) {
-                    YuyuStrings.t("Tap Hand back when you're done")
-                } else {
-                    YuyuStrings.t("Take over to click and type in it yourself")
-                },
-                stopLabel = YuyuStrings.t("Stop using"),
-                busy = busy,
-                onStop = {
+            ActiveComputerWindow(
+                computer = requireNotNull(liveComputer), agentName = agentName, elapsedSec = elapsedSec,
+                window = stream.state, busy = busy || !host.isOnline,
+                onRefresh = { if (stream.state.failed) stream.start() else stream.refresh() },
+                onDisplayed = { stream.displayed(it) },
+                onTakeOver = { stream.takeOver(it) },
+                onClick = { picture, u, v -> stream.click(picture, u, v) },
+                onType = stream::type,
+                onRelease = { handBack ->
                     busy = true
+                    val releaseFailed = stream.beginRelease()
                     scope.launch {
-                        runCatching { host.client.stopComputer(sessionRef.sessionId) }
-                            .onFailure { err -> app.showToast(err.message ?: YuyuStrings.t("Couldn't stop computer use")) }
-                        busy = false
-                    }
-                },
-                onTakeOver = {
-                    busy = true
-                    scope.launch {
-                        runCatching {
-                            host.client.takeOverComputer(sessionRef.sessionId)
-                            localTakenOver = true
-                        }.onFailure { err ->
-                            app.showToast(err.message ?: YuyuStrings.t("Couldn't take over"))
+                        try {
+                            if (handBack) host.client.handBackComputer(sessionRef.sessionId)
+                            else host.client.stopComputer(sessionRef.sessionId)
+                        } catch (_: Exception) {
+                            releaseFailed()
+                            app.showToast(
+                                if (handBack) YuyuStrings.t("Couldn't hand back")
+                                else YuyuStrings.t("Couldn't stop computer use"),
+                            )
+                        } finally {
+                            busy = false
                         }
-                        busy = false
-                    }
-                },
-                onHandBack = {
-                    busy = true
-                    scope.launch {
-                        runCatching {
-                            host.client.handBackComputer(sessionRef.sessionId)
-                            localTakenOver = false
-                        }.onFailure { err ->
-                            app.showToast(err.message ?: YuyuStrings.t("Couldn't hand back"))
-                        }
-                        busy = false
                     }
                 },
             )
         }
+    }
+}
+
+@Composable
+internal fun ColumnScope.ActiveComputerWindow(
+    computer: ComputerUse,
+    agentName: String,
+    elapsedSec: Long,
+    window: WindowState,
+    busy: Boolean,
+    onRefresh: () -> Unit,
+    onDisplayed: (WindowPicture) -> Unit,
+    onTakeOver: (WindowPicture) -> Unit,
+    onClick: (WindowPicture, Double, Double) -> Unit,
+    onType: (WindowPicture, String) -> Boolean,
+    onRelease: (handBack: Boolean) -> Unit,
+) {
+    val colors = Palette.colors
+    val activeApp = computer.app?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("an app")
+    val picture = window.picture
+    val held = window.hasControl || computer.heldByYou
+    val canTakeOver = picture != null && window.canTakeOver
+    val pausedWithoutControl = held && !window.hasControl
+    val control = if (held) SurfaceControlState.YOU else SurfaceControlState.AGENT
+    val actionLabel = when (computer.action) {
+        "read" -> YuyuStrings.t("Reading window")
+        "act" -> YuyuStrings.t("Working in app")
+        else -> YuyuStrings.t("Using app")
+    }
+    var showTapGuard by remember { mutableStateOf(false) }
+    LaunchedEffect(showTapGuard, held) {
+        if (showTapGuard && !held) delay(2200)
+        showTapGuard = false
+    }
+
+    // App context header row
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.primaryBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            YuyuIconView(icon = YuyuIcon.Computer, size = 16.dp, tint = colors.primaryInk)
+        }
+        Text(
+            text = activeApp,
+            style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (picture != null) {
+            Text(window.route?.windowLabel.orEmpty(), style = YuyuType.tag, color = colors.ink3)
+            LiveStatusPill()
+            YuyuIconView(
+                YuyuIcon.Refresh, size = 18.dp, tint = colors.control,
+                contentDescription = YuyuStrings.t("Refresh window"),
+                modifier = Modifier.clickable(enabled = !window.pending && !busy, onClick = onRefresh).padding(8.dp),
+            )
+        }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+
+    // Window stage on diagonal tray with outer halo
+    SurfaceDiagonalTray(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+    ) {
+        if (picture == null) {
+            WindowNotice(window, busy, onRefresh, Modifier.align(Alignment.Center))
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                SurfaceOuterHalo(
+                    control = control,
+                    cornerRadius = 8.dp,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .aspectRatio(picture.image.width.toFloat() / picture.image.height),
+                ) {
+                    Image(
+                        bitmap = picture.image,
+                        contentDescription = activeApp,
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize()
+                            .pointerInput(picture, window.canClick, busy) {
+                                detectTapGestures { point ->
+                                    if (!window.hasControl) {
+                                        showTapGuard = true
+                                    } else if (window.canClick && !busy) {
+                                        onClick(picture, point.x.toDouble() / size.width, point.y.toDouble() / size.height)
+                                    }
+                                }
+                            },
+                    )
+                    LaunchedEffect(picture) {
+                        withFrameNanos { }
+                        onDisplayed(picture)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+
+                // Current action + elapsed capsule
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.card)
+                        .border(0.5.dp, colors.line, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (control == SurfaceControlState.AGENT) {
+                        TurnDots(size = 12.dp, color = colors.paneAgent, animated = true)
+                    } else {
+                        YuyuIconView(icon = YuyuIcon.Hand, size = 13.dp, tint = colors.paneYou)
+                    }
+                    Text(
+                        text = if (control == SurfaceControlState.YOU) YuyuStrings.t("Paused for you") else actionLabel,
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                    )
+                    if (elapsedSec > 0L) {
+                        val mins = elapsedSec / 60L
+                        val secs = elapsedSec % 60L
+                        val fmt = if (mins > 0L) "${mins}m ${secs.toString().padStart(2, '0')}s" else "${secs}s"
+                        Text(text = "· $fmt", style = YuyuType.tag, color = colors.ink3)
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Privacy note
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    YuyuIconView(icon = YuyuIcon.Eye, size = 14.dp, tint = colors.ink3)
+                    Text(
+                        text = YuyuStrings.tf(
+                            "Only the window %@ uses shows here. Your other windows stay out of it.",
+                            agentName,
+                        ),
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                    )
+                }
+            }
+        }
+        SurfaceTapGuardBubble(
+            visible = showTapGuard,
+            message = YuyuStrings.t("Take over to click and type in it yourself"),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
+    }
+
+    if (picture != null && window.reason != null) {
+        Text(
+            text = "${window.message} (${window.reason})", style = YuyuType.facts, color = colors.ink2,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+        )
+    }
+    if (window.hasControl && picture != null) {
+        WindowInput(picture, window.canType && !busy, onType)
+    }
+    SurfaceOperatorCard(
+        control = control,
+        title = when {
+            window.hasControl -> YuyuStrings.tf("You're using %@", activeApp)
+            held -> YuyuStrings.t("Paused for you")
+            else -> YuyuStrings.tf("%@ is using %@", agentName, activeApp)
+        },
+        subtitle = when {
+            pausedWithoutControl -> YuyuStrings.tf(
+                "%@ is waiting. Hand back to let the agent continue, or take over again.",
+                agentName,
+            )
+            held -> YuyuStrings.t("Tap Hand back when you're done")
+            window.pending -> YuyuStrings.t("Waiting for control…")
+            picture == null -> YuyuStrings.t("Takeover requires a current window image")
+            !window.canTakeOver && window.reason != null -> YuyuStrings.t("Viewing only")
+            else -> YuyuStrings.t("Take over to click and type in it yourself")
+        },
+        stopLabel = YuyuStrings.t("Stop using"),
+        busy = busy,
+        canTakeOver = canTakeOver,
+        showTakeOverWhilePaused = pausedWithoutControl,
+        onStop = { onRelease(false) },
+        onTakeOver = { picture?.let(onTakeOver) },
+        onHandBack = { onRelease(true) },
+    )
+}
+
+@Composable
+private fun WindowNotice(window: WindowState, busy: Boolean, onRefresh: () -> Unit, modifier: Modifier) {
+    val colors = Palette.colors
+    YuyuCard(modifier = modifier.padding(18.dp).fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (window.reason == null) {
+                TurnDots(size = 14.dp, color = colors.paneAgent, animated = true)
+            } else {
+                YuyuIconView(YuyuIcon.Computer, size = 18.dp, tint = colors.ink2)
+            }
+            Text(
+                if (window.failed) YuyuStrings.t("Window unavailable") else window.message,
+                style = YuyuType.rowTitle, color = colors.ink,
+            )
+        }
+        if (window.failed) {
+            Spacer(Modifier.height(8.dp))
+            Text(window.message, style = YuyuType.body, color = colors.ink2)
+        }
+        if (window.reason != "relay_restricted" && window.diagnosis != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(window.diagnosis, style = YuyuType.facts, color = colors.ink3)
+        }
+        window.reason?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, style = YuyuType.tag, color = colors.ink3)
+        }
+        if (window.reason == "relay_restricted" && window.diagnosis != null) {
+            var expanded by remember(window.diagnosis) { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(YuyuStrings.t("Stream diagnostics"), style = YuyuType.buttonSmall, color = colors.control)
+                YuyuIconView(
+                    icon = if (expanded) YuyuIcon.ChevronDown else YuyuIcon.ChevronRight,
+                    size = 13.dp, tint = colors.control,
+                )
+            }
+            if (expanded) Text(window.diagnosis, style = YuyuType.facts, color = colors.ink3)
+        }
+        if (window.failed && window.retryable && !busy) {
+            Spacer(Modifier.height(12.dp))
+            YuyuButton(
+                text = YuyuStrings.t("Retry"), icon = YuyuIcon.Refresh, style = YuyuButtonStyle.Subtle,
+                onClick = onRefresh, compact = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WindowInput(picture: WindowPicture, enabled: Boolean, onType: (WindowPicture, String) -> Boolean) {
+    val colors = Palette.colors
+    // Never save a draft into instance state or reuse it for another window.
+    var draft by remember(picture.frame.epoch) { mutableStateOf(TextFieldValue()) }
+    val tooLarge = draft.text.toByteArray().size > 4096
+    if (tooLarge) {
+        Text(
+            YuyuStrings.t("Send up to 4,096 bytes at a time."), style = YuyuType.facts, color = colors.danger,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicTextField(
+            value = draft, onValueChange = { draft = it }, maxLines = 3,
+            textStyle = YuyuType.body.copy(color = colors.ink), cursorBrush = SolidColor(colors.control),
+            modifier = Modifier.weight(1f).background(colors.card, RoundedCornerShape(14.dp)).padding(12.dp),
+            decorationBox = { field ->
+                Box {
+                    if (draft.text.isEmpty()) Text(YuyuStrings.t("Type in this window"), color = colors.ink3, style = YuyuType.body)
+                    field()
+                }
+            },
+        )
+        YuyuButton(
+            text = YuyuStrings.t("Send"), icon = YuyuIcon.Send, compact = true,
+            enabled = enabled && draft.composition == null && draft.text.isNotEmpty() && !tooLarge,
+            onClick = { if (draft.composition == null && onType(picture, draft.text)) draft = TextFieldValue() },
+        )
     }
 }

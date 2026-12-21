@@ -46,8 +46,12 @@ import kotlin.coroutines.resume
  */
 class AndroidSecureStore(private val context: Context) {
     private val alias = "sh.kettu.android.master_key.v1"
-    private val prefs = context.getSharedPreferences("kettu_secure_vault", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(VAULT_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
+
+    internal companion object {
+        const val VAULT_NAME = "kettu_secure_vault"
+    }
 
     /**
      * 获取或创建硬件隔离 AES-256-GCM 主密钥。
@@ -210,6 +214,10 @@ class AndroidSecureStore(private val context: Context) {
 
     fun getString(key: String): String? = runCatching { getBytes(key)?.toString(Charsets.UTF_8) }.getOrNull()
 
+    fun checkedRemove(key: String) = synchronized(lock) {
+        check(prefs.edit().remove(key).commit()) { "Could not remove the secure entry" }
+    }
+
     fun remove(key: String) = synchronized(lock) {
         prefs.edit().remove(key).commit()
         Unit
@@ -278,7 +286,7 @@ enum class YuyuAppIcon(
     OrangeFlat("orange-flat", "Orange Flat", "com.anzhiyu.yuyucode.android.launcher.OrangeFlatIcon"),
     InkSheets("ink-sheets", "Ink Sheets", "com.anzhiyu.yuyucode.android.launcher.InkSheetsIcon"),
     PaperSheets("paper-sheets", "Paper Sheets", "com.anzhiyu.yuyucode.android.launcher.PaperSheetsIcon"),
-    OrigamiYuyu("origami-kettu", "Origami Kettu", "com.anzhiyu.yuyucode.android.launcher.OrigamiYuyuIcon", true),
+    OrigamiYuyu("origami-kettu", "Origami Yuyu", "com.anzhiyu.yuyucode.android.launcher.OrigamiYuyuIcon", true),
     OrigamiWarm("origami-warm", "Origami Warm", "com.anzhiyu.yuyucode.android.launcher.OrigamiWarmIcon", true),
     OrigamiOrange("origami-orange", "Origami Orange", "com.anzhiyu.yuyucode.android.launcher.OrigamiOrangeIcon", true),
     OrigamiInk("origami-ink", "Origami Ink", "com.anzhiyu.yuyucode.android.launcher.OrigamiInkIcon", true),

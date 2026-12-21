@@ -269,11 +269,6 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "Could not convert the request or response for this provider.",
     "protocolBridgeUpstreamFallback": "The provider rejected the request.",
-    "limitAutoSwitched": {
-      "title": "Switched to {{to}} automatically",
-      "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
-      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}})."
-    },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
       "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
@@ -551,6 +546,9 @@
     "antigravityMediaBudgetExceeded": "The images or media attachments in this request exceeded {{agent}}'s {{limit}} per-request inline media limit. Reduce the number or size of media files in a single turn, or start a new session.",
     "initializeTimeout": "{{agent}} did not answer initialize within {{seconds}} s.",
     "initializeFailed": "{{agent}} failed to initialize: {{reason}}",
+    "openclawGatewayUnavailable": "{{agent}} could not reach the OpenClaw Gateway. Start the Gateway or check its configured URL, then retry.",
+    "openclawGatewayAuth": "{{agent}} could not authenticate with the OpenClaw Gateway. Check the Gateway token or password, then retry.",
+    "openclawCapabilities": "OpenClaw's ACP bridge forwards this session to an OpenClaw Gateway. It does not accept per-session MCP servers, client file read/write methods, or client terminal methods. Kettu's browser, artifact, session delegation, and terminal tools are therefore unavailable in this session. Use tools exposed by OpenClaw itself and avoid requesting those unsupported client methods.",
     "hostStopping": "{{agent}} was not started: the host is stopping.",
     "noNpm": "npm was not found on PATH.",
     "incompleteInstall": "{{name}} is incomplete on disk.",
@@ -567,6 +565,7 @@
     "installFailed": "{{agent}} could not be installed. {{message}}",
     "sdkInstallFailed": "Found your {{command}}, but could not install the SDK that runs {{agent}}. {{message}}",
     "runningFallback": "Running {{fallback}}: {{version}} could not be installed. {{message}}",
+    "installLocationUnavailable": "The agent install folder is unavailable. Check the drive or choose the location again in Settings.",
     "installStopped": "The install was stopped.",
     "busyTask": "{{agent}} is already being installed or updated",
     "alreadyInstalled": "{{agent}} is already installed",
@@ -676,6 +675,8 @@
     "opencodeInstallNotice": "Kettu runs OpenCode 2. OpenCode 1 uses the same command, so remove a Homebrew or npm copy of it before installing; the install script replaces it.",
     "geminiAudience": "Gemini CLI is for Gemini Code Assist Standard and Enterprise, Code Assist for GitHub, and paid Gemini API or Vertex AI keys. Since June 18, 2026, Google serves personal Google accounts, free or Google AI Pro and Ultra, in Google Antigravity.",
     "hermesInstallNotice": "The official installer adds ~/.local/bin to PATH in your shell configuration files. ACP is included; browser and computer-use components are skipped.",
+    "devecoInstallNotice": "Requires Node.js 22 or later on macOS or Windows. Run `deveco` in your terminal to review the terms and sign in with your HUAWEI ID. DevEco Code applies its own tool permissions.",
+    "openclawInstallNotice": "OpenClaw must be installed and onboarded separately so its Gateway is configured. Kettu only detects and runs your existing `openclaw` command.",
     "hint": {
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
@@ -699,7 +700,9 @@
       "fakeAgent": "The fake agent runs tools/fake-agent/main.ts from the repository.",
       "claudeCode": "Install Claude Code in Settings › Harnesses, or choose its program there.",
       "codex": "Install Codex in Settings › Harnesses, or choose its program there.",
-      "zcode": "Install the ZCode CLI (`zcode`) or choose its executable in Settings › Harnesses."
+      "zcode": "Install the ZCode CLI (`zcode`) or choose its executable in Settings › Harnesses.",
+      "deveco": "Install DevEco Code with `npm install -g @deveco/deveco-code`, then run `deveco` in your terminal to finish setup.",
+      "openclaw": "Install OpenClaw from openclaw.ai, run its onboarding to configure a Gateway, then reload the environment in Settings."
     },
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
@@ -1021,6 +1024,13 @@
       }
     }
   },
+  "deveco": {
+    "noModel": "DevEco Code has no available model. Run `deveco auth login` in your terminal or configure a model in DevEco Code, then retry.",
+    "auth": {
+      "login": "Sign in with DevEco Code",
+      "description": "Run `deveco auth login` in your terminal. DevEco Code handles your account and credentials."
+    }
+  },
   "trae": {
     "auth": {
       "personal": "Sign in with a TRAE account",
@@ -1127,13 +1137,14 @@
       "keepPlanning": "No, keep planning"
     },
     "auth": {
+      "failed": "Codex could not finish signing in. Try again or choose another sign-in method.",
       "chatGpt": {
-        "name": "ChatGPT",
-        "description": "Sign in with your ChatGPT account in the browser"
+        "name": "ChatGPT in a browser",
+        "description": "Open this link on the computer running Codex. You can paste it into a private window there. If the browser cannot connect back, use a device code."
       },
       "deviceCode": {
-        "name": "ChatGPT (device code)",
-        "description": "Sign in to ChatGPT by opening a verification page and entering a one-time code"
+        "name": "ChatGPT device code",
+        "description": "Use a device code for private windows, other browsers or other devices."
       },
       "apiKey": {
         "name": "API key",

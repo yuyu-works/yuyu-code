@@ -398,6 +398,7 @@
     "outcomesTitle": "出口与流向",
     "addOutcome": "新增分支",
     "removeOutcome": "删除分支",
+    "outcomeDefaultName": "分支 {{index}}",
     "outcomeNamePlaceholder": "分支名称（如 Done）",
     "outcomeToSteps": "流转到步骤",
     "outcomeEndDone": "结束 · 完成",

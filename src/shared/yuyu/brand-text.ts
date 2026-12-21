@@ -30,6 +30,17 @@ export function productName(locale = 'en'): string {
   return locale.startsWith('zh') ? PRODUCT_NAME_ZH : PRODUCT_NAME
 }
 
+// The Chinese name set into Chinese text by a value, as in the Chinese for "Quit {{name}}": the
+// catalogs set a space before a name, which goes before one that starts with Han, as AFTER_HAN
+// does for the Kettu they say themselves.
+const SPACED_NAME_ZH =
+  /([\p{Script=Han}\u3000-\u303f\uff00-\uffef])[ \u00a0]+(?=\u9c7c\u9c7c Code)/gu
+
+/** The text with no space between Han or full-width punctuation and the Chinese name. */
+export function closeUpProductName(text: string): string {
+  return text.includes(PRODUCT_NAME_ZH) ? text.replace(SPACED_NAME_ZH, '$1') : text
+}
+
 /** The catalog namespace of Yuyu Code's own text, which keeps the word Kettu where it says it. */
 export const OWN_NAMESPACE = 'yuyu'
 

@@ -39,6 +39,7 @@ import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answ
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dayTime } from '@renderer/features/routines/model'
 import { PANEL } from './helpers'
+import { localizeTurnFailureNoticeTitle } from '@renderer/lib/turn-failure'
 import { cn } from '@renderer/lib/utils'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -448,6 +449,7 @@ export const NoticeEntry = memo(function NoticeEntry({
   entryId,
   projectPath,
 }: EntryProps & { projectPath?: string }) {
+  const { t } = useTranslation('yuyu')
   const entry = useEntry(sessionId, entryId, 'notice')
   const animation = useEntryAnimation(sessionId, entryId)
   const workCreditFailure = useSessionsStore(
@@ -459,12 +461,13 @@ export const NoticeEntry = memo(function NoticeEntry({
       : null,
   )
   if (!entry || entry.dismissed) return null
+  const title = localizeTurnFailureNoticeTitle(entry, t('turnFailure.generic'))
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (
       <RecoveredTurnFailedNotice
         sessionId={sessionId}
         entryId={entryId}
-        title={entry.title}
+        title={title}
         description={entry.description}
         className={animation}
       />
@@ -524,7 +527,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       className={cn('ks-notice', animation)}
     >
       <HugeiconsIcon icon={glyph} strokeWidth={1.9} aria-hidden />
-      <AlertTitle>{entry.title}</AlertTitle>
+      <AlertTitle>{title}</AlertTitle>
       {entry.description && (
         <AlertDescription className="whitespace-pre-wrap" data-selectable="">
           {splitLinks(entry.description).map((part, i) =>
@@ -537,7 +540,7 @@ export const NoticeEntry = memo(function NoticeEntry({
         <FailedTurnActions
           sessionId={sessionId}
           entryId={entryId}
-          error={entry.description ? `${entry.title}\n${entry.description}` : entry.title}
+          error={entry.description ? `${title}\n${entry.description}` : title}
         />
       )}
       {entry.cause === 'protocol_conversion_failed' && (

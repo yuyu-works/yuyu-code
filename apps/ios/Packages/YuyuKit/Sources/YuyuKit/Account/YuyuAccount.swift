@@ -14,9 +14,21 @@ public final class AccountStore: Sendable {
 
   private static let item = "kettu-account"
   private let store: any SecretStore
+  private let voiceStore: (any SecretStore)?
+  private let defaults: @Sendable () -> UserDefaults
 
-  public init(store: any SecretStore = KeychainStore(service: "sh.kettu.ios")) {
+  public convenience init() {
+    self.init(
+      store: KeychainStore(service: "sh.kettu.ios"), voiceStore: KeychainStore(service: VoiceInputStorage.service))
+  }
+
+  public init(
+    store: any SecretStore, voiceStore: (any SecretStore)? = nil,
+    defaults: @escaping @Sendable () -> UserDefaults = { .standard }
+  ) {
     self.store = store
+    self.voiceStore = voiceStore
+    self.defaults = defaults
   }
 
   func read() throws -> Stored? {
@@ -29,6 +41,17 @@ public final class AccountStore: Sendable {
   }
 
   func remove() throws {
+    if let voiceStore {
+      defaults().removeObject(forKey: VoiceInputStorage.engine)
+      for attempt in 1...2 {
+        do {
+          try voiceStore.delete(account: VoiceInputStorage.credentials)
+          break
+        } catch {
+          if attempt == 2 { Logger.account.error("Could not remove voice credentials on sign-out") }
+        }
+      }
+    }
     try store.delete(account: Self.item)
   }
 
@@ -97,18 +120,43 @@ public enum DaemonRenewal: Sendable {
 /// same account id must not revive an outstanding pairing.
 public final class PairingAccount: Sendable {
   let id: String?
-  private let active = Mutex(true)
+  private struct State {
+    var current = true
+    var ended: [UUID: @Sendable () -> Void] = [:]
+  }
+
+  private let state = Mutex(State())
 
   fileprivate init(_ id: String?) { self.id = id }
 
-  public var isCurrent: Bool { active.withLock { $0 } }
+  public var isCurrent: Bool { state.withLock { $0.current } }
 
-  fileprivate func invalidate() { active.withLock { $0 = false } }
+  /// A sign-out starts before the network revoke completes. Stop account-bound activity then.
+  public func observeEnd(_ id: UUID, _ handler: @escaping @Sendable () -> Void) -> Bool {
+    state.withLock {
+      guard $0.current else { return false }
+      $0.ended[id] = handler
+      return true
+    }
+  }
+
+  public func removeObserver(_ id: UUID) {
+    state.withLock { $0.ended[id] = nil }
+  }
+
+  fileprivate func invalidate() {
+    let observers = state.withLock { state in
+      state.current = false
+      defer { state.ended.removeAll() }
+      return Array(state.ended.values)
+    }
+    for handler in observers { handler() }
+  }
 
   /// Serialize just the local write with sign-out. Never wait for a network reply here.
   func commit(_ save: () throws -> Void) rethrows -> Bool {
-    try active.withLock { current in
-      guard current else { return false }
+    try state.withLock { state in
+      guard state.current else { return false }
       try save()
       return true
     }
@@ -565,9 +613,9 @@ public actor YuyuAccount {
 
   /// A relay token of the account, which only the relays take, for about an hour. Throws
   /// `AccountNotSignedIn` while signed out, and what the service answered otherwise.
-  public func relayToken() async throws -> RelayToken {
+  public func relayToken(remoteDesktop: Bool = false) async throws -> RelayToken {
     let service = service
-    return try await authorized { try await service.relayToken($0) }
+    return try await authorized { try await service.relayToken($0, remoteDesktop: remoteDesktop) }
   }
 
   /// Sends a problem report of this device with the account; its id. Throws `AccountNotSignedIn`
@@ -677,15 +725,17 @@ public actor YuyuAccount {
   }
 
   private func forget(_ reason: SignedOutReason?) {
+    guard stored != nil else { return }
+    pairingAccount.invalidate()
     generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = nil
     access = nil
-    set(.signedOut(reason: reason, failure: nil))
     do { try store.remove() } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
+    set(.signedOut(reason: reason, failure: nil))
   }
 
   @discardableResult

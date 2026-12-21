@@ -43,8 +43,9 @@ jobs:
                   web*) echo web ;;
                   iphone* | ipad*) echo ios ;;
                   android*) echo android ;;
+                  harmonyos*) echo harmonyos ;;
                   daemon* | docker*) echo daemon ;;
-                  all*) printf '%s\n' desktop web ios android ;;
+                  all*) printf '%s\n' desktop web ios android harmonyos ;;
                 esac
               done |
               sort -u

@@ -1108,6 +1108,7 @@
   },
   "workspace": {
     "title": "Workspace",
+    "worktreeTag": "Worktree",
     "chip_one": "{{name}} + {{count}} folder",
     "chip_other": "{{name}} + {{count}} folders",
     "foldersTitle": "Directories",
@@ -1159,6 +1160,18 @@
         "wrench": "Tooling",
         "bug": "Debug",
         "spark": "Quick action"
+      },
+      "errors": {
+        "limitExceeded": "At most {{max}} project scripts are supported.",
+        "nameEmpty": "Enter a script name.",
+        "nameTooLong": "Script name must be at most {{max}} characters.",
+        "nameInvalidChars": "Script name must be a single line without control or invisible characters.",
+        "commandEmpty": "Enter a shell command.",
+        "commandTooLong": "Shell command must be at most {{max}} characters.",
+        "commandControlChars": "Shell command cannot contain control characters.",
+        "commandInvisibleChars": "Shell command cannot contain invisible characters.",
+        "iconInvalid": "Choose a supported script icon.",
+        "invalid": "Invalid project script."
       }
     }
   },
@@ -1373,6 +1386,7 @@
       "addProviderAction": "Add provider…",
       "modelsOnStart": "{{agent}} lists its models once it has started.",
       "useAgent": "Use {{agent}}",
+      "useCustomModel": "Use custom model “{{model}}”",
       "moreModels": "More models ({{number}})",
       "noMatch": "No matching agents or models",
       "checking": "Checking {{agent}}'s models…",
@@ -1699,6 +1713,29 @@
     }
   },
   "signIn": {
+    "codex": {
+      "browserHint": "Open the link or paste it into a private window on the computer running Codex.",
+      "callback": "Callback URL (optional)",
+      "returnHint": "Codex usually finishes automatically. If the browser cannot connect, copy the full address from its address bar and paste it here. Never share it.",
+      "fill": "Fill from clipboard",
+      "autoFill": "Fill from the clipboard once when I return",
+      "submit": "Send to Codex",
+      "wrongCallback": "Use the complete callback URL from this sign-in attempt.",
+      "pasteManually": "Clipboard unavailable. Paste the address manually.",
+      "returning": "Waiting for Codex to confirm sign-in…",
+      "returnFailed": "Couldn’t confirm the callback. If sign-in is still pending, cancel and try a device code.",
+      "deviceHint": "Use a device code for private windows, other browsers or other devices.",
+      "start": "Starting Codex sign-in…",
+      "wait": "Waiting for ChatGPT",
+      "instructions": "Open the verification page and enter this one-time code. Never share it.",
+      "security": "If prompted, enable device code sign-in under ChatGPT Settings → Security. For a managed workspace, ask your administrator.",
+      "open": "Open",
+      "copyCode": "Copy code",
+      "copyLink": "Copy link",
+      "fallback": "Select the text and copy it manually.",
+      "again": "Sign in again",
+      "accountHint": "Codex handles sign-in and saves the account on the computer running it."
+    },
     "title": "Sign in to {{agent}}",
     "providerTitle": "Add a model provider for {{agent}}",
     "description": "{{agent}} needs you to sign in before it can start. Kettu never sees your credentials.",
@@ -1979,6 +2016,8 @@
     "download": "Download",
     "diagram": "Diagram",
     "diagramFailed": "Could not draw this diagram.",
+    "diagramNoSvg": "The output holds no SVG.",
+    "diagramNoViewBox": "The SVG has no usable view box.",
     "drawingDiagram": "Drawing diagram…",
     "drawingSvg": "Drawing SVG…",
     "showSource": "Show source",
@@ -2935,7 +2974,9 @@
     "copyFailed": "Could not copy",
     "promoteArtifact": "Save as Artifact",
     "promotingArtifact": "Saving…",
-    "openArtifact": "Open Artifact"
+    "openArtifact": "Open Artifact",
+    "decrease": "Decrease {{label}}",
+    "increase": "Increase {{label}}"
   },
   "decision": {
     "waitingLabel": "Pick an option",
@@ -3286,7 +3327,9 @@
     "targets": {
       "showMore_one": "Show {{count}} more server",
       "showMore_other": "Show {{count}} more servers",
-      "collapse": "Show fewer"
+      "collapse": "Show fewer",
+      "prodBadge": "PROD",
+      "via": "via {{jump}}"
     },
     "approvedFrom": "Approved on {{device}}",
     "access": {

@@ -79,6 +79,8 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
+import com.anzhiyu.yuyucode.android.ui.common.filterEffectiveOnlineHosts
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
@@ -219,8 +221,13 @@ fun BotSettingsScreen(
         }
     }
 
-    val otherOnlineHosts = appState.hosts.filter {
-        it.id != host.id && it.state.collectAsState().value.effectiveLinkVisual() == HostLinkVisual.Online
+    val allHostPairs = collectKeyedHostStates(appState.hosts)
+    val otherOnlineHosts = remember(allHostPairs, host.id) {
+        filterEffectiveOnlineHosts(
+            hostStates = allHostPairs,
+            hostIdOf = HostModel::id,
+            excludeHostId = host.id,
+        )
     }
 
     Column(
@@ -549,9 +556,9 @@ fun BotSettingsScreen(
                                 onDismissRequest = { moveMenuOpen = false },
                                 containerColor = colors.raised,
                             ) {
-                                otherOnlineHosts.forEach { target ->
+                                otherOnlineHosts.forEach { (target, targetState) ->
                                     DropdownMenuItem(
-                                        text = { Text(target.state.value.name, style = YuyuType.facts, color = colors.ink) },
+                                        text = { Text(targetState.name, style = YuyuType.facts, color = colors.ink) },
                                         onClick = {
                                             moveMenuOpen = false
                                             confirmMoveHost = target

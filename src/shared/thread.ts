@@ -26,6 +26,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -3435,6 +3436,22 @@ export function turnFailedNoticeState(
   return trailingTurnFailedNotice(state)?.id === entryId ? 'active' : 'recovered'
 }
 
+/**
+ * yuyu: host notices store their translated title. Agent-initiated turns omit the retry
+ * cause, but still have the host's replay anchor (after), unlike external notices.
+ */
+export function localizeTurnFailedTitle(
+  entry: Notice,
+  knownTitles: readonly string[],
+  currentTitle: string,
+): string {
+  const turnFailure =
+    entry.cause === 'turn_failed' || (entry.cause === undefined && entry.after !== undefined)
+  return entry.severity === 'error' && turnFailure && knownTitles.includes(entry.title)
+    ? currentTitle
+    : entry.title
+}
+
 /** Whether a notice entry can be permanently dismissed via `sessions.dismissNotice`. */
 export function canDismissTurnFailedNotice(
   state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
@@ -3453,9 +3470,12 @@ export const EMPTY_RETRY_CONTENT: readonly UserContent[] = []
 export function failedTurnRetryContent(
   replica: { state: ThreadState | null; older: number | null } | undefined,
   entryId: string,
+  worktree?: Pick<SessionWorktree, 'state' | 'path' | 'branch'>,
 ): readonly UserContent[] | null {
   const state = replica?.state
   if (!state || state.session.origin === 'subagent') return null
+  // The host never makes a worktree again from a record it could not read: Retry would only fail.
+  if (worktree?.state === 'gone' && isWorktreeUnreadable(worktree)) return null
   const { status } = state.session
   // 优先检查状态，避免流式输出期间扫描整条线程。
   if (status !== 'ready' && status !== 'closed') return null

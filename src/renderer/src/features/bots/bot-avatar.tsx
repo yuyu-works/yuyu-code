@@ -1,17 +1,24 @@
-// A 鱼鱼 Code Bot avatar shows one of twelve geometric monsters reflecting the Bot's state,
-// a monogram in one of eight palettes, or an uploaded square image in a squircle (26% corner radius).
+// A Yuyu Code Bot avatar shows a preset's figure acting the Bot's state, in the set the Bot picked
+// (a geometric monster or a plush blob), a monogram in one of eight palettes, or an uploaded
+// square image in a squircle (26% corner radius).
 
 import { useEffect, useState, type CSSProperties } from 'react'
 import {
+  botAvatarOutfit,
   botAvatarPreset,
+  botAvatarSet,
   type BotAvatar as BotAvatarSpec,
+  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
+  type BotAvatarSet,
   type BotStatus,
 } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, type FigureState } from './yuyu/monster'
+import { useFigureMotion } from './yuyu/motion'
+import { figureColors } from './yuyu/palette'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -28,32 +35,26 @@ const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
   plum: { backgroundColor: 'var(--bot-avatar-plum-bg)', color: 'var(--bot-avatar-plum-fg)' },
 }
 
-/** The palette's main color fills the body. */
-const PAPER: Record<BotAvatarPalette, string> = {
-  fox: 'var(--bot-avatar-fox-paper)',
-  slate: 'var(--bot-avatar-slate-paper)',
-  sage: 'var(--bot-avatar-sage-paper)',
-  indigo: 'var(--bot-avatar-indigo-paper)',
-  amber: 'var(--bot-avatar-amber-paper)',
-  rose: 'var(--bot-avatar-rose-paper)',
-  cyan: 'var(--bot-avatar-cyan-paper)',
-  plum: 'var(--bot-avatar-plum-paper)',
-}
-
 function figureStyle(palette: BotAvatarPalette): CSSProperties {
   const style = PALETTE_STYLE[palette] ?? PALETTE_STYLE.fox
-  const paper = PAPER[palette] ?? PAPER.fox
-  return { ...style, '--c': paper } as CSSProperties
+  return { ...style, ...figureColors(palette) } as CSSProperties
 }
 
-/** A preset monster, resting, for the picker's grid. */
+/** A preset's figure, resting, for the picker's grid. */
 export function BotPresetGlyph({
   preset,
   palette,
+  set = 'geo',
+  outfit = 'none',
+  size,
   className,
 }: {
   preset: BotAvatarPreset
   palette: BotAvatarPalette
+  set?: BotAvatarSet
+  outfit?: BotAvatarOutfit
+  /** The glyph's size in px, which decides how much of the figure is drawn. */
+  size: number
   className?: string
 }) {
   return (
@@ -62,7 +63,15 @@ export function BotPresetGlyph({
       className={cn('relative block overflow-hidden rounded-[26%]', className)}
       style={figureStyle(palette)}
     >
-      <BotFigure preset={preset} state="idle" small={false} marks={false} quiet />
+      <BotFigure
+        preset={preset}
+        set={set}
+        outfit={outfit}
+        state="idle"
+        size={size}
+        marks={false}
+        quiet
+      />
     </span>
   )
 }
@@ -122,6 +131,11 @@ export interface BotAvatarProps {
    * draws no badge or corner mark and plays each change of state once instead of looping.
    */
   surface?: 'app' | 'sidebar'
+  /**
+   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to a click, three
+   * quick clicks and a long press, and its eyes follow the pointer.
+   */
+  interactive?: boolean
   className?: string
 }
 
@@ -137,6 +151,7 @@ export function BotAvatar({
   status,
   unread,
   surface = 'app',
+  interactive = false,
   className,
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
@@ -177,18 +192,39 @@ export function BotAvatar({
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
-  // Keep the sidebar quiet. Other surfaces show a corner mark from 28 px up.
-  const marks = !quiet && preset !== null && size >= 28
-  const badge = quiet || marks ? undefined : status
+  const set = botAvatarSet(avatar)
+  const outfit = botAvatarOutfit(avatar)
+  const {
+    ref: figureRef,
+    mood,
+    particles,
+    bind,
+  } = useFigureMotion({
+    state: figureState,
+    size,
+    enabled: preset !== null && size >= 20,
+    quiet,
+    interactive,
+  })
+  // Keep the sidebar quiet. From 32 px the figure's props say what it is doing, so only 28 and
+  // 30 px avatars need the corner mark.
+  const marks = !quiet && preset !== null && size >= 28 && size <= 30
+  const badge = quiet || (preset !== null && size >= 28) ? undefined : status
+  const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
+  // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
       className={cn('relative inline-flex shrink-0 select-none', className)}
+      data-interactive={bind ? '' : undefined}
+      {...(bind && { role: 'button', tabIndex: 0, 'aria-label': name })}
+      {...bind}
       style={
         {
           '--bot-avatar-base': `${size}px`,
           width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
           height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
+          ...(bind && { borderRadius: radius }),
         } as CSSProperties
       }
     >
@@ -198,11 +234,7 @@ export function BotAvatar({
           size >= 28 && 'shadow-2xs',
           paused && !preset && 'opacity-55 grayscale',
         )}
-        style={{
-          ...paletteStyle,
-          borderRadius:
-            size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
-        }}
+        style={{ ...paletteStyle, borderRadius: radius }}
       >
         {avatar.kind === 'image' && resolvedImage ? (
           <img
@@ -221,9 +253,13 @@ export function BotAvatar({
         ) : preset ? (
           <span role="img" aria-label={name} className="relative block h-full w-full">
             <BotFigure
+              ref={figureRef}
               preset={preset}
+              set={set}
+              outfit={outfit}
               state={figureState}
-              small={size < 20}
+              mood={mood}
+              size={size}
               marks={marks}
               quiet={quiet}
             />
@@ -236,6 +272,20 @@ export function BotAvatar({
           </span>
         )}
       </span>
+
+      {particles.length > 0 && (
+        <span aria-hidden className="ym-burst">
+          {particles.map((p) => (
+            <i key={p.id} className="ym-bit" data-kind={p.kind} style={p.style}>
+              {p.kind === 'heart' && (
+                <svg viewBox="-8.5 -1.5 17 16">
+                  <path d="M0 3C-3-1-8 0-8 4C-8 8-3 11 0 14C3 11 8 8 8 4C8 0 3-1 0 3Z" />
+                </svg>
+              )}
+            </i>
+          ))}
+        </span>
+      )}
 
       {/* Bottom-right status indicator (needs_you / running / paused; idle stays clean) */}
       {badge === 'needs_you' && (

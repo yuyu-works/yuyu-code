@@ -10,6 +10,7 @@ import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
 import { CLINE } from '../agents/cline'
 import { CODEBUDDY } from '../agents/codebuddy'
+import { CODEX } from '../agents/codex'
 import { COPILOT } from '../agents/copilot'
 import { GEMINI } from '../agents/gemini'
 import { GROK } from '../agents/grok'
@@ -31,6 +32,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type ConnectionHooks,
+  type SignInClient,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
@@ -99,7 +101,7 @@ async function createTestHarness(options: {
   addedAgents?: HostSettings['addedAgents']
   env?: Record<string, string>
   display?: { command: string; args: string[]; env: Record<string, string> }
-  protocolKey?: 'acp' | 'acp-folders' | 'cline-sdk' | 'pi-rpc' | 'zcode-cli'
+  protocolKey?: 'acp' | 'acp-folders' | 'cline-sdk' | 'pi-rpc' | 'zcode-cli' | 'codex-app-server'
   createConnection: (hooks: ConnectionHooks, startIndex: number) => AgentConnection
 }) {
   const root = await tempFolder(`kettu-signin-${options.def.id}-`)
@@ -249,6 +251,116 @@ async function createTestHarness(options: {
 }
 
 describe('Cross-harness sign-in callback and refresh flows', () => {
+  it('cancels Codex sign-in while the idle agent restarts', async () => {
+    const restarting = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const authenticate = vi.fn(async () => {})
+    const { agents, signedInEvents, accountChangedEvents } = await createTestHarness({
+      def: CODEX,
+      version: '0.179.0',
+      protocolKey: 'codex-app-server',
+      createConnection: (_hooks, startIndex) =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => {
+            if (startIndex > 0) {
+              restarting.resolve()
+              await resume.promise
+            }
+            return {
+              name: 'Codex',
+              version: '0.179.0',
+              capabilities: BASE_CAPS,
+              authMethods: [{ id: 'chat-gpt', name: 'ChatGPT', type: 'agent', args: [], env: {} }],
+              raw: {},
+            }
+          },
+          authenticate,
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await agents.ensureReady('codex')
+    await agents.stop('codex')
+    expect(agents.status('codex').authMethods).toContainEqual(
+      expect.objectContaining({ id: 'chat-gpt' }),
+    )
+    const login = agents.authenticate('codex', 'chat-gpt', {
+      device: false,
+      signInId: 'cancelled',
+      openLink: () => {},
+    })
+    await Promise.race([restarting.promise, login])
+    agents.cancelSignIn('codex', 'cancelled')
+    resume.resolve()
+    await expect(login).rejects.toMatchObject({
+      code: 'agent_error',
+      message: expect.stringContaining('cancelled'),
+    })
+    expect(authenticate).not.toHaveBeenCalled()
+    expect(signedInEvents).toEqual([])
+    expect(accountChangedEvents).toEqual([])
+
+    const retry = agents.authenticate('codex', 'chat-gpt', {
+      device: false,
+      signInId: 'retry',
+      openLink: () => {},
+    })
+    agents.cancelSignIn('codex', 'cancelled')
+    await retry
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(signedInEvents).toEqual(['codex'])
+  })
+
+  it('restricts the Codex callback to the port and attempt waiting for browser sign-in', async () => {
+    const ready = Promise.withResolvers<void>()
+    const done = Promise.withResolvers<void>()
+    const submit = vi.fn(async () => true)
+    const { agents } = await createTestHarness({
+      def: CODEX,
+      version: '0.179.0',
+      protocolKey: 'codex-app-server',
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Codex',
+            version: '0.179.0',
+            capabilities: BASE_CAPS,
+            authMethods: [{ id: 'chat-gpt', name: 'ChatGPT', type: 'agent', args: [], env: {} }],
+            raw: {},
+          }),
+          authenticate: async (_method: string, client: SignInClient) => {
+            client.onBrowserCallback?.(submit)
+            ready.resolve()
+            await done.promise
+            throw new Error('cancelled')
+          },
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await agents.ensureReady('codex')
+    const login = agents.authenticate('codex', 'chat-gpt', {
+      device: true,
+      portId: 'origin',
+      signInId: 'live',
+      openLink: () => {},
+    })
+    await Promise.race([ready.promise, login])
+    const send = (port: string, id: string) =>
+      agents.submitCodexCallback('codex', port, id, 'synthetic')
+    expect(await send('other', 'live')).toBe(false)
+    expect(await send('origin', 'old')).toBe(false)
+    expect(await send('origin', 'live')).toBe(true)
+    agents.cancelSignIn('codex', 'live')
+    expect(await send('origin', 'live')).toBe(false)
+    done.resolve()
+    await expect(login).rejects.toThrow()
+    expect(await send('origin', 'live')).toBe(false)
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
   it('flips signIn from required to signed-in when applyVendorUsage succeeds after terminal sign-in (Mistral Vibe)', async () => {
     let signedIn = false
     const { agents, stops, launches, signedInEvents } = await createTestHarness({

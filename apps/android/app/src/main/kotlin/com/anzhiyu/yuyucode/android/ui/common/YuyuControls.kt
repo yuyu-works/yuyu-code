@@ -79,7 +79,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -101,7 +100,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -815,7 +813,9 @@ fun YuyuButton(
         if (compact) 8.dp else 12.dp
     }
     val shape = RoundedCornerShape(buttonRadius)
-    val interactive = enabled && !loading
+    val press = rememberAskingPress()
+    val busy = loading || press.shows
+    val interactive = enabled && !busy
     val effectiveAlpha = if (enabled) 1f else 0.45f
     val allowMultiLine = maxLines > 1
 
@@ -824,7 +824,7 @@ fun YuyuButton(
             .yuyuPressScale(pressedScale = 0.97f, enabled = interactive)
             .heightIn(min = if (compact) 32.dp else 44.dp)
             .clip(shape)
-            .clickable(enabled = interactive, onClick = onClick),
+            .clickable(enabled = interactive) { press.run(onClick) },
         shape = shape,
         color = bg.copy(alpha = bg.alpha * effectiveAlpha),
         border = border,
@@ -837,7 +837,7 @@ fun YuyuButton(
             horizontalArrangement = if (textAlign == TextAlign.Start) Arrangement.Start else Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (loading) {
+            if (busy) {
                 DotMatrix(
                     size = if (compact) 13.dp else 15.dp,
                     color = fg.copy(alpha = effectiveAlpha),
@@ -1143,16 +1143,13 @@ fun AccountAvatar(
                 tint = Color.White,
             )
         }
-        if (!avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUrl,
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-            )
-        }
+        AccountAvatarPhoto(
+            avatarUrl = avatarUrl,
+            contentDescription = name,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()

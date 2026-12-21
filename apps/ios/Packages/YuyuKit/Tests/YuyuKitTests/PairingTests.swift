@@ -65,6 +65,22 @@ struct PairingCodeFixtures: Decodable {
     #expect(PairingCode(link: fixture.text) == nil)
   }
 
+  @Test func unwrapsTerminalLineBreaksInPairingLinks() throws {
+    let fixture = try #require(PairingCodeFixtures.file?.codes.first)
+    let expected = try #require(PairingCode(link: fixture.link))
+    let split = fixture.text.index(fixture.text.startIndex, offsetBy: 24)
+    let partA = fixture.text[..<split]
+    let partB = fixture.text[split...]
+
+    let wrappedPage = PairingCode.page.replacingOccurrences(of: "/pair", with: "/\npair")
+    #expect(PairingCode(link: "\(PairingCode.page)#\(partA)\n\(partB)") == expected)
+    #expect(PairingCode(link: "\(PairingCode.page)#\(partA)\r\n  \(partB)\n") == expected)
+    #expect(PairingCode(link: "\(wrappedPage)#\(partA)\n\(partB)") == expected)
+    #expect(PairingCode(link: "\(partA)\r\n\(partB)") == expected)
+    #expect(PairingCode(link: "\(PairingCode.page) extra#\(fixture.text)") == nil)
+    #expect(PairingCode(fragment: "\(partA)\n\(partB)") == nil)
+  }
+
   @Test func derivesLinkPairingVerificationCodeFromHostTestVectors() {
     #expect(PairingCode.verificationCodeContext == Data("kettu-link-pair-code/1".utf8))
     #expect(PairingCode.verificationCodeContext.count == 22)
@@ -1289,8 +1305,8 @@ private final class Flag: Sendable {
           "type": "hello", "protocol": ["min": 1, "max": 4],
           "client": ["kind": "ios", "version": "1.2.3", "platform": "ios"],
           "features": [
-            "image-refs", "tool-digests", "tool-output-append", "response-stream", "pairing-rollback-v2",
-            "device-list-watch",
+            "image-refs", "tool-digests", "tool-output-append", "response-stream", "data-lane", "computer-live-v1",
+            "pairing-rollback-v2", "device-list-watch",
           ],
           "device": ["name": "iPhone", "model": "iPhone"],
         ]

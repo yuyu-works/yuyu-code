@@ -62,6 +62,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
+import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import { useReportStore } from '@renderer/stores/report'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
@@ -184,6 +185,11 @@ const PluginProjectAddDialog = lazy(() =>
     default: m.PluginProjectAddDialog,
   })),
 )
+const PluginPermissionDialog = lazy(() =>
+  import('@renderer/features/marketplace/plugin-permission-dialog').then((m) => ({
+    default: m.PluginPermissionDialog,
+  })),
+)
 
 /** Latches true once active so lazy dialogs stay mounted through their close transitions. */
 function useMountedOnce(active: boolean): boolean {
@@ -255,6 +261,7 @@ export function App() {
   const pluginProjectAddMounted = useMountedOnce(
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
+  const pluginPermissionPending = usePluginPermissions((s) => s.pending.length > 0)
   useEffect(loadSiteIcons, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
@@ -363,6 +370,11 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+        {!isWeb && pluginPermissionPending && (
+          <Suspense fallback={null}>
+            <PluginPermissionDialog />
+          </Suspense>
+        )}
         {pluginProjectAddMounted && (
           <Suspense fallback={null}>
             <PluginProjectAddDialog />

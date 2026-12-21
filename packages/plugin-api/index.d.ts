@@ -959,6 +959,22 @@ export interface YuyuApiInfo {
   api: number
   /** Every API version the app runs. */
   apiVersions: number[]
+  /** Yuyu manifest versions. Older hosts omit these three fields. */
+  platforms?: number[]
+  /** Exact capability names and major versions supported by the installing host. */
+  capabilities?: string[]
+  /** Manifest entry counts and the maximum length of a local ID. */
+  limits?: {
+    pages: number
+    sidebar: number
+    profiles: number
+    operations: number
+    idChars: number
+    mediaItems: number
+    resultRules: number
+    parameterDepth: number
+    descriptorBytes: number
+  }
   /**
    * The calls the app has. An option added to one later is listed as `call.name#option`. One that
    * needs a part this computer does not have still fails with `unavailable`.
@@ -966,7 +982,7 @@ export interface YuyuApiInfo {
   calls: string[]
   /** The events the app may send. */
   events: string[]
-  /** The permissions this plugin holds. */
+  /** Only permissions already granted, including optional ones approved on first use. */
   granted: string[]
 }
 

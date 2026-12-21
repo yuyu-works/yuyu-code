@@ -1,0 +1,41 @@
+Kettu for HarmonyOS
+Copyright (C) 2026 Amigoer
+
+Yuyu Code
+Copyright (C) 2026 Yuyu Code contributors
+
+Yuyu Code is a modified version of Kettu for HarmonyOS.
+Modifications began on December 20, 2026.
+
+Kettu for HarmonyOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License, version 3, as
+published by the Free Software Foundation (see LICENSE).
+
+Additional permission under GNU AGPL version 3 section 7
+
+1. AppGallery and official HarmonyOS distribution
+
+As a special exception, the copyright holders give you permission to distribute
+signed binary packages (HAP, HSP, or APP) of this Program (or any covered work)
+through Huawei AppGallery or other official HarmonyOS application distribution
+channels, under the standard terms and technical measures (including store-
+managed app signing and DRM) required by those distribution channels.
+
+2. HarmonyOS platform SDKs and proprietary platform services
+
+As a special exception, the copyright holders give you permission to link or
+combine this Program (or any covered work) with the HarmonyOS SDK, OpenHarmony
+SDK, ArkUI, ArkTS system kits, and proprietary platform service libraries (such
+as Huawei Push Kit, Scan Kit, Crypto Architecture Kit, Network Kit, and HMS
+Core services) and to convey the resulting work.
+
+This additional permission does not relieve you of any obligation under the GNU
+AGPL version 3 to make the Corresponding Source of the Program and any
+modifications available under the GNU AGPL version 3 (together with this
+additional permission). If you modify this Program, you may extend this
+exception to your version of the Program, but you are not obligated to do so.
+If you do not wish to do so, delete this exception statement from your version.
+
+For the modifications to this Program that they have the right to license,
+the Yuyu Code contributors grant both additional permissions under
+section 7 of the GNU AGPL version 3 as set out above.

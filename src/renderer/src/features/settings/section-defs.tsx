@@ -214,6 +214,7 @@ import {
   RunningSend,
   SendKey,
   ShellPicker,
+  AgentInstallLocation,
   SidebarActivityTime,
   SidebarAutoFollow,
   SidebarHover,
@@ -517,17 +518,6 @@ export function useConversationSection(): SectionDef {
         group: composer,
         render: () => (
           <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
-        ),
-      },
-      {
-        id: 'auto-switch-account-on-limit',
-        setting: 'conversation.auto-switch-account-on-limit',
-        group: group('limits', t('conversation.groups.limits')),
-        render: () => (
-          <GeneralSwitch
-            field="autoSwitchAccountOnLimit"
-            label={t('conversation.autoSwitchAccountOnLimit.name')}
-          />
         ),
       },
       {
@@ -1360,6 +1350,16 @@ export function useHarnessesSection(): SectionDef {
       description: t('pages.harnesses'),
       icon: PackageIcon,
       rows: [
+        ...(!isWeb && hostId === null
+          ? [
+              {
+                id: 'agent-install',
+                setting: 'harnesses.agent-install',
+                layout: 'bare',
+                render: (text) => <AgentInstallLocation text={text} />,
+              } satisfies RowDef,
+            ]
+          : []),
         ...installed.map((h) => row(h, groups.installed)),
         ...missingRows,
         {
@@ -1377,7 +1377,7 @@ export function useHarnessesSection(): SectionDef {
           ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
           : undefined,
     }
-  }, [harnessMetaKey, environment, locale, missingQuery, t])
+  }, [harnessMetaKey, environment, hostId, locale, missingQuery, t])
 }
 
 export function useTerminalSection(): SectionDef {

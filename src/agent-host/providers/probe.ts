@@ -56,18 +56,33 @@ function stripTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '')
 }
 
+/** Leave the original query spelling, order and repeated parameters intact. */
+function splitProbeUrl(url: string): { base: string; suffix: string } {
+  const index = url.search(/[?#]/)
+  return index < 0
+    ? { base: stripTrailingSlash(url), suffix: '' }
+    : { base: stripTrailingSlash(url.slice(0, index)), suffix: url.slice(index) }
+}
+
+function withProbeParam(url: string, param: string): string {
+  const hash = url.indexOf('#')
+  const head = hash < 0 ? url : url.slice(0, hash)
+  return head + (head.includes('?') ? '&' : '?') + param + url.slice(head.length)
+}
+
 /** Builds the `/models` URL from a protocol base URL. */
 export function modelsEndpointUrl(baseUrl: string, protocol: ProviderProtocol): string {
-  const base = stripTrailingSlash(baseUrl)
+  const { base, suffix } = splitProbeUrl(baseUrl)
   if (protocol === 'gemini') {
     const { base: root, version } = splitGeminiEndpoint(base)
-    return `${root}/${version}/models?pageSize=${GEMINI_MODELS_PAGE_SIZE}`
+    return withProbeParam(
+      `${root}/${version}/models${suffix}`,
+      `pageSize=${GEMINI_MODELS_PAGE_SIZE}`,
+    )
   }
-  if (protocol === 'anthropic') {
-    return base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
-  }
-  if (/\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(base)) return `${base}/models`
-  return `${base}/v1/models`
+  const versioned =
+    protocol === 'anthropic' ? base.endsWith('/v1') : /\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(base)
+  return base + (versioned ? '/models' : '/v1/models') + suffix
 }
 
 /** Builds the inference endpoint URL for a protocol probe; Gemini names the model in its path. */
@@ -76,18 +91,18 @@ export function inferenceEndpointUrl(
   protocol: ProviderProtocol,
   model = 'test',
 ): string {
-  const base = stripTrailingSlash(baseUrl)
+  const { base, suffix } = splitProbeUrl(baseUrl)
   switch (protocol) {
     case 'gemini': {
       const { base: root, version } = splitGeminiEndpoint(base)
-      return `${root}/${version}/models/${encodeURIComponent(model)}:generateContent`
+      return `${root}/${version}/models/${encodeURIComponent(model)}:generateContent${suffix}`
     }
     case 'anthropic':
-      return base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+      return base + (base.endsWith('/v1') ? '/messages' : '/v1/messages') + suffix
     case 'chat':
-      return `${base}/chat/completions`
+      return `${base}/chat/completions${suffix}`
     case 'responses':
-      return `${base}/responses`
+      return `${base}/responses${suffix}`
   }
 }
 
@@ -101,8 +116,8 @@ export function deriveProtocolEndpointsFromBaseUrl(rawBaseUrl: string): {
   responses: string
   modelsUrl: string
 } {
-  let clean = stripTrailingSlash(rawBaseUrl.trim())
-  clean = clean
+  const { base, suffix } = splitProbeUrl(rawBaseUrl.trim())
+  let clean = base
     .replace(/\/v1\/(?:messages|chat\/completions|responses|models)$/i, '/v1')
     .replace(/\/(?:messages|chat\/completions|responses|models)$/i, '')
   clean = stripTrailingSlash(clean)
@@ -112,10 +127,10 @@ export function deriveProtocolEndpointsFromBaseUrl(rawBaseUrl: string): {
   const anthropicBase = /\/v1$/i.test(clean) ? clean.replace(/\/v1$/i, '') : clean
 
   return {
-    anthropic: anthropicBase,
-    chat: openaiBase,
-    responses: openaiBase,
-    modelsUrl: `${openaiBase}/models`,
+    anthropic: anthropicBase + suffix,
+    chat: openaiBase + suffix,
+    responses: openaiBase + suffix,
+    modelsUrl: `${openaiBase}/models${suffix}`,
   }
 }
 
@@ -1124,7 +1139,10 @@ async function readCodexCatalog(
 ): Promise<ReadonlyMap<string, ProviderDiscoveredModel> | null> {
   const baseUrl = responsesUrl?.trim()
   if (!baseUrl) return null
-  const url = `${modelsEndpointUrl(baseUrl, 'responses')}?client_version=${CODEX_CATALOG_VERSION}`
+  const url = withProbeParam(
+    modelsEndpointUrl(baseUrl, 'responses'),
+    `client_version=${CODEX_CATALOG_VERSION}`,
+  )
   const authKind = isLocal && !options.apiKey ? 'none' : options.authKind
   try {
     const response = await (options.fetch ?? fetch)(url, {

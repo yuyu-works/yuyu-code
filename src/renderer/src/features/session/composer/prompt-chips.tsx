@@ -17,7 +17,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { onHost } from '@renderer/lib/host-paths'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import type { DraftAttachment } from '@renderer/stores/attachments'
+import { resolveAttachmentName, type DraftAttachment } from '@renderer/stores/attachments'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
@@ -349,7 +349,7 @@ export function usePromptChips({
           item: {
             key: draftKey(draft, item.key),
             source: { kind: 'attachment', attachment },
-            name: item.name,
+            name: resolveAttachmentName(item, t),
             alt: '',
           },
           from: null,

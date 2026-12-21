@@ -1,7 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -200,5 +205,387 @@ class MarketplaceStateHolderTest {
 
         holder.applyMcpToolChanges("srv-1", null)
         assertNull(holder.state.value.mcpToolChanges["srv-1"])
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `loadMoreCommunity sends null kind in search mode and filter kind in browse mode`() = runTest {
+        val holder = MarketplaceStateHolder()
+        holder.setDiscoverFilter(DiscoverKindFilter.Mcp)
+        holder.setSearchQuery("  git  ")
+        seedLoadedState(
+            holder = holder,
+            searchQuery = "  git  ",
+            discoverFilter = DiscoverKindFilter.Mcp,
+        )
+
+        val recordedCalls = mutableListOf<Triple<String?, String?, String>>()
+        val appliedPages = mutableListOf<CommunityDirectory>()
+
+        val searchJob = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { query, kind, cursor ->
+                recordedCalls += Triple(query, kind, cursor)
+                CommunityDirectory(
+                    items = listOf(
+                        communityItem("skill-2", "PR Reviewer"),
+                        communityItem("mcp-3", "Git MCP", kind = "mcp-server"),
+                    ),
+                    yours = listOf(communityItem("your-1", "My Git Tool", kind = "mcp-server")),
+                    next = "cursor-page-3",
+                )
+            },
+            onPageApplied = { appliedPages += it },
+        )
+        assertNotNull(searchJob)
+        advanceUntilIdle()
+
+        assertEquals(listOf(Triple("git", null, "cursor-page-2")), recordedCalls)
+        assertEquals(1, appliedPages.size)
+        val afterSearchPage = holder.state.value
+        assertFalse(afterSearchPage.loadingMoreCommunity)
+        assertEquals(listOf("skill-1", "skill-2", "mcp-3"), afterSearchPage.communityItems.map { it.id })
+        assertEquals(listOf("your-1"), afterSearchPage.communityYours.map { it.id })
+        assertEquals("cursor-page-3", afterSearchPage.communityNext)
+
+        // Browse mode (blank search query) with a specific category filter sends that filter's kind.
+        holder.setSearchQuery("   ")
+        seedLoadedState(
+            holder = holder,
+            searchQuery = "   ",
+            discoverFilter = DiscoverKindFilter.Mcp,
+        )
+        val browseJob = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { query, kind, cursor ->
+                recordedCalls += Triple(query, kind, cursor)
+                CommunityDirectory(
+                    items = listOf(communityItem("mcp-4", "Postgres MCP", kind = "mcp-server")),
+                    next = null,
+                )
+            },
+        )
+        assertNotNull(browseJob)
+        advanceUntilIdle()
+
+        assertEquals(Triple(null, "mcp-server", "cursor-page-2"), recordedCalls.last())
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertNull(holder.state.value.communityNext)
+        assertEquals(listOf("skill-1", "skill-2", "mcp-4"), holder.state.value.communityItems.map { it.id })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `loadMoreCommunity blocks concurrent duplicate triggers until active request completes`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+
+        val gate = CompletableDeferred<CommunityDirectory>()
+        var fetchCount = 0
+
+        val firstJob = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ ->
+                fetchCount++
+                gate.await()
+            },
+        )
+        assertNotNull(firstJob)
+        assertTrue(holder.state.value.loadingMoreCommunity)
+
+        // Duplicate clicks before the first request completes must be ignored.
+        assertNull(
+            holder.loadMoreCommunity(
+                scope = this,
+                hostId = "host-1",
+                activeHostId = { "host-1" },
+                fetchPage = { _, _, _ ->
+                    fetchCount++
+                    CommunityDirectory()
+                },
+            ),
+        )
+        assertNull(holder.beginLoadMoreCommunity("host-1"))
+        advanceUntilIdle()
+        assertEquals(1, fetchCount)
+
+        gate.complete(
+            CommunityDirectory(
+                items = listOf(communityItem("skill-3", "Lint Fixer")),
+                next = "cursor-page-3",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertEquals("cursor-page-3", holder.state.value.communityNext)
+        assertEquals(listOf("skill-1", "skill-2", "skill-3"), holder.state.value.communityItems.map { it.id })
+
+        // Once completed, the next page can be requested normally.
+        val nextRequest = holder.beginLoadMoreCommunity("host-1")
+        assertNotNull(nextRequest)
+        assertEquals("cursor-page-3", nextRequest!!.cursor)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `switching discover filter cancels in-flight pagination and blocks stale epoch writes`() = runTest {
+        val holder = MarketplaceStateHolder()
+        holder.setDiscoverFilter(DiscoverKindFilter.Skills)
+        seedLoadedState(holder, discoverFilter = DiscoverKindFilter.Skills)
+
+        val gate = CompletableDeferred<CommunityDirectory>()
+        var appliedCount = 0
+        val inFlightRequestEpoch = holder.state.value.communityQueryEpoch
+
+        val job = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ -> gate.await() },
+            onPageApplied = { appliedCount++ },
+        )
+        assertNotNull(job)
+        advanceUntilIdle()
+        assertTrue(holder.state.value.loadingMoreCommunity)
+
+        // Switching to MCP cancels the in-flight Skills pagination without setting an error.
+        holder.setDiscoverFilter(DiscoverKindFilter.Mcp)
+        advanceUntilIdle()
+
+        assertTrue(job!!.isCancelled)
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertNull(holder.state.value.error)
+
+        // Before the new MCP primary page arrives, the stale Skills cursor cannot be paged under MCP.
+        assertNull(holder.beginLoadMoreCommunity("host-1"))
+
+        val mcpPage1 = CommunityDirectory(
+            items = listOf(communityItem("mcp-1", "Linear MCP", kind = "mcp-server")),
+            next = "mcp-cursor-2",
+        )
+        assertTrue(
+            holder.applyCommunityPrimaryPage(
+                query = MarketplaceCommunityQuery(query = "", kind = "mcp-server"),
+                searchQuery = null,
+                page = mcpPage1,
+            ),
+        )
+
+        // Late stale Skills pagination response must not pollute the new MCP list or cursor.
+        val staleRequest = MarketplaceCommunityLoadMoreRequest(
+            hostId = "host-1",
+            query = MarketplaceCommunityQuery(query = "", kind = "skill"),
+            cursor = "cursor-page-2",
+            epoch = inFlightRequestEpoch,
+        )
+        val stalePage = CommunityDirectory(
+            items = listOf(communityItem("skill-stale", "Stale Skill")),
+            yours = listOf(communityItem("your-stale", "Stale Yours")),
+            next = "stale-cursor-3",
+        )
+        assertFalse(holder.completeLoadMoreCommunitySuccess(staleRequest, activeHostId = "host-1", page = stalePage))
+        assertEquals(listOf("mcp-1"), holder.state.value.communityItems.map { it.id })
+        assertTrue(holder.state.value.communityYours.isEmpty())
+        assertEquals("mcp-cursor-2", holder.state.value.communityNext)
+        assertEquals(0, appliedCount)
+
+        // Switching back to Skills (ABA) still rejects the superseded epoch.
+        holder.setDiscoverFilter(DiscoverKindFilter.Skills)
+        assertFalse(holder.completeLoadMoreCommunitySuccess(staleRequest, activeHostId = "host-1", page = stalePage))
+        assertEquals(listOf("mcp-1"), holder.state.value.communityItems.map { it.id })
+        assertEquals("mcp-cursor-2", holder.state.value.communityNext)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `changing search query cancels in-flight pagination and drops stale responses and errors`() = runTest {
+        val holder = MarketplaceStateHolder()
+        holder.setDiscoverFilter(DiscoverKindFilter.Skills)
+        holder.setSearchQuery("git")
+        seedLoadedState(
+            holder = holder,
+            searchQuery = "git",
+            discoverFilter = DiscoverKindFilter.Skills,
+        )
+
+        val gate = CompletableDeferred<CommunityDirectory>()
+        val staleRequest = MarketplaceCommunityLoadMoreRequest(
+            hostId = "host-1",
+            query = MarketplaceCommunityQuery(query = "git", kind = null),
+            cursor = "cursor-page-2",
+            epoch = holder.state.value.communityQueryEpoch,
+        )
+
+        var capturedKind: String? = "unexpected"
+        val job = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, kind, _ ->
+                capturedKind = kind
+                gate.await()
+            },
+        )
+        assertNotNull(job)
+        advanceUntilIdle()
+        assertNull(capturedKind)
+
+        holder.setSearchQuery("postgres")
+        advanceUntilIdle()
+
+        assertTrue(job!!.isCancelled)
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertNull(holder.state.value.error)
+
+        assertTrue(
+            holder.applyCommunityPrimaryPage(
+                query = MarketplaceCommunityQuery(query = "postgres", kind = null),
+                searchQuery = "postgres",
+                page = CommunityDirectory(
+                    items = listOf(communityItem("pg-1", "Postgres MCP", kind = "mcp-server")),
+                    next = "pg-cursor-2",
+                ),
+            ),
+        )
+
+        // Stale primary result for the previous query is ignored too.
+        assertFalse(
+            holder.applyCommunityPrimaryPage(
+                query = MarketplaceCommunityQuery(query = "git", kind = null),
+                searchQuery = "git",
+                page = CommunityDirectory(items = listOf(communityItem("git-stale", "Stale Git"))),
+            ),
+        )
+
+        // Late stale page and stale failure from "git" must not affect "postgres".
+        assertFalse(
+            holder.completeLoadMoreCommunitySuccess(
+                request = staleRequest,
+                activeHostId = "host-1",
+                page = CommunityDirectory(items = listOf(communityItem("git-page-2", "Git Page 2")), next = "git-3"),
+            ),
+        )
+        holder.completeLoadMoreCommunityFailure(
+            request = staleRequest,
+            activeHostId = "host-1",
+            errorMessage = "stale failure",
+        )
+
+        val snap = holder.state.value
+        assertEquals(listOf("pg-1"), snap.communityItems.map { it.id })
+        assertEquals("pg-cursor-2", snap.communityNext)
+        assertNull(snap.error)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `host switch cancels pagination and prevents stale page or error from being applied`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+
+        // Case 1: Active host changes before a pending response arrives.
+        var currentHostId = "host-a"
+        val gate = CompletableDeferred<CommunityDirectory>()
+        var applied = false
+
+        val job1 = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-a",
+            activeHostId = { currentHostId },
+            fetchPage = { _, _, _ -> gate.await() },
+            onPageApplied = { applied = true },
+        )
+        assertNotNull(job1)
+        advanceUntilIdle()
+        assertTrue(holder.state.value.loadingMoreCommunity)
+
+        currentHostId = "host-b"
+        gate.complete(
+            CommunityDirectory(
+                items = listOf(communityItem("host-a-page-2", "Host A Page 2")),
+                next = "cursor-page-3",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertFalse(applied)
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertEquals(listOf("skill-1", "skill-2"), holder.state.value.communityItems.map { it.id })
+        assertEquals("cursor-page-2", holder.state.value.communityNext)
+        assertNull(holder.state.value.error)
+
+        // Case 2: Explicit host-switch pagination cancellation cancels the coroutine and advances epoch.
+        currentHostId = "host-a"
+        val gate2 = CompletableDeferred<CommunityDirectory>()
+        val job2 = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-a",
+            activeHostId = { currentHostId },
+            fetchPage = { _, _, _ -> gate2.await() },
+        )
+        assertNotNull(job2)
+        advanceUntilIdle()
+
+        holder.cancelCommunityPagination()
+        advanceUntilIdle()
+
+        assertTrue(job2!!.isCancelled)
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertNull(holder.state.value.error)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `active loadMore failure surfaces error and retains cursor for retry while primary reload cancels in-flight loadMore`() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder)
+
+        val failedJob = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ -> throw IllegalStateException("network timeout") },
+        )
+        assertNotNull(failedJob)
+        advanceUntilIdle()
+
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertEquals("network timeout", holder.state.value.error)
+        assertEquals("cursor-page-2", holder.state.value.communityNext)
+
+        // Starting another loadMore and receiving a primary page reload cancels the in-flight job.
+        val gate = CompletableDeferred<CommunityDirectory>()
+        val retryJob = holder.loadMoreCommunity(
+            scope = this,
+            hostId = "host-1",
+            activeHostId = { "host-1" },
+            fetchPage = { _, _, _ -> gate.await() },
+        )
+        assertNotNull(retryJob)
+        advanceUntilIdle()
+
+        assertTrue(
+            holder.applyCommunityPrimaryPage(
+                query = MarketplaceCommunityQuery(query = "", kind = null),
+                searchQuery = null,
+                page = CommunityDirectory(
+                    items = listOf(communityItem("fresh-1", "Fresh Item")),
+                    next = "fresh-cursor-2",
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue(retryJob!!.isCancelled)
+        assertFalse(holder.state.value.loadingMoreCommunity)
+        assertEquals(listOf("fresh-1"), holder.state.value.communityItems.map { it.id })
+        assertEquals("fresh-cursor-2", holder.state.value.communityNext)
     }
 }

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Where New session opens: anywhere, or in one host's project.
 struct NewSessionTarget: Identifiable, Hashable {
@@ -88,6 +88,9 @@ struct NewSessionView: View {
   @State private var caret = 0
   @State private var moveCaret: Int?
   @State private var highlighted = 0
+  @State private var voice = VoiceInputController()
+  @State private var slashPopover = SlashPopoverState()
+  @State private var completedSlash: CompletedSlash?
   @State private var files = MentionFiles()
   @State private var pluginMentions = PluginMentionSearch()
   /// Session vs Workflow mode and per-project workflow choice.
@@ -152,19 +155,30 @@ struct NewSessionView: View {
   }
   private var mode: ConfigOption? { options.first { $0.category == .mode } }
   private var library: WorkflowLibrary? { host.map(WorkflowLibrary.of) }
+  private struct WorkflowChoiceSyncKey: Equatable {
+    let hostId: String?
+    let project: String?
+    let kind: NewSessionKind
+    let loaded: Bool
+    let error: String?
+    let entries: [WorkflowEntry]
+  }
+
+  private var workflowChoiceSyncKey: WorkflowChoiceSyncKey {
+    WorkflowChoiceSyncKey(
+      hostId: host?.id,
+      project: project,
+      kind: kind,
+      loaded: library?.loaded ?? false,
+      error: library?.error,
+      entries: library?.entries ?? []
+    )
+  }
+
   /// The workflow the message starts a task through when Workflow mode is active.
   private var workflow: (entry: WorkflowEntry, workflow: Workflow)? {
-    guard kind == .workflow, let host, let project else { return nil }
-    let rememberedId = workflowChoice.chosen(host: host.id, project: project)
-    if let id = rememberedId, let entry = library?.entry(id), entry.block == nil, let wf = entry.workflow {
-      return (entry, wf)
-    }
-    if let first = library?.entries.first(where: { $0.block == nil && $0.workflow != nil }),
-      let wf = first.workflow
-    {
-      return (first, wf)
-    }
-    return nil
+    guard kind == .workflow, let host, let project, let entries = library?.entries else { return nil }
+    return workflowChoice.resolve(host: host.id, project: project, entries: entries)
   }
   /// The project's checkout while it can have a worktree.
   private var worktreePlace: WorktreePlace? {
@@ -197,23 +211,22 @@ struct NewSessionView: View {
     return (preparedSession?.prepared?.commands ?? []).merged(withKettu: HostPlugins.of(host).commands)
   }
 
-  /// Highlighted leading `/command` token in the draft.
-  private var leadingCommand: [String] {
-    guard kind == .session, prompt.hasPrefix("/") else { return [] }
-    let word = String(prompt.dropFirst().prefix { !$0.isWhitespace })
-    return commands.contains { $0.name == word } && prompt.count > word.count + 1 ? ["/" + word] : []
+  /// Active `/word` slash completion query at the caret while focused in Session mode.
+  private var activeSlash: SlashQuery? {
+    guard kind == .session, focused, card == nil, !commands.isEmpty else { return nil }
+    return SlashQuery.nextPopoverState(
+      from: slashPopover,
+      text: prompt,
+      caret: caret,
+      commands: commands,
+      completed: completedSlash
+    ).slash
   }
 
-  /// Slash commands matching a draft that begins with `/`.
+  /// Slash commands matching the active slash word at the caret.
   private var slashMatches: [SlashCommand] {
-    guard kind == .session, prompt.hasPrefix("/"), !prompt.contains(where: \.isWhitespace) else { return [] }
-    let query = prompt.dropFirst().lowercased()
-    let all = commands
-    let prefix = all.filter { $0.name.lowercased().hasPrefix(query) }
-    let inside = all.filter {
-      !$0.name.lowercased().hasPrefix(query) && $0.name.lowercased().contains(query)
-    }
-    return prefix + inside
+    guard let slash = activeSlash else { return [] }
+    return SlashQuery.matching(commands, query: slash.query)
   }
 
   private var canMentionFiles: Bool {
@@ -293,9 +306,19 @@ struct NewSessionView: View {
       } else if let last, last.host.id == hostId {
         agentId = last.agentId
       }
-      // Restore remembered Workflow mode for this project when present.
-      if let host, let project, workflowChoice.chosen(host: host.id, project: project) != nil {
-        kind = .workflow
+      // Restore remembered Workflow mode for this project when present (reconciling stale choices
+      // immediately when the library is already loaded).
+      if let host, let project {
+        let remembered =
+          if let library, library.loaded {
+            workflowChoice.reconcile(
+              host: host.id, project: project, entries: library.entries, loaded: library.loaded, error: library.error)
+          } else {
+            workflowChoice.chosen(host: host.id, project: project)
+          }
+        if remembered != nil {
+          kind = .workflow
+        }
       }
       if !pushed, Self.hasRoomForInitialKeyboard { focused = true }
     }
@@ -325,6 +348,7 @@ struct NewSessionView: View {
       }
     }
     .onChange(of: options) { applyRoleSuggests() }
+    .onChange(of: workflowChoiceSyncKey) { reconcileWorkflowChoice() }
     .onChange(of: workflow?.entry.id, initial: true) { firstToStepAgent() }
     .onChange(of: agents.map(\.id)) { firstToStepAgent() }
     .sheet(item: $picking) { choice in
@@ -492,12 +516,17 @@ struct NewSessionView: View {
     if next == .session {
       if let project { workflowChoice.choose(nil, host: host.id, project: project) }
     } else if let project {
-      if workflowChoice.chosen(host: host.id, project: project) == nil {
-        if let first = library?.entries.first(where: { $0.block == nil && $0.workflow != nil }) {
-          workflowChoice.choose(first.id, host: host.id, project: project)
-        } else {
-          choosingWorkflow = true
-        }
+      let previous = workflowChoice.chosen(host: host.id, project: project)
+      let selected = workflowChoice.selectForWorkflowMode(
+        host: host.id,
+        project: project,
+        entries: library?.entries ?? [],
+        loaded: library?.loaded ?? false,
+        error: library?.error
+      )
+      if selected?.id != previous { taskPins = [:] }
+      if selected == nil && (library?.loaded == true || previous == nil) {
+        choosingWorkflow = true
       }
       firstToStepAgent()
     }
@@ -739,13 +768,14 @@ struct NewSessionView: View {
   // MARK: The composer
 
   private var composer: some View {
-    let matches = slashMatches
+    let slash = activeSlash
+    let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
     let activeMention = matches.isEmpty ? mention : nil
     return VStack(spacing: 0) {
-      if !matches.isEmpty, let agent {
+      if let slash, !matches.isEmpty, let agent {
         SlashMenu(
-          commands: matches, query: String(prompt.dropFirst()), highlighted: min(highlighted, matches.count - 1),
-          agentId: agent, pick: pickSlashCommand
+          commands: matches, query: slash.query, highlighted: min(highlighted, matches.count - 1),
+          agentId: agent, pick: { pickSlashCommand($0, replacing: slash) }
         )
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
@@ -777,49 +807,137 @@ struct NewSessionView: View {
           .padding(.bottom, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
+      if starting, let host, host.isSlow {
+        HStack(spacing: 6) {
+          ConnectionMark(signal: .reconnecting, size: 6)
+          Text(verbatim: host.slowSentence)
+        }
+        .font(Typography.scaled(12.5, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      if case .error(let issue) = voice.phase {
+        VoiceErrorBanner(
+          issue: issue,
+          onFallbackToSystem: {
+            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+          },
+          onOpenVoiceSettings: {
+            voice.dismissError()
+            app.open(.you(.voice))
+          },
+          onDismiss: { voice.dismissError() }
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 7)
+      }
       ComposerTray(folded: true) {
-        VStack(alignment: .leading, spacing: 10) {
-          if let attachments, !attachments.isEmpty {
-            AttachmentTray(attachments: attachments).padding(.horizontal, 8)
-          }
-          PlainTextEditor(
-            placeholder: "Describe a task…", text: $prompt,
-            lines: (pageHeight > 0 && pageHeight < 720) ? 1...4 : 2...6, isFocused: $focused,
-            onKey: { key in
-              let matches = slashMatches
-              guard !matches.isEmpty else { return false }
-              switch key {
-              case .keyboardUpArrow: highlighted = max(0, min(highlighted, matches.count - 1) - 1)
-              case .keyboardDownArrow: highlighted = min(matches.count - 1, highlighted + 1)
-              case .keyboardReturnOrEnter, .keyboardTab: pickSlashCommand(matches[min(highlighted, matches.count - 1)])
-              default: return false
+        if voice.phase.isActive {
+          let hasAnyText =
+            !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          VoiceRecordingBar(
+            controller: voice,
+            canSendDirectly: canStart(hasText: hasAnyText) && hasAnyText,
+            onCancel: { voice.cancel() },
+            onDoneToDraft: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
+                prompt = inserted.text
+                caret = inserted.caretUTF16Offset
+                moveCaret = inserted.caretUTF16Offset
+                focused = true
               }
-              return true
             },
-            style: .callout,
-            references: leadingCommand,
-            chips: attachments?.mentionTokens ?? [],
-            caret: $caret,
-            moveCaret: $moveCaret,
-            onPaste: { text in
-              kind == .session && (text as NSString).length > 10_000 && (attachments?.attachPastedText(text) ?? false)
-            },
-            returnToSend: returnToSend,
-            canSubmit: canStart,
-            onSubmit: start
-          )
-          .padding(.horizontal, 8)
-          controls
-            .onGeometryChange(for: CGFloat?.self) {
-              let frame = $0.frame(in: .named(ComposerCard.space))
-              return GeometrySafety.isValidRect(frame) ? frame.minY : nil
-            } action: { top in
-              guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
-              controlTop = top
+            onDirectSend: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
+                prompt = inserted.text
+                caret = inserted.caretUTF16Offset
+                if canStart {
+                  start()
+                }
+              }
             }
+          )
+        } else {
+          VStack(alignment: .leading, spacing: 10) {
+            if let attachments, !attachments.isEmpty {
+              AttachmentTray(attachments: attachments).padding(.horizontal, 8)
+            }
+            PlainTextEditor(
+              placeholder: "Describe a task…", text: $prompt,
+              lines: (pageHeight > 0 && pageHeight < 720) ? 1...4 : 2...6, isFocused: $focused,
+              onKey: { key in
+                let currentSlash = activeSlash
+                let currentMatches = currentSlash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
+                guard !currentMatches.isEmpty else { return false }
+                switch key {
+                case .keyboardUpArrow: highlighted = max(0, min(highlighted, currentMatches.count - 1) - 1)
+                case .keyboardDownArrow: highlighted = min(currentMatches.count - 1, highlighted + 1)
+                case .keyboardReturnOrEnter, .keyboardTab:
+                  pickSlashCommand(currentMatches[min(highlighted, currentMatches.count - 1)], replacing: currentSlash)
+                default: return false
+                }
+                return true
+              },
+              style: .callout,
+              references: SlashQuery.committedTokens(in: prompt, commands: commands, active: slash),
+              chips: attachments?.mentionTokens ?? [],
+              tinted: matches.isEmpty
+                ? activeMention.map { NSRange(location: $0.start, length: 1 + ($0.query as NSString).length) }
+                : slash?.range,
+              caret: $caret,
+              moveCaret: $moveCaret,
+              onPaste: { text in
+                kind == .session && (text as NSString).length > 10_000 && (attachments?.attachPastedText(text) ?? false)
+              },
+              returnToSend: returnToSend,
+              canSubmit: canStart,
+              onSubmit: start
+            )
+            .onChange(of: prompt) { highlighted = 0 }
+            .onChange(of: SlashTriggerInput(text: prompt, caret: caret)) { _, input in
+              syncSlashPopover(text: input.text, caret: input.caret)
+            }
+            .padding(.horizontal, 8)
+            controls
+              .onGeometryChange(for: CGFloat?.self) {
+                let frame = $0.frame(in: .named(ComposerCard.space))
+                return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+              } action: { top in
+                guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
+                controlTop = top
+              }
+          }
         }
       } row: {
         EmptyView()
+      }
+      .voiceInput(voice, keyboard: keyboard)
+      .coversVoiceInput(
+        failure != nil || route != nil || picking != nil || choosingWorkflow || openingFolder || importingProject != nil
+          || choosingComputer || choosingProject || choosingWorktree || choosingAgent
+          || choosingPhotos || takingPhoto || choosingFiles || choosingModePopover || choosingModelPopover
+          || card != nil
+      )
+      .onAppear {
+        voice.onAutoFinish = { text in
+          let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
+          prompt = inserted.text
+          caret = inserted.caretUTF16Offset
+          moveCaret = inserted.caretUTF16Offset
+        }
+      }
+      .onDisappear {
+        voice.onAutoFinish = nil
+        voice.cancel()
       }
       .coordinateSpace(.named(ComposerCard.space))
       .onGeometryChange(for: CGRect.self) {
@@ -842,7 +960,7 @@ struct NewSessionView: View {
       AttachMenu(
         attachments: kind == .session ? attachments : nil,
         commands: kind == .session ? commands : [],
-        addCommand: pickSlashCommand,
+        addCommand: { pickSlashCommand($0, replacing: activeSlash) },
         choosePhotos: { choosingPhotos = true },
         takePhoto: { takingPhoto = true },
         chooseFiles: { choosingFiles = true },
@@ -879,6 +997,10 @@ struct NewSessionView: View {
         } else if noAgent {
           Text("No agent").font(.system(size: 14)).foregroundStyle(Palette.faint).padding(.horizontal, 8)
         }
+      }
+      VoiceMicButton(enabled: host != nil && !starting, compactHitArea: true) {
+        focused = false
+        voice.start(appLanguage: app.language, isSample: app.isSample)
       }
       Button(action: start) {
         if starting {
@@ -1059,15 +1181,54 @@ struct NewSessionView: View {
 
   // MARK: Slash & Mention Actions
 
-  private func pickSlashCommand(_ command: SlashCommand) {
-    prompt = "/\(command.name) "
-    moveCaret = (prompt as NSString).length
+  private func syncSlashPopover(text: String, caret: Int) {
+    let raw = SlashQuery.at(text, caret: caret)
+    if !SlashQuery.keepsCompleted(text, completed: completedSlash, raw: raw) {
+      completedSlash = nil
+    }
+    slashPopover =
+      SlashQuery.nextPopoverState(
+        from: slashPopover,
+        text: text,
+        caret: caret,
+        commands: commands,
+        completed: completedSlash
+      ).state
+  }
+
+  private func pickSlashCommand(_ command: SlashCommand, replacing slash: SlashQuery?) {
+    let insertedStart: Int
+    let next: (text: String, caret: Int)
+    if let slash {
+      insertedStart = slash.start
+      next = slash.replaced(in: prompt, with: command.name)
+    } else {
+      let inserted = SlashQuery.insertCommand(command.name, in: prompt, at: caret)
+      insertedStart = max(0, inserted.caret - (command.name as NSString).length - 2)
+      next = inserted
+    }
+    completedSlash = CompletedSlash(start: insertedStart, name: command.name)
+    slashPopover = SlashPopoverState(text: next.text, caret: next.caret, activeStart: nil)
+    highlighted = 0
+    prompt = next.text
+    caret = next.caret
+    moveCaret = next.caret
     focused = true
   }
 
   private func startCommand() {
-    if !prompt.hasPrefix("/") { prompt = "/" + prompt }
-    moveCaret = 1
+    card = nil
+    let (text, at) = SlashQuery.insert(in: prompt, at: caret)
+    completedSlash = nil
+    highlighted = 0
+    slashPopover = SlashPopoverState(
+      text: text,
+      caret: at,
+      activeStart: SlashQuery.at(text, caret: at)?.start
+    )
+    prompt = text
+    caret = at
+    moveCaret = at
     focused = true
   }
 
@@ -1321,8 +1482,12 @@ struct NewSessionView: View {
   }
 
   private var canStart: Bool {
-    guard !starting, host != nil, !projectNeedsChoice, !agentNeedsChoice else { return false }
     let hasText = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return canStart(hasText: hasText)
+  }
+
+  private func canStart(hasText: Bool) -> Bool {
+    guard !starting, host != nil, !projectNeedsChoice, !agentNeedsChoice else { return false }
     let attached = attachments.map { !$0.isEmpty } ?? false
     if kind == .workflow {
       return workflow != nil && agent != nil && hasText && !attached && !firstOff
@@ -1482,10 +1647,23 @@ struct NewSessionView: View {
     return { choosingWorkflow = true }
   }
 
+  private func reconcileWorkflowChoice() {
+    guard kind == .workflow, let host, let project, let library else { return }
+    let previous = workflowChoice.chosen(host: host.id, project: project)
+    let reconciled = workflowChoice.reconcile(
+      host: host.id, project: project, entries: library.entries, loaded: library.loaded, error: library.error)
+    if reconciled != previous {
+      taskPins = [:]
+    }
+  }
+
   private func chooseWorkflow(_ id: String?) {
     guard let host, let project else { return }
-    if id != workflow?.entry.id { taskPins = [:] }
-    workflowChoice.choose(id, host: host.id, project: project)
+    let previous = workflow?.entry.id
+    guard workflowChoice.chooseUsable(id, host: host.id, project: project, entries: library?.entries ?? []) else {
+      return
+    }
+    if id != previous { taskPins = [:] }
     kind = id == nil ? .session : .workflow
   }
 
@@ -1543,7 +1721,7 @@ struct NewSessionView: View {
   }
 
   private func startTask(_ entry: WorkflowEntry) {
-    guard let host, let agent, let project else { return }
+    guard entry.usable, let host, let agent, let project else { return }
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let start = TaskStart(

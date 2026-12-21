@@ -51,6 +51,10 @@ type DeviceGrants interface {
 // Options configure a Relay. Zero numbers take the defaults below.
 type Options struct {
 	Admission Admission
+	// RDAdmission and RDOrigin apply only to ServeRDHTTP. The dedicated listener
+	// requires a separate verifier that returns an RDGrant for each endpoint.
+	RDAdmission Admission
+	RDOrigin    func(*http.Request) string
 	// Origin is the relay origin hosts sign, for a request; it must be the origin clients use.
 	Origin func(*http.Request) string
 	// Address is the client address a request counts against for the limits.
@@ -127,11 +131,13 @@ const (
 )
 
 type frame struct {
-	typ  websocket.MessageType
-	data []byte
+	typ    websocket.MessageType
+	data   []byte
+	queued time.Time
 }
 
 type socket struct {
+	rd            *Relay
 	conn          *websocket.Conn
 	kind          kind
 	room          *room
@@ -143,37 +149,48 @@ type socket struct {
 	code          int
 	bytes         *atomic.Uint64
 	bytesOut      *atomic.Uint64
+	writtenBytes  *atomic.Uint64
 	writeTimeouts *atomic.Uint64
 	queueDrops    *atomic.Uint64
 	writeTimeout  time.Duration
 
 	// Guarded by Relay.mu.
-	state    state
-	ended    bool
-	gen      int
-	timer    *time.Timer
-	opened   time.Time
-	nonce    string
-	origin   string
-	grant    Grant
-	own      Grant
-	profile  *Profile
-	since    uint64
-	features []string
-	token    string
-	via      *socket
-	pair     *socket
-	live     bool
+	state      state
+	ended      bool
+	gen        int
+	timer      *time.Timer
+	opened     time.Time
+	nonce      string
+	origin     string
+	grant      Grant
+	own        Grant
+	profile    *Profile
+	since      uint64
+	features   []string
+	token      string
+	via        *socket
+	pair       *socket
+	live       bool
+	rdIdentity rdIdentity
 }
 
-// room is one host id's sockets.
+type roomKey struct {
+	id string
+	rd bool
+}
+
+// A host can register for each purpose independently.
 type room struct {
-	id      string
+	roomKey
 	host    *socket
 	hosts   map[*socket]struct{}
 	devices map[*socket]struct{}
 	waiting map[string]*socket
 	accepts int
+}
+
+func (rm *room) sockets() int {
+	return len(rm.hosts) + len(rm.devices) + rm.accepts
 }
 
 type revocation struct {
@@ -187,7 +204,8 @@ type Relay struct {
 	limiter *limiter
 
 	mu            sync.Mutex
-	rooms         map[string]*room
+	rooms         map[roomKey]*room
+	rd            rdState
 	draining      bool
 	stopped       bool
 	conns         int
@@ -199,6 +217,7 @@ type Relay struct {
 	rate          rate
 	bytes         atomic.Uint64
 	bytesOut      atomic.Uint64
+	writtenBytes  atomic.Uint64
 	writeTimeouts atomic.Uint64
 	queueDrops    atomic.Uint64
 }
@@ -225,7 +244,7 @@ func New(opts Options) (*Relay, error) {
 	if opts.JoinTimeout <= 0 {
 		opts.JoinTimeout = DefaultJoinTimeout
 	}
-	return &Relay{opts: opts, limiter: newLimiter(), rooms: map[string]*room{}, perAddress: map[string]int{}}, nil
+	return &Relay{opts: opts, limiter: newLimiter(), rooms: map[roomKey]*room{}, perAddress: map[string]int{}}, nil
 }
 
 // Handles reports whether a path is the relay's, so a program can serve other paths beside it.
@@ -237,8 +256,13 @@ func (r *Relay) Handles(path string) bool {
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch req.URL.Path {
 	case "/v1":
-		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(httpTimeout))
-		r.serveInfo(w, req)
+		var features []string
+		for _, f := range r.opts.Features() {
+			if f != FeatureRDRelay {
+				features = append(features, f)
+			}
+		}
+		r.serveInfo(w, req, features)
 		return
 	case "/v1/ping":
 		w.Header().Set("Cache-Control", "no-store")
@@ -251,6 +275,10 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
+	r.upgrade(w, req, path, 0)
+}
+
+func (r *Relay) upgrade(w http.ResponseWriter, req *http.Request, path SocketPath, rdGeneration int64) {
 	if req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
 		w.WriteHeader(http.StatusUpgradeRequired)
 		return
@@ -280,9 +308,9 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	conn, err := websocket.Accept(w, req, &websocket.AcceptOptions{
-		// Nothing here rests on cookies or a page's origin: hosts prove their key and devices
-		// are checked by the host inside the channel, so any origin may connect.
-		InsecureSkipVerify: true,
+		// The ordinary relay also serves clients from other origins. The
+		// dedicated listener has no such browser clients.
+		InsecureSkipVerify: rdGeneration == 0,
 		CompressionMode:    websocket.CompressionDisabled,
 	})
 	if err != nil {
@@ -293,7 +321,11 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		closeBounded(conn, refusal)
 		return
 	}
-	r.serveSocket(conn, path, r.opts.Origin(req))
+	origin := r.opts.Origin
+	if rdGeneration != 0 {
+		origin = r.opts.RDOrigin
+	}
+	r.serveSocket(conn, path, origin(req), rdGeneration)
 }
 
 // acquire counts a socket against the relay's and the address's caps before its upgrade; it
@@ -331,7 +363,8 @@ func closeBounded(conn *websocket.Conn, code int) {
 	conn.Close(websocket.StatusCode(code), "")
 }
 
-func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request) {
+func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request, features []string) {
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(httpTimeout))
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "no-cache")
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
@@ -339,7 +372,6 @@ func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	features := r.opts.Features()
 	if features == nil {
 		features = []string{}
 	}
@@ -358,7 +390,7 @@ func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request) {
 	w.Write(body)
 }
 
-func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string) {
+func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string, rdGeneration int64) {
 	conn.SetReadLimit(MaxMessage)
 	s := &socket{
 		conn:          conn,
@@ -367,6 +399,7 @@ func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string
 		written:       make(chan struct{}),
 		bytes:         &r.bytes,
 		bytesOut:      &r.bytesOut,
+		writtenBytes:  &r.writtenBytes,
 		writeTimeouts: &r.writeTimeouts,
 		queueDrops:    &r.queueDrops,
 		writeTimeout:  r.writeTimeout,
@@ -376,12 +409,21 @@ func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string
 	}
 
 	r.mu.Lock()
+	if r.stopped || (rdGeneration != 0 && !r.rd.active(rdGeneration)) {
+		r.mu.Unlock()
+		closeBounded(conn, CloseGoingAway)
+		return
+	}
+	if rdGeneration != 0 {
+		s.rd = r
+	}
 	r.active.Add(1)
 	defer r.active.Done()
-	rm := r.rooms[path.ID]
+	key := roomKey{id: path.ID, rd: rdGeneration != 0}
+	rm := r.rooms[key]
 	if rm == nil {
-		rm = &room{id: path.ID, hosts: map[*socket]struct{}{}, devices: map[*socket]struct{}{}, waiting: map[string]*socket{}}
-		r.rooms[path.ID] = rm
+		rm = &room{roomKey: key, hosts: map[*socket]struct{}{}, devices: map[*socket]struct{}{}, waiting: map[string]*socket{}}
+		r.rooms[key] = rm
 	}
 	s.room = rm
 	refusal := 0
@@ -402,6 +444,10 @@ func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string
 	case "accept":
 		device := rm.waiting[path.Token]
 		if device == nil || device.ended {
+			refusal = CloseOffline
+			break
+		}
+		if s.rd != nil && !r.checkRDPair(device) {
 			refusal = CloseOffline
 			break
 		}
@@ -496,6 +542,14 @@ func (r *Relay) message(s *socket, typ websocket.MessageType, data []byte) {
 		return
 	}
 	switch {
+	case s.rd != nil && s.kind == kindDevice && (s.state == waiting || s.state == joined) && typ == websocket.MessageText:
+		message, ok := ParseHostMessage(data)
+		if !ok || message.Type != "token" {
+			r.end(s, CloseMalformed, CloseMalformed)
+		} else {
+			r.renew(s, message.Credential)
+		}
+		r.mu.Unlock()
 	case s.kind == kindAccept || (s.kind == kindDevice && s.state == joined):
 		if typ != websocket.MessageBinary {
 			r.end(s, CloseMalformed, CloseMalformed)
@@ -544,13 +598,16 @@ func (r *Relay) hostMessage(s *socket, typ websocket.MessageType, data []byte) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), admissionTimeout)
-		grant, err := r.opts.Admission.Host(ctx, id, message.Credential)
+		grant, err := r.admission(s).Host(ctx, id, message.Credential)
 		cancel()
 		r.mu.Lock()
 		if s.ended || s.state != verifying {
 			return
 		}
 		if err == nil && r.revokedSince(s.since, grant) {
+			err = ErrUnauthorized
+		}
+		if err == nil && s.rd != nil && !r.installRDGrant(s, grant) {
 			err = ErrUnauthorized
 		}
 		if err != nil {
@@ -563,35 +620,73 @@ func (r *Relay) hostMessage(s *socket, typ websocket.MessageType, data []byte) {
 			r.end(old, CloseReplaced, CloseReplaced)
 		}
 		rm.host, s.state, s.grant = s, ready, grant
-		r.grantDeadline(s)
+		if s.rd == nil {
+			r.grantDeadline(s)
+		}
 		s.trySend(websocket.MessageText, msgReady)
 		if r.draining {
 			s.trySend(websocket.MessageText, msgDrain)
 		}
 	case ok && s.state == ready && message.Type == "token":
-		id, current, since := s.room.id, s.grant, r.revoked
-		r.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), admissionTimeout)
-		grant, err := r.opts.Admission.Renew(ctx, id, current, message.Credential)
-		cancel()
-		r.mu.Lock()
-		if s.ended || s.state != ready {
-			return
-		}
-		if err == nil && r.revokedSince(since, grant) {
-			err = ErrUnauthorized
-		}
-		if err != nil {
-			r.end(s, admissionClose(err), CloseNormal)
-			return
-		}
-		s.grant = grant
-		r.grantDeadline(s)
-	case ok && s.state == ready && message.Type == "profile":
+		r.renew(s, message.Credential)
+	case ok && s.state == ready && message.Type == "profile" && s.rd == nil:
 		// Kept for Hosts; a null profile clears it.
 		s.profile = message.Profile
 	default:
 		r.end(s, CloseMalformed, CloseMalformed)
+	}
+}
+
+func (r *Relay) admission(s *socket) Admission {
+	if s.rd != nil {
+		return r.opts.RDAdmission
+	}
+	return r.opts.Admission
+}
+
+// renew drops the room lock during verification. The old deadline and any
+// concurrent revocation still apply until the new grant is installed.
+func (r *Relay) renew(s *socket, credential string) {
+	id, current, since := s.room.id, s.grant, r.revoked
+	if s.kind == kindDevice {
+		current = s.own
+	}
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), admissionTimeout)
+	grant, err := r.admission(s).Renew(ctx, id, current, credential)
+	cancel()
+	r.mu.Lock()
+	if s.ended {
+		return
+	}
+	if err == nil && r.revokedSince(since, grant) {
+		err = ErrUnauthorized
+	}
+	if s.rd != nil && (err != nil || !r.installRDGrant(s, grant)) {
+		code := CloseUnauthorized
+		if s.kind == kindDevice {
+			code = CloseForbidden
+		}
+		r.end(s, code, code)
+		return
+	}
+	if err != nil {
+		r.end(s, admissionClose(err), CloseNormal)
+		return
+	}
+	if s.kind == kindDevice {
+		s.own = grant
+		return
+	}
+	s.grant = grant
+	if s.rd == nil {
+		r.grantDeadline(s)
+	} else {
+		for d := range s.room.devices {
+			if d.via == s {
+				d.grant = grant
+			}
+		}
 	}
 }
 
@@ -624,8 +719,10 @@ func (r *Relay) deviceMessage(s *socket, typ websocket.MessageType, data []byte)
 	ctx, cancel := context.WithTimeout(context.Background(), admissionTimeout)
 	var own Grant
 	var err error
-	if granter, ok := r.opts.Admission.(DeviceGrants); ok {
+	if granter, ok := r.admission(s).(DeviceGrants); ok {
 		own, err = granter.DeviceGrant(ctx, rm.id, connect, grant)
+	} else if s.rd != nil {
+		err = ErrForbidden
 	} else {
 		err = r.opts.Admission.Device(ctx, rm.id, connect, grant)
 	}
@@ -649,6 +746,13 @@ func (r *Relay) deviceMessage(s *socket, typ websocket.MessageType, data []byte)
 	if r.joinedDevices(rm) >= r.opts.MaxDevicesPerHost {
 		r.end(s, CloseTooMany, CloseTooMany)
 		return
+	}
+	if s.rd != nil {
+		if code := r.reserveRD(s, host, own); code != 0 {
+			r.end(s, code, code)
+			return
+		}
+		grant = host.grant
 	}
 	token := NewToken()
 	s.state, s.token, s.grant, s.own, s.via, s.features = waiting, token, grant, own, host, connect.Features
@@ -703,6 +807,9 @@ func (r *Relay) end(s *socket, code, pairCode int) {
 	}
 	s.ended = true
 	r.stopTimer(s)
+	if s.rd != nil {
+		r.releaseRD(s)
+	}
 	s.close(code)
 	rm := s.room
 	switch s.kind {
@@ -710,8 +817,8 @@ func (r *Relay) end(s *socket, code, pairCode int) {
 		delete(rm.hosts, s)
 		if rm.host == s {
 			rm.host = nil
-			for _, device := range rm.waiting {
-				if device.via == s {
+			for device := range rm.devices {
+				if device.via == s && (rm.rd || device.state == waiting) {
 					r.end(device, CloseOffline, CloseOffline)
 				}
 			}
@@ -734,8 +841,8 @@ func (r *Relay) end(s *socket, code, pairCode int) {
 }
 
 func (r *Relay) tidy(rm *room) {
-	if rm.host == nil && len(rm.hosts) == 0 && len(rm.devices) == 0 && rm.accepts == 0 && r.rooms[rm.id] == rm {
-		delete(r.rooms, rm.id)
+	if rm.host == nil && len(rm.hosts) == 0 && len(rm.devices) == 0 && rm.accepts == 0 && r.rooms[rm.roomKey] == rm {
+		delete(r.rooms, rm.roomKey)
 	}
 }
 
@@ -810,6 +917,7 @@ func (r *Relay) Drain() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.draining = true
+	r.setRDPolicy(RDPolicy{})
 	for _, rm := range r.rooms {
 		if rm.host != nil {
 			rm.host.trySend(websocket.MessageText, msgDrain)
@@ -893,9 +1001,12 @@ func (r *Relay) Hosts(match func(Grant) bool) []Host {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var hosts []Host
-	for id, rm := range r.rooms {
+	for key, rm := range r.rooms {
+		if key.rd {
+			continue
+		}
 		if s := rm.host; s != nil && !s.ended && s.grant != nil && match(s.grant) {
-			hosts = append(hosts, Host{ID: id, Grant: s.grant, Profile: s.profile})
+			hosts = append(hosts, Host{ID: key.id, Grant: s.grant, Profile: s.profile})
 		}
 	}
 	return hosts
@@ -903,7 +1014,9 @@ func (r *Relay) Hosts(match func(Grant) bool) []Host {
 
 // Stats are counts of what a relay holds and has passed.
 type Stats struct {
-	// Hosts are the signed-in hosts.
+	// Sockets includes host, device and accept sockets currently in rooms.
+	Sockets int
+	// Hosts counts distinct signed-in host IDs across both listeners.
 	Hosts int
 	// Devices are the device sockets let through to a host, waiting for it or joined.
 	Devices int
@@ -913,6 +1026,8 @@ type Stats struct {
 	Bytes uint64
 	// BytesIn and BytesOut are its two halves, read and written.
 	BytesIn, BytesOut uint64
+	// WrittenBytes counts only successful writes. BytesOut charges attempted writes too.
+	WrittenBytes uint64
 	// WriteTimeouts are outbound frame writes that exceeded the write deadline since the relay was made.
 	WriteTimeouts uint64
 	// QueueDrops are non-blocking sends dropped because a socket's send queue was full since the relay was made.
@@ -923,10 +1038,12 @@ type Stats struct {
 func (r *Relay) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Out is read first and added last, so it is never more than the total.
+	// Read in reverse update order so written <= out <= total.
+	written := r.writtenBytes.Load()
 	out := r.bytesOut.Load()
 	total := r.bytes.Load()
 	st := Stats{
+		WrittenBytes:  written,
 		Bytes:         total,
 		BytesIn:       total - out,
 		BytesOut:      out,
@@ -934,8 +1051,13 @@ func (r *Relay) Stats() Stats {
 		QueueDrops:    r.queueDrops.Load(),
 	}
 	for _, rm := range r.rooms {
+		st.Sockets += rm.sockets()
 		if rm.host != nil {
-			st.Hosts++
+			if !rm.rd {
+				st.Hosts++
+			} else if ordinary := r.rooms[roomKey{id: rm.id}]; ordinary == nil || ordinary.host == nil {
+				st.Hosts++
+			}
 		}
 		for d := range rm.devices {
 			switch d.state {
@@ -956,7 +1078,7 @@ func (r *Relay) Sockets() int {
 	defer r.mu.Unlock()
 	n := 0
 	for _, rm := range r.rooms {
-		n += len(rm.hosts) + len(rm.devices) + rm.accepts
+		n += rm.sockets()
 	}
 	return n
 }
@@ -995,6 +1117,9 @@ func (s *socket) trySend(typ websocket.MessageType, data []byte) {
 }
 
 func (s *socket) send(f frame) {
+	if s.rd != nil {
+		f.queued = time.Now()
+	}
 	select {
 	case <-s.dead:
 		return
@@ -1022,6 +1147,11 @@ func (s *socket) write() {
 				return
 			}
 		case <-s.dead:
+			if s.rd != nil {
+				// A revoked or expired grant must not flush queued ciphertext.
+				closeBounded(s.conn, s.code)
+				return
+			}
 			// Only what was queued before the close goes out; a peer that keeps sending pings
 			// cannot hold the socket open.
 			for n := len(s.out); n > 0; n-- {
@@ -1040,6 +1170,10 @@ func (s *socket) writeFrame(f frame) bool {
 	if timeout <= 0 {
 		timeout = writeTimeout
 	}
+	if s.rd != nil && !s.rd.waitRD(s, f, timeout) {
+		closeBounded(s.conn, s.code)
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if s.bytes != nil {
@@ -1053,10 +1187,19 @@ func (s *socket) writeFrame(f frame) bool {
 			if s.writeTimeouts != nil {
 				s.writeTimeouts.Add(1)
 			}
+			if s.rd != nil {
+				s.rd.stalledRD(s)
+			}
 		}
 		s.close(CloseGoingAway)
 		s.conn.CloseNow()
 		return false
+	}
+	if s.writtenBytes != nil {
+		s.writtenBytes.Add(uint64(len(f.data)))
+	}
+	if s.rd != nil {
+		s.rd.writtenRD(s, len(f.data))
 	}
 	if s.slots != nil && f.typ == websocket.MessageBinary {
 		<-s.slots

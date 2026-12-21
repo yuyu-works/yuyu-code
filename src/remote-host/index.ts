@@ -77,6 +77,8 @@ const started = startRemoteHost(
   {
     openAgentPort: (device) =>
       askPort((requestId) => ({ type: 'remote-host:open-port', requestId, device })),
+    openComputerLive: (binding) =>
+      askPort((requestId) => ({ type: 'remote-host:open-computer-live', requestId, binding })),
     openTerminalPort: (device) =>
       askPort((requestId) => ({ type: 'remote-host:open-terminal-port', requestId, device })),
     openDevicePort: (device) =>
@@ -88,13 +90,14 @@ const started = startRemoteHost(
         device,
         via,
       })),
-    openRemoteDesktopLanePort: ({ device, via, channel, meta }) =>
+    openRemoteDesktopLanePort: ({ device, via, channel, meta, rdSessionId }) =>
       askPort((requestId) => ({
         type: 'remote-host:open-remote-desktop-lane-port',
         requestId,
         device,
         via,
         channel,
+        ...(rdSessionId !== undefined ? { rdSessionId } : {}),
         ...(meta !== undefined ? { meta } : {}),
       })) as Promise<PortChannel<
         import('../main/remote-desktop/host-service').RemoteDesktopLanePortMessage

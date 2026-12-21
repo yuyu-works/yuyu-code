@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pion/stun/v3"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/node/fakeapi"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
@@ -103,14 +104,15 @@ func (l *logs) String() string {
 
 // world is an account service with one node on this computer.
 type world struct {
-	t      *testing.T
-	api    *fakeapi.Server
-	srv    *httptest.Server
-	dir    string
-	port   int
-	log    *logs
-	ahead  *atomic.Int64
-	timing Timing
+	t          *testing.T
+	api        *fakeapi.Server
+	srv        *httptest.Server
+	dir        string
+	port       int
+	stunListen string
+	log        *logs
+	ahead      *atomic.Int64
+	timing     Timing
 }
 
 const nodeID, region = "nd_0123456789abcdef", "s-1a2b3c4d"
@@ -128,7 +130,7 @@ func freePort(t *testing.T) int {
 func newWorld(t *testing.T, operator string) *world {
 	t.Helper()
 	w := &world{
-		t: t, api: fakeapi.New(), dir: t.TempDir(), port: freePort(t), log: &logs{}, ahead: &atomic.Int64{},
+		t: t, api: fakeapi.New(), dir: t.TempDir(), log: &logs{}, ahead: &atomic.Int64{},
 		timing: Timing{
 			JoinRetry: 20 * time.Millisecond, JoinPatience: time.Minute, Heartbeat: 30 * time.Millisecond, Jitter: time.Millisecond,
 			Distrust: 50 * time.Millisecond, Leave: 100 * time.Millisecond, Tick: 10 * time.Millisecond, Save: 20 * time.Millisecond,
@@ -150,8 +152,12 @@ func (w *world) putCode(code string) {
 // start runs the node; stop ends it and returns what Run did.
 func (w *world) start() (n *Node, stop func() error) {
 	w.t.Helper()
+	if w.port == 0 {
+		w.port = freePort(w.t)
+	}
 	n, err := New(Options{
-		Account: w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
+		STUNListen: w.stunListen,
+		Account:    w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
 		Version: "0.2.0", Logf: w.log.logf, Timing: w.timing,
 		Now: func() time.Time { return time.Now().Add(time.Duration(w.ahead.Load())) },
 	})
@@ -181,10 +187,18 @@ func (w *world) start() (n *Node, stop func() error) {
 // ended waits for a node that stops by itself.
 func (w *world) ended() error {
 	w.t.Helper()
-	n, _ := New(Options{
-		Account: w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
+	port := w.port
+	if port == 0 {
+		port = 8443
+	}
+	// Bind an ephemeral port directly because these tests stop before any callback dials the node.
+	n, err := New(Options{
+		Account: w.srv.URL, Dir: w.dir, Listen: "127.0.0.1:0", Port: port,
 		Version: "0.2.0", Logf: w.log.logf, Timing: w.timing,
 	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return n.Run(ctx)
@@ -315,6 +329,207 @@ func (w *world) pass(from, to *websocket.Conn, size int) {
 	if got, err := w.read(to); err != nil || len(got) != size {
 		w.t.Fatalf("read %d bytes, %v", len(got), err)
 	}
+}
+
+func (w *world) heartbeat() map[string]any {
+	w.t.Helper()
+	body := w.api.Update(nodeID, nil).LastHeartbeat
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		w.t.Fatal(err)
+	}
+	for name, value := range fields {
+		switch name {
+		case "bootId", "revocationNonce", "version":
+		default:
+			if _, ok := value.(float64); !ok {
+				w.t.Fatalf("unexpected non-numeric heartbeat field %s", name)
+			}
+		}
+	}
+	return fields
+}
+
+func TestHeartbeatLoad(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.joined()
+	idle := w.heartbeat()
+	for _, name := range []string{"computers", "devices", "tcpConnections", "udpConnections"} {
+		if idle[name] != 0.0 {
+			t.Fatalf("expected zero %s at startup", name)
+		}
+	}
+	for _, name := range []string{"udpPort", "measuredMbps"} {
+		if _, present := idle[name]; present {
+			t.Fatalf("unexpected %s at startup", name)
+		}
+	}
+
+	token := w.api.Token(region, "private-alias")
+	host, id, answer := w.host(token)
+	if answer != ready {
+		t.Fatal("host did not sign in")
+	}
+	device := w.dial("/v1/hosts/" + id + "/connect")
+	w.send(device, map[string]any{"type": "connect", "token": token})
+	wait(t, "admitted device awaiting its host", func() bool {
+		h := w.heartbeat()
+		return h["computers"] == 1.0 && h["devices"] == 1.0 && h["tcpConnections"] == 2.0
+	})
+	host.CloseNow()
+	device.CloseNow()
+	host, device, accept := w.pair(token, token)
+	wait(t, "joined device and both host sockets", func() bool {
+		w.pass(device, accept, 2000)
+		h := w.heartbeat()
+		speed, _ := h["measuredMbps"].(float64)
+		return h["computers"] == 1.0 && h["devices"] == 1.0 && h["tcpConnections"] == 3.0 && speed > 0 && speed < 200
+	})
+	host.CloseNow()
+	device.CloseNow()
+	accept.CloseNow()
+	wait(t, "empty rooms and an idle sampling interval", func() bool {
+		h := w.heartbeat()
+		_, sampled := h["measuredMbps"]
+		return h["computers"] == 0.0 && h["devices"] == 0.0 && h["tcpConnections"] == 0.0 && !sampled
+	})
+}
+
+func TestHeartbeatSTUNLoad(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = true })
+	w.joined()
+	var port float64
+	wait(t, "actual UDP port", func() bool {
+		port, _ = w.heartbeat()["udpPort"].(float64)
+		return port > 0
+	})
+	for range 2 {
+		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			req := stun.MustBuild(stun.BindingRequest, stun.TransactionID)
+			if _, err := conn.Write(req.Raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stun.New().ReadFrom(conn); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wait(t, "two distinct UDP endpoints", func() bool { return w.heartbeat()["udpConnections"] == 2.0 })
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = false })
+	wait(t, "closed UDP listener", func() bool {
+		h := w.heartbeat()
+		_, open := h["udpPort"]
+		return !open && h["udpConnections"] == 0.0
+	})
+}
+
+func TestSTUNFollowsOperator(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.joined()
+	if strings.Contains(w.log.String(), "STUN listening") {
+		t.Fatal("a sponsor started STUN")
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Operator = operatorOfficial })
+	wait(t, "official STUN", func() bool { return strings.Contains(w.log.String(), "STUN listening") })
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Operator = operatorSponsor })
+	wait(t, "STUN shutdown", func() bool { return strings.Contains(w.log.String(), "STUN stopped") })
+}
+
+func TestSTUNFollowsApproval(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.joined()
+	approve := func(enabled bool) {
+		w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = enabled })
+	}
+	waitFor := func(event string, count int) {
+		t.Helper()
+		wait(t, event, func() bool { return strings.Count(w.log.String(), event) == count })
+	}
+	approve(true)
+	waitFor("STUN listening", 1)
+	approve(false)
+	waitFor("STUN stopped", 1)
+	if !w.taking() {
+		t.Fatal("withdrawing STUN approval stopped the relay")
+	}
+	approve(true)
+	waitFor("STUN listening", 2)
+	w.api.Fail("heartbeat", fakeapi.Failure{Status: 503, Code: "unavailable"})
+	waitFor("STUN stopped", 2)
+	w.api.Fail("heartbeat", fakeapi.Failure{})
+	waitFor("STUN listening", 3)
+}
+
+func TestSTUNStopsBeforeDrain(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.timing.Leave = time.Minute
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := socket.LocalAddr()
+	w.stunListen = addr.String()
+	socket.Close()
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = true })
+	w.joined()
+	wait(t, "STUN listener", func() bool { return strings.Contains(w.log.String(), "STUN listening") })
+	token := w.api.Token(region, "alias")
+	_, device, accept := w.pair(token, token)
+
+	client, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	binding := func(timeout time.Duration) bool {
+		t.Helper()
+		req := stun.MustBuild(stun.BindingRequest, stun.TransactionID)
+		if err := client.SetDeadline(time.Now().Add(timeout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.WriteTo(req.Raw, addr); err != nil {
+			t.Fatal(err)
+		}
+		var buf [512]byte
+		n, _, err := client.ReadFrom(buf[:])
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return false
+		}
+		reply := stun.Message{Raw: buf[:n]}
+		if err != nil || reply.Decode() != nil || reply.Type != stun.BindingSuccess || reply.TransactionID != req.TransactionID {
+			t.Fatalf("invalid Binding response: %v", err)
+		}
+		return true
+	}
+	if !binding(5 * time.Second) {
+		t.Fatal("no Binding response before removal")
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Status = "removed" })
+	wait(t, "removal", func() bool { return strings.Contains(w.status(), "state=removed") })
+	if binding(200 * time.Millisecond) {
+		t.Error("received a Binding response after removal")
+	}
+	reopened, err := net.ListenPacket("udp4", w.stunListen)
+	if err != nil {
+		t.Fatalf("UDP port still in use during drain: %v", err)
+	}
+	defer reopened.Close()
+	if got, err := w.read(device); err != nil || got != `{"type":"drain"}` {
+		t.Fatalf("expected drain, got %q %v", got, err)
+	}
+	w.pass(accept, device, 10)
 }
 
 func TestN02TokensAtNodes(t *testing.T) {
@@ -462,21 +677,25 @@ func TestJoinStopsOnEveryLastingRefusal(t *testing.T) {
 	for _, f := range []fakeapi.Failure{
 		{Status: 400, Code: "invalid_request"}, {Status: 409, Code: "address_changed"}, {Status: 409, Code: "address_in_use"}, {Status: 422, Code: "bad_address"},
 	} {
-		w := newWorld(t, "sponsor")
-		w.api.Fail("join", f)
-		w.putCode(w.api.Code(nodeID))
-		if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "error="+f.Code+"\n") {
-			t.Errorf("%s: %v, status %q", f.Code, err, w.status())
-		}
+		t.Run(f.Code, func(t *testing.T) {
+			w := newWorld(t, "sponsor")
+			w.api.Fail("join", f)
+			w.putCode(w.api.Code(nodeID))
+			if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "error="+f.Code+"\n") {
+				t.Errorf("%s: %v, status %q", f.Code, err, w.status())
+			}
+		})
 	}
 	// One that could pass ends too, once the patience is over.
-	w := newWorld(t, "sponsor")
-	w.timing.JoinPatience = 50 * time.Millisecond
-	w.api.Fail("join", fakeapi.Failure{Status: 424, Code: "pin_mismatch"})
-	w.putCode(w.api.Code(nodeID))
-	if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "state=failed\nerror=pin_mismatch\n") {
-		t.Errorf("%v, status %q", err, w.status())
-	}
+	t.Run("pin_mismatch", func(t *testing.T) {
+		w := newWorld(t, "sponsor")
+		w.timing.JoinPatience = 50 * time.Millisecond
+		w.api.Fail("join", fakeapi.Failure{Status: 424, Code: "pin_mismatch"})
+		w.putCode(w.api.Code(nodeID))
+		if err := w.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(w.status(), "state=failed\nerror=pin_mismatch\n") {
+			t.Errorf("%v, status %q", err, w.status())
+		}
+	})
 }
 
 func TestN14Reinstall(t *testing.T) {
@@ -507,7 +726,7 @@ func TestN14Reinstall(t *testing.T) {
 	w.api.SetSource(func(*http.Request) string { return "127.0.0.2" })
 	before := w.api.Update(nodeID, nil)
 	third := *w
-	third.dir, third.port = t.TempDir(), freePort(t)
+	third.dir, third.port = t.TempDir(), 0
 	third.putCode(w.api.Code(nodeID))
 	if err := third.ended(); !errors.Is(err, ErrStopped) || !strings.Contains(third.status(), "error=address_changed") {
 		t.Errorf("%v, status %q", err, third.status())
@@ -767,7 +986,7 @@ func TestHeartbeatRevocationsOnKeyRotation(t *testing.T) {
 	}
 	n.state.TokenKeys = map[string]string{"previous": relay.Encode(old)}
 	n.applyRole()
-	if err := n.report(t.Context()); err != nil {
+	if err := n.report(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !n.verifier.Revoked("removed") {

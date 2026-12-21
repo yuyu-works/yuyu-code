@@ -1,0 +1,430 @@
+import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
+import { NoiseHandshake } from '../crypto/Noise';
+import type { TransportCiphers } from '../crypto/Noise';
+import type { X25519KeyPair } from '../crypto/Primitives';
+import { EncryptedChannel } from '../protocol/Channel';
+import type { ChannelCompression, ChannelMessage } from '../protocol/Channel';
+import { FrameReader, localAddress, parseHostAddresses, parseHostWelcome } from '../protocol/HostConnection';
+import type { PairedHost } from '../protocol/HostConnection';
+import { BYTES_FEATURE, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from '../protocol/ProtocolTypes';
+import { hostOwnRelays, parseHostRelay, RELAY_URL } from '../protocol/Relay';
+import type { RelayEndpoint } from '../protocol/RelayDial';
+import { CancelController } from '../transport/Transport';
+import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
+import { DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from './DataLane';
+import type { LaneTarget } from './DataLane';
+import { RD_PLUGIN_ID, RD_RELAY_FEATURE, RdDenied, RdSession } from './RdRelay';
+import type { RdControl, RdFailure, RdRequest } from './RdRelay';
+import { StreamMux } from './StreamMux';
+import type { MuxStream, OpenStreamOptions } from './StreamMux';
+import { P2P_DATA_FEATURE, P2P_OPEN_TIMEOUT_MS, P2pPunchError } from './P2PProtocol';
+import type { P2pFailureReason } from './P2PProtocol';
+
+export type DirectFailure = 'noAddresses' | 'cellular' | 'localNetworkDenied' | 'unreachable' | 'timedOut' | 'handshake';
+export type PeerFailure = { kind: 'offline' | 'unsupported' | 'handshake' }
+  | { kind: 'negotiation'; reason: P2pFailureReason; retryAfterMs?: number; localDiagnosis?: P2pFailureReason };
+export type DataLaneRoute = 'direct' | 'p2p' | 'ownRelay' | 'rdRelay';
+
+export class DataLaneFailure extends Error {
+  readonly direct: DirectFailure;
+  readonly peer: PeerFailure;
+  readonly relay: 'unavailable' | 'failed' | RdFailure;
+  readonly nodeName: string;
+  readonly maxStreams: number;
+
+  constructor(direct: DirectFailure, peer: PeerFailure, relay: 'unavailable' | 'failed' | RdFailure,
+    nodeName: string = '', maxStreams: number = 0) {
+    super('No permitted desktop data route connected');
+    this.direct = direct;
+    this.peer = peer;
+    this.relay = relay;
+    this.nodeName = nodeName;
+    this.maxStreams = maxStreams;
+  }
+}
+
+export class DataLaneCancelled extends Error {}
+export class DataLaneForbidden extends Error {}
+export class LocalNetworkDenied extends Error {}
+class DialTimeout extends Error {}
+class AuthenticationFailed extends Error {}
+
+export interface DataLaneOptions {
+  host: PairedHost;
+  deviceKey: X25519KeyPair;
+  appVersion: string;
+  osVersion: string;
+  dialer: TransportDialer;
+  compression?: ChannelCompression;
+  cellularOnly?: boolean;
+  // Null denotes an offline control plane. Only advertise peer support after negotiation.
+  controlFeatures: readonly string[] | null;
+  openPeer?: (signal: CancelSignal, bypassBackoff: boolean) => Promise<FrameTransport>;
+  bypassPeerBackoff?: boolean;
+  // Already ranked by local policy. Only explicit owner entries also advertised by the host qualify.
+  relayTargets?: readonly RelayEndpoint[];
+  signal?: CancelSignal;
+  rd?: RdControl;
+  onStage?: (route: DataLaneRoute, name?: string) => void;
+  onEnded?: (error: Error) => void;
+  dialTimeoutMs?: number;
+  welcomeTimeoutMs?: number;
+  idleTimeoutMs?: number;
+}
+
+interface Authenticated {
+  reader: FrameReader;
+  ciphers: TransportCiphers;
+}
+
+type Dial = (signal: CancelSignal) => Promise<FrameTransport>;
+
+function checkCancelled(signal?: CancelSignal): void {
+  if (signal?.aborted) throw new DataLaneCancelled();
+}
+
+// A deadline owns both the dial and the IK exchange, including transports that finish after cancellation.
+function authenticate(dial: Dial, options: DataLaneOptions, key: Uint8Array,
+  signal: CancelSignal, timeoutMs: number): Promise<Authenticated> {
+  return new Promise<Authenticated>((resolve, reject): void => {
+    const attempt = new CancelController();
+    let reader: FrameReader | undefined;
+    let finished = false;
+    let unsubscribe = (): void => {};
+    const timer = setTimeout((): void => fail(new DialTimeout()), timeoutMs);
+    const finish = (): void => {
+      finished = true;
+      clearTimeout(timer);
+      unsubscribe();
+    };
+    const fail = (error: Error): void => {
+      if (finished) return;
+      finish();
+      attempt.abort();
+      reader?.end(error);
+      reject(error);
+    };
+    unsubscribe = signal.onCancel((): void => fail(new DataLaneCancelled()));
+    const run = async (): Promise<void> => {
+      if (finished) return;
+      const transport = await dial(attempt.signal);
+      if (finished) {
+        transport.close();
+        return;
+      }
+      reader = new FrameReader(transport);
+      const hello = await NoiseHandshake.create({
+        pattern: 'IK', role: 'initiator', staticKey: options.deviceKey, remoteStaticKey: key,
+      });
+      const initiation = await hello.writeMessage();
+      if (finished) return;
+      await transport.send(initiation);
+      await hello.readMessage(await reader.receive());
+      const ciphers = await hello.split();
+      if (finished) return;
+      finish();
+      resolve({ reader, ciphers });
+    };
+    void run().catch((error: Error): void => fail(reader ? new AuthenticationFailed() : error));
+  });
+}
+
+function directRace(dials: Dial[], options: DataLaneOptions, key: Uint8Array): Promise<Authenticated> {
+  const group = new CancelController();
+  return new Promise<Authenticated>((resolve, reject): void => {
+    let winner = false;
+    let remaining = dials.length;
+    let failure: DirectFailure = 'unreachable';
+    const cancel = options.signal?.onCancel((): void => group.abort());
+    for (const dial of dials) {
+      authenticate(dial, options, key, group.signal, options.dialTimeoutMs ?? 6000).then((candidate): void => {
+        if (winner || options.signal?.aborted) {
+          candidate.reader.end(new DataLaneCancelled());
+          if (!winner) reject(new DataLaneCancelled());
+          return;
+        }
+        winner = true;
+        cancel?.();
+        group.abort();
+        resolve(candidate);
+      }, (error: Error): void => {
+        if (winner) return;
+        if (error instanceof LocalNetworkDenied) failure = 'localNetworkDenied';
+        else if (failure !== 'localNetworkDenied') {
+          if (error instanceof AuthenticationFailed) failure = 'handshake';
+          else if (error instanceof DialTimeout && failure !== 'handshake') failure = 'timedOut';
+        }
+        if (--remaining === 0) {
+          cancel?.();
+          reject(new DirectDialError(failure));
+        }
+      });
+    }
+  });
+}
+
+class DirectDialError extends Error {
+  readonly reason: DirectFailure;
+  constructor(reason: DirectFailure) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+function ownerDials(options: DataLaneOptions): Dial[] {
+  const relay = parseHostRelay(options.host.relay);
+  if (!relay || (!relay.own && !relay.owns)) return [];
+  const own = hostOwnRelays(relay, RELAY_URL);
+  const dials: Dial[] = [];
+  for (const target of options.relayTargets ?? []) {
+    if (target.own !== true || target.sendsToken !== false) continue;
+    const index = own.findIndex(item => item.url === target.origin && (item.pin ?? null) === target.pin);
+    if (index < 0) continue;
+    const endpoint = own.splice(index, 1)[0];
+    dials.push((signal: CancelSignal): Promise<FrameTransport> => options.dialer.dialRelay(
+      endpoint.url, relay.id, null, undefined, endpoint.pin, { signal, timeoutMs: options.dialTimeoutMs ?? 6000 },
+    ));
+  }
+  return dials;
+}
+
+function checkRetry(error: unknown, signal?: CancelSignal): void {
+  checkCancelled(signal);
+  if (error instanceof DataLaneForbidden || error instanceof DataLaneCancelled) throw error;
+}
+
+export class ClientDataLane {
+  readonly route: DataLaneRoute;
+  private readonly reader: FrameReader;
+  private readonly rd?: RdSession;
+  private readonly rdFailure?: (reason: RdFailure) => DataLaneFailure;
+  private rdStreams = 0;
+  private stopRd?: () => void;
+  private readonly channel: EncryptedChannel;
+  private readonly mux: StreamMux;
+  private readonly idleMs: number;
+  private readonly onEnded?: (error: Error) => void;
+  private idle?: ReturnType<typeof setTimeout>;
+  private heartbeat?: ReturnType<typeof setTimeout>;
+  private ended = false;
+  private online = false;
+  private greet?: () => void;
+  private rejectGreeting?: (error: Error) => void;
+
+  static async dial(options: DataLaneOptions, viewer?: RdRequest): Promise<ClientDataLane> {
+    checkCancelled(options.signal);
+    const key = decodeBase64Url(options.host.hostKey);
+    if (!key || key.length !== 32 || encodeBase64Url(key) !== options.host.id) {
+      throw new DataLaneForbidden('Invalid paired host');
+    }
+    const addresses = parseHostAddresses(options.host.addresses);
+    const dials = addresses.filter(a => !options.cellularOnly || !localAddress(a.host))
+      .map(a => (signal: CancelSignal): Promise<FrameTransport> => options.dialer.dialDirect(
+        a.host, a.port, { signal, timeoutMs: options.dialTimeoutMs ?? 6000 },
+      ));
+    let direct: DirectFailure = addresses.length === 0 ? 'noAddresses' : 'cellular';
+    if (dials.length > 0) {
+      options.onStage?.('direct');
+      try {
+        const selected = await directRace(dials, options, key);
+        return await ClientDataLane.open(selected, options, 'direct');
+      } catch (error) {
+        checkRetry(error, options.signal);
+        direct = error instanceof DirectDialError ? error.reason : 'handshake';
+      }
+    }
+
+    let peer: PeerFailure = { kind: options.controlFeatures === null ? 'offline' : 'unsupported' };
+    const openPeer = options.openPeer;
+    if (openPeer && options.controlFeatures?.includes(P2P_DATA_FEATURE)) {
+      options.onStage?.('p2p');
+      try {
+        const selected = await authenticate(signal => openPeer(signal, options.bypassPeerBackoff === true),
+          options, key, options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? P2P_OPEN_TIMEOUT_MS + 6000);
+        return await ClientDataLane.open(selected, options, 'p2p');
+      } catch (error) {
+        checkRetry(error, options.signal);
+        if (error instanceof P2pPunchError) {
+          peer = { kind: 'negotiation', reason: error.reason, retryAfterMs: error.retryAfterMs,
+            localDiagnosis: error.localDiagnosis };
+        } else if (error instanceof AuthenticationFailed) peer = { kind: 'handshake' };
+        else peer = { kind: 'negotiation', reason: error instanceof DialTimeout ? 'timeout' : 'ice_failed' };
+      }
+    }
+
+    const relays = ownerDials(options);
+    if (relays.length > 0) options.onStage?.('ownRelay');
+    for (const dial of relays) {
+      try {
+        const selected = await authenticate(dial, options, key,
+          options.signal ?? new CancelController().signal, options.dialTimeoutMs ?? 6000);
+        return await ClientDataLane.open(selected, options, 'ownRelay');
+      } catch (error) {
+        checkRetry(error, options.signal);
+      }
+    }
+    if (options.rd && viewer) {
+      const rd = new RdSession(options.rd);
+      const failure = (reason: RdFailure): DataLaneFailure =>
+        new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams);
+      try {
+        if (!options.controlFeatures?.includes(DATA_LANE_FEATURE) ||
+          !options.controlFeatures.includes(RD_RELAY_FEATURE)) throw new RdDenied('unsupported');
+        const transport = await rd.connect(options.host.relay?.id ?? '', viewer, options.dialer,
+          options.signal, options.dialTimeoutMs);
+        rd.check();
+        const selected = await authenticate(async () => transport, options, key, rd.signal,
+          options.dialTimeoutMs ?? 6000);
+        const lane = await ClientDataLane.open(selected, options, 'rdRelay', rd, failure);
+        rd.check();
+        options.onStage?.('rdRelay', rd.name);
+        return lane;
+      } catch (error) {
+        rd.close();
+        checkCancelled(options.signal);
+        throw failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
+          error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
+      }
+    }
+    throw new DataLaneFailure(direct, peer, relays.length ? 'failed' : 'unavailable');
+  }
+
+  private constructor(selected: Authenticated, options: DataLaneOptions, route: DataLaneRoute,
+    rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure) {
+    this.rd = rd;
+    this.rdFailure = failure;
+    this.route = route;
+    this.reader = selected.reader;
+    this.idleMs = options.idleTimeoutMs ?? DATA_LANE_IDLE_MS;
+    this.onEnded = options.onEnded;
+    this.channel = new EncryptedChannel(selected.ciphers, {
+      write: (bytes: Uint8Array): Promise<void> => this.reader.transport.send(bytes),
+      message: (message: ChannelMessage): void => this.receive(message, options.host),
+      end: (error: Error): void => this.close(error),
+    }, { compression: options.compression });
+    this.mux = new StreamMux({
+      role: 'initiator',
+      transport: { send: (frame: ChannelMessage): Promise<void> => this.channel.send(frame) },
+      onActiveCountChange: (count: number): void => this.updateIdle(count),
+      onError: (error: Error): void => this.close(error),
+    });
+  }
+
+  private static async open(selected: Authenticated, options: DataLaneOptions,
+    route: DataLaneRoute, rd?: RdSession, failure?: (reason: RdFailure) => DataLaneFailure): Promise<ClientDataLane> {
+    const lane = new ClientDataLane(selected, options, route, rd, failure);
+    if (rd) lane.stopRd = rd.signal.onCancel(() => lane.close(new DataLaneCancelled()));
+    const timer = setTimeout((): void => lane.close(new AuthenticationFailed()), options.welcomeTimeoutMs ?? 10000);
+    const cancel = options.signal?.onCancel((): void => lane.close(new DataLaneCancelled()));
+    try {
+      checkCancelled(options.signal);
+      rd?.check();
+      await new Promise<void>((resolve, reject): void => {
+        lane.greet = resolve;
+        lane.rejectGreeting = reject;
+        void lane.channel.send({ kind: 'json', value: {
+          type: 'hello', role: 'data', protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+          client: { kind: 'harmonyos', version: options.appVersion, platform: options.osVersion },
+          features: rd ? [BYTES_FEATURE, DATA_LANE_FEATURE, RD_RELAY_FEATURE] : [BYTES_FEATURE, DATA_LANE_FEATURE],
+          ...(rd ? { rd: rd.binding, account: rd.account } : {}),
+        } }).catch((): void => lane.close(new AuthenticationFailed()));
+        void lane.read();
+      });
+      checkCancelled(options.signal);
+      if (lane.closed) throw new AuthenticationFailed();
+      return lane;
+    } finally {
+      lane.greet = undefined;
+      lane.rejectGreeting = undefined;
+      clearTimeout(timer);
+      cancel?.();
+    }
+  }
+
+  private async read(): Promise<void> {
+    try {
+      while (!this.ended) await this.channel.receive(await this.reader.receive());
+    } catch {
+      this.close(new AuthenticationFailed());
+    }
+  }
+
+  private receive(message: ChannelMessage, host: PairedHost): void {
+    if (this.ended) return;
+    const value = message.kind === 'json' ? message.value as Record<string, unknown> : undefined;
+    if (value?.type === 'closing') {
+      const forbidden = value.reason === 'removed' || value.reason === 'otherAccount';
+      this.close(forbidden ? new DataLaneForbidden() : new AuthenticationFailed());
+      return;
+    }
+    if (value?.type === 'ping') {
+      void this.channel.send({ kind: 'json', value: { type: 'pong' } }).catch((): void => this.close());
+    }
+    if (this.online) {
+      this.keepAlive();
+      if (value?.type !== 'ping' && value?.type !== 'pong') this.mux.receive(message);
+      return;
+    }
+    if (value?.type === 'ping' || value?.type === 'pong') return;
+    if (value?.type !== 'welcome' || value.role !== 'owner' ||
+      !Array.isArray(value.features) || !value.features.includes(DATA_LANE_FEATURE)) {
+      this.close(new AuthenticationFailed());
+      return;
+    }
+    if (this.rd && (value.account !== this.rd.account || !value.features.includes(RD_RELAY_FEATURE))) {
+      this.close(value.account !== this.rd.account ? new DataLaneForbidden() : new AuthenticationFailed());
+      return;
+    }
+    parseHostWelcome(value, host);
+    this.online = true;
+    this.updateIdle(0);
+    this.keepAlive();
+    this.greet?.();
+  }
+
+  private keepAlive(): void {
+    clearTimeout(this.heartbeat);
+    this.heartbeat = setTimeout((): void => {
+      this.heartbeat = setTimeout((): void => this.close(), 5000);
+      void this.channel.send({ kind: 'json', value: { type: 'ping' } }).catch((): void => this.close());
+    }, 10000);
+  }
+
+  private updateIdle(count: number): void {
+    clearTimeout(this.idle);
+    if (this.rd && this.rdStreams > count) { this.close(); return; }
+    if (!this.ended && count === 0) this.idle = setTimeout((): void => this.close(), this.idleMs);
+  }
+
+  get closed(): boolean { return this.ended; }
+
+  openStream(target: LaneTarget, options: OpenStreamOptions): Promise<MuxStream> {
+    if (this.ended) return Promise.reject(new Error('Data lane closed'));
+    if (!this.rd) return this.mux.openStream(target, options);
+    const channel = this.rdStreams === 0 ? 'rd/control' : 'rd/video';
+    if (this.rdStreams >= 2 || target.kind !== 'plugin' || target.pluginId !== RD_PLUGIN_ID ||
+      target.channel !== channel || options.meta?.viewerId !== this.rd.binding?.viewerId) {
+      return Promise.reject(new DataLaneForbidden('Stream outside this desktop viewer'));
+    }
+    this.rdStreams++;
+    return this.mux.openStream(target, options).catch((error: Error) => {
+      this.close(error);
+      throw error;
+    });
+  }
+
+  close(error: Error = new Error('Data lane closed')): void {
+    if (this.ended) return;
+    this.ended = true;
+    if (this.rd?.failure && this.rdFailure) error = this.rdFailure(this.rd.failure);
+    this.stopRd?.();
+    this.rd?.close();
+    clearTimeout(this.idle);
+    clearTimeout(this.heartbeat);
+    this.rejectGreeting?.(error instanceof DataLaneForbidden || error instanceof DataLaneCancelled
+      ? error : new AuthenticationFailed());
+    this.reader.end(error);
+    this.mux.close(error);
+    if (this.online) this.onEnded?.(error);
+  }
+}

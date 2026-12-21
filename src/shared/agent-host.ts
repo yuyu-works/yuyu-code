@@ -259,6 +259,7 @@ import type {
   PluginLogEntry,
   PluginPlan,
   PluginProjectAddAsk,
+  PluginPermissionAsk,
   PluginResource,
   PluginSource,
   PluginTemplateSummary,
@@ -1646,6 +1647,10 @@ export interface LastTurn {
   exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
+  /** The full error or its status indicated throttling, which the first line alone can omit. */
+  rateLimited?: true
+  /** The retryable notice for an account or model refusal on a failed user turn. */
+  switchAgentNoticeId?: string
   /** The window that stopped it, for `limit`. */
   limit?: LastTurnLimit
   /**
@@ -2001,9 +2006,17 @@ export interface HostContract {
   'agents.environment': { params: void; result: EnvironmentInfo }
   // Its page, when it hands one over, comes to the asking port as `agents.signInLink`. A paired
   // device may not run an agent method that opens a browser on this computer instead.
-  'agents.authenticate': { params: { agentId: AgentId; methodId: string }; result: void }
+  'agents.authenticate': {
+    params: { agentId: AgentId; methodId: string; signInId?: string }
+    result: void
+  }
   // Stops the agent's sign-in in progress, whose `agents.authenticate` then rejects.
-  'agents.cancelSignIn': { params: { agentId: AgentId }; result: void }
+  'agents.cancelSignIn': { params: { agentId: AgentId; signInId?: string }; result: void }
+  // One browser login on the initiating port. The CLI remains the only token recipient.
+  'agents.submitCodexCallback': {
+    params: { agentId: AgentId; signInId: string; callbackUrl: string }
+    result: boolean
+  }
   // Starts `agy acp --login` for an Antigravity agent and returns the Google OAuth URL.
   'agents.startAgyLogin': { params: { agentId: AgentId }; result: { url: string } }
   // Submits the authorization code or callback URL to the running `agy acp --login` process.
@@ -2814,7 +2827,7 @@ export interface HostContract {
   'plugins.list': { params: void; result: { plugins: InstalledYuyuPlugin[] } }
   // Reads a package from its source and says what it holds and would run. Nothing is installed
   // and nothing of it runs; the answer's token names the package for plugins.install.
-  'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
+  'plugins.inspect': { params: { source: PluginSource; platform?: 2 }; result: PluginPlan }
   // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
   'plugins.install': { params: { token: string }; result: InstalledYuyuPlugin }
@@ -2856,7 +2869,10 @@ export interface HostContract {
     result: { plugins: InstalledYuyuPlugin[] }
   }
   // The user's answer to an update that waits: install it, or stay on the version in place.
-  'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledYuyuPlugin }
+  'plugins.applyUpdate': {
+    params: { pluginId: string; updateToken?: string }
+    result: InstalledYuyuPlugin
+  }
   'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledYuyuPlugin }
   // Goes back to the version before the last update.
   'plugins.rollBack': { params: { pluginId: string }; result: InstalledYuyuPlugin }
@@ -2912,6 +2928,7 @@ export interface HostContract {
   // Currently pending `projects.add` confirmation cards waiting for the user on this host.
   'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
   // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
+  'plugins.answerPermission': { params: { requestId: string; allow: boolean }; result: void }
   'plugins.answerProjectAdd': { params: { requestId: string; allow: boolean }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: YuyuCommand[] } }
@@ -4560,6 +4577,7 @@ export const HOST_METHODS = [
   'agents.environment',
   'agents.authenticate',
   'agents.cancelSignIn',
+  'agents.submitCodexCallback',
   'agents.startAgyLogin',
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
@@ -4927,6 +4945,7 @@ export const HOST_METHODS = [
   'plugins.logs',
   'plugins.clearLogs',
   'plugins.pendingProjectAdds',
+  'plugins.answerPermission',
   'plugins.answerProjectAdd',
   'commands.list',
   'roles.list',
@@ -5235,7 +5254,13 @@ export type HostEvent =
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
-  | { type: 'agents.signInLink'; agentId: AgentId; url: string }
+  | {
+      type: 'agents.signInLink'
+      agentId: AgentId
+      url: string
+      signInId?: string
+      deviceCode?: string
+    }
   // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
   // older hosts that do not support named project groups.
   | {
@@ -5265,6 +5290,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.permissionAsked'; ask: PluginPermissionAsk }
+  | { type: 'plugins.permissionSettled'; requestId: string }
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
   | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again

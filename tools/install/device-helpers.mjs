@@ -1,6 +1,7 @@
 // Puts the app's helpers in a folder, `out/helpers` by default: scrcpy's server for Android,
 // downloaded at a pinned version and checked by its SHA-256, the MCP bridge on every system, and
-// on macOS the two iOS helpers, all built from `native/`. Dynamic Island (`sh.kettu.dynamic-island`)
+// on macOS the two iOS helpers, all built from `native/`. The window capture helper ships
+// alongside Cua Driver. Dynamic Island (`sh.kettu.dynamic-island`)
 // lives and releases independently in `KettuAI/plugins`. The release run calls this before
 // packaging, which ships the folder as the app's `helpers` resource; `pnpm fetch:device-helpers`
 // does the same for development. The protocol bridge is no helper: it is downloaded when a provider
@@ -68,5 +69,6 @@ try {
 if (process.platform === 'darwin') {
   build('ios-usb-capture')
   build('ios-device')
+  build('computer-window', path.join(root, 'resources', 'computer-window'))
   build('dock-tile-plugin', path.join(path.dirname(out), 'dock-tile'))
 }

@@ -124,7 +124,7 @@ import {
   notePanel,
   useFilesStore,
 } from '@renderer/stores/files'
-import { useHostsStore, useTerminalAllowed } from '@renderer/stores/hosts'
+import { useBrowserProfileHostName, useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSideChatNews } from '@renderer/stores/side-chat'
@@ -523,7 +523,7 @@ function useSurfaceItems(
   const browser = useBrowserStore((s) =>
     kinds.browser && browserSessionId ? s.bySession[browserSessionId] : undefined,
   )
-  const hostName = useHostsStore((s) => s.status?.self.name)
+  const hostName = useBrowserProfileHostName()
   const externalBrowser = useBrowserStore((s) =>
     kinds.browser && browserSessionId ? s.externalBySession[browserSessionId] : undefined,
   )

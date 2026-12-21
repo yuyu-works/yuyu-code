@@ -97,6 +97,11 @@ extension HostModel {
     case .failed: String(localized: "Can't reach \(displayName)")
     }
   }
+
+  /// What is said while `isSlow`.
+  var slowSentence: String {
+    String(localized: "Slow connection. Waiting for \(displayName)…", table: "Yuyu")
+  }
 }
 
 /// The mark of a computer's state: a dot when settled, a pulse around it while it is being reached.

@@ -85,9 +85,28 @@ export const BOT_AVATAR_PALETTES = [
 ] as const
 export type BotAvatarPalette = (typeof BOT_AVATAR_PALETTES)[number]
 
+/** The sets this app draws a preset in; each fills the twelve preset ids with its own cast. */
+export const BOT_AVATAR_SETS = ['geo', 'blob'] as const
+export type BotAvatarSet = (typeof BOT_AVATAR_SETS)[number]
+
+/** What a geometric monster can wear. */
+export const BOT_AVATAR_OUTFITS = ['none', 'glasses', 'phones', 'party', 'crown', 'bowtie'] as const
+export type BotAvatarOutfit = (typeof BOT_AVATAR_OUTFITS)[number]
+
 /** Bot avatar descriptor: built-in preset, monogram tile, or cropped local image. */
 export type BotAvatar =
-  | { kind: 'preset'; preset: BotAvatarPreset; palette: BotAvatarPalette }
+  | {
+      kind: 'preset'
+      preset: BotAvatarPreset
+      palette: BotAvatarPalette
+      /**
+       * The set it is drawn in. Missing means `geo`, as before sets; a set from a newer app is kept
+       * as written and drawn as `geo` here.
+       */
+      set?: string
+      /** What it wears in the `geo` set. Missing means `none`; an unknown one is kept the same way. */
+      outfit?: string
+    }
   | { kind: 'monogram'; text: string; palette: BotAvatarPalette }
   | {
       kind: 'image'
@@ -2729,18 +2748,64 @@ export function botAvatarPreset(value: unknown): BotAvatarPreset | null {
   return null
 }
 
-/** A valid avatar with an old preset id moved to its animal; null when it is not an avatar. */
+/** A set or outfit id as written by this app or a newer one. */
+const isAvatarLookId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value)
+
+/**
+ * A valid avatar with an old preset id moved to its animal; null when it is not an avatar. A set or
+ * outfit this app does not draw is kept, so saving here never drops what a newer app chose.
+ */
 export function normalizeBotAvatar(value: unknown): BotAvatar | null {
   if (typeof value === 'object' && value !== null) {
     const o = value as Record<string, unknown>
     if (o.kind === 'preset') {
       const preset = botAvatarPreset(o.preset)
-      return preset && isBotAvatarPalette(o.palette)
-        ? { kind: 'preset', preset, palette: o.palette }
-        : null
+      if (!preset || !isBotAvatarPalette(o.palette)) return null
+      return {
+        kind: 'preset',
+        preset,
+        palette: o.palette,
+        ...(isAvatarLookId(o.set) && { set: o.set }),
+        ...(isAvatarLookId(o.outfit) && { outfit: o.outfit }),
+      }
     }
   }
   return isBotAvatar(value) ? value : null
+}
+
+/** The set a preset is drawn in here: `geo` when it names none, or one this app does not draw. */
+export function botAvatarSet(avatar: BotAvatar): BotAvatarSet {
+  const set = avatar.kind === 'preset' ? avatar.set : undefined
+  return (BOT_AVATAR_SETS as readonly unknown[]).includes(set) ? (set as BotAvatarSet) : 'geo'
+}
+
+/** What a preset wears here: only the `geo` set has outfits. */
+export function botAvatarOutfit(avatar: BotAvatar): BotAvatarOutfit {
+  const outfit = avatar.kind === 'preset' ? avatar.outfit : undefined
+  return botAvatarSet(avatar) === 'geo' &&
+    (BOT_AVATAR_OUTFITS as readonly unknown[]).includes(outfit)
+    ? (outfit as BotAvatarOutfit)
+    : 'none'
+}
+
+/**
+ * The avatar to store when `incoming` replaces `stored`. Apps from before sets send a whole preset
+ * avatar without its set and outfit on every save, so a preset keeps the stored set and outfit
+ * until an app sends its own.
+ */
+export function keepStoredAvatarLook(
+  incoming: BotAvatar,
+  stored: BotAvatar | undefined,
+): BotAvatar {
+  if (incoming.kind !== 'preset' || stored?.kind !== 'preset') return incoming
+  const set = incoming.set ?? stored.set
+  const outfit = incoming.outfit ?? stored.outfit
+  return {
+    ...incoming,
+    ...(set !== undefined && { set }),
+    ...(outfit !== undefined && { outfit }),
+  }
 }
 
 export function isBotAvatarPalette(value: unknown): value is BotAvatarPalette {
@@ -2751,7 +2816,12 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
   if (typeof value !== 'object' || value === null) return false
   const o = value as Record<string, unknown>
   if (o.kind === 'preset') {
-    return isBotAvatarPreset(o.preset) && isBotAvatarPalette(o.palette)
+    return (
+      isBotAvatarPreset(o.preset) &&
+      isBotAvatarPalette(o.palette) &&
+      (o.set === undefined || isAvatarLookId(o.set)) &&
+      (o.outfit === undefined || isAvatarLookId(o.outfit))
+    )
   }
   if (o.kind === 'monogram') {
     return (

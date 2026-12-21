@@ -4,17 +4,51 @@
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AccountPlan } from '@shared/account'
+import type { ClientRelayOfficialNode } from '@shared/remote/hosts'
+import { regionGroupOf } from '@shared/remote/relay-regions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { PlanName } from './account-section'
 import { ControlError, LinkButton, Pill, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 import { useSponsorNodes } from './use-sponsor-nodes'
 
-export function OperatorBadge({ operator }: { operator?: 'sponsor' }) {
-  const { t } = useTranslation('yuyu')
-  return <Pill>{t(operator === 'sponsor' ? 'nodes.sponsor' : 'nodes.official')}</Pill>
+export function RelayNodeLabel({
+  node,
+  name,
+  showProBadge = false,
+}: {
+  node: Pick<ClientRelayOfficialNode, 'id' | 'group' | 'operator' | 'remoteDesktop'>
+  name: string
+  showProBadge?: boolean
+}) {
+  const { t } = useTranslation(['yuyu', 'settings'])
+  const group = regionGroupOf(node)
+  const desktop =
+    !isWeb && group === 'community' && node.operator === 'sponsor' && node.remoteDesktop
+  const title = (
+    <span className="k-list__name k-relay-node__title">
+      <span className="truncate">{name}</span>
+      {group === 'official' ? (
+        showProBadge && (
+          <Pill className="ks-badge-pro">{t('settings:remote.relay.combo.officialShort')}</Pill>
+        )
+      ) : desktop ? (
+        <Pill>{t('nodes.remoteDesktop')}</Pill>
+      ) : (
+        <Pill>{t(node.operator === 'sponsor' ? 'nodes.sponsor' : 'nodes.official')}</Pill>
+      )}
+    </span>
+  )
+  if (!desktop) return title
+  return (
+    <span className="k-relay-node__text">
+      {title}
+      <span className="k-relay-node__sub whitespace-normal!">{t('nodes.remoteDesktopHint')}</span>
+    </span>
+  )
 }
 
 export function OfficialNodesOnlySwitch({ label }: { label: string }) {

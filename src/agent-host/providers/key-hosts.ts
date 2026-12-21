@@ -55,12 +55,19 @@ export function ownBalanceSpec(
   return typed || (host !== null && inUse) ? spec : null
 }
 
+interface HeldHeaders {
+  values: Record<string, string>
+  origins: string[]
+  /** Older files kept the origins alone. */
+  byProtocol?: ProviderEndpoints
+}
+
 /** What is stored here for other addresses than the present ones, and not in use until they match. */
 export interface HeldCredentials {
   /** Where the stored key may go. */
   keyOrigins?: string[]
   /** Headers that hold a key, which are no longer among the provider's. */
-  headers?: { values: Record<string, string>; origins: string[] }
+  headers?: HeldHeaders[]
 }
 
 type PresetAddresses = Pick<ProviderPreset, 'endpoints' | 'routes'>
@@ -111,6 +118,7 @@ export function holdCredentials(
   own: {
     endpoints: ProviderEndpoints
     headers: Record<string, string>
+    retainedHeaders?: Record<string, string>
     held?: HeldCredentials
   },
   endpoints: ProviderEndpoints,
@@ -119,19 +127,56 @@ export function holdCredentials(
 ): { headers: Record<string, string>; held: HeldCredentials | undefined } {
   const origins = keyOriginsOf(own.endpoints)
   const keyOrigins = own.held?.keyOrigins ?? origins
-  const sets = [{ values: own.headers, origins }, own.held?.headers].filter(
-    (set) => set !== undefined && Object.keys(set.values).length > 0,
-  )
-  const used = sets.find((set) => mayGoTo(set!.origins, endpoints, preset, known))
-  const headers = sets.find((set) => set !== used)
+  // Headers apply to the entire provider. A matching protocol must never authorize
+  // another origin among the other endpoints.
+  const current = { values: own.headers, origins, byProtocol: protocolOrigins(own.endpoints) }
+  const next = protocolOrigins(endpoints)
+  const sets = [...(own.held?.headers ?? [])]
+  if (Object.keys(current.values).length > 0) sets.unshift(current)
+  const headers: HeldHeaders[] = []
+  let used: HeldHeaders | undefined
+  for (const set of sets) {
+    if (!mayGoTo(set.origins, endpoints, preset, known)) {
+      headers.push(set)
+      continue
+    }
+    if (!set.byProtocol) {
+      if (used) headers.push(set)
+      else used = set
+      continue
+    }
+    // The first match supplies the shared headers. Keep the other protocols for later
+    // and retire older copies of any origin and protocol now in use.
+    const remaining = { ...set.byProtocol }
+    for (const protocol of PROVIDER_PROTOCOLS) {
+      const from = remaining[protocol]
+      const to = next[protocol]
+      if (from && to && allowedOrigins([from], preset, known).includes(to)) {
+        used ??= set
+        delete remaining[protocol]
+      }
+    }
+    if (Object.keys(remaining).length) headers.push({ ...set, byProtocol: remaining })
+  }
   const held: HeldCredentials = {
     ...(mayGoTo(keyOrigins, endpoints, preset, known) ? {} : { keyOrigins }),
-    ...(headers ? { headers } : {}),
+    ...(headers.length ? { headers } : {}),
   }
   return {
-    headers: used?.values ?? {},
+    headers: used === current ? (own.retainedHeaders ?? own.headers) : (used?.values ?? {}),
     held: Object.keys(held).length > 0 ? held : undefined,
   }
+}
+
+function protocolOrigins(endpoints: unknown): ProviderEndpoints {
+  const origins: ProviderEndpoints = {}
+  if (!isRecord(endpoints)) return origins
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const url = endpoints[protocol]
+    const origin = typeof url === 'string' && URL.parse(url)?.origin
+    if (origin && origin !== 'null') origins[protocol] = origin
+  }
+  return origins
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -142,22 +187,25 @@ export const textsOf = (value: unknown): string[] =>
 
 export function parseHeldCredentials(raw: unknown): HeldCredentials | undefined {
   if (!isRecord(raw)) return undefined
-  const { keyOrigins, headers } = raw
+  const { keyOrigins } = raw
+  const sets = Array.isArray(raw.headers) ? raw.headers : [raw.headers]
+  const headers: HeldHeaders[] = []
+  for (const set of sets) {
+    if (!isRecord(set) || !isRecord(set.values)) continue
+    headers.push({
+      values: Object.fromEntries(
+        Object.entries(set.values).filter(
+          (entry): entry is [string, string] => typeof entry[1] === 'string',
+        ),
+      ),
+      origins: textsOf(set.origins),
+      ...(set.byProtocol === undefined ? {} : { byProtocol: protocolOrigins(set.byProtocol) }),
+    })
+  }
   const held: HeldCredentials = {
     // Present but damaged, it still says that the key is for other addresses.
     ...(keyOrigins === undefined ? {} : { keyOrigins: textsOf(keyOrigins) }),
-    ...(isRecord(headers) && isRecord(headers.values)
-      ? {
-          headers: {
-            values: Object.fromEntries(
-              Object.entries(headers.values).filter(
-                (entry): entry is [string, string] => typeof entry[1] === 'string',
-              ),
-            ),
-            origins: textsOf(headers.origins),
-          },
-        }
-      : {}),
+    ...(headers.length ? { headers } : {}),
   }
   return Object.keys(held).length > 0 ? held : undefined
 }

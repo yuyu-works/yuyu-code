@@ -1,11 +1,12 @@
 import AuthenticationServices
-import YuyuKit
 import SwiftUI
 import UserNotifications
+import YuyuKit
 
 /// The pages under You, each a route so You, Search and a gallery reach them the same way.
 enum YouPage: Hashable {
-  case account, name, notifications, lock, input, appearance, appIcon, storage, connection, help, whatsNew, about,
+  case account, name, notifications, lock, input, voice, appearance, appIcon, storage, connection, help, whatsNew,
+    about,
     acknowledgements
 
   @MainActor @ViewBuilder var view: some View {
@@ -15,6 +16,7 @@ enum YouPage: Hashable {
     case .notifications: YouNotificationsView()
     case .lock: LockView()
     case .input: InputSettingsView()
+    case .voice: VoiceSettingsView()
     case .appearance: AppearanceView()
     case .appIcon: AppIconView()
     case .storage: StorageView()
@@ -37,6 +39,7 @@ struct YouView: View {
   @Environment(\.webAuthenticationSession) private var webAuthenticationSession
   @AppStorage(AppLock.unlockKey) private var faceID = false
   @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
+  @AppStorage(VoiceInputPreferences.engineKey) private var voiceEngineRaw = VoiceInputEngine.system.rawValue
   @AppStorage("appearance") private var appearance = Appearance.system
   @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
   @State private var icon = AppIconChoice.current
@@ -166,6 +169,22 @@ struct YouView: View {
             Text(runningSendMode.name)
           } label: {
             Label("Input", image: .keyboard)
+          }
+        }
+        routeRow(.you(.voice)) {
+          LabeledContent {
+            Text(
+              (VoiceInputEngine(rawValue: voiceEngineRaw) ?? .system) == .volcengine
+                ? LocalizedStringKey("Volcengine")
+                : LocalizedStringKey("System"),
+              tableName: "Yuyu"
+            )
+          } label: {
+            Label {
+              Text("Voice input", tableName: "Yuyu")
+            } icon: {
+              Image(icon: .mic)
+            }
           }
         }
         routeRow(.you(.appearance)) {

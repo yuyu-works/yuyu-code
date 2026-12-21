@@ -77,6 +77,7 @@ import { AgentStateLine } from '@renderer/features/agents/agent-state'
 import { programCopy } from '@renderer/features/agents/harness-problem'
 import {
   readiness,
+  hasCodexSignIn,
   usesModelProviders,
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
@@ -101,7 +102,7 @@ import {
   clearAgentCredentials,
   signInAgent,
   usePlanReadings,
-  useSignInPage,
+  useStartedSignIn,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
 import {
@@ -1599,7 +1600,7 @@ function AgentEnvKeyRow({
 
 function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
-  const { t } = useTranslation(['settings', 'common'])
+  const { t } = useTranslation(['settings', 'common', 'session'])
   const [act, busy, error] = useAction()
   const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
     hostId,
@@ -1629,7 +1630,11 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const modelProviderMode = status.modelProviders !== undefined
   // A DeepSeek account is billed by use like an API key, with no plan limits.
   const dshAccount = status.harnessId === 'deepseek' && status.account?.kind === 'account'
-  const terminalSignIn = status.authMethods.find((m) => m.type === 'terminal' && m.command)
+  const codex = hasCodexSignIn(status)
+  const [signInFor, setSignInFor] = useState<AgentId | null>(null)
+  const terminalSignIn = codex
+    ? undefined
+    : status.authMethods.find((m) => m.type === 'terminal' && m.command)
   // Only what the agent reported: the group goes when none of its rows has anything to show.
   const accountLabel = status.account?.kind === 'none' ? '' : (status.account?.label ?? '')
   const hasAccountRows =
@@ -1640,7 +1645,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
     status.authMethods.some((m) => m.type === 'env' && (m.envVars?.length ?? 0) > 0) ||
     (!!terminalSignIn && hostId === null) ||
     (status.canLogout && status.signIn === 'signed-in')
-  const signInPage = useSignInPage(hostId, status.id)
+  const started = useStartedSignIn(hostId, status.id)
+  const choosingCodex = codex && (signInFor === status.id || !!started)
 
   const actions = (
     <>
@@ -1693,13 +1699,13 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
         )}
         {(!officialDisabled || accountExpanded) &&
           !providerMode &&
-          r.kind === 'sign-in' &&
+          (r.kind === 'sign-in' || choosingCodex) &&
           (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
             <div>
               <SignInNotice
                 status={status}
                 busy={busy}
-                page={signInPage}
+                started={started}
                 remote={isWeb || hostId !== null}
                 credentialsCleared={credentialsClearedFor === status.id}
                 optional={
@@ -1715,7 +1721,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 onAuthenticate={(methodId) =>
                   act(async () => {
                     setCredentialsClearedFor(null)
-                    await signInAgent(hostId, status.id, methodId)
+                    if (await signInAgent(hostId, status.id, methodId)) setSignInFor(null)
                   })
                 }
                 {...(status.canClearCredentials && {
@@ -1909,7 +1915,9 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                                     ? 'agents.antigravity.signInHintFile'
                                     : 'agents.antigravity.signInHintKeychain',
                                 )
-                              : t('agents.signInRowHint')
+                              : codex
+                                ? t('session:signIn.codex.accountHint')
+                                : t('agents.signInRowHint')
                           }
                         />
                       }
@@ -1937,6 +1945,15 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                             status.signIn === 'signed-in'
                               ? 'agents.antigravity.switchAccountButton'
                               : 'agents.antigravity.signInButton',
+                          )}
+                        </SetButton>
+                      ) : codex ? (
+                        <SetButton
+                          disabled={busy || status.disabled}
+                          onClick={() => setSignInFor(choosingCodex ? null : status.id)}
+                        >
+                          {t(
+                            choosingCodex ? 'common:actions.cancel' : 'session:signIn.codex.again',
                           )}
                         </SetButton>
                       ) : (

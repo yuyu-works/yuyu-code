@@ -7,6 +7,7 @@
 import { create } from 'zustand'
 import {
   avcCodecFromConfig,
+  isRemoteDesktopErrorReason,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopKeyTracker,
@@ -56,6 +57,8 @@ export interface RemoteDesktopSessionSnapshot {
   phase: RemoteDesktopSessionPhase
   attached: boolean
   routeKind: RemoteDesktopRouteKind | null
+  nodeName?: string
+  relayConsent?: { nodeName: string; answer(allow: boolean): void }
   viewerId: string | null
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
@@ -89,6 +92,7 @@ export interface RemoteDesktopActivityEntry {
   hostId: string | null
   hostName: string
   routeKind: RemoteDesktopRouteKind | null
+  nodeName?: string
   startedAt: number
   endedAt: number | null
   status: 'live' | 'paused' | 'closed'
@@ -162,6 +166,7 @@ export interface RemoteDesktopSessionsState {
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
 const RTT_PING_INTERVAL_MS = 2_000
 const CONNECT_TIMEOUT_MS = 30_000
+const FIRST_FRAME_TIMEOUT_MS = 15_000
 const P2P_AUTO_RECONNECT_DELAYS_MS = [1_500, 3_000, 6_000] as const
 const MAX_RECENT_ACTIVITY = 12
 
@@ -283,6 +288,7 @@ function upsertActivity(
           hostId: entry.hostId,
           hostName: entry.hostName,
           routeKind: entry.snapshot.routeKind,
+          nodeName: entry.snapshot.nodeName,
           startedAt: entry.snapshot.connectedAt ?? now,
           endedAt: status === 'closed' ? now : null,
           status,
@@ -482,7 +488,8 @@ function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
       viewerId: null,
       viewerError: {
         code: 'timeout',
-        message: 'Connection timed out',
+        errorReason: 'connect_timeout',
+        message: '',
       },
       phase: 'error',
       pausedAt: null,
@@ -500,7 +507,33 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
     if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
     if (!entry.documentHidden) requestFreshKeyframe(entry)
   }
-  entry.watchdogTimers = [setTimeout(trigger, 1_500), setTimeout(trigger, 4_000)]
+  const timeout = (): void => {
+    if (entry.connectEpoch !== epoch) return
+    if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
+    if (!entry.snapshot.attached || entry.documentHidden) return
+    // The keyframe requests brought no picture: end with a reason rather than spin forever.
+    entry.connectEpoch += 1
+    teardownTransport(entry, true)
+    commitSnapshot(entry, {
+      viewerId: null,
+      viewerError: {
+        code: 'frame_timeout',
+        message: 'No new picture arrived. Try again.',
+      },
+      relayConsent: undefined,
+      phase: 'error',
+      pausedAt: null,
+      pauseExpiresAt: null,
+      fps: 0,
+      bitrateKbps: 0,
+    })
+    if (entry.activityId) upsertActivity(entry, 'closed', 'host_disconnected')
+  }
+  entry.watchdogTimers = [
+    setTimeout(trigger, 1_500),
+    setTimeout(trigger, 4_000),
+    setTimeout(timeout, FIRST_FRAME_TIMEOUT_MS),
+  ]
 }
 
 function recordPacketStats(entry: ManagedSession, bytes: number, isKey: boolean): void {
@@ -759,6 +792,9 @@ function startConnection(
     entry,
     {
       phase: 'connecting',
+      routeKind: null,
+      nodeName: undefined,
+      relayConsent: undefined,
       mode: requestedMode,
       viewerId: null,
       codec: requestedCodec,
@@ -902,7 +938,7 @@ function startConnection(
           connectedAt: transport.now(),
         })
         upsertActivity(entry, 'live')
-        scheduleFirstFrameWatchdog(entry, epoch)
+        if (!entry.documentHidden) scheduleFirstFrameWatchdog(entry, epoch)
         openBuffer.resolve(res.viewerId, applyEvent)
       })
       .catch((err) => {
@@ -918,6 +954,9 @@ function startConnection(
           viewerError: {
             code: (err as { code?: string } | null)?.code ?? 'unavailable',
             message: msg,
+            ...(isRemoteDesktopErrorReason(rawData?.errorReason)
+              ? { errorReason: rawData.errorReason }
+              : {}),
             ...(rawData?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
             ...(typeof rawData?.p2pReason === 'string' ? { p2pReason: rawData.p2pReason } : {}),
           },
@@ -1032,19 +1071,43 @@ function startConnection(
     entry.binaryUnsub = binary.onMessage((inbound) => {
       if (entry.connectEpoch !== epoch) return
       switch (inbound.type) {
+        case 'rd-consent': {
+          if (!entry.snapshot.attached || !binary.answerConsent) {
+            disconnectRemoteDesktopSession(entry.hostId)
+            return
+          }
+          clearConnectTimer(entry)
+          const relayConsent = {
+            nodeName: inbound.nodeName,
+            answer(allow: boolean) {
+              // A reply belongs to the open that asked, even if the user has since retried.
+              if (entry.connectEpoch !== epoch || entry.snapshot.relayConsent !== relayConsent)
+                return
+              commitSnapshot(entry, { relayConsent: undefined })
+              scheduleConnectTimeout(entry, epoch)
+              binary.answerConsent?.(allow)
+            },
+          }
+          commitSnapshot(entry, { phase: 'connecting', relayConsent })
+          break
+        }
         case 'phase':
-          if (inbound.routeKind) commitSnapshot(entry, { routeKind: inbound.routeKind })
+          if (inbound.routeKind && (inbound.routeKind !== 'rd-relay' || inbound.phase === 'live')) {
+            commitSnapshot(entry, { routeKind: inbound.routeKind })
+          }
           if (inbound.phase === 'live') {
             clearConnectTimer(entry)
             entry.p2pRetryCount = 0
             commitSnapshot(entry, {
               phase: entry.snapshot.attached ? 'live' : 'paused',
+              nodeName: inbound.routeKind === 'rd-relay' ? inbound.nodeName : undefined,
+              relayConsent: undefined,
               connectedAt: entry.snapshot.connectedAt ?? transport.now(),
             })
             upsertActivity(entry, entry.snapshot.attached ? 'live' : 'paused')
             if (entry.snapshot.attached) {
               startPingLoop(entry)
-              scheduleFirstFrameWatchdog(entry, epoch)
+              if (!entry.documentHidden) scheduleFirstFrameWatchdog(entry, epoch)
             } else {
               sendPause(entry, true)
             }
@@ -1053,6 +1116,7 @@ function startConnection(
               phase: entry.snapshot.phase === 'reconnecting-p2p' ? 'reconnecting-p2p' : 'p2p',
             })
           } else {
+            if (inbound.routeKind === 'rd-relay') scheduleConnectTimeout(entry, epoch)
             commitSnapshot(entry, { phase: 'connecting' })
           }
           break
@@ -1072,13 +1136,17 @@ function startConnection(
           startLegacyRpc(inbound.routeKind)
           break
         case 'error':
+          entry.connectEpoch += 1
           teardownTransport(entry, false)
           commitSnapshot(entry, {
+            viewerId: null,
             viewerError: inbound.error,
+            relayConsent: undefined,
             phase: 'error',
             pausedAt: null,
             pauseExpiresAt: null,
           })
+          if (entry.activityId) upsertActivity(entry, 'closed', 'host_disconnected')
           break
         case 'closed': {
           entry.keyTracker.clear()
@@ -1122,7 +1190,8 @@ function startConnection(
               viewerId: null,
               viewerError: {
                 code: 'restricted',
-                message: 'ICE P2P failed',
+                errorReason: 'ice_failed',
+                message: '',
                 officialRelayRestricted: true,
                 p2pReason: 'ice_failed',
               },
@@ -1135,6 +1204,7 @@ function startConnection(
           commitSnapshot(entry, {
             viewerId: null,
             closedReason: reason,
+            relayConsent: undefined,
             phase: 'closed',
             pausedAt: null,
             pauseExpiresAt: null,
@@ -1239,7 +1309,9 @@ export function attachRemoteDesktopViewer(
     sendPause(entry, false)
     requestFreshKeyframe(entry, true)
     startPingLoop(entry)
-    scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    if (!entry.snapshot.hasFirstFrame && !entry.documentHidden) {
+      scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    }
     return
   }
 
@@ -1328,6 +1400,7 @@ export function disconnectRemoteDesktopSession(
   commitSnapshot(entry, {
     viewerId: null,
     phase: 'closed',
+    relayConsent: undefined,
     closedReason: reason,
     pausedAt: null,
     pauseExpiresAt: null,
@@ -1401,9 +1474,18 @@ export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: bo
   if (!entry) return
   entry.documentHidden = hidden
   if (!entry.snapshot.attached || entry.snapshot.phase !== 'live') return
-  if (hidden) releaseEntryInputs(entry)
+  if (hidden) {
+    releaseEntryInputs(entry)
+    clearWatchdogs(entry)
+  }
   sendPause(entry, hidden)
-  if (!hidden) requestFreshKeyframe(entry)
+  if (!hidden) {
+    requestFreshKeyframe(entry)
+    // A hidden page pauses the watchdog; re-arm it on return if no picture has arrived yet.
+    if (!entry.snapshot.hasFirstFrame) {
+      scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+    }
+  }
 }
 
 export function sendRemoteDesktopInput(

@@ -65,6 +65,8 @@ export interface PermissionRequest {
   nonBlocking?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
+  /** A TRAE edit failed the live access check. Do not use a cached tier to answer it. */
+  requireTraeApproval?: true
 }
 
 /** `note` is set only for an option that takes one, and only when the user wrote something. */
@@ -95,7 +97,7 @@ export interface SessionTarget {
   context(): MapperContext
   /** Re-evaluate the current segment, since a background report can resume a live turn. */
   isOwnerDirect?(): boolean
-  /** Only agy may honor an owner's delegated Full access for this segment. */
+  /** Verified owner delegation for this segment. Each ACP adapter must also check its live mode. */
   isOwnerDelegatedFullAccess?(): boolean
   apply(output: MapperOutput): void
   /** Resolves with the user's answer; rejects with `signal.reason` once the agent withdraws it. */
@@ -198,8 +200,10 @@ export interface AuthMethodInfo {
 
 /** The client a sign-in runs for: where a page the agent hands over opens, and its Cancel. */
 export interface SignInClient {
+  /** Present only for the lifetime of a browser login on the initiating port. */
+  onBrowserCallback?(submit: (callbackUrl: string) => Promise<boolean>): void
   /** Opens the agent's sign-in page on the client that asked, a web address only. */
-  openLink(url: string): void
+  openLink(url: string, deviceCode?: string): void
   signal: AbortSignal
 }
 

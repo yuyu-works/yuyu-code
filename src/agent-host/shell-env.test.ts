@@ -1,14 +1,17 @@
 // Unit tests for shell-env proxy resolution: global proxy, per-agent follow/direct/custom overrides,
 // case-insensitive stripping, Windows single-case writes, and loopback NO_PROXY guarantees (#3108).
 
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { AgentProxySettings, ProxySettings } from '@shared/settings'
 import { KIRO } from './agents/kiro'
 import { TRAE } from './agents/trae'
 import { configFolders } from './catalog'
 import type { Env } from './find-command'
+import { defaultReadNpmGlobalPrefix } from './posix-toolchain-path'
 import {
   applyAgentProxy,
   applyConfigFolder,
@@ -495,6 +498,96 @@ describe('EnvironmentService added agents with folder-made variables', () => {
     expect(env.TRAECLI_HOME).toBe('D:\\trae~work\\cli')
     expect(env.traecli_home).toBeUndefined()
   })
+})
+
+// yuyu: exercise actual shims without running any of the user's tools or shell profiles.
+describe.skipIf(process.platform === 'win32')('POSIX toolchain probes', () => {
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'toolchain-'))
+  })
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('keeps Volta recursion state out of npm and node probes', async () => {
+    vi.stubEnv('_VOLTA_TOOL_RECURSION', '1')
+    const env = { PATH: dir, _VOLTA_TOOL_RECURSION: process.env._VOLTA_TOOL_RECURSION }
+    const npm = path.join(dir, 'npm')
+    // A second invocation always stops, even if the probe passes the marker through.
+    await writeFile(
+      path.join(dir, 'shim'),
+      `#!/bin/sh
+if [ "$1" = again ]; then echo recursive; exit 0; fi
+if [ "\${_VOLTA_TOOL_RECURSION+x}" ]; then "$0" again; exit $?; fi
+case "$*" in
+  "prefix -g") echo /global ;;
+  --version) echo v24.0.0 ;;
+esac
+`,
+      { mode: 0o755 },
+    )
+    await symlink('shim', npm)
+    await symlink('shim', path.join(dir, 'node'))
+    const prefix = await defaultReadNpmGlobalPrefix(npm, env)
+    const node = await probeNode(env, process.platform)
+    expect([prefix, node.nodeVersion]).toEqual(['/global', 'v24.0.0'])
+    expect(env._VOLTA_TOOL_RECURSION).toBe('1')
+  })
+
+  it('cleans the login shell input and the environment it returns for agents', async () => {
+    const shell = path.join(dir, 'shell')
+    await writeFile(
+      shell,
+      `#!/bin/sh
+[ -z "\${_VOLTA_TOOL_RECURSION+x}" ] || exit 1
+export _VOLTA_TOOL_RECURSION=1
+exec /bin/sh -c "$4"
+`,
+      { mode: 0o755 },
+    )
+    const service = new EnvironmentService({
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { SHELL: shell, PATH: dir, HOME: dir, VOLTA_HOME: dir, _VOLTA_TOOL_RECURSION: '1' },
+      readNpmGlobalPrefix: null,
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+    const pending = service.agentEnv()
+    await service.ready()
+    expect(service.info().source).toBe('login-shell')
+    for (const env of [pending, service.agentEnv()]) {
+      expect(env).not.toHaveProperty('_VOLTA_TOOL_RECURSION')
+      expect(env.VOLTA_HOME).toBe(dir)
+    }
+  })
+
+  it('discards a prefix if the probe exceeds its output limit', async () => {
+    const npm = path.join(dir, 'npm')
+    await writeFile(npm, "#!/bin/sh\necho /incomplete\nprintf '%65537s' x\n", { mode: 0o755 })
+    expect(await defaultReadNpmGlobalPrefix(npm, { PATH: dir })).toBeNull()
+  })
+
+  it('stops a grandchild when the npm prefix probe times out', async () => {
+    const npm = path.join(dir, 'npm')
+    // Close the pipes so a surviving process cannot hold up the assertion. Bound its own
+    // lifetime as well, even if the probe fails to stop it.
+    await writeFile(
+      npm,
+      `#!/bin/sh
+(trap '' TERM; exec /bin/sleep 10) >/dev/null 2>&1 &
+echo "$!" > "$0.pid"
+echo /incomplete
+wait
+`,
+      { mode: 0o755 },
+    )
+    expect(await defaultReadNpmGlobalPrefix(npm, { PATH: dir })).toBeNull()
+    const pid = Number(await readFile(npm + '.pid', 'utf8'))
+    expect(pid).toBeGreaterThan(1)
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/))
+  }, 8_000)
 })
 
 describe('a node that cannot be started', () => {

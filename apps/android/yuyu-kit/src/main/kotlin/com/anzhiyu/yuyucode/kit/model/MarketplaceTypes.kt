@@ -962,6 +962,33 @@ data class MarketConnectionChange(
 /** 上架可见性复用 [MarketPublishEntry.Visibility]。 */
 typealias ListingVisibility = MarketPublishEntry.Visibility
 
+/**
+ * Visibility options accepted by desktop `market.publishFolder` (`public` / `private`).
+ *
+ * Unlike [ListingVisibility] (which also includes `unlisted` for post-publish updates via
+ * `market.updateListing`), desktop rejects `unlisted` in `market.publishFolder`.
+ */
+enum class PublishVisibility(val rawValue: String) {
+    EVERYONE("public"),
+    ONLY_ME("private");
+
+    fun toListingVisibility(): ListingVisibility = when (this) {
+        EVERYONE -> ListingVisibility.EVERYONE
+        ONLY_ME -> ListingVisibility.ONLY_ME
+    }
+
+    companion object {
+        /**
+         * Normalizes a [ListingVisibility] from `market.checkFolder` into a value accepted by
+         * `market.publishFolder` (`private` stays private; anything else defaults to `public`).
+         */
+        fun fromListingVisibility(visibility: ListingVisibility?): PublishVisibility = when (visibility) {
+            ListingVisibility.ONLY_ME -> ONLY_ME
+            ListingVisibility.EVERYONE, ListingVisibility.UNLISTED, null -> EVERYONE
+        }
+    }
+}
+
 /** Kettu Marketplace 条目本地安装 ID 工具。 */
 object CommunityIds {
     private const val PREFIX = "kettu:"
@@ -2487,7 +2514,8 @@ data class PluginDenialEntry(
     val after: String? = null,
 )
 
-/** 用户在输入框通过 `@` 选中的插件提及项。 */
+/** Plugin `@` mention reference selected in the composer. */
+@Serializable
 data class PluginMentionRef(
     val pluginId: String,
     val source: String,

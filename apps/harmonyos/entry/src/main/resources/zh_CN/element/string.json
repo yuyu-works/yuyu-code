@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "鱼鱼 Code 鸿蒙原生移动客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "鱼鱼 Code 主应用入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "鱼鱼 Code"
+    },
+    {
+      "name": "camera_permission_reason",
+      "value": "用于扫描电脑端鱼鱼 Code 显示的设备配对二维码"
+    }
+  ]
+}

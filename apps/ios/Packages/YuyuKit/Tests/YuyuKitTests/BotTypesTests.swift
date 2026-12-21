@@ -208,7 +208,7 @@ import Testing
     #expect(bot.binding(for: "plugin:kettu-telegram:bot")?.enabled == true)
     #expect(bot.binding(for: "plugin:kettu-telegram:bot")?.replyMode == "summary")
     #expect(bot.binding(for: "plugin:kettu-github:issues")?.scope == ["KettuAI/kettu", "KettuAI/ios"])
-    if case .preset(let preset, let palette) = bot.avatar {
+    if case .preset(let preset, let palette, _, _) = bot.avatar {
       #expect(preset == .architect)
       #expect(preset.animalName == "fox")
       #expect(preset.assetName == "BotAvatar-fox")
@@ -269,6 +269,191 @@ import Testing
       #expect(preset.assetName == "BotAvatar-\(animal)")
     }
     #expect(BotAvatarPreset.allPresets.count == 12)
+  }
+
+  @Test func keepsAvatarSetAndOutfitThroughASave() throws {
+    func saved(_ json: String) throws -> [String: Any] {
+      let avatar = try JSONDecoder().decode(BotAvatar.self, from: Data(json.utf8))
+      let data = try JSONEncoder().encode(avatar)
+      return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    let plush = try saved(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"glasses"}"#)
+    #expect(plush["set"] as? String == "blob")
+    #expect(plush["outfit"] as? String == "glasses")
+    // A set or outfit only a newer app draws goes back as it came.
+    let newer = try saved(#"{"kind":"preset","preset":"fox","palette":"fox","set":"robot","outfit":"cape"}"#)
+    #expect(newer["set"] as? String == "robot")
+    #expect(newer["outfit"] as? String == "cape")
+    // Saved before sets: none is added, so the host keeps the look it stores.
+    let before = try saved(#"{"kind":"preset","preset":"owl","palette":"indigo"}"#)
+    #expect(before["set"] == nil)
+    #expect(before["outfit"] == nil)
+    // One that is not an id is dropped, not the whole avatar.
+    let odd = try saved(#"{"kind":"preset","preset":"fox","palette":"fox","set":42,"outfit":"<b>"}"#)
+    #expect(odd["preset"] as? String == "fox")
+    #expect(odd["set"] == nil)
+    #expect(odd["outfit"] == nil)
+  }
+
+  @Test func drawsAnUnknownSetAsAMonsterAndPlushWearingNothing() throws {
+    func look(_ json: String) throws -> (BotAvatarSet, BotAvatarOutfit) {
+      let avatar = try JSONDecoder().decode(BotAvatar.self, from: Data(json.utf8))
+      return (avatar.drawnSet, avatar.drawnOutfit)
+    }
+    #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo"}"#) == (.geo, .none))
+    #expect(try look(#"{"kind":"preset","preset":"owl","palette":"indigo","outfit":"crown"}"#) == (.geo, .crown))
+    #expect(
+      try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"blob","outfit":"crown"}"#) == (.blob, .none))
+    #expect(
+      try look(#"{"kind":"preset","preset":"owl","palette":"indigo","set":"robot","outfit":"cape"}"#) == (.geo, .none))
+    #expect(try look(#"{"kind":"monogram","text":"PR","palette":"indigo"}"#) == (.geo, .none))
+  }
+
+  private struct StringCatalog: Decodable {
+    struct Entry: Decodable {
+      struct Localization: Decodable {
+        struct Unit: Decodable { let value: String }
+        let stringUnit: Unit?
+      }
+      let localizations: [String: Localization]?
+    }
+    let strings: [String: Entry]
+
+    func value(for key: String, lang: String) -> String? {
+      strings[key]?.localizations?[lang]?.stringUnit?.value
+    }
+  }
+
+  @Test func avatarPickerLabelsMatchDesktopCatalogInBothLanguages() throws {
+    // Packages/YuyuKit/Tests/YuyuKitTests/BotTypesTests.swift -> apps/ios and repo root.
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let repoRoot = iosRoot.deletingLastPathComponent().deletingLastPathComponent()
+
+    struct BotsLocale: Decodable {
+      struct Avatar: Decodable {
+        let paletteLabel: String
+        let palettes: [String: String]
+      }
+      let avatar: Avatar
+    }
+    struct YuyuLocale: Decodable {
+      struct Avatar: Decodable {
+        let set: String
+        let sets: [String: String]
+        let outfit: String
+        let outfits: [String: String]
+        let plush: [String: String]
+      }
+      let avatar: Avatar
+    }
+
+    let decoder = JSONDecoder()
+    let catalog = try decoder.decode(
+      StringCatalog.self,
+      from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings")))
+    let enBots = try decoder.decode(
+      BotsLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/en/bots.json"))
+    ).avatar
+    let zhBots = try decoder.decode(
+      BotsLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/zh-CN/bots.json"))
+    ).avatar
+    let enYuyu = try decoder.decode(
+      YuyuLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/en/yuyu.json"))
+    ).avatar
+    let zhYuyu = try decoder.decode(
+      YuyuLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/zh-CN/yuyu.json"))
+    ).avatar
+
+    func value(_ key: String, lang: String) throws -> String {
+      try #require(catalog.value(for: key, lang: lang), "Missing \(lang) label for \(key)")
+    }
+
+    #expect(try value(BotAvatarPalette.groupLabelKey, lang: "en") == enBots.paletteLabel)
+    #expect(try value(BotAvatarPalette.groupLabelKey, lang: "zh-Hans") == zhBots.paletteLabel)
+
+    var enPalettes: Set<String> = []
+    var zhPalettes: Set<String> = []
+    for palette in BotAvatarPalette.allCases {
+      let en = try value(palette.labelKey, lang: "en")
+      let zh = try value(palette.labelKey, lang: "zh-Hans")
+      #expect(en == enBots.palettes[palette.rawValue])
+      #expect(zh == zhBots.palettes[palette.rawValue])
+      #expect(en != palette.rawValue)
+      #expect(zh != palette.rawValue)
+      enPalettes.insert(en)
+      zhPalettes.insert(zh)
+    }
+    #expect(enPalettes.count == BotAvatarPalette.allCases.count)
+    #expect(zhPalettes.count == BotAvatarPalette.allCases.count)
+
+    #expect(try value(BotAvatarSet.groupLabelKey, lang: "en") == enYuyu.set)
+    #expect(try value(BotAvatarSet.groupLabelKey, lang: "zh-Hans") == zhYuyu.set)
+    for set in BotAvatarSet.allCases {
+      #expect(try value(set.labelKey, lang: "en") == enYuyu.sets[set.rawValue])
+      #expect(try value(set.labelKey, lang: "zh-Hans") == zhYuyu.sets[set.rawValue])
+    }
+
+    #expect(try value(BotAvatarOutfit.groupLabelKey, lang: "en") == enYuyu.outfit)
+    #expect(try value(BotAvatarOutfit.groupLabelKey, lang: "zh-Hans") == zhYuyu.outfit)
+    for outfit in BotAvatarOutfit.allCases {
+      #expect(try value(outfit.labelKey, lang: "en") == enYuyu.outfits[outfit.rawValue])
+      #expect(try value(outfit.labelKey, lang: "zh-Hans") == zhYuyu.outfits[outfit.rawValue])
+    }
+
+    for preset in BotAvatarPreset.allPresets {
+      #expect(try !value(preset.labelKey(in: .geo), lang: "en").isEmpty)
+      #expect(try !value(preset.labelKey(in: .geo), lang: "zh-Hans").isEmpty)
+      #expect(try value(preset.labelKey(in: .blob), lang: "en") == enYuyu.plush[preset.rawValue])
+      #expect(try value(preset.labelKey(in: .blob), lang: "zh-Hans") == zhYuyu.plush[preset.rawValue])
+    }
+  }
+
+  @Test func stringCatalogDecodesEntriesWithVariationsOrWithoutLocalizations() throws {
+    let json = #"""
+      {
+        "sourceLanguage": "en",
+        "strings": {
+          "bot.avatar.palettes.fox": {
+            "extractionState": "manual",
+            "localizations": {
+              "en": { "stringUnit": { "state": "translated", "value": "Tangerine" } },
+              "zh-Hans": { "stringUnit": { "state": "translated", "value": "柑橘橙" } }
+            }
+          },
+          "untranslated.key": {
+            "extractionState": "manual"
+          },
+          "plural.chats": {
+            "extractionState": "manual",
+            "localizations": {
+              "en": {
+                "variations": {
+                  "plural": {
+                    "one": { "stringUnit": { "state": "translated", "value": "%lld chat" } },
+                    "other": { "stringUnit": { "state": "translated", "value": "%lld chats" } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "version": "1.0"
+      }
+      """#
+    let catalog = try JSONDecoder().decode(StringCatalog.self, from: Data(json.utf8))
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "en") == "Tangerine")
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "zh-Hans") == "柑橘橙")
+    #expect(catalog.value(for: "untranslated.key", lang: "en") == nil)
+    #expect(catalog.value(for: "plural.chats", lang: "en") == nil)
   }
 
   @Test func requestSourceBadgeFallsBackToChannelTitle() {

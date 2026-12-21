@@ -23,6 +23,7 @@ import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
+import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
@@ -31,6 +32,8 @@ import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
+import type { ComputerLiveReason } from './remote/computer-live'
+import type { ComputerLiveBinding } from './remote/computer-live-port'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
@@ -84,6 +87,7 @@ import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResu
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateResumeSession } from './update-resume'
+import type { HeldProviderQueries } from './yuyu/key-origins'
 
 export type { ReportBuildResult }
 
@@ -186,6 +190,9 @@ export type MainToHost =
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
+  // Transfer list: a private viewer connection followed by the main process input gate.
+  | { type: 'host:computer-live'; binding: ComputerLiveBinding }
+  | { type: 'host:revoke-computer-live'; reason: ComputerLiveReason }
   | { type: 'host:settings'; settings: HostSettings }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
@@ -206,6 +213,7 @@ export type MainToHost =
       backupKey?: string
       // 模型服务商 API Key 映射（按服务商 ID 索引），仅驻留 agent-host 内存。
       providerKeys?: Record<string, string>
+      providerQueries?: Record<string, HeldProviderQueries>
       // 为 true 表示密钥保存在仅本人可读的明文文件中（如 daemon 模式）。
       providerKeysPlainText?: boolean
     }
@@ -352,6 +360,7 @@ export type MainToHost =
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
   // Tells the agent host whether live activity snapshots (`host:live-activity`) are consumed.
   | { type: 'host:live-activity-enabled'; enabled: boolean }
+  | { type: 'plugin-media-result'; id: string; image: ProcessedImage | null }
   // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
   | {
       type: 'decision-render-result'
@@ -788,7 +797,7 @@ export type HostToMain =
       type: 'host:provider-key'
       callId: number
       providerId: string
-      value: string | null
+      value: string | null | { heldQueries: HeldProviderQueries } | { removeProvider: true }
     }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
@@ -812,6 +821,8 @@ export type HostToMain =
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.
   | { type: 'host:ssh-probe-results'; results: SshTestResult[] }
+  | { type: 'host:plugin-media-parse'; id: string; bytes: Uint8Array }
+  | { type: 'host:plugin-media-cancel'; id: string }
   // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.
   | {
       type: 'host:decision-render'
@@ -1560,6 +1571,7 @@ export type RemoteHostToMain =
   | { type: 'remote-host:status'; status: RemoteHostStatus }
   // A port to the agent host for a device's session; answered by remote-host:port.
   | { type: 'remote-host:open-port'; requestId: number; device: PortDevice }
+  | { type: 'remote-host:open-computer-live'; requestId: number; binding: ComputerLiveBinding }
   // A port to the terminal host for a device's terminals; answered by remote-host:port in the
   // desktop app and by remote-host:terminal-socket under Node.js.
   | { type: 'remote-host:open-terminal-port'; requestId: number; device: PortDevice }
@@ -1576,6 +1588,8 @@ export type RemoteHostToMain =
   // A binary Data Lane bridge port (`rd/control` or `rd/video`) to main; answered by remote-host:port.
   | {
       type: 'remote-host:open-remote-desktop-lane-port'
+      /** Host-issued binding for a dedicated connection. Never derived from stream metadata. */
+      rdSessionId?: string
       requestId: number
       device: PortDevice
       via: 'direct' | 'p2p' | 'relay'

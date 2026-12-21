@@ -1,0 +1,1623 @@
+import type { X25519KeyPair } from '../crypto/Primitives';
+import { P2P_DATA_FEATURE, P2P_FEATURE, P2pPunchError, PeerOffer } from '../remote-desktop/P2P';
+import type { P2pMessage, PeerSystem } from '../remote-desktop/P2P';
+import { RdControl, RD_RELAY_FEATURE } from '../remote-desktop/RdRelay';
+import type { RdFailure } from '../remote-desktop/RdRelay';
+import { DATA_LANE_FEATURE } from '../remote-desktop/DataLane';
+import type { DataLaneOptions } from '../remote-desktop/ClientDataLane';
+import type { DesktopControlLink, DesktopEvent } from '../remote-desktop/RemoteDesktopClient';
+import { CancelController } from '../transport/Transport';
+import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
+import type { ChannelCompression } from './Channel';
+import { ChannelMessageTooLarge } from './Channel';
+import { HostClosedError, HostConnection, HostUploadError, parseHostAddresses } from './HostConnection';
+import type { HostRoute, LiveHostOptions, PairedHost, PrepareRelayOptions } from './HostConnection';
+import { PathTimes, rankPaths, shouldMove, SLOW_COMPARE_GAP_MS } from './PathTimes';
+import type { PathRef } from './PathTimes';
+import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_URL } from './Relay';
+import type { RelayEndpoint } from './RelayDial';
+import type { EffectiveRelayPolicy } from './RelayRegions';
+import {
+  effectiveHostRelayPreference, ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex, resolveEffectiveRelayPolicy,
+} from './RelayRegions';
+import type { HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, RelayGroup, ResumeRequest } from './ProtocolTypes';
+import { MAX_UPLOAD_BYTES, normalizeHostRelayRoute } from './ProtocolTypes';
+
+export type HostSignal = 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'unreachable';
+
+export interface HostLinkCallbacks {
+  onState(signal: HostSignal, reason?: string): void;
+  onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
+  onReceive(raw: string): void;
+}
+
+export interface DesktopConnection {
+  readonly link: DesktopControlLink;
+  readonly options: DataLaneOptions;
+  dispose(): void;
+}
+
+interface DesktopCall {
+  timer: ReturnType<typeof setTimeout>;
+  resolve(result: DesktopEvent): void;
+  reject(error: Error): void;
+}
+
+interface DesktopBinding {
+  connection: HostConnection;
+  retiring?: boolean;
+  rd?: RdControl;
+  cancel: CancelController;
+  legacy: boolean;
+  legacyViewer?: string;
+  relayId?: string;
+  owner?: RelayEndpoint;
+  calls: Map<number, DesktopCall>;
+  onEvent(event: DesktopEvent): void;
+  onDisconnect(): void;
+}
+
+const LEGACY_DESKTOP_METHODS = [
+  'remoteDesktop.open', 'remoteDesktop.close', 'remoteDesktop.takeOver', 'remoteDesktop.setMode',
+  'remoteDesktop.selectDisplay', 'remoteDesktop.setQuality', 'remoteDesktop.pause', 'remoteDesktop.requestKeyframe',
+  'remoteDesktop.ack', 'remoteDesktop.input', 'remoteDesktop.releaseAll',
+];
+
+function requireOrdinaryMessage(message: DesktopEvent): void {
+  if (typeof message.type === 'string' && message.type.startsWith('rd.')) throw new Error('Reserved desktop control');
+  if (message.type === 'request' && typeof message.method === 'string' && message.method.startsWith('remoteDesktop.')) {
+    throw new Error('Desktop requests require an active viewer binding');
+  }
+}
+
+interface LinkRequest {
+  message: Record<string, unknown>;
+  upload?: Uint8Array;
+  wire: number;
+  sentOn: HostConnection | null;
+  resolve(): void;
+  reject(error: Error): void;
+}
+
+export class HostLink {
+  private readonly dialer: TransportDialer;
+  private readonly options: LiveHostOptions;
+  private readonly callbacks: HostLinkCallbacks;
+  private readonly compression?: ChannelCompression;
+  private readonly peerSystem?: PeerSystem;
+  private peer: PeerOffer | null = null;
+  private desktop?: DesktopBinding;
+  // Keep only the wire IDs. The host may finish opening after the viewer has gone away.
+  private readonly legacyOpens = new Set<number>();
+  private host: PairedHost | null = null;
+  private key: X25519KeyPair | null = null;
+  private connection: HostConnection | null = null;
+  private sending: HostConnection | null = null;
+  private resume: ResumeRequest | undefined;
+  private requests: Map<number, LinkRequest> = new Map();
+  private inFlight: Map<number, number> = new Map();
+  private nextWire: number = 1;
+  private nextUploadStream: number = 1;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private attemptTimer: ReturnType<typeof setTimeout> | undefined;
+  private signalTimer: ReturnType<typeof setTimeout> | undefined;
+  private resumeTimer: ReturnType<typeof setTimeout> | undefined;
+  private resumeExpiresAt: number = 0;
+  private foreground: boolean = true;
+  private desktopLocked = false;
+  private cellularOnly: boolean = false;
+  private stopped: boolean = false;
+  private welcomed: boolean = false;
+  private failures: number = 0;
+  private sentAccount: string | undefined;
+  private refusedAccount: string | undefined;
+  private readonly times: PathTimes = new PathTimes();
+  private candidates: Set<HostConnection> = new Set();
+  private standby: HostConnection | null = null;
+  private moving: boolean = false;
+  private comparing: boolean = false;
+  private joining: boolean = false;
+  private comparePending: boolean = false;
+  private pathGeneration: number = 0;
+  private compareTimer: ReturnType<typeof setTimeout> | undefined;
+  private compareAt: number = 0;
+  private failbackTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastMoveAt: number = 0;
+  private joinTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastComparison: number = 0;
+  private drainingPath: string | undefined;
+  private earlyCompareLink: HostConnection | null = null;
+  private localDisconnect: HostConnection | null = null;
+  signal: HostSignal = 'connecting';
+
+  constructor(dialer: TransportDialer, options: LiveHostOptions, callbacks: HostLinkCallbacks,
+    compression?: ChannelCompression, peerSystem?: PeerSystem) {
+    this.dialer = dialer;
+    this.peerSystem = peerSystem;
+    this.options = options;
+    this.callbacks = callbacks;
+    this.compression = compression;
+  }
+
+  start(host: PairedHost, key: X25519KeyPair): void {
+    this.host = host;
+    this.key = key;
+    this.callbacks.onState(this.signal);
+    this.dial();
+  }
+
+  get carriesBytes(): boolean {
+    return this.welcomed && this.connection?.carriesBytes === true;
+  }
+
+  get terminalAllowed(): boolean {
+    return this.welcomed && this.connection?.terminalAllowed === true;
+  }
+
+  get pushSupported(): boolean {
+    return this.welcomed && this.connection?.pushSupported === true;
+  }
+
+  get accountAttachSupported(): boolean {
+    return this.welcomed && this.connection?.accountAttachSupported === true;
+  }
+
+  get loadSupported(): boolean {
+    return this.welcomed && this.connection?.loadSupported === true;
+  }
+
+  get sessionListDeltaSupported(): boolean {
+    return this.welcomed && this.connection?.sessionListDeltaSupported === true;
+  }
+
+  get welcomeFeatures(): string[] {
+    return this.welcomed && this.connection !== null ? this.connection.welcomeFeatures : [];
+  }
+
+  get isOwnRelay(): boolean {
+    return this.welcomed && this.connection?.isOwnRelay === true;
+  }
+
+  /** A fire-and-forget channel message with no request lifecycle (e.g. `relay.prefer`).
+   * Nothing is retransmitted across reconnects; the caller decides when to resend. */
+  async sendControl(raw: string): Promise<void> {
+    const message = JSON.parse(raw) as Record<string, unknown>;
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host message');
+    requireOrdinaryMessage(message);
+    if (!this.welcomed || this.connection === null || this.moving) throw new Error('offline');
+    await this.connection.send(raw);
+  }
+
+  /** Only the active authenticated control path may negotiate a new data transport. */
+  async openPeerData(signal?: CancelSignal, bypassBackoff = false): Promise<FrameTransport> {
+    const link = this.connection;
+    if (!link || link.failure !== null || !this.welcomed || this.moving || this.stopped || !this.foreground ||
+      this.desktopLocked || signal?.aborted) throw new P2pPunchError('closed');
+    if (!this.peerSystem || !link.welcomeFeatures.includes(P2P_DATA_FEATURE)) throw new P2pPunchError('unsupported');
+    if (!this.peer) {
+      const offer: PeerOffer = new PeerOffer({
+        system: this.peerSystem,
+        send: (message: P2pMessage): Promise<void> => {
+          if (this.connection !== link || this.peer !== offer) throw new P2pPunchError('closed');
+          return this.sendControl(JSON.stringify(message));
+        },
+      });
+      this.peer = offer;
+    }
+    const peer = this.peer;
+    const transport = await peer.openData(signal, bypassBackoff);
+    if (this.peer !== peer || this.connection !== link || signal?.aborted) {
+      transport.close();
+      throw new P2pPunchError('closed');
+    }
+    return transport;
+  }
+
+  /** One viewer per authenticated path. Never let a resumed session inherit its input or pending calls. */
+  desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
+    onDisconnect: () => void): DesktopConnection | undefined {
+    const connection = this.connection;
+    const host = this.host;
+    const key = this.key;
+    if (this.desktop || !host || host.id !== hostId || !key || !connection || connection.failure !== null ||
+      !this.welcomed || this.stopped || this.moving || !this.foreground || this.desktopLocked ||
+      this.belongsElsewhere()) return undefined;
+    const features = connection.welcomeFeatures;
+    const snapshot: PairedHost = {
+      id: host.id, hostKey: host.hostKey, name: host.name, platform: host.platform, version: host.version,
+      route: host.route, addresses: parseHostAddresses(host.addresses), relay: parseHostRelay(host.relay) ?? undefined,
+      lastRelay: host.lastRelay, relayPreference: host.relayPreference,
+    };
+    const relayTargets = this.desktopRelays(snapshot);
+    const own = connection.isOwnRelay ? relayTargets.find(ep => ep.origin === connection.origin) : undefined;
+    const legacy = (connection.isDirect || own !== undefined) && !features.includes(DATA_LANE_FEATURE);
+    const binding: DesktopBinding = {
+      connection, cancel: new CancelController(), calls: new Map(), legacy, onEvent, onDisconnect,
+      relayId: snapshot.relay?.id, owner: legacy ? own : undefined,
+    };
+    const link: DesktopControlLink = {
+      hostId, features, route: connection.isDirect ? 'direct' : own ? 'ownRelay' : 'cloud',
+      request: (method, params) => this.desktopRequest(binding, method, params),
+    };
+    const dialer: TransportDialer = {
+      dialDirect: (address, port, opts) => {
+        if (this.desktop !== binding) return Promise.reject(new Error('offline'));
+        if (!legacy) binding.owner = undefined;
+        return this.dialer.dialDirect(address, port, opts);
+      },
+      dialRelay: (origin, id, token, _drain, pin, opts) => {
+        // Direct and ICE attempts can outlive a host relay update. Recheck before contacting an owner.
+        const target = this.desktopRelays(host).find(ep => ep.origin === origin && ep.pin === (pin ?? null));
+        if (this.desktop !== binding || token !== null || host.relay?.id !== id || !target) {
+          return Promise.reject(new Error('Desktop relay unavailable'));
+        }
+        if (!legacy) binding.owner = target;
+        return this.dialer.dialRelay(origin, id, null, undefined, pin, opts);
+      },
+    };
+    const options: DataLaneOptions = {
+      host: snapshot, deviceKey: key, dialer, compression: this.compression, relayTargets,
+      appVersion: this.options.appVersion, osVersion: this.options.osVersion, cellularOnly: this.cellularOnly,
+      controlFeatures: features, signal: binding.cancel.signal,
+    };
+    const access = this.options.rdAccess;
+    if (access && !legacy) {
+      const account = connection.helloAccount;
+      const check = (): RdFailure | undefined => {
+        if (this.desktop !== binding || this.connection !== connection || binding.retiring || connection.failure ||
+          this.stopped || this.moving || !this.foreground || this.desktopLocked) return 'node-failed';
+        const local = this.options.getAccount ? this.options.getAccount() : this.options.account;
+        if (!local || !/^[!-~]{1,64}$/.test(local) || !access.rdAccountCurrent(local)) return 'signed-out';
+        if (!features.includes(DATA_LANE_FEATURE) || !features.includes(RD_RELAY_FEATURE)) return 'unsupported';
+        if (!host.account) return 'host-signed-out';
+        if (local !== account || host.account !== local) return 'forbidden';
+        if (!host.relay || host.relay.id !== binding.relayId) return 'no-node';
+        if (!access.allowsRdRelay(hostId, host.relay) || this.options.isOfficialRelayAllowed?.() === false) return 'policy';
+        return undefined;
+      };
+      binding.rd = new RdControl(access, account ?? '', check, raw => connection.send(raw));
+      options.rd = binding.rd;
+      dialer.dialRdRelay = (id, grant, opts) => {
+        if (check() || id !== binding.relayId || !this.dialer.dialRdRelay || !access.isRdGrantCurrent(grant)) {
+          return Promise.reject(new Error('Desktop relay unavailable'));
+        }
+        binding.owner = undefined;
+        return this.dialer.dialRdRelay(id, grant, opts);
+      };
+    }
+    if (this.peerSystem) {
+      options.openPeer = async (signal: CancelSignal, bypass: boolean): Promise<FrameTransport> => {
+        if (this.desktop !== binding || this.connection !== connection) throw new P2pPunchError('closed');
+        if (!legacy) binding.owner = undefined;
+        return this.openPeerData(signal, bypass);
+      };
+    }
+    this.desktop = binding;
+    return {
+      link, options,
+      dispose: (): void => {
+        if (this.desktop === binding) this.retireDesktop(false);
+      },
+    };
+  }
+
+  private desktopRelays(host: PairedHost): RelayEndpoint[] {
+    const relay = host.relay;
+    if (!relay || (!relay.own && !relay.owns)) return [];
+    const owners = hostOwnRelays(relay, RELAY_URL).filter(ep =>
+      (relay.own?.url === ep.url || relay.owns?.some(item => item.url === ep.url)) &&
+      !this.options.rdAccess?.isSponsorOrigin(ep.url) && (this.options.getRelayPin?.(ep.url) ?? null) === null);
+    const ranked = this.options.resolveRelayTargets?.(relay, {
+      includeOfficial: false, hostId: host.id, lastRelay: host.lastRelay, routePreference: host.relayPreference,
+    }) ?? owners.map((ep): RelayEndpoint => ({ origin: ep.url, pin: ep.pin ?? null, sendsToken: false }));
+    const targets: RelayEndpoint[] = [];
+    for (const target of ranked) {
+      if (target.sendsToken !== false || target.own === false) continue;
+      const index = owners.findIndex(ep => ep.url === target.origin && (ep.pin ?? null) === target.pin);
+      if (index < 0) continue;
+      owners.splice(index, 1);
+      targets.push({ origin: target.origin, pin: target.pin, sendsToken: false, own: true });
+    }
+    return targets;
+  }
+
+  private checkDesktopRelay(): void {
+    if (this.desktop?.rd?.bindingActive && this.desktop.rd.check()) this.retireDesktop();
+    const owner = this.desktop?.owner;
+    if (!owner) return;
+    const host = this.host;
+    if (!host || host.relay?.id !== this.desktop?.relayId ||
+      !this.desktopRelays(host).some(ep => ep.origin === owner.origin && ep.pin === owner.pin)) {
+      this.retireDesktop();
+    }
+  }
+
+  // Share the ordered wire counter with normal requests, but keep these out of the replay queue.
+  private async desktopRequest(binding: DesktopBinding, method: string, params: DesktopEvent): Promise<DesktopEvent> {
+    const event = params.event as DesktopEvent | undefined;
+    const cleanup = method === 'remoteDesktop.close' || method === 'remoteDesktop.releaseAll' ||
+      (method === 'remoteDesktop.input' && event?.kind === 'key' && event.action === 'up');
+    if (this.desktop !== binding || this.connection !== binding.connection || ((this.moving || binding.retiring) && !cleanup) ||
+      binding.connection.failure !== null) throw new Error('offline');
+    if (method !== 'remoteDesktop.status' && (!binding.legacy || !LEGACY_DESKTOP_METHODS.includes(method))) {
+      throw new Error('Desktop operation unavailable on this route');
+    }
+    const opening = method === 'remoteDesktop.open';
+    if (binding.calls.size >= 256 || (opening && this.legacyOpens.size >= 256)) {
+      throw new Error('Too many pending desktop requests');
+    }
+    const id = this.nextWire++;
+    const raw = JSON.stringify({ type: 'request', id, method, params });
+    if (opening) this.legacyOpens.add(id);
+    if (method === 'remoteDesktop.close' && binding.legacyViewer === params.viewerId) binding.legacyViewer = undefined;
+    return new Promise<DesktopEvent>((resolve, reject): void => {
+      const fail = (error: Error): void => {
+        const call = binding.calls.get(id);
+        if (!call) return;
+        clearTimeout(call.timer);
+        binding.calls.delete(id);
+        reject(error);
+      };
+      const timer = setTimeout((): void => fail(new Error('Desktop request timed out')), 10000);
+      binding.calls.set(id, { timer, resolve, reject });
+      void binding.connection.send(raw).catch(fail);
+    });
+  }
+
+  private closeLegacyViewer(link: HostConnection, viewerId: string): void {
+    if (link.failure !== null || (!link.isDirect && !link.isOwnRelay)) return;
+    const close = { type: 'request', id: this.nextWire++, method: 'remoteDesktop.close', params: { viewerId } };
+    void link.send(JSON.stringify(close)).catch((error: Error) => link.disconnect(error));
+  }
+
+  private retireDesktop(notify: boolean = true): void {
+    const binding = this.desktop;
+    if (binding?.retiring) return;
+    if (binding && notify) {
+      // Allow synchronous release and close on this connection before invalidating the viewer.
+      binding.retiring = true;
+      try { binding.onDisconnect(); } catch { /* Viewer teardown cannot interrupt host recovery. */ }
+    }
+    binding?.rd?.cancel();
+    this.desktop = undefined;
+    this.peer?.close();
+    this.peer = null;
+    if (!binding) return;
+    // The reply may already be decoded while the viewer still awaits its open promise.
+    if (binding.legacyViewer) this.closeLegacyViewer(binding.connection, binding.legacyViewer);
+    binding.cancel.abort();
+    for (const call of binding.calls.values()) {
+      clearTimeout(call.timer);
+      call.reject(new Error('offline'));
+    }
+    binding.calls.clear();
+  }
+
+  async send(raw: string, upload?: Uint8Array): Promise<void> {
+    const message = JSON.parse(raw) as Record<string, unknown>;
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
+    requireOrdinaryMessage(message);
+    const id = message.id;
+    if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
+      this.requests.has(id)) throw new Error('Invalid host request');
+    if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
+    if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
+    return new Promise<void>((resolve, reject): void => {
+      this.requests.set(id, { message, upload: upload?.slice(), wire: 0, sentOn: null, resolve, reject });
+      void this.flush();
+    });
+  }
+
+  setDesktopLocked(locked: boolean): void {
+    this.desktopLocked = locked;
+    if (locked) this.retireDesktop();
+  }
+
+  setForeground(foreground: boolean): void {
+    if (this.foreground === foreground) return;
+    this.foreground = foreground;
+    if (!foreground) this.retireDesktop();
+    if (this.welcomed) {
+      this.connection?.setForeground(foreground);
+      this.standby?.setForeground(foreground);
+      if (foreground) this.compareSoon();
+    } else if (!foreground) {
+      this.cancelDial();
+    } else {
+      this.dial();
+    }
+  }
+
+  networkChanged(cellularOnly: boolean): void {
+    this.cellularOnly = cellularOnly;
+    this.retireDesktop();
+    if (this.welcomed) {
+      this.connection?.probe();
+      this.compareSoon();
+    }
+    else {
+      this.failures = 0;
+      this.cancelDial();
+      this.dial();
+    }
+  }
+
+  accountChanged(): void {
+    if (this.stopped) return;
+    this.retireDesktop();
+    if (this.belongsElsewhere()) {
+      this.welcomed = false;
+      this.cancelDial();
+      clearTimeout(this.signalTimer);
+      this.endSession();
+      this.setSignal('unreachable', 'other_account');
+    } else if (!this.welcomed) {
+      this.failures = 0;
+      this.cancelDial();
+      this.setSignal('connecting');
+      this.dial();
+    }
+  }
+
+  setRelayPreference(preference: HostRelayRoutePreference): void {
+    if (this.host === null) return;
+    const normalized = normalizeHostRelayRoute(preference) ?? 'follow';
+    const next = normalized === 'follow' ? undefined : normalized;
+    if (this.host.relayPreference === next) return;
+    this.host.relayPreference = next;
+    // User-initiated preference changes bypass automatic failback anti-flap cooldown.
+    this.lastMoveAt = 0;
+    this.relayChanged();
+  }
+
+  /** Updates offline host relay metadata from account discovery and triggers reconnect. */
+  updateHostRelay(relay: HostRelay, lastRelay?: string, lastRelayOwn?: boolean): void {
+    if (this.host === null || this.welcomed) return;
+    this.host.relay = relay;
+    this.host.lastRelay = lastRelay;
+    this.host.lastRelayOwn = lastRelay !== undefined ? lastRelayOwn : undefined;
+    this.retry();
+  }
+
+  relayChanged(): void {
+    this.checkDesktopRelay();
+    const host = this.host;
+    const current = this.connection;
+    const officialBlocked = this.options.isOfficialRelayAllowed !== undefined &&
+      !this.options.isOfficialRelayAllowed();
+    // Sever any disallowed standby relay immediately (e.g. official standby while on direct LAN).
+    if (this.standby !== null) {
+      const standbyOrigin = this.standby.origin ??
+        (this.standby.pathKey.startsWith('relay ') ? this.standby.pathKey.slice(6) : undefined);
+      const standbyDisallowed = (officialBlocked && !this.standby.isOwnRelay) ||
+        host?.relay === undefined ||
+        (standbyOrigin !== undefined && !this.isRelayOriginAllowed(standbyOrigin, host.relay));
+      if (standbyDisallowed) {
+        const standby = this.standby;
+        this.standby = null;
+        standby.disconnect();
+      }
+    }
+    if (!this.welcomed) {
+      this.networkChanged(this.cellularOnly);
+      return;
+    }
+    const currentIsRelay = host?.route === 'relay' || current?.pathKey.startsWith('relay ') === true;
+    if (currentIsRelay && current !== null) {
+      const currentOrigin = current.origin ?? host?.lastRelay;
+      const isOfficialConnection = !current.isOwnRelay;
+      const disallowed = (officialBlocked && isOfficialConnection) ||
+        host?.relay === undefined ||
+        (currentOrigin !== undefined && !this.isRelayOriginAllowed(currentOrigin, host.relay));
+      if (disallowed) {
+        // Immediately sever a disallowed official relay (sign-out or official relay switch off)
+        // while preserving direct LAN and owner-hosted relay connections.
+        if (officialBlocked && isOfficialConnection) {
+          this.localDisconnect = current;
+          current.disconnect(new Error('Official relay disabled'));
+          return;
+        }
+        if (current.resumeCursor !== undefined) {
+          this.compareSoon();
+        } else {
+          this.localDisconnect = current;
+          current.disconnect(new Error('Relay is no longer allowed'));
+        }
+        return;
+      }
+    }
+    this.compareSoon();
+  }
+
+  private currentNow(): number {
+    return this.options.now !== undefined ? this.options.now() : Date.now();
+  }
+
+  private effectivePolicyForHost(host: PairedHost): EffectiveRelayPolicy {
+    if (host.relay !== undefined && this.options.resolveEffectivePolicy !== undefined) {
+      return this.options.resolveEffectivePolicy(host.relay, host.id, host.relayPreference);
+    }
+    return resolveEffectiveRelayPolicy(host.relay, host.relayPreference, undefined, undefined, RELAY_URL);
+  }
+
+  private cloudGroupOfOrigin(origin: string): RelayGroup | 'main' {
+    if (origin === RELAY_URL) {
+      return 'main';
+    }
+    return this.options.getRelayGroup !== undefined ? this.options.getRelayGroup(origin) : 'community';
+  }
+
+  private relayTierForHost(host: PairedHost, origin: string | undefined, isOwn: boolean): number | null {
+    if (origin === undefined || origin.length === 0) {
+      return null;
+    }
+    const effective = this.effectivePolicyForHost(host);
+    if (effective.mode !== 'priority') {
+      return null;
+    }
+    return relaySlotTierIndex(origin, isOwn, isOwn ? 'community' : this.cloudGroupOfOrigin(origin), effective.order);
+  }
+
+  private scheduleFailbackCheck(): void {
+    if (this.stopped || !this.foreground || this.failbackTimer !== undefined) {
+      return;
+    }
+    const cooldown = this.options.failbackCooldownMs ?? FAILBACK_COOLDOWN_MS;
+    const elapsed = this.currentNow() - this.lastMoveAt;
+    const delay = Math.max(0, cooldown - elapsed);
+    this.failbackTimer = setTimeout((): void => {
+      this.failbackTimer = undefined;
+      if (!this.stopped && this.welcomed) {
+        this.compareSoon(0);
+      }
+    }, delay);
+  }
+
+  private hasOfficialRelay(host: PairedHost): boolean {
+    if (host.relay === undefined || isOwnRelay(host.relay, RELAY_URL)) {
+      return false;
+    }
+    if (host.relay.groups !== undefined && host.relay.groups.length === 0) {
+      return false;
+    }
+    if (this.options.isOfficialRelayAllowed !== undefined) {
+      return this.options.isOfficialRelayAllowed();
+    }
+    return true;
+  }
+
+  private preferredOriginForHost(host: PairedHost): string | null {
+    const relay = host.relay;
+    if (relay === undefined) {
+      return null;
+    }
+    const owns = hostOwnRelays(relay, RELAY_URL);
+    const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(relay, RELAY_URL);
+    const routePref = effectiveHostRelayPreference(host.relayPreference);
+    if (routePref.startsWith('prefer:own:')) {
+      const targetOrigin = routePref.slice('prefer:own:'.length);
+      const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === targetOrigin);
+      if (matched === undefined || this.times.isCoolingDown(`relay ${matched.url}`)) {
+        return null;
+      }
+      return matched.url;
+    }
+    if (routePref === 'follow') {
+      const effective = this.effectivePolicyForHost(host);
+      // When following a host with explicit priority policy, tiered failover + 60s failback governs routing.
+      if (effective.hasHostPolicy && effective.mode === 'priority') {
+        return null;
+      }
+    }
+    if (this.options.getPreferredRelayOrigin !== undefined) {
+      const resolved = this.options.getPreferredRelayOrigin(relay, host.id, host.relayPreference);
+      if (routePref === 'official' && resolved !== null && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === resolved)) {
+        return null;
+      }
+      if (resolved !== null && this.times.isCoolingDown(`relay ${resolved}`)) {
+        return null;
+      }
+      return resolved;
+    }
+    if (routePref === 'own') {
+      if (own === null || this.times.isCoolingDown(`relay ${own.url}`)) {
+        return null;
+      }
+      return own.url;
+    }
+    if (this.options.hasRelayPreference?.() === true && this.options.matchesRelayPreference !== undefined) {
+      const matchPref = this.options.matchesRelayPreference;
+      const candidates: string[] = [];
+      if (this.options.resolveRelayTargets !== undefined) {
+        const targets = this.options.resolveRelayTargets(relay, {
+          includeOfficial: this.hasOfficialRelay(host),
+          lastRelay: host.lastRelay,
+          hostId: host.id,
+          routePreference: host.relayPreference,
+        });
+        for (let i = 0; i < targets.length; i++) {
+          candidates.push(targets[i].origin);
+        }
+      } else if (this.options.resolveRelayEndpoints !== undefined) {
+        const origins = this.options.resolveRelayEndpoints(relay);
+        for (let i = 0; i < origins.length; i++) {
+          candidates.push(origins[i]);
+        }
+      } else {
+        for (let i = 0; i < relay.urls.length; i++) {
+          candidates.push(relay.urls[i]);
+        }
+      }
+      for (let i = 0; i < owns.length; i++) {
+        if (!candidates.includes(owns[i].url)) {
+          candidates.push(owns[i].url);
+        }
+      }
+      for (let i = 0; i < candidates.length; i++) {
+        const origin = candidates[i];
+        if (!this.isRelayOriginAllowed(origin, relay)) {
+          continue;
+        }
+        if (routePref === 'official' && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === origin)) {
+          continue;
+        }
+        if (matchPref(origin, relay)) {
+          return this.times.isCoolingDown(`relay ${origin}`) ? null : origin;
+        }
+      }
+    }
+    return null;
+  }
+
+  private isRelayOriginAllowed(origin: string, relay: HostRelay): boolean {
+    const owns = hostOwnRelays(relay, RELAY_URL);
+    for (let i = 0; i < owns.length; i++) {
+      if (owns[i].url === origin) {
+        return true;
+      }
+    }
+    if (isOwnRelay(relay, RELAY_URL)) {
+      return false;
+    }
+    if (relay.groups !== undefined) {
+      if (relay.groups.length === 0) {
+        return false;
+      }
+      const group = this.cloudGroupOfOrigin(origin);
+      if (group === 'official' && !relay.groups.includes('official')) {
+        return false;
+      }
+      if (group !== 'official' && !relay.groups.includes('community')) {
+        return false;
+      }
+    }
+    if (this.options.isOfficialRelayAllowed !== undefined) {
+      return this.options.isOfficialRelayAllowed();
+    }
+    if (this.options.resolveRelayEndpoints !== undefined) {
+      return this.options.resolveRelayEndpoints(relay).includes(origin);
+    }
+    return true;
+  }
+
+  relayRegionsChanged(): void {
+    this.checkDesktopRelay();
+    if (this.host?.route === 'relay') this.compareSoon(3000);
+    else this.joinSoon(0);
+  }
+
+  relayDrained(origin: string): void {
+    const path = `relay ${origin}`;
+    this.times.failed(path);
+    if (this.standby?.pathKey === path) {
+      const standby = this.standby;
+      this.standby = null;
+      standby.disconnect();
+      this.joinSoon(0);
+    }
+    const current = this.connection;
+    if (!this.welcomed || current?.pathKey !== path) return;
+    if (current.resumeCursor === undefined) {
+      this.localDisconnect = current;
+      current.disconnect(new Error('Relay region is draining'));
+      return;
+    }
+    this.drainingPath = path;
+    this.compareSoon();
+  }
+
+  private belongsElsewhere(): boolean {
+    const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
+    return account !== undefined && (this.refusedAccount === account ||
+      (this.host?.account !== undefined && this.host.account !== account));
+  }
+
+  retry(): void {
+    if (this.welcomed) {
+      this.connection?.probe();
+      return;
+    }
+    this.stopped = false;
+    this.failures = 0;
+    this.cancelDial();
+    this.setSignal('connecting');
+    this.dial();
+  }
+
+  close(): void {
+    this.stopped = true;
+    this.welcomed = false;
+    this.cancelDial();
+    clearTimeout(this.signalTimer);
+    this.endSession();
+    this.failRequests('offline', false);
+  }
+
+  private dial(): void {
+    const host = this.host;
+    const key = this.key;
+    if (host === null || key === null || this.connection !== null || this.stopped || !this.foreground) return;
+    clearTimeout(this.retryTimer);
+    if (this.belongsElsewhere()) {
+      this.setSignal('unreachable', 'other_account');
+      return;
+    }
+    this.sentAccount = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
+    const link = this.makeConnection();
+    this.connection = link;
+    const ownCount = host.relay !== undefined ? hostOwnRelays(host.relay, RELAY_URL).length : 0;
+    const baseRelayCount = (host.relay?.urls.length ?? 0) + ownCount;
+    // When async region resolution is active, reserve room for staggered regional candidates without
+    // resolving targets before prepareRelayToken() has obtained a scoped relay token.
+    const relayCount = host.relay !== undefined && this.options.resolveRelayTargets !== undefined
+      ? Math.min(8, Math.max(baseRelayCount, 3))
+      : baseRelayCount;
+    const attemptTimeoutMs = 10000 + Math.max(0, relayCount - 1) * 2000;
+    this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
+      attemptTimeoutMs);
+    void link.connect(host, key, {
+      resume: this.resume, nextUploadStream: this.nextUploadStream, cellularOnly: this.cellularOnly,
+      holdMessages: true, attemptTimeoutMs,
+    }).then((next: PairedHost): void => {
+      if (this.connection === link) this.connected(link, next);
+    }).catch((error: Error): void => link.disconnect(error));
+  }
+
+  private recordPathFailure(pathKey: string, origin?: string): void {
+    if (pathKey.length === 0) {
+      return;
+    }
+    this.times.failed(pathKey);
+    const relayOrigin = origin ?? (pathKey.startsWith('relay ') ? pathKey.slice(6) : undefined);
+    if (relayOrigin !== undefined && relayOrigin.length > 0 && !this.stopped) {
+      this.options.onRelayFailed?.(relayOrigin);
+    }
+  }
+
+  private makePathRef(link: HostConnection): PathRef {
+    const relay = link.pathKey.startsWith('relay ');
+    const origin = link.origin ?? (relay ? link.pathKey.slice(6) : undefined);
+    const rawPenalty = relay && !link.isOwnRelay && origin !== undefined
+      ? (this.options.getRelayPenalty?.(origin) ?? 0)
+      : 0;
+    const penaltyMs = Number.isFinite(rawPenalty) && rawPenalty > 0 ? rawPenalty : 0;
+    return { key: link.pathKey, relay, penaltyMs };
+  }
+
+  private makeConnection(): HostConnection {
+    const features = this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : [];
+    if (this.options.rdAccess) features.push(RD_RELAY_FEATURE, 'relay-sponsors');
+    const link = new HostConnection(this.dialer, this.options, {
+      onReceive: (raw: string): void => {
+        if (this.connection === link) this.receive(raw);
+      },
+      onDisconnect: (error: Error): void => {
+        if (this.standby === link) {
+          this.standby = null;
+          this.joinSoon();
+        }
+        if (!this.moving) this.dropped(link, error);
+      },
+      onVerificationCode: (): void => {},
+      onRoundTrip: (ms: number): void => {
+        if (this.times.sample(link.pathKey, ms) && this.connection === link) {
+          this.compareSoon(Math.max(0, this.lastComparison + SLOW_COMPARE_GAP_MS - Date.now()));
+        }
+      },
+      onEarlyCompare: (): void => {
+        if (this.connection === link && this.welcomed && !this.stopped) {
+          this.earlyCompareLink = link;
+          this.compareSoon(0);
+        }
+      },
+      onRelayDialUnreachable: (origin: string, sendsToken: boolean): void => {
+        this.times.failed(`relay ${origin}`);
+        if (!this.stopped && (!sendsToken || this.options.onRelayAttempted === undefined)) {
+          this.options.onRelayFailed?.(origin);
+        }
+      },
+      onPathFailed: (pathKey: string, origin?: string): void => {
+        this.recordPathFailure(pathKey, origin);
+      },
+    }, this.compression, this.times, features);
+    return link;
+  }
+
+  private connected(link: HostConnection, next: PairedHost): void {
+      this.connection = link;
+      if (link.pathKey !== this.drainingPath) this.drainingPath = undefined;
+      clearTimeout(this.attemptTimer);
+      clearTimeout(this.resumeTimer);
+      this.resumeExpiresAt = 0;
+      this.failures = 0;
+      this.welcomed = true;
+      this.host = next;
+      this.lastMoveAt = this.currentNow();
+      clearTimeout(this.failbackTimer);
+      this.failbackTimer = undefined;
+      this.times.sample(link.pathKey, link.roundTrip);
+      this.refusedAccount = undefined;
+      const read = link.resumedRequest;
+      if (read === undefined) {
+        this.legacyOpens.clear();
+        this.failRequests('host_restarted', true);
+        this.nextWire = 1;
+      } else {
+        for (const id of this.legacyOpens) if (id > read) this.legacyOpens.delete(id);
+        for (const request of this.requests.values()) {
+          if (request.sentOn !== null) request.sentOn = request.wire <= read ? link : null;
+        }
+      }
+      this.resume = link.resumeCursor;
+      clearTimeout(this.signalTimer);
+      this.setSignal('connected');
+      this.callbacks.onConnected(next, read !== undefined, link.deviceId);
+      link.setForeground(this.foreground);
+      link.release();
+      void this.flush();
+      // Mirror iOS RemoteChannel: on relay, probe faster LAN/regional paths 3s later; on direct, join standby.
+      if (next.route === 'relay') {
+        this.compareSoon(3000);
+      } else {
+        this.joinSoon(0);
+      }
+  }
+
+  private compareSoon(delay: number = 0): void {
+    const isDraining = this.drainingPath !== undefined && this.connection?.pathKey === this.drainingPath;
+    const isEarly = this.earlyCompareLink !== null && this.earlyCompareLink === this.connection;
+    if (this.stopped || (!this.foreground && !isDraining && !isEarly)) return;
+    if (this.comparing || this.moving || this.sending !== null) {
+      this.comparePending = true;
+      return;
+    }
+    const at = Date.now() + delay;
+    if (this.compareTimer !== undefined && this.compareAt <= at) return;
+    clearTimeout(this.compareTimer);
+    this.compareAt = at;
+    this.compareTimer = setTimeout((): void => {
+      this.compareTimer = undefined;
+      this.compareAt = 0;
+      void this.comparePaths();
+    }, delay);
+  }
+
+  private async probeRoute(host: PairedHost, routes: HostRoute[]): Promise<HostConnection | null> {
+    const candidate = this.makeConnection();
+    this.candidates.add(candidate);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        candidate.prepare(host, this.key as X25519KeyPair, routes),
+        new Promise<void>((_resolve, reject): void => {
+          timer = setTimeout((): void => reject(new Error('Path probe timed out')), 4000);
+        }),
+      ]);
+      this.times.sample(candidate.pathKey, candidate.roundTrip);
+      return candidate;
+    } catch {
+      if (routes.length === 1) this.times.failed(routes[0].key);
+      this.candidates.delete(candidate);
+      candidate.disconnect();
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async probeRelay(host: PairedHost, options: PrepareRelayOptions): Promise<HostConnection | null> {
+    const candidate = this.makeConnection();
+    this.candidates.add(candidate);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const prepared = await Promise.race([
+        candidate.prepareRelay(host, this.key as X25519KeyPair, options),
+        new Promise<boolean>((_resolve, reject): void => {
+          timer = setTimeout((): void => reject(new Error('Path probe timed out')), options.timeoutMs);
+        }),
+      ]);
+      if (!prepared) {
+        this.candidates.delete(candidate);
+        candidate.disconnect();
+        return null;
+      }
+      this.times.sample(candidate.pathKey, candidate.roundTrip);
+      return candidate;
+    } catch {
+      this.candidates.delete(candidate);
+      candidate.disconnect();
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async comparePaths(): Promise<void> {
+    const current = this.connection;
+    const host = this.host;
+    const draining = current !== null && current.pathKey === this.drainingPath;
+    const isEarlyCompare = current !== null && this.earlyCompareLink === current && current.isPingPending;
+    if ((!this.foreground && !draining && !isEarlyCompare) || !this.welcomed || current === null || host === null ||
+      this.key === null || current.resumeCursor === undefined) return;
+    if (this.moving || this.comparing || this.sending !== null) {
+      this.comparePending = true;
+      return;
+    }
+    if (this.earlyCompareLink === current) {
+      this.earlyCompareLink = null;
+    }
+    this.comparePending = false;
+    this.comparing = true;
+    this.lastComparison = Date.now();
+    const generation = this.pathGeneration;
+    const directRoutes = current.routes(host, this.cellularOnly)
+      .filter((route: HostRoute): boolean => route.kind === 'direct');
+    const currentIsRelay = current.pathKey.startsWith('relay ');
+    const currentOrigin = current.origin ?? (currentIsRelay ? current.pathKey.slice(6) : undefined);
+    const officialBlocked = this.options.isOfficialRelayAllowed !== undefined &&
+      !this.options.isOfficialRelayAllowed();
+    const allowed = currentIsRelay
+      ? (!(officialBlocked && !current.isOwnRelay) && host.relay !== undefined &&
+        currentOrigin !== undefined && this.isRelayOriginAllowed(currentOrigin, host.relay))
+      : directRoutes.some((route: HostRoute): boolean => route.key === current.pathKey);
+    const failing = draining || !allowed;
+    const suspect = failing || isEarlyCompare;
+    const owns = host.relay !== undefined ? hostOwnRelays(host.relay, RELAY_URL) : [];
+    const own = owns.length > 0 ? owns[0] : null;
+    const effective = this.effectivePolicyForHost(host);
+    const currentTier = currentIsRelay && effective.mode === 'priority'
+      ? this.relayTierForHost(host, currentOrigin, current.isOwnRelay)
+      : null;
+    const failbackCooldown = this.options.failbackCooldownMs ?? FAILBACK_COOLDOWN_MS;
+    const nowMs = this.currentNow();
+    const failbackReady = currentTier !== null && currentTier > 0 && nowMs - this.lastMoveAt >= failbackCooldown;
+    if (!suspect && currentTier !== null && currentTier > 0 && !failbackReady) {
+      this.scheduleFailbackCheck();
+    }
+    const preferredOrigin = suspect ? null : this.preferredOriginForHost(host);
+    const hasScopedPreference = preferredOrigin !== null;
+    const preferred = (link: HostConnection): boolean =>
+      preferredOrigin !== null && link.pathKey === `relay ${preferredOrigin}`;
+    const locked = !suspect && preferred(current);
+    const officialAvailable = this.hasOfficialRelay(host);
+    const onUnwantedOwn = host.route === 'relay' && !suspect &&
+      host.relayPreference === 'official' &&
+      (current.isOwnRelay || (currentOrigin !== undefined && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === currentOrigin))) &&
+      officialAvailable;
+    const kept = this.standby;
+    if (kept !== null) {
+      const keptOrigin = kept.pathKey.startsWith('relay ') ? kept.pathKey.slice(6) : undefined;
+      const keptAllowed = keptOrigin !== undefined && host.relay !== undefined &&
+        this.isRelayOriginAllowed(keptOrigin, host.relay);
+      const shouldRotateStandby =
+        (preferredOrigin !== null && keptOrigin !== preferredOrigin) ||
+        (host.relayPreference === 'official' && keptOrigin !== undefined && owns.some((ep: OwnRelayEndpoint): boolean => ep.url === keptOrigin) && officialAvailable);
+      if (!keptAllowed || shouldRotateStandby) {
+        this.standby = null;
+        kept.disconnect();
+      }
+    }
+    const probes = directRoutes
+      .filter((route: HostRoute): boolean => route.key !== current.pathKey && route.key !== this.standby?.pathKey)
+      .map((route: HostRoute): Promise<HostConnection | null> => this.probeRoute(host, [route]));
+    if (host.relay !== undefined && !locked && (host.route === 'relay' || this.standby === null)) {
+      const excludeOrigins: Set<string> = new Set();
+      if (this.standby?.pathKey.startsWith('relay ')) {
+        excludeOrigins.add(this.standby.pathKey.slice(6));
+      }
+      if (!suspect && host.relayPreference === 'official' && officialAvailable) {
+        for (let i = 0; i < owns.length; i++) {
+          excludeOrigins.add(owns[i].url);
+        }
+      }
+      let onlyOrigins: Set<string> | undefined = undefined;
+      let skipRelayProbe = false;
+      if (!suspect && !hasScopedPreference && host.route === 'relay' && effective.mode === 'priority' && currentTier !== null) {
+        // In priority mode while healthy:
+        // - If on a fallback tier (currentTier > 0) and 60s anti-flap cooldown passed, probe higher-priority healthy tiers.
+        // - Otherwise only probe same-tier endpoints (never downgrade to a lower priority tier while healthy).
+        const allowedProbe: Set<string> = new Set();
+        const candidateOrigins: string[] = [];
+        if (this.options.resolveRelayTargets !== undefined) {
+          const resolved = this.options.resolveRelayTargets(host.relay, {
+            includeOfficial: officialAvailable,
+            excluding: currentOrigin,
+            lastRelay: host.lastRelay,
+            hostId: host.id,
+            routePreference: host.relayPreference,
+          });
+          for (let i = 0; i < resolved.length; i++) {
+            candidateOrigins.push(resolved[i].origin);
+          }
+        } else {
+          const allRoutes = current.routes(host, false);
+          for (let i = 0; i < allRoutes.length; i++) {
+            const o = allRoutes[i].origin;
+            if (allRoutes[i].kind === 'relay' && o !== undefined && o !== currentOrigin) {
+              candidateOrigins.push(o);
+            }
+          }
+        }
+        for (let i = 0; i < candidateOrigins.length; i++) {
+          const orig = candidateOrigins[i];
+          if (orig === currentOrigin || excludeOrigins.has(orig)) continue;
+          const isOwnOrig = owns.some((ep: OwnRelayEndpoint): boolean => ep.url === orig);
+          const tier = this.relayTierForHost(host, orig, isOwnOrig);
+          if (tier === null) continue;
+          if (tier < currentTier) {
+            if (!failbackReady && !onUnwantedOwn) continue;
+            if (this.times.isCoolingDown(`relay ${orig}`)) continue;
+            if (isOwnOrig && this.options.isOwnRelayConnected?.(host.id, orig) === false) continue;
+            allowedProbe.add(orig);
+          } else if (tier === currentTier && !this.times.isCoolingDown(`relay ${orig}`)) {
+            allowedProbe.add(orig);
+          }
+        }
+        if (allowedProbe.size > 0) {
+          onlyOrigins = allowedProbe;
+        } else {
+          skipRelayProbe = true;
+        }
+      }
+      if (!skipRelayProbe) {
+        const preferredOnly = host.route === 'relay' && !suspect && hasScopedPreference;
+        probes.push(this.probeRelay(host, {
+          excluding: currentOrigin,
+          excludeOrigins: excludeOrigins.size > 0 ? excludeOrigins : undefined,
+          onlyOrigins,
+          timeoutMs: preferredOnly ? 8000 : 4000,
+          preferredOnly,
+          preferredOrigin: preferredOnly ? preferredOrigin : undefined,
+        }));
+      }
+    }
+    const probed = await Promise.all(probes);
+    const opened: HostConnection[] = [];
+    for (const link of probed) { if (link !== null) opened.push(link); }
+    if (generation === this.pathGeneration) this.comparing = false;
+    if (generation !== this.pathGeneration || this.connection !== current ||
+      (!this.foreground && !draining && !isEarlyCompare) || this.moving || this.sending !== null) {
+      for (const link of opened) { this.candidates.delete(link); link.disconnect(); }
+      if (this.sending !== null) this.comparePending = true;
+      return;
+    }
+    const effectiveFailing = failing || (isEarlyCompare && current.isPingPending);
+    const paths = [current].concat(opened);
+    if (this.standby?.isStandby) paths.push(this.standby);
+    const linkByKey: Map<string, HostConnection> = new Map();
+    const refs: PathRef[] = [];
+    for (let i = 0; i < paths.length; i++) {
+      const candidate = paths[i];
+      const ref = this.makePathRef(candidate);
+      refs.push(ref);
+      if (!linkByKey.has(ref.key)) {
+        linkByKey.set(ref.key, candidate);
+      }
+    }
+    const currentRef = refs[0];
+    const rankedRefs = rankPaths(refs, this.times);
+    const bestRef = effectiveFailing
+      ? rankedRefs.find((ref: PathRef): boolean => ref.key !== currentRef.key)
+      : rankedRefs[0];
+    const moveTarget = bestRef !== undefined && shouldMove(currentRef, bestRef, this.times, effectiveFailing)
+      ? linkByKey.get(bestRef.key)
+      : undefined;
+    let target: HostConnection | undefined = moveTarget;
+    if (moveTarget !== undefined && !moveTarget.pathKey.startsWith('relay ')) {
+      target = moveTarget;
+    } else if (host.route === 'relay' && !effectiveFailing && hasScopedPreference) {
+      target = paths.find((link: HostConnection): boolean => link !== current && preferred(link));
+    } else if (!effectiveFailing && effective.mode === 'priority' && currentTier !== null) {
+      // Priority mode: fail back to highest recovered tier once 60s anti-flap cooldown passes;
+      // otherwise only optimize within the same tier and never downgrade to a lower tier.
+      let failbackCandidate: HostConnection | undefined = undefined;
+      let bestFailbackTier = currentTier;
+      if (failbackReady || onUnwantedOwn) {
+        for (let i = 0; i < opened.length; i++) {
+          const cand = opened[i];
+          if (!cand.pathKey.startsWith('relay ')) continue;
+          const candOrigin = cand.origin ?? cand.pathKey.slice(6);
+          const candTier = this.relayTierForHost(host, candOrigin, cand.isOwnRelay);
+          if (candTier !== null && candTier < bestFailbackTier) {
+            bestFailbackTier = candTier;
+            failbackCandidate = cand;
+          }
+        }
+      }
+      if (failbackCandidate !== undefined) {
+        target = failbackCandidate;
+      } else if (moveTarget !== undefined && moveTarget.pathKey.startsWith('relay ')) {
+        const moveOrigin = moveTarget.origin ?? moveTarget.pathKey.slice(6);
+        const moveTier = this.relayTierForHost(host, moveOrigin, moveTarget.isOwnRelay);
+        if (moveTier === null || moveTier > currentTier) {
+          target = undefined;
+        }
+      }
+    } else if (!effectiveFailing && onUnwantedOwn) {
+      const allowedRef = rankedRefs.find((ref: PathRef): boolean => {
+        if (ref.key === currentRef.key) return false;
+        const candidate = linkByKey.get(ref.key);
+        const isOwnCandidate = candidate?.isOwnRelay === true ||
+          owns.some((ep: OwnRelayEndpoint): boolean => ref.key === `relay ${ep.url}`);
+        return !ref.relay || !isOwnCandidate;
+      });
+      target = allowedRef !== undefined ? linkByKey.get(allowedRef.key) : undefined;
+    }
+    for (const link of opened) {
+      if (link === target) continue;
+      this.candidates.delete(link);
+      link.disconnect();
+    }
+    const moved = target !== undefined && await this.move(current, target, target === this.standby);
+    if (moved && !failing && effectiveFailing) {
+      this.recordPathFailure(current.pathKey, currentOrigin);
+    }
+    if (!moved && failing && this.connection === current) {
+      this.localDisconnect = current;
+      current.disconnect(new Error(draining ? 'Relay region is draining' : 'Path is no longer allowed'));
+    }
+    this.joinSoon(0);
+    if (this.comparePending) this.compareSoon();
+  }
+
+  /** Requests and the old receive cursor stay frozen until a welcome decides ownership. */
+  private async move(from: HostConnection, target: HostConnection, promote: boolean): Promise<boolean> {
+    const resume = from.resumeCursor;
+    if (this.connection !== from || this.moving || resume === undefined) {
+      this.candidates.delete(target);
+      target.disconnect();
+      return false;
+    }
+    const generation = this.pathGeneration;
+    this.moving = true;
+    this.retireDesktop();
+    from.hold();
+    this.candidates.add(target);
+    if (target === this.standby) this.standby = null;
+    const keep = from.supportsStandby && from.pathKey.startsWith('relay ') && target.pathKey.startsWith('direct ');
+    try {
+      const next = promote ? await target.promote(resume, from.nextUploadStream) : await target.connectPrepared({
+        resume, nextUploadStream: from.nextUploadStream, cellularOnly: this.cellularOnly,
+        standby: keep ? 'keep' : undefined, holdMessages: true,
+      });
+      if (generation !== this.pathGeneration || this.connection !== from) return false;
+      if (target.failure !== null) throw target.failure;
+      this.candidates.delete(target);
+      this.moving = false;
+      from.finishDownloads();
+      if (keep && from.failure === null && target.resumedRequest !== undefined) {
+        this.standby?.disconnect();
+        this.standby = from;
+        from.keepAsStandby();
+      }
+      this.connected(target, next);
+      if (this.standby !== from) from.disconnect();
+      return true;
+    } catch {
+      this.recordPathFailure(target.pathKey, target.origin);
+      this.candidates.delete(target);
+      target.disconnect();
+      if (generation !== this.pathGeneration || this.connection !== from) return false;
+      if (from.failure === null && from.supportsStandby) {
+        try {
+          const reclaimed = await from.promote(resume, from.nextUploadStream);
+          if (generation !== this.pathGeneration || this.connection !== from) return false;
+          if (from.failure !== null) throw from.failure;
+          this.moving = false;
+          this.connected(from, reclaimed);
+        } catch {
+          this.moving = false;
+          this.dropped(from, from.failure ?? new Error('Path reclaim failed'));
+        }
+      } else {
+        this.moving = false;
+        from.release();
+        if (from.failure !== null) this.dropped(from, from.failure);
+        else void this.flush();
+      }
+      return false;
+    } finally {
+      if (generation !== this.pathGeneration) target.disconnect();
+      if (this.comparePending) this.compareSoon();
+    }
+  }
+
+  private joinSoon(delay: number = 10000): void {
+    if (this.stopped || !this.foreground || this.standby !== null || this.joinTimer !== undefined) return;
+    this.joinTimer = setTimeout((): void => {
+      this.joinTimer = undefined;
+      void this.joinStandby();
+    }, delay);
+  }
+
+  private async joinStandby(): Promise<void> {
+    const current = this.connection;
+    const host = this.host;
+    if (!this.foreground || !this.welcomed || current === null || host === null || this.key === null ||
+      host.relay === undefined || !current.pathKey.startsWith('direct ') || !current.supportsStandby ||
+      current.resumeCursor === undefined || this.moving || this.comparing || this.joining || this.standby !== null) {
+      return;
+    }
+    const generation = this.pathGeneration;
+    this.joining = true;
+    const rejected: Set<string> = new Set();
+    const preferredOrigin = this.preferredOriginForHost(host);
+    const own = ownRelayEndpoint(host.relay, RELAY_URL);
+    const preferOfficial = host.relayPreference === 'official' && own !== null && this.hasOfficialRelay(host);
+    let preferredTried = preferredOrigin === null;
+    let attempted = false;
+    try {
+      while (generation === this.pathGeneration && this.connection === current &&
+        this.foreground && !this.moving && this.standby === null) {
+        const tryingPreferred = !preferredTried && preferredOrigin !== null && !rejected.has(preferredOrigin);
+        const excludeOrigins: Set<string> = new Set(rejected);
+        if (!tryingPreferred && preferOfficial && own !== null && !rejected.has(own.url)) {
+          excludeOrigins.add(own.url);
+        }
+        const candidate = await this.probeRelay(host, {
+          excludeOrigins: excludeOrigins.size > 0 ? excludeOrigins : undefined,
+          timeoutMs: 10000,
+          preferredOnly: tryingPreferred ? true : undefined,
+          preferredOrigin: tryingPreferred && preferredOrigin !== null ? preferredOrigin : undefined,
+        });
+        const active = generation === this.pathGeneration && this.connection === current &&
+          this.foreground && !this.moving && this.standby === null;
+        if (candidate === null) {
+          if (tryingPreferred && preferredOrigin !== null) {
+            preferredTried = true;
+            rejected.add(preferredOrigin);
+            continue;
+          }
+          break;
+        }
+        if (tryingPreferred) {
+          preferredTried = true;
+        }
+        attempted = true;
+        if (!active) {
+          this.candidates.delete(candidate);
+          candidate.disconnect();
+          return;
+        }
+        try {
+          await candidate.connectPrepared({
+            resume: current.resumeCursor, cellularOnly: this.cellularOnly, standby: 'join',
+          });
+          if (candidate.isStandby && generation === this.pathGeneration && this.connection === current && !this.moving) {
+            this.standby = candidate;
+            candidate.setForeground(this.foreground);
+            return;
+          }
+        } catch {
+          this.recordPathFailure(candidate.pathKey, candidate.origin);
+        } finally {
+          this.candidates.delete(candidate);
+          if (this.standby !== candidate) {
+            const origin = candidate.origin ?? (candidate.pathKey.startsWith('relay ') ? candidate.pathKey.slice(6) : undefined);
+            if (origin !== undefined) rejected.add(origin);
+            candidate.disconnect();
+          }
+        }
+        if (rejected.size >= 8) break;
+      }
+    } finally {
+      if (generation === this.pathGeneration) {
+        this.joining = false;
+        if ((attempted || host.relay !== undefined) && this.standby === null) this.joinSoon();
+      }
+    }
+  }
+
+  private cancelPaths(): void {
+    this.pathGeneration++;
+    this.drainingPath = undefined;
+    this.earlyCompareLink = null;
+    clearTimeout(this.compareTimer);
+    clearTimeout(this.failbackTimer);
+    clearTimeout(this.joinTimer);
+    this.compareTimer = undefined;
+    this.compareAt = 0;
+    this.failbackTimer = undefined;
+    this.joinTimer = undefined;
+    this.comparePending = false;
+    this.comparing = false;
+    this.joining = false;
+    this.moving = false;
+    const standby = this.standby;
+    this.standby = null;
+    standby?.disconnect();
+    const candidates = Array.from(this.candidates);
+    this.candidates.clear();
+    for (const candidate of candidates) candidate.disconnect();
+  }
+
+  private receive(raw: string): void {
+    const message = JSON.parse(raw) as Record<string, unknown>;
+    // HostConnection advances the outbox cursor even for unknown or stale signaling.
+    if (typeof message.type === 'string' && message.type.startsWith('rd.')) {
+      this.desktop?.rd?.receive(message);
+      return;
+    }
+    if (typeof message.type === 'string' && message.type.startsWith('p2p.')) {
+      this.peer?.receive(message);
+      return;
+    }
+    if (message.type === 'event') {
+      const event = message.event as DesktopEvent | undefined;
+      if (typeof event?.type === 'string' && event.type.startsWith('remoteDesktop.')) {
+        if (this.desktop?.legacy) {
+          try { this.desktop.onEvent(event); } catch { this.retireDesktop(); }
+        }
+        return;
+      }
+    }
+    if ((message.type === 'response' || message.type === 'error') && typeof message.id === 'number') {
+      const wireId = message.id;
+      const binding = this.desktop;
+      const desktopCall = binding?.calls.get(wireId);
+      if (this.legacyOpens.delete(wireId)) {
+        // A resumed session keeps the host's desktop port. Never replay open or revive its binding.
+        const viewerId = (message.result as DesktopEvent | undefined)?.viewerId;
+        if (message.type === 'response' && typeof viewerId === 'string' && viewerId) {
+          if (binding && desktopCall) binding.legacyViewer = viewerId;
+          else if (this.connection) this.closeLegacyViewer(this.connection, viewerId);
+        }
+        if (!desktopCall) return;
+      }
+      if (desktopCall) {
+        this.desktop?.calls.delete(wireId);
+        clearTimeout(desktopCall.timer);
+        if (message.type === 'response') desktopCall.resolve(message.result as DesktopEvent);
+        else {
+          const error = message.error as DesktopEvent | undefined;
+          desktopCall.reject(new Error(typeof error?.message === 'string' ? error.message : 'Desktop request failed'));
+        }
+        return;
+      }
+      const id = this.inFlight.get(wireId);
+      if (id === undefined) return;
+      const request = this.requests.get(id);
+      this.inFlight.delete(wireId);
+      this.requests.delete(id);
+      message.id = id;
+      this.callbacks.onReceive(JSON.stringify(message));
+      request?.resolve();
+      this.connection?.setWaiting(this.requests.size > 0);
+    } else {
+      this.remember(message);
+      this.callbacks.onReceive(raw);
+    }
+  }
+
+  private remember(message: Record<string, unknown>): void {
+    const host = this.host;
+    if (host === null || this.connection === null) return;
+    let compareDelay: number | null = 0;
+    if (message.type === 'addresses') {
+      host.addresses = parseHostAddresses(message.addresses);
+      const address = this.connection.address;
+      if (address !== undefined && !host.addresses.some((item): boolean =>
+        item.host === address.host && item.port === address.port)) host.addresses.push(address);
+      compareDelay = host.route === 'relay' ? 3000 : null;
+    } else if (message.type === 'relay') {
+      const relay = parseHostRelay(message.relay);
+      if (message.relay !== null && relay === null) return;
+      host.relay = relay ?? undefined;
+      // Preserve the active relay origin and ownership while this connection remains live.
+      const liveOrigin = this.connection.origin;
+      host.lastRelay = liveOrigin;
+      host.lastRelayOwn = liveOrigin !== undefined ? this.connection.isOwnRelay : undefined;
+      compareDelay = 0;
+    } else if (message.type === 'relay.own' && host.relay !== undefined) {
+      const update = parseRelayOwnMessage(message, RELAY_URL);
+      if (update === null) return;
+      if (update.owns !== undefined) {
+        const nextOwns: OwnRelayEndpoint[] = [];
+        for (let i = 0; i < update.owns.length; i++) {
+          const item = update.owns[i];
+          const ep: OwnRelayEndpoint = { url: item.url };
+          if (item.id !== undefined) ep.id = item.id;
+          if (item.name !== undefined) ep.name = item.name;
+          if (item.pin !== null) ep.pin = item.pin;
+          nextOwns.push(ep);
+        }
+        host.relay.owns = nextOwns.length > 0 ? nextOwns : undefined;
+        host.relay.own = nextOwns.length > 0 ? nextOwns[0] : undefined;
+      } else {
+        host.relay.own = update.own === null
+          ? undefined
+          : (update.own.pin !== null ? { url: update.own.url, pin: update.own.pin } : { url: update.own.url });
+        if (update.own === null) {
+          host.relay.owns = undefined;
+        }
+      }
+      if (update.groups !== undefined) {
+        host.relay.groups = update.groups.slice();
+      }
+      if (update.policy !== undefined) {
+        host.relay.policy = { mode: update.policy.mode, order: update.policy.order.slice() };
+      }
+      if (this.connection.origin !== undefined) {
+        host.lastRelay = this.connection.origin;
+        host.lastRelayOwn = this.connection.isOwnRelay;
+      }
+      // AppStore adopts hostOwn RTTs and notifies relayRegionsChanged() once timed; also schedule 3s compare on relay.
+      compareDelay = host.route === 'relay' ? 3000 : null;
+    } else if (message.type === 'host.renamed') {
+      const nextName = message.name;
+      if (typeof nextName !== 'string' || nextName.length === 0 || nextName.length > 256) return;
+      host.name = nextName;
+      compareDelay = null;
+    } else {
+      return;
+    }
+    if (message.type === 'relay' || message.type === 'relay.own') this.checkDesktopRelay();
+    // LiveHost's normal connected callback persists the new metadata without resetting sessions.
+    this.callbacks.onConnected(host, true, this.connection.deviceId);
+    if (compareDelay !== null) {
+      this.compareSoon(compareDelay);
+    }
+  }
+
+  private async flush(): Promise<void> {
+    const link = this.connection;
+    if (!this.welcomed || link === null || this.sending === link || this.moving) return;
+    this.sending = link;
+    try {
+      link.setWaiting(this.requests.size > 0);
+      for (const [id, request] of this.requests.entries()) {
+        if (this.connection !== link || this.moving) break;
+        if (request.sentOn === link) continue;
+        this.inFlight.delete(request.wire);
+        request.wire = this.nextWire++;
+        request.sentOn = link;
+        this.inFlight.set(request.wire, id);
+        const message: Record<string, unknown> = { ...request.message, id: request.wire };
+        try {
+          await link.send(JSON.stringify(message), request.upload);
+        } catch (error) {
+          if (this.connection !== link) break;
+          if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) throw error;
+          this.requests.delete(id);
+          this.inFlight.delete(request.wire);
+          request.reject(error);
+          link.setWaiting(this.requests.size > 0);
+        }
+      }
+    } catch (error) {
+      link.disconnect(error as Error);
+    } finally {
+      if (this.sending === link) this.sending = null;
+      if (this.comparePending) this.compareSoon();
+    }
+  }
+
+  private dropped(link: HostConnection, error: Error): void {
+    if (this.connection !== link) return;
+    this.retireDesktop();
+    const wasLocalDisconnect = this.localDisconnect === link;
+    if (wasLocalDisconnect) {
+      this.localDisconnect = null;
+    }
+    if (!wasLocalDisconnect && !this.stopped && !(error instanceof HostClosedError) && link.pathKey.length > 0) {
+      this.recordPathFailure(link.pathKey, link.origin);
+    }
+    const standby = this.standby;
+    if (this.welcomed && standby?.isStandby && link.resumeCursor !== undefined &&
+      !(error instanceof HostClosedError)) {
+      this.standby = null;
+      void this.move(link, standby, true);
+      return;
+    }
+    this.cancelPaths();
+    const wasOnline = this.welcomed;
+    this.connection = null;
+    this.welcomed = false;
+    clearTimeout(this.attemptTimer);
+    if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession();
+    const reason = error instanceof HostClosedError ? error.reason : undefined;
+    if (reason !== undefined && reason !== 'offline') {
+      this.endSession();
+      if (reason === 'other_account' && this.sentAccount !== undefined) {
+        this.refusedAccount = this.sentAccount;
+        clearTimeout(this.signalTimer);
+        this.setSignal('unreachable', reason);
+        this.failRequests('offline', false);
+        return;
+      }
+      if (['update_client', 'update_host', 'invalid', 'removed', 'rejected', 'other_account'].includes(reason)) {
+        this.stopped = true;
+        clearTimeout(this.signalTimer);
+        this.setSignal('unreachable', reason);
+        this.failRequests('offline', false);
+        return;
+      }
+    } else if (wasOnline) {
+      this.resume = link.resumeCursor;
+      this.nextUploadStream = link.nextUploadStream;
+      if (this.resume === undefined) this.endSession();
+      else {
+        const retention = this.foreground ? 60000 : 300000;
+        this.resumeExpiresAt = Date.now() + retention;
+        this.resumeTimer = setTimeout((): void => {
+          if (this.connection === null) this.endSession();
+        }, retention);
+      }
+    }
+    if (wasOnline) {
+      this.setSignal('reconnecting', reason);
+      this.signalTimer = setTimeout((): void => this.setSignal('unreachable'), 5000);
+      this.dial();
+    } else {
+      if (reason === 'offline') {
+        clearTimeout(this.signalTimer);
+        this.setSignal('offline');
+      } else if (this.signal !== 'reconnecting') {
+        this.setSignal('unreachable', reason);
+      }
+      const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
+      if (this.foreground) this.retryTimer = setTimeout((): void => this.dial(), delay);
+    }
+  }
+
+  private setSignal(signal: HostSignal, reason?: string): void {
+    if (this.signal === signal && reason === undefined) return;
+    this.signal = signal;
+    this.callbacks.onState(signal, reason);
+    if (signal === 'unreachable' || signal === 'offline') {
+      for (const [id, request] of this.requests.entries()) {
+        if (request.sentOn !== null) continue;
+        this.requests.delete(id);
+        request.reject(new Error('offline'));
+      }
+    }
+  }
+
+  private cancelDial(): void {
+    this.cancelPaths();
+    clearTimeout(this.attemptTimer);
+    clearTimeout(this.retryTimer);
+    const link = this.connection;
+    this.connection = null;
+    this.retireDesktop();
+    link?.disconnect();
+  }
+
+  private endSession(): void {
+    this.legacyOpens.clear();
+    clearTimeout(this.resumeTimer);
+    this.resumeExpiresAt = 0;
+    this.resume = undefined;
+    this.nextUploadStream = 1;
+    this.failRequests('host_restarted', true);
+  }
+
+  private failRequests(reason: string, sentOnly: boolean): void {
+    for (const [id, request] of this.requests.entries()) {
+      if (sentOnly && request.sentOn === null) continue;
+      this.requests.delete(id);
+      this.inFlight.delete(request.wire);
+      request.reject(new Error(reason));
+    }
+  }
+}

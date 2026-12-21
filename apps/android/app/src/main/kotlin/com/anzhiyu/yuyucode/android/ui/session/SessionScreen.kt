@@ -142,6 +142,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.resolveBotSessionSourceLabel
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.AskingIcon
 import com.anzhiyu.yuyucode.android.ui.common.AttentionCountBadge
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
@@ -160,19 +161,24 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
+import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PlanProgressRing
+import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeWithImePadding
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
+import com.anzhiyu.yuyucode.android.ui.common.findProjectForPath
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
+import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
+import com.anzhiyu.yuyucode.android.ui.common.routeSessionFileTap
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerTray
@@ -185,6 +191,7 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchState
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
+import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.RequestDock
 import com.anzhiyu.yuyucode.android.ui.requests.rememberProblemReportCardController
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
@@ -295,8 +302,7 @@ fun SessionScreen(
 
     // 生命周期接入：进页面打开并监听补丁，离开页面关闭监听
     DisposableEffect(sessionRef) {
-        sessionModel.open()
-        onDispose { sessionModel.close() }
+        onDispose(sessionModel.retainScreen())
     }
 
     // A session seen on screen no longer needs its notification.
@@ -370,32 +376,72 @@ fun SessionScreen(
     val displayEntries = remember(sessionState.entries, workRetry != null, view?.status, view?.error, YuyuStrings.currentLocale) {
         if (workRetry == null) sessionState.entries else botWorkFailureEntries(sessionState.entries, view)
     }
+    // Active plan-limit reached check for bottom RateLimitThreadCard.
+    val sessionModelOption = remember(sessionState.configOptions) {
+        sessionState.configOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    }
+    val lastTurn = summary?.takeIf { it.agentId == agentId }?.lastTurn
+    val provider = if (view?.pendingProvider != null) view.pendingProvider?.provider else view?.provider ?: summary?.provider
+    val reachedLimitWindow = remember(
+        provider,
+        lastTurn,
+        sessionState.pendingSwitchAgentId,
+        agentId,
+        hostState.agents,
+        sessionModelOption,
+        summary?.model,
+        hostState.agentOptions,
+        sessionState.isRunning,
+        isArchived,
+    ) {
+        if (sessionState.isRunning || isArchived || provider != null) {
+            null
+        } else {
+            resolveComposerTightestLimitWindow(
+                sessionAgentId = agentId,
+                lastTurn = lastTurn,
+                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
+                agents = hostState.agents,
+                sessionModelOption = sessionModelOption,
+                summaryModel = summary?.model,
+                agentOptions = hostState.agentOptions,
+                nowMs = System.currentTimeMillis().toDouble(),
+            )?.takeIf { it.reached }
+        }
+    }
     val noticeActionsById = remember(
         displayEntries,
+        lastTurn,
         workRetry,
         sessionState.hasOlder,
         sessionStatus,
         sessionOrigin,
         isOnline,
         isArchived,
+        summary?.worktree,
     ) {
         resolveNoticeCardActionsMap(
             entries = displayEntries,
             botWorkRetry = workRetry,
+            lastTurn = lastTurn,
             hasOlder = sessionState.hasOlder,
             status = sessionStatus,
             origin = sessionOrigin,
             isOnline = isOnline,
             isArchived = isArchived,
+            worktree = summary?.worktree,
         )
     }
     val retryNoticeId = noticeActionsById.entries.firstOrNull { it.value.allowAgentSwitch }?.key
+    val switchSource = workRetry ?: summary?.takeIf {
+        (retryNoticeId != null || reachedLimitWindow != null) && it.origin == SessionOrigin.USER &&
+            it.agentId == agentId && view?.heldOutside != true && sessionState.pendingSwitchAgentId == null &&
+            isOnline && pendingRequests.isEmpty()
+    }
     val retryChoices = remember(
-        retryNoticeId, workRetry, hostState.agents, hostState.agentOptions, hostState.providers, hostState.agentProviders,
+        switchSource, hostState.agents, hostState.agentOptions, hostState.providers, hostState.agentProviders,
     ) {
-        if (retryNoticeId != null && workRetry != null) {
-            hostState.botWorkRetryChoices(workRetry, System.currentTimeMillis().toDouble())
-        } else null
+        switchSource?.let { hostState.botWorkRetryChoices(it, System.currentTimeMillis().toDouble()) }
     }
     var showRetryPicker by remember(sessionRef, retryNoticeId, agentId) { mutableStateOf(false) }
     if (showRetryPicker && retryChoices != null && retryChoices.targets.isNotEmpty()) {
@@ -406,10 +452,12 @@ fun SessionScreen(
             running = false,
             onSetOption = { _, _ -> },
             retryAgentIds = retryChoices.targets.keys,
-            switchAgentFooterNote = YuyuStrings.t("Retries the failed turn immediately"),
+            switchAgentFooterNote = if (workRetry != null) YuyuStrings.t("Retries the failed turn immediately") else null,
             onSwitchAgent = { id ->
                 showRetryPicker = false
-                retryChoices.targets[id]?.let { sessionModel.retryTurn(it) }
+                retryChoices.targets[id]?.let {
+                    if (workRetry != null) sessionModel.retryTurn(it) else sessionModel.stageAgentSwitch(id)
+                }
             },
             onDismiss = { showRetryPicker = false },
         )
@@ -470,7 +518,14 @@ fun SessionScreen(
     val projectPath = summary?.projectPath ?: view?.projectPath ?: ""
     val isScratch = summary?.scratch == true
     val resolvedProject = remember(isScratch, projectPath, hostState.projects) {
-        if (isScratch) null else hostState.projects.firstOrNull { it.path == projectPath }
+        if (isScratch) null else findProjectForPath(hostState.projects, projectPath)
+    }
+    val sessionProjectRoots = remember(projectFolder, projectPath, resolvedProject) {
+        collectSessionProjectRoots(
+            projectFolder = projectFolder,
+            sessionProjectPath = projectPath,
+            project = resolvedProject,
+        )
     }
     val topBarSubtitle = resolveSessionTitleSubtitle(
         linkVisual = hostState.linkVisual,
@@ -490,6 +545,8 @@ fun SessionScreen(
         openOn = openOnCount,
         isRepository = resolvedProject?.isRepository == true,
         isScratch = isScratch,
+        // The bar over the composer says it where a message hands the session over.
+        slowNotice = hostState.slowNotice.takeUnless { sessionState.handingOver },
     )
 
     // Live Swarm state (shared counts with Swarm panel lanes header + teammate pending approvals).
@@ -500,33 +557,6 @@ fun SessionScreen(
         swarmCtx.approvals.filter { it.sessionId != sessionRef.sessionId }
     }
 
-    // Active plan-limit reached check for bottom RateLimitThreadCard.
-    val sessionModelOption = remember(sessionState.configOptions) {
-        sessionState.configOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-    }
-    val reachedLimitWindow = remember(
-        agentId,
-        hostState.agents,
-        sessionModelOption,
-        summary?.model,
-        hostState.agentOptions,
-        sessionState.isRunning,
-        isArchived,
-    ) {
-        if (sessionState.isRunning || isArchived) {
-            null
-        } else {
-            resolveComposerTightestLimitWindow(
-                sessionAgentId = agentId,
-                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
-                agents = hostState.agents,
-                sessionModelOption = sessionModelOption,
-                summaryModel = summary?.model,
-                agentOptions = hostState.agentOptions,
-                nowMs = System.currentTimeMillis().toDouble(),
-            )?.takeIf { it.reached }
-        }
-    }
     var continuesAtMs by remember(sessionRef) { mutableStateOf<Double?>(null) }
     LaunchedEffect(sessionRef, isOnline, reachedLimitWindow?.limit?.resetsAt) {
         if (isOnline && reachedLimitWindow != null) {
@@ -579,8 +609,18 @@ fun SessionScreen(
     var hasNewBelow by remember(scrollStateKey) { mutableStateOf(false) }
     var scrollJob by remember(scrollStateKey) { mutableStateOf<Job?>(null) }
     var pageAsked by remember(scrollStateKey) { mutableStateOf<Int?>(null) }
+    var highlightedWaitingEntryId by remember(scrollStateKey) { mutableStateOf<String?>(null) }
+    var highlightedWaitingNonce by remember(scrollStateKey) { mutableIntStateOf(0) }
+
+    LaunchedEffect(highlightedWaitingEntryId, highlightedWaitingNonce) {
+        if (highlightedWaitingEntryId != null) {
+            delay(WAITING_CARD_HIGHLIGHT_DURATION_MS)
+            highlightedWaitingEntryId = null
+        }
+    }
 
     val followSlop = with(LocalDensity.current) { 24.dp.toPx() }
+    val waitingEdgeTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
     val readerScroll = remember(scrollStateKey) { ReaderScroll() }
 
     val isNearBottom by remember(listState, followSlop) {
@@ -608,6 +648,20 @@ fun SessionScreen(
             } else {
                 listState.scrollToItem(index)
             }
+        }
+    }
+
+    fun jumpToWaitingCard(lazyIndex: Int, entryId: String, animated: Boolean = true) {
+        if (lazyIndex < 0) return
+        detachFromBottom()
+        highlightedWaitingEntryId = entryId
+        highlightedWaitingNonce += 1
+        scrollJob = scope.launch {
+            listState.scrollToWaitingCard(
+                targetIndex = lazyIndex,
+                readerScroll = readerScroll,
+                animated = animated,
+            )
         }
     }
 
@@ -900,21 +954,32 @@ fun SessionScreen(
         )
     }
 
-    // Routes tapped Markdown links: project files open in FileViewer, local images open in-app,
-    // out-of-project or invalid local paths show an in-app toast, and external links confirm first.
-    fun handleMarkdownLink(url: String, closeSideChat: Boolean = false) {
-        when (val decision = routeLinkTap(rawUrl = url, projectPath = projectFolder)) {
+    // Dispatches a validated link/file tap decision across all session project roots:
+    // project files open in FileViewer with their matched root, local/session media routes via
+    // media.read, out-of-project or invalid paths show an in-app toast, and external links confirm first.
+    fun dispatchLinkDecision(decision: LinkTapDecision, closeSideChat: Boolean = false) {
+        when (decision) {
             is LinkTapDecision.OpenProjectFile -> {
+                val targetProject = decision.projectPath ?: sessionProjectRoots.firstOrNull() ?: projectFolder
+                if (targetProject.isBlank()) {
+                    app.showToast(YuyuStrings.t("Can't open this file link."))
+                    return
+                }
                 if (closeSideChat) {
                     showSideChat = false
                     sideChatInitialQuote = null
                 }
-                onNavigate(AppRoute.FileViewer(host.id, projectFolder, decision.relativePath, decision.line))
+                onNavigate(AppRoute.FileViewer(host.id, targetProject, decision.relativePath, decision.line))
             }
             is LinkTapDecision.OpenMediaImage -> {
+                val targetProject = decision.projectPath ?: sessionProjectRoots.firstOrNull() ?: projectFolder
+                if (targetProject.isBlank()) {
+                    app.showToast(YuyuStrings.t("Media file is not accessible"))
+                    return
+                }
                 val viewerImage = createRemoteMediaViewerImage(
                     host = host,
-                    projectPath = projectFolder,
+                    projectPath = targetProject,
                     path = decision.path,
                     title = decision.title,
                     sessionId = sessionRef.sessionId,
@@ -922,12 +987,17 @@ fun SessionScreen(
                 viewingImages = listOf(viewerImage) to 0
             }
             is LinkTapDecision.OpenMediaFile -> {
+                val targetProject = decision.projectPath ?: sessionProjectRoots.firstOrNull() ?: projectFolder
+                if (targetProject.isBlank()) {
+                    app.showToast(YuyuStrings.t("Media file is not accessible"))
+                    return
+                }
                 scope.launch {
                     app.showToast(YuyuStrings.t("Downloading…"))
                     runCatching {
                         host.client.downloadMediaToDir(
                             cacheRoot = File(context.cacheDir, "remote-media"),
-                            projectPath = projectFolder,
+                            projectPath = targetProject,
                             path = decision.path,
                             sessionId = sessionRef.sessionId,
                         )
@@ -969,6 +1039,24 @@ fun SessionScreen(
         }
     }
 
+    fun handleMarkdownLink(url: String, closeSideChat: Boolean = false) {
+        val decision = routeLinkTap(
+            rawUrl = url,
+            projectPath = projectFolder,
+            projectRoots = sessionProjectRoots,
+        )
+        dispatchLinkDecision(decision, closeSideChat = closeSideChat)
+    }
+
+    fun handleSessionFileOpen(rawPath: String, line: Int? = null) {
+        val decision = routeSessionFileTap(
+            rawPath = rawPath,
+            projectRoots = sessionProjectRoots,
+            line = line,
+        )
+        dispatchLinkDecision(decision)
+    }
+
     // 子会话计数（用于在面板网格展示徽标）
     val subSessionCount = remember(hostState.sessions, sessionRef.sessionId) {
         hostState.sessions.count {
@@ -994,7 +1082,10 @@ fun SessionScreen(
         }
     }
 
-    CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
+    CompositionLocalProvider(
+        LocalYuyuHazeState provides hazeState,
+        LocalGivenAnswers provides sessionState.answers,
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1331,6 +1422,9 @@ fun SessionScreen(
                         key = { it.stableKey },
                         contentType = { it.contentType },
                     ) { item ->
+                        val isWaitingHighlighted = highlightedWaitingEntryId != null &&
+                            timelineItemMatchesEntryId(item, highlightedWaitingEntryId!!)
+                        WaitingCardHighlightFrame(highlighted = isWaitingHighlighted) {
                         when (item) {
                             is SessionTimelineItem.WorkGroup -> {
                                 WorkGroupRow(
@@ -1341,8 +1435,8 @@ fun SessionScreen(
                                     expandedTools = expandedTools,
                                     loadingToolIds = loadingToolIds,
                                     onFetchFullTool = ::fetchFullTool,
-                                    onOpenFile = { relPath, line ->
-                                        onNavigate(AppRoute.FileViewer(host.id, projectFolder, relPath, line))
+                                    onOpenFile = { rawPath, line ->
+                                        handleSessionFileOpen(rawPath, line)
                                     },
                                     onOpenImage = openImage,
                                     onUndoMemory = { memId ->
@@ -1365,6 +1459,7 @@ fun SessionScreen(
                                     toolStartMillis = { sessionModel.toolStartMillis(it) },
                                     toolDurationMillis = { sessionModel.toolDurationMillis(it) },
                                     disclosures = sessionModel.disclosures,
+                                    projectRoots = sessionProjectRoots,
                                 )
                             }
 
@@ -1376,9 +1471,10 @@ fun SessionScreen(
                                     expandedTools = expandedTools,
                                     loadingToolIds = loadingToolIds,
                                     onFetchFullTool = ::fetchFullTool,
-                                    onOpenFile = { relPath, line ->
-                                        onNavigate(AppRoute.FileViewer(host.id, projectFolder, relPath, line))
+                                    onOpenFile = { rawPath, line ->
+                                        handleSessionFileOpen(rawPath, line)
                                     },
+                                    projectRoots = sessionProjectRoots,
                                 )
                             }
 
@@ -1435,13 +1531,7 @@ fun SessionScreen(
                                                 host = host,
                                                 highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                                 onOpenFile = { path ->
-                                                    onNavigate(
-                                                        AppRoute.FileViewer(
-                                                            host.id,
-                                                            projectFolder,
-                                                            relativeToProject(path, projectFolder),
-                                                        ),
-                                                    )
+                                                    handleSessionFileOpen(path)
                                                 },
                                                 onOpenImage = openImage,
                                                 onLinkClick = { url -> handleMarkdownLink(url) },
@@ -1468,13 +1558,7 @@ fun SessionScreen(
                                             sessionModel.runShellCommand(command, notifyAgent)
                                         },
                                         onOpenFile = { path ->
-                                            onNavigate(
-                                                AppRoute.FileViewer(
-                                                    host.id,
-                                                    projectFolder,
-                                                    relativeToProject(path, projectFolder),
-                                                ),
-                                            )
+                                            handleSessionFileOpen(path)
                                         },
                                         onOpenImage = openImage,
                                         onAddAnnotation = { quote, note ->
@@ -1550,7 +1634,7 @@ fun SessionScreen(
                                             selectedOptionId = selectedId,
                                             onSelectOption = { optId -> decisionSelections[d.id] = optId },
                                             onOpenCompare = { comparingDecision = d },
-                                            onJumpToDock = if (d.isWaiting && d.blocking) {
+                                            onJumpToDock = if (d.isWaiting && d.blocking && !sessionState.answers.hides(ThreadRequest.Decision(d))) {
                                                 {
                                                     val idx = pendingRequests.indexOfFirst { it.id == d.id }
                                                     if (idx >= 0) {
@@ -1630,6 +1714,7 @@ fun SessionScreen(
                                         onNavigate = onNavigate,
                                         onOpenUrl = { url -> pendingExternalUrl = url },
                                         onToast = { app.showToast(it) },
+                                        projectRoots = sessionProjectRoots,
                                     )
 
                                     is ThreadEntry.PluginDenial -> PluginDenialCard(entry.entry)
@@ -1986,6 +2071,7 @@ fun SessionScreen(
                                 }
                             }
                         }
+                        }
                     }
 
                     // Quiet thread-end Swarm approval row when Swarm panel is closed and a teammate needs approval
@@ -2062,6 +2148,59 @@ fun SessionScreen(
             }
 
             // Sibling 2: floating bottom chrome overlay (centered JumpButton / WaitingBelowChip + glass tray)
+            val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                pendingRequests.filter { it.isBotWorkHostRestricted }
+            } else {
+                emptyList()
+            }
+            // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
+            val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+                pendingRequests.filterNot { it.isBotWorkHostRestricted }
+            } else {
+                pendingRequests
+            }).filterNot { it is ThreadRequest.Questions }
+            val firstWaitingTarget = remember(timelineItems, pendingRequests, topHeaderCount) {
+                findFirstWaitingCardTarget(
+                    items = timelineItems,
+                    pendingRequests = pendingRequests,
+                    headerCount = topHeaderCount,
+                )
+            }
+            val waitingTargetPosition by remember(
+                listState,
+                firstWaitingTarget?.lazyListIndex,
+                waitingEdgeTolerancePx,
+            ) {
+                derivedStateOf {
+                    val targetIdx = firstWaitingTarget?.lazyListIndex ?: return@derivedStateOf null
+                    listState.layoutInfo.waitingCardViewportPosition(
+                        targetLazyIndex = targetIdx,
+                        edgeTolerancePx = waitingEdgeTolerancePx,
+                    )
+                }
+            }
+            val isFirstWaitingDockedAtBottom = firstWaitingTarget?.request?.let { req ->
+                req in directPendingRequests ||
+                    (isBotWorkSession && botSessionRef != null && req in botWorkFallbackRequests)
+            } ?: false
+            val jumpControl = resolveThreadJumpControl(
+                hasTimelineItems = timelineItems.isNotEmpty(),
+                isNearBottom = isNearBottom,
+                replyInsteadMode = !isBotWorkSession && sessionState.replyInsteadMode,
+                hasPendingRequests = pendingRequests.isNotEmpty(),
+                firstWaitingTarget = firstWaitingTarget,
+                targetViewportPosition = waitingTargetPosition,
+                isFirstWaitingDockedAtBottom = isFirstWaitingDockedAtBottom,
+                lastTurnFailed = lastTurnFailed,
+                isRunning = sessionState.isRunning,
+                hasNewBelow = hasNewBelow,
+            )
+            var lastVisibleJumpControl by remember(scrollStateKey) {
+                mutableStateOf<ThreadJumpControl>(ThreadJumpControl.Hidden)
+            }
+            if (jumpControl !is ThreadJumpControl.Hidden) {
+                lastVisibleJumpControl = jumpControl
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2070,30 +2209,41 @@ fun SessionScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Jump controls float centered above the bottom tray without feeding back into afterContentPadding.
-                val jumpVisible = !isNearBottom && timelineItems.isNotEmpty()
-                val waitingBelow = pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode
-                val jumpState = resolveJumpButtonState(
-                    hasPendingRequests = pendingRequests.isNotEmpty(),
-                    lastTurnFailed = lastTurnFailed,
-                    isRunning = sessionState.isRunning,
-                    hasNewBelow = hasNewBelow,
-                )
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = jumpVisible,
+                    visible = jumpControl !is ThreadJumpControl.Hidden,
                     enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.8f, animationSpec = tween(180)),
                     exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.8f, animationSpec = tween(150)),
                     modifier = Modifier.padding(bottom = 12.dp),
                 ) {
-                    if (waitingBelow) {
-                        WaitingBelowChip(
-                            label = YuyuStrings.t("Waiting below"),
-                            onClick = { jumpToBottom(animated = true) },
-                        )
-                    } else {
-                        SessionJumpButton(
-                            state = jumpState,
-                            onClick = { jumpToBottom(animated = true) },
-                        )
+                    when (val active = if (jumpControl !is ThreadJumpControl.Hidden) jumpControl else lastVisibleJumpControl) {
+                        is ThreadJumpControl.WaitingPill -> {
+                            WaitingBelowChip(
+                                direction = active.direction,
+                                onClick = {
+                                    val target = active.target
+                                    if (target != null) {
+                                        val dockIdx = directPendingRequests.indexOfFirst { it.id == target.entryId }
+                                        if (dockIdx >= 0) {
+                                            sessionModel.setActiveRequestIndex(dockIdx)
+                                        }
+                                        jumpToWaitingCard(
+                                            lazyIndex = target.lazyListIndex,
+                                            entryId = target.entryId,
+                                            animated = true,
+                                        )
+                                    } else {
+                                        jumpToBottom(animated = true)
+                                    }
+                                },
+                            )
+                        }
+                        is ThreadJumpControl.ScrollToLatest -> {
+                            SessionJumpButton(
+                                state = active.state,
+                                onClick = { jumpToBottom(animated = true) },
+                            )
+                        }
+                        ThreadJumpControl.Hidden -> Unit
                     }
                 }
 
@@ -2110,7 +2260,7 @@ fun SessionScreen(
                     if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {
                         RateLimitThreadCard(
                             window = limitReached,
-                            accountName = currentAgent?.account?.label,
+                            accountName = currentAgent?.account?.label ?: lastTurn?.limit?.account,
                             continuesAtMs = continuesAtMs,
                             onCancelContinue = if (continuesAtMs != null) {
                                 {
@@ -2129,14 +2279,8 @@ fun SessionScreen(
                                 null
                             },
                             onSwitchAgent = {
-                                val altAgent = hostState.agents.firstOrNull {
-                                    it.id != agentId && it.disabled != true && it.uninstalled != true && it.registered != false
-                                }
-                                if (altAgent != null) {
-                                    sessionModel.stageAgentSwitch(altAgent.id)
-                                } else {
-                                    showSessionInfo = true
-                                }
+                                if (!retryChoices?.targets.isNullOrEmpty()) showRetryPicker = true
+                                else showSessionInfo = true
                             },
                             onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
                         )
@@ -2145,17 +2289,6 @@ fun SessionScreen(
                     // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
                     if (openFailure == null) {
                         val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
-                        val botWorkFallbackRequests = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
-                            pendingRequests.filter { it.isBotWorkHostRestricted }
-                        } else {
-                            emptyList()
-                        }
-                        // Questions are answered inline inside the thread card (g5-requests); keep them out of the bottom dock.
-                        val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
-                            pendingRequests.filterNot { it.isBotWorkHostRestricted }
-                        } else {
-                            pendingRequests
-                        }).filterNot { it is ThreadRequest.Questions }
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -2232,7 +2365,7 @@ fun SessionScreen(
                                     onJumpToEntry = { entryId ->
                                         val target = findTimelineIndexForEntry(entryId)
                                         if (target >= 0) {
-                                            jumpToTimelineIndex(target)
+                                            jumpToWaitingCard(target, entryId)
                                         } else if (sessionState.hasOlder) {
                                             loadOlder()
                                             app.showToast(YuyuStrings.t("Loading earlier messages\u2026"))
@@ -2431,9 +2564,15 @@ fun SessionScreen(
             },
             onCopySessionId = {
                 showTitleMenu = false
-                val targetId = summary?.acpSessionId?.takeIf { it.isNotBlank() } ?: sessionRef.sessionId
-                clipboard.setText(AnnotatedString(targetId))
-                app.showToast(YuyuStrings.t("Session ID copied"))
+                val targetId = SessionIdCopyActions.sessionIdToCopy(
+                    sessionId = sessionRef.sessionId,
+                    view = sessionState.sessionView,
+                    summary = summary,
+                )
+                if (targetId != null) {
+                    clipboard.setText(AnnotatedString(targetId))
+                    app.showToast(YuyuStrings.t("Session ID copied"))
+                }
             },
             onCopyResumeCommand = {
                 showTitleMenu = false
@@ -3908,6 +4047,7 @@ private fun SideChatSheet(
                     )
                 }
                 val canSend = inputText.isNotBlank() && host.isOnline && !answering
+                val press = rememberAskingPress()
                 Box(
                     modifier = Modifier
                         .size(32.dp)
@@ -3916,13 +4056,21 @@ private fun SideChatSheet(
                         .clickable(enabled = canSend) {
                             val q = inputText.trim()
                             val quote = quoteText?.trim()?.takeIf { it.isNotEmpty() }
-                            inputText = ""
-                            quoteText = null
-                            sessionModel.askSideChat(question = q, quote = quote, agentId = selectedAgentId)
+                            press.run {
+                                inputText = ""
+                                quoteText = null
+                                sessionModel.askSideChat(question = q, quote = quote, agentId = selectedAgentId) {
+                                    // Not taken: back into the box, unless the next one is being written there.
+                                    if (inputText.isEmpty()) {
+                                        inputText = q
+                                        quoteText = quote
+                                    }
+                                }
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.ArrowUp, size = 16.dp, tint = Color.White)
+                    AskingIcon(press, icon = YuyuIcon.ArrowUp, size = 16.dp, tint = Color.White)
                 }
             }
         }
@@ -4280,18 +4428,26 @@ internal fun SessionJumpButton(
 }
 
 /**
- * Floating frosted capsule paired beside [SessionJumpButton] whenever an unanswered request
- * awaits below the visible viewport.
+ * Floating frosted capsule shown above the bottom tray whenever an unanswered waiting card
+ * sits outside the current viewport (below or above).
  */
 @Composable
-private fun WaitingBelowChip(
-    label: String,
+internal fun WaitingBelowChip(
+    direction: WaitingPillDirection,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val interactionSource = remember { MutableInteractionSource() }
     val indication = LocalIndication.current
+    val label = when (direction) {
+        WaitingPillDirection.BELOW -> YuyuStrings.t("Waiting below")
+        WaitingPillDirection.ABOVE -> YuyuStrings.t("Waiting above")
+    }
+    val arrowIcon = when (direction) {
+        WaitingPillDirection.BELOW -> YuyuIcon.ArrowDown
+        WaitingPillDirection.ABOVE -> YuyuIcon.ArrowUp
+    }
 
     Box(
         modifier = modifier
@@ -4330,7 +4486,7 @@ private fun WaitingBelowChip(
                 softWrap = false,
             )
             YuyuIconView(
-                icon = YuyuIcon.ArrowDown,
+                icon = arrowIcon,
                 size = 14.dp,
                 tint = colors.ink2,
             )

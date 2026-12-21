@@ -39,6 +39,7 @@ export interface RegionListAnswer {
   status: number
   etag: string | null
   body: unknown
+  personalized?(): boolean
 }
 
 /** The list kept between runs, verified again when it is read back. */
@@ -63,6 +64,8 @@ export interface SponsorSourceOptions {
   keys?: Readonly<Record<string, string>>
   saved?: SavedRegionList | null
   save?(saved: SavedRegionList): void
+  /** A peer proved that our own list is out of date. */
+  advanced?(list: RegionList): void
 }
 
 /**
@@ -79,6 +82,18 @@ export class SponsorSource {
 
   constructor(readonly options: SponsorSourceOptions) {}
 
+  // Keep the signed nodes across restarts, but get the plan from this login.
+  needsPoolRefresh = false
+
+  clearPoolPreference(): void {
+    for (const region of this.list?.regions ?? []) {
+      if (region.proPool) {
+        delete region.proPool
+        this.needsPoolRefresh = true
+      }
+    }
+  }
+
   async load(): Promise<void> {
     const { saved } = this.options
     if (!saved) return
@@ -87,16 +102,21 @@ export class SponsorSource {
     if (!list || list.serial < this.serial.current) return
     this.list = this.record(list)
     this.signed = saved.signed
+    this.clearPoolPreference()
   }
 
   /** Takes the list as this client's own: whether it is new; null when it is refused. */
-  async take(value: unknown): Promise<boolean | null> {
+  async take(value: unknown, personalized: () => boolean = () => false): Promise<boolean | null> {
     const signed = parseSignedRegionList(value)
     const list = signed && (await this.parse(signed))
     if (!signed || !list || !this.serial.take(list.serial)) return null
     const same =
-      this.signed?.payload === signed.payload && this.signed.signature === signed.signature
+      !this.needsPoolRefresh &&
+      this.signed?.payload === signed.payload &&
+      this.signed.signature === signed.signature
     this.list = this.record(list)
+    this.needsPoolRefresh = false
+    if (!personalized()) this.clearPoolPreference()
     this.signed = signed
     this.options.save?.({ signed, etag: null, serial: this.serial.current })
     return !same
@@ -105,11 +125,25 @@ export class SponsorSource {
   /** A list a host or a device forwarded, for the nodes it names. */
   async verify(value: unknown): Promise<RegionList | null> {
     const list = await this.parse(value)
-    return list && this.serial.take(list.serial) ? this.record(list) : null
+    const before = this.serial.current
+    if (!list || !this.serial.take(list.serial)) return null
+    if (list.serial > before) this.options.advanced?.(list)
+    return this.record(list)
   }
 
   regionByUrl(url: string): ListedRegion | null {
     return this.known.get(url)?.region ?? null
+  }
+
+  // A forwarded list may have the same serial and belong to a different account.
+  proPool(url: string): ListedRegion['proPool'] {
+    const regions = this.list?.regions
+    if (!regions) return undefined
+    const local = regions.find((region) => region.url === url)
+    return (
+      local?.proPool ??
+      (this.known.has(url) && regions.some((region) => region.proPool) ? 'sponsor' : undefined)
+    )
   }
 
   private parse(value: unknown): Promise<RegionList | null> {
@@ -146,11 +180,27 @@ export interface RegionSourceOptions {
   save?(saved: SavedRegionList): void
   /** The list changed. */
   changed(): void
+  /** The current login's verified Remote Desktop route changed or was withdrawn. */
+  rdChanged?(): void
   log: Log
   checkMs?: number
   retryGapMs?: number
   now?: () => number
 }
+
+interface RdLogin {
+  session: string
+  /** Only an authenticated main response can populate this view. Never restored from disk. */
+  view: {
+    list: RegionList
+    checkedSerial: number
+    etag: string | null
+    regions: ListedRegion[]
+    suspended?: boolean
+  } | null
+}
+
+class TemporaryRegionFailure extends Error {}
 
 /** The main relay's list for this client, kept current. */
 export class RegionSource {
@@ -158,6 +208,7 @@ export class RegionSource {
   signed: SignedRegionList | null = null
   readonly serial = new RegionSerial()
   private etag: string | null = null
+  private rdLogin: RdLogin | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   private reading: Promise<void> | null = null
   private lastRead = -Infinity
@@ -173,6 +224,82 @@ export class RegionSource {
 
   get main(): string {
     return this.options.main
+  }
+
+  /** Only existing viewers may use their unexpired credentials until main answers again. */
+  get rdSuspended(): boolean {
+    return this.rdLogin?.view?.suspended === true
+  }
+
+  /** Forget the ETag even across a sign-out followed by the same login. */
+  setRdSession(session: string | null): void {
+    if ((this.rdLogin?.session ?? null) === session) return
+    const login = session ? { session, view: null } : null
+    this.rdLogin = login
+    this.etag = null
+    this.options.rdChanged?.()
+    if (login && this.running) {
+      void Promise.resolve(this.reading).then(() => {
+        if (login === this.rdLogin) void this.refresh()
+      })
+    }
+  }
+
+  rdRegions(session: string): readonly ListedRegion[] {
+    const login = this.rdLogin
+    if (!login || login.session !== session) return []
+    const view = login.view
+    const sponsors = this.options.sponsors
+    if (
+      !view ||
+      !sponsors ||
+      (!view.suspended && view.list !== sponsors.list) ||
+      view.checkedSerial < sponsors.serial.current
+    )
+      return []
+    return view.regions
+  }
+
+  /** A newer peer list may only narrow existing routes. A new dial still needs main. */
+  restrictRd(peer: RegionList): void {
+    const login = this.rdLogin
+    const view = login?.view
+    if (!login || !view || peer.serial <= view.checkedSerial) return
+    const regions = view.regions.filter((current) => {
+      const next = peer.regions.find((region) => region.id === current.id)
+      return (
+        next?.rd &&
+        current.rd &&
+        next.url === current.url &&
+        next.pin === current.pin &&
+        next.rd.generation === current.rd.generation &&
+        next.rd.port === current.rd.port &&
+        next.rd.maxStreams === current.rd.maxStreams
+      )
+    })
+    this.setRdView(login, { ...view, checkedSerial: peer.serial, regions, etag: null })
+  }
+
+  /** Never accept a fallback, a peer's list or an old login's in-flight response. */
+  async revalidateRd(session: string): Promise<readonly ListedRegion[]> {
+    const login = this.rdLogin
+    if (!this.running || !login || login.session !== session) return []
+    await (this.reading ?? this.read(true))
+    if (
+      !this.running ||
+      login !== this.rdLogin ||
+      this.rdSuspended ||
+      login.view?.list.serial !== login.view?.checkedSerial
+    )
+      return []
+    return this.rdRegions(session)
+  }
+
+  private setRdView(login: RdLogin, view: RdLogin['view']): void {
+    if (this.rdLogin !== login) return
+    const previous = login.view
+    login.view = view
+    if (previous?.regions.length || view?.regions.length) this.options.rdChanged?.()
   }
 
   /** Takes back what a run before kept, when it still verifies. */
@@ -197,6 +324,8 @@ export class RegionSource {
   /** Reads no more until started again; the list held stays. */
   stop(): void {
     this.running = false
+    this.options.sponsors?.clearPoolPreference()
+    this.setRdSession(null)
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
   }
@@ -259,13 +388,13 @@ export class RegionSource {
     return current ?? cached?.region ?? null
   }
 
-  private read(): Promise<void> {
+  private read(mainOnly = false): Promise<void> {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.lastRead = this.now()
     this.reading = (async () => {
       try {
-        await this.fetch()
+        await this.fetch(mainOnly)
       } catch (error) {
         // The list kept stays.
         this.options.log('warn', `Cannot read the relay regions: ${(error as Error).message}`)
@@ -280,14 +409,24 @@ export class RegionSource {
     return this.reading
   }
 
-  private async fetch(): Promise<void> {
+  private async fetch(mainOnly: boolean): Promise<void> {
+    const login = this.rdLogin
     try {
       // A run before that knew no sponsors' list kept the ETag of an answer that had one.
       const { sponsors } = this.options
-      const etag = sponsors && !sponsors.signed ? null : this.etag
+      const etag = login
+        ? (login.view?.etag ?? null)
+        : sponsors && (!sponsors.signed || sponsors.needsPoolRefresh)
+          ? null
+          : this.etag
       await this.fetchFrom(this.main, etag, undefined, true)
       return
     } catch (primaryError) {
+      if (login && primaryError instanceof TemporaryRegionFailure) {
+        if (login.view && !login.view.suspended)
+          this.setRdView(login, { ...login.view, suspended: true })
+      } else if (login) this.setRdView(login, null)
+      if (mainOnly) return
       const fallbacks = this.options.fallbackUrls?.() ?? []
       const seen = new Set<string>([this.main])
       for (const fallback of fallbacks) {
@@ -310,16 +449,68 @@ export class RegionSource {
     pin: string | undefined,
     isMain: boolean,
   ): Promise<void> {
-    const answer = await this.options.fetchList(`${origin}${regionsPath()}`, etag, pin)
-    if (answer.status === 304) return
+    const login = this.rdLogin
+    let answer: RegionListAnswer
+    try {
+      answer = await this.options.fetchList(`${origin}${regionsPath()}`, etag, pin)
+    } catch (error) {
+      throw new TemporaryRegionFailure(error instanceof Error ? error.message : 'unreachable')
+    }
+    if (login !== this.rdLogin) return
+    if (answer.status === 429 || (answer.status >= 500 && answer.status < 600))
+      throw new TemporaryRegionFailure(`it answered ${answer.status}`)
+    if (answer.status === 304) {
+      if (
+        isMain &&
+        login &&
+        (!etag || login.view?.etag !== etag || (answer.etag && answer.etag !== etag))
+      ) {
+        this.setRdView(login, null)
+      } else if (isMain && login?.view?.suspended) {
+        this.setRdView(login, { ...login.view, suspended: false })
+      }
+      return
+    }
     // A relay without the list answers 404: the regions of `GET /v1` stay in use.
     if (answer.status !== 200) throw new Error(`it answered ${answer.status}`)
     const { sponsors } = this.options
     const offered = (answer.body as { sponsors?: unknown } | null | undefined)?.sponsors
-    const taken = sponsors && offered !== undefined ? await sponsors.take(offered) : false
+    const taken =
+      sponsors && offered !== undefined
+        ? await sponsors.take(offered, isMain ? answer.personalized : undefined)
+        : false
+    if (login !== this.rdLogin) return
     if (taken === null) this.options.log('warn', 'The sponsor relay list was refused')
+    if (!isMain && login?.view && sponsors?.list && sponsors.list !== login.view.list) {
+      // A mirror can replace the ordinary list, but cannot validate the main relay's ETag.
+      login.view.etag = null
+      this.restrictRd(sponsors.list)
+    }
     try {
-      await this.takeOfficial(answer, isMain && taken !== null, taken === true)
+      const own = await this.takeOfficial(answer, isMain && taken !== null, taken === true)
+      if (isMain && login) {
+        if (
+          !sponsors?.list ||
+          offered === undefined ||
+          taken === null ||
+          sponsors.list.serial < sponsors.serial.current
+        ) {
+          this.setRdView(login, null)
+          return
+        }
+        const { list } = sponsors
+        const regions = list.regions.filter((region) => {
+          if (!region.rd) return false
+          const endpoint = new URL(region.url)
+          endpoint.port = String(region.rd.port)
+          return !own.regions.some(
+            ({ id, url }) => id === region.id || url === region.url || url === endpoint.origin,
+          )
+        })
+        // Never send a wildcard or a set of validators for an account-specific view.
+        const validator = answer.etag && /^"[^"]+"$/.test(answer.etag) ? answer.etag : null
+        this.setRdView(login, { list, checkedSerial: list.serial, regions, etag: validator })
+      }
     } catch (error) {
       if (taken) this.options.changed()
       throw error
@@ -330,7 +521,7 @@ export class RegionSource {
     answer: RegionListAnswer,
     keepEtag: boolean,
     sponsorsChanged: boolean,
-  ): Promise<void> {
+  ): Promise<RegionList> {
     const signed = parseSignedRegionList(answer.body)
     const list = signed && (await verifyRegionList(signed, this.main, this.options.keys))
     if (!signed || !list) throw new Error('the list does not verify')
@@ -346,6 +537,7 @@ export class RegionSource {
     this.etag = nextEtag
     this.options.save?.({ signed, etag: nextEtag, serial: this.serial.current })
     if (!same || sponsorsChanged) this.options.changed()
+    return list
   }
 }
 
@@ -580,6 +772,7 @@ export class DeviceRegions {
   private withLatestPenalty(regions: readonly HostLegRegion[]): HostLegRegion[] {
     return regions.map((region) => ({
       ...region,
+      proPool: this.options.source.options.sponsors?.proPool(region.url),
       penaltyMs: this.options.source.regionByUrl(region.url)?.penaltyMs ?? region.penaltyMs ?? 0,
     }))
   }

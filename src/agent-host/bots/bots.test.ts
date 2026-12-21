@@ -26,6 +26,8 @@ import {
   type BotRequest,
   type BotWorkSessionState,
 } from '@shared/bots'
+import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
+import { IMAGE_AVATAR_STAND_IN } from '@shared/left-out-values'
 import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
@@ -467,6 +469,109 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('keeps an avatar set and outfit in bot.json and through a save from an app before sets', async () => {
+    const look = {
+      kind: 'preset',
+      preset: 'owl',
+      palette: 'indigo',
+      set: 'blob',
+      outfit: 'glasses',
+    } as const
+    const bot = await manager.create({
+      name: 'Plush',
+      handle: 'plush',
+      agentId: 'claude-code',
+      avatar: look,
+    })
+    expect(bot.avatar).toEqual(look)
+    const file = path.join(tmpDir, 'bots', bot.id, 'bot.json')
+    const saved = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+    expect(saved.avatar).toEqual(look)
+
+    // Apps from before sets send the whole avatar without them on every save.
+    const recolored = await manager.update(bot.id, {
+      avatar: { kind: 'preset', preset: 'bat', palette: 'plum' },
+    })
+    expect(recolored.avatar).toEqual({ ...look, preset: 'bat', palette: 'plum' })
+    const picked = { kind: 'preset', preset: 'bat', palette: 'plum', set: 'geo', outfit: 'none' }
+    expect((await manager.update(bot.id, { avatar: picked as Bot['avatar'] })).avatar).toEqual(
+      picked,
+    )
+
+    // A bot.json from before sets, and one from a newer app, load as written.
+    await manager.dispose()
+    const restart = async (avatar: unknown) => {
+      await writeFile(file, JSON.stringify({ ...saved, avatar }))
+      const restarted = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'MacBook Pro',
+        settings: () => settings,
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+        sessions: sessions.bridge,
+        emit: () => {},
+        log: () => {},
+      })
+      try {
+        await restarted.load()
+        return (await restarted.get(bot.id)).avatar
+      } finally {
+        await restarted.dispose()
+      }
+    }
+    const before = { kind: 'preset', preset: 'lamb', palette: 'amber' }
+    expect(await restart(before)).toEqual(before)
+    const newer = { ...before, set: 'robot', outfit: 'cape' }
+    expect(await restart(newer)).toEqual(newer)
+  })
+
+  it('keeps a local image only for the stand-in and stores a synced avatar as it came', async () => {
+    const bot = await manager.create({
+      name: 'Pictured',
+      handle: 'pictured',
+      agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'owl', palette: 'indigo', set: 'blob', outfit: 'none' },
+    })
+    const { roleMarkdown } = await manager.get(bot.id)
+    const persona = (avatar: HostSyncBotPersonaItem['avatar']): HostSyncBotPersonaItem => ({
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar,
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown,
+      limits: { ...DEFAULT_BOT_LIMITS },
+    })
+    const exported = async () =>
+      (await manager.exportPersonasForSync()).find((item) => item.bot.id === bot.id)?.bot.avatar
+
+    // Another computer has an image and sends the stand-in. Keeping this computer's set on it would
+    // send the avatar back changed, and the two computers would trade it on every sync.
+    await manager.syncUpsertPersona(persona({ ...IMAGE_AVATAR_STAND_IN }))
+    expect(await exported()).toEqual(IMAGE_AVATAR_STAND_IN)
+
+    // With an image here, only the stand-in keeps it: the same fox picked in an app that draws sets
+    // is a choice, and so is going back to the default.
+    const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')
+    await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+    await manager.syncUpsertPersona(persona({ ...IMAGE_AVATAR_STAND_IN }))
+    expect((await manager.get(bot.id)).avatar.kind).toBe('image')
+    for (const picked of [
+      { ...IMAGE_AVATAR_STAND_IN, set: 'blob', outfit: 'none' },
+      { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'crown' },
+      { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'none' },
+    ]) {
+      await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
+      await manager.syncUpsertPersona(persona(picked))
+      expect(await exported()).toEqual(picked)
+    }
   })
 
   it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {

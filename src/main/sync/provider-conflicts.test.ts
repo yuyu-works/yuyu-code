@@ -1593,6 +1593,33 @@ describe('the addresses and the key of one provider', () => {
     expect(needsHeldKey({ ...local, authKind: 'bearer' })).toBe(true)
   })
 
+  it('keeps held query credentials local across synced moves and restarts', async () => {
+    const { a, b } = await pair()
+    const move = async (chat: string) => {
+      await point(a, chat)
+      await a.sync.sync()
+      await b.sync.sync()
+      expect(b.providers().get(ID)?.endpoints.chat === chat).toBe(true)
+    }
+    const original = AT.old + '?key=fixture-local-old'
+    const second = AT.a + '?key=fixture-local-a'
+    await point(b, original)
+    await move(AT.a)
+    await point(b, second)
+    await move(AT.b)
+    await b.restart()
+    expect(JSON.stringify(await b.adapter.readLocalInput()).includes('fixture-local-')).toBe(false)
+    expect(b.keys.contentsForHost().providerKeys?.[ID] === KEY.old).toBe(true)
+    for (const [chat, expected] of [
+      [AT.old, original],
+      [AT.a, second],
+    ] as const) {
+      await move(chat)
+      expect(b.providers().getForHost(ID)?.endpoints.chat === expected).toBe(true)
+      expect(a.providers().getForHost(ID)?.endpoints.chat === chat).toBe(true)
+    }
+  })
+
   it('reports unused credentials in headers without sharing their values', async () => {
     const { a, b } = await pair(['optional'])
     await b.providers().update(ID, { headers: { 'X-Api-Key': KEY.b } })

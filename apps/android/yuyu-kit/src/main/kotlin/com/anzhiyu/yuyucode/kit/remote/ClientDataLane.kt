@@ -1,10 +1,10 @@
 package com.anzhiyu.yuyucode.kit.remote
 
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -17,7 +17,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.computerLiveReasonCode
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Local results for one failed dial. These are never inferred from host error text. */
@@ -25,10 +28,59 @@ data class DataLaneAttempts(
     val direct: Direct,
     val p2p: P2p,
     val relay: Relay,
+    val nodeName: String? = null,
+    val maxStreams: Int? = null,
 ) {
     enum class Direct { NO_ADDRESS, FILTERED, UNREACHABLE, TIMED_OUT, HANDSHAKE_FAILED }
     enum class P2p { NO_CONTROL, UNSUPPORTED, NEGOTIATION_FAILED, HANDSHAKE_FAILED }
-    enum class Relay { NO_ROUTE, FAILED }
+    enum class Relay {
+        NO_ROUTE, FAILED, DECLINED, BUSY, ACCOUNT_LIMIT, HOST_SIGNED_OUT, HOST_DISABLED,
+        FORBIDDEN, UNSUPPORTED, NODE_FAILED,
+    }
+}
+
+val RemoteChannel.DataLaneContext.supportsComputerLive: Boolean
+    get() = supportsDataLane && COMPUTER_LIVE_FEATURE in hostFeatures
+
+/** Only a known protocol reason or a local diagnostic can become a window status. */
+val HostRpcException.computerLiveReason: String
+    get() {
+        computerLiveReasonCode(reason)?.takeUnless { it == "unknown" }?.let { return it }
+        return when (dataLaneAttempts?.relay) {
+            DataLaneAttempts.Relay.DECLINED -> "relay_declined"
+            DataLaneAttempts.Relay.BUSY -> "busy"
+            DataLaneAttempts.Relay.ACCOUNT_LIMIT -> "account-limit"
+            DataLaneAttempts.Relay.HOST_SIGNED_OUT -> "signed-out"
+            DataLaneAttempts.Relay.FORBIDDEN -> "account_mismatch"
+            DataLaneAttempts.Relay.HOST_DISABLED -> "policy"
+            DataLaneAttempts.Relay.UNSUPPORTED -> "update_host"
+            DataLaneAttempts.Relay.NODE_FAILED -> "host_offline"
+            else -> when {
+                isOfficialRelayRestricted -> "relay_restricted"
+                code == "timeout" -> "host_timeout"
+                code == "unsupported" -> "update_host"
+                code == "forbidden" || code == "busy" -> code
+                else -> "host_offline"
+            }
+        }
+    }
+
+/** A fresh lane serves just one subscribed viewer. A failed stream open consumes the reservation too. */
+internal class ComputerLiveStreamScope(viewerId: String) {
+    private val metadata = jsonObj("v" to 1, "viewerId" to viewerId)
+    private val reserved = AtomicBoolean(false)
+
+    fun reserve(target: LaneTarget, meta: JsonObject?) {
+        if (target != LaneTarget.Core(CoreLaneService.COMPUTER_LIVE) || meta != metadata ||
+            !reserved.compareAndSet(false, true)
+        ) {
+            throw HostRpcException(
+                "forbidden",
+                "Stream is outside this window viewer's connection",
+                reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+            )
+        }
+    }
 }
 
 // Independent client Data Lane (`Noise_IK` + `hello.role = "data"` + `StreamMux`) with strict
@@ -112,13 +164,18 @@ class ClientDataLane(
     private var keepaliveJob: Job? = null
     private var readJob: Job? = null
 
-    val mux: StreamMux = StreamMux(
+    private val rd = transport as? RdRelayTransport
+    private var window: ComputerLiveStreamScope? = null
+    val rdNodeName: String? get() = rd?.nodeName
+
+    private val mux: StreamMux = StreamMux(
         role = StreamMuxRole.INITIATOR,
         transport = muxTransport,
         onActiveCountChange = { count -> handleActiveCountChange(count) },
     )
 
     init {
+        require((routeKind == DataLaneRouteKind.RD_RELAY) == (rd != null))
         val reader = dataLaneScope.launch {
             readLoop(receiveChannel)
         }
@@ -147,7 +204,18 @@ class ClientDataLane(
         timeoutMs: Long = DataLaneConstants.DEFAULT_OPEN_TIMEOUT_MS,
     ): MuxStream {
         if (isClosed) {
-            throw HostRpcException("unavailable", "Data lane is closed")
+            throw HostRpcException("unavailable", "Data lane is closed", reason = HostRpcException.REASON_DATA_LANE_CLOSED)
+        }
+        val scope = window
+        when {
+            rd != null -> rd.reserveStream(target, meta)
+            scope != null -> scope.reserve(target, meta)
+            target == LaneTarget.Core(CoreLaneService.COMPUTER_LIVE) ->
+                throw HostRpcException(
+                    "forbidden",
+                    "A window needs its own connection",
+                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                )
         }
         return mux.openStream(target = target, initWindow = initWindow, meta = meta, timeoutMs = timeoutMs)
     }
@@ -163,7 +231,8 @@ class ClientDataLane(
         while (!isClosed) {
             val frame = try {
                 transport.receive()
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                if (!isClosed) rd?.reportClosed(e)
                 break
             }
             synchronized(lock) {
@@ -242,7 +311,9 @@ class ClientDataLane(
 
     private fun handleActiveCountChange(count: Int) {
         if (isClosed) return
-        if (count > 0) {
+        if (rd?.pairEnded(count) == true) {
+            end()
+        } else if (count > 0) {
             cancelIdleTimer()
         } else {
             armIdleTimerIfNeeded()
@@ -250,21 +321,39 @@ class ClientDataLane(
     }
 
     private fun armIdleTimerIfNeeded() {
-        val timer = dataLaneScope.launch {
+        val timer = dataLaneScope.launch(start = CoroutineStart.LAZY) {
             delay(idleTimeoutMs)
-            if (!isClosed && mux.activeCount == 0) {
+            val shouldClose = synchronized(lock) {
+                if (!_closed && mux.activeCount == 0) {
+                    true
+                } else {
+                    if (idleTimerJob === coroutineContext[Job]) {
+                        idleTimerJob = null
+                    }
+                    false
+                }
+            }
+            if (shouldClose) {
                 end()
+            } else if (!isClosed && mux.activeCount == 0) {
+                armIdleTimerIfNeeded()
             }
         }
-        val replaced = synchronized(lock) {
-            if (_closed || idleTimerJob != null || mux.activeCount != 0) {
-                timer
+        val installed = synchronized(lock) {
+            val existing = idleTimerJob
+            val hasLiveTimer = existing != null && !existing.isCompleted && !existing.isCancelled
+            if (_closed || hasLiveTimer || mux.activeCount != 0) {
+                false
             } else {
                 idleTimerJob = timer
-                null
+                true
             }
         }
-        replaced?.cancel()
+        if (installed) {
+            timer.start()
+        } else {
+            timer.cancel()
+        }
     }
 
     private fun cancelIdleTimer() {
@@ -297,7 +386,12 @@ class ClientDataLane(
             "unavailable"
         }
         val msg = teardown.reason?.let { "Data lane closed by host (${it.rawValue})" } ?: "Data lane closed"
-        mux.close(HostRpcException(code, msg))
+        val reasonCode = if (code == "forbidden") {
+            HostRpcException.REASON_DATA_LANE_FORBIDDEN
+        } else {
+            HostRpcException.REASON_DATA_LANE_CLOSED
+        }
+        mux.close(HostRpcException(code, msg, reason = reasonCode))
         runCatching { transport.close() }
         runCatching { onEnded?.invoke() }
     }
@@ -312,6 +406,46 @@ class ClientDataLane(
     companion object {
         private const val DEFAULT_DIAL_TIMEOUT_MS: Long = 10_000L
         private const val DEFAULT_TOKEN_TIMEOUT_MS: Long = 15_000L
+        private val viewerPattern = Regex("[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+        /** Owns no pooled resources. The caller closes both stream and lane on leaving the page. */
+        suspend fun openComputerLive(
+            via: RemoteChannel,
+            viewerId: String,
+            approveNode: suspend (String) -> Boolean = { false },
+            languageTag: String = Locale.getDefault().toLanguageTag(),
+            onStage: ((DialStage) -> Unit)? = null,
+            onClose: (HostRpcException) -> Unit = {},
+        ): Pair<ClientDataLane, MuxStream> {
+            currentCoroutineContext().ensureActive()
+            if (!viewerPattern.matches(viewerId)) {
+                throw HostRpcException("forbidden", "Invalid window viewer", reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN)
+            }
+            val context = via.dataLaneContext()
+            fun checkConnection() {
+                if (!via.computerLiveCurrent(context)) {
+                    throw HostRpcException("host_offline", "Host connection changed", reason = HostRpcException.REASON_HOST_OFFLINE)
+                }
+            }
+            val lane = dial(
+                via = via, ctx = context, policy = DataLaneRelayPolicy.NO_COMMUNITY, onStage = onStage,
+                rd = RdRelayRequest(viewerId, approveNode, languageTag, purpose = COMPUTER_LIVE_FEATURE, lost = onClose),
+            )
+            try {
+                currentCoroutineContext().ensureActive()
+                checkConnection()
+                val stream = lane.openStream(
+                    target = LaneTarget.Core(CoreLaneService.COMPUTER_LIVE),
+                    meta = jsonObj("v" to 1, "viewerId" to viewerId),
+                )
+                currentCoroutineContext().ensureActive()
+                checkConnection()
+                return lane to stream
+            } catch (error: Throwable) {
+                lane.close()
+                throw error
+            }
+        }
 
         private sealed class DirectDialOutcome {
             data class Connected(val transport: Transport, val routeKind: DataLaneRouteKind) : DirectDialOutcome()
@@ -352,6 +486,7 @@ class ClientDataLane(
             p2pFeature: Boolean = true,
             welcomeTimeoutMs: Long = DataLaneConstants.WELCOME_TIMEOUT_MS,
             idleTimeoutMs: Long = DataLaneConstants.IDLE_TIMEOUT_MS,
+            computerLiveViewer: String? = null,
             onEnded: (() -> Unit)? = null,
         ): ClientDataLane {
             val deadline = dataLaneScope.launch {
@@ -359,6 +494,15 @@ class ClientDataLane(
                 runCatching { transport.close() }
             }
             try {
+                currentCoroutineContext().ensureActive()
+                val rd = transport as? RdRelayTransport
+                val boundViewer = rd?.binding?.takeIf { it.purpose == COMPUTER_LIVE_FEATURE }?.viewerId
+                val viewer = computerLiveViewer ?: boundViewer
+                if (viewer != null) {
+                    val permitted = if (rd == null) routeKind.satisfies(DataLaneRelayPolicy.NO_OFFICIAL)
+                        else routeKind == DataLaneRouteKind.RD_RELAY && boundViewer == viewer
+                    if (!permitted || !viewerPattern.matches(viewer)) throw officialRelayRestrictedError()
+                }
                 val ciphers = (transport as? AuthenticatedDirect)?.ciphers
                     ?: authenticate(transport, hostKey, deviceKey)
 
@@ -369,6 +513,8 @@ class ClientDataLane(
                     client = client,
                     role = HelloRole.DATA,
                     p2p = p2pFeature,
+                    rd = rd?.binding,
+                    computerLive = viewer != null,
                 )
                 for (frame in sendChannel.seal(NoiseChannel.Message.Json(hello))) {
                     transport.send(frame)
@@ -380,9 +526,27 @@ class ClientDataLane(
                     val value = msg.value
                     val welcome = Welcome.fromJson(value)
                     if (welcome != null) {
-                        if (DATA_LANE_FEATURE !in welcome.features) {
+                        if (rd != null && (welcome.account == null || welcome.account != client.account)) {
+                            throw HostRpcException(
+                                "forbidden",
+                                "Desktop account does not match the paired session",
+                                reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                            )
+                        }
+                        if (DATA_LANE_FEATURE !in welcome.features ||
+                            (rd != null && RD_RELAY_FEATURE !in welcome.features) ||
+                            (viewer != null && COMPUTER_LIVE_FEATURE !in welcome.features)
+                        ) {
                             transport.close()
-                            throw HostRpcException("unavailable", "Host does not support binary data lanes")
+                            throw HostRpcException(
+                                "unavailable",
+                                "Host does not support the requested data lane",
+                                reason = if (viewer != null) {
+                                    HostRpcException.REASON_UPDATE_HOST
+                                } else {
+                                    HostRpcException.REASON_DATA_LANE_UNAVAILABLE
+                                },
+                            )
                         }
                         return ClientDataLane(
                             transport = transport,
@@ -393,19 +557,26 @@ class ClientDataLane(
                             welcomeFeatures = welcome.features,
                             idleTimeoutMs = idleTimeoutMs,
                             onEnded = onEnded,
-                        )
+                        ).also { if (rd == null && viewer != null) it.window = ComputerLiveStreamScope(viewer) }
                     }
                     when (value.str("type")) {
                         "closing" -> {
                             val reason = ClosingReason.fromRawValue(value.str("reason"))
                             transport.close()
-                            val code = if (reason == ClosingReason.REMOVED || reason == ClosingReason.OTHER_ACCOUNT) {
+                            val code = if (reason?.forgetsDevice == true || reason == ClosingReason.OTHER_ACCOUNT ||
+                                value.str("reason") == "expired"
+                            ) {
                                 "forbidden"
                             } else {
                                 "host_offline"
                             }
                             val text = reason?.let { "Host closed data lane (${it.rawValue})" } ?: "Host closed data lane"
-                            throw HostRpcException(code, text)
+                            val reasonCode = if (code == "forbidden") {
+                                HostRpcException.REASON_DATA_LANE_FORBIDDEN
+                            } else {
+                                HostRpcException.REASON_HOST_OFFLINE
+                            }
+                            throw HostRpcException(code, text, reason = reasonCode)
                         }
                         "ping" -> {
                             for (frame in sendChannel.seal(NoiseChannel.Message.Json(pongMessage()))) {
@@ -415,7 +586,11 @@ class ClientDataLane(
                         "pong" -> continue
                         else -> {
                             transport.close()
-                            throw HostRpcException("unavailable", "Unexpected message before data lane welcome")
+                            throw HostRpcException(
+                                "unavailable",
+                                "Unexpected message before data lane welcome",
+                                reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                            )
                         }
                     }
                 }
@@ -437,6 +612,8 @@ class ClientDataLane(
          * 3. Permitted relays in effective chain order (`own-relay` & paid `official-relay` ONLY under
          *    `NO_COMMUNITY`; `own-relay` ONLY under `NO_OFFICIAL`; strictly excluding `community-relay`
          *    and `main-relay`, and never sending Kettu tokens to self-hosted relays).
+         * With a viewer request, permit only self-hosted ordinary relays in step 3, then try
+         * the separately authorized viewer connection if the policy permits it.
          */
         suspend fun dial(
             via: RemoteChannel,
@@ -445,17 +622,52 @@ class ClientDataLane(
             timeoutMs: Long = 10_000L,
             onStage: ((DialStage) -> Unit)? = null,
             onEnded: (() -> Unit)? = null,
+            rd: RdRelayRequest? = null,
+        ): ClientDataLane = dial(
+            via, via.dataLaneContext(), policy, bypassP2pBackoff, timeoutMs, onStage, onEnded, rd,
+        )
+
+        private suspend fun dial(
+            via: RemoteChannel,
+            ctx: RemoteChannel.DataLaneContext,
+            policy: DataLaneRelayPolicy,
+            bypassP2pBackoff: Boolean = false,
+            timeoutMs: Long = DEFAULT_DIAL_TIMEOUT_MS,
+            onStage: ((DialStage) -> Unit)?,
+            onEnded: (() -> Unit)? = null,
+            rd: RdRelayRequest?,
         ): ClientDataLane {
-            val ctx = via.dataLaneContext()
+            val viewer = rd?.takeIf { it.purpose == COMPUTER_LIVE_FEATURE }?.viewerId
+            if (viewer != null) {
+                if (!ctx.isConnected) throw HostRpcException("host_offline", "Host is offline", reason = HostRpcException.REASON_HOST_OFFLINE)
+                if (!ctx.supportsComputerLive) throw HostRpcException("unavailable", "Update the host", reason = HostRpcException.REASON_UPDATE_HOST)
+                if (!via.computerLiveCurrent(ctx)) throw HostRpcException("host_offline", "Host connection changed", reason = HostRpcException.REASON_HOST_OFFLINE)
+            }
             val key = ctx.deviceKey()
             val hostKey = ctx.host.publicKey
 
             val mainOrigin = ctx.relay?.main ?: Relay.MAIN
             val hostRelay = ctx.host.relay
             val relayAccess = ctx.relay
+            // A viewer may try configured self-hosted relays. Cloud access for this viewer
+            // goes exclusively through the independently authenticated dedicated socket.
+            val ordinaryPolicy = if (rd != null) DataLaneRelayPolicy.NO_OFFICIAL else policy
+            fun permittedWindowRelay(endpoint: RelayEndpoint): Boolean {
+                // A token flag alone cannot authorize a cloud endpoint. Recheck the same
+                // configured origin and pin against the live catalog after joining too.
+                return !endpoint.sendsToken && endpoint.token == null && endpoint.group == null &&
+                    !Relay.isTrusted(endpoint.origin, mainOrigin) &&
+                    relayAccess?.regions?.isOfficialOrigin(endpoint.origin) != true &&
+                    ctx.ownRelays.any { it.origin == endpoint.origin && it.pin == endpoint.pin }
+            }
+            suspend fun resolveRelays(): DataLaneRelaySelection {
+                val selection = resolveDataLaneRelays(ctx, ordinaryPolicy, mainOrigin)
+                if (viewer == null) return selection
+                return selection.copy(endpoints = selection.endpoints.filter(::permittedWindowRelay))
+            }
             val hasPermittedRelays = hasPotentialPermittedRelays(
                 ctx = ctx,
-                policy = policy,
+                policy = ordinaryPolicy,
             )
 
             val directConnected = AtomicBoolean(false)
@@ -499,7 +711,7 @@ class ClientDataLane(
                         timeoutMs = directTimeoutMs,
                         onTimeout = { directTimedOut = true },
                     )
-                    if (!routeKind.satisfies(policy)) {
+                    if (!routeKind.satisfies(ordinaryPolicy)) {
                         transport.close()
                         throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
                     }
@@ -510,6 +722,7 @@ class ClientDataLane(
                         client = ctx.client,
                         routeKind = routeKind,
                         p2pFeature = ctx.hasLocalPeers,
+                        computerLiveViewer = viewer,
                         onEnded = onEnded,
                     )
                 } catch (e: CancellationException) {
@@ -535,6 +748,7 @@ class ClientDataLane(
                         deviceKey = key,
                         bypassBackoff = bypassP2pBackoff,
                         onStage = onStage,
+                        computerLiveViewer = viewer,
                         onOpened = { p2pStage = DataLaneAttempts.P2p.HANDSHAKE_FAILED },
                         onEnded = onEnded,
                     )
@@ -554,18 +768,18 @@ class ClientDataLane(
                 val tokenTimeoutMs = if (timeoutMs == DEFAULT_DIAL_TIMEOUT_MS) DEFAULT_TOKEN_TIMEOUT_MS else timeoutMs
                 val prefetchCloudToken = shouldPrefetchCloudToken(
                     ctx = ctx,
-                    policy = policy,
+                    policy = ordinaryPolicy,
                 )
                 var currentToken: String? = if (prefetchCloudToken) {
                     fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
                 } else {
                     null
                 }
-                var selection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+                var selection = resolveRelays()
                 if (!prefetchCloudToken && currentToken == null && selection.endpoints.any { it.sendsToken }) {
                     currentToken = fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
                     if (currentToken != null) {
-                        selection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+                        selection = resolveRelays()
                     }
                 }
                 relaySelection = selection
@@ -610,7 +824,7 @@ class ClientDataLane(
                         )
                         if (fresh != null && fresh != currentToken) {
                             currentToken = fresh
-                            selection = resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+                            selection = resolveRelays()
                             relaySelection = selection
                             dialList = selection.endpoints
                             dialRes = if (dialList.isNotEmpty()) {
@@ -631,7 +845,9 @@ class ClientDataLane(
                                 mainOrigin = mainOrigin,
                             )
                             // Defense-in-depth fail-closed policy assertion.
-                            if (!routeKind.satisfies(policy)) {
+                            if (!routeKind.satisfies(ordinaryPolicy) ||
+                                (viewer != null && (joinedEp == null || !permittedWindowRelay(joinedEp)))
+                            ) {
                                 settled.socket.close()
                                 throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
                             }
@@ -643,17 +859,26 @@ class ClientDataLane(
                                 client = ctx.client,
                                 routeKind = routeKind,
                                 p2pFeature = ctx.hasLocalPeers,
+                                computerLiveViewer = viewer,
                                 onEnded = onEnded,
                             )
                         }
                         RelayDialResult.Forbidden -> {
                             if (dialList.any { it.sendsToken }) {
-                                throw HostRpcException("forbidden", "Relay rejected this account for data lane.")
+                                throw HostRpcException(
+                                    "forbidden",
+                                    "Relay rejected this account for data lane.",
+                                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                                )
                             }
                         }
                         is RelayDialResult.Refused -> {
                             if (settled.refusal == RelayRefusal.UNAUTHORIZED && dialList.any { it.sendsToken }) {
-                                throw HostRpcException("forbidden", "Relay rejected authentication for data lane.")
+                                throw HostRpcException(
+                                    "forbidden",
+                                    "Relay rejected authentication for data lane.",
+                                    reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+                                )
                             }
                         }
                         else -> Unit
@@ -661,20 +886,40 @@ class ClientDataLane(
                 }
             }
 
+            if (rd != null && policy != DataLaneRelayPolicy.NO_OFFICIAL && ctx.isConnected) {
+                dialRdRelay(
+                    via = via,
+                    ctx = ctx,
+                    request = rd,
+                    deviceKey = key,
+                    attempts = attempts(),
+                    p2pReason = p2pError?.p2pReason ?: P2pFailureReason.UNSUPPORTED,
+                    retryAfterMs = p2pError?.retryAfterMs,
+                    timeoutMs = timeoutMs,
+                    onStage = onStage,
+                    onEnded = onEnded,
+                )?.let { return it }
+            }
+
             if (p2pError != null) {
                 throw officialRelayRestrictedError(p2pError.p2pReason, p2pError.retryAfterMs, attempts())
             }
-            val finalSelection = relaySelection ?: resolveDataLaneRelays(ctx = ctx, policy = policy, mainOrigin = mainOrigin)
+            val finalSelection = relaySelection ?: resolveRelays()
             val hasBlockedCloudFallback = finalSelection.excludedBlockedRelay ||
                 ctx.isOnBlockedRdRelay ||
-                (policy == DataLaneRelayPolicy.NO_OFFICIAL && ctx.isOnOfficialRelay)
+                (ordinaryPolicy == DataLaneRelayPolicy.NO_OFFICIAL && ctx.isOnOfficialRelay)
             if (hasBlockedCloudFallback) {
                 throw officialRelayRestrictedError(
                     p2pReason = if (ctx.isConnected) P2pFailureReason.UNSUPPORTED else P2pFailureReason.CLOSED,
                     attempts = attempts(),
                 )
             }
-            throw HostRpcException("host_offline", "The host is unreachable.")
+            throw HostRpcException(
+                "host_offline",
+                "The host is unreachable.",
+                reason = HostRpcException.REASON_HOST_OFFLINE,
+                dataLaneAttempts = if (viewer != null) attempts() else null,
+            )
         }
 
         private suspend fun hasPotentialPermittedRelays(
@@ -796,8 +1041,7 @@ class ClientDataLane(
             attempts: DataLaneAttempts? = null,
         ): HostRpcException = HostRpcException(
             code = "restricted",
-            message = if (!YuyuBrand.PRO_RELAY) YuyuServiceText.desktopRestriction(chinese = false)
-            else "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.",
+            message = YuyuServiceText.desktopRestriction(chinese = false),
             key = HostRpcException.OFFICIAL_RELAY_RESTRICTED_KEY,
             officialRelayRestricted = true,
             p2pReason = p2pReason,
@@ -812,6 +1056,7 @@ class ClientDataLane(
             deviceKey: NoiseKeyPair,
             bypassBackoff: Boolean,
             onStage: ((DialStage) -> Unit)?,
+            computerLiveViewer: String?,
             onOpened: () -> Unit,
             onEnded: (() -> Unit)?,
         ): ClientDataLane {
@@ -842,6 +1087,7 @@ class ClientDataLane(
                     client = ctx.client,
                     routeKind = DataLaneRouteKind.P2P,
                     p2pFeature = ctx.hasLocalPeers,
+                    computerLiveViewer = computerLiveViewer,
                     onEnded = onEnded,
                 )
             } catch (e: CancellationException) {

@@ -27,9 +27,32 @@ import (
 
 const skew = 5 * time.Minute
 
+// RDPolicy is the lease offered on each heartbeat. Leave V zero to omit it.
+type RDPolicy struct {
+	V          int           `json:"v"`
+	Enabled    bool          `json:"enabled"`
+	Generation int64         `json:"generation"`
+	Port       int           `json:"port"`
+	LimitMbps  int64         `json:"limitMbps"`
+	MaxStreams int           `json:"maxStreams"`
+	Lifetime   time.Duration `json:"-"`
+}
+
+type RDReport struct {
+	RDCores             int   `json:"rdCores,omitempty"`
+	RDMemoryBytes       int64 `json:"rdMemoryBytes,omitempty"`
+	RDVersion           int   `json:"rdVersion"`
+	RDGeneration        int64 `json:"rdGeneration"`
+	RDBytesOut          int64 `json:"rdBytesOut"`
+	RDStreams           int64 `json:"rdStreams"`
+	RDRejectedBandwidth int64 `json:"rdRejectedBandwidth"`
+	RDRejectedStreams   int64 `json:"rdRejectedStreams"`
+}
+
 // Node is one node's row. Change it only within Server.Update.
 type Node struct {
 	ID, Region, Operator string
+	STUNAllowed          bool
 	Status               string
 	PublicKey            ed25519.PublicKey
 	Pin                  string
@@ -39,14 +62,18 @@ type Node struct {
 	LimitBytes           *int64
 	ResetsAt             int64
 
-	LastTime  int64
-	BootID    string
-	BootBytes int64
-	Used      int64
-	Beats     int
-	Revoked   []string
-	Computers int
-	Devices   int
+	LastTime      int64
+	BootID        string
+	BootBytes     int64
+	Used          int64
+	Beats         int
+	LastHeartbeat string `json:"-"`
+	Revoked       []string
+	Computers     int
+	Devices       int
+	RDPolicy      RDPolicy
+	RDReport
+	rdUntil time.Time
 
 	code    string
 	expires time.Time
@@ -164,15 +191,35 @@ func (s *Server) Token(region, account string) string {
 }
 
 func (s *Server) FamilyToken(region, account, family string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.token(region, account, family, 0)
+}
+
+// RDToken issues a scoped token only after the node confirmed its lease.
+func (s *Server) RDToken(id, account, family string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.nodes[id]
+	if n == nil || n.Region == "" || n.Region == "main" || n.Operator != "sponsor" || n.Status != "online" ||
+		!n.RDPolicy.Enabled || n.RDPolicy.V != 1 || n.RDVersion != 1 ||
+		n.RDGeneration <= 0 || n.RDGeneration != n.RDPolicy.Generation || !s.now().Before(n.rdUntil) {
+		return ""
+	}
+	return s.token(n.Region, account, family, n.RDGeneration)
+}
+
+func (s *Server) token(region, account, family string, generation int64) string {
 	prefix, signed, named := "kr1.", "kettu-relay-token/1\n", ""
 	if region != "" {
 		prefix, signed, named = "kr2.", "yuyu-relay-token/2\n", fmt.Sprintf(`"n":%q,`, region)
 	}
-	s.mu.Lock()
-	clock := s.now
-	s.mu.Unlock()
-	now := clock().UnixMilli()
-	payload := encode(fmt.Appendf(nil, `{"k":"k1",%s"a":%q,"f":%q,"i":%d,"e":%d}`, named, account, family, now, now+3600_000))
+	rd := ""
+	if generation > 0 {
+		rd = fmt.Sprintf(`,"rd":%d`, generation)
+	}
+	now := s.now().UnixMilli()
+	payload := encode(fmt.Appendf(nil, `{"k":"k1",%s"a":%q,"f":%q,"i":%d,"e":%d%s}`, named, account, family, now, now+3600_000, rd))
 	return prefix + payload + "." + encode(ed25519.Sign(s.key, []byte(signed+payload)))
 }
 
@@ -260,6 +307,7 @@ func (s *Server) join(w http.ResponseWriter, req *http.Request, body []byte) {
 	if !n.used {
 		n.used = true
 		n.PublicKey, n.Pin, n.Address, n.Port, n.Status, n.LastTime = key, in.Pin, source, in.Port, "online", 0
+		n.RDReport = RDReport{}
 	}
 	answer(w, 200, map[string]any{
 		"node": n.ID, "regionId": n.Region, "operator": n.Operator, "address": source, "tokenKeys": s.tokenKeys(),
@@ -400,6 +448,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		BootID             string
 		BytesOut, BytesIn  int64
 		Computers, Devices int
+		RDReport
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if decoder.Decode(&in) != nil {
@@ -413,15 +462,34 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 	n.Used += (in.BytesOut - n.BootBytes) * 105 / 100
 	n.BootBytes = in.BytesOut
 	n.Computers, n.Devices, n.Status = in.Computers, in.Devices, "online"
+	n.RDReport = in.RDReport
+	n.LastHeartbeat = string(body)
 	n.Beats++
 	response := map[string]any{
 		"state": "online", "yield": n.LimitBytes != nil && n.Used*10 >= *n.LimitBytes*9,
 		"usedBytes": n.Used, "limitBytes": n.LimitBytes, "resetsAt": n.ResetsAt, "limitMbps": n.LimitMbps,
 		"operator": n.Operator, "tokenKeys": s.tokenKeys(), "latestVersion": "0.2.0", "serverTime": now.UnixMilli(),
 	}
-	if n.Revoked != nil && in.RevocationNonce != "" {
-		sig := ed25519.Sign(s.key, tokencheck.RevocationMessage(n.Region, in.RevocationNonce, n.Revoked))
-		response["revocations"] = map[string]any{"key": "k1", "families": n.Revoked, "signature": encode(sig)}
+	if n.STUNAllowed {
+		response["stunAllowed"] = true
+	}
+	if p := n.RDPolicy; p.V != 0 && in.RDVersion == 1 {
+		if p.Lifetime == 0 {
+			p.Lifetime = 150 * time.Second
+		}
+		n.rdUntil = now.Add(p.Lifetime)
+		response["rdPolicy"] = struct {
+			RDPolicy
+			ExpiresAt int64 `json:"expiresAt"`
+		}{p, n.rdUntil.UnixMilli()}
+	}
+	if in.RevocationNonce != "" && (n.Revoked != nil || n.RDPolicy.V != 0) {
+		families := n.Revoked
+		if families == nil {
+			families = []string{}
+		}
+		sig := ed25519.Sign(s.key, tokencheck.RevocationMessage(n.Region, in.RevocationNonce, families))
+		response["revocations"] = map[string]any{"key": "k1", "families": families, "signature": encode(sig)}
 	}
 	answer(w, 200, response)
 }

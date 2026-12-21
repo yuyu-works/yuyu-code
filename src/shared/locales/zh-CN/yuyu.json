@@ -19,6 +19,7 @@
     "wait": "服务商让至少等 {{minutes}} 分钟再试"
   },
   "turnFailure": {
+    "generic": "本轮对话失败",
     "balance": {
       "title": "{{provider}} 余额不足",
       "next": "充值后点「重试」。"
@@ -55,6 +56,13 @@
     "server": {
       "title": "{{provider}} 出错了",
       "next": "多半是暂时的，过一会儿点「重试」，或者换一个型号。"
+    },
+    "inbox": {
+      "errorLabel": "错误",
+      "exitCodeLabel": "退出码",
+      "branchLabel": "分支",
+      "retryTitle": "重试本轮",
+      "retrySummary": "让智能体重新尝试中断的工作。"
     },
     "openSettings": "服务商设置"
   },
@@ -257,6 +265,9 @@
   "nodes": {
     "official": "官方",
     "sponsor": "赞助",
+    "remoteDesktop": "赞助 · 可传远程桌面",
+    "remoteDesktopHint": "直连和 P2P 失败后使用，登录即可。",
+    "remoteDesktopRelay": "转发会话。只有标有「远程桌面」的节点也能转发画面。",
     "route": "赞助节点",
     "via": "赞助节点 · {{region}}",
     "officialOnly": {
@@ -369,5 +380,50 @@
     "findLead": "这台电脑上装好的智能体会列在这里，沿用你在终端里已有的登录。",
     "slow": "比平时久一些。可以先跳过，找到以后会自动出现。",
     "failed": "没能查找智能体"
+  },
+  "handover": {
+    "to": "正在交给 {{agent}}…"
+  },
+  "connection": {
+    "slow": "线路较慢，正在等 {{computer}} 回应…",
+    "reconnecting": "连接断了，正在重连 {{computer}}…",
+    "unanswered": "{{computer}} 没有回应。如果其实已经送到，这里会自动清空。"
+  },
+  "avatar": {
+    "set": "套装",
+    "sets": {
+      "geo": "几何小怪",
+      "blob": "毛绒萌团"
+    },
+    "outfit": "装扮",
+    "outfits": {
+      "none": "不戴",
+      "glasses": "眼镜",
+      "phones": "耳机",
+      "party": "派对帽",
+      "crown": "皇冠",
+      "bowtie": "领结"
+    },
+    "noOutfit": "只有几何小怪能戴装扮",
+    "plush": {
+      "whale": "胶囊豆",
+      "fox": "鹅卵石",
+      "elephant": "小菱晶",
+      "penguin": "圆绒球",
+      "rabbit": "小水母",
+      "bear": "软棉云",
+      "owl": "三角包",
+      "lion": "六角球",
+      "turtle": "小章鱼",
+      "snail": "小露珠",
+      "bat": "小幽灵",
+      "lamb": "软方枕"
+    }
+  },
+  "p2p": {
+    "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
+  },
+  "remoteDesktop": {
+    "frameTimeout": "未能及时收到画面，请重试。"
   }
 }

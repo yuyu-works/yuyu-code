@@ -10,12 +10,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -390,6 +392,41 @@ class SessionWorkflowStateSyncTest {
 
         assertTrue(session.state.value.suggestions.isEmpty())
         assertTrue(session.state.value.pendingRequests.isEmpty())
+    }
+
+    @Test
+    fun `chat and computer share one watch until the last page leaves across background and resume`() = runBlocking {
+        val channel = baseChannel()
+        val host = testHost(channel)
+        val session = host.sessionModel("sess-1")
+        fun calls(method: String) = channel.recorded.filter { it.method == method }
+        fun shown() = calls("sessions.show").last().params["sessionIds"]
+
+        val leaveChat = session.retainScreen()
+        val leaveComputer = session.retainScreen()
+        leaveChat()
+        assertTrue(session.isOnScreen)
+        assertTrue(host.confirmShowing("sess-1"))
+        assertEquals(JsonArray(listOf(JsonPrimitive("sess-1"))), shown())
+        assertFalse(session.releaseThreadIfIdle())
+        assertEquals(1, calls("sessions.watch").size)
+        assertEquals(1, calls("sessions.open").size)
+        assertTrue(calls("sessions.unwatch").isEmpty())
+
+        host.onEnterBackground()
+        assertFalse(host.confirmShowing("sess-1"))
+        assertEquals(JsonArray(emptyList()), shown())
+        host.onEnterForeground()
+        assertTrue(host.confirmShowing("sess-1"))
+        assertEquals(JsonArray(listOf(JsonPrimitive("sess-1"))), shown())
+        assertEquals(1, calls("sessions.watch").size)
+        assertTrue(calls("sessions.unwatch").isEmpty())
+
+        leaveComputer()
+        assertFalse(session.isOnScreen)
+        assertFalse(host.confirmShowing("sess-1"))
+        assertEquals(1, calls("sessions.unwatch").size)
+        assertEquals(JsonArray(emptyList()), shown())
     }
 
     @Test

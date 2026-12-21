@@ -244,30 +244,88 @@ const NON_LIMIT_NETWORK_ERROR_RE =
 const NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE =
   /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|failed\s+to\s+construct\s+executor|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|unknown\s+model|authentication\s+required|\b(?:invalid_grant|unauthorized_client|invalid_client|deleted_client)\b|(?:please\s+)?sign\s+in\s+(?:again|first|with\s+your\s+account|to\s+(?:continue|use|view))|not\s+authenticated|not\s+logged\s+in|context_length_exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|mediaresolve|request\s+inline\s+media\s+budget\s+exceeded|request\s+media\s+exceeds\s+limit\s+\d+|inline\s+media\s+limit|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效|已登出|需要重新登录|内联媒体上限/i
 
-/**
- * 判断回合失败报错是否属于明确的断网/网络传输、模型参数缺失、鉴权或上下文溢出等非限额故障。
- * 命中后绝不应将该次失败归类为用量限额耗尽（`reason: 'limit'`），也不应调度限额后自动继续。
- */
+const LOCAL_FAILURE_RE =
+  /\b(?:EDQUOT|ENOSPC|disk quota|storage quota|disk usage limit|network (?:disconnected|unavailable)|(?:agent|process|subprocess) (?:has )?(?:exited|crashed|terminated|stopped|died)|exit code|SIGKILL|SIGSEGV)\b/i
+
+/** Transport and local failures cannot be fixed by changing the model or waiting for a reset. */
+export function isLocalTurnError(text: string): boolean {
+  return NON_LIMIT_NETWORK_ERROR_RE.test(text) || LOCAL_FAILURE_RE.test(text)
+}
+
+/** A delayed usage update must not turn an unrelated failure into a plan limit. */
 export function isNonLimitTurnError(message: string | null | undefined): boolean {
   if (typeof message !== 'string') return false
   const text = message.trim()
   if (!text) return false
-  return NON_LIMIT_NETWORK_ERROR_RE.test(text) || NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text)
+  return (
+    isLocalTurnError(text) ||
+    NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text) ||
+    isTransientRateLimit(text)
+  )
 }
 
-const AGY_OUT_OF_CREDIT_RE =
+const OUT_OF_CREDIT_RE =
   /ai\s+credits?\s+balance\s+is\s+too\s+low|credit\s+balance\s+is\s+too\s+low|insufficient\s+balance/i
 
-const AGY_QUOTA_REACHED_RE =
-  /\b(?:individual|third[- ]party|model|plan|weekly|daily|5[- ]?hour|usage)?\s*quota\s+(?:reached|exhausted|exceeded|limit\s+(?:reached|exceeded))\b/i
+const QUOTA_REACHED_RE =
+  /\b(?:quota(?:[\s_-]+(?:pool|limit))?|usage[\s_-]+limit)[\s_-]+(?:(?:is|was|has been)\s+)?(?:reached|exhausted|exceeded|depleted)\b/i
+const REACHED_QUOTA_RE =
+  /\b(?:reached|hit|exceeded|exhausted|used up)\s+(?:(?:your|the|its|current|plan|model|daily|weekly|monthly)\s+)*(?:quota|usage limit)\b/i
 
-const AGY_RESOURCE_EXHAUSTED_RE = /\b(?:RESOURCE_EXHAUSTED|ResourceExhausted)\b/i
-const AGY_RESOURCE_EXHAUSTED_QUOTA_CUE_RE =
-  /\b(?:quota|resets?\s+(?:in|after)|429|upgrade\s+your\s+subscription)\b/i
+function hasExplicitQuotaError(text: string): boolean {
+  return QUOTA_REACHED_RE.test(text) || REACHED_QUOTA_RE.test(text)
+}
 
-const AGY_HTTP_429_RE = /\b429\b/
-const AGY_HTTP_429_QUOTA_CUE_RE =
-  /\b(?:quota|RESOURCE_EXHAUSTED|ResourceExhausted|resets?\s+(?:in|after))\b/i
+const THROTTLE_RE =
+  /\b(?:rate[\s_-]*limit(?:ed|ing|s|[_-]?exceeded)?|too many requests|per (?:second|minute)|(?:requests?|tokens?)\s*\/\s*(?:sec(?:ond)?|min(?:ute)?)s?|rpm|tpm)\b|rate_limit_|请求(?:过于)?频繁|限流|限速|每(?:秒|分钟)/i
+const RETRY_HINT_RE =
+  /\b(?:resource_?exhausted|retry-after|(?:try again|retry)\s+later)\b|稍后(?:再试|重试)/i
+
+// Match consecutive parts of a single delay, stopping before any separate quota reset time.
+const RETRY_DELAY_PART_RE =
+  /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)(?![a-z])\s*(?:,\s*)?(?:and\s+)?/giy
+
+function retryDelayMs(text: string): number | null {
+  const seconds = /\bretry-after:\s*(\d+)\b/i.exec(text)
+  if (seconds) return Number(seconds[1]) * 1000
+  const start = /\b(?:try again|retry)\s+(?:in|after)\s+(?=\d)/i.exec(text)
+  if (!start) return null
+  const delay = text.slice(start.index + start[0].length)
+  let total: number | null = null
+  for (const part of delay.matchAll(RETRY_DELAY_PART_RE)) {
+    const unit = part[2]!.toLowerCase()
+    const scale =
+      unit === 'ms' || unit.startsWith('millisecond') ? 1 : unit.startsWith('s') ? 1000 : 60_000
+    total = (total ?? 0) + Number(part[1]) * scale
+  }
+  return total
+}
+
+/** Look only at status and error codes, including wrapped ACP and Codex failures. */
+function hasThrottleCode(data: unknown, include429: boolean, depth = 0): boolean {
+  if (depth > 3 || !data || typeof data !== 'object') return false
+  const fields = data as Record<string, unknown>
+  for (const key of ['code', 'status', 'statusCode', 'httpStatusCode', 'type', 'codexErrorInfo']) {
+    const value = fields[key]
+    if (include429 && (value === 429 || value === '429')) return true
+    if (typeof value === 'string' && THROTTLE_RE.test(value)) return true
+  }
+  return (
+    hasThrottleCode(fields.data, include429, depth + 1) ||
+    hasThrottleCode(fields.error, include429, depth + 1)
+  )
+}
+
+/** A retry hint can accompany a real plan refusal, but a per-minute quota is a throttle. */
+export function isTransientRateLimit(text: string, data?: unknown): boolean {
+  if (THROTTLE_RE.test(text)) return true
+  const explicitQuota = hasExplicitQuotaError(text)
+  const delay = retryDelayMs(text)
+  if (!explicitQuota && (RETRY_HINT_RE.test(text) || delay !== null)) return true
+  // A 429 can call a short throttle "quota exceeded". Use the provider's one-minute retry window.
+  const include429 = !explicitQuota || (delay !== null && delay <= 60_000)
+  return (include429 && /\b429\b/.test(text)) || hasThrottleCode(data, include429)
+}
 
 const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
 
@@ -297,29 +355,25 @@ function parseQuotaResetDurationMs(text: string): number | null {
   return totalMs
 }
 
-export interface AntigravityQuotaError {
+export interface AgentQuotaError {
   resetsAt: number | null
   windowKind: 'five_hour' | 'seven_day' | null
 }
 
 /**
- * Recognizes Antigravity plan-quota exhaustion errors directly from turn error text (for example
+ * Recognizes plan-quota exhaustion errors directly from turn error text (for example
  * `Individual quota reached. ... Resets in 4h37m44s.`, `Third-party quota reached. ...`, or
  * `RESOURCE_EXHAUSTED` / HTTP 429 quota errors) so limit handling does not depend solely on cached
  * `/usage` polling catching up first.
  */
-export function parseAntigravityQuotaError(
+export function parseAgentQuotaError(
   message: string | null | undefined,
   now: number,
-): AntigravityQuotaError | null {
+): AgentQuotaError | null {
   if (typeof message !== 'string') return null
   const text = message.trim()
-  if (!text || isNonLimitTurnError(text) || AGY_OUT_OF_CREDIT_RE.test(text)) return null
-  const matched =
-    AGY_QUOTA_REACHED_RE.test(text) ||
-    (AGY_RESOURCE_EXHAUSTED_RE.test(text) && AGY_RESOURCE_EXHAUSTED_QUOTA_CUE_RE.test(text)) ||
-    (AGY_HTTP_429_RE.test(text) && AGY_HTTP_429_QUOTA_CUE_RE.test(text))
-  if (!matched) return null
+  if (!text || isNonLimitTurnError(text) || OUT_OF_CREDIT_RE.test(text)) return null
+  if (!hasExplicitQuotaError(text)) return null
 
   const durationMs = parseQuotaResetDurationMs(text)
   const resetsAt = durationMs !== null ? now + durationMs : null
@@ -335,17 +389,17 @@ export function parseAntigravityQuotaError(
 }
 
 /**
- * Synthesizes a reached `PlanLimit` from an Antigravity quota error message when cached `limits`
+ * Synthesizes a reached `PlanLimit` from a quota error message when cached `limits`
  * have not refreshed to `state: 'reached'` yet, preserving the matching model-pool window metadata
  * when available.
  */
-export function inferredAntigravityQuotaLimit(
+export function inferredAgentQuotaLimit(
   limits: readonly PlanLimit[],
   model: ConfigOption | undefined,
   message: string | null | undefined,
   now: number,
 ): PlanLimit | null {
-  const parsed = parseAntigravityQuotaError(message, now)
+  const parsed = parseAgentQuotaError(message, now)
   if (!parsed) return null
 
   const applicable = limitsForModel(limits, model).filter((limit) => !limit.extraUsage)
@@ -472,6 +526,7 @@ const OTHER_KINDS: Readonly<Record<string, WindowKind>> = {
   budget: 'budget',
   tool_calls: 'tool_calls',
   usage: 'usage',
+  quota: 'usage',
   unlimited: 'unlimited',
   glm: 'usage',
 }

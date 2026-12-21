@@ -1,3 +1,4 @@
+import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
@@ -76,6 +77,8 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from '@shared/plugin-sync'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
+import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
@@ -700,6 +703,23 @@ export class AgentHost {
     port1.close()
     port2.close()
     return null
+  }
+
+  connectComputerLive(binding: ComputerLiveBinding, gate: MessagePortMain): MessagePortMain | null {
+    if (this.host.state !== 'ready') {
+      gate.close()
+      return null
+    }
+    const { port1, port2 } = new MessageChannelMain()
+    if (this.host.post({ type: 'host:computer-live', binding }, [port1, gate])) return port2
+    gate.close()
+    port1.close()
+    port2.close()
+    return null
+  }
+
+  revokeComputerLive(reason: ComputerLiveReason): void {
+    this.host.post({ type: 'host:revoke-computer-live', reason })
   }
 
   /** Tells the agent host whether live activity snapshots are consumed by remote access. */
@@ -1454,6 +1474,17 @@ export class AgentHost {
         )
         break
       }
+      case 'host:plugin-media-parse': {
+        const { id, bytes } = message
+        if (typeof id !== 'string' || id.length !== 36) break
+        void parsePluginImage(id, bytes)
+          .catch(() => null)
+          .then((image) => this.host.post({ type: 'plugin-media-result', id, image }))
+        break
+      }
+      case 'host:plugin-media-cancel':
+        cancelPluginImage(message.id)
+        break
       case 'host:decision-render': {
         const { callId, target } = message
         if (!Number.isSafeInteger(callId)) break

@@ -231,6 +231,15 @@ class FakeBrowserWindow extends EventEmitter {
   }
   destroyed = false
   focused = true
+  title = ''
+
+  setTitle(title: string): void {
+    this.title = title
+  }
+
+  getContentBounds(): { x: number; y: number; width: number; height: number } {
+    return { x: 0, y: 0, width: 960, height: 680 }
+  }
 
   isDestroyed(): boolean {
     return this.destroyed
@@ -287,6 +296,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
+const { setLocale } = await import('../i18n')
 const { BrowserOriginStore } = await import('./origins')
 const { BrowserViews, NAVIGATION_TIMEOUT_MS } = await import('./views')
 const { ExternalBrowserManager } = await import('./external')
@@ -296,6 +306,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
   const cleanups: (() => Promise<void> | void)[] = []
 
   afterEach(async () => {
+    setLocale('en')
     createdViews.length = 0
     while (cleanups.length > 0) {
       await cleanups.pop()!()
@@ -1318,5 +1329,73 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       expect.objectContaining({ id: nav2Req.id, sessionId, decision: 'deny' }),
     )
     expect(createdViews).toHaveLength(viewsBeforeSelfClose)
+  })
+
+  it('localizes detached DevTools window titles in en and zh-CN and updates them on lookChanged()', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-views-devtools-i18n-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const origins = await BrowserOriginStore.load(dir)
+    const hostWin = new FakeBrowserWindow()
+    const createdPopups: { initialTitle: string; popup: FakeBrowserWindow }[] = []
+
+    const views = new BrowserViews({
+      window: () => hostWin as unknown as BrowserWindow,
+      origins,
+      send: () => {},
+      createDevToolsWindow: (title) => {
+        const popup = new FakeBrowserWindow()
+        popup.title = title
+        createdPopups.push({ initialTitle: title, popup })
+        return popup as unknown as BrowserWindow
+      },
+    })
+    cleanups.push(() => views.closeAll())
+
+    const sessionId = 'sess-devtools-i18n'
+    views.show(sessionId, null, false)
+    views.newTab(sessionId)
+    views.navigate(sessionId, 'https://example.com')
+
+    setLocale('en')
+    expect(views.setDevTools(sessionId, 'detached')).toBe('detached')
+    expect(createdPopups).toHaveLength(1)
+    expect(createdPopups[0]!.initialTitle).toBe('DevTools - https://example.com')
+
+    setLocale('zh-CN')
+    views.lookChanged()
+    expect(createdPopups[0]!.popup.title).toBe('开发者工具 - https://example.com')
+
+    // Updating the page title uses the page label in both locales.
+    const tabView = createdViews[0]!
+    tabView.webContents.title = 'Example Docs'
+    tabView.webContents.emit('page-title-updated', {}, 'Example Docs')
+    expect(createdPopups[0]!.popup.title).toBe('开发者工具 - Example Docs')
+
+    setLocale('en')
+    views.lookChanged()
+    expect(createdPopups[0]!.popup.title).toBe('DevTools - Example Docs')
+
+    // A blank popup tab with no title or URL uses the localized fallback label.
+    const openResp = tabView.webContents.windowOpenHandler!({
+      url: 'about:blank',
+      frameName: '',
+      features: '',
+      disposition: 'new-window',
+      referrer: { url: '', policy: 'default' },
+      postBody: undefined,
+    })
+    expect(openResp.action).toBe('allow')
+    if (openResp.action === 'allow') {
+      openResp.createWindow!({} as Electron.BrowserWindowConstructorOptions)
+    }
+
+    setLocale('en')
+    expect(views.setDevTools(sessionId, 'detached')).toBe('detached')
+    expect(createdPopups).toHaveLength(2)
+    expect(createdPopups[1]!.initialTitle).toBe('DevTools - Browser')
+
+    setLocale('zh-CN')
+    views.lookChanged()
+    expect(createdPopups[1]!.popup.title).toBe('开发者工具 - 浏览器')
   })
 })

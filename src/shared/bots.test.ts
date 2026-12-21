@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
+  BOT_AVATAR_OUTFITS,
+  BOT_AVATAR_SETS,
+  botAvatarOutfit,
+  botAvatarSet,
   botChatLevel,
   botDefaultWorkVisibility,
   botShowsWorkInProjects,
@@ -13,13 +17,19 @@ import {
   canUserDeleteBotWorkSession,
   DEFAULT_BOT_LIMITS,
   isBlankBotClone,
+  isBotAvatar,
+  isBotAvatarPalette,
+  isBotAvatarPreset,
   isBotWorkProjectVisible,
   isBotWorkReadOnly,
+  keepStoredAvatarLook,
+  normalizeBotAvatar,
   normalizeBotRelocation,
   normalizeBotSpaceFolderPath,
   resolveBotEmptyPermissionMode,
   shouldBotChatInheritAgentStartMode,
   splitBotRoutinePrompt,
+  type BotAvatar,
   type BotChat,
   type BotRequestStatus,
   type BotView,
@@ -96,6 +106,79 @@ const CHANNEL_GROUP: Pick<BotChat, 'kind' | 'level' | 'channel'> = {
   kind: 'channel',
   channel: { channelKey: 'plugin:tg:bot', chatId: 'grp-1' },
 }
+
+describe('Bot avatar sets and outfits', () => {
+  const stored: BotAvatar = {
+    kind: 'preset',
+    preset: 'owl',
+    palette: 'indigo',
+    set: 'blob',
+    outfit: 'glasses',
+  }
+
+  it('reads an avatar saved before sets as a geometric monster wearing nothing', () => {
+    const before = normalizeBotAvatar({ kind: 'preset', preset: 'owl', palette: 'indigo' })!
+    expect(before).toEqual({ kind: 'preset', preset: 'owl', palette: 'indigo' })
+    expect(botAvatarSet(before)).toBe('geo')
+    expect(botAvatarOutfit(before)).toBe('none')
+    expect(normalizeBotAvatar({ kind: 'preset', preset: 'architect', palette: 'fox' })).toEqual({
+      kind: 'preset',
+      preset: 'fox',
+      palette: 'fox',
+    })
+  })
+
+  it('keeps the set and outfit, also ones only a newer app draws', () => {
+    expect(normalizeBotAvatar(stored)).toEqual(stored)
+    expect(botAvatarSet(stored)).toBe('blob')
+    // Outfits belong to the geometric monsters.
+    expect(botAvatarOutfit(stored)).toBe('none')
+    expect(botAvatarOutfit({ ...stored, set: 'geo' })).toBe('glasses')
+
+    const newer = { kind: 'preset', preset: 'fox', palette: 'fox', set: 'robot', outfit: 'cape' }
+    expect(normalizeBotAvatar(newer)).toEqual(newer)
+    expect(botAvatarSet(newer as BotAvatar)).toBe('geo')
+    expect(botAvatarOutfit(newer as BotAvatar)).toBe('none')
+  })
+
+  it('drops a set or outfit that is not an id, and refuses it as an avatar', () => {
+    const odd = { kind: 'preset', preset: 'fox', palette: 'fox', set: 42, outfit: '<b>' }
+    expect(normalizeBotAvatar(odd)).toEqual({ kind: 'preset', preset: 'fox', palette: 'fox' })
+    expect(isBotAvatar(odd)).toBe(false)
+    expect(isBotAvatar(stored)).toBe(true)
+  })
+
+  it('stays readable by apps from before sets, as the same character and colour', () => {
+    // Those apps read a preset avatar by its preset and palette alone.
+    const readBeforeSets = (value: BotAvatar) =>
+      value.kind === 'preset' &&
+      isBotAvatarPreset(value.preset) &&
+      isBotAvatarPalette(value.palette)
+        ? { kind: value.kind, preset: value.preset, palette: value.palette }
+        : null
+    for (const set of BOT_AVATAR_SETS) {
+      for (const outfit of BOT_AVATAR_OUTFITS) {
+        const saved = normalizeBotAvatar({ ...stored, set, outfit })!
+        expect(readBeforeSets(saved)).toEqual({ kind: 'preset', preset: 'owl', palette: 'indigo' })
+      }
+    }
+  })
+
+  it('keeps the stored set and outfit when an app from before sets saves the avatar', () => {
+    const fromOlderApp: BotAvatar = { kind: 'preset', preset: 'bat', palette: 'plum' }
+    expect(keepStoredAvatarLook(fromOlderApp, stored)).toEqual({
+      ...fromOlderApp,
+      set: 'blob',
+      outfit: 'glasses',
+    })
+    const picked: BotAvatar = { ...fromOlderApp, set: 'geo', outfit: 'none' }
+    expect(keepStoredAvatarLook(picked, stored)).toEqual(picked)
+    const monogram: BotAvatar = { kind: 'monogram', text: 'AB', palette: 'sage' }
+    expect(keepStoredAvatarLook(monogram, stored)).toBe(monogram)
+    expect(keepStoredAvatarLook(fromOlderApp, monogram)).toBe(fromOlderApp)
+    expect(keepStoredAvatarLook(fromOlderApp, undefined)).toBe(fromOlderApp)
+  })
+})
 
 describe('shouldBotChatInheritAgentStartMode & botChatLevel', () => {
   it('inherits only for personal chats without explicit Bot or chat level pins', () => {

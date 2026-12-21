@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// The bottom of a session, floating over the end of the thread: the slash menu or a tab on the
 /// upper edge, then the composer, a card inset in a glass tray. The card holds the field over +
@@ -20,6 +20,8 @@ struct ComposerArea: View {
   var compactHeight: Bool = false
   @State private var focused = false
   @State private var highlighted = 0
+  @State private var slashPopover = SlashPopoverState()
+  @State private var completedSlash: CompletedSlash?
   @State private var choosingPhotos = false
   @State private var takingPhoto = false
   @State private var choosingFiles = false
@@ -40,17 +42,18 @@ struct ComposerArea: View {
   @State private var history: InputHistory?
   /// The expired cache's pop was closed, or the message it warned about went.
   @State private var cachePopDismissed = false
-  /// When enabled from the expired-cache pop, compacts the conversation before sending the draft.
-  @State private var summarizeBeforeSend = false
   @State private var historyOpen = false
   /// The model button's press that slides onto a row of the model menu.
   @State private var slide = ModelSlide()
+  @State private var voice = VoiceInputController()
+  @Environment(AppModel.self) private var app
   @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.menuSafeTop) private var menuSafeTop
 
   private var running: Bool { session.isActivelyRunning }
+  private var displayedQueue: [QueuedPrompt] { model.displayedQueue(for: session.queue) }
   private var steersByDefault: Bool {
     runningSendMode.effectiveMode(supportsSteering: model.supportsSteering) == .steer
   }
@@ -87,6 +90,8 @@ struct ComposerArea: View {
   /// The agent the next message goes to: the one picked to take over, or the session's own.
   private var agentId: String { model.switchingTo ?? session.agentId }
   private var agentName: String { model.host.agentName(agentId) }
+  /// The message that hands the session over is on its way.
+  private var handingOver: Bool { model.handover?.isSending == true }
   private var switchingOtherAgent: Bool {
     model.switchingTo != nil && model.switchingTo != session.agentId
   }
@@ -149,24 +154,22 @@ struct ComposerArea: View {
     session.commands.merged(withKettu: HostPlugins.of(model.host).commands)
   }
 
-  /// The command the draft starts with, drawn in blue like the desktop's.
-  private var leadingCommand: [String] {
-    guard model.draft.hasPrefix("/") else { return [] }
-    let word = String(model.draft.dropFirst().prefix { !$0.isWhitespace })
-    return commands.contains { $0.name == word } && model.draft.count > word.count + 1 ? ["/" + word] : []
+  /// Active `/word` slash completion query at the caret while focused and uncovered by a floating card.
+  private var activeSlash: SlashQuery? {
+    guard focused, card == nil, !commands.isEmpty else { return nil }
+    return SlashQuery.nextPopoverState(
+      from: slashPopover,
+      text: model.draft,
+      caret: caret,
+      commands: commands,
+      completed: completedSlash
+    ).slash
   }
 
-  /// Commands matching a draft that is only a slash and part of a name, prefix matches first.
+  /// Commands matching the active slash word at the caret, prefix matches first.
   private var slashMatches: [SlashCommand] {
-    let draft = model.draft
-    guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
-    let query = draft.dropFirst().lowercased()
-    let all = commands
-    let prefix = all.filter { $0.name.lowercased().hasPrefix(query) }
-    let inside = all.filter {
-      !$0.name.lowercased().hasPrefix(query) && $0.name.lowercased().contains(query)
-    }
-    return prefix + inside
+    guard let slash = activeSlash else { return [] }
+    return SlashQuery.matching(commands, query: slash.query)
   }
 
   /// Whether project files can be listed and attached via `@`.
@@ -258,13 +261,14 @@ struct ComposerArea: View {
   }
 
   private var stack: some View {
-    let matches = slashMatches
+    let slash = activeSlash
+    let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
     let mention = matches.isEmpty ? self.mention : nil
     return VStack(spacing: 0) {
-      if !matches.isEmpty {
+      if let slash, !matches.isEmpty {
         SlashMenu(
-          commands: matches, query: String(model.draft.dropFirst()), highlighted: min(highlighted, matches.count - 1),
-          agentId: agentId, pick: pick
+          commands: matches, query: slash.query, highlighted: min(highlighted, matches.count - 1),
+          agentId: agentId, pick: { pick($0, replacing: slash) }
         )
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
@@ -321,14 +325,22 @@ struct ComposerArea: View {
       } else if let computer = session.computer, computer.app != nil {
         ComputerTab(model: model, agentId: session.agentId, computer: computer)
           .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if let notice = model.providerSwitchNotice {
+      } else if handingOver {
+        HandoverTab(
+          agentId: agentId,
+          name: model.providerSwitchNotice.map { "\($0.targetProviderName) \u{00B7} \($0.targetModelName)" }
+            ?? agentName,
+          slow: model.host.isSlow ? model.host.slowSentence : nil
+        )
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if model.handover == nil, !model.switched, let notice = model.providerSwitchNotice {
         ProviderSwitchTab(
           agentId: agentId,
           notice: notice,
           undo: model.undoProviderSwitch
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if let agent = model.switchingTo, agent != session.agentId {
+      } else if model.handover == nil, !model.switched, let agent = model.switchingTo, agent != session.agentId {
         SwitchTab(
           agentId: agent, name: model.host.agentName(agent), summarize: $model.switchSummarize,
           undo: model.cancelSwitch
@@ -337,12 +349,12 @@ struct ComposerArea: View {
       } else if !running, let limit = RateLimitCard.resolve(model, session) {
         RateLimitCard(model: model, session: session, resolved: limit)
           .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if !session.queue.isEmpty {
+      } else if !displayedQueue.isEmpty {
         let canTuckUnderTray =
-          model.held.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
+          model.heldCards.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
         ComposerQueue(
           model: model,
-          queue: session.queue,
+          queue: displayedQueue,
           paused: session.queuePaused,
           running: running,
           open: $queueOpen,
@@ -352,7 +364,7 @@ struct ComposerArea: View {
         )
         .zIndex(0)
       }
-      if !model.held.isEmpty {
+      if !model.heldCards.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
       }
       if isBotMainComposer, let activeReq = activeBotWorkRequest {
@@ -363,8 +375,49 @@ struct ComposerArea: View {
         .padding(.bottom, 7)
         .transition(.move(edge: .bottom).combined(with: .opacity))
       }
-      ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked) {
-        if historyOpen {
+      if case .error(let issue) = voice.phase {
+        VoiceErrorBanner(
+          issue: issue,
+          onFallbackToSystem: {
+            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+          },
+          onOpenVoiceSettings: {
+            voice.dismissError()
+            app.open(.you(.voice))
+          },
+          onDismiss: { voice.dismissError() }
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 7)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+      ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || voice.phase.isActive) {
+        if voice.phase.isActive {
+          let hasAnyText =
+            !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          VoiceRecordingBar(
+            controller: voice,
+            canSendDirectly: waiting == nil && (connected || reconnecting) && hasAnyText,
+            onCancel: { voice.cancel() },
+            onDoneToDraft: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                insertVoiceTranscript(text, focusEditor: true)
+              }
+            },
+            onDirectSend: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                insertVoiceTranscript(text, focusEditor: false)
+                if waiting == nil && (connected || reconnecting) && model.canSend {
+                  sendCurrentDraft()
+                }
+              }
+            }
+          )
+        } else if historyOpen {
           HistoryList(
             project: isBotMainComposer
               ? (currentBot?.name ?? model.host.displayName)
@@ -394,8 +447,15 @@ struct ComposerArea: View {
       }
       .zIndex(1)
     }
-    .onChange(of: session.id) { queueOpen = false }
+    .onChange(of: session.id) {
+      queueOpen = false
+      slashPopover = SlashPopoverState()
+      completedSlash = nil
+      cachePopDismissed = false
+    }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
+    .animation(.easeOut(duration: 0.22), value: handingOver)
+    .animation(.easeOut(duration: 0.22), value: model.heldCards.count)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.rewound)
@@ -434,14 +494,20 @@ struct ComposerArea: View {
       if let history, model.draft != history.text { self.history = nil }
       if history == nil { model.attachments.keepMentions(in: model.draft) }
     }
+    .onChange(of: SlashTriggerInput(text: model.draft, caret: caret)) { _, input in
+      syncSlashPopover(text: input.text, caret: input.caret)
+    }
     .overlay(alignment: .top) {
       if cachePopShown {
         CacheExpiredPop(
           tokens: cacheSnapshot.cachedContextTokens,
           estimate: cacheSnapshot.expiry?.estimate ?? false,
-          summarizeFirst: $summarizeBeforeSend
+          summarizeFirst: $model.summarizeBeforeSend
         ) {
-          withAnimation(.easeOut(duration: 0.18)) { cachePopDismissed = true }
+          withAnimation(.easeOut(duration: 0.18)) {
+            cachePopDismissed = true
+            model.summarizeBeforeSend = false
+          }
         }
         .alignmentGuide(.top) { $0[.bottom] + 8 }
         .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -450,7 +516,6 @@ struct ComposerArea: View {
     .animation(.easeOut(duration: 0.2), value: cachePopShown)
     .onChange(of: session.usage?.cache) {
       cachePopDismissed = false
-      summarizeBeforeSend = false
     }
     .coordinateSpace(.named(ComposerCard.space))
     .onGeometryChange(for: CGRect.self) {
@@ -489,6 +554,30 @@ struct ComposerArea: View {
       .yuyuSheet()
     }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
+    .voiceInput(voice, keyboard: keyboard)
+    .coversVoiceInput(
+      modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles || card != nil
+    )
+    .animation(.easeOut(duration: 0.2), value: voice.phase)
+    .onAppear {
+      voice.onAutoFinish = { text in
+        insertVoiceTranscript(text, focusEditor: false)
+      }
+    }
+    .onDisappear {
+      voice.onAutoFinish = nil
+      voice.cancel()
+    }
+  }
+
+  private func insertVoiceTranscript(_ text: String, focusEditor: Bool) {
+    let inserted = VoiceTranscriptInsertion.insert(text, into: model.draft, caretUTF16Offset: caret)
+    model.draft = inserted.text
+    caret = inserted.caretUTF16Offset
+    moveCaret = inserted.caretUTF16Offset
+    if focusEditor {
+      focused = true
+    }
   }
 
   // MARK: The card
@@ -517,15 +606,19 @@ struct ComposerArea: View {
         if connected || reconnecting {
           // A hardware keyboard moves through the slash menu, picks with Return or Tab, and accepts
           // an empty-box next-message suggestion on Tab.
+          let slash = activeSlash
+          let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
           PlainTextEditor(
             placeholder: placeholder, text: $model.draft, lines: compactHeight ? 1...4 : 2...6, isFocused: $focused,
             onKey: { key in
-              let matches = slashMatches
-              if !matches.isEmpty {
+              let currentSlash = activeSlash
+              let currentMatches = currentSlash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
+              if !currentMatches.isEmpty {
                 switch key {
-                case .keyboardUpArrow: highlighted = max(0, min(highlighted, matches.count - 1) - 1)
-                case .keyboardDownArrow: highlighted = min(matches.count - 1, highlighted + 1)
-                case .keyboardReturnOrEnter, .keyboardTab: pick(matches[min(highlighted, matches.count - 1)])
+                case .keyboardUpArrow: highlighted = max(0, min(highlighted, currentMatches.count - 1) - 1)
+                case .keyboardDownArrow: highlighted = min(currentMatches.count - 1, highlighted + 1)
+                case .keyboardReturnOrEnter, .keyboardTab:
+                  pick(currentMatches[min(highlighted, currentMatches.count - 1)], replacing: currentSlash)
                 default: return false
                 }
                 return true
@@ -537,11 +630,12 @@ struct ComposerArea: View {
               return false
             },
             style: .callout,
-            references: leadingCommand, chips: model.attachments.mentionTokens,
+            references: SlashQuery.committedTokens(in: model.draft, commands: commands, active: slash),
+            chips: model.attachments.mentionTokens,
             chipTitles: chipTitles,
-            tinted: slashMatches.isEmpty
+            tinted: matches.isEmpty
               ? mention.map { NSRange(location: $0.start, length: 1 + ($0.query as NSString).length) }
-              : NSRange(location: 0, length: (model.draft as NSString).length),
+              : slash?.range,
             caret: $caret, moveCaret: $moveCaret,
             onPaste: { text in
               (text as NSString).length > Self.pastedTextChars && model.attachments.attachPastedText(text)
@@ -585,7 +679,7 @@ struct ComposerArea: View {
     return HStack(spacing: 6) {
       AttachMenu(
         attachments: model.attachments, commands: commands,
-        addCommand: { model.draft = "/\($0.name) " + model.draft }, choosePhotos: { choosingPhotos = true },
+        addCommand: { pick($0, replacing: activeSlash) }, choosePhotos: { choosingPhotos = true },
         takePhoto: { takingPhoto = true }, chooseFiles: { choosingFiles = true }, mention: mentionAction,
         history: historyAction, command: commandAction,
         sideChat: session.sideChat == nil ? nil : { model.sideChatOpen = true },
@@ -605,7 +699,7 @@ struct ComposerArea: View {
         }
         .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
         .layoutPriority(1)
-        .offline(!connected)
+        .offline(!connected || model.handover != nil)
         .accessibilityLabel(Text("Mode, \(mode.valueName)"))
       }
       Spacer(minLength: 0)
@@ -624,7 +718,7 @@ struct ComposerArea: View {
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .layoutPriority(2)
-      .offline(!connected)
+      .offline(!connected || model.handover != nil)
       .accessibilityLabel(
         ComposerOptions.modelLabel(
           options,
@@ -660,23 +754,13 @@ struct ComposerArea: View {
 
   /// Sends the current draft, compacting first when `Summarize first` is active on an expired cache.
   private func sendCurrentDraft() {
-    let shouldSummarize = summarizeBeforeSend && cachePopShown && model.switchingTo == nil && !running
-    summarizeBeforeSend = false
-    if shouldSummarize {
-      let hasCompact = commands.contains { $0.name == "compact" }
-      if hasCompact {
-        Task {
-          _ = try? await model.host.client.queue(model.id, content: [.text("/compact")])
-          model.send(runningMode: .queue)
-        }
-        return
-      }
-      let trimmed = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty {
-        model.draft = "First summarize the earlier conversation concisely, then handle this request:\n\n" + trimmed
-      }
-    }
-    model.send(runningMode: runningSendMode)
+    let shouldSummarize = model.summarizeBeforeSend && cacheExpiredEligible && model.switchingTo == nil && !running
+    let hasCompact = ComposerSummarizeFirst.supportsCompactCommand(commands)
+    model.send(
+      runningMode: runningSendMode,
+      summarizeFirst: shouldSummarize,
+      hasCompactCommand: hasCompact
+    )
   }
 
   /// Resolved state for the primary action button and separate Stop button.
@@ -685,7 +769,7 @@ struct ComposerArea: View {
       ComposerControlsInput(
         status: session.status,
         waitingBackground: session.waitingBackground == true,
-        queue: session.queue,
+        queue: displayedQueue,
         queuePaused: session.queuePaused,
         hasDraftContent: model.hasDraftContent,
         canSendDraft: model.canSend,
@@ -705,11 +789,18 @@ struct ComposerArea: View {
     let state = controlsState
     let reachable = connected || reconnecting
     HStack(spacing: 8) {
+      VoiceMicButton(
+        enabled: reachable && model.cachedAt == nil,
+        compactHitArea: true
+      ) {
+        focused = false
+        voice.start(appLanguage: app.language, isSample: app.isSample)
+      }
       if state.showsSeparateStop {
         Button(action: model.stop) {
           SendFace(face: .stop, compactHitArea: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.asking)
         .disabled(!state.stopEnabled)
         .opacity(state.stopEnabled ? 1 : 0.38)
         .accessibilityLabel("Stop")
@@ -829,22 +920,22 @@ struct ComposerArea: View {
       } label: {
         SendFace(face: .send, compactHitArea: compactHitArea)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.asking)
       .accessibilityLabel("Send now")
     case .stop:
       Button(action: model.stop) {
         SendFace(face: .stop, compactHitArea: compactHitArea)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.asking)
       .accessibilityLabel("Stop")
     case .sendDraft(let enabled):
       Button {
         sendCurrentDraft()
       } label: {
-        SendFace(face: enabled ? .send : .idle, compactHitArea: compactHitArea)
+        SendFace(face: handingOver ? .sending : enabled ? .send : .idle, compactHitArea: compactHitArea)
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Send")
+      .accessibilityLabel(handingOver ? "Sending…" : "Send")
     }
   }
 
@@ -969,6 +1060,9 @@ struct ComposerArea: View {
     if !connected {
       TrayConnectionBadge(signal: model.host.signal)
         .layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
+    } else if isBotMainComposer, model.host.isSlow, !handingOver {
+      // A Bot's page has no line under a title that could say it.
+      TrayConnectionBadge.slow.layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
     } else {
       PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
@@ -1138,8 +1232,39 @@ struct ComposerArea: View {
     reduceMotion ? .opacity : .scale(scale: scale, anchor: anchor).combined(with: .opacity)
   }
 
-  private func pick(_ command: SlashCommand) {
-    model.draft = "/\(command.name) "
+  private func syncSlashPopover(text: String, caret: Int) {
+    let raw = SlashQuery.at(text, caret: caret)
+    if !SlashQuery.keepsCompleted(text, completed: completedSlash, raw: raw) {
+      completedSlash = nil
+    }
+    slashPopover =
+      SlashQuery.nextPopoverState(
+        from: slashPopover,
+        text: text,
+        caret: caret,
+        commands: commands,
+        completed: completedSlash
+      ).state
+  }
+
+  private func pick(_ command: SlashCommand, replacing slash: SlashQuery?) {
+    let insertedStart: Int
+    let next: (text: String, caret: Int)
+    if let slash {
+      insertedStart = slash.start
+      next = slash.replaced(in: model.draft, with: command.name)
+    } else {
+      let inserted = SlashQuery.insertCommand(command.name, in: model.draft, at: caret)
+      insertedStart = max(0, inserted.caret - (command.name as NSString).length - 2)
+      next = inserted
+    }
+    completedSlash = CompletedSlash(start: insertedStart, name: command.name)
+    slashPopover = SlashPopoverState(text: next.text, caret: next.caret, activeStart: nil)
+    highlighted = 0
+    model.draft = next.text
+    caret = next.caret
+    moveCaret = next.caret
+    focused = true
   }
 
   // MARK: Mentions and history
@@ -1158,10 +1283,20 @@ struct ComposerArea: View {
     commands.isEmpty ? nil : { startCommand() }
   }
 
-  /// Commands in the + menu: a slash in the box, which opens their list.
+  /// Commands in the + menu: a slash at the caret on a word boundary, which opens their list.
   private func startCommand() {
-    if !model.draft.hasPrefix("/") { model.draft = "/" + model.draft }
-    moveCaret = 1
+    card = nil
+    let (text, at) = SlashQuery.insert(in: model.draft, at: caret)
+    completedSlash = nil
+    highlighted = 0
+    slashPopover = SlashPopoverState(
+      text: text,
+      caret: at,
+      activeStart: SlashQuery.at(text, caret: at)?.start
+    )
+    model.draft = text
+    caret = at
+    moveCaret = at
     focused = true
   }
 
@@ -1212,16 +1347,22 @@ struct ComposerArea: View {
     moveCaret = (history.draft as NSString).length
   }
 
-  /// Once the prompt cache has expired, typing a message brings a pop over the composer that says
-  /// what the next message costs; it never stands in the way of Send.
-  private var cachePopShown: Bool {
-    // A failure says its own pop in the same place.
-    guard !cachePopDismissed, !running, !model.draft.isEmpty, model.actionFailure == nil,
+  /// Whether the session currently has an expired prompt cache eligible for Summarize-first
+  /// handling, independent of whether `FailurePop` temporarily occupies the overlay slot.
+  private var cacheExpiredEligible: Bool {
+    guard !cachePopDismissed, !running, !model.draft.isEmpty,
       let expiry = cacheSnapshot.expiry, !expiry.estimate
     else {
       return false
     }
     return expiry.phase(now: Date.now.timeIntervalSince1970 * 1000) == .expired
+  }
+
+  /// Once the prompt cache has expired, typing a message brings a pop over the composer that says
+  /// what the next message costs; it never stands in the way of Send.
+  private var cachePopShown: Bool {
+    // A failure says its own pop in the same place.
+    cacheExpiredEligible && model.actionFailure == nil
   }
 
   /// Next-message suggestion shown in the empty box when the session is idle and nothing else
@@ -1432,8 +1573,8 @@ private struct RewoundHeader: View {
 }
 
 /// A card over the composer once another agent is picked: from the next message it takes over
-/// with the earlier conversation, whether it sums that up first, and Undo. It goes once the message
-/// is sent.
+/// with the earlier conversation, whether it sums that up first, and Undo. `HandoverTab` takes its
+/// place once the message is sent.
 struct SwitchTab: View {
   let agentId: String
   let name: String
@@ -1479,6 +1620,43 @@ struct SwitchTab: View {
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
     .accessibilityElement(children: .contain)
+  }
+}
+
+/// A card over the composer while the message that hands the session to another agent waits for the
+/// computer's answer, and `slow` while that is long in coming.
+struct HandoverTab: View {
+  let agentId: String
+  let name: String
+  let slow: String?
+
+  var body: some View {
+    HStack(spacing: 9) {
+      AgentMark(agentId, size: 16)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(
+          "Handing over to \(Text(verbatim: name).fontWeight(.semibold).foregroundStyle(Palette.ink))…",
+          tableName: "Yuyu"
+        )
+        .foregroundStyle(Palette.ink2)
+        if let slow {
+          Text(verbatim: slow)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      ProgressView().controlSize(.small)
+    }
+    .font(.system(size: 14))
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+    .raised(.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .padding(.horizontal, 10)
+    .padding(.bottom, 8)
+    .accessibilityElement(children: .combine)
+    .animation(.easeOut(duration: 0.2), value: slow)
   }
 }
 

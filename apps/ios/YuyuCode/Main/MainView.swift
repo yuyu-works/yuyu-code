@@ -136,14 +136,16 @@ struct MainView: View {
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var hasSyncedSizeClass = false
 
+  private static let workbenchGridBuilder = TabletWorkbenchGridBuilder { session, onSelect in
+    AnyView(TabletSessionWorkbenchGrid(session: session, onSelectPanel: onSelect))
+  }
+
   var body: some View {
     @Bindable var app = app
     @Bindable var requests = app.requests
     Group {
       if sizeClass == .regular {
-        TabletWorkbenchHost(gridBuilder: { session, onSelect in
-          AnyView(TabletSessionWorkbenchGrid(session: session, onSelectPanel: onSelect))
-        }) {
+        TabletWorkbenchHost(gridBuilder: Self.workbenchGridBuilder) {
           SplitMain()
         }
         .environment(\.inSplitLayout, true)
@@ -173,6 +175,11 @@ struct MainView: View {
       }
     }
     .animation(.snappy, value: app.toast?.id)
+    .coversVoiceInput(
+      app.newSession != nil || requests.sheet || app.pairingRequests.front != nil || app.pairing != nil
+        || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
+        || app.hosts.contains { $0.actionError != nil }
+    )
     .sheet(item: $app.newSession) { target in
       NewSessionView(target: target)
     }
@@ -364,6 +371,7 @@ private struct TabsMain: View {
       }
     }
     .onChange(of: app.section, initial: true) { tab = .section(app.section) }
+    .coversVoiceInput(showingShortcuts)
     .yuyuKeyboardShortcuts(
       handlers: KeyboardShortcutHandlers(
         newSession: { app.startNewSession() },
@@ -585,16 +593,14 @@ private struct SplitMain: View {
   @Environment(AppModel.self) private var app
   @State private var workbench = TabletWorkbenchState()
   @State private var sidebarToggle = SplitSidebarToggle()
+  @State private var inboxSelectAction = TabletInboxSelectAction()
   @State private var showingYou = false
   @State private var sidebarOpenWide = true
   @State private var sidebarOpenCompact = false
   @State private var showingShortcuts = false
   @State private var splitFrame: CGRect = .zero
+  @State private var stableDetailSizeClass: TabletSplitSizeClass = .regular
 
-  /// Two docked columns (Sidebar + Detail, or Detail + Workbench) fit comfortably from 820pt up.
-  private var canDockTwoColumns: Bool { splitFrame.width == 0 || splitFrame.width >= 820 }
-  /// All three columns (Sidebar + Detail + Workbench) fit simultaneously from 1100pt up.
-  private var canDockThreeColumns: Bool { splitFrame.width == 0 || splitFrame.width >= 1100 }
   private var topRoute: AppRoute? { app.paths[.sessions]?.last }
   private var isArtifactFullScreen: Bool {
     if case .artifact = topRoute { return true }
@@ -617,95 +623,98 @@ private struct SplitMain: View {
     return .none
   }
 
-  private var canOpenColumn3: Bool { column3Context != .none && !isArtifactFullScreen }
-  private var wantsColumn3: Bool {
-    canOpenColumn3 && (workbench.isOpen || (column3Context == .overview && workbench.overviewDetail != nil))
-  }
-  private var showsDockedColumn3: Bool { canDockTwoColumns && wantsColumn3 }
-  private var showsFloatingColumn3: Bool { !canDockTwoColumns && canOpenColumn3 && workbench.isOpen }
-  private var showsDockedSidebar: Bool {
-    guard canDockTwoColumns && sidebarOpenWide && !isArtifactFullScreen else { return false }
-    if !canDockThreeColumns && showsDockedColumn3 { return false }
-    return true
-  }
-  private var showsDrawerSidebar: Bool { !canDockTwoColumns && sidebarOpenCompact && !isArtifactFullScreen }
-  private var sidebarVisible: Bool { showsDockedSidebar || showsDrawerSidebar }
-
-  private var sidebarWidth: CGFloat {
-    if splitFrame.width > 0 && splitFrame.width < 1060 {
-      return showingYou ? 320 : 304
-    }
-    return showingYou ? 360 : 320
-  }
-
-  private var workbenchWidth: CGFloat {
-    splitFrame.width > 0 && splitFrame.width < 1100 ? 360 : 402
-  }
-
-  private var detailColumnWidth: CGFloat {
-    guard splitFrame.width > 0 else { return 0 }
-    let sidebarRoom = showsDockedSidebar ? sidebarWidth + 0.5 : 0
-    let workbenchRoom = showsDockedColumn3 ? workbenchWidth + 0.5 : 0
-    return max(0, splitFrame.width - sidebarRoom - workbenchRoom)
-  }
-
-  /// Propagate `.compact` horizontal size class when the center column is squeezed narrow (e.g.
-  /// 3 columns open on an 11" iPad) while keeping `inSplitLayout == true`.
-  private var detailSizeClass: UserInterfaceSizeClass {
-    detailColumnWidth > 0 && detailColumnWidth < 520 ? .compact : .regular
+  private var currentLayout: TabletSplitLayout.Plan {
+    TabletSplitLayout.resolve(
+      TabletSplitLayout.Input(
+        containerWidth: Double(splitFrame.width),
+        showingYou: showingYou,
+        sidebarOpenWide: sidebarOpenWide,
+        sidebarOpenCompact: sidebarOpenCompact,
+        hasColumn3Context: column3Context != .none,
+        workbenchOpen: workbench.isOpen,
+        hasOverviewDetail: column3Context == .overview && workbench.overviewDetail != nil,
+        isArtifactFullScreen: isArtifactFullScreen,
+        previousDetailSizeClass: stableDetailSizeClass
+      )
+    )
   }
 
   private var isShortWindow: Bool {
     splitFrame.height > 0 && splitFrame.height < 720
   }
 
-  private var column3HasAttention: Bool {
-    guard case .session(let ref) = column3Context else { return false }
-    return (app.host(ref.hostId)?.summary(ref.sessionId)?.permissionCount ?? 0) > 0
+  private func userInterfaceSizeClass(_ sizeClass: TabletSplitSizeClass) -> UserInterfaceSizeClass {
+    sizeClass == .compact ? .compact : .regular
   }
 
-  private var canEdgeSwipeOpenSidebar: Bool {
-    !showsDockedSidebar
-      && !showsDrawerSidebar
+  private func canEdgeSwipeOpenSidebar(for layout: TabletSplitLayout.Plan) -> Bool {
+    !layout.showsDockedSidebar
+      && !layout.showsDrawerSidebar
       && !isArtifactFullScreen
       && (app.paths[.sessions]?.isEmpty ?? true)
   }
 
-  private func openSidebarFromEdgeSwipe() {
-    withAnimation(.snappy(duration: 0.24)) {
-      if canDockTwoColumns {
-        if !canDockThreeColumns && showsDockedColumn3 {
-          workbench.isOpen = false
-          workbench.overviewDetail = nil
-        }
-        sidebarOpenWide = true
-      } else {
-        sidebarOpenCompact = true
+  private func applySidebarTransition(_ transition: TabletSplitLayout.SidebarTransition) {
+    let apply = {
+      if transition.dismissWorkbench {
+        workbench.dismissForSidebar()
+      }
+      if showingYou != transition.showingYou {
+        showingYou = transition.showingYou
+      }
+      if sidebarOpenWide != transition.sidebarOpenWide {
+        sidebarOpenWide = transition.sidebarOpenWide
+      }
+      if sidebarOpenCompact != transition.sidebarOpenCompact {
+        sidebarOpenCompact = transition.sidebarOpenCompact
       }
     }
+    if transition.animate {
+      withAnimation(.snappy(duration: 0.22), apply)
+    } else {
+      apply()
+    }
+  }
+
+  private func dismissCompactSidebar() {
+    guard sidebarOpenCompact else { return }
+    withAnimation(.snappy(duration: 0.22)) {
+      sidebarOpenCompact = false
+    }
+  }
+
+  private func openSidebarFromEdgeSwipe() {
+    let layout = currentLayout
+    let transition = TabletSplitLayout.openSidebarFromEdgeSwipe(
+      containerWidth: Double(splitFrame.width),
+      sidebarOpenWide: sidebarOpenWide,
+      sidebarOpenCompact: sidebarOpenCompact,
+      showingYou: showingYou,
+      showsDockedColumn3: layout.showsDockedColumn3
+    )
+    applySidebarTransition(transition)
   }
 
   private func toggleSidebar() {
-    withAnimation(.snappy(duration: 0.24)) {
-      if canDockTwoColumns {
-        if !canDockThreeColumns && showsDockedColumn3 {
-          workbench.isOpen = false
-          workbench.overviewDetail = nil
-          sidebarOpenWide = true
-        } else {
-          sidebarOpenWide.toggle()
-        }
-      } else {
-        sidebarOpenCompact.toggle()
-      }
-    }
+    let layout = currentLayout
+    let transition = TabletSplitLayout.toggleSidebar(
+      containerWidth: Double(splitFrame.width),
+      sidebarOpenWide: sidebarOpenWide,
+      sidebarOpenCompact: sidebarOpenCompact,
+      showingYou: showingYou,
+      showsDockedColumn3: layout.showsDockedColumn3
+    )
+    applySidebarTransition(transition)
   }
 
   var body: some View {
+    let layout = currentLayout
+    let sidebarWidth = CGFloat(layout.sidebarWidth)
+    let workbenchWidth = CGFloat(layout.workbenchWidth)
     ZStack(alignment: .leading) {
       HStack(spacing: 0) {
-        if showsDockedSidebar {
-          sidebarView
+        if layout.showsDockedSidebar {
+          sidebarView(canDockTwoColumns: layout.canDockTwoColumns)
             .frame(width: sidebarWidth)
             .background {
               ZStack {
@@ -716,36 +725,38 @@ private struct SplitMain: View {
             }
             .environment(\.horizontalSizeClass, .compact)
             .zIndex(2)
-            .transition(.move(edge: .leading))
           Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea().zIndex(3)
         }
 
-        detailPane
+        detailPane(showsDockedSidebar: layout.showsDockedSidebar)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .environment(\.horizontalSizeClass, detailSizeClass)
+          .environment(\.horizontalSizeClass, userInterfaceSizeClass(layout.detailSizeClass))
+          .transaction(value: layout.detailLayoutIdentity) { transaction in
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+          }
           .zIndex(1)
 
-        if showsDockedColumn3 {
+        if layout.showsDockedColumn3 {
           Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea().zIndex(3)
           TabletWorkbenchColumn(context: column3Context, state: workbench, floating: false)
             .frame(width: workbenchWidth)
             .background(Palette.desk.ignoresSafeArea())
             .environment(\.horizontalSizeClass, .compact)
             .zIndex(2)
-            .transition(.move(edge: .trailing))
         }
       }
 
       // Narrow regular (e.g. unfolded iPhone Duo portrait 669pt / iPad half split) slide-over sidebar
-      if showsDrawerSidebar {
+      if layout.showsDrawerSidebar {
         Palette.scrim
           .ignoresSafeArea()
           .onTapGesture {
-            withAnimation(.snappy(duration: 0.22)) { sidebarOpenCompact = false }
+            dismissCompactSidebar()
           }
           .zIndex(10)
           .transition(.opacity)
-        sidebarView
+        sidebarView(canDockTwoColumns: layout.canDockTwoColumns)
           .frame(width: min(sidebarWidth, max(280, splitFrame.width - 64)))
           .background {
             ZStack {
@@ -761,7 +772,7 @@ private struct SplitMain: View {
       }
 
       // Narrow regular floating Workbench card anchored on trailing edge
-      if showsFloatingColumn3 {
+      if layout.showsFloatingColumn3 {
         HStack(spacing: 0) {
           Spacer(minLength: 0)
           TabletWorkbenchColumn(context: column3Context, state: workbench, floating: true)
@@ -776,55 +787,48 @@ private struct SplitMain: View {
       }
     }
     .background {
-      SplitEdgeSwipeBridge(enabled: canEdgeSwipeOpenSidebar, onOpen: openSidebarFromEdgeSwipe)
+      SplitEdgeSwipeBridge(enabled: canEdgeSwipeOpenSidebar(for: layout), onOpen: openSidebarFromEdgeSwipe)
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
     }
-    .environment(\.splitCanDockColumns, canDockTwoColumns)
-    .environment(\.splitSidebarVisible, sidebarVisible)
-    .environment(\.splitSidebarDocked, showsDockedSidebar)
+    .environment(\.splitCanDockColumns, layout.canDockTwoColumns)
+    .environment(\.splitSidebarVisible, layout.sidebarVisible)
+    .environment(\.splitSidebarDocked, layout.showsDockedSidebar)
     .environment(\.splitSidebarToggle, isArtifactFullScreen ? nil : sidebarToggle)
     .environment(\.tabletWorkbench, workbench)
-    .environment(
-      \.tabletInboxSelect,
-      canDockTwoColumns
-        ? TabletInboxSelectAction { route in
-          withAnimation(.snappy(duration: 0.22)) {
-            workbench.overviewDetail = route
-            workbench.isOpen = true
-          }
-        }
-        : nil
-    )
-    .onAppear { sidebarToggle.action = toggleSidebar }
+    .environment(\.tabletInboxSelect, layout.canDockTwoColumns ? inboxSelectAction : nil)
     .onAppear {
+      sidebarToggle.action = toggleSidebar
+      inboxSelectAction.select = { route in
+        workbench.openOverviewDetail(route)
+      }
+      workbench.setCanDock(layout.canDockTwoColumns)
       if app.isSample { workbench.turnDown = { [weak app] in app?.turnDown() } }
     }
-    .onChange(of: canDockTwoColumns) { sidebarToggle.action = toggleSidebar }
-    .onChange(of: canDockThreeColumns) { sidebarToggle.action = toggleSidebar }
-    .onChange(of: showsDockedColumn3) { sidebarToggle.action = toggleSidebar }
-    .animation(.snappy(duration: 0.24), value: showsDockedSidebar)
-    .animation(.snappy(duration: 0.24), value: showsDrawerSidebar)
-    .animation(.snappy(duration: 0.24), value: showsDockedColumn3)
-    .animation(.snappy(duration: 0.24), value: showsFloatingColumn3)
-    .animation(.snappy(duration: 0.22), value: showingYou)
-    .onChange(of: showsDockedColumn3, initial: true) { _, docked in
-      workbench.isDocked = docked
+    .onChange(of: layout.canDockTwoColumns, initial: true) { _, canDock in
+      workbench.setCanDock(canDock)
+      sidebarToggle.action = toggleSidebar
+    }
+    .onChange(of: layout.canDockThreeColumns) { sidebarToggle.action = toggleSidebar }
+    .onChange(of: layout.showsDockedColumn3) { sidebarToggle.action = toggleSidebar }
+    .onChange(of: layout.detailSizeClass) { _, next in
+      if stableDetailSizeClass != next {
+        stableDetailSizeClass = next
+      }
     }
     .onChange(of: column3Context) { old, next in
       if old != next {
-        workbench.selectedPanel = nil
-        if next != .overview { workbench.overviewDetail = nil }
+        workbench.resetForContextChange(isOverview: next == .overview)
       }
     }
     .onChange(of: app.selection) { _, next in
-      if next != nil && !canDockTwoColumns && sidebarOpenCompact {
-        withAnimation(.snappy(duration: 0.22)) { sidebarOpenCompact = false }
+      if next != nil && !layout.canDockTwoColumns && sidebarOpenCompact {
+        dismissCompactSidebar()
       }
     }
     .onChange(of: app.paths[.sessions]) { old, next in
-      if old != next && !canDockTwoColumns && sidebarOpenCompact {
-        withAnimation(.snappy(duration: 0.22)) { sidebarOpenCompact = false }
+      if old != next && !layout.canDockTwoColumns && sidebarOpenCompact {
+        dismissCompactSidebar()
       }
     }
     .onGeometryChange(for: CGRect.self) {
@@ -833,26 +837,29 @@ private struct SplitMain: View {
       if GeometrySafety.rectChangedMeaningfully(from: splitFrame, to: frame) {
         splitFrame = frame
         if frame.width > 0 {
-          app.adaptSplitSelection(enabled: frame.width >= 820)
+          let canDock = frame.width >= CGFloat(TabletSplitLayout.twoColumnDockWidth)
+          workbench.setCanDock(canDock)
+          app.adaptSplitSelection(enabled: canDock)
         }
       }
     }
-    .yuyuKeyboardShortcuts(handlers: shortcutHandlers, showingHelp: $showingShortcuts)
+    .coversVoiceInput(showingShortcuts || layout.showsDrawerSidebar || layout.showsFloatingColumn3)
+    .yuyuKeyboardShortcuts(handlers: shortcutHandlers(layout: layout), showingHelp: $showingShortcuts)
   }
 
-  private var sidebarView: some View {
+  private func sidebarView(canDockTwoColumns: Bool) -> some View {
     TabletSidebar(
       showingYou: $showingYou,
       onSelectSection: { section in
         app.paths[.sessions] = []
         app.selection = nil
         app.section = section
-        if !canDockTwoColumns { sidebarOpenCompact = false }
+        if !canDockTwoColumns { dismissCompactSidebar() }
       },
       onOpenRouteInDetail: { route in
         app.selection = nil
         app.paths[.sessions] = [route]
-        if !canDockTwoColumns { sidebarOpenCompact = false }
+        if !canDockTwoColumns { dismissCompactSidebar() }
       },
       onSelectSession: { ref in
         app.section = .sessions
@@ -861,7 +868,7 @@ private struct SplitMain: View {
           app.paths[.sessions] = []
           app.selection = ref
         } else {
-          sidebarOpenCompact = false
+          dismissCompactSidebar()
           app.selection = nil
           app.paths[.sessions] = [.session(ref)]
         }
@@ -869,12 +876,12 @@ private struct SplitMain: View {
     )
   }
 
-  private var detailPane: some View {
-    SectionStack(section: .sessions) { detail }
+  private func detailPane(showsDockedSidebar: Bool) -> some View {
+    SectionStack(section: .sessions) { detail(showsDockedSidebar: showsDockedSidebar) }
       .id(app.selection.map { "\($0.hostId)/\($0.sessionId)" } ?? "\(app.section)")
   }
 
-  @ViewBuilder private var detail: some View {
+  @ViewBuilder private func detail(showsDockedSidebar: Bool) -> some View {
     if let ref = app.selection, let host = app.host(ref.hostId) {
       SessionScreen(model: host.session(ref.sessionId))
     } else {
@@ -897,7 +904,7 @@ private struct SplitMain: View {
 
   // MARK: Hardware Keyboard Shortcuts
 
-  private var shortcutHandlers: KeyboardShortcutHandlers {
+  private func shortcutHandlers(layout: TabletSplitLayout.Plan) -> KeyboardShortcutHandlers {
     KeyboardShortcutHandlers(
       newSession: { app.startNewSession() },
       search: {
@@ -905,18 +912,13 @@ private struct SplitMain: View {
         app.paths[.sessions] = [.search]
       },
       openYou: {
-        withAnimation(.snappy(duration: 0.22)) {
-          showingYou = true
-          if canDockTwoColumns {
-            if !canDockThreeColumns && showsDockedColumn3 {
-              workbench.isOpen = false
-              workbench.overviewDetail = nil
-            }
-            sidebarOpenWide = true
-          } else {
-            sidebarOpenCompact = true
-          }
-        }
+        let transition = TabletSplitLayout.openYouSidebar(
+          containerWidth: Double(splitFrame.width),
+          sidebarOpenWide: sidebarOpenWide,
+          sidebarOpenCompact: sidebarOpenCompact,
+          showsDockedColumn3: layout.showsDockedColumn3
+        )
+        applySidebarTransition(transition)
       },
       toggleSidebar: {
         toggleSidebar()
@@ -944,8 +946,8 @@ private struct SplitMain: View {
           app.selection = nil
         }
       },
-      previousSession: { stepSession(delta: -1) },
-      nextSession: { stepSession(delta: 1) },
+      previousSession: { stepSession(delta: -1, canDockTwoColumns: layout.canDockTwoColumns) },
+      nextSession: { stepSession(delta: 1, canDockTwoColumns: layout.canDockTwoColumns) },
       toggleTerminal: {
         if case .session = column3Context {
           if workbench.isOpen && (workbench.selectedPanel == .terminal || workbench.selectedPanel == .surfaces) {
@@ -965,7 +967,7 @@ private struct SplitMain: View {
   }
 
   /// Cycles through visible top-level user sessions across paired hosts (`⇧⌘[` / `⇧⌘]`).
-  private func stepSession(delta: Int) {
+  private func stepSession(delta: Int, canDockTwoColumns: Bool) {
     let all: [SessionRef] = app.hosts
       .flatMap { host in
         host.visibleSessions
@@ -1378,14 +1380,14 @@ struct SearchButton: View {
   }
 }
 
-/// Hosts Workstream 3's live `SessionWorkbenchView` inside iPad Column 3, maintaining its own
-/// `PanelSummary` subscription and forwarding session actions to the active `SessionScreen`.
+/// Hosts Workstream 3's live `SessionWorkbenchView` inside iPad Column 3, reusing the session's
+/// shared `PanelSummary` subscription and forwarding session actions to the active `SessionScreen`.
 private struct TabletSessionWorkbenchGrid: View {
   let session: SessionModel
   let onSelectPanel: (WorkbenchPanel) -> Void
   @Environment(AppModel.self) private var app
-  @State private var summary = PanelSummary()
 
+  private var summary: PanelSummary { PanelSummary.of(session) }
   private var projectPath: String? {
     session.summary?.projectPath ?? session.session?.projectPath ?? session.folder
   }
@@ -1414,7 +1416,7 @@ private struct TabletSessionWorkbenchGrid: View {
         app.open(.marketplace(hostId: session.host.id, tab: .plugins))
       }
     )
-    .task(id: "\(session.id):\(session.folder ?? "")") {
+    .task(id: "\(session.host.id):\(session.id):\(session.folder ?? "")") {
       guard let folder = session.folder, let projectPath else { return }
       await summary.follow(session.host, folder: folder, projectPath: projectPath, sessionId: session.id)
     }

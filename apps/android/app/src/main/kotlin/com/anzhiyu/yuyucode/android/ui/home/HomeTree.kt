@@ -65,6 +65,13 @@ internal data class HomeChild(
         }
         own || subagents.any { it.isWorking }
     }
+
+    val isUnread: Boolean
+        get() = session?.attention == SessionAttention.UNREAD
+
+    /** Whether this child row should render the unread indicator (Waiting > Running > Unread). */
+    val showsUnreadDot: Boolean
+        get() = isUnread && !waits && !running
 }
 
 /** Priority bucket: NeedsYou > Running > Recent. */
@@ -146,11 +153,31 @@ internal data class HomeNode(
         ownRuns || subagents.any { it.isWorking } || children.any { it.running }
     }
 
-    val isUnread: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        (session?.attention == SessionAttention.UNREAD) ||
-            (task?.unread == true) ||
-            children.any { it.session?.attention == SessionAttention.UNREAD }
+    val ownUnread: Boolean
+        get() = (session?.attention == SessionAttention.UNREAD) || (task?.unread == true)
+
+    val hasUnreadChild: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        children.any { it.isUnread }
     }
+
+    val isUnread: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ownUnread || hasUnreadChild
+    }
+
+    /**
+     * Unread state applicable to this parent row given whether its child list is [expanded].
+     * Unread children roll up to the parent row only while collapsed; when expanded, each child row
+     * renders its own unread indicator and the parent row reflects only [ownUnread].
+     */
+    fun isUnreadForRow(expanded: Boolean): Boolean =
+        if (expanded) ownUnread else isUnread
+
+    /**
+     * Whether this row should render the unread indicator (dot and unread title emphasis),
+     * preserving the tree status priority: Waiting > Running > Limit/Failed > Unread.
+     */
+    fun showsUnreadIndicator(expanded: Boolean): Boolean =
+        isUnreadForRow(expanded) && !needsYou && !running && stoppedReason == null
 
     val stoppedReason: LastTurn.Reason?
         get() = when {

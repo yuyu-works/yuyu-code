@@ -486,6 +486,42 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
     }
   })
 
+  it.each(['main-relay', 'community-relay'] as const)(
+    'does not replay unacknowledged Remote Desktop frames when resuming over %s',
+    async (via) => {
+      const env = await setupServer()
+      const direct = await env.connect('direct', undefined, { acks: false })
+      const welcome = (await direct.first) as Welcome
+      await rpcCall(direct, 'remoteDesktop.open', { mode: 'view' })
+      await direct.ack()
+      const received = direct.received()
+      env.rdPortEnds[0]!.port.send({
+        type: 'event',
+        event: { type: 'remoteDesktop.frame', viewerId: 'v1', seq: 1, data: Uint8Array.of(1, 2) },
+      })
+      // Simulate losing the last frame on the old path just before a route change.
+      await vi.waitFor(() => expect(direct.received()).toBe(received + 1))
+      const resumed = await env.connect(
+        via,
+        { resume: { token: welcome.resume!, received } },
+        { received },
+      )
+      expect(await resumed.first).toMatchObject({ resumed: expect.any(Object) })
+      await expect(rpcCall(resumed, 'remoteDesktop.status', {})).resolves.toMatchObject({
+        supported: true,
+      })
+      expect(resumed.port.events).not.toContainEqual(
+        expect.objectContaining({ type: 'remoteDesktop.frame' }),
+      )
+      expect(resumed.port.events).toContainEqual({
+        type: 'remoteDesktop.closed',
+        viewerId: 'v1',
+        reason: 'host_disconnected',
+      })
+      expect(resumed.received()).toBe(received + 2)
+    },
+  )
+
   it('immediately closes active Remote Desktop port (while keeping devices.watch open) when session.resume moves onto community-relay', async () => {
     const env = await setupServer()
     const directDevice = await env.connect('direct')
@@ -1092,5 +1128,36 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     await videoStream.write(Uint8Array.of(10, 20, 30))
     await videoStream.end()
     expect(Array.from(await read)).toEqual([10, 20, 30])
+  })
+
+  it('attaches errorReason too_many_requests when DeviceRemoteDesktop exceeds the in-flight queue limit', () => {
+    const sent: unknown[] = []
+    const rd = new DeviceRemoteDesktop({
+      device: { id: 'dev-flood', name: 'Laptop' },
+      via: () => 'direct',
+      open: () => new Promise(() => {}),
+      send: (v) => sent.push(v),
+      log: () => {},
+    })
+
+    for (let id = 1; id <= 1024; id++) {
+      rd.request({ type: 'request', id, method: 'remoteDesktop.status', params: {} })
+    }
+    expect(sent).toEqual([])
+
+    rd.request({ type: 'request', id: 1025, method: 'remoteDesktop.status', params: {} })
+    expect(sent).toEqual([
+      {
+        type: 'error',
+        id: 1025,
+        error: {
+          code: 'busy',
+          message: 'Too many remote desktop requests in flight',
+          data: { errorReason: 'too_many_requests' },
+        },
+      },
+    ])
+
+    rd.close(null)
   })
 })

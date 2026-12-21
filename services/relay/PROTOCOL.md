@@ -366,6 +366,18 @@ hex SHA-256 of the body. Each time is above the last. The answer is `{"state","y
 "limitBytes","resetsAt","limitMbps","operator","tokenKeys","latestVersion","serverTime"}`, with the 5%
 in `usedBytes` and `null` for no limit.
 
+The signed body includes aggregate load only. Keep missing readings from older nodes unknown.
+A zero count means the node measured no activity. Never include a client address, account alias
+or device identifier in the load report.
+
+| Field | Meaning |
+| --- | --- |
+| `computers`, `devices` | Signed-in hosts and admitted device sockets, including devices awaiting host acceptance |
+| `tcpConnections` | Current relay WebSockets across host, device and accept connections |
+| `udpConnections` | Distinct UDP endpoints that received a STUN Binding reply in the last 60 seconds. Zero when disabled. |
+| `udpPort` | Actual STUN listener port. Omit when disabled. The TCP port comes from registration. |
+| `measuredMbps` | Peak observed outbound application throughput since the last successful heartbeat, in decimal Mbps. Sample successful writes over elapsed monotonic time at the meter interval (normally one second). Omit when idle or before the first sample. |
+
 | Status | `error` | The node |
 | --- | --- | --- |
 | 401 | `clock_skew`, with `serverTime` | goes by the service's time and sends it again |
@@ -376,6 +388,104 @@ in `usedBytes` and `null` for no limit.
 From 90% of its limit, or when told `yield`, a node sends `drain`; at 100% it closes every socket and
 takes none until the limit or the month changes. After 24 hours without an answer it takes no new
 clients.
+
+### Remote Desktop on a sponsor node
+
+Any number of active, non-main `community` regions operated by a `sponsor` may
+independently carry `rd` in the signed `sponsors` payload. An example is
+`{"v":1,"generation":7,"port":35443,"maxStreams":3}`. The version must be 1, the
+generation a positive safe integer, the stream count a positive signed 32-bit integer
+per account, and the dedicated port in 1024..65535, distinct from the ordinary port.
+`webOrigin` is reserved for a future HTTPS origin and is omitted. This version has no
+browser endpoint. The main catalog, ordinary routing and `official` checks are unchanged.
+
+Both peers must independently revalidate the current catalog at the main relay using
+their own `kr1.` (a 304 is valid only for the same account and verified view). Check the
+sponsor signature context, nondecreasing serial and each entry's unique region ID,
+original group, operator, state, IP, pin and all fields. Exclude invalid markers and
+all entries involved in duplicate IDs or conflicting ordinary or dedicated endpoints.
+On signature failure, stale disk data or a missing sponsor list, keep ordinary routing
+and disable this path. Discard the view
+and ETag on account change. A peer, node or historical address cannot confer permission.
+Both peers must support `rd-relay-v1` on their paired control connection. Only try this
+path if settings allow it and direct and P2P attempts failed.
+
+The optional signed `rd.load` is integer egress utilization in percent (0..100,
+default 0). It affects ranking only. The viewer ranks eligible nodes with measured
+latency first, by RTT in milliseconds plus `penaltyMs` plus twice `load`. For unmeasured
+nodes omit the RTT term. Break ties by ascending ASCII region ID. The host independently
+checks the requested ID and generation against its own eligible set. Renewals stay on
+that binding even when rankings change. Each grant, stream count, budget, lease and
+withdrawal applies to one node only.
+
+Each peer calls `POST /api/v1/relay/token?rd=1` itself. An eligible account gets the
+usual `nodeTokens[id].token` for each eligible node, with an additional signed integer
+claim `rd` equal to the catalog generation. The one-hour `kr2.` still works for ordinary
+traffic. A legacy request or ineligible account gets no such claim. Free and paid
+accounts use the same rules. The request parameter alone grants nothing.
+
+- Use the signed IP, dedicated port and original SPKI pin. Require `rd-relay-v1` from
+  `GET /v1` there before sending a credential. Refuse redirects. Check `kr2.`, `n`,
+  `rd` and expiry against the verified entry. Never substitute the top-level token,
+  a `kr1.`, an access token, another node's token or a credential supplied by a peer.
+  On a missing token, 4401 or 4403, recheck account and catalog and coalesce refreshes
+  to one retry per node per 60 seconds.
+- Only the dedicated listener accepts `/v1/rd/hosts/<id>`, its `/connect` and one-use
+  `/accept/<token>`. Use the host challenge above with origin `https://<ip>:<rd-port>`.
+  The ordinary listener never advertises this feature or accepts these paths. Disabled
+  or invalid routes return 404. No host profiles or discovery on the dedicated path.
+- The host signs in and waits for `ready` before inviting the device. Both grants must
+  be signed for this sponsor, current generation and same pseudonymous account `a`.
+  Families `f` may differ. Host registration is shared only within this purpose.
+  The host renews on its registration socket for all associated pairs. Each device
+  renews on its own connect socket. Send `{"type":"token","token":"<kr2>"}` before
+  expiry, preserving each login, account, node and generation. No expiry grace.
+  Close on expiry, failed renewal, either family's revocation or loss of policy.
+  Host authorization failures use 4401, device failures 4403. A device whose host
+  disappears or loses authorization sees 4404.
+- A pending or joined pair occupies one slot until it ends. A registration or accept
+  socket takes no additional slot. Inside the encrypted data connection the peers
+  enforce pairing, one prepared viewer and only its control and video streams.
+  The relay cannot inspect the ciphertext. Close the registration after the last
+  viewer or preparation timeout. Keep ordinary traffic separate.
+- Reject a new pair with WebSocket **4431** (`rd_streams`) for the account limit or
+  **4430** (`rd_bandwidth`) for bandwidth pressure. Keep 4429 distinct. Do not
+  automatically retry a capacity refusal. Divide the desktop budget equally among
+  accounts with pending or joined pairs. All rooms and both directions for one
+  account share its allocation. Pace each account before the aggregate limiter
+  under the whole-node budget, allowing 5% overhead. At 95% of its share over
+  five seconds, stop admitting additional pairs for that account until usage
+  stays below 90% for five seconds. A new account can still join. Reclaim a
+  share when its last pair ends. Keep recent usage briefly across reconnects
+  so a new first pair does not reset the admission window. A stalled pair may
+  close with 4430.
+
+The signed heartbeat adds these top-level fields:
+
+| Field | Meaning |
+| --- | --- |
+| `rdCores`, `rdMemoryBytes` | Logical CPUs and total physical memory reported by the node. Omit unavailable values. Never accept applicant-supplied measurements. |
+| `rdVersion` | Supported protocol version, currently 1 |
+| `rdGeneration` | Applied generation, zero at boot or while disabled |
+| `rdBytesOut` | Successfully written application bytes on this listener since boot, already included in `bytesOut` |
+| `rdStreams` | Current pending and joined pairs |
+| `rdRejectedBandwidth`, `rdRejectedStreams` | Cumulative refusals by reason since boot |
+
+The response can include `rdPolicy` with `v: 1`, `enabled: true`, `generation`,
+`port`, `maxStreams`, `limitMbps` (positive signed 32-bit integer) and `expiresAt`
+(Unix milliseconds, at most 150 seconds after `serverTime`). Apply only with valid
+node identity, keys and revocations. The dedicated rate must be strictly below
+the whole-node `limitMbps` in that same response. A missing, disabled, invalid or expired policy
+turns this path off. Start closed, bind the listener and enforce both limits before
+acknowledging on the next heartbeat. Only advertise and issue grants after that
+acknowledgement. On withdrawal or generation change close old pairs immediately.
+Never extend this lease using the ordinary offline allowance. Compute Mbps as
+`deltaBytes * 8 * 1.05 / deltaSeconds / 1000000` only for adjacent fresh samples of
+the same boot with nondecreasing counters. Report no account or device identifiers.
+
+[Signed examples](internal/node/testdata/rd.json) use synthetic identities and limits.
+Run `go test -race -count=1 -run ^TestRDWire$ ./internal/node` with `RD_TEST_VECTOR`
+set to an independently generated fixture in the same format to check interoperability.
 
 ## Signed region catalog (`GET /v1/regions`)
 
@@ -430,9 +540,33 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
     43-char base64url SPKI SHA-256 certificate pin; domain regions leave `pin` out. A region with
     `"pin": null` is dropped.
   - `operator` is `"yuyu"` or `"sponsor"`: who runs a node. The main relay has none.
+  - Entries in the signed `sponsors` list can include `pool` (`"sponsor"` or `"premium"`) and,
+    only for Pro viewers, `"pro": true`. For Pro, prefer official and premium nodes over ordinary
+    sponsors. Treat an unknown or missing pool as ordinary. Without the Pro flag, keep the usual
+    ranking. These hints leave ownership, official-only filtering and independent `rd` approval
+    unchanged. Different views of the same serial can have different ETags.
   - `penaltyMs`, from 0 to 60000, counts as that much more latency when a client ranks regions.
   - Desktop and daemon clients accept additional custom region signing keys via `KETTU_REGION_KEYS`
     (`id=base64urlKey,...`).
+
+## Optional STUN listener
+
+Set `KETTU_RELAY_STUN_LISTEN=:3478` and allow inbound UDP on that port to answer STUN Binding
+requests. Leave it unset to keep the listener off. Use `127.0.0.1:3478` or `[::1]:3478` for local
+testing. In node mode an official node can run the listener. A sponsor node also needs
+explicit approval from the account service for that node. Its latest successful heartbeat
+response must include `"operator": "sponsor"`, `"state": "online"` and `"stunAllowed": true`.
+A failed heartbeat or a response without approval closes the sponsor's UDP listener. Approval
+is never persisted and does not change the node's operator or relay permissions. On removal,
+the node closes UDP before giving existing relay connections time to move.
+
+Publish the reachable addresses of two servers with distinct public IPs in the signed main
+list's `stun` array, as `host:port` or `[IPv6]:port`. Leave the sponsor list's array empty.
+Clients use the mapped addresses to try a direct connection.
+
+The UDP service answers unauthenticated RFC 5389/8489 Binding requests with XOR-MAPPED-ADDRESS.
+It provides no TURN service. It drops packets over 512 bytes and accepts at most 20 requests
+per source IP and 512 across all sources per second. Only aggregate packet counts are logged.
 
 ## Self-hosted account service contract
 

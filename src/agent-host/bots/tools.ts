@@ -31,6 +31,7 @@ import {
   isBotGrantLevel,
   isBotHandle,
   isBotPlaceGrant,
+  keepStoredAvatarLook,
   normalizeBotLimits,
   normalizeBotProjectPath,
   slugifyBotHandle,
@@ -1319,7 +1320,7 @@ function parseAvatarArg(o: Record<string, unknown>, fallback: BotAvatar): BotAva
       : fallback.kind !== 'image'
         ? fallback.palette
         : 'fox'
-  return { kind: 'preset', preset, palette }
+  return keepStoredAvatarLook({ kind: 'preset', preset, palette }, fallback)
 }
 
 function parseNameArg(value: unknown): string {

@@ -1,0 +1,144 @@
+import type { AttachmentRecord } from './LiveSessions';
+
+export const ATTACHMENT_COUNT = 20;
+
+export interface DraftTile {
+  key: string;
+  name: string;
+  record?: AttachmentRecord;
+  thumb?: string;
+  pasted?: string;
+  error?: string;
+  confirming?: boolean;
+}
+
+export function attachmentsReady(items: DraftTile[]): boolean {
+  return items.length <= ATTACHMENT_COUNT &&
+    items.every(item => item.record !== undefined && item.error === undefined && !item.confirming);
+}
+
+export function restoredTile(record: AttachmentRecord, confirming: boolean): DraftTile {
+  const thumb = record.thumb;
+  return { key: record.id, name: record.name, record, confirming,
+    thumb: typeof thumb === 'string' && thumb.length <= 256 * 1024 &&
+      /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(thumb) ? thumb : undefined };
+}
+
+export interface UploadData {
+  bytes: Uint8Array;
+  mimeType: string;
+  thumb: string | null;
+}
+
+interface DraftHost {
+  add(name: string, data: UploadData): Promise<AttachmentRecord>;
+  remove(id: string): void;
+  held(ids: string[]): Promise<string[]>;
+}
+
+export class AttachmentDraft {
+  readonly hostId: string;
+  items: DraftTile[];
+  private checking = false;
+  private uploads: Promise<void> = Promise.resolve();
+  private readonly host: DraftHost;
+  private readonly changed: () => void;
+
+  constructor(hostId: string, saved: AttachmentRecord[], host: DraftHost, changed: () => void) {
+    this.hostId = hostId;
+    this.host = host;
+    this.changed = changed;
+    this.items = saved.map(record => restoredTile(record, true));
+  }
+
+  get room(): number { return Math.max(0, ATTACHMENT_COUNT - this.items.length); }
+  get ready(): boolean { return attachmentsReady(this.items); }
+
+  records(): AttachmentRecord[] {
+    return this.items.flatMap(item => item.record ? [item.record] : []);
+  }
+
+  nextName(prefix: string): string {
+    let highest = 0;
+    for (const item of this.items) {
+      if (item.name.startsWith(prefix + ' ')) {
+        const suffix = Number(item.name.slice(prefix.length + 1));
+        if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix);
+      }
+    }
+    return prefix + ' ' + (highest + 1);
+  }
+
+  async add(tile: DraftTile, prepare: () => Promise<UploadData>): Promise<void> {
+    if (this.room === 0) return;
+    this.items = this.items.concat(tile);
+    this.changed();
+    // Keep a batch of large photos from being decoded and retained in memory all at once.
+    const upload = this.uploads.then(async (): Promise<void> => {
+      if (!this.items.some(item => item.key === tile.key)) return;
+      const data = await prepare();
+      if (!this.items.some(item => item.key === tile.key)) return;
+      if (data.thumb) this.update(tile.key, { thumb: data.thumb });
+      const record = await this.host.add(tile.name, data);
+      if (!this.items.some(item => item.key === tile.key)) this.host.remove(record.id);
+      else this.update(tile.key, { record });
+    }).catch((error: Error): void => {
+      this.update(tile.key, { error: error.message || 'upload_failed' });
+    });
+    this.uploads = upload;
+    await upload;
+  }
+
+  remove(key: string): void {
+    const item = this.items.find(tile => tile.key === key);
+    if (!item) return;
+    this.items = this.items.filter(tile => tile.key !== key);
+    this.changed();
+    if (item.record) this.host.remove(item.record.id);
+  }
+
+  async confirm(): Promise<void> {
+    const asked = this.items.filter(item => item.confirming && item.record);
+    if (this.checking || asked.length === 0) return;
+    this.checking = true;
+    try {
+      const held = new Set(await this.host.held(asked.map(item => item.record!.id)));
+      for (const tile of asked) {
+        if (held.has(tile.record!.id)) this.update(tile.key, { confirming: false });
+        else this.update(tile.key, { confirming: false, record: undefined, error: 'attachment_expired' });
+      }
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  take(): DraftTile[] {
+    if (!this.items.length) return [];
+    const taken = this.items;
+    this.items = [];
+    this.changed();
+    return taken;
+  }
+
+  putBack(tiles: DraftTile[]): void {
+    if (!tiles.length) return;
+    this.items = tiles.concat(this.items);
+    this.changed();
+  }
+
+  addRecord(record: AttachmentRecord): void {
+    if (this.room === 0 || this.items.some((tile: DraftTile): boolean => tile.key === record.id)) return;
+    this.items = this.items.concat(restoredTile(record, false));
+    this.changed();
+  }
+
+  replaceRecords(records: AttachmentRecord[]): void {
+    this.items = records.slice(0, ATTACHMENT_COUNT).map((record: AttachmentRecord): DraftTile => restoredTile(record, false));
+    this.changed();
+  }
+
+  private update(key: string, change: Partial<DraftTile>): void {
+    this.items = this.items.map(tile => tile.key === key ? { ...tile, ...change } : tile);
+    this.changed();
+  }
+}

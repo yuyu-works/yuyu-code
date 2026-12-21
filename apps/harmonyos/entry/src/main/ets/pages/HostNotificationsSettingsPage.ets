@@ -1,0 +1,267 @@
+// Per-host Notification Choices Page (1:1 port of HostNotificationChoices.swift):
+// - Dynamically renders all offeredNotificationKinds (permission, turnEnded, errors, routines,
+//   tasks, planLimits, updates, device)
+// - Delivery switches: onlyAway & details
+// - Muted sessions list with unmute action
+
+import {
+  isNotificationKindEnabled,
+  offeredNotificationKinds,
+} from '@yuyu/kit';
+import type {
+  HostNotificationsPatch,
+  HostNotificationsState,
+  NotificationKindKey,
+} from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
+import type { ThemePalette } from '../theme/Palette';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
+import type { YuyuStrings } from '../theme/Strings';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { scaledFont } from '../theme/Typography';
+import { HostIcon } from '../components/HostIcon';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { PageTitleBar } from '../components/PageTitleBar';
+import { TurnDots } from '../components/TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+@Component
+export struct HostNotificationsSettingsPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  @Prop strings: YuyuStrings;
+  onBack: () => void = () => {};
+
+  @State loading: boolean = true;
+
+  aboutToAppear(): void {
+    void this.load();
+  }
+
+  private async load(): Promise<void> {
+    this.loading = true;
+    try {
+      await this.store.refreshHostNotificationState(this.hostId);
+    } catch {
+      // Older or offline host.
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private notifState(): HostNotificationsState | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    return this.store.hostNotificationsByHost[this.hostId];
+  }
+
+  private kindLabel(kind: NotificationKindKey): string {
+    const s = hostAdminStrings(this.strings.language);
+    switch (kind) {
+      case 'permission': return s.notifPermission;
+      case 'turnEnded': return s.notifTurnEnded;
+      case 'errors': return s.notifErrors;
+      case 'routines': return s.notifRoutines;
+      case 'tasks': return s.notifTasks;
+      case 'planLimits': return s.notifPlanLimits;
+      case 'updates': return s.notifUpdates;
+      case 'device': return s.notifDevice;
+      default: return kind;
+    }
+  }
+
+  private toggleKind(kind: NotificationKindKey, value: boolean): void {
+    const patch: HostNotificationsPatch = {};
+    if (kind === 'permission') patch.permission = value;
+    else if (kind === 'turnEnded') patch.turnEnded = value;
+    else if (kind === 'errors') patch.errors = value;
+    else if (kind === 'routines') patch.routines = value;
+    else if (kind === 'tasks') patch.tasks = value;
+    else if (kind === 'planLimits') patch.planLimits = value;
+    else if (kind === 'updates') patch.updates = value;
+    else if (kind === 'device') patch.device = value;
+    void this.store.updateHostNotifications(this.hostId, patch);
+  }
+
+  private unmuteSession(sessionId: string): void {
+    const cur = this.notifState()?.choices.muted ?? [];
+    const next = cur.filter((id: string): boolean => id !== sessionId);
+    void this.store.updateHostNotifications(this.hostId, { muted: next });
+  }
+
+  private sessionTitle(rawId: string): string {
+    const qualified = `${this.hostId}/${rawId}`;
+    for (let i = 0; i < this.store.sessions.length; i++) {
+      if (this.store.sessions[i].id === qualified) {
+        return this.store.sessions[i].title || rawId;
+      }
+    }
+    return rawId;
+  }
+
+  build() {
+    Column() {
+      PageTitleBar({
+        title: hostAdminStrings(this.strings.language).notificationsTitle,
+        backLabel: hostAdminStrings(this.strings.language).back,
+        palette: this.palette,
+        isDark: this.isDark,
+        textStep: this.store.textSizeIndex,
+        onBack: (): void => this.onBack(),
+      });
+
+      Scroll() {
+        Column({ space: 16 }) {
+          if (this.store.hostById(this.hostId) !== undefined) {
+            Row({ space: 8 }) {
+              HostIcon({ platform: this.store.hostById(this.hostId)!.platform, iconSize: 16, tint: this.palette.ink2 });
+              Text(this.store.hostById(this.hostId)!.name)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+            }
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius(12)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line })
+            .width('100%');
+          }
+
+          if (this.loading) {
+            Row() {
+              TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
+            }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');
+          } else if (this.notifState() === undefined) {
+            Text(hostAdminStrings(this.strings.language).olderHostNotice)
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2).width('100%');
+          } else {
+            if (!this.notifState()!.signedIn) {
+              Row({ space: 8 }) {
+                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.warning });
+                Text(hostAdminStrings(this.strings.language).notificationsSignedOutNotice)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+              }
+              .padding(12).borderRadius(12).backgroundColor(this.palette.warningTint).width('100%');
+            }
+
+            // Events toggles
+            Column({ space: 8 }) {
+              Text(hostAdminStrings(this.strings.language).notificationsEventsSection)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor(this.palette.ink3).padding({ left: 4 });
+              Column() {
+                ForEach(offeredNotificationKinds(this.notifState()!.choices), (kind: NotificationKindKey, idx: number) => {
+                  Column() {
+                    if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                    Row() {
+                      Text(this.kindLabel(kind))
+                        .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                      Toggle({
+                        type: ToggleType.Switch,
+                        isOn: isNotificationKindEnabled(this.notifState()!.choices, kind),
+                      })
+                        .selectedColor(this.palette.switchOn)
+                        .onChange((isOn: boolean): void => {
+                          if (isOn !== isNotificationKindEnabled(this.notifState()!.choices, kind)) {
+                            this.toggleKind(kind, isOn);
+                          }
+                        });
+                    }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+                  }
+                }, (kind: NotificationKindKey): string => `${kind}:${isNotificationKindEnabled(this.notifState()!.choices, kind)}`);
+              }
+              .borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }.alignItems(HorizontalAlign.Start).width('100%');
+
+            // Delivery switches
+            Column({ space: 8 }) {
+              Text(hostAdminStrings(this.strings.language).notificationsDeliverySection)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor(this.palette.ink3).padding({ left: 4 });
+              Column() {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(hostAdminStrings(this.strings.language).notifOnlyAway)
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    Text(hostAdminStrings(this.strings.language).notifOnlyAwayHint)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.notifState()!.choices.onlyAway })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      if (isOn !== this.notifState()!.choices.onlyAway) {
+                        void this.store.updateHostNotifications(this.hostId, { onlyAway: isOn });
+                      }
+                    });
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+
+                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(hostAdminStrings(this.strings.language).notifDetails)
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    Text(hostAdminStrings(this.strings.language).notifDetailsHint)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.notifState()!.choices.details })
+                    .selectedColor(this.palette.switchOn)
+                    .onChange((isOn: boolean): void => {
+                      if (isOn !== this.notifState()!.choices.details) {
+                        void this.store.updateHostNotifications(this.hostId, { details: isOn });
+                      }
+                    });
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+              }
+              .borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }.alignItems(HorizontalAlign.Start).width('100%');
+
+            // Muted sessions
+            Column({ space: 8 }) {
+              Text(hostAdminStrings(this.strings.language).notificationsMutedSection)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor(this.palette.ink3).padding({ left: 4 });
+              Column() {
+                if (this.notifState()!.choices.muted.length === 0) {
+                  Text(hostAdminStrings(this.strings.language).notifNoMuted)
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
+                } else {
+                  ForEach(this.notifState()!.choices.muted, (sid: string, idx: number) => {
+                    Column() {
+                      if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                      Row({ space: 8 }) {
+                        Text(this.sessionTitle(sid))
+                          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+                          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                        Button(providersThemesStrings(this.strings.language).unmuteBtn)
+                          .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
+                          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.control).backgroundColor(this.palette.primaryBg)
+                          .onClick((): void => this.unmuteSession(sid));
+                      }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+                    }
+                  }, (sid: string): string => sid);
+                }
+              }
+              .borderRadius(14).backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line }).width('100%');
+            }.alignItems(HorizontalAlign.Start).width('100%');
+          }
+        }
+        .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
+        .width('100%');
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+}

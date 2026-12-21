@@ -5,6 +5,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -53,13 +54,21 @@ suspend fun HostClient.readRawFile(
             put("offset", offset)
             put("length", length)
         },
-    ) as? JsonObject ?: throw HostRpcException("internal", "Invalid file.read response")
+    ) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Invalid file.read response",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     when (val kind = result.str("kind")) {
         null, "granted" -> Unit
-        "not_found" -> throw HostRpcException("not_found", "File not found")
-        "forbidden" -> throw HostRpcException("forbidden", "Access denied")
-        "is_directory" -> throw HostRpcException("invalid_params", "Path is a directory")
-        else -> throw HostRpcException("internal", "Unexpected file.read response ($kind)")
+        "not_found" -> throw HostRpcException("not_found", "File not found", reason = HostRpcException.REASON_FILE_NOT_FOUND)
+        "forbidden" -> throw HostRpcException("forbidden", "Access denied", reason = HostRpcException.REASON_FILE_ACCESS_DENIED)
+        "is_directory" -> throw HostRpcException("invalid_params", "Path is a directory", reason = HostRpcException.REASON_PATH_IS_DIRECTORY)
+        else -> throw HostRpcException(
+            "internal",
+            "Unexpected file.read response ($kind)",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     }
     val bytes = result.bytes("bytes") ?: ByteArray(0)
     val fallbackName = path.substringAfterLast('/').substringAfterLast('\\').ifEmpty { "file" }
@@ -237,8 +246,16 @@ suspend fun HostClient.archiveFiles(
             if (projectPath != null) put("projectPath", projectPath)
             if (filename != null) put("filename", filename)
         },
-    ) as? JsonObject ?: throw HostRpcException("internal", "Invalid file.archive response")
-    val bytes = result.bytes("bytes") ?: throw HostRpcException("internal", "Missing archive bytes")
+    ) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Invalid file.archive response",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
+    val bytes = result.bytes("bytes") ?: throw HostRpcException(
+        "internal",
+        "Missing archive bytes",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     return FileArchiveResult(
         filename = result.str("filename") ?: filename ?: "archive.zip",
         bytes = bytes,
@@ -265,6 +282,12 @@ suspend fun HostClient.fsListDir(
 suspend fun HostClient.fsRead(path: String): FileContent =
     call("fs.read", buildJsonObject { put("path", path) })
 
+/**
+ * Writes UTF-8 [text] to a host filesystem file via `fs.write`.
+ *
+ * Pass the SHA-256 [expectedVersion] obtained from `fs.read` to detect concurrent edits on the
+ * host (the host rejects with `conflict` if the file changed), or `null` to overwrite anyway.
+ */
 suspend fun HostClient.fsWrite(
     path: String,
     text: String,
@@ -274,7 +297,7 @@ suspend fun HostClient.fsWrite(
     buildJsonObject {
         put("path", path)
         put("text", text)
-        if (expectedVersion != null) put("expectedVersion", expectedVersion)
+        put("version", expectedVersion?.let(::JsonPrimitive) ?: JsonNull)
     },
 )
 
@@ -289,11 +312,29 @@ suspend fun HostClient.fsRename(from: String, to: String) {
     })
 }
 
-suspend fun HostClient.fsDelete(path: String, trash: Boolean = true) {
+/**
+ * Deletes one or more host filesystem paths via `fs.delete`.
+ *
+ * Moves items to the host's Trash by default (`permanently = false`), or removes them
+ * permanently when [permanently] is `true`.
+ */
+suspend fun HostClient.fsDelete(
+    paths: List<String>,
+    permanently: Boolean = false,
+) {
+    require(paths.isNotEmpty()) { "fs.delete requires at least one path" }
     send("fs.delete", buildJsonObject {
-        put("path", path)
-        put("trash", trash)
+        put("paths", JsonArray(paths.map { JsonPrimitive(it) }))
+        put("permanently", permanently)
     })
+}
+
+/** Convenience single-path overload for [fsDelete]. */
+suspend fun HostClient.fsDelete(
+    path: String,
+    permanently: Boolean = false,
+) {
+    fsDelete(paths = listOf(path), permanently = permanently)
 }
 
 // ----------------------------------------------------------------------------
@@ -318,7 +359,26 @@ suspend fun HostClient.inboxStatus(): HostInboxStatus = call("inbox.status")
 
 // ----------------------------------------------------------------------------
 // Remote E2EE Cloud Sync management (`sync.*`)
+//
+// Only methods exposed in the host's remote `HOST_ADMIN_METHODS` allowlist are
+// defined here. Executable gate approvals (`sync.resolveGateItems`) and 6-digit
+// SAS key handoff decisions (`sync.approveKeyHandoff`, `sync.rejectKeyHandoff`)
+// are intentionally host-local security boundaries and are never invoked remotely.
 // ----------------------------------------------------------------------------
+
+/** Remote `sync.*` RPC methods exposed by the host's `HOST_ADMIN_METHODS` contract. */
+val REMOTE_SYNC_ADMIN_METHODS: Set<String> = setOf(
+    "sync.status",
+    "sync.now",
+    "sync.setEnabled",
+    "sync.setDomain",
+    "sync.setBotPersonasBackupOnly",
+    "sync.takeoverBot",
+    "sync.setAutoTrustHandoff",
+    "sync.setRequireExecutableGate",
+    "sync.setBackend",
+    "sync.handoff",
+)
 
 suspend fun HostClient.syncStatus(): HostConfigSyncState = call("sync.status")
 
@@ -352,20 +412,3 @@ suspend fun HostClient.requestSyncKeyHandoff(targetHostId: String? = null): Host
             if (targetHostId != null) put("targetHostId", targetHostId)
         },
     )
-
-suspend fun HostClient.resolveSyncGateItems(
-    approveIds: List<String>,
-    rejectIds: List<String>,
-): HostConfigSyncState = call(
-    "sync.resolveGateItems",
-    buildJsonObject {
-        put("approveIds", JsonArray(approveIds.map { JsonPrimitive(it) }))
-        put("rejectIds", JsonArray(rejectIds.map { JsonPrimitive(it) }))
-    },
-)
-
-suspend fun HostClient.approveSyncKeyHandoff(requestId: String): HostConfigSyncState =
-    call("sync.approveKeyHandoff", buildJsonObject { put("requestId", requestId) })
-
-suspend fun HostClient.rejectSyncKeyHandoff(requestId: String): HostConfigSyncState =
-    call("sync.rejectKeyHandoff", buildJsonObject { put("requestId", requestId) })

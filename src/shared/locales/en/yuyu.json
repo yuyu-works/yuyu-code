@@ -19,6 +19,7 @@
     "wait": "the provider asks to wait at least {{minutes}} min"
   },
   "turnFailure": {
+    "generic": "The turn failed",
     "balance": {
       "title": "{{provider}} is out of balance",
       "next": "Top up, then choose Retry."
@@ -55,6 +56,13 @@
     "server": {
       "title": "{{provider}} ran into an error",
       "next": "It is likely to pass. Choose Retry in a while, or use another model."
+    },
+    "inbox": {
+      "errorLabel": "Error",
+      "exitCodeLabel": "Exit code",
+      "branchLabel": "Branch",
+      "retryTitle": "Retry turn",
+      "retrySummary": "Ask the agent to retry the interrupted work."
     },
     "openSettings": "Provider settings"
   },
@@ -257,6 +265,9 @@
   "nodes": {
     "official": "Official",
     "sponsor": "Sponsored",
+    "remoteDesktop": "Sponsored · Remote Desktop",
+    "remoteDesktopHint": "Available when signed in if direct and P2P connections fail.",
+    "remoteDesktopRelay": "Relays sessions. Only nodes marked “Remote Desktop” can also carry video.",
     "route": "Sponsored node",
     "via": "Sponsored node · {{region}}",
     "officialOnly": {
@@ -371,5 +382,50 @@
     "findLead": "Agents installed on this computer show up here, with the sign-ins you already have in the terminal.",
     "slow": "This is taking longer than usual. You can skip it for now; agents show up once they are found.",
     "failed": "Could not look for your agents"
+  },
+  "handover": {
+    "to": "Handing over to {{agent}}…"
+  },
+  "connection": {
+    "slow": "Slow connection. Waiting for {{computer}}…",
+    "reconnecting": "Connection lost. Reconnecting to {{computer}}…",
+    "unanswered": "No answer from {{computer}}. If this did arrive, it will clear by itself."
+  },
+  "avatar": {
+    "set": "Set",
+    "sets": {
+      "geo": "Monsters",
+      "blob": "Plush"
+    },
+    "outfit": "Outfit",
+    "outfits": {
+      "none": "None",
+      "glasses": "Glasses",
+      "phones": "Headset",
+      "party": "Party hat",
+      "crown": "Crown",
+      "bowtie": "Bow tie"
+    },
+    "noOutfit": "Only monsters wear an outfit",
+    "plush": {
+      "whale": "Bean",
+      "fox": "Pebble",
+      "elephant": "Gem",
+      "penguin": "Puff",
+      "rabbit": "Jelly",
+      "bear": "Cloud",
+      "owl": "Wedge",
+      "lion": "Hexa",
+      "turtle": "Octopus",
+      "snail": "Drop",
+      "bat": "Ghost",
+      "lamb": "Pillow"
+    }
+  },
+  "p2p": {
+    "noStun": "P2P across networks isn't available right now, so only devices on the same network can connect directly."
+  },
+  "remoteDesktop": {
+    "frameTimeout": "No new picture arrived. Try again."
   }
 }

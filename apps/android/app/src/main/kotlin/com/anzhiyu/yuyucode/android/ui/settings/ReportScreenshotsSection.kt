@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentSize
 
 /** Handle for launching the zero-permission Android system Photo Picker sized to remaining slots. */
@@ -162,6 +163,9 @@ internal fun ReportScreenshotsSection(
         ),
         contentPadding = PaddingValues(14.dp),
     ) {
+        val screenshotKeys = remember(screenshots) {
+            LazyListKeyUtils.uniqueScopedKeys("shot", screenshots) { it.id }
+        }
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -169,7 +173,7 @@ internal fun ReportScreenshotsSection(
         ) {
             itemsIndexed(
                 items = screenshots,
-                key = { _, shot -> shot.id },
+                key = { idx, _ -> screenshotKeys[idx] },
             ) { index, shot ->
                 ReportScreenshotThumbnailCard(
                     attachment = shot,

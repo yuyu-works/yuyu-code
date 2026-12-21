@@ -76,6 +76,7 @@ import {
   inferBotFolderPlatform,
   isBotAuthorizedHost,
   isBotWebhookAuthMode,
+  keepStoredAvatarLook,
   normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
@@ -4683,7 +4684,9 @@ export class BotManager {
     if (changes.description !== undefined) {
       next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
     }
-    if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
+    if (changes.avatar !== undefined) {
+      next.avatar = keepStoredAvatarLook(normalizeBotAvatar(changes.avatar)!, current.avatar)
+    }
     // The agent, model, effort and level are what new chats start on; open chats keep their own.
     if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
       next.agentId = changes.agentId
@@ -5041,6 +5044,9 @@ export class BotManager {
         handle: resolvedHandle,
         description,
         // Preserve local custom image avatars when incoming payload carries only a fallback preset.
+        // Anything else is stored as it came: a set or outfit kept from here would make this copy
+        // differ from the cloud's and go back up, then come back without them, on every sync with a
+        // computer that has an image or an app from before sets.
         avatar:
           rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
             ? keepOwnAvatar(safeAvatar, current.avatar)

@@ -102,6 +102,7 @@ public actor RemoteChannel: HostChannel {
     /// (Community Sponsored Pool or primary fallback main relay). False on direct, self-hosted,
     /// and paid Official Relay (Pro).
     public let isOnBlockedRdRelay: Bool
+    let controlConnection: Int
     public let hostFeatures: Set<String>
     public let hasLocalPeers: Bool
     public let isConnected: Bool
@@ -345,6 +346,16 @@ public actor RemoteChannel: HostChannel {
   private var session: Session?
   /// Counts connections, so an upload stops once its connection ends.
   private var connection = 0
+  private struct WindowSubscription {
+    let connection: Int
+    let account: String?
+    let events: AsyncStream<ComputerLiveStatus>.Continuation
+    var viewerId: String?
+  }
+
+  private var windows: [String: WindowSubscription] = [:]
+  private var cancelledWindows: [String] = []
+  private var rdViewers: [String: RDPreparation] = [:]
   /// Rising on the session in the order the requests go, so the host's last one read says which
   /// went before it; the stream ids rise on it too.
   private var nextId = 1
@@ -361,6 +372,9 @@ public actor RemoteChannel: HostChannel {
   private var keptTimer: Task<Void, Never>?
   /// A round is under way; its welcome says whether a kept session went on.
   private var attempting = false
+  /// True when `reconnect()` cancelled an in-flight dial attempt so the loop redials immediately
+  /// without sleeping or accepting a stale resumed session.
+  private var forceRedial = false
   /// 当前尚未进入配对确认阶段的拨号任务；切网时若无活跃连接可立刻取消旧网拨号并重拨。
   private var activeAttempt: Task<Attempt, any Error>?
   /// 是否处于仅蜂窝网络（无 Wi-Fi/有线且无 VPN）；开启时跳过局域网私有 IPv4 与 ULA IPv6 直连地址。
@@ -435,6 +449,8 @@ public actor RemoteChannel: HostChannel {
   private var reclaimed: ResumeRequest?
   /// While the standby takes the session over after its path failed; requests wait for it.
   private var promoting = false
+  /// The standby/aside connection currently being promoted, so `reconnect()` or `stop()` can abort it.
+  private var promotingAside: AsideConnection?
   /// Each path's round trips and failures, which moving to the fastest goes by.
   private var times = PathTimes()
   /// 慢 ping 路径比较冷却调度器（防止抖动网络反复重握手，主动事件零等待）。
@@ -611,6 +627,7 @@ public actor RemoteChannel: HostChannel {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
     guard foreground else {
+      releaseWindows()
       closeP2pConnections()
       return sendPace()
     }
@@ -723,6 +740,7 @@ public actor RemoteChannel: HostChannel {
   public func relayChanged() {
     guard !stopped, !ended else { return }
     guard relay?.allowed() == false else { return networkChanged() }
+    releaseRDViewers()
     if onKettuRelay(aside?.reach) {
       aside?.close()
       aside = nil
@@ -829,6 +847,38 @@ public actor RemoteChannel: HostChannel {
     wake()
   }
 
+  /// Recovers an unreachable host immediately: when no active session is held, behaves like
+  /// `retry()`; when a live or half-open transport session (or quiet/promoting handoff) is still
+  /// held, tears it down along with its resumable device session so the run loop dials a fresh
+  /// non-resumed connection at once (transitioning `.reconnecting` -> `.connected`).
+  public func reconnect() {
+    guard !stopped, !ended else { return }
+    failures = 0
+    if session != nil || moved != nil || quiet || promoting || state == .connected {
+      if session != nil { lastOnline = .now }
+      forceRedial = attempting
+      endQuiet(showing: false)
+      compareTimer?.cancel()
+      compareTimer = nil
+      compareAt = nil
+      clearFailbackTimer()
+      moved?.session.transport.close()
+      moved = nil
+      promotingAside?.close()
+      promotingAside = nil
+      closeAsides()
+      closeP2pConnections()
+      endSession()
+      closeConnection()
+      endMoving()
+      activeAttempt?.cancel()
+      setState(.reconnecting)
+      wake()
+      return
+    }
+    wake()
+  }
+
   /// The device signed in, out or to another account: any active or standby official Kettu relay
   /// connection ends immediately on sign-out or account switch while direct and owner-hosted relay
   /// connections remain undisturbed; hosts of another account wait and hosts this account may reach
@@ -836,6 +886,9 @@ public actor RemoteChannel: HostChannel {
   public func accountChanged() {
     guard !stopped, !ended else { return }
     let signedIn = account()
+    // A direct connection can stay up across accounts. A visible page may already
+    // have replaced its subscription by the time this notification arrives.
+    for (id, window) in windows where window.account != signedIn { unsubscribeComputerLive(id) }
     let mustDropOfficial = signedIn == nil || signedIn != sentAccount
     var closedOfficialStandby = false
     if mustDropOfficial {
@@ -900,6 +953,8 @@ public actor RemoteChannel: HostChannel {
     clearFailbackTimer()
     moved?.session.transport.close()
     moved = nil
+    promotingAside?.close()
+    promotingAside = nil
     closeAsides()
     closeP2pConnections()
     reconnectingTimer?.cancel()
@@ -977,6 +1032,18 @@ public actor RemoteChannel: HostChannel {
         attempting = true
         result = await attempt(resume: resume)
         attempting = false
+        if forceRedial {
+          forceRedial = false
+          switch result {
+          case .welcomed(let session, let welcome) where resume != nil && welcome.resumed != nil:
+            session.transport.close()
+            continue
+          case .welcomed:
+            break
+          default:
+            continue
+          }
+        }
       }
       if pairing != nil, !stopped, let failure = pairingFailure(result) { return failPairing(failure) }
       switch result {
@@ -1089,9 +1156,11 @@ public actor RemoteChannel: HostChannel {
           lastOnline = .now
           closeConnection()
           promoting = true
+          promotingAside = kept
           Logger.remote.info("The connection went; the standby takes the session over")
           let move = await promote(kept)
           promoting = false
+          promotingAside = nil
           if stopped { return }
           if let move {
             moved = move
@@ -1260,7 +1329,7 @@ public actor RemoteChannel: HostChannel {
         var channel = NoiseChannel(ciphers: ciphers)
         let hello = helloMessage(
           client, pairing: pairing?.device, resume: resume, regions: regions, deviceListWatch: true, p2p: hasP2p,
-          pairingRollback: pairing != nil)
+          pairingRollback: pairing != nil, computerLive: true)
         for frame in try channel.seal(.json(hello)) {
           try transport.send(frame)
         }
@@ -2311,7 +2380,7 @@ public actor RemoteChannel: HostChannel {
     var channel = NoiseChannel(ciphers: opened.ciphers)
     let hello = helloMessage(
       helloClient(), resume: ResumeRequest(token: resumeToken ?? token, received: received),
-      regions: relay?.regions != nil, standby: .join, deviceListWatch: true, p2p: peers != nil)
+      regions: relay?.regions != nil, standby: .join, deviceListWatch: true, p2p: peers != nil, computerLive: true)
     do {
       for frame in try channel.seal(.json(hello)) { try transport.send(frame) }
     } catch {
@@ -2386,7 +2455,7 @@ public actor RemoteChannel: HostChannel {
     var channel = NoiseChannel(ciphers: ciphers)
     do {
       let hello = helloMessage(
-        client, resume: resume, regions: regions, standby: standby, deviceListWatch: true, p2p: p2p)
+        client, resume: resume, regions: regions, standby: standby, deviceListWatch: true, p2p: p2p, computerLive: true)
       for frame in try channel.seal(.json(hello)) { try transport.send(frame) }
     } catch {
       return nil
@@ -2471,6 +2540,17 @@ public actor RemoteChannel: HostChannel {
       let type = value["type"]?.stringValue
       if type != "closing" && type != "ping" && type != "pong" { counted() }
       switch type {
+      case "computer.live.status":
+        if case .object(let message) = value, let status = ComputerLiveStatus(message) {
+          windowStatus(status)
+        }
+      case "rd.prepared":
+        if let id = value["viewerId"]?.stringValue, let pending = rdViewers[id],
+          pending.connection == connection, pending.binding.matches(value)
+        {
+          pending.reply.continuation.yield(value)
+          pending.reply.continuation.finish()
+        }
       case "response":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
           received(value["result"] ?? .null, for: id)
@@ -2523,6 +2603,7 @@ public actor RemoteChannel: HostChannel {
           } else {
             continue
           }
+          releaseRDViewers()
           host.lastRelay = nil
           keep()
           continuation.yield(.host(host))
@@ -2565,6 +2646,7 @@ public actor RemoteChannel: HostChannel {
               changedHost = true
             }
             if let nextGroups = message.groups, nextGroups != updated.groups {
+              if !nextGroups.contains(.community) { releaseRDViewers() }
               updated.groups = nextGroups
               changedHost = true
             }
@@ -3277,10 +3359,14 @@ public actor RemoteChannel: HostChannel {
     for (id, call) in calls where call.method == "account.attach" {
       finish(id, .failure(Self.dropped))
     }
+    releaseWindows(notify: false)
+    releaseRDViewers(notify: false)
     if closingTransport { session?.transport.close() }
     session = nil
+    connection += 1
     pingSentAt = nil
     reclaiming = false
+    reclaimed = nil
     keepalive?.cancel()
     keepalive = nil
     aliveDue = nil
@@ -3467,6 +3553,134 @@ public actor RemoteChannel: HostChannel {
 
   // MARK: Data Lane & WebRTC P2P
 
+  // The subscription is local to one welcome. In particular these messages must not
+  // enter the RPC queue that survives a transport handoff.
+  public func subscribeComputerLive(requestId: String, sessionId: String) throws -> AsyncStream<ComputerLiveStatus> {
+    let signedIn = account()
+    guard foreground, !stopped, !ended, !holdsRequests, let session, !host.belongsElsewhere(signedIn: signedIn),
+      windows[requestId] == nil, !cancelledWindows.contains(requestId), !Task.isCancelled
+    else { throw TransportError.closed }
+    guard session.features.contains(computerLiveFeature), session.features.contains(dataLaneFeature) else {
+      throw HostRequestError(
+        code: "unavailable", message: "Update the host to view a computer window.", reason: "update_host")
+    }
+    let events = AsyncStream<ComputerLiveStatus>.makeStream(bufferingPolicy: .bufferingNewest(8))
+    events.continuation.onTermination = { [weak self] _ in
+      Task { await self?.unsubscribeComputerLive(requestId) }
+    }
+    windows[requestId] = WindowSubscription(connection: connection, account: signedIn, events: events.continuation)
+    guard
+      sendJSON(["type": "computer.live.subscribe", "requestId": .string(requestId), "sessionId": .string(sessionId)])
+    else {
+      unsubscribeComputerLive(requestId)
+      throw TransportError.closed
+    }
+    return events.stream
+  }
+
+  private func windowStatus(_ status: ComputerLiveStatus) {
+    let id = status.requestId
+    // A page can disappear before the first status supplies the lease to release.
+    if let index = cancelledWindows.firstIndex(of: id) {
+      cancelledWindows.remove(at: index)
+      if !holdsRequests, let viewer = status.viewerId {
+        sendJSON(["type": "computer.live.unsubscribe", "viewerId": .string(viewer)])
+      }
+      return
+    }
+    guard let window = windows[id], window.connection == connection,
+      window.viewerId == nil || window.viewerId == status.viewerId
+    else { return }
+    windows[id]?.viewerId = status.viewerId
+    guard window.account == account() else { return unsubscribeComputerLive(id) }
+    window.events.yield(status)
+    if status.state == .ended || status.state == .unavailable {
+      windows.removeValue(forKey: id)?.events.finish()
+    }
+  }
+
+  public func renewComputerLive(_ requestId: String) -> Bool {
+    guard foreground, !holdsRequests, let window = windows[requestId],
+      window.connection == connection
+    else { return false }
+    guard window.account == account() else {
+      unsubscribeComputerLive(requestId)
+      return false
+    }
+    guard let id = window.viewerId else { return false }
+    return sendJSON(["type": "computer.live.renew", "viewerId": .string(id)])
+  }
+
+  public func unsubscribeComputerLive(_ requestId: String) {
+    guard let window = windows.removeValue(forKey: requestId) else { return }
+    window.events.finish()
+    guard !holdsRequests, window.connection == connection else { return }
+    if let id = window.viewerId {
+      sendJSON(["type": "computer.live.unsubscribe", "viewerId": .string(id)])
+    } else {
+      if cancelledWindows.count == 16 { cancelledWindows.removeFirst() }
+      cancelledWindows.append(requestId)
+    }
+  }
+
+  private func releaseWindows(notify: Bool = true) {
+    if notify {
+      for id in windows.keys { unsubscribeComputerLive(id) }
+    } else {
+      for window in windows.values { window.events.finish() }
+      windows.removeAll()
+      cancelledWindows.removeAll()
+    }
+  }
+
+  func computerLiveCurrent(_ context: DataLaneContext) -> Bool {
+    foreground && !stopped && !ended && !holdsRequests && connection == context.controlConnection
+      && host.id == context.host.id && session?.features.contains(computerLiveFeature) == true
+      && session?.features.contains(dataLaneFeature) == true && account() == context.client.account
+  }
+
+  func rdCurrent(_ context: DataLaneContext) -> Bool {
+    !stopped && !ended && !holdsRequests && session != nil && connection == context.controlConnection
+      && host.id == context.host.id && host.relay?.id == context.host.relay?.id
+      && host.relay?.groups?.contains(.community) != false && relay?.allowed() == true
+      && account() == context.client.account
+  }
+
+  func prepareRD(_ request: RDPreparation, context: DataLaneContext) async throws -> JSONValue {
+    let id = request.binding.viewerId
+    guard rdCurrent(context), session?.features.contains(rdRelayFeature) == true,
+      request.connection == connection, rdViewers[id] == nil, !Task.isCancelled
+    else { throw TransportError.closed }
+    rdViewers[id] = request
+    guard sendJSON(request.binding.message("rd.prepare")) else { throw TransportError.closed }
+    let timeout = Task {
+      guard (try? await Task.sleep(for: .seconds(15))) != nil else { return }
+      request.reply.continuation.finish()
+    }
+    defer { timeout.cancel() }
+    for await result in request.reply.stream {
+      try Task.checkCancellation()
+      guard rdCurrent(context), rdViewers[id] === request else { throw TransportError.closed }
+      return result
+    }
+    try Task.checkCancellation()
+    throw TransportError.closed
+  }
+
+  func releaseRD(_ request: RDPreparation, notify: Bool = true) {
+    let id = request.binding.viewerId
+    guard rdViewers[id] === request else { return }
+    rdViewers[id] = nil
+    if notify && connection == request.connection && !holdsRequests {
+      sendJSON(request.binding.message("rd.cancel"))
+    }
+    request.invalidate()
+  }
+
+  private func releaseRDViewers(notify: Bool = true) {
+    for request in rdViewers.values { releaseRD(request, notify: notify) }
+  }
+
   /// Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane.
   public func dataLaneContext() async -> DataLaneContext {
     let main = relay?.main ?? Relay.main
@@ -3523,6 +3737,7 @@ public actor RemoteChannel: HostChannel {
       currentReach: session?.reach,
       isOnOfficialRelay: isOnCloud,
       isOnBlockedRdRelay: isOnBlockedRdRelay,
+      controlConnection: connection,
       hostFeatures: session?.features ?? [],
       hasLocalPeers: peers != nil,
       isConnected: !stopped && !ended && session != nil

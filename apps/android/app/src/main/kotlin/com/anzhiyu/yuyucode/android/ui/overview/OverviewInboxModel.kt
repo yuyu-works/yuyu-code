@@ -761,6 +761,7 @@ internal data class OverviewLiveJob(
     val state: OverviewLiveJobState,
     val canStop: Boolean,
     val canResume: Boolean,
+    val taskBranch: String? = null,
 )
 
 /** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
@@ -853,6 +854,7 @@ internal fun buildOverviewLiveJobs(
                     state = jobState,
                     canStop = jobState == OverviewLiveJobState.Running,
                     canResume = false,
+                    taskBranch = task.branch?.takeIf { it.isNotBlank() },
                 ),
             )
         }
@@ -865,7 +867,7 @@ internal fun buildOverviewLiveJobs(
             if (composite in seenSessions) continue
             val waiting = summary.permissionCount > 0 || summary.status == SessionStatus.AWAITING_PERMISSION
             val running = summary.status.isRunning
-            val paused = !waiting && !running && summary.interrupted == true
+            val paused = !waiting && !running && summary.isInterrupted
             if (!waiting && !running && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
@@ -1238,7 +1240,7 @@ internal fun computeOverviewSystemAlerts(
         if (state.effectiveLinkVisual(nowMs) == HostLinkVisual.Online) return@filter false
         val hasSessionWork = state.sessions.any { s ->
             s.prepared == null && !state.isSessionArchived(s.id) &&
-                (s.permissionCount > 0 || s.status.isRunning || s.status == SessionStatus.AWAITING_PERMISSION || s.interrupted == true)
+                (s.permissionCount > 0 || s.status.isRunning || s.status == SessionStatus.AWAITING_PERMISSION || s.isInterrupted)
         }
         val hasTaskWork = state.tasks.any { t -> t.archivedAt == null && t.status == TaskStatus.RUNNING }
         val hasRoutineWork = routinesByHost[host.id].orEmpty().any { r ->

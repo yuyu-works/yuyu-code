@@ -1072,7 +1072,10 @@ fun YouScreen(
 
     // Refresh account profile and cache totals on launch.
     LaunchedEffect(Unit) {
-        launch { app.account.check() }
+        launch {
+            app.account.check()
+            app.refreshAccountAvatar(force = false, resetRetry = true)
+        }
         launch {
             totalStorageBytes = withContext(Dispatchers.IO) {
                 app.cacheSizeBytes("sessions") + app.cacheSizeBytes("artifacts") + app.cacheSizeBytes("favicons")
@@ -1454,6 +1457,13 @@ fun YouScreen(
                         value = ui.runningSendMode.localizedLabel(),
                         showChevron = true,
                         onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Input)) },
+                    )
+                    SettingsRowDivider()
+                    SettingsItemRow(
+                        title = if (YuyuStrings.isChinese()) "语音输入" else "Voice input",
+                        icon = YuyuIcon.Mic,
+                        showChevron = true,
+                        onClick = { onNavigate(AppRoute.YouPage(YouSubPage.VoiceInput)) },
                     )
                     SettingsRowDivider()
                     SettingsItemRow(
@@ -2054,6 +2064,9 @@ fun YouSubPageScreen(
         YouSubPage.Name -> DeviceNameSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Connection -> ConnectionSettingsSubScreen(app = app, onBack = onBack, onNavigate = onNavigate)
         YouSubPage.Input -> InputSettingsSubScreen(app = app, onBack = onBack)
+        YouSubPage.VoiceInput -> YuyuProtectedSurface {
+            VoiceSettingsScreen(model = app, onBack = onBack)
+        }
         YouSubPage.Notifications -> NotificationsSettingsSubScreen(
             app = app,
             activity = activity,
@@ -2296,6 +2309,7 @@ private fun AccountSettingsSubScreen(
         scope.launch {
             runCatching {
                 app.account.check()
+                scope.launch { app.refreshAccountAvatar(force = true, resetRetry = true, cancelInFlight = true) }
                 app.account.clients()
             }.onSuccess { list ->
                 clients = list
@@ -2884,6 +2898,7 @@ private fun OfficialRegionPickerRow(
     inUse: Boolean = false,
     /** Whether someone else runs the node; null for a row that is no node. */
     sponsor: Boolean? = null,
+    rdRelay: Boolean = false,
     enabled: Boolean = true,
     locked: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
@@ -2928,12 +2943,24 @@ private fun OfficialRegionPickerRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (sponsor != null) {
+                if (sponsor != null && !rdRelay) {
                     YuyuTag(text = YuyuNodes.operator(sponsor), color = colors.ink2, background = colors.subtle)
                 }
                 if (inUse) {
                     ConnectionStatusDot(state = HostLinkVisual.Online, size = 7.dp)
                 }
+            }
+            if (rdRelay) {
+                Text(
+                    text = YuyuStrings.t("Sponsored · Supports Remote Desktop"),
+                    style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.primaryInk,
+                )
+                Text(
+                    text = YuyuStrings.t("Used when direct and P2P connections fail. Any signed-in account can use it."),
+                    style = YuyuType.facts,
+                    color = colors.ink2,
+                )
             }
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -3293,6 +3320,7 @@ private fun OfficialRelayRegionPickerSheet(
                                     selected = normalizedPref == RelayPreference.Official(row.regionId),
                                     inUse = row.inUse,
                                     sponsor = true,
+                                    rdRelay = row.rdRelay,
                                     trailing = row.rtt?.let { rtt ->
                                         {
                                             YuyuTag(
@@ -3310,7 +3338,7 @@ private fun OfficialRelayRegionPickerSheet(
                 }
 
                 Text(
-                    text = YuyuStrings.t("Only localized official Kettu regions are shown here. Owner-hosted relays are configured per computer."),
+                    text = YuyuStrings.t("Set up self-hosted relays separately for each computer."),
                     style = YuyuType.facts,
                     color = colors.ink3,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -3408,7 +3436,7 @@ private fun ConnectionSettingsSubScreen(
             main = app.regions.main,
         ).filter { YuyuBrand.PRO_RELAY || it.group != RelayGroup.OFFICIAL }
     }
-    val canChooseRegion = YuyuBrand.PRO_RELAY || regionRows.size > 1
+    val canChooseRegion = YuyuBrand.PRO_RELAY || regionRows.size > 1 || regionRows.any { it.rdRelay }
 
     val officialPreferenceSummary = remember(preference, snapshot, officialInUseOrigins, langVersion, app.regions.main) {
         RelayDisplay.formatOfficialPreferenceSummary(

@@ -423,13 +423,14 @@ private struct OwnRelayDiscoveryConfigForm: View {
     guard let link = OwnRelay.parse(address), OwnRelay.problem(link.url) == nil else { return false }
     let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmedAlias.isEmpty && Relay.normalizedOwnRelayName(trimmedAlias) == nil { return false }
-    let resolvedKey = key.isEmpty ? link.key : key
+    let cleanedKey = OwnRelay.sanitizeAccessKey(key)
+    let resolvedKey = cleanedKey.isEmpty ? link.key : cleanedKey
     if existing != nil && resolvedKey == nil { return true }
     return resolvedKey.map(OwnRelay.isAccessKey) ?? false
   }
 
   private var activePin: String? {
-    guard let origin = Relay.origin(of: address) else { return nil }
+    guard let origin = OwnRelay.parse(address)?.url else { return nil }
     return pinFor == origin ? pin : nil
   }
 
@@ -455,8 +456,7 @@ private struct OwnRelayDiscoveryConfigForm: View {
       .autocorrectionDisabled()
       .focused($focused, equals: .address)
       .onChange(of: address) { old, text in
-        errorMessage = nil
-        if text.contains("#") || text.count > old.count + 1 { split(text) }
+        handleAddressChange(old: old, new: text)
       }
 
       Button {
@@ -502,7 +502,9 @@ private struct OwnRelayDiscoveryConfigForm: View {
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .focused($focused, equals: .key)
-        .onChange(of: key) { _, _ in errorMessage = nil }
+        .onChange(of: key) { old, text in
+          handleKeyChange(old: old, new: text)
+        }
 
         Button {
           showsKey.toggle()
@@ -565,12 +567,48 @@ private struct OwnRelayDiscoveryConfigForm: View {
     existing != nil ? Text("Leave blank to keep saved key") : Text(verbatim: "krk_…")
   }
 
-  private func split(_ text: String) {
-    guard let link = OwnRelay.parse(text), link.key != nil || link.pin != nil else { return }
-    address = link.url
-    if let parsedKey = link.key { key = parsedKey }
-    pin = link.pin
-    pinFor = link.url
+  private func handleAddressChange(old: String, new text: String) {
+    let pasted = text.count > old.count + 1
+    let hasNewline = text.contains(where: \.isNewline)
+    guard text.contains("#") || hasNewline || pasted else {
+      let currentProblem = OwnRelay.parse(text).flatMap { OwnRelay.problem($0.url) }.map(Self.addressProblemMessage)
+      if OwnRelay.parse(old)?.url != text && errorMessage != currentProblem { errorMessage = nil }
+      return
+    }
+    switch OwnRelay.parseLink(text) {
+    case .success(let link):
+      let problem = OwnRelay.problem(link.url)
+      if link.key != nil || link.pin != nil || hasNewline {
+        if address != link.url { address = link.url }
+        if let parsedKey = link.key { key = parsedKey }
+        if link.key != nil || link.pin != nil {
+          pin = link.pin
+          pinFor = link.url
+        }
+      }
+      errorMessage = problem.map(Self.addressProblemMessage)
+    case .failure(let error):
+      errorMessage = pasted ? Self.parseErrorMessage(error) : nil
+    }
+  }
+
+  private func handleKeyChange(old: String, new text: String) {
+    let cleaned = OwnRelay.sanitizeAccessKey(text)
+    let pasted = text.count > old.count + 1
+    if cleaned != text {
+      key = cleaned
+    }
+    if cleaned.isEmpty || OwnRelay.isAccessKey(cleaned) {
+      if let parsed = OwnRelay.parse(address), let addressProblem = OwnRelay.problem(parsed.url) {
+        errorMessage = Self.addressProblemMessage(addressProblem)
+      } else {
+        errorMessage = nil
+      }
+    } else if pasted {
+      errorMessage = String(localized: "Enter the access key the relay printed.")
+    } else if cleaned == text, OwnRelay.sanitizeAccessKey(old) != cleaned {
+      errorMessage = nil
+    }
   }
 
   private func pasteFromClipboard() {
@@ -579,20 +617,28 @@ private struct OwnRelayDiscoveryConfigForm: View {
       errorMessage = String(localized: "Nothing to paste from the clipboard.")
       return
     }
-    guard let link = OwnRelay.parse(text) else {
-      errorMessage = String(localized: "Not a relay address. Use https:// and the relay's name or IP address.")
-      return
+    switch OwnRelay.parseLink(text) {
+    case .success(let link):
+      address = link.url
+      if let parsedKey = link.key { key = parsedKey }
+      pin = link.pin
+      pinFor = link.url
+      if let problem = OwnRelay.problem(link.url) {
+        errorMessage = Self.addressProblemMessage(problem)
+      }
+    case .failure(let error):
+      errorMessage = Self.parseErrorMessage(error)
     }
-    address = link.url
-    if let parsedKey = link.key { key = parsedKey }
-    pin = link.pin
-    pinFor = link.url
   }
 
   private func save() {
     errorMessage = nil
-    guard let parsed = OwnRelay.parse(address) else {
-      errorMessage = String(localized: "Not a relay address. Use https:// and the relay's name or IP address.")
+    let parsed: OwnRelay.Link
+    switch OwnRelay.parseLink(address) {
+    case .success(let link):
+      parsed = link
+    case .failure(let error):
+      errorMessage = Self.parseErrorMessage(error)
       return
     }
     if let problem = OwnRelay.problem(parsed.url) {
@@ -605,8 +651,8 @@ private struct OwnRelayDiscoveryConfigForm: View {
       errorMessage = String(localized: "Display name must be 1–64 characters with no control characters.")
       return
     }
-    let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-    let resolvedKey: String? = trimmedKey.isEmpty ? parsed.key : trimmedKey
+    let cleanedKey = OwnRelay.sanitizeAccessKey(key)
+    let resolvedKey: String? = cleanedKey.isEmpty ? parsed.key : cleanedKey
     if existing == nil {
       guard let resolvedKey, OwnRelay.isAccessKey(resolvedKey) else {
         errorMessage = String(localized: "Enter the access key the relay printed.")
@@ -630,6 +676,17 @@ private struct OwnRelayDiscoveryConfigForm: View {
       errorMessage = Self.saveErrorMessage(error)
     } catch {
       errorMessage = String(localized: "Couldn't save the access key in this device's Keychain.")
+    }
+  }
+
+  private static func parseErrorMessage(_ error: OwnRelay.ParseError) -> String {
+    switch error {
+    case .invalidAddress:
+      String(localized: "Not a relay address. Use https:// and the relay's name or IP address.")
+    case .invalidKey:
+      String(localized: "Enter the access key the relay printed.")
+    case .invalidPin:
+      String(localized: "Invalid certificate pin. Paste the full link the relay printed.")
     }
   }
 

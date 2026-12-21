@@ -1,171 +1,6 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "Install extension": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装扩展"
-          }
-        }
-      }
-    },
-    "Change extensions": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更改扩展"
-          }
-        }
-      }
-    },
-    "Activate": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "启用"
-          }
-        }
-      }
-    },
-    "Allowed tools": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已允许工具"
-          }
-        }
-      }
-    },
-    "Runtime": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行方式"
-          }
-        }
-      }
-    },
-    "Includes": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "包含内容"
-          }
-        }
-      }
-    },
-    "Risk": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "风险"
-          }
-        }
-      }
-    },
-    "Low": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "低"
-          }
-        }
-      }
-    },
-    "External": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部"
-          }
-        }
-      }
-    },
-    "Content only": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅内容"
-          }
-        }
-      }
-    },
-    "Sandboxed script": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "沙盒脚本"
-          }
-        }
-      }
-    },
-    "Native code": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "原生代码"
-          }
-        }
-      }
-    },
-    "Applied": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已应用"
-          }
-        }
-      }
-    },
-    "Changed again": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已再次更改"
-          }
-        }
-      }
-    },
-    "Runs with your permissions": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以你的权限运行"
-          }
-        }
-      }
-    },
     "": {
       "shouldTranslate": false
     },
@@ -57881,32 +57716,12 @@
         }
       }
     },
-    "Revoked by agent · %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已撤回 · %@"
-          }
-        }
-      }
-    },
     "Revoked SSH access to %lld servers": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已撤销 %lld 台服务器的 SSH 访问"
-          }
-        }
-      }
-    },
-    "Revoked · %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已作废 · %@"
           }
         }
       }
@@ -59231,16 +59046,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用 /swarm 启动蜂群后，可在此查看成员泳道和共享消息板。"
-          }
-        }
-      }
-    },
-    "Superseded · Newer plan · %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已作废 · 有更新方案 · %@"
           }
         }
       }
@@ -88387,6 +88192,26 @@
         }
       }
     },
+    "Move left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左移"
+          }
+        }
+      }
+    },
+    "Move right": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右移"
+          }
+        }
+      }
+    },
     "Move to top": {
       "localizations": {
         "zh-Hans": {
@@ -89225,6 +89050,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "这会将“%1$@”从 %2$@ 移除。"
+          }
+        }
+      }
+    },
+    "Remove some attachments from the draft before editing this queued message (limit %lld).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑这条排队消息前，请先移除草稿中的部分附件（上限 %lld 个）。"
+          }
+        }
+      }
+    },
+    "This queued message contains attachments that can't be edited back into the composer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条排队消息包含无法回填到输入框的附件。"
+          }
+        }
+      }
+    },
+    "This video can't be read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取此视频。"
+          }
+        }
+      }
+    },
+    "Video %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频 %lld"
           }
         }
       }
@@ -92151,6 +92016,186 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有智能体"
+          }
+        }
+      }
+    },
+    "Install extension": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装扩展"
+          }
+        }
+      }
+    },
+    "Change extensions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改扩展"
+          }
+        }
+      }
+    },
+    "Activate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用"
+          }
+        }
+      }
+    },
+    "Allowed tools": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许工具"
+          }
+        }
+      }
+    },
+    "Runtime": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行方式"
+          }
+        }
+      }
+    },
+    "Includes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含内容"
+          }
+        }
+      }
+    },
+    "Risk": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风险"
+          }
+        }
+      }
+    },
+    "Low": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低"
+          }
+        }
+      }
+    },
+    "External": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部"
+          }
+        }
+      }
+    },
+    "Content only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅内容"
+          }
+        }
+      }
+    },
+    "Sandboxed script": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沙盒脚本"
+          }
+        }
+      }
+    },
+    "Native code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生代码"
+          }
+        }
+      }
+    },
+    "Applied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已应用"
+          }
+        }
+      }
+    },
+    "Changed again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已再次更改"
+          }
+        }
+      }
+    },
+    "Runs with your permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以你的权限运行"
+          }
+        }
+      }
+    },
+    "Revoked by agent · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤回 · %@"
+          }
+        }
+      }
+    },
+    "Revoked · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已作废 · %@"
+          }
+        }
+      }
+    },
+    "Superseded · Newer plan · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已作废 · 有更新方案 · %@"
           }
         }
       }

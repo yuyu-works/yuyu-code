@@ -77,7 +77,7 @@ extension HostClient {
 
   /// 判断宿主机错误是否由旧版本不认识新版 12 折纸动物 preset ID 所引起。
   private static func isLegacyAvatarPresetRejection(_ error: HostRequestError, avatar: BotAvatar?) -> Bool {
-    guard let avatar, case .preset(let preset, _) = avatar, preset.legacyCompatPreset != preset else {
+    guard let avatar, case .preset(let preset, _, _, _) = avatar, preset.legacyCompatPreset != preset else {
       return false
     }
     guard error.code == "invalid_params" || error.code == "invalid" else { return false }

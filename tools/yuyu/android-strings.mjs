@@ -92,9 +92,6 @@ function generate({ english, chinese }) {
   }
 }
 
-// Where the tables start in YuyuStrings.kt; the code before them stays as the file has it.
-const TABLES = '    private val enOverrides'
-
 // Upstream's formatter leaves the space a template has around a placeholder, which shows between
 // two Han characters once a Chinese word fills it.
 const FORMATTER = [
@@ -117,7 +114,7 @@ const FORMATTER = [
 
 /** YuyuStrings.kt with a formatter that closes those gaps. */
 function closeHanGaps(text) {
-  if (text.includes('HAN_GAP_REGEX')) return text
+  if (text.includes('private val HAN_GAP_REGEX')) return text
   return FORMATTER.reduce((code, [from, to]) => {
     if (code.split(from).length !== 2) throw new Error(`${TABLE} has another formatter`)
     return code.replace(from, () => to)
@@ -166,6 +163,69 @@ function brandTable(source) {
       '跳过中继。没有可传输远程桌面画面的中继。',
     ],
     ['Could not connect through a supported relay.', '尝试了受支持的中继，但未能连接。'],
+    ['Sponsored · Supports Remote Desktop', '赞助 · 可传远程桌面'],
+    [
+      'Used when direct and P2P connections fail. Any signed-in account can use it.',
+      '直连和 P2P 失败后使用，登录即可。',
+    ],
+    ['Set up self-hosted relays separately for each computer.', '自建中继按电脑分别设置。'],
+    [
+      'Remote Desktop tries LAN or VPN first, then P2P. Only sponsored nodes marked for Remote Desktop can relay video.',
+      '远程桌面先试局域网或 VPN 直连，再试 P2P。赞助节点中，只有标有「远程桌面」的节点能转发画面。',
+    ],
+    ['Off · Free relay', '已关闭 · 免费中继'],
+    ['Relay video via %@?', '通过 %@ 转发画面？'],
+    [
+      'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
+      '直连和 P2P 不通时，已登录的两端可通过标有「远程桌面」的赞助节点转发端到端加密的画面。节点能看到连接地址、时间和流量，看不到画面。打开「只用官方节点」即可停用。',
+    ],
+    ['Video via %@', '画面经 %@'],
+    ['Session connection · %@', '会话连接 · %@'],
+    ['Video bandwidth on %@ is full. Try again later.', '%@ 的画面带宽已满，请稍后重试。'],
+    [
+      'This account has reached its Remote Desktop limit. Close one stream and try again.',
+      '这个账号同时观看的远程桌面已达上限。请先关闭一路再试。',
+    ],
+    [
+      'This account is already viewing one remote desktop. Close it and try again.',
+      '这个账号已在观看 1 路远程桌面。请先关闭这一路再试。',
+    ],
+    [
+      'This account is already viewing %lld remote desktops. Close one and try again.',
+      '这个账号已同时观看 %lld 路远程桌面。请先关闭一路再试。',
+    ],
+    [
+      'Turn on Remote Desktop in Settings › Remote access on the computer.',
+      '请在电脑的「设置 › 远程访问」中开启远程桌面。',
+    ],
+    [
+      'Relay skipped. Sign in to Yuyu Code on this device. Free accounts are supported.',
+      '跳过中继。请在这台设备上登录鱼鱼 Code，免费账号即可使用。',
+    ],
+    ['Relay skipped. “Official nodes only” is on.', '跳过中继。已设置「只用官方节点」。'],
+    ['Relay skipped. Cloud relays are off on this device.', '跳过中继。这台设备已关闭云中继。'],
+    [
+      'Relay skipped. You chose not to use a sponsored node.',
+      '跳过中继。你选择了暂不使用赞助节点。',
+    ],
+    ['Tried to relay video via %@.', '已尝试通过 %@ 转发画面。'],
+    [
+      'Relay skipped. Sign in to the same Yuyu Code account on the computer. Free accounts are supported.',
+      '跳过中继。请先在被控电脑上登录同一个鱼鱼 Code 账号，免费账号即可使用。',
+    ],
+    [
+      'Relay skipped. Check the relay settings on the computer.',
+      '跳过中继。请在被控电脑上检查中继设置。',
+    ],
+    [
+      'Relay access denied. Check that both devices use the same Yuyu Code account.',
+      '中继拒绝了连接。请核对两端是否登录同一个鱼鱼 Code 账号。',
+    ],
+    [
+      'Relay skipped. Update Yuyu Code on the computer to relay video.',
+      '跳过中继。请更新被控电脑上的鱼鱼 Code，才能通过节点看画面。',
+    ],
+    ['Could not connect to %@ for video.', '连接画面节点 %@ 失败。'],
     ['P2P closed before the connection was ready.', 'P2P 在连接就绪前已关闭。'],
     [
       'The host blocked this route without reporting direct, P2P or relay attempts.',
@@ -181,11 +241,6 @@ function brandTable(source) {
     [
       'There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.',
       '问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。',
-    ],
-    // Upstream dropped the translation but still shows the text.
-    [
-      'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
-      '专属中继节点需要 Pro 权限。下方的官方中继可免费使用。',
     ],
     [
       'Publish folders containing plugin.json, SKILL.md, workflow.yaml, server.json, or theme.json.',
@@ -302,8 +357,267 @@ function brandTable(source) {
       'The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.',
       '名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。',
     ],
+    // Single-window streaming, matching the Computer page on iOS.
+    ['Takeover requires a current window image', '收到最新窗口画面后才能接管'],
+    [
+      '%@ is waiting. Hand back to let the agent continue, or take over again.',
+      '%@ 在等你：交还让它继续，或再次接管',
+    ],
+    ['The computer did not respond in time. Try again.', '电脑未及时响应，请重试。'],
+    ['The agent hasn’t selected a window yet.', '智能体还没选定窗口。'],
+    ['The computer is no longer in use.', '当前没有使用电脑。'],
+    ['No new picture arrived. Try again.', '未能及时收到画面，请重试。'],
+    [
+      'You canceled the connection to the sponsored node. No window images were sent.',
+      '你已取消使用赞助节点，本次没有传输窗口画面。',
+    ],
+    [
+      'Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.',
+      '当前只连上官方中继，不能传窗口画面。可试同一局域网或 VPN。',
+    ],
+    [
+      'Check the allowed nodes on both devices, or try the same local network or a VPN.',
+      '请检查手机和电脑允许使用的节点，也可试同一局域网或 VPN。',
+    ],
+    [
+      'No Remote Desktop node is available. Try the same local network or a VPN.',
+      '暂无可传画面的远程桌面节点。可试同一局域网或 VPN。',
+    ],
+    [
+      'Sign in on both devices to use a Remote Desktop node.',
+      '请在手机和电脑上登录后再使用远程桌面节点。',
+    ],
+    ['Sign in to the same account on both devices.', '请在手机和电脑上登录同一账号。'],
+    ['The node is at capacity. Try again later.', '节点带宽已满，请稍后重试。'],
+    [
+      'Close another viewing session for this account and try again.',
+      '账号观看路数已满，请先关闭另一路画面。',
+    ],
+    ['Update Yuyu Code on the computer to see the window.', '请更新电脑上的鱼鱼 Code 以查看窗口。'],
+    ['Update Yuyu Code on this device to see the window.', '请更新手机上的鱼鱼 Code 以查看窗口。'],
+    [
+      'Disconnected from the computer. Waiting to reconnect.',
+      '与电脑的连接已断开，正在等待重新连接。',
+    ],
+    [
+      'On the computer, enable Computer use in Settings and allow the agent to use this app.',
+      '请在电脑的「设置 → Computer use」中开启「允许智能体使用这台电脑」，并允许使用此应用。',
+    ],
+    [
+      'On the computer, enable the Remote Desktop plugin. In Settings → Remote Access → Remote Desktop, allow paired owner devices to control this computer.',
+      '请在电脑上前往「设置 → 远程访问 → 远程桌面」，到市场启用插件并开启「允许已配对的主人设备控制此电脑」。',
+    ],
+    [
+      'Approve the agent’s request to use this app on the computer.',
+      '请在电脑上批准智能体使用此应用的请求。',
+    ],
+    [
+      'Access to this window was denied or revoked. Check pairing and session access on the computer.',
+      '无权查看此窗口，或授权已撤销。请在电脑上检查设备配对和会话权限。',
+    ],
+    [
+      'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.',
+      '请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。',
+    ],
+    [
+      'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
+      '当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许鱼鱼 Code。',
+    ],
+    [
+      'Check Screen Recording and Accessibility permissions on the computer, then try again.',
+      '请在电脑上检查屏幕录制和辅助功能权限，再重试。',
+    ],
+    ['Restore the minimized window on the computer.', '窗口已最小化，请在电脑上恢复窗口。'],
+    ['The window is hidden or on another desktop.', '窗口已隐藏或不在当前桌面。'],
+    ['The window has closed.', '窗口已关闭。'],
+    ['Unlock the computer to see this window.', '电脑已锁定，请先在电脑上解锁。'],
+    [
+      'This session is using the full screen. Only a single window can be shown here.',
+      '当前在操作整个屏幕，这里只能显示单个窗口。',
+    ],
+    [
+      'The agent is using another computer. Open the session on that computer.',
+      '智能体正在操作另一台电脑，请在那台电脑上查看会话。',
+    ],
+    ['This computer cannot share an individual window.', '这台电脑不支持单窗口画面。'],
+    ['Couldn’t capture or display this window. Try again.', '无法获取或显示窗口画面，请重试。'],
+    [
+      'The window image is too large. Make the window smaller and try again.',
+      '画面压缩后仍过大，请缩小窗口再重试。',
+    ],
+    [
+      'Someone else is controlling this window. Try again later.',
+      '其他人正在控制此窗口，请稍后重试。',
+    ],
+    ['Control was released. Take over again to interact.', '控制权已释放，请重新接管。'],
+    [
+      'The picture changed. Check the latest image and try again.',
+      '画面已变化，请确认最新画面后重试。',
+    ],
+    ['Tap the text field in this window again before typing.', '请重新点选窗口中的输入框再输入。'],
+    [
+      'This window is view only. Check the Remote Desktop plugin’s control permission on the computer.',
+      '此窗口只支持查看。请检查电脑上「远程桌面」插件的控制权限。',
+    ],
+    ['This window can’t be shown right now. Try again.', '暂时无法显示窗口，请重试。'],
+    ['Checking the window…', '正在确认窗口…'],
+    ['Trying a direct connection…', '正在尝试直连…'],
+    ['Trying a P2P connection…', '正在尝试 P2P 连接…'],
+    ['Trying a Remote Desktop node…', '正在尝试远程桌面节点…'],
+    ['Connected. Getting the window…', '已连上，正在获取窗口…'],
+    ['Window unavailable', '暂时无法查看窗口'],
+    ['Viewing only', '仅可查看'],
+    ['Waiting for control…', '正在等待接管…'],
+    ['Send up to 4,096 bytes at a time.', '每次最多发送 4096 字节，请分段输入。'],
+    ['Refresh window', '刷新窗口'],
+    ['This control can’t receive remote input.', '这个控件不支持远程输入。'],
+    ['Type in this window', '在此窗口输入文字'],
+    ['Remote Desktop node', '远程桌面节点'],
+    // Extension approval preview rows (ExtensionPreview.kt).
+    ['Activate', '启用'],
+    ['Applied', '已应用'],
+    ['Change extensions', '更改扩展'],
+    ['Changed again', '已再次更改'],
+    ['External', '外部'],
+    ['Install extension', '安装扩展'],
+    ['Low', '低'],
+    ['Native code', '原生代码'],
+    ['Risk', '风险'],
+    ['Runs with your permissions', '以你的权限运行'],
+    ['Runtime', '运行方式'],
     // The link to the website's guide to running a relay, which upstream has no text for.
     ['How to set up your own relay', '如何自建中继'],
+    // A message on its way over a slow or broken connection, worded as Yuyu.xcstrings is.
+    ['Handing over to %@…', '正在交给 %@…'],
+    ['Slow connection. Waiting for %@…', '线路较慢，正在等 %@ 回应…'],
+    ['Slow connection', '线路较慢'],
+    ['Goes to %@ when it is back', '恢复连接后交给 %@'],
+    [
+      'The connection dropped before %@ answered. Check the conversation before you send this again.',
+      '%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。',
+    ],
+    // Missing catalog keys referenced by Android UI.
+    ['Directory', '目录'],
+    ['What it just said', '它刚刚说'],
+    ['Ask for decision', '请求你做决定'],
+    ['Show keyboard', '显示键盘'],
+    ['Could not prepare session', '无法准备会话'],
+    // Untranslated entries that previously mirrored English.
+    ['Computer use', '电脑操控'],
+    ['Harness', '引擎'],
+    ['Star', '标星'],
+    ['Starring…', '正在标星…'],
+    ['Starred', '已标星'],
+    ['%lldd', '%lld 天'],
+    ['%lldh', '%lld 小时'],
+    ['Agent Plugins', '智能体插件'],
+    ['Control', '控制'],
+    ['Flow', '流程'],
+    ['Responses', '响应'],
+    ['System (request part)', '系统'],
+    ['Authorization', '授权'],
+    ['my-server', '我的服务器'],
+    ['notes / inbox', '笔记 / 收件箱'],
+    ['owner/repo', '所有者/仓库'],
+    // Keep Chinese placeholder counts aligned with English templates.
+    [
+      '%lld %@ added or changed since this session started.',
+      '自本次会话开始以来，这 %1$lld 项（%2$@）有新增或改动。',
+    ],
+    [
+      '%lld %@ runs %@ itself once used, so Kettu shows no calls or tool changes for them.',
+      '使用后这 %1$lld 个服务器（%3$@）由 %2$@ 自己运行，鱼鱼 Code 看不到其调用和工具变化。',
+    ],
+    [
+      'This %@ is connected through the official Kettu relay right now. Turning it off will disconnect this %@ immediately while it switches over to your own relay or local network.',
+      '这台 %1$@ 当前正通过官方中继连接。关闭后这台 %2$@ 会立即断开连接，并尝试切往你的自建中继或本地网络。',
+    ],
+    [
+      'This %@ is connected through your own relay right now. Turning it off will disconnect this %@ immediately while it switches to the official Kettu relay or local network.',
+      '这台 %1$@ 当前正通过你的自建中继连接。关闭后这台 %2$@ 会立即断开连接，并尝试切往官方中继或本地网络。',
+    ],
+    // Remove retired Pro relay tier wording from dormant relay strings.
+    ['Official Relay (Pro)', '官方中继'],
+    [
+      'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',
+      '本 %@ 优先使用官方中继，不可用时自动切换至备用路线。',
+    ],
+    // Cross-platform Chinese wording aligned with ios-strings.json.
+    ['As kettu:%@', '作为 yuyu:%@'],
+    [
+      "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+      '作为 yuyu:%@ 交给智能体。鱼鱼 Code 保留一份副本，所以文件夹改了要在这个 Skill 的页上点更新。',
+    ],
+    ['Built into Kettu', '鱼鱼 Code 内置'],
+    ['Share what you make with Kettu', '分享你用鱼鱼 Code 做的东西'],
+    ['%@ is ready', '%@ 可以用了'],
+    [
+      'All chats, memory, files, and configuration will move to %@. Make sure no active tasks are running.',
+      '所有对话、记忆、文件和配置都会移到 %@。请先确认没有正在运行的任务。',
+    ],
+    ['Allow loopback port forwarding', '允许转发本机端口'],
+    [
+      'Also allow forwarding private LAN targets reachable from %@.',
+      '同时允许转发 %@ 能访问到的局域网地址。',
+    ],
+    ['An MCP server', 'MCP 服务器'],
+    ['Bot personas', 'Bot 人设'],
+    ['Browse Discover', '浏览「发现」'],
+    ['Credentials vault (E2EE)', '凭据库（端到端加密）'],
+    ['Edit identity', '编辑身份'],
+    ['Fork from here', '从这里分叉'],
+    ['Fork session', '分叉会话'],
+    ['From a GitHub repository', '从 GitHub 仓库'],
+    ['From a folder on %@', '从 %@ 上的文件夹'],
+    ['Hosts & relay preferences', '电脑和中继偏好'],
+    ['Import what your agents set up', '导入你的智能体已有的配置'],
+    ['In the Workflow menu', '在工作流菜单里'],
+    [
+      'Initialize end-to-end encrypted Cloud sync on %@ in Settings › Cloud sync, or transfer the key from an online paired computer.',
+      '在 %@ 的「设置 › 云同步」里初始化端到端加密的云同步，或从一台在线的已配对电脑传输密钥。',
+    ],
+    ['Loading earlier runs…', '正在加载更早的运行…'],
+    ['Memory (global, project & bot)', '记忆（全局、项目和 Bot）'],
+    ['Nothing installed yet', '还没有安装任何内容'],
+    ['Only selected', '仅选中的'],
+    [
+      'Paired devices can tunnel localhost ports on %@.',
+      '已配对的设备可以转发 %@ 的 localhost 端口。',
+    ],
+    ['People usually start with', '大家通常先装'],
+    ['Projects & scripts metadata', '项目和脚本信息'],
+    ['Removes it from every agent on %@', '从 %@ 上的每个智能体中移除'],
+    ['Settings & preferences', '设置和偏好'],
+    ['Slash commands & roles', '斜杠命令和角色'],
+    ['Using app', '正在使用应用'],
+    ['View in Discover', '在「发现」中查看'],
+    ['What it tells agents', '它给智能体的说明'],
+    [
+      'When an agent in this session uses an app on %@, that one window shows here live, and you can take over.',
+      '当这个会话里的智能体使用 %@ 上的应用时，那个窗口会实时显示在这里，你可以接管。',
+    ],
+    ['Who can use it', '谁可以用'],
+    ['You decide', '由你决定'],
+    // Localized messages for structured client-side errors in yuyu-kit and RequestAnswers.
+    ['%@ took too long to answer. Try again.', '%@ 响应超时，请重试。'],
+    ['Request is too large to send.', '请求体过大，无法发送。'],
+    ["Device name can't be empty.", '设备名称不能为空。'],
+    ['File not found on the host.', '在电脑上找不到这个文件。'],
+    ['Access to this file was refused.', '没有权限访问这个文件。'],
+    ['That path is a folder.', '这个路径是文件夹。'],
+    ["Couldn't open this page. Try again.", '无法打开此页面，请重试。'],
+    [
+      'Yuyu Code on this computer does not support plugins yet. Update Yuyu Code on the host and try again.',
+      '当前电脑上的鱼鱼 Code 版本不支持插件功能，请先更新主机端鱼鱼 Code 后重试。',
+    ],
+    ["Couldn't connect to %@. Try again.", '无法连接到 %@，请重试。'],
+    ["This device isn't allowed to open that connection.", '这台设备无权建立此连接。'],
+    ['Cached theme snapshot could not be read.', '无法读取已缓存的主题快照。'],
+    ['Sign in to your Yuyu Code account to continue.', '请先登录鱼鱼 Code 账号。'],
+    ['Sign-in was cancelled.', '已取消登录。'],
+    ['Account service returned an unexpected error. Try again.', '账号服务返回异常，请稍后重试。'],
+    ['Computer declined pairing.', '电脑拒绝了这次配对。'],
+    ['Peer-to-peer connection failed. Try again.', '点对点连接失败，请重试。'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -311,13 +625,30 @@ function brandTable(source) {
       changed++
     }
   }
+  // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
+  for (const key of [
+    'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
+  ]) {
+    if (chinese.delete(key)) changed++
+    if (english.delete(key)) changed++
+  }
   // Authors have no public page of their own here.
   english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
+    ['As kettu:%@', 'As yuyu:%@'],
+    [
+      "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+      "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
+    ],
     ['Try again (pairing)', 'Try again'],
     ['Allow (pairing)', 'Allow'],
     ['%lld more (addresses)', '%lld more'],
+    ['Official Relay (Pro)', 'Official relay'],
+    [
+      'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',
+      'Prefers the official relay on this %@ and falls back automatically if unavailable.',
+    ],
   ]) {
     english.set(key, ours(english.get(key), en))
   }
@@ -337,19 +668,22 @@ function brandTable(source) {
   for (const key of chinese.keys()) {
     if (!english.has(key) && brand(key) !== key) english.set(key, ours(key, brand(key)))
   }
-  if (!changed) return { text, changed }
-  const generated = generate({ english, chinese })
+  const generated = closeHanGaps(generate({ english, chinese }))
   const written = readTable(generated)
   if (!same(written.english, english) || !same(written.chinese, chinese)) {
     throw new Error(`upstream's generator left out strings of ${TABLE}`)
   }
-  const [at, from] = [text.indexOf(TABLES), generated.indexOf(TABLES)]
-  if (at < 0 || from < 0)
-    throw new Error(`${TABLE} no longer starts its tables with ${TABLES.trim()}`)
-  return { text: text.slice(0, at) + generated.slice(from), changed }
+  if (generated === source) return { text: source, changed: 0 }
+  return { text: generated, changed: Math.max(changed, 1) }
 }
 
 const RESOURCE = /(<(string|item)\b[^>]*>)([\s\S]*?)(<\/\2>)/g
+const EXTRA_RESOURCES = [
+  ['widget_overview', 'Overview', '总览'],
+  ['widget_overview_desc', 'Lead waiting request and plan limits', '待处理请求与套餐限额概览'],
+]
+const UPSTREAM_UNUSED_COMMENT =
+  '    <!-- Retained from upstream syncs; Kotlin UI strings are served by YuyuStrings.kt. -->'
 
 /**
  * A strings.xml with Yuyu Code in its values, and how many that changed. Each escape stands in
@@ -358,7 +692,31 @@ const RESOURCE = /(<(string|item)\b[^>]*>)([\s\S]*?)(<\/\2>)/g
  */
 function brandResources(text, chinese) {
   let changed = 0
-  const branded = text.replace(RESOURCE, (whole, open, _tag, value, close) => {
+  let updated = text
+  const missing = EXTRA_RESOURCES.filter(([name]) => !updated.includes(`name="${name}"`))
+  if (missing.length) {
+    const lines = missing
+      .map(([name, en, zh]) => `    <string name="${name}">${chinese ? zh : en}</string>`)
+      .join('\n')
+    const anchor = /([ \t]*<string name="widget_sessions_desc">[\s\S]*?<\/string>)/
+    if (anchor.test(updated)) {
+      updated = updated.replace(anchor, `$1\n${lines}`)
+    } else {
+      updated = updated.replace(/<\/resources>/, `${lines}\n</resources>`)
+    }
+    changed += missing.length
+  }
+  if (
+    updated.includes('name="genui_interactive_ui"') &&
+    !updated.includes(UPSTREAM_UNUSED_COMMENT)
+  ) {
+    updated = updated.replace(
+      /([ \t]*<string name="genui_interactive_ui">)/,
+      `${UPSTREAM_UNUSED_COMMENT}\n$1`,
+    )
+    changed++
+  }
+  const branded = updated.replace(RESOURCE, (whole, open, _tag, value, close) => {
     const escapes = []
     const plain = value.replace(/\\./g, (escape) => {
       escapes.push(escape)

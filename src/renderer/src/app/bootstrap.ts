@@ -30,6 +30,7 @@ import {
   reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
+import { watchPresses } from '@renderer/lib/asks' // yuyu
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncPlatformStyles } from '@renderer/lib/conditional-styles'
@@ -110,6 +111,7 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import {
   clearHostPluginProjectAdds,
   loadPendingPluginProjectAdds,
@@ -254,6 +256,7 @@ export function refreshHostPlugins(
 
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
+  if (receivePluginPermission(event, hostId, isWeb)) return
   if (hostId === null) fromLocalHostEvent(event)
   // Another host's requests of devices of the account, which this computer may answer too.
   if (hostId !== null && hostRequestEvent(hostId, event)) return
@@ -370,7 +373,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveAgentOptions(event.options, hostId)
       return
     case 'agents.signInLink':
-      receiveSignInLink(hostId, event.agentId, event.url)
+      receiveSignInLink(hostId, event.agentId, event.url, event.signInId, event.deviceCode)
       return
     case 'routine.changed':
       useRoutinesStore.getState().receive(event.routine, hostId)
@@ -830,6 +833,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.platform = platform
   syncPlatformStyles(platform)
   document.documentElement.dataset.client = window.kettu.client
+  watchPresses() // yuyu
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     const ids = new Set<string>(layoutSessions(state.layout))
@@ -848,6 +852,7 @@ export function bootstrap(): Promise<unknown> {
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
+    if (state !== 'connected') usePluginPermissions.setState({ pending: [] })
     // The host keeps the session through the drop: nothing is read again.
     if (state === 'resuming') return
     if (state !== 'connected') {

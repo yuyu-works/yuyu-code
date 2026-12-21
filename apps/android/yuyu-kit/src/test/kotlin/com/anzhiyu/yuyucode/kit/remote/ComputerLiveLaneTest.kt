@@ -1,0 +1,265 @@
+package com.anzhiyu.yuyucode.kit.remote
+
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.core.strList
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class ComputerLiveLaneTest {
+    private val viewerId = UUID.randomUUID().toString()
+    private val binding = RdRelayBinding("example", 7, viewerId, "computer-live-v1")
+    private val target = LaneTarget.Core(CoreLaneService.COMPUTER_LIVE)
+    private val meta = jsonObj("v" to 1, "viewerId" to viewerId)
+    private val fixture = RemoteChannelReconnectTest()
+
+    @Test
+    fun `dedicated preparation and cancellation cannot change the viewer purpose`() {
+        val desktop = binding.copy(purpose = null)
+        for (type in listOf("rd.prepare", "rd.prepared", "rd.cancel")) {
+            assertEquals("computer-live-v1", binding.message(type).str("purpose"))
+            assertFalse(desktop.message(type).containsKey("purpose"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { binding.copy(purpose = "other") }
+        for ((request, mismatch) in listOf(binding to desktop, desktop to binding)) {
+            val pending = RdPreparation(request) {}
+            pending.receive(mismatch.message("rd.prepared"))
+            assertFalse(pending.reply.isCompleted)
+            pending.receive(request.message("rd.prepared"))
+            assertTrue(pending.reply.isCompleted)
+        }
+    }
+
+    @Test
+    fun `a dedicated window permits one exact stream and no desktop plugin`() {
+        val (socket, peer) = MemoryTransport.pair()
+        val transport = RdRelayTransport(RemoteChannelReconnectTest.MemoryRelaySocket(socket), binding, "Demo") {}
+        val desktop = RdRelayTransport(
+            RemoteChannelReconnectTest.MemoryRelaySocket(peer), binding.copy(purpose = null), "Demo",
+        ) {}
+        try {
+            fun rejects(target: LaneTarget, metadata: JsonObject) {
+                assertThrows(HostRpcException::class.java) { transport.reserveStream(target, metadata) }
+            }
+            rejects(LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, "rd/control"), meta)
+            rejects(LaneTarget.Core(CoreLaneService.FILE_TRANSFER), meta)
+            rejects(target, jsonObj("v" to 1, "viewerId" to "other"))
+            rejects(target, jsonObj("v" to "1", "viewerId" to viewerId))
+            rejects(target, jsonObj("v" to 1, "viewerId" to viewerId, "pid" to 1))
+            assertThrows(HostRpcException::class.java) { desktop.reserveStream(target, meta) }
+            transport.reserveStream(target, meta)
+            rejects(target, meta)
+            assertFalse(transport.pairEnded(1))
+            assertTrue(transport.pairEnded(0))
+        } finally {
+            transport.close()
+            desktop.close()
+        }
+    }
+
+    @Test
+    fun `ordinary cloud and unbound dedicated lanes refuse windows before sending any bytes`() = runBlocking {
+        val host = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        for (route in DataLaneRouteKind.entries.filter { it.isOfficialRelay }) {
+            val (socket, peer) = MemoryTransport.pair()
+            val failure = runCatching {
+                ClientDataLane.handshake(
+                    transport = socket, hostKey = host.publicKey, deviceKey = device, client = fixture.testClient,
+                    routeKind = route, computerLiveViewer = viewerId, welcomeTimeoutMs = 100,
+                )
+            }.exceptionOrNull()
+            assertEquals("relay_restricted", (failure as? HostRpcException)?.computerLiveReason)
+            assertTrue(socket.isClosed)
+            assertTrue(runCatching { peer.receive() }.isFailure)
+        }
+    }
+
+    @Test
+    fun `lane refusal preserves safe host reasons without exposing error text`() {
+        for (reason in listOf("screen_recording", "approval_pending", "minimized", "permission_unknown")) {
+            val error = HostRpcException("forbidden", "private", reason = reason)
+            val ack = DataLaneControlMessage.AckReject(1u, error)
+            val parsed = DataLaneControlMessage.fromJson(ack.toJson()) as DataLaneControlMessage.AckReject
+            assertEquals(reason, parsed.error?.computerLiveReason)
+        }
+        assertEquals("forbidden", HostRpcException("forbidden", "private", reason = "secret").computerLiveReason)
+    }
+
+    @Test
+    fun `a window uses a fresh direct self hosted or dedicated lane and honors route denials`() = runBlocking {
+        val situations = listOf(
+            "direct", "own", "dedicated", "decline", "old-control", "old-data", "cloud",
+            "policy", "signed-out", "no_rd_node", "background",
+        )
+        for (mode in situations) {
+            exercise(mode)
+        }
+    }
+
+    private suspend fun exercise(mode: String): Unit = withTimeout(10_000L) {
+        val catalog = RdTestCatalog("acct_1")
+        if (mode == "no_rd_node") catalog.marked = false
+        val service = catalog.service
+        val relay = HostRelay("a".repeat(26), listOf(if (mode == "own") "https://192.0.2.1:7443" else service.main))
+        val address = DirectAddress("192.168.1.10", 4545)
+        val host = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val (client, control) = MemoryTransport.pair()
+        val (data, server) = MemoryTransport.pair()
+        val direct = AtomicBoolean(true)
+        val ordinary = AtomicInteger()
+        val dedicated = AtomicInteger()
+        val canDialDirect = mode == "direct" || mode == "old-data"
+        val channel = RemoteChannel(
+            host = fixture.testHost(host, listOf(address)),
+            client = fixture.testClient,
+            deviceKey = { device },
+            connect = {
+                if (direct.getAndSet(false)) client else if (canDialDirect) data else throw IOException("Unreachable")
+            },
+            relay = RemoteChannel.RelayAccess(
+                main = service.main,
+                regions = service.takeUnless { mode == "cloud" || mode == "own" },
+                token = { service.token(it) },
+                isSignedIn = { mode != "signed-out" },
+                open = { url, _ ->
+                    ordinary.incrementAndGet()
+                    check(mode == "own" && url.startsWith("wss://192.0.2.1:7443/"))
+                    RemoteChannelReconnectTest.MemoryRelaySocket(data)
+                },
+                rdProbe = { _, _ -> true },
+                rdOpen = { _, pin ->
+                    assertEquals(catalog.pin, pin)
+                    dedicated.incrementAndGet()
+                    RemoteChannelReconnectTest.MemoryRelaySocket(data)
+                },
+            ),
+        )
+        val expected = binding.copy(regionId = catalog.id, generation = catalog.generation)
+        val features = listOf(DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE, RD_RELAY_FEATURE)
+        try {
+            service.setActive(true)
+            if (mode == "policy") service.setOfficialOnly(true)
+            channel.start()
+            val wire = fixture.acceptHostHandshake(control, host)
+            val controlHello = (wire.open(control.receive()) as NoiseChannel.Message.Json).value
+            assertTrue(controlHello.strList("features").take(16).containsAll(features))
+            fixture.sendJson(
+                control, wire, fixture.welcomeJson(
+                    features = if (mode == "old-control") listOf(DATA_LANE_FEATURE) else features,
+                    relay = relay, addresses = listOf(address),
+                ),
+            )
+            channel.connectionState.first { it == ConnectionState.Online }
+            val prepared = AtomicInteger()
+            val replies = launch {
+                while (true) {
+                    val msg = (wire.open(control.receive()) as? NoiseChannel.Message.Json)?.value ?: continue
+                    if (msg.str("type") == "rd.prepare") {
+                        assertEquals(expected.message("rd.prepare"), msg)
+                        prepared.incrementAndGet()
+                        fixture.sendJson(control, wire, expected.message("rd.prepared"))
+                    }
+                }
+            }
+            val dataHost = launch {
+                val ch = fixture.acceptHostHandshake(server, host)
+                val hello = (ch.open(server.receive()) as NoiseChannel.Message.Json).value
+                assertEquals("data", hello.str("role"))
+                assertTrue(hello.strList("features").take(16).containsAll(listOf(DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE)))
+                assertEquals(if (mode == "dedicated") expected.message() else null, hello.obj("rd"))
+                val offered = if (mode == "old-data") listOf(DATA_LANE_FEATURE) else features
+                fixture.sendJson(server, ch, fixture.welcomeJson(features = offered))
+                if (mode == "old-data") return@launch
+                val value = (ch.open(server.receive()) as NoiseChannel.Message.Json).value
+                val open = DataLaneControlMessage.fromJson(value) as DataLaneControlMessage.Open
+                assertEquals(target, open.target)
+                assertEquals(meta, open.meta)
+                fixture.sendJson(server, ch, DataLaneControlMessage.AckOk(open.stream, open.initWindow).toJson())
+            }
+            val lost = CompletableDeferred<HostRpcException>()
+            val prompts = AtomicInteger()
+            val result = runCatching {
+                ClientDataLane.openComputerLive(
+                    channel, viewerId,
+                    approveNode = {
+                        prompts.incrementAndGet()
+                        if (mode == "background") channel.setForeground(false)
+                        mode != "decline"
+                    },
+                    onClose = { lost.complete(it) },
+                )
+            }
+            when (mode) {
+                "direct", "own", "dedicated" -> {
+                    val (lane, stream) = result.getOrThrow()
+                    try {
+                        val route = when (mode) {
+                            "direct" -> DataLaneRouteKind.LAN_DIRECT
+                            "own" -> DataLaneRouteKind.OWN_RELAY
+                            else -> DataLaneRouteKind.RD_RELAY
+                        }
+                        assertEquals(route, lane.routeKind)
+                        assertEquals(1, lane.activeStreams)
+                        val refused = runCatching { lane.openStream(target, meta = meta, timeoutMs = 100) }.exceptionOrNull()
+                        assertEquals("forbidden", (refused as? HostRpcException)?.code)
+                        if (mode == "dedicated") {
+                            service.setOfficialOnly(true)
+                            val revoked = lost.await()
+                            assertNotNull(revoked.dataLaneAttempts)
+                            assertEquals("policy", revoked.computerLiveReason)
+                            while (!lane.isClosed) delay(5)
+                        }
+                    } finally {
+                        stream.cancel()
+                        lane.close()
+                    }
+                }
+                else -> {
+                    val failure = result.exceptionOrNull() as HostRpcException
+                    val reason = when (mode) {
+                        "old-control", "old-data" -> "update_host"
+                        "policy", "signed-out", "no_rd_node" -> mode
+                        "background" -> "host_offline"
+                        "decline" -> "relay_declined"
+                        else -> "relay_restricted"
+                    }
+                    assertEquals(reason, failure.computerLiveReason, mode)
+                    if (!mode.startsWith("old")) assertNotNull(failure.dataLaneAttempts)
+                }
+            }
+            if (mode == "decline") assertEquals(1, prompts.get())
+            assertEquals(if (mode == "own") 1 else 0, ordinary.get())
+            assertEquals(if (mode == "dedicated") 1 else 0, prepared.get())
+            assertEquals(prepared.get(), dedicated.get())
+            replies.cancel()
+            dataHost.cancel()
+            replies.join()
+            dataHost.join()
+        } finally {
+            channel.stop()
+            control.close()
+            server.close()
+            service.close()
+        }
+    }
+}

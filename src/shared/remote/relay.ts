@@ -150,16 +150,52 @@ export function parseNodeTokens(value: unknown): NodeTokens {
 
 /** The node a `kr2.` token names, or null when it is no such token. */
 function nodeOfToken(token: string): string | null {
+  const n = nodeClaims(token)?.n
+  return typeof n === 'string' ? n : null
+}
+
+function nodeClaims(token: string, strict = false): Record<string, unknown> | null {
   if (!token.startsWith(NODE_TOKEN_PREFIX)) return null
   const parts = token.slice(NODE_TOKEN_PREFIX.length).split('.')
   const payload = parts.length === 2 && parts[1] ? decodeRelayBytes(parts[0]!) : null
   if (!payload) return null
+  if (strict) {
+    const signature = decodeRelayBytes(parts[1]!)
+    if (!signature || signature.length !== ED25519_SIGNATURE_BYTES) return null
+    if (encodeRelayBytes(payload) !== parts[0] || encodeRelayBytes(signature) !== parts[1])
+      return null
+  }
   try {
-    const { n } = JSON.parse(new TextDecoder().decode(payload)) as { n?: unknown }
-    return typeof n === 'string' ? n : null
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: strict }).decode(payload))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
   } catch {
     return null
   }
+}
+
+const NODE_ALIAS = /^[a-f0-9]{32}$/
+
+/** Check scope before disclosure. Only the node can verify the grant signature and revocations. */
+export function rdNodeToken(
+  entry: NodeToken | undefined,
+  id: string,
+  generation: number,
+  now: number,
+): { account: string; family: string } | null {
+  if (!entry || typeof entry.token !== 'string' || entry.token.length > MAX_NODE_TOKEN) return null
+  if (!NODE_ID.test(id) || id === 'main' || !Number.isSafeInteger(generation) || generation < 1)
+    return null
+  const claims = nodeClaims(entry.token, true)
+  if (!claims || claims.n !== id || claims.rd !== generation) return null
+  const { k, a, f, i, e } = claims
+  if (typeof k !== 'string' || !/^[A-Za-z0-9_-]{1,16}$/.test(k)) return null
+  if (typeof a !== 'string' || !NODE_ALIAS.test(a) || typeof f !== 'string' || !NODE_ALIAS.test(f))
+    return null
+  if (typeof i !== 'number' || !Number.isSafeInteger(i) || i <= 0) return null
+  if (typeof e !== 'number' || !Number.isSafeInteger(e) || e !== entry.expiresAt) return null
+  if (e <= now || e <= i || e - i > 3_600_000 || i > now + TOKEN_GRACE_MS) return null
+  return { account: a, family: f }
 }
 
 /** The one-time tokens of `incoming`, nonces and the like: base64url. */
@@ -932,6 +968,21 @@ export function relayTokenFamily(token: string | null | undefined): string | nul
   if (!parsed) return null
   const family = parsed.f
   return typeof family === 'string' && TOKEN_FAMILY_ID.test(family) ? family : null
+}
+
+/** Bind a revalidated sponsor view to this login, including across token rotation. */
+export function rdRelaySession(
+  token: string | null,
+  account: string | null,
+  now: number,
+): string | null {
+  if (!account) return null
+  const claims = parseRelayTokenPayload(token)
+  if (!claims || claims.a !== account) return null
+  if (typeof claims.e !== 'number' || !Number.isSafeInteger(claims.e) || claims.e <= now)
+    return null
+  const family = claims.f
+  return typeof family === 'string' && TOKEN_FAMILY_ID.test(family) ? `${account}\0${family}` : null
 }
 
 /**

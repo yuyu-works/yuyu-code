@@ -1,0 +1,38 @@
+name: Bug report / 问题反馈
+description: Report a compile error, runtime crash, or protocol bug on HarmonyOS NEXT
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Both English and Simplified Chinese are welcome.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      placeholder: Describe the issue and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. Open Kettu for HarmonyOS
+        2. Tap ...
+    validations:
+      required: false
+  - type: input
+    id: env
+    attributes:
+      label: Device, HarmonyOS & DevEco Studio version / 设备与环境版本
+      placeholder: "e.g. Mate 70 Pro, HarmonyOS 6.1.0 (API 23), DevEco Studio 6.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots / 日志或截图
+      placeholder: Paste compiler output, hilog snippet, or drag screenshots here.
+    validations:
+      required: false

@@ -18,6 +18,7 @@ import * as cortexCode from './cortex-code'
 import * as corustAgent from './corust-agent'
 import * as crowCli from './crow-cli'
 import * as deepagents from './deepagents'
+import * as deveco from './deveco'
 import * as devin from './devin'
 import * as dimcode from './dimcode'
 import * as dirac from './dirac'
@@ -101,6 +102,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   codewhale,
   deepseek,
   antigravity,
+  deveco,
   devin,
   'cortex-code': cortexCode,
   'corust-agent': corustAgent,
@@ -115,5 +117,6 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   zcode,
   kiro,
   trae,
+  openclaw: fakeAgent,
   'fake-agent': fakeAgent,
 }

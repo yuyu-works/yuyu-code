@@ -2,6 +2,7 @@
 // verifies trusted overlay conflict reporting without directly removing peer DOM nodes.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setLocale } from '../i18n'
 import {
   buildExternalOverlayScript,
   EXTENSION_OVERLAY_HOST_ID,
@@ -103,7 +104,7 @@ class FakeElement {
   querySelector(selector: string): FakeElement | null {
     const cls = selector.startsWith('.') ? selector.slice(1) : selector
     const walk = (node: FakeElement): FakeElement | null => {
-      if (node.className === cls) return node
+      if (node.className.split(/\s+/).includes(cls)) return node
       for (const child of node.children) {
         const hit = walk(child)
         if (hit) return hit
@@ -161,6 +162,7 @@ function createFakeDirectOverlayEnv() {
 }
 
 afterEach(() => {
+  setLocale('en')
   vi.useRealTimers()
 })
 
@@ -235,5 +237,37 @@ describe('buildExternalOverlayScript peer conflict reporting (#6325)', () => {
 
     expect(env.doc.getElementById(EXTERNAL_OVERLAY_HOST_ID)).not.toBeNull()
     expect(env.messages).toEqual([])
+  })
+
+  it('renders catalog-localized overlay copy and default agent name in en and zh-CN', () => {
+    vi.useFakeTimers()
+    const env = createFakeDirectOverlayEnv()
+    const textOf = (node: FakeElement): string =>
+      node.children.length === 0
+        ? node.textContent
+        : node.children.map((child) => textOf(child)).join('')
+
+    setLocale('en')
+    env.evalScript(buildExternalOverlayScript({ kind: 'agent', agentName: '' }))
+    const host = env.doc.getElementById(EXTERNAL_OVERLAY_HOST_ID)!
+    expect(textOf(host.shadow!.querySelector('.k-text')!)).toBe('Yuyu Code Agent is using this tab')
+    expect(host.shadow!.querySelector('.k-btn')!.textContent).toBe('Take over')
+
+    setLocale('zh-CN')
+    env.evalScript(buildExternalOverlayScript({ kind: 'agent', agentName: '' }))
+    expect(textOf(host.shadow!.querySelector('.k-text')!)).toBe('鱼鱼 Code 智能体 正在操作此标签')
+    expect(host.shadow!.querySelector('.k-btn')!.textContent).toBe('接管')
+
+    env.evalScript(buildExternalOverlayScript({ kind: 'you', agentName: '', locale: 'zh-CN' }))
+    expect(textOf(host.shadow!.querySelector('.k-text')!)).toBe(
+      '你已接管 · 鱼鱼 Code 智能体 正在等待',
+    )
+    expect(host.shadow!.querySelector('.k-btn')!.textContent).toBe('交还')
+
+    env.evalScript(buildExternalOverlayScript({ kind: 'asks', agentName: '', locale: 'en' }))
+    expect(host.shadow!.querySelector('.k-text')!.textContent).toBe(
+      'Yuyu Code Agent asked you to finish this step',
+    )
+    expect(host.shadow!.querySelector('.k-btn')!.textContent).toBe('Done')
   })
 })

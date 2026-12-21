@@ -25,6 +25,7 @@ import {
 } from '@shared/settings'
 import { parseRelayLink, type OwnRelayCheck, type OwnRelayProblem } from '@shared/remote/own-relay'
 import type { RelayRoutingMode } from '@shared/remote/relay'
+import { localizedRegionName } from '@shared/remote/relay-regions'
 import type { OwnRelayReport, RemoteStatus } from '@shared/remote/status'
 import { CLI_NAME, RELAY_COMMAND } from '@shared/yuyu/brand'
 import {
@@ -125,7 +126,7 @@ export function RelayCard() {
 
 /** Unified sortable multi-relay combination & failover card. */
 function MultiRelayCard() {
-  const { t } = useTranslation(['settings', 'common'])
+  const { t, i18n } = useTranslation(['settings', 'common', 'yuyu'])
   const { api, hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const webRemoteAdmin = useWebRemoteAdmin()
   const remoteSwitch = useHostHas('remoteSwitch')
@@ -171,6 +172,11 @@ function MultiRelayCard() {
   const enabledSlots = enabledEntries.map((entry) => entry.slot)
   const enabledOwnCount = ownRelays.filter((entry) => entry.enabled).length
   const preview = buildRoutePreview(entries, relayMode)
+  const desktopNodes = !isWeb
+    ? enabledEntries
+        .find((entry) => entry.kind === 'community')
+        ?.regions.filter((node) => node.operator === 'sponsor' && node.remoteDesktop)
+    : undefined
   const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
 
   const [apply, applyError] = useApply()
@@ -409,10 +415,27 @@ function MultiRelayCard() {
                         </span>
                       </span>
                     ))}
-                    {preview.skippedCommunityForRd && (
-                      <span className="k-relay-preview__skip">
-                        {t('remote.relay.combo.rdSkipsCommunity')}
+                    {desktopNodes?.length ? (
+                      <span className="k-relay-preview__seg">
+                        <span className="k-relay-preview__arrow" aria-hidden>
+                          →
+                        </span>
+                        <span className="k-relay-preview__node">
+                          {desktopNodes
+                            .map(
+                              (node) =>
+                                localizedRegionName(node.name, node.names, i18n.language) ??
+                                t('yuyu:nodes.remoteDesktop'),
+                            )
+                            .join(' / ')}
+                        </span>
                       </span>
+                    ) : (
+                      preview.skippedCommunityForRd && (
+                        <span className="k-relay-preview__skip">
+                          {t('remote.relay.combo.rdSkipsCommunity')}
+                        </span>
+                      )
                     )}
                   </span>
                 </div>
@@ -947,7 +970,7 @@ function RelayEntryStatusPill({ entry }: { entry: RelayChainEntry }) {
 }
 
 function RelayEntrySubtitle({ entry }: { entry: RelayChainEntry }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   if (entry.kind === 'official') {
     if (entry.lockedReason === 'local') {
       return <>{t('remote.relay.official.descriptionLocal')}</>
@@ -966,6 +989,9 @@ function RelayEntrySubtitle({ entry }: { entry: RelayChainEntry }) {
     }
     if (entry.lockedReason === 'signed_out') {
       return <>{t('remote.relay.combo.communitySignedOut')}</>
+    }
+    if (!isWeb && entry.regions.some((node) => node.operator === 'sponsor' && node.remoteDesktop)) {
+      return <>{t('yuyu:nodes.remoteDesktopRelay')}</>
     }
     return <>{t('remote.relay.combo.communityDesc')}</>
   }

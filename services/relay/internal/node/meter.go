@@ -126,3 +126,27 @@ func (m *meter) keep() Usage {
 	kept.PendingOut, kept.PendingIn = m.out-m.answeredOut, m.in-m.answeredIn
 	return kept
 }
+
+// Throughput samples use the monotonic clock and bytes written in this boot.
+// Neither the billing overhead nor unreported traffic from a previous run applies.
+type throughput struct {
+	at            time.Time
+	written       uint64
+	peak, pending float64
+}
+
+func (r *throughput) sample(now time.Time, written uint64, interval time.Duration) {
+	elapsed := now.Sub(r.at)
+	if elapsed < interval || written < r.written {
+		return
+	}
+	mbps := float64(written-r.written) * 8 / elapsed.Seconds() / 1e6
+	r.peak = max(r.peak, mbps)
+	r.at, r.written = now, written
+}
+
+// Keep a failed report's peak for the retry without losing concurrent samples.
+func (r *throughput) report() float64 {
+	r.pending, r.peak = max(r.pending, r.peak), 0
+	return r.pending
+}

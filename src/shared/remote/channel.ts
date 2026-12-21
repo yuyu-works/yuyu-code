@@ -38,6 +38,8 @@ export interface ChannelHandlers {
   /** Takes each transport message to send, in order. */
   write: (frame: Uint8Array) => void
   message: (message: ChannelMessage) => void
+  /** A frame came of a message longer than one. */
+  part?: () => void
   /** The channel has ended for good, for the caller to close its connection. */
   end: (error: Error) => void
 }
@@ -83,6 +85,14 @@ function paddedSize(length: number): number {
   return Math.min(size, MAX_FRAME)
 }
 
+/** The most bytes of a stream that fill a frame no longer than `size`, so none of it is padding. */
+export function streamBytesWithin(size: number): number {
+  if (size >= MAX_FRAME) return BYTES_PER_FRAME
+  let frame = MIN_FRAME
+  while (frame * 2 <= size) frame *= 2
+  return frame - HEADER - STREAM_ID
+}
+
 function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
 }
@@ -112,8 +122,12 @@ async function decode(kind: number, body: Uint8Array): Promise<ChannelMessage> {
     const stream = new DataView(body.buffer, body.byteOffset, body.length).getUint32(0)
     return { kind: 'bytes', stream, data: body.subarray(STREAM_ID) }
   }
-  const json = kind === DEFLATED_JSON_KIND ? await inflate(body) : body
-  return { kind: 'json', value: JSON.parse(utf8.decode(json)) }
+  return { kind: 'json', value: await readJson(body, kind === DEFLATED_JSON_KIND) }
+}
+
+/** What JSON in UTF-8 says, which came deflated or as it is. */
+export async function readJson(body: Uint8Array, deflated: boolean): Promise<unknown> {
+  return JSON.parse(utf8.decode(deflated ? await inflate(body) : body))
 }
 
 /** Raw deflate (RFC 1951), which JSON messages over 1 KiB travel in. */
@@ -311,8 +325,10 @@ export class Channel {
     partial.parts.push(frame.subarray(HEADER, end))
     if (flags & MORE) {
       this.partial = partial
+      this.handlers.part?.()
       return
     }
+    if (this.partial) this.handlers.part?.()
     this.partial = null
     this.handlers.message(await decode(kind, concat(partial.parts, partial.length)))
   }

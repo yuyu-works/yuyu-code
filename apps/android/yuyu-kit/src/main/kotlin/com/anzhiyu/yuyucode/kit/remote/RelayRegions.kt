@@ -56,6 +56,9 @@ data class SignedRegionList(
     }
 }
 
+/** Ordinary routing only. Remote Desktop still requires an independent grant. */
+enum class ProSponsorPool { PREMIUM, SPONSOR }
+
 /** A verified relay region entry from a signed region list. */
 data class ListedRegion(
     val id: String,
@@ -73,6 +76,10 @@ data class ListedRegion(
     val bulk: Boolean = false,
     /** Whether someone else runs and shares it, as every node of the sponsors' list. */
     val isSponsor: Boolean = false,
+    /** Descriptive only. A fresh authenticated main response is required before dialing. */
+    val rd: RdRelayMarker? = null,
+    /** Null preserves the legacy RTT policy for free and older catalogs. */
+    val proPool: ProSponsorPool? = null,
 ) {
     enum class State(val rawValue: String) {
         /** Active and eligible for routing and connections. */
@@ -121,7 +128,7 @@ data class RelayEndpoint(
     val sendsToken: Boolean = true,
     /** The token this relay alone takes, in place of the caller's; every listed node has its own. */
     val token: String? = null,
-    /** A node someone shares, which starts a little after the others of its tier. */
+    /** A node someone shares, including premium sponsors. */
     val isSponsor: Boolean = false,
     /** The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier. */
     val isPicked: Boolean = false,
@@ -132,7 +139,11 @@ data class RelayEndpoint(
     val coolingDown: Boolean = false,
     /** Optional cloud relay group (`official` or `community`), null for main or self-hosted relays. */
     val group: RelayGroup? = null,
-)
+    val proPool: ProSponsorPool? = null,
+) {
+    internal val startsLate: Boolean get() = isSponsor && proPool != ProSponsorPool.PREMIUM
+    internal val proFallback: Boolean get() = proPool == ProSponsorPool.SPONSOR
+}
 
 /** Single self-hosted relay entry inside a multi-relay `relay.own` host push. */
 data class RelayOwnEntry(
@@ -501,6 +512,7 @@ object RelayRegions {
             if (kept.any { it.id == region.id || it.origin == region.origin }) continue
             kept.add(region)
         }
+        if (sponsors) attachRdMarkers(entries, kept, main)
         val stunServers = ArrayList<String>()
         val seenStun = HashSet<String>()
         val rawStun = json.arr("stun")
@@ -590,6 +602,11 @@ object RelayRegions {
             group = if (sponsors) RelayGroup.COMMUNITY else group,
             bulk = bulk,
             isSponsor = sponsors,
+            proPool = when {
+                !sponsors || obj["pro"] != JsonPrimitive(true) -> null
+                obj["pool"] == JsonPrimitive("premium") -> ProSponsorPool.PREMIUM
+                else -> ProSponsorPool.SPONSOR
+            },
         )
     }
 
@@ -661,7 +678,9 @@ object RelayRegions {
             val total = if (device != null && leg.hostRtt != null) device + leg.hostRtt else null
             val penalty = maxOf(0, leg.region.penaltyMs).toDouble()
             val failPenalty = PathTimes.failurePenalty(failures(leg.region))
-            val handicap = if (leg.region.isSponsor) SPONSOR_HANDICAP_MS else 0
+            val handicap = if (leg.region.isSponsor && leg.region.proPool != ProSponsorPool.PREMIUM) {
+                SPONSOR_HANDICAP_MS
+            } else 0
             val fullScore = total?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             val deviceScore = device?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             Item(
@@ -672,7 +691,10 @@ object RelayRegions {
                 order = order,
             )
         }.sortedWith { a, b ->
+            val aFallback = a.region.proPool == ProSponsorPool.SPONSOR
+            val bFallback = b.region.proPool == ProSponsorPool.SPONSOR
             when {
+                aFallback != bFallback -> aFallback.compareTo(bFallback)
                 a.fullScore != null && b.fullScore != null && a.fullScore != b.fullScore ->
                     a.fullScore.compareTo(b.fullScore)
                 a.fullScore == null && b.fullScore != null -> 1
@@ -688,13 +710,13 @@ object RelayRegions {
     }
 
     /**
-     * Picks up to [PREFERRED] active regions ranked by `effectiveRtt(deviceRtt) + penaltyMs`.
+     * Picks up to [PREFERRED] active regions by pool, then `effectiveRtt(deviceRtt) + penaltyMs`.
      */
     fun fastest(list: RegionList, deviceRtt: (ListedRegion) -> Int?): List<String> =
         fastest(list = list, deviceRtt = deviceRtt, isCoolingDown = { false })
 
     /**
-     * Picks up to [PREFERRED] active regions ranked by `effectiveRtt(deviceRtt) + penaltyMs`,
+     * Picks up to [PREFERRED] active regions by pool, then `effectiveRtt(deviceRtt) + penaltyMs`,
      * excluding regions in repeated-failure cooldown unless all measured active regions are cooling down.
      */
     fun fastest(
@@ -702,7 +724,7 @@ object RelayRegions {
         deviceRtt: (ListedRegion) -> Int?,
         isCoolingDown: (ListedRegion) -> Boolean,
     ): List<String> {
-        data class Timed(val id: String, val score: Double, val coolingDown: Boolean, val order: Int)
+        data class Timed(val id: String, val score: Double, val coolingDown: Boolean, val fallback: Boolean, val order: Int)
         val measured = list.regions.mapIndexedNotNull { order, region ->
             if (region.state != ListedRegion.State.ACTIVE) return@mapIndexedNotNull null
             val rtt = deviceRtt(region) ?: return@mapIndexedNotNull null
@@ -711,13 +733,14 @@ object RelayRegions {
                 id = region.id,
                 score = score,
                 coolingDown = isCoolingDown(region),
+                fallback = region.proPool == ProSponsorPool.SPONSOR,
                 order = order,
             )
         }
         val healthy = measured.filter { !it.coolingDown }
         val pool = if (healthy.isNotEmpty()) healthy else measured
         return pool
-            .sortedWith(compareBy<Timed> { it.score }.thenBy { it.order })
+            .sortedWith(compareBy<Timed> { it.fallback }.thenBy { it.score }.thenBy { it.order })
             .take(PREFERRED)
             .map { it.id }
     }

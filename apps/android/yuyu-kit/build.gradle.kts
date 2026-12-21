@@ -24,6 +24,7 @@ tasks.processResources {
 
 tasks.processTestResources {
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/workflow-fixtures.json"))
+    from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/rd-token-fields.json"))
 }
 
 tasks.test {

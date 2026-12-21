@@ -160,6 +160,10 @@ function openRemoteDesktopBinaryViewer(
   }
 
   return {
+    answerConsent(allow) {
+      if (!closed && port)
+        port.postMessage({ type: 'rd-consent', allow } satisfies RemoteDesktopViewerOutbound)
+    },
     send(message) {
       if (closed) return
       if (port) {
@@ -576,6 +580,7 @@ const api: YuyuApi = {
   },
   settings: {
     get: () => invoke('settings:get'),
+    testProxy: (url) => invoke('settings:test-proxy', url),
     update: (patch) => invoke('settings:update', patch),
     onChanged: onSettingsChanged,
     addAgent: (harnessId, name, folder, options) =>
@@ -634,6 +639,7 @@ const api: YuyuApi = {
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
     choosePublishZip: () => invoke('dialog:choose-publish-zip'),
     chooseShell: () => invoke('dialog:choose-shell'),
+    agentInstallLocation: (action) => invoke('dialog:agent-install-location', action),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
     exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),

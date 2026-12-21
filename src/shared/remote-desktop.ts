@@ -150,7 +150,7 @@ export interface RemoteDesktopDisplay {
 }
 
 export type RemoteDesktopRouteKind =
-  'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'local' | 'relay'
+  'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'local' | 'relay' | 'rd-relay'
 
 export type RemoteDesktopTransportHint = 'direct' | 'p2p' | 'relay'
 
@@ -599,12 +599,55 @@ export type RemoteDesktopEvent =
       reason: RemoteDesktopCloseReason
     }
 
+/** Structured Remote Desktop error reasons translated in the viewer UI. */
+export const REMOTE_DESKTOP_ERROR_REASONS = [
+  'connect_timeout',
+  'ice_failed',
+  'host_unsupported',
+  'plugin_not_installed',
+  'host_disabled',
+  'permissions_missing',
+  'control_permission_missing',
+  'window_viewer_busy',
+  'too_many_requests',
+  'bot_forbidden',
+  'viewer_not_active',
+  'viewer_not_owned',
+  'helper_not_running',
+  'helper_start_timeout',
+  'helper_stream_timeout',
+  'helper_rpc_timeout',
+  'helper_stream_refused',
+  'host_offline',
+  'failed',
+] as const
+
+export type RemoteDesktopErrorReason = (typeof REMOTE_DESKTOP_ERROR_REASONS)[number]
+
+const REMOTE_DESKTOP_ERROR_REASON_SET = new Set<string>(REMOTE_DESKTOP_ERROR_REASONS)
+
+export function isRemoteDesktopErrorReason(value: unknown): value is RemoteDesktopErrorReason {
+  return typeof value === 'string' && REMOTE_DESKTOP_ERROR_REASON_SET.has(value)
+}
+
 /** Error payload returned when a binary Remote Desktop viewer session fails or is restricted. */
 export interface RemoteDesktopViewerError {
   code: string
   message: string
+  errorReason?: RemoteDesktopErrorReason
   officialRelayRestricted?: boolean
   p2pReason?: string
+  directReason?: 'failed' | 'unavailable'
+  relayReason?:
+    | 'busy'
+    | 'account-limit'
+    | 'failed'
+    | 'forbidden'
+    | 'unsupported'
+    | 'host-disabled'
+    | 'host-signed-out'
+  nodeName?: string
+  maxStreams?: number
   retryAfterMs?: number
 }
 
@@ -615,9 +658,11 @@ export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenPa
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
 export type RemoteDesktopViewerInbound =
+  | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
       phase: 'connecting' | 'p2p' | 'live'
+      nodeName?: string
       routeKind?: RemoteDesktopRouteKind
     }
   | { type: 'control'; message: RemoteDesktopHostToViewerControl }
@@ -633,10 +678,13 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
-  { type: 'control'; message: RemoteDesktopViewerToHostControl } | { type: 'close' }
+  | { type: 'rd-consent'; allow: boolean }
+  | { type: 'control'; message: RemoteDesktopViewerToHostControl }
+  | { type: 'close' }
 
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
+  answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void
   close(): void

@@ -12,6 +12,13 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
+import { RD_RELAY_FEATURE, type RdRelayGrant } from '@shared/remote/rd-relay'
+import {
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  type RemoteDesktopViewerError,
+} from '@shared/remote-desktop'
+import { RdRelayControl } from './rd-relay-control'
+import { RdRelayFailure, type RdRelay } from './rd-relay'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
@@ -125,6 +132,7 @@ import {
   parseRelayPreference,
   serializeRelayPreference,
   sortOfficialRelayNodes,
+  type ListedRegion,
   type RankedRegion,
   type RelayPreferMessage,
   type RelayPreferSponsorMessage,
@@ -170,7 +178,7 @@ import {
   ClientDataLanePool,
   resolveDataLaneRelayPolicy,
   stricterRelayPolicy,
-  type ClientDataLane,
+  ClientDataLane,
   type DataLaneRelayPolicy,
   type DataLaneRouteKind,
   type DialDataLaneOptions,
@@ -350,10 +358,12 @@ export interface ClientRegions {
     names?: Record<string, string>
     group?: RelayGroup
     operator?: 'sponsor'
+    remoteDesktop?: boolean
     rtt: number | null
   }[]
   /** Whether `url` is a node someone shares. */
   isSponsor?(url: string): boolean
+  proPool?(url: string): ListedRegion['proPool']
   /** Whether `url` is such a node while Use official nodes only is on: none is dialed or kept. */
   barred?(url: string): boolean
 }
@@ -408,6 +418,8 @@ type AccountHosts =
   { state: 'ok'; hosts: AccountHost[] } | Exclude<DiscoveredHosts, { state: 'ok' }>
 
 export interface HostClientOptions {
+  rdRelay?: RdRelay
+  rdNodeName?(grant: RdRelayGrant): string
   twoWay?: TwoWayPairing
   /** The desktop app's own key as a device, separate from its key as a host. */
   key: KeyPair
@@ -523,6 +535,7 @@ interface SessionHandlers {
 
 /** One connection to a host past its handshake: its welcome, then the host protocol around it. */
 class HostSession {
+  readonly rd = new RdRelayControl()
   welcome: Welcome | null = null
   private closing = false
   private attachAllowed = false
@@ -600,6 +613,7 @@ class HostSession {
       this.keepalive?.heard()
       this.pass({ kind: 'bytes', stream, data })
     })
+    this.channel.onPart(() => this.keepalive?.coming())
     void this.channel.closed.then(() => this.end())
   }
 
@@ -667,6 +681,7 @@ class HostSession {
 
   close(): void {
     this.closing = true
+    this.rd.close()
     this.channel.close()
   }
 
@@ -681,6 +696,7 @@ class HostSession {
    */
   release(): DeviceChannel {
     this.over = true
+    this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.waiting.length = 0
@@ -703,6 +719,7 @@ class HostSession {
     const type = (value as { type?: unknown } | null)?.type
     if (type === 'closing') {
       this.closing = true
+      this.rd.close()
       this.reason = parseClosing(value)?.reason ?? null
       return
     }
@@ -727,6 +744,7 @@ class HostSession {
             this.pingedAt = Date.now()
             this.send({ type: 'ping' } satisfies Ping)
           },
+          beat: () => this.send({ type: 'ping' } satisfies Ping),
           ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
@@ -790,6 +808,7 @@ class HostSession {
   private end(): void {
     if (this.over) return
     this.over = true
+    this.rd.close()
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.waiting.length = 0
@@ -1599,9 +1618,12 @@ class HostLink {
       this.times.recentFailureCount(currentKey) > 0 ||
       this.times.jitterPenalty(currentKey) > 0 ||
       this.times.isCoolingDown(currentKey)
+    const regions = this.client.options.relay?.regions
+    const preferredPool = regions?.proPool?.(current) !== 'sponsor'
     return routes
       .filter(({ url, rtt, penaltyMs }) => {
         if (url === current) return false
+        if (!currentDegraded && preferredPool && regions?.proPool?.(url) === 'sponsor') return false
         if (currentDegraded || rtt === null || currentScore === null) return true
         const candKey = pathKey({ relay: url })
         const candScore =
@@ -2190,6 +2212,7 @@ class HostLink {
       return
     }
     const { type, allowed } = value as { type?: unknown; allowed?: unknown }
+    if (type === 'rd.prepared') return session.rd.receive(value)
     if (type === 'two-way') {
       const peer = this.twoWayPeer()
       if (typeof peer !== 'string' && peer.session === session)
@@ -2371,6 +2394,10 @@ class HostLink {
     this.failures = 0
     this.set({ state: 'connecting' })
     this.schedule(this.client.retryDelay(1))
+  }
+
+  rdSession(): HostSession | null {
+    return this.session?.open && !this.session.rd.signal.aborted ? this.session : null
   }
 
   /** Returns live capability & route metadata for this host's Control Lane session. */
@@ -4124,7 +4151,12 @@ export class HostClient {
       return idx >= 0 ? idx : order.length
     }
     const idx = order.indexOf('community')
-    return idx >= 0 ? idx : order.length
+    const tier = idx >= 0 ? idx : order.length
+    const regions = this.options.relay?.regions
+    const pref = this.relayPreference
+    if (pref.kind === 'official' && regions?.regionId?.(url) === pref.id) return tier
+    // Keep the fallback in the same policy slot, after its preferred nodes and before the next slot.
+    return regions?.proPool?.(url) === 'sponsor' ? tier + 0.25 : tier
   }
 
   /** Resolves the URL of an official region id from ranked entries, signed list, or main origin. */
@@ -4350,6 +4382,7 @@ export class HostClient {
         entry,
         order,
         healthTier,
+        fallback: !entry.own && client.regions?.proPool?.(entry.url) === 'sponsor',
         coolingDown: coolingDown || drained,
         score,
         unknownPenalty: entry.penaltyMs + failPen,
@@ -4360,6 +4393,7 @@ export class HostClient {
       b: ReturnType<typeof enrich>,
     ): number => {
       if (a.healthTier !== b.healthTier) return a.healthTier - b.healthTier
+      if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
       if (a.score !== null && b.score === null) return -1
@@ -4955,7 +4989,9 @@ export class HostClient {
           return []
         }
         const node = !this.isMainOfficialRelay(endpoint.url)
-        const sponsor = regions?.isSponsor?.(endpoint.url) === true
+        const sponsor =
+          regions?.isSponsor?.(endpoint.url) === true &&
+          regions.proPool?.(endpoint.url) !== 'premium'
         return [
           {
             ...endpoint,
@@ -5259,6 +5295,7 @@ export class HostClient {
       client: this.options.client,
       // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
+        ...(this.options.rdRelay ? [RD_RELAY_FEATURE] : []),
         ...(this.options.twoWay && canPairTwoWay(this.options.client) ? [TWO_WAY_FEATURE] : []),
         ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
@@ -6020,6 +6057,147 @@ export class HostClient {
     })
   }
 
+  /**
+   * The ordinary pool has already tried direct, P2P and the user's own relays.
+   * A paired viewer alone can prepare a single-purpose socket outside that pool.
+   */
+  async openRdRelay(
+    hostId: string,
+    meta: Record<string, unknown> & { viewerId: string },
+    fallback: unknown,
+    signal: AbortSignal,
+    consent: (name: string, signal: AbortSignal) => Promise<boolean>,
+    lost: (error: RemoteDesktopViewerError) => void,
+  ): Promise<OpenedDataStream & { nodeName: string }> {
+    const relay = this.options.rdRelay
+    const host = this.options.hosts.get(hostId)
+    const link = this.links.get(hostId)
+    const session = link?.rdSession()
+    if (
+      !(fallback instanceof PortRequestError) ||
+      !(
+        (fallback.code === 'restricted' &&
+          (fallback.data as { officialRelayRestricted?: unknown } | null)
+            ?.officialRelayRestricted === true) ||
+        fallback.code === 'host_offline'
+      ) ||
+      !relay ||
+      this.stopped ||
+      !host?.relay ||
+      host.ssh ||
+      host.removed ||
+      foldedHost(host, this.account()) ||
+      !this.account() ||
+      !session ||
+      !session.welcome ||
+      this.isOwnRelay(host.relay) ||
+      signal.aborted
+    )
+      throw fallback
+    const groups = this.ownRelays.get(hostId)?.groups ?? host.relay.groups
+    if (groups && !groups.includes('community')) throw fallback
+    const hostKey = publicKeyBytes(host.publicKey)
+    if (!hostKey) throw fallback
+    const grant = await relay.catalog.rdGrant().catch(() => null)
+    if (!grant || signal.aborted || link?.rdSession() !== session) throw fallback
+    const nodeName = this.options.rdNodeName?.(grant) ?? grant.name
+    const prior = fallback.data as { p2pReason?: string } | undefined
+    const diagnostic = (
+      relayReason: NonNullable<RemoteDesktopViewerError['relayReason']>,
+    ): RemoteDesktopViewerError => ({
+      code: 'restricted',
+      message: fallback.message,
+      officialRelayRestricted: true,
+      directReason: host.addresses.length ? 'failed' : 'unavailable',
+      p2pReason: prior?.p2pReason ?? 'unsupported',
+      relayReason,
+      nodeName,
+      maxStreams: grant.maxStreams,
+    })
+    const failure = (
+      reason: NonNullable<RemoteDesktopViewerError['relayReason']>,
+    ): PortRequestError =>
+      new PortRequestError({
+        ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+        data: diagnostic(reason),
+      })
+    if (!session.welcome.features.includes(RD_RELAY_FEATURE)) throw failure('unsupported')
+    const lifetime = new AbortController()
+    const active = AbortSignal.any([signal, lifetime.signal, session.rd.signal])
+    const binding = { viewerId: meta.viewerId, regionId: grant.id, generation: grant.generation }
+    let streamOpened = false
+    let dropped: 'busy' | 'account-limit' | 'failed' | 'forbidden' | undefined
+    relay.watch(grant, () => lifetime.abort(), active)
+    try {
+      if (active.aborted || !(await consent(nodeName, active)) || active.aborted) throw fallback
+      await session.rd.prepare(binding, active, (msg) => session.send(msg))
+      if (link?.rdSession() !== session) throw fallback
+      const transport = await relay.connect(host.relay.id, grant, active, (reason) => {
+        if (reason === 'busy' || reason === 'account-limit' || reason === 'forbidden') {
+          dropped = reason
+          if (streamOpened) lost(diagnostic(reason))
+        }
+        lifetime.abort()
+      })
+      const timeout = setTimeout(() => lifetime.abort(), WELCOME_TIMEOUT_MS)
+      let lane: ClientDataLane
+      try {
+        active.throwIfAborted()
+        const { opened } = await startDeviceChannel({
+          transport,
+          hostKey,
+          key: this.options.key,
+          hello: { ...this.hello(), role: 'data', rd: binding } satisfies Hello,
+        })
+        const channel = await opened
+        const welcome = await waitDataLaneWelcome(channel, WELCOME_TIMEOUT_MS, active)
+        if (
+          !welcome.features.includes(DATA_LANE_FEATURE) ||
+          !welcome.features.includes(RD_RELAY_FEATURE)
+        ) {
+          throw new RdRelayFailure('failed')
+        }
+        active.throwIfAborted()
+        lane = new ClientDataLane({
+          channel,
+          welcome,
+          hostId,
+          via: { relay: grant.url, own: false },
+          routeKind: 'rd-relay',
+          viaCommunityRelay: true,
+          rateLimited: false,
+          rateLimiter: null,
+          log: this.options.log,
+          onEnded: () => lifetime.abort(),
+        })
+        active.addEventListener('abort', () => lane.close(), { once: true })
+      } finally {
+        clearTimeout(timeout)
+      }
+      const stream = await lane.openStream(
+        {
+          kind: 'plugin',
+          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+        },
+        meta,
+        { signal: active, initWindow: 262_144 },
+      )
+      streamOpened = true
+      return { lane, stream, nodeName }
+    } catch (error) {
+      lifetime.abort()
+      if (error === fallback || signal.aborted) throw fallback
+      if (dropped) throw failure(dropped)
+      if (error instanceof PortRequestError && error.code === 'forbidden') throw error
+      const reason = error instanceof RdRelayFailure ? error.reason : 'failed'
+      if (reason === 'unavailable') throw fallback
+      if (reason === 'signed-out') throw failure('host-signed-out')
+      if (reason === 'policy') throw failure('host-disabled')
+      throw failure(reason)
+    }
+  }
+
   /** Opens a Data Lane logical stream and returns both the stream and its active lane metadata. */
   openDataStreamWithLane(
     hostId: string,
@@ -6660,7 +6838,12 @@ export class HostClient {
         try {
           return await tryP2pDataLane()
         } catch (error) {
-          if (signal.aborted || (error as Error)?.name === 'AbortError') throw error
+          if (
+            signal.aborted ||
+            (error as Error)?.name === 'AbortError' ||
+            (error instanceof PortRequestError && error.code !== 'restricted')
+          )
+            throw error
           p2pError = error
         }
       }
@@ -6691,10 +6874,12 @@ export class HostClient {
         if (relayResult.kind === 'open') {
           return finishLane(relayResult.channel, relayResult.via)
         }
-        if (p2pError) throw p2pError
         const problem = relayResult.relay
+        if (problem === 'wrong_account')
+          throw new PortRequestError({ code: 'forbidden', message: 'Relay refused the account' })
+        if (p2pError) throw p2pError
         throw new PortRequestError({
-          code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
+          code: 'host_offline',
           message: problem
             ? `Could not open data lane to host ${hostId}: ${problem}`
             : `Host ${hostId} is unreachable for data lane`,

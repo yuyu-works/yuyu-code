@@ -161,7 +161,6 @@ import {
   readInstallFiles,
   removeInstall,
   removeStaleInstalls,
-  removeTree,
   listInstalled,
   runNpm,
   runProgram,
@@ -197,7 +196,9 @@ import {
 import {
   installArchive,
   listArchiveInstalls,
+  listArchiveRecords,
   programPath,
+  removeArchive,
   removeStaleArchives,
   type ArchiveInstallOptions,
   type InstalledArchive,
@@ -245,6 +246,7 @@ import {
 import { claudeAuthMethods } from './claude/connection'
 import { allowsBypassPermissions } from './claude/config'
 import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
+import { openclawInitializeDetail } from './agents/openclaw'
 import {
   readClaudeDefaultMode,
   readClaudeSettings,
@@ -316,6 +318,7 @@ import {
   type AgentInit,
   type AuthMethodInfo,
   type ConnectionHooks,
+  type SignInClient,
 } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { Diagnostics } from './diagnostics'
@@ -426,7 +429,8 @@ import type {
   RegistryListingFile,
   RememberedInit,
 } from './storage'
-import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
+import { installRoots, ownsInstallRoot, readableRoots } from './agent-install-roots'
+import { readUvxVersion, removeUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
 import { neutralCodexCwd } from './codex/neutral-cwd'
 import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
 
@@ -1026,6 +1030,8 @@ class Slot {
   lastChildExit: { at: number; info: ExitInfo } | null = null
   /** Stops the sign-in in progress; the agent is not stopped for being idle while it runs. */
   signInAbort: AbortController | null = null
+  signInId?: string
+  signInCallback?: { portId: string; submit: (callbackUrl: string) => Promise<boolean> }
   /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
   signInChecked: AgentRun | null = null
   signInCheck: Promise<void> | null = null
@@ -1785,6 +1791,21 @@ export class AgentManager {
     this.emit(this.home(h))
   }
 
+  private get installRoot(): string {
+    return this.deps.settings().agentInstall?.location ?? this.deps.adaptersDir
+  }
+
+  private get installRoots(): string[] {
+    return installRoots(this.deps.adaptersDir, this.deps.settings().agentInstall)
+  }
+
+  private async writableRoot(id: HarnessId, root = this.installRoot): Promise<string> {
+    if (root !== this.deps.adaptersDir && !(await ownsInstallRoot(root, id))) {
+      throw new Error(t('agent.installLocationUnavailable'))
+    }
+    return root
+  }
+
   private async runDetect(h: Harness): Promise<void> {
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
@@ -1822,7 +1843,7 @@ export class AgentManager {
             archive: this.archiveToInstall(h),
             env,
             npm: node.npmPath,
-            root: this.deps.adaptersDir,
+            root: this.installRoot,
             agentId: h.def.id,
             isExecutable,
           })
@@ -1834,7 +1855,8 @@ export class AgentManager {
         nodeRuntime: this.deps.nodeRuntime,
         binaryOverride: harnessSettings?.binaryPath ?? null,
         node,
-        adaptersDir: this.deps.adaptersDir,
+        adaptersDir: this.installRoot,
+        installDirs: await readableRoots(this.installRoots, this.deps.adaptersDir, h.def.id),
         sessionRouterPath: this.deps.sessionRouterPath ?? null,
         versions: this.versionChoice(h),
         manifestRule: this.rule(h),
@@ -1855,7 +1877,7 @@ export class AgentManager {
               archive: this.archiveToInstall(h),
               env,
               npm: node.npmPath,
-              root: this.deps.adaptersDir,
+              root: this.installRoot,
               agentId: h.def.id,
               isExecutable,
             })
@@ -2097,7 +2119,11 @@ export class AgentManager {
    */
   userPrograms(): HarnessId[] {
     return [...this.harnesses.values()]
-      .filter((h) => !!h.detection && userProgramFound(h.def, h.detection, this.deps.adaptersDir))
+      .filter(
+        (h) =>
+          !!h.detection &&
+          this.installRoots.every((root) => userProgramFound(h.def, h.detection!, root)),
+      )
       .map((h) => h.def.id)
   }
 
@@ -2233,6 +2259,7 @@ export class AgentManager {
     const changed = [...this.harnesses.values()].filter(
       (h) =>
         previous.locale !== next.locale ||
+        previous.agentInstall?.location !== next.agentInstall?.location ||
         previous.agents[h.def.id]?.binaryPath !== next.agents[h.def.id]?.binaryPath ||
         previous.agents[h.def.id]?.configDir !== next.agents[h.def.id]?.configDir ||
         previous.agents[h.def.id]?.uninstalled !== next.agents[h.def.id]?.uninstalled ||
@@ -2737,6 +2764,10 @@ export class AgentManager {
         this.authRequired(slot.id, { credentialExpired: /\bexpired\b/i.test(error.message) })
         throw agentError(error)
       }
+      if (slot.def.id === 'openclaw') {
+        const detailKey = openclawInitializeDetail(error, slot.runStderr.toString())
+        if (detailKey) throw new Error(t(detailKey, { agent: slot.name }), { cause: error })
+      }
       throw error instanceof AgentRequestError
         ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))
         : error
@@ -3142,6 +3173,7 @@ export class AgentManager {
   private async installPackage(
     slot: Slot,
     request: { version?: string; alongside?: boolean; fallback?: boolean } = {},
+    root = this.installRoot,
   ): Promise<LaunchSpec> {
     const { h } = slot
     if (h.packageInstall && request.version === undefined) {
@@ -3149,7 +3181,7 @@ export class AgentManager {
       const spec = h.detection?.state === 'available' ? h.detection.spec : null
       if (spec) return spec
     }
-    const run = this.installPackageNow(slot, request)
+    const run = this.installPackageNow(slot, request, root)
     h.packageInstall = run
     try {
       return await run
@@ -3161,6 +3193,7 @@ export class AgentManager {
   private async installPackageNow(
     slot: Slot,
     request: { version?: string; alongside?: boolean; fallback?: boolean },
+    root: string,
   ): Promise<LaunchSpec> {
     const { h } = slot
     if (this.stopped) {
@@ -3187,7 +3220,7 @@ export class AgentManager {
     try {
       if (!adapter.npm) throw new Error(t('agent.noNpm'))
       await (this.deps.install ?? installAdapter)({
-        root: this.deps.adaptersDir,
+        root: await this.writableRoot(harnessId, root),
         agentId: harnessId,
         package: adapter.package,
         version,
@@ -3247,6 +3280,7 @@ export class AgentManager {
     const detection = h.detection
     const { launch } = h.def
     if (detection?.state !== 'available') return
+    const root = this.installRoot
     if (detection.release?.dir) {
       this.cleanUpArchives(slot, detection.release.dir)
       return
@@ -3254,22 +3288,24 @@ export class AgentManager {
     if (launch.kind !== 'package') return
     const current = detection.adapter?.current
     if (!current || !detection.spec || slot.launchSpec !== detection.spec) return
-    if (h.cleanedDir === current.dir) return
+    if (path.dirname(path.dirname(current.dir)) !== root || h.cleanedDir === current.dir) return
     if (this.agentsOf(h).some((agent) => this.givenUpRuns(agent))) return
     h.cleanedDir = current.dir
     const harnessId = h.def.id
-    removeStaleInstalls(this.deps.adaptersDir, harnessId, launch.package, current).then(
-      (removed) => {
-        if (removed.length > 0) {
-          this.deps.diagnostics.event(slot.id, 'removed', removed.join(', '))
-        }
-      },
-      (error: unknown) =>
-        this.deps.diagnostics.log(
-          'warn',
-          `${h.def.name}: could not remove older versions: ${(error as Error).message}`,
-        ),
-    )
+    this.writableRoot(harnessId)
+      .then(() => removeStaleInstalls(root, harnessId, launch.package, current))
+      .then(
+        (removed) => {
+          if (removed.length > 0) {
+            this.deps.diagnostics.event(slot.id, 'removed', removed.join(', '))
+          }
+        },
+        (error: unknown) =>
+          this.deps.diagnostics.log(
+            'warn',
+            `${h.def.name}: could not remove older versions: ${(error as Error).message}`,
+          ),
+      )
   }
 
   /**
@@ -3289,11 +3325,12 @@ export class AgentManager {
     if (others || this.agentsOf(h).some((agent) => this.givenUpRuns(agent))) return
     h.cleanedDir = dir
     void (async () => {
-      const keep = (await listArchiveInstalls(this.deps.adaptersDir, h.def.id)).find(
+      const root = await this.writableRoot(h.def.id)
+      const keep = (await listArchiveInstalls(root, h.def.id)).find(
         (install) => install.dir === dir,
       )
       if (!keep) return
-      const removed = await removeStaleArchives(this.deps.adaptersDir, h.def.id, keep)
+      const removed = await removeStaleArchives(root, h.def.id, keep)
       if (removed.length > 0) this.deps.diagnostics.event(slot.id, 'removed', removed.join(', '))
     })().catch((error: unknown) =>
       this.deps.diagnostics.log(
@@ -3333,7 +3370,18 @@ export class AgentManager {
     const program = removeProgram ? this.programUninstall(h) : null
     await this.stopAutoUpdate(h)
     for (const slot of this.agentsOf(h)) await this.stopProcess(slot)
-    await rm(path.join(this.deps.adaptersDir, h.def.id), { recursive: true, force: true })
+    const { id, launch, installs } = h.def
+    for (const root of await readableRoots(this.installRoots, this.deps.adaptersDir, id)) {
+      if (launch.kind === 'package') {
+        for (const install of await listInstalled(root, id, launch.package)) {
+          await removeInstall(install, launch.package)
+        }
+      } else if (launch.kind === 'uvx') {
+        await removeUvxVersion(root, id)
+      } else if (installs?.archive) {
+        for (const install of await listArchiveRecords(root, id)) await removeArchive(install)
+      }
+    }
     // What the stopped processes reported belongs to the install that is gone.
     for (const slot of this.agentsOf(h)) {
       slot.init = null
@@ -3428,6 +3476,7 @@ export class AgentManager {
    * meanwhile waits for the result.
    */
   async reinstall(agentId: AgentId): Promise<void> {
+    const root = this.installRoot
     const { h } = this.slot(agentId)
     const home = this.home(h)
     const agents = this.agentsOf(h)
@@ -3457,7 +3506,12 @@ export class AgentManager {
       // The install a start runs goes, and the same version comes back.
       const detected = h.detection?.state === 'available' ? h.detection.adapter : null
       const removed = detected?.current ?? null
-      if (removed) await removeInstall(removed.dir)
+      if (
+        removed &&
+        path.dirname(path.dirname(removed.dir)) === (await this.writableRoot(h.def.id, root))
+      ) {
+        await removeInstall(removed, launch.package)
+      }
       h.cleanedDir = null
       for (const slot of agents) {
         slot.failures = []
@@ -3472,10 +3526,14 @@ export class AgentManager {
         )
       }
       try {
-        await this.installPackage(home, {
-          version: removed?.version ?? detected?.version,
-          alongside: true,
-        })
+        await this.installPackage(
+          home,
+          {
+            version: removed?.version ?? detected?.version,
+            alongside: true,
+          },
+          root,
+        )
         home.state = 'available'
       } catch (error) {
         if (error instanceof InstallCancelled) {
@@ -4300,6 +4358,7 @@ export class AgentManager {
    * install as it was, to try again at the next read.
    */
   private async autoUpdate(h: Harness): Promise<void> {
+    const root = this.installRoot
     if (this.stopped || h.autoRun || !this.automatic(h)) return
     if (!this.agentsOf(h).some((slot) => this.has(slot.id))) return
     const running = this.ownVersion(h)
@@ -4327,8 +4386,12 @@ export class AgentManager {
     const run = (async () => {
       diagnostics.event(h.def.id, 'auto update', `${running} to ${target.version}`)
       try {
-        await this.installTarget(h, target, abort.signal, (text) =>
-          diagnostics.stderr(h.def.id, text),
+        await this.installTarget(
+          h,
+          target,
+          abort.signal,
+          (text) => diagnostics.stderr(h.def.id, text),
+          root,
         )
         h.moved = this.movedTo(h, running, target.version)
         h.autoNote = null
@@ -4475,10 +4538,11 @@ export class AgentManager {
    * as it was.
    */
   async update(agentId: AgentId): Promise<void> {
+    const root = this.installRoot
     const { h } = this.slot(agentId)
     const { launch } = h.def
     await this.detectAll()
-    if (this.targeted(h)) return this.updateToTarget(h)
+    if (this.targeted(h)) return this.updateToTarget(h, root)
     if (launch.kind !== 'package') {
       throw invalidParams(t('detect.notInstalledByKettu', { agent: h.def.name }))
     }
@@ -4490,7 +4554,7 @@ export class AgentManager {
       h,
       'update',
       command,
-      (signal, onOutput) => this.installUpdate(h, update, signal, onOutput),
+      (signal, onOutput) => this.installUpdate(h, update, signal, onOutput, root),
       (message) => t('agent.updateFailed', { agent: h.def.name, message }),
     )
   }
@@ -4500,7 +4564,7 @@ export class AgentManager {
    * it beside the install that runs, or takes the one already there, as the version before is
    * after a withdrawal. A start after it runs the target; a failure leaves the current one.
    */
-  private async updateToTarget(h: Harness): Promise<void> {
+  private async updateToTarget(h: Harness, root: string): Promise<void> {
     const agent = h.def.name
     const target = this.target(h)
     if (!target || !this.updateOf(h)) throw invalidParams(t('agent.update.none', { agent }))
@@ -4516,7 +4580,7 @@ export class AgentManager {
       'update',
       this.targetCommand(h, target),
       async (signal, onOutput) => {
-        await this.installTarget(h, target, signal, onOutput)
+        await this.installTarget(h, target, signal, onOutput, root)
         await chosen()
       },
       (message) => t('agent.updateFailed', { agent, message }),
@@ -4526,14 +4590,20 @@ export class AgentManager {
   /** Whether Kettu's own install of `version` is on disk already, such as the one kept before. */
   private async hasInstall(h: Harness, version: string): Promise<boolean> {
     const { launch, id } = h.def
-    const root = this.deps.adaptersDir
-    const versions =
-      launch.kind === 'package'
-        ? (await listInstalled(root, id, launch.package)).map((install) => install.version)
-        : launch.kind === 'uvx'
-          ? [h.ran, await readUvxVersion(root, id)]
-          : (await listArchiveInstalls(root, id)).map((install) => install.version)
-    return versions.some((found) => !!found && compareVersions(found, version) === 0)
+    const matches = (found: string | null) => !!found && compareVersions(found, version) === 0
+    if (launch.kind === 'uvx' && matches(h.ran)) return true
+    for (const root of await readableRoots(this.installRoots, this.deps.adaptersDir, id)) {
+      if (launch.kind === 'uvx') {
+        if (matches(await readUvxVersion(root, id))) return true
+      } else {
+        const installs =
+          launch.kind === 'package'
+            ? await listInstalled(root, id, launch.package)
+            : await listArchiveInstalls(root, id)
+        if (installs.some((install) => matches(install.version))) return true
+      }
+    }
+    return false
   }
 
   /** What installing a target runs, as the page shows it. */
@@ -4562,6 +4632,7 @@ export class AgentManager {
     target: TargetRelease,
     signal: AbortSignal,
     onOutput: (text: string) => void,
+    root = this.installRoot,
   ): Promise<void> {
     const { platform, diagnostics } = this.deps
     const { launch } = h.def
@@ -4580,7 +4651,7 @@ export class AgentManager {
         }
         diagnostics.event(harnessId, 'update', `${launch.package}@${target.version}`)
         await (this.deps.install ?? installAdapter)({
-          root: this.deps.adaptersDir,
+          root: await this.writableRoot(harnessId, root),
           agentId: harnessId,
           package: launch.package,
           version: target.version,
@@ -4600,7 +4671,7 @@ export class AgentManager {
         const { entry } = target
         diagnostics.event(harnessId, 'update', `${target.version} from ${entry.url}`)
         const installed = await (this.deps.installArchive ?? installArchive)({
-          root: this.deps.adaptersDir,
+          root: await this.writableRoot(harnessId, root),
           agentId: harnessId,
           version: target.version,
           url: entry.url,
@@ -4617,7 +4688,7 @@ export class AgentManager {
         // One whose program cannot run goes, and the version before it runs on.
         const program = programPath(installed.dir, installed.cmd, platform)
         if (!(await isExecutableFile(program, platform))) {
-          await removeTree(installed.dir)
+          await removeArchive(installed)
           throw new Error(t('agent.binaryInstall.incomplete', { agent }))
         }
         // As on a first install, a file the registry gives no hash for keeps the one measured.
@@ -4646,7 +4717,7 @@ export class AgentManager {
         })
         const problem = programFailure('uvx', result, timeoutMs)
         if (problem) throw new Error(problem)
-        await writeUvxVersion(this.deps.adaptersDir, harnessId, target.version)
+        await writeUvxVersion(await this.writableRoot(harnessId, root), harnessId, target.version)
         break
       }
     }
@@ -4673,6 +4744,7 @@ export class AgentManager {
     update: AgentUpdate,
     signal: AbortSignal,
     onOutput: (text: string) => void,
+    root: string,
   ): Promise<void> {
     const { launch } = h.def
     const adapter = h.detection?.state === 'available' ? h.detection.adapter : null
@@ -4689,7 +4761,7 @@ export class AgentManager {
     const started = Date.now()
     diagnostics.event(harnessId, 'update', `${launch.package}@${version}`)
     const installed = await (this.deps.install ?? installAdapter)({
-      root: this.deps.adaptersDir,
+      root: await this.writableRoot(harnessId, root),
       agentId: harnessId,
       package: launch.package,
       version,
@@ -4718,6 +4790,7 @@ export class AgentManager {
    * SDK then moves to the version that matches, when one is on offer.
    */
   async updateCli(agentId: AgentId): Promise<void> {
+    const root = this.installRoot
     const { h } = this.slot(agentId)
     await this.detectAll()
     const plan = await this.cliUpdatePlan(h)
@@ -4823,7 +4896,7 @@ export class AgentManager {
         settleCliUpdate()
         const update = this.updateOf(h)
         if (update && h.def.cli && !this.stopped && !this.targeted(h)) {
-          await this.installUpdate(h, update, signal, onOutput)
+          await this.installUpdate(h, update, signal, onOutput, root)
         }
       },
       (message) => t('agent.updateFailed', { agent: h.def.name, message }),
@@ -4990,22 +5063,23 @@ export class AgentManager {
    * done or cancelled.
    */
   async install(agentId: AgentId, method?: AgentInstallMethod['id']): Promise<void> {
+    const root = this.installRoot
     const { h } = this.slot(agentId)
     await this.detectAll()
     // The user's program an SDK runs is installed first; one found too old is updated instead.
     const cliMissing = h.detection?.state === 'not-installed' && !h.detection.cli
     if (h.def.cli && h.def.launch.kind === 'package' && cliMissing) {
-      return this.installProgram(h, method)
+      return this.installProgram(h, method, root)
     }
     switch (h.def.launch.kind) {
       case 'package':
         return method && h.def.installs && !h.def.cli
-          ? this.installProgram(h, method)
-          : this.installNow(h)
+          ? this.installProgram(h, method, root)
+          : this.installNow(h, root)
       case 'binary':
-        return this.installProgram(h, method)
+        return this.installProgram(h, method, root)
       case 'uvx':
-        return this.installUvx(h)
+        return this.installUvx(h, root)
       case 'node-script':
         throw invalidParams(t('detect.notInstalledByKettu', { agent: h.def.name }))
     }
@@ -5051,7 +5125,7 @@ export class AgentManager {
       def,
       platform,
       home: os.homedir(),
-      root: this.deps.adaptersDir,
+      root: this.installRoot,
       plans: h.installPlans,
       copy,
       node,
@@ -5094,7 +5168,7 @@ export class AgentManager {
   }
 
   /** Fetches Kettu's copy of a uvx harness into uv's cache and records its version on disk. */
-  private async installUvx(h: Harness): Promise<void> {
+  private async installUvx(h: Harness, root: string): Promise<void> {
     const { launch } = h.def
     const agent = h.def.name
     const harnessId = h.def.id
@@ -5158,7 +5232,7 @@ export class AgentManager {
         })
         const problem = programFailure('uvx', result, timeoutMs)
         if (problem) throw new Error(problem)
-        await writeUvxVersion(this.deps.adaptersDir, harnessId, version)
+        await writeUvxVersion(await this.writableRoot(harnessId, root), harnessId, version)
         await this.detect(h)
         if (h.detection?.state === 'available') return
         throw new Error(h.detection?.detail ?? t('agent.cannotInstall', { agent }))
@@ -5168,7 +5242,7 @@ export class AgentManager {
   }
 
   /** Installs Kettu's copy of a package harness when the user asks, which a start waits for. */
-  private async installNow(h: Harness): Promise<void> {
+  private async installNow(h: Harness, root: string): Promise<void> {
     const home = this.home(h)
     const agentId = home.id
     if (h.installing) {
@@ -5194,7 +5268,7 @@ export class AgentManager {
     this.assertNoInstall(h)
     const run = (async () => {
       try {
-        await this.installPackage(home, { fallback: false })
+        await this.installPackage(home, { fallback: false }, root)
         home.state = 'available'
       } catch (error) {
         if (error instanceof InstallCancelled) {
@@ -5228,6 +5302,7 @@ export class AgentManager {
   private async installProgram(
     h: Harness,
     methodId: AgentInstallMethod['id'] | undefined,
+    root: string,
   ): Promise<void> {
     const installs = h.def.installs
     const agent = h.def.name
@@ -5248,7 +5323,7 @@ export class AgentManager {
     if (!plan.available) {
       throw invalidParams(t('agent.binaryInstall.unavailable', { command: plan.command }))
     }
-    if (plan.id === 'archive') return this.installArchive(h, plan)
+    if (plan.id === 'archive') return this.installArchive(h, plan, root)
     if (plan.manifest) {
       const manifest = plan.manifest
       this.assertNoInstall(h)
@@ -5378,7 +5453,7 @@ export class AgentManager {
   }
 
   /** Downloads the registry's archive for the harness, then detects again so it turns available. */
-  private async installArchive(h: Harness, plan: InstallPlan): Promise<void> {
+  private async installArchive(h: Harness, plan: InstallPlan, root: string): Promise<void> {
     const archive = plan.archive
     if (!archive) throw invalidParams(t('agent.binaryInstall.noArchive', { agent: h.def.name }))
     this.assertNoInstall(h)
@@ -5392,7 +5467,7 @@ export class AgentManager {
       async (signal, onOutput) => {
         diagnostics.event(h.def.id, 'install', plan.command)
         const installed = await (this.deps.installArchive ?? installArchive)({
-          root: this.deps.adaptersDir,
+          root: await this.writableRoot(h.def.id, root),
           agentId: h.def.id,
           version: archive.version,
           url: archive.url,
@@ -10659,8 +10734,7 @@ export class AgentManager {
       platform: this.deps.platform,
       adapterDir:
         launch.kind === 'package'
-          ? (inUse ??
-            (adapter ? path.join(this.deps.adaptersDir, harnessId, adapter.version) : null))
+          ? (inUse ?? (adapter ? path.join(this.installRoot, harnessId, adapter.version) : null))
           : null,
       log: (level, message) => this.deps.diagnostics.log(level, message),
     })
@@ -11533,49 +11607,74 @@ export class AgentManager {
   async authenticate(
     agentId: AgentId,
     methodId: string,
-    client: { device: boolean; openLink(url: string): void },
+    client: {
+      device: boolean
+      portId?: string
+      signInId?: string
+      openLink: SignInClient['openLink']
+    },
   ): Promise<void> {
-    const runtime = await this.ensureReady(agentId)
-    const method = runtime.init.authMethods.find((m) => m.id === methodId)
-    if (!method) {
-      throw invalidParams(
-        t('agent.noSignInMethod', { agent: this.name(agentId), method: methodId }),
-      )
-    }
-    if (method.type === 'env') {
-      throw invalidParams(
-        t('agent.keyInSettings', { method: method.name, agent: this.name(agentId) }),
-      )
-    }
-    if (method.type !== 'agent') {
-      throw invalidParams(t('agent.signInInTerminal', { method: method.name }))
-    }
-    const slot = this.slot(agentId)
+    const slot = this.registeredSlot(agentId)
     if (client.device && !handsOverPage(slot.def, methodId)) {
       throw new HostError('forbidden', t('agent.signInOnComputer', { agent: slot.name }))
     }
+    // The client can cancel while an idle agent is still starting up.
     slot.signInAbort?.abort()
     const abort = new AbortController()
     slot.signInAbort = abort
+    slot.signInId = client.signInId
+    slot.signInCallback = undefined
     const isAntigravity = slot.def.id === 'antigravity'
-    const prevAgyEmail = slot.agyEmail
-    const prevClearedKey = slot.agyClearedIdentityKey
-    if (isAntigravity) {
-      slot.agyStateEpoch++
-      if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
-        slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
-      }
-      slot.agyEmail = null
-    }
+    let runtime: AgentRuntime
+    let previousAgy: Pick<Slot, 'agyEmail' | 'agyClearedIdentityKey'> | undefined
     try {
+      runtime = await this.ensureReady(agentId)
+      abort.signal.throwIfAborted()
+      const method = runtime.init.authMethods.find((m) => m.id === methodId)
+      if (!method) {
+        throw invalidParams(
+          t('agent.noSignInMethod', { agent: this.name(agentId), method: methodId }),
+        )
+      }
+      if (method.type === 'env') {
+        throw invalidParams(
+          t('agent.keyInSettings', { method: method.name, agent: this.name(agentId) }),
+        )
+      }
+      if (method.type !== 'agent') {
+        throw invalidParams(t('agent.signInInTerminal', { method: method.name }))
+      }
+      if (isAntigravity) {
+        previousAgy = { agyEmail: slot.agyEmail, agyClearedIdentityKey: slot.agyClearedIdentityKey }
+        slot.agyStateEpoch++
+        if (!this.ownHome(slot) && !slot.agyClearedIdentityKey) {
+          const key = await this.captureAgyIdentityKey(slot)
+          abort.signal.throwIfAborted()
+          slot.agyClearedIdentityKey = key
+        }
+        slot.agyEmail = null
+      }
       await runtime.connection.authenticate(methodId, {
         openLink: client.openLink,
+        onBrowserCallback: (submit) => {
+          if (
+            slot.def.id === 'codex' &&
+            methodId === 'chat-gpt' &&
+            client.portId &&
+            client.signInId &&
+            slot.signInAbort === abort &&
+            !abort.signal.aborted
+          ) {
+            slot.signInCallback = { portId: client.portId, submit }
+          }
+        },
         signal: abort.signal,
       })
+      abort.signal.throwIfAborted()
     } catch (error) {
-      if (isAntigravity) {
-        slot.agyEmail = prevAgyEmail
-        slot.agyClearedIdentityKey = prevClearedKey
+      if (previousAgy && slot.signInAbort === abort) {
+        slot.agyEmail = previousAgy.agyEmail
+        slot.agyClearedIdentityKey = previousAgy.agyClearedIdentityKey
       }
       if (abort.signal.aborted) {
         throw new HostError('agent_error', t('agent.signInCancelled', { agent: slot.name }))
@@ -11584,6 +11683,8 @@ export class AgentManager {
     } finally {
       if (slot.signInAbort === abort) {
         slot.signInAbort = null
+        slot.signInId = undefined
+        slot.signInCallback = undefined
         this.sessionsChanged(agentId)
       }
     }
@@ -11660,9 +11761,27 @@ export class AgentManager {
     }
   }
 
+  async submitCodexCallback(
+    agentId: AgentId,
+    portId: string,
+    signInId: string,
+    callbackUrl: string,
+  ): Promise<boolean> {
+    const slot = this.slots.get(agentId)
+    if (
+      !slot?.signInCallback ||
+      slot.signInId !== signInId ||
+      slot.signInCallback.portId !== portId ||
+      slot.signInAbort?.signal.aborted
+    )
+      return false
+    return slot.signInCallback.submit(callbackUrl)
+  }
+
   /** Stops the agent's sign-in in progress, whose `authenticate` then rejects. */
-  cancelSignIn(agentId: AgentId): void {
-    this.slots.get(agentId)?.signInAbort?.abort()
+  cancelSignIn(agentId: AgentId, signInId?: string): void {
+    const slot = this.slots.get(agentId)
+    if (slot && slot.signInId === signInId) slot.signInAbort?.abort()
   }
 
   async logout(agentId: AgentId): Promise<void> {
@@ -12038,7 +12157,7 @@ export class AgentManager {
       slot.def,
       this.deps.nodeRuntime,
       override,
-      this.deps.adaptersDir,
+      this.installRoot,
       this.deps.sessionRouterPath ?? null,
       this.versionChoice(slot.h)?.wanted ?? null,
     )
@@ -12670,7 +12789,9 @@ export class AgentManager {
     const folderArgs = this.folderArgs(slot)
     if (folderArgs.length > 0) Object.assign(folderEnv, slot.def.addedEnv)
     // An added agent that signs in only with its key offers none of the agent's own methods.
-    const declared = signsInWithKeyOnly(agentId) ? [] : (init?.authMethods ?? [])
+    // DevEco Code 0.2.6 advertises OpenCode's login. Only run the DevEco CLI's own command.
+    const declared =
+      signsInWithKeyOnly(agentId) || slot.def.id === 'deveco' ? [] : (init?.authMethods ?? [])
     // Mistral Vibe offers its browser sign-in twice, under one name, once the client takes its page.
     const delegates = declared.some((method) => method.id === DELEGATED_SIGN_IN)
     const shown = declared.filter(
@@ -12751,7 +12872,8 @@ export class AgentManager {
           command: formatCommand(
             {
               command: display.command,
-              args: [...login.args],
+              // On Windows an npm shim can resolve to Node followed by its entry script.
+              args: [...this.launchBaseArgs(slot, display), ...login.args],
               env: { ...display.env, ...folderEnv },
             },
             platform,

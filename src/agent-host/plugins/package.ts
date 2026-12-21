@@ -260,6 +260,7 @@ function readIcon(files: readonly PackageFile[]): string | null {
 export function readPackage(
   files: readonly PackageFile[],
   appVersion: PluginAppVersion,
+  preview = false,
 ): PluginPackage {
   const seen = new Set<string>()
   for (const file of files) {
@@ -276,7 +277,7 @@ export function readPackage(
   const manifestFile = files.find((file) => file.path === MANIFEST_FILE)
   if (!manifestFile) throw refusal(t('plugins.noManifest'))
   if (manifestFile.data.length > MANIFEST_BYTES) throw refusal(t('plugins.notJson'))
-  const manifest = parseManifest(manifestFile.data.toString('utf8'), appVersion)
+  const manifest = parseManifest(manifestFile.data.toString('utf8'), appVersion, preview)
   const warnings = [...manifest.warnings]
   const kettu = manifest.kettu
   if (kettu?.script && !files.some((file) => file.path === kettu.script)) {
@@ -343,7 +344,9 @@ export function readPackage(
     (kettu?.native !== null && kettu?.native !== false && kettu?.native !== undefined)
   const category = kettu?.category ?? manifest.category
   const tags = kettu?.tags ?? []
+  if (manifest.platform && native) throw refusal('Platform 2 packages cannot include native code')
   const contents: PluginContents = {
+    ...(manifest.platform ? { platform: manifest.platform } : {}),
     name: manifest.name,
     title: manifest.displayName ?? manifest.name,
     description: oneLine(manifest.description, 2_000),

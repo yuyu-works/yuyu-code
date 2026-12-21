@@ -4,8 +4,9 @@
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView, UserContent } from '@shared/thread'
 import { host } from '@renderer/lib/host'
+import { followMessage } from '@renderer/stores/sent-messages'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { showSending, useThreadsStore } from '@renderer/stores/threads'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { fileNoteMessage, type FilePassage } from './file-quote'
 import { quoteInComposer, type MentionMiss } from './mention-lines'
 
@@ -98,18 +99,15 @@ export async function sendFileSelectionNote({
   }
   const text = fileNoteMessage(path, passage, trimmed)
   const content: UserContent[] = [{ type: 'text', text }]
-  const unshow = optimistic ? showSending(sessionId, content) : null
+  const message = followMessage(sessionId, content, { shown: optimistic })
   try {
     const { itemId } = await host('sessions.queue', { sessionId, content })
-    if (itemId) {
-      unshow?.()
-      return { outcome: 'queued', itemId, text }
-    }
-    return { outcome: 'sent', itemId: null, text }
+    message.answered(Boolean(itemId))
+    if (itemId) return { outcome: 'queued', itemId, text }
   } catch (error) {
-    unshow?.({ restoreSuggestion: true })
-    throw error
+    if (message.failed(error)) throw error
   }
+  return { outcome: 'sent', itemId: null, text }
 }
 
 /** Inserts the quoted file selection (plus any draft note) into the session's composer. */

@@ -3,7 +3,8 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Twelve built-in characters, monograms and uploaded photos.
+/// Twelve built-in characters in a set (geometric monsters, which can wear an outfit, or plush
+/// blobs), monograms and uploaded photos.
 struct BotAvatarPickerSheet: View {
   enum Mode: String, CaseIterable {
     case animal
@@ -12,7 +13,7 @@ struct BotAvatarPickerSheet: View {
 
     var title: Text {
       switch self {
-      case .animal: Text("Monsters", tableName: "Yuyu")
+      case .animal: Text("Characters", tableName: "Yuyu")
       case .monogram: Text("Letters")
       case .photo: Text("Photo")
       }
@@ -30,6 +31,11 @@ struct BotAvatarPickerSheet: View {
   @State private var mode: Mode
   @State private var preset: BotAvatarPreset
   @State private var palette: BotAvatarPalette
+  /// The set and outfit as stored, ids only a newer app draws included, so Done keeps them.
+  @State private var set: String
+  @State private var outfit: String
+  /// The outfit put away while trying the plush set, which wears none.
+  @State private var worn: String?
   @State private var monogramText: String
   @State private var selectedPhotoItem: PhotosPickerItem?
   @State private var photoPickerPresented = false
@@ -49,8 +55,15 @@ struct BotAvatarPickerSheet: View {
     self.host = host
     self.botId = botId
     self.onPicked = onPicked
+    var look = (set: BotAvatarSet.geo.rawValue, outfit: BotAvatarOutfit.none.rawValue)
+    if case .preset(_, _, let set, let outfit) = initialAvatar {
+      look = (set ?? look.set, outfit ?? look.outfit)
+    }
+    _set = State(initialValue: look.set)
+    _outfit = State(initialValue: look.outfit)
+    _worn = State(initialValue: look.outfit)
     switch initialAvatar {
-    case .preset(let p, let pal):
+    case .preset(let p, let pal, _, _):
       _mode = State(initialValue: .animal)
       _preset = State(initialValue: p.resolvedAnimal)
       _palette = State(initialValue: pal)
@@ -71,7 +84,7 @@ struct BotAvatarPickerSheet: View {
   private var previewAvatar: BotAvatar {
     switch mode {
     case .animal:
-      .preset(preset: preset, palette: palette)
+      .preset(preset: preset, palette: palette, set: set, outfit: outfit)
     case .monogram:
       .monogram(
         text: monogramText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "B" : monogramText,
@@ -111,7 +124,9 @@ struct BotAvatarPickerSheet: View {
 
           switch mode {
           case .animal:
+            setPicker
             animalGrid
+            outfitPicker
           case .monogram:
             monogramEditor
           case .photo:
@@ -146,6 +161,7 @@ struct BotAvatarPickerSheet: View {
   private var palettePicker: some View {
     HStack(spacing: 12) {
       ForEach(BotAvatarPalette.allCases, id: \.self) { pal in
+        let selected = pal == palette
         Button {
           palette = pal
         } label: {
@@ -153,24 +169,112 @@ struct BotAvatarPickerSheet: View {
             .fill(pal.swatchColor)
             .frame(width: 28, height: 28)
             .overlay {
-              if pal == palette {
+              if selected {
                 Circle().strokeBorder(.white, lineWidth: 2).padding(2)
               }
             }
             .overlay {
-              if pal == palette {
+              if selected {
                 Circle().strokeBorder(pal.swatchColor, lineWidth: 1.5).padding(-2)
               }
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: pal.displayLabel))
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
     .padding(.horizontal, 16)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(Text(verbatim: lookLabel(BotAvatarPalette.groupLabelKey)))
+  }
+
+  /// What Done saves draws in; an id only a newer app draws shows as a geometric monster.
+  private var shown: BotAvatar { .preset(preset: preset, palette: palette, set: set, outfit: outfit) }
+
+  /// Plush blobs wear nothing, so trying them puts the outfit away, and back with the monsters it
+  /// goes on again.
+  private func choose(_ next: BotAvatarSet) {
+    if next == .blob {
+      worn = outfit
+      outfit = BotAvatarOutfit.none.rawValue
+    } else {
+      outfit = worn ?? BotAvatarOutfit.none.rawValue
+    }
+    set = next.rawValue
+  }
+
+  private func lookLabel(_ key: String) -> String {
+    ShownLanguage.resources(of: .main).localizedString(forKey: key, value: nil, table: "Yuyu")
+  }
+
+  private func sectionTitle(_ key: String) -> some View {
+    Text(verbatim: lookLabel(key))
+      .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink2)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 20)
+  }
+
+  private var setPicker: some View {
+    VStack(spacing: 8) {
+      sectionTitle(BotAvatarSet.groupLabelKey)
+      Picker(
+        lookLabel(BotAvatarSet.groupLabelKey),
+        selection: Binding(get: { shown.drawnSet }, set: { choose($0) })
+      ) {
+        ForEach(BotAvatarSet.allCases, id: \.self) { item in
+          Text(verbatim: lookLabel(item.labelKey)).tag(item)
+        }
+      }
+      .pickerStyle(.segmented)
+      .padding(.horizontal, 16)
+    }
+  }
+
+  private var outfitPicker: some View {
+    VStack(spacing: 8) {
+      sectionTitle(BotAvatarOutfit.groupLabelKey)
+      if shown.drawnSet == .geo {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            ForEach(BotAvatarOutfit.allCases, id: \.self) { item in
+              outfitChip(item, selected: item == shown.drawnOutfit)
+            }
+          }
+          .padding(.horizontal, 16)
+        }
+      } else {
+        Text(verbatim: lookLabel("bot.avatar.noOutfit"))
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 20)
+      }
+    }
+  }
+
+  private func outfitChip(_ item: BotAvatarOutfit, selected: Bool) -> some View {
+    Button {
+      outfit = item.rawValue
+    } label: {
+      Text(verbatim: lookLabel(item.labelKey))
+        .font(Typography.scaled(13, selected ? .semibold : .regular, relativeTo: .footnote))
+        .foregroundStyle(selected ? Palette.primaryInk : Palette.ink2)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(selected ? Palette.controlTint : Palette.card, in: Capsule())
+        .overlay {
+          Capsule().strokeBorder(selected ? Palette.control : Palette.line, lineWidth: selected ? 1.5 : 0.5)
+        }
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private var animalGrid: some View {
     let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
+    let drawn = shown.drawnSet
     return LazyVGrid(columns: columns, spacing: 14) {
       ForEach(BotAvatarPreset.allPresets, id: \.rawValue) { item in
         let selected = item == preset
@@ -179,7 +283,7 @@ struct BotAvatarPickerSheet: View {
         } label: {
           VStack(spacing: 5) {
             BotAvatarView(
-              avatar: .preset(preset: item, palette: palette),
+              avatar: .preset(preset: item, palette: palette, set: set, outfit: outfit),
               size: 56,
               ground: Palette.app,
               quiet: true
@@ -190,7 +294,7 @@ struct BotAvatarPickerSheet: View {
                   .strokeBorder(Palette.control, lineWidth: 2.2)
               }
             }
-            Text(verbatim: item.displayLabel)
+            Text(verbatim: item.displayLabel(in: drawn))
               .font(Typography.scaled(11.5, selected ? .semibold : .regular, relativeTo: .caption2))
               .foregroundStyle(selected ? Palette.primaryInk : Palette.ink2)
               .lineLimit(1)
@@ -198,6 +302,7 @@ struct BotAvatarPickerSheet: View {
           }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
     .padding(.horizontal, 16)

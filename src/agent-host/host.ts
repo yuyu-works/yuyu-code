@@ -388,12 +388,15 @@ import { folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
+import { PluginPermissionPrompts } from './plugin-runtime/permission-prompts'
 import { PluginHostClient } from './plugin-runtime/client'
 import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
+import { PluginMedia } from './plugin-runtime/media'
+import { MediaParser } from './plugin-runtime/media-parser'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
@@ -490,6 +493,14 @@ import { WorktreeManager } from './worktrees/manager'
 import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
+import { ComputerLive, denyWindow } from './computer/live'
+import { windowCapture, windowInput, windowVisibility } from './computer/window'
+import type {
+  ComputerLiveBinding,
+  ComputerLiveGate,
+  FromComputerLive,
+} from '@shared/remote/computer-live-port'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
@@ -672,6 +683,7 @@ const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
   'claude-code',
   'codex',
   'opencode',
+  'deveco',
   'kilo',
   'qwen',
   'kiro',
@@ -905,6 +917,7 @@ export class AgentHost {
   private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
+  private readonly computerLive: ComputerLive | null
   /** Routes `computer_*` calls locally or across HostBridge when targeting a paired host. */
   private readonly computerRouter: ComputerToolsRouter
   private localComputerHold: ComputerHold | null = null
@@ -1189,6 +1202,25 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  readonly mediaParser = new MediaParser((message) => this.options.send(message))
+  /** Private host adapter for trusted page actions. No general-purpose port or script method. */
+  readonly pluginMedia = new PluginMedia({
+    device: (portId) =>
+      this.options.isDesktopApp && this.hub.isInteractivePort(portId)
+        ? (this.hub.deviceOf(portId)?.id ?? null)
+        : undefined,
+    generation: (id) => (this.pluginScripts.syncing ? null : this.pluginHost.mediaGeneration(id)),
+    parse: (bytes, signal) => this.mediaParser.parse(bytes, signal),
+  })
+
+  async requestMediaAccess(pluginId: string): Promise<boolean> {
+    return (
+      this.options.isDesktopApp === true &&
+      !this.pluginScripts.syncing &&
+      this.pluginHost.requestMediaAccess(pluginId)
+    )
+  }
+
   /** User-confirmed project additions requested by plugins via `projects.add`. */
   private readonly pluginProjectAdds = new PluginProjectAddService({
     platform: () => this.options.platform,
@@ -1208,8 +1240,15 @@ export class AgentHost {
   private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
+  /** Optional plugin access can be granted only by a window on this host. */
+  private readonly pluginPermissionPrompts = new PluginPermissionPrompts({
+    owner: (id, permission) => this.plugins.optionalPermissionInfo(id, permission),
+    windows: () => this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id)),
+    send: (ports, event) => this.hub.send(ports, event),
+  })
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
   private readonly pluginHost = new PluginHostClient({
+    askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
       locale: () => this.settings.locale,
@@ -1303,14 +1342,18 @@ export class AgentHost {
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
+          this.pluginMedia.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
+          this.pluginPermissionPrompts.cancel(st.id)
         }
       }
       for (const id of dropped) {
         if (active.has(id)) continue
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
+        this.pluginMedia.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
+        this.pluginPermissionPrompts.cancel(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -1432,7 +1475,7 @@ export class AgentHost {
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
       ...(options.probeNode ? { probe: options.probeNode } : {}),
     })
-    const catalog = buildCatalog(options.fakeAgentPath)
+    const catalog = buildCatalog(options.fakeAgentPath, platform)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
     this.env.setOwnRelayUrls(
@@ -2032,7 +2075,10 @@ export class AgentHost {
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
     this.providerLibrary = new ProviderLibrary({
       userDataPath: options.userDataPath,
-      saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
+      saveSecretKey: (providerId, apiKey, removeProvider) =>
+        this.askProviderKey(providerId, removeProvider ? { removeProvider } : apiKey),
+      saveHeldQueries: (providerId, heldQueries) =>
+        this.askProviderKey(providerId, { heldQueries }),
       fetch: net,
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
@@ -2469,7 +2515,7 @@ export class AgentHost {
         remove: (pluginId, keep) => this.workflowLibrary.removePlugin(pluginId, keep),
         changed: () => this.workflowLibrary.pluginChanged(),
       },
-      kettu: (id) => this.marketCommunity.download(id, 'agent-plugin'),
+      kettu: (id, version) => this.marketCommunity.download(id, 'agent-plugin', version),
       listing: (id) => this.marketCommunity.listing(id),
       count: (id, version, reason) => void this.marketCommunity.count(id, version, reason),
       scriptState: (pluginId) =>
@@ -2529,11 +2575,31 @@ export class AgentHost {
       createLocalSession: (params) => this.sessions.create(params),
       log,
     })
+    const helper =
+      computer &&
+      path.resolve(path.dirname(computer.driverPath), '..', 'computer-window', 'computer-window')
+    this.computerLive =
+      helper && this.computer
+        ? new ComputerLive(this.computer, {
+            capture: windowCapture(helper),
+            input: windowInput(helper),
+            visibility: windowVisibility(helper),
+            assertWritable: (id) => this.sessions.assertUserWritable(id),
+          })
+        : null
     this.computerRouter = new ComputerToolsRouter({
       local: this.computer,
       enabled: () => this.settings.computerUse.enabled,
       resolveHost: (hostRef) => this.dispatcher.resolveHost(hostRef),
-      bridge: (call) => this.hostBridgeCall(call),
+      bridge: (call) => {
+        if (call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call') {
+          this.computer?.setLiveSurface(
+            call.caller.sourceSessionId,
+            call.kind === 'computer_call' ? 'remote_target' : 'screen_only',
+          )
+        }
+        return this.hostBridgeCall(call)
+      },
       localHostName: () => this.localHostName(),
       turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -2541,7 +2607,13 @@ export class AgentHost {
         id: this.sessions.sessionAgent(sessionId) ?? '',
         name: this.sessions.agentName(sessionId),
       }),
-      using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
+      using: (sessionId, view) => {
+        this.computer?.setLiveSurface(
+          sessionId,
+          view?.remoteHost ? 'remote_target' : view?.surface === 'screen' ? 'screen_only' : null,
+        )
+        this.sessions.computerUsing(sessionId, view)
+      },
       stopped: (sessionId) => this.sessions.computerStopped(sessionId),
       held: (hold) => {
         this.remoteComputerHold = hold
@@ -3479,6 +3551,7 @@ export class AgentHost {
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
               : this.agents.toolListing(agentId)
+          if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
             listing,
@@ -5219,6 +5292,7 @@ export class AgentHost {
               lastTurn.limit?.resetsAt == null &&
               lastTurn.continuesAt === undefined &&
               notice.limit.resetsAt !== null)) &&
+          !lastTurn.rateLimited &&
           !isNonLimitTurnError(lastTurn.error) &&
           limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
         if (applies) {
@@ -5364,6 +5438,36 @@ export class AgentHost {
     return { any: ports.length > 0, local, devices: [...new Set(devices)] }
   }
 
+  connectComputerLive(
+    binding: ComputerLiveBinding,
+    port: PortChannel<FromComputerLive>,
+    gate: ComputerLiveGate,
+  ): void {
+    if (!this.computerLive || this.options.platform !== 'darwin') {
+      gate.close()
+      return denyWindow(port, 'capture_unsupported')
+    }
+    const { deviceId, sessionId, livePortId } = binding
+    const turn = this.sessions.runningTurn(sessionId)
+    if (!turn) {
+      gate.close()
+      return denyWindow(port, 'idle')
+    }
+    const current = (): boolean => {
+      if (this.sessions.runningTurn(sessionId) !== turn || this.sessions.computerRefusal(sessionId))
+        return false
+      return this.sessions.showing(sessionId).some((portId) => {
+        const device = this.hub.deviceOf(portId)
+        return device?.id === deviceId && device.livePortId === livePortId
+      })
+    }
+    this.computerLive.connect(sessionId, port, current, gate)
+  }
+
+  revokeComputerLive(reason: ComputerLiveReason): void {
+    this.computerLive?.revoke(reason)
+  }
+
   private sendToRetainers(projectPath: string, event: HostEvent): void {
     this.hub.send(this.gitRetains.ports(pathKey(projectPath, this.options.platform)), event)
   }
@@ -5443,6 +5547,8 @@ export class AgentHost {
     this.runtimeRequests.portClosed(portId)
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
+    this.pluginPermissionPrompts.portClosed(portId)
+    this.pluginMedia.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
@@ -5468,6 +5574,10 @@ export class AgentHost {
     const previous = this.settings
     const previousHostName = this.localHostName()
     this.settings = next
+    // Revoke access before any unrelated asynchronous settings work.
+    if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
+      this.computer?.settingsChanged()
+    }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
     }
@@ -5508,12 +5618,9 @@ export class AgentHost {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
     }
     this.usage.setFromComputer(next.usage.fromComputer)
-    if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
-      this.computer?.settingsChanged()
-      if (previous.computerUse.enabled !== next.computerUse.enabled) {
-        void this.artifactService.notifyBuiltinConfigChanged()
-        void this.ownSkillsChanged()
-      }
+    if (previous.computerUse.enabled !== next.computerUse.enabled) {
+      void this.artifactService.notifyBuiltinConfigChanged()
+      void this.ownSkillsChanged()
     }
     const prevFolders = configFolders(this.catalog, previous)
     const nextFolders = configFolders(this.catalog, next)
@@ -5702,6 +5809,7 @@ export class AgentHost {
   setAccount(accountId: string | null): void {
     void this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
+    this.pluginMedia.clear()
     this.accountId = accountId
     this.syncWebhookRoute()
     void this.bots.refreshViews().catch((error: unknown) => {
@@ -7070,6 +7178,7 @@ export class AgentHost {
     channelSecrets?: unknown,
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
+    providerQueries?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     if (providerKeys !== undefined) {
@@ -7081,9 +7190,9 @@ export class AgentHost {
               ),
             )
           : {}
-      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
+      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true, providerQueries)
     } else {
-      this.providerLibrary.setSecretKeys({}, false)
+      this.providerLibrary.setSecretKeys({}, false, providerQueries)
     }
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
@@ -7612,6 +7721,7 @@ export class AgentHost {
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
       if (!currentEnabled.has(prevId)) {
+        this.pluginMedia.clear(prevId)
         this.options.send({ type: 'host:plugin-tunnels-close', pluginId: prevId })
       }
     }
@@ -7711,6 +7821,7 @@ export class AgentHost {
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
     this.pluginFiles.clear(pluginId)
+    this.pluginMedia.clear(pluginId)
     this.pluginHost.clearLogs(pluginId)
     this.options.send({ type: 'host:plugin-tunnels-close', pluginId })
     await this.memory
@@ -7796,8 +7907,11 @@ export class AgentHost {
     resolve(error)
   }
 
-  /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
-  private async askProviderKey(providerId: string, value: string | null): Promise<void> {
+  /** The desktop or daemon owns the provider key store. */
+  private async askProviderKey(
+    providerId: string,
+    value: Extract<HostToMain, { type: 'host:provider-key' }>['value'],
+  ): Promise<void> {
     const callId = this.nextProviderKeyCall++
     const error = await new Promise<string | null>((resolve) => {
       this.providerKeyCalls.set(callId, resolve)
@@ -9496,11 +9610,14 @@ export class AgentHost {
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
+      this.pluginMedia.clear()
       this.pluginProjectAdds.dispose()
+      this.pluginPermissionPrompts.cancel()
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       if (reopenItems.length > 0) {
         await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
       }
+      this.computerLive?.revoke('host_offline')
       this.fileAccessTools.shutdown()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
@@ -9706,13 +9823,23 @@ export class AgentHost {
         return agents.userPrograms()
       },
       'agents.environment': () => this.env.info(),
-      'agents.authenticate': ({ agentId, methodId }, ctx) =>
+      'agents.authenticate': ({ agentId, methodId, signInId }, ctx) =>
         agents.authenticate(agentId, methodId, {
           device: ctx.device !== null,
-          openLink: (url) =>
-            this.hub.send([ctx.portId], { type: 'agents.signInLink', agentId, url }),
+          portId: ctx.portId,
+          signInId,
+          openLink: (url, deviceCode) =>
+            this.hub.send([ctx.portId], {
+              type: 'agents.signInLink',
+              agentId,
+              url,
+              signInId,
+              deviceCode,
+            }),
         }),
-      'agents.cancelSignIn': ({ agentId }) => agents.cancelSignIn(agentId),
+      'agents.cancelSignIn': ({ agentId, signInId }) => agents.cancelSignIn(agentId, signInId),
+      'agents.submitCodexCallback': ({ agentId, signInId, callbackUrl }, ctx) =>
+        agents.submitCodexCallback(agentId, ctx.portId, signInId, callbackUrl),
       'agents.startAgyLogin': ({ agentId }) => agents.startAntigravityLogin(agentId),
       'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
       'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
@@ -11000,7 +11127,7 @@ export class AgentHost {
           ),
         ),
       'plugins.list': async () => ({ plugins: await this.plugins.list() }),
-      'plugins.inspect': ({ source }) => this.plugins.inspect(source),
+      'plugins.inspect': ({ source, platform }) => this.plugins.inspect(source, platform === 2),
       'plugins.install': async ({ token }) => {
         const plugin = await this.plugins.install(token)
         await this.pluginScripts.whenReady()
@@ -11038,8 +11165,8 @@ export class AgentHost {
         await this.pluginScripts.whenReady()
         return { plugins }
       },
-      'plugins.applyUpdate': async ({ pluginId }) => {
-        const plugin = await this.plugins.applyUpdate(pluginId)
+      'plugins.applyUpdate': async ({ pluginId, updateToken }) => {
+        const plugin = await this.plugins.applyUpdate(pluginId, updateToken)
         await this.pluginScripts.whenReady()
         return plugin
       },
@@ -11079,6 +11206,8 @@ export class AgentHost {
         this.pluginHost.clearLogs(pluginId)
       },
       'plugins.pendingProjectAdds': () => ({ asks: this.pluginProjectAdds.pendingAsks() }),
+      'plugins.answerPermission': ({ requestId, allow }, { portId }) =>
+        this.pluginPermissionPrompts.answer(requestId, allow, portId),
       'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>
         this.pluginProjectAdds.answer(requestId, allow, portId),
       'commands.list': async () => ({ commands: await this.commands.list() }),

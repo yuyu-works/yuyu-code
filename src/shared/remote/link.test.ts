@@ -210,6 +210,7 @@ describe('HostLink stop lifecycle (#5987)', () => {
         handshakeMs: 1,
         onMessage: () => {},
         onBytes: () => {},
+        onPart: () => {},
         closed: new Promise<void>(() => {}),
         send: async () => {},
         sendBytes: async () => {},

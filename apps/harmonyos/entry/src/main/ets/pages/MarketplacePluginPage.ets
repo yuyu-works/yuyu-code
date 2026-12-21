@@ -1,0 +1,952 @@
+// Installed Plugin management page:
+// Hero + Turned on switch, Held update approval banner, D4 Commands & Roles section,
+// What it adds, Plugin settings (boolean / select / secret / text), Permissions, Details, and Uninstall.
+
+import {
+  formatMemoryLayerList,
+  listPluginPermissions,
+  pickMemoryBackendText,
+  pickPluginText,
+  pluginSettingDescription,
+  pluginSettingOptionTitle,
+  pluginSettingTitle,
+} from '@yuyu/kit';
+import type {
+  InstalledYuyuPlugin,
+  MemoryLayer,
+  PluginItem,
+  PluginMemoryBackendDecl,
+  PluginPermission,
+  PluginServer,
+  PluginSetting,
+  PluginSettingOption,
+} from '@yuyu/kit';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { MarketItemTile, MarketStatusPill, MarketWarnTag } from '../components/MarketplaceTiles';
+import { TurnDots } from '../components/TurnDots';
+import type { AppStore } from '../state/AppStore';
+import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
+import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
+import type { YuyuStrings } from '../theme/Strings';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+
+function setDraftMap(src: Record<string, string>, key: string, val: string): Record<string, string> {
+  const next: Record<string, string> = {};
+  const keys = Object.keys(src);
+  for (let i = 0; i < keys.length; i++) {
+    next[keys[i]] = src[keys[i]];
+  }
+  next[key] = val;
+  return next;
+}
+
+@Component
+export struct MarketplacePluginPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @ObjectLink store: AppStore;
+  @Prop hostId: string = '';
+  @Prop hostName: string = '';
+  @Prop pluginId: string = '';
+  @Prop palette: ThemePalette = DARK_PALETTE;
+  @Prop strings: YuyuStrings;
+  @Prop textSizeIndex: number = 2;
+  onBack: () => void = () => {};
+  onChanged: () => void = () => {};
+  onOpenHostMemory: (hostId: string) => void = () => {};
+
+  @State private loading: boolean = true;
+  @State private busyAction: boolean = false;
+  @State private confirmUninstall: boolean = false;
+  @State private secretDrafts: Record<string, string> = {};
+  @State private textDrafts: Record<string, string> = {};
+
+  aboutToAppear(): void {
+    void this.loadPlugin();
+  }
+
+  private ms(): MarketplaceStrings {
+    return marketplaceStrings(this.strings.language);
+  }
+
+  private async loadPlugin(): Promise<void> {
+    this.loading = true;
+    try {
+      await this.store.refreshHostPlugins(this.hostId);
+    } catch {
+      // Ignore refresh error on older hosts.
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private currentPlugin(): InstalledYuyuPlugin | null {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const list = this.store.hostPluginsByHost[this.hostId] ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.pluginId) return list[i];
+    }
+    return null;
+  }
+
+  private pluginTitle(p: InstalledYuyuPlugin): string {
+    return pickPluginText(p.contents.titles, p.contents.title || p.contents.name, this.strings.language);
+  }
+
+  private pluginDesc(p: InstalledYuyuPlugin): string {
+    return pickPluginText(p.contents.descriptions, p.contents.description, this.strings.language);
+  }
+
+  private formatLayers(layers: ReadonlyArray<MemoryLayer>): string {
+    const ms = this.ms();
+    return formatMemoryLayerList(
+      layers,
+      ms.memoryLayerGlobal,
+      ms.memoryLayerProject,
+      ms.memoryLayerBot,
+      this.strings.language,
+    );
+  }
+
+  private memoryBackendSummary(mb: PluginMemoryBackendDecl): string {
+    const title = pickMemoryBackendText(mb.title, mb.id, this.strings.language);
+    return this.ms().pluginWhereMemoryProviderNote
+      .replace('{title}', title)
+      .replace('{layers}', this.formatLayers(mb.layers));
+  }
+
+  private uninstallMemoryGuardText(): string {
+    const p = this.currentPlugin();
+    if (p === null || p.activeMemoryLayers === undefined || p.activeMemoryLayers.length === 0) {
+      return '';
+    }
+    return this.ms().pluginUninstallMemoryGuard.replace('{layers}', this.formatLayers(p.activeMemoryLayers));
+  }
+
+  private statusLabel(p: InstalledYuyuPlugin): string {
+    const ms = this.ms();
+    if (!p.enabled) return ms.installedStatusOff;
+    if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
+      return ms.installedStatusError;
+    }
+    if (p.held !== undefined) return ms.installedStatusUpdateAvailable;
+    if (p.scriptState === 'active') return ms.installedStatusRunning;
+    return ms.installedStatusReady;
+  }
+
+  private statusFg(p: InstalledYuyuPlugin): string {
+    if (!p.enabled) return this.palette.ink3;
+    if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
+      return this.palette.danger;
+    }
+    if (p.held !== undefined) return this.palette.control;
+    return this.palette.success;
+  }
+
+  private statusBg(p: InstalledYuyuPlugin): string {
+    if (!p.enabled) return this.palette.subtle;
+    if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
+      return this.palette.dangerTint;
+    }
+    if (p.held !== undefined) return this.palette.controlTint;
+    return this.palette.successTint;
+  }
+
+  private permRiskColor(perm: PluginPermission): string {
+    if (perm.risk === 'high') return this.palette.dangerStrong;
+    if (perm.risk === 'caution') return this.palette.att;
+    return this.palette.ink2;
+  }
+
+  private async runToggle(p: InstalledYuyuPlugin, isOn: boolean): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.setHostPluginEnabled(this.hostId, p.id, isOn);
+      this.onChanged();
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async runApproveUpdate(p: InstalledYuyuPlugin): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.applyHostPluginUpdate(this.hostId, p.id);
+      this.onChanged();
+      this.store.showToast(this.ms().installedUpdatedToast);
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async runDeclineUpdate(p: InstalledYuyuPlugin): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.declineHostPluginUpdate(this.hostId, p.id);
+      this.onChanged();
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async runReload(p: InstalledYuyuPlugin): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.reloadHostPlugin(this.hostId, p.id);
+      this.onChanged();
+      this.store.showToast(hostAdminStrings(this.strings.language).done);
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async runCheckUpdates(): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    const beforeVer = this.currentPlugin()?.contents.version ?? '';
+    try {
+      await this.store.checkHostPluginUpdates(this.hostId);
+      this.onChanged();
+      const after = this.currentPlugin();
+      const heldVer = after?.held?.version ?? '';
+      const afterVer = after?.contents.version ?? '';
+      if (heldVer.length > 0) {
+        this.store.showToast(
+          this.ms().installedUpdateFoundToast.replace('{version}', heldVer),
+          '',
+          undefined,
+          'sparkles',
+        );
+      } else if (afterVer.length > 0 && beforeVer.length > 0 && afterVer !== beforeVer) {
+        this.store.showToast(this.ms().installedUpdatedToast, '', undefined, 'check');
+      } else {
+        this.store.showToast(this.ms().installedUpToDateToast, '', undefined, 'check');
+      }
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async runRollBack(p: InstalledYuyuPlugin): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.rollBackHostPlugin(this.hostId, p.id);
+      this.onChanged();
+      this.store.showToast(hostAdminStrings(this.strings.language).done);
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  private async runUninstall(p: InstalledYuyuPlugin): Promise<void> {
+    if (this.busyAction) return;
+    this.busyAction = true;
+    try {
+      await this.store.uninstallHostPlugin(this.hostId, p.id);
+      this.confirmUninstall = false;
+      this.onChanged();
+      this.onBack();
+    } catch (err) {
+      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } finally {
+      this.busyAction = false;
+    }
+  }
+
+  @Builder
+  private OverflowMenu() {
+    Menu() {
+      MenuItem({ content: this.ms().pluginCheckUpdates })
+        .onClick((): void => {
+          void this.runCheckUpdates();
+        });
+      if (this.currentPlugin() !== null) {
+        MenuItem({ content: this.ms().pluginReload })
+          .onClick((): void => {
+            const p = this.currentPlugin();
+            if (p !== null) void this.runReload(p);
+          });
+      }
+      if (this.currentPlugin() !== null && (this.currentPlugin()?.previousVersion ?? '').length > 0) {
+        MenuItem({ content: this.ms().pluginRollBack })
+          .onClick((): void => {
+            const p = this.currentPlugin();
+            if (p !== null) void this.runRollBack(p);
+          });
+      }
+    }
+  }
+
+  @Builder
+  private SettingControl(p: InstalledYuyuPlugin, setting: PluginSetting) {
+    Column({ space: 6 }) {
+      if (setting.type === 'boolean') {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(pluginSettingTitle(setting, this.strings.language))
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            if (pluginSettingDescription(setting, this.strings.language) !== null) {
+              Text(pluginSettingDescription(setting, this.strings.language)!)
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+
+          Toggle({
+            type: ToggleType.Switch,
+            isOn: p.values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
+          })
+            .selectedColor(this.palette.switchOn)
+            .onChange((isOn: boolean): void => {
+              void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, isOn);
+            });
+        }
+        .width('100%');
+      } else if (setting.type === 'select' && setting.options !== undefined) {
+        Text(pluginSettingTitle(setting, this.strings.language))
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        if (pluginSettingDescription(setting, this.strings.language) !== null) {
+          Text(pluginSettingDescription(setting, this.strings.language)!)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.ink3);
+        }
+        Scroll() {
+          Row({ space: 8 }) {
+            ForEach(setting.options, (opt: PluginSettingOption) => {
+              Button(pluginSettingOptionTitle(opt, this.strings.language))
+                .type(ButtonType.Capsule)
+                .height(30)
+                .padding({ left: 12, right: 12 })
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor((p.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
+                  ? '#FFFFFF' : this.palette.ink2)
+                .backgroundColor((p.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
+                  ? this.palette.control : this.palette.subtle)
+                .onClick((): void => {
+                  void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, opt.value);
+                });
+            }, (opt: PluginSettingOption): string => opt.value);
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%');
+      } else if (setting.type === 'secret') {
+        Row({ space: 8 }) {
+          Text(pluginSettingTitle(setting, this.strings.language))
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          if (p.secretsSet.includes(setting.key)) {
+            Text(hostAdminStrings(this.strings.language).pluginsSecretSet)
+              .fontSize(scaledFont(11.5, this.textSizeIndex))
+              .fontColor(this.palette.success);
+          }
+        }
+        .width('100%');
+        if (pluginSettingDescription(setting, this.strings.language) !== null) {
+          Text(pluginSettingDescription(setting, this.strings.language)!)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.ink3);
+        }
+        Row({ space: 8 }) {
+          TextInput({
+            text: this.secretDrafts[setting.key] ?? '',
+            placeholder: hostAdminStrings(this.strings.language).pluginsSecretPlaceholder,
+          })
+            .type(InputType.Password)
+            .height(38)
+            .borderRadius(12)
+            .backgroundColor(this.palette.subtle)
+            .fontSize(scaledFont(13.5, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .layoutWeight(1)
+            .padding({ left: 12, right: 12 })
+            .onChange((v: string): void => {
+              this.secretDrafts = setDraftMap(this.secretDrafts, setting.key, v);
+            });
+          Button(this.ms().actionSave)
+            .type(ButtonType.Capsule)
+            .height(34)
+            .padding({ left: 14, right: 14 })
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .onClick((): void => {
+              const v = (this.secretDrafts[setting.key] ?? '').trim();
+              void this.store.setHostPluginSecret(this.hostId, p.id, setting.key, v.length > 0 ? v : null)
+                .then((): void => {
+                  this.secretDrafts = setDraftMap(this.secretDrafts, setting.key, '');
+                  this.store.showToast(hostAdminStrings(this.strings.language).done);
+                });
+            });
+        }
+        .width('100%');
+      } else {
+        Text(pluginSettingTitle(setting, this.strings.language))
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        if (pluginSettingDescription(setting, this.strings.language) !== null) {
+          Text(pluginSettingDescription(setting, this.strings.language)!)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.ink3);
+        }
+        Row({ space: 8 }) {
+          TextInput({
+            text: this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? setting.defaultText ?? '',
+            placeholder: setting.defaultText ?? '',
+          })
+            .height(38)
+            .borderRadius(12)
+            .backgroundColor(this.palette.subtle)
+            .fontSize(scaledFont(13.5, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .layoutWeight(1)
+            .padding({ left: 12, right: 12 })
+            .onChange((v: string): void => {
+              this.textDrafts = setDraftMap(this.textDrafts, setting.key, v);
+            });
+          Button(this.ms().actionSave)
+            .type(ButtonType.Capsule)
+            .height(34)
+            .padding({ left: 14, right: 14 })
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .onClick((): void => {
+              const v = (this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? '').trim();
+              void this.store.setHostPluginSetting(this.hostId, p.id, setting.key, v.length > 0 ? v : null)
+                .then((): void => {
+                  this.store.showToast(hostAdminStrings(this.strings.language).done);
+                });
+            });
+        }
+        .width('100%');
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private UninstallConfirmSheet() {
+    Column({ space: 14 }) {
+      Text(this.ms().installedUninstallConfirmTitle.replace('{name}',
+        this.currentPlugin() !== null ? this.pluginTitle(this.currentPlugin() as InstalledYuyuPlugin) : ''))
+        .fontSize(scaledFont(18, this.textSizeIndex))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette.ink);
+      Text(this.ms().installedUninstallConfirmBody
+        .replace('{name}', this.currentPlugin() !== null ? this.pluginTitle(this.currentPlugin() as InstalledYuyuPlugin) : '')
+        .replace('{host}', this.hostName))
+        .fontSize(scaledFont(14, this.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .lineHeight(20);
+      if (this.uninstallMemoryGuardText().length > 0) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.warning });
+          Text(this.uninstallMemoryGuardText())
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .lineHeight(19)
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor(this.palette.warningTint)
+        .border({ width: 0.5, color: this.palette.line });
+      }
+      Column({ space: 10 }) {
+        Button(this.ms().installedUninstall)
+          .type(ButtonType.Capsule)
+          .width('100%')
+          .height(40)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .backgroundColor(this.palette.danger)
+          .enabled(!this.busyAction)
+          .onClick((): void => {
+            const p = this.currentPlugin();
+            if (p !== null) void this.runUninstall(p);
+          });
+        Button(this.ms().actionCancel)
+          .type(ButtonType.Capsule)
+          .width('100%')
+          .height(40)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => {
+            this.confirmUninstall = false;
+          });
+      }
+      .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 20, bottom: 28 })
+    .alignItems(HorizontalAlign.Start)
+    .backgroundColor(this.palette.desk);
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      Row({ space: 10 }) {
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
+        }
+        .width(40)
+        .height(40)
+        .backgroundColor(this.palette.card)
+        .onClick((): void => this.onBack());
+
+        Blank();
+
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+        }
+        .width(40)
+        .height(40)
+        .backgroundColor(this.palette.card)
+        .bindMenu(this.OverflowMenu);
+      }
+      .width('100%')
+      .height(56)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center);
+
+      if (this.loading && this.currentPlugin() === null) {
+        Column() {
+          TurnDots({ color: this.palette.control });
+        }
+        .width('100%')
+        .padding({ top: 72 })
+        .alignItems(HorizontalAlign.Center)
+        .layoutWeight(1);
+      } else if (this.currentPlugin() !== null) {
+        Scroll() {
+          Column({ space: 16 }) {
+            this.PluginDetailBody(this.currentPlugin() as InstalledYuyuPlugin);
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off);
+      }
+
+      Column().width(0).height(0).bindSheet($$this.confirmUninstall, this.UninstallConfirmSheet, {
+        height: SheetSize.FIT_CONTENT,
+        showClose: false,
+        backgroundColor: this.palette.desk,
+      });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.desk);
+  }
+
+  @Builder
+  private PluginDetailBody(p: InstalledYuyuPlugin) {
+    // 1. Hero card
+    Column({ space: 12 }) {
+      Row({ space: 14 }) {
+        MarketItemTile({
+          kind: 'plugin',
+          iconDataUrl: p.contents.icon ?? '',
+          title: this.pluginTitle(p),
+          tileSize: 64,
+          palette: this.palette,
+        });
+        Column({ space: 5 }) {
+          Text(this.pluginTitle(p))
+            .fontSize(scaledFont(20, this.textSizeIndex))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.ink)
+            .maxLines(2);
+          Row({ space: 8 }) {
+            MarketStatusPill({
+              label: this.statusLabel(p),
+              fgColor: this.statusFg(p),
+              bgColor: this.statusBg(p),
+              textSizeIndex: this.textSizeIndex,
+            });
+            if ((p.contents.version ?? '').length > 0) {
+              Text(`v${p.contents.version}`)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
+      }
+      .width('100%');
+
+      if (this.pluginDesc(p).length > 0) {
+        Text(this.pluginDesc(p))
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .lineHeight(20);
+      }
+
+      if (p.updateError !== undefined && p.updateError.length > 0) {
+        MarketWarnTag({ text: p.updateError, palette: this.palette, textSizeIndex: this.textSizeIndex });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(16)
+    .borderRadius(20)
+    .backgroundColor(this.palette.card);
+
+    // 2. Held update review card (no left accent stripe)
+    if (p.held !== undefined) {
+      Column({ space: 10 }) {
+        MarketWarnTag({
+          text: `${this.ms().pluginHeldUpdateTitle}${p.held.version !== undefined ? ` (v${p.held.version})` : ''}`,
+          palette: this.palette,
+          textSizeIndex: this.textSizeIndex,
+        });
+        if (p.held.permissions.length > 0) {
+          Text(`${this.ms().pluginPermissionsSection}: ${p.held.permissions.join(', ')}`)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink2);
+        }
+        Row({ space: 10 }) {
+          Button(this.ms().pluginApproveUpdate)
+            .type(ButtonType.Capsule)
+            .height(36)
+            .layoutWeight(1)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.palette.control)
+            .enabled(!this.busyAction)
+            .onClick((): void => {
+              void this.runApproveUpdate(p);
+            });
+          Button(this.ms().pluginDeclineUpdate)
+            .type(ButtonType.Capsule)
+            .height(36)
+            .layoutWeight(1)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink2)
+            .backgroundColor(this.palette.subtle)
+            .enabled(!this.busyAction)
+            .onClick((): void => {
+              void this.runDeclineUpdate(p);
+            });
+        }
+        .width('100%');
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(this.palette.card);
+    }
+
+    // 3. D4 Commands and roles card
+    if (p.contents.commands.length > 0 || p.contents.roles.length > 0) {
+      Column({ space: 6 }) {
+        Text(this.ms().itemCommandsAndRoles)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 4 });
+
+        Column({ space: 12 }) {
+          if (p.contents.commands.length > 0) {
+            Column({ space: 6 }) {
+              Text(`Commands (${p.contents.commands.length})`)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3);
+              ForEach(p.contents.commands, (cmd: PluginItem) => {
+                Column({ space: 2 }) {
+                  Text(`/${cmd.name}`)
+                    .fontSize(scaledFont(14, this.textSizeIndex))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  if (cmd.description.length > 0) {
+                    Text(cmd.description)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                  }
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+              }, (cmd: PluginItem): string => `cmd-${cmd.name}`);
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+
+          if (p.contents.roles.length > 0) {
+            Column({ space: 6 }) {
+              Text(`Roles (${p.contents.roles.length})`)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3);
+              ForEach(p.contents.roles, (role: PluginItem) => {
+                Column({ space: 2 }) {
+                  Text(role.title ?? role.name)
+                    .fontSize(scaledFont(14, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                  if (role.description.length > 0) {
+                    Text(role.description)
+                      .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .fontColor(this.palette.ink3);
+                  }
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+              }, (role: PluginItem): string => `role-${role.name}`);
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+        }
+        .width('100%')
+        .padding(16)
+        .borderRadius(20)
+        .backgroundColor(this.palette.card);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+
+    // 4. What else it adds (skills, workflows, servers, themes, templates)
+    if (p.contents.skills.length > 0 || p.contents.workflows.length > 0 || p.contents.servers.length > 0) {
+      Column({ space: 6 }) {
+        Text(this.ms().itemWhatItAdds)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 4 });
+        Column({ space: 8 }) {
+          if (p.contents.skills.length > 0) {
+            Text(`Skills: ${p.contents.skills.map((s: PluginItem): string => s.title ?? s.name).join(', ')}`)
+              .fontSize(scaledFont(13.5, this.textSizeIndex))
+              .fontColor(this.palette.ink2);
+          }
+          if (p.contents.workflows.length > 0) {
+            Text(`Workflows: ${p.contents.workflows.map((w: PluginItem): string => w.title ?? w.name).join(', ')}`)
+              .fontSize(scaledFont(13.5, this.textSizeIndex))
+              .fontColor(this.palette.ink2);
+          }
+          if (p.contents.servers.length > 0) {
+            Text(`MCP servers: ${p.contents.servers.map((s: PluginServer): string => s.name).join(', ')}`)
+              .fontSize(scaledFont(13.5, this.textSizeIndex))
+              .fontColor(this.palette.ink2);
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(16)
+        .borderRadius(20)
+        .backgroundColor(this.palette.card);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+
+    // 4b. Where it shows up (Memory provider -> Settings › Memory)
+    if (p.contents.memoryBackend !== undefined && p.contents.memoryBackend !== null) {
+      Column({ space: 6 }) {
+        Text(this.ms().pluginWhereItShowsUpSection)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 4 });
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'database', iconSize: 16, tint: this.palette.control });
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(10)
+          .backgroundColor(this.palette.controlTint);
+
+          Column({ space: 2 }) {
+            Text(this.ms().pluginWhereMemoryProvider)
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            Text(this.memoryBackendSummary(p.contents.memoryBackend))
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+
+          Row({ space: 4 }) {
+            Text(this.ms().pluginWhereOpenMemory)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control);
+            YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.control });
+          }
+          .alignItems(VerticalAlign.Center);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding(14)
+        .borderRadius(20)
+        .backgroundColor(this.palette.card)
+        .onClick((): void => this.onOpenHostMemory(this.hostId));
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+
+    // 5. Plugin settings card
+    if (p.contents.settings.length > 0) {
+      Column({ space: 6 }) {
+        Text(this.ms().pluginSettingsSection)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 4 });
+        Column({ space: 14 }) {
+          ForEach(p.contents.settings, (setting: PluginSetting) => {
+            this.SettingControl(p, setting);
+          }, (setting: PluginSetting): string => setting.key);
+        }
+        .width('100%')
+        .padding(16)
+        .borderRadius(20)
+        .backgroundColor(this.palette.card);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+
+    // 6. Permissions card
+    if (p.contents.permissions.length > 0) {
+      Column({ space: 6 }) {
+        Text(this.ms().pluginPermissionsSection)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink3)
+          .padding({ left: 4 });
+        Column({ space: 6 }) {
+          ForEach(listPluginPermissions(p.contents.permissions), (perm: PluginPermission) => {
+            Text(`• ${perm.raw}`)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.permRiskColor(perm));
+          }, (perm: PluginPermission): string => perm.raw);
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(16)
+        .borderRadius(20)
+        .backgroundColor(this.palette.card);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+
+    // 7. Details & Turned on card
+    Column({ space: 6 }) {
+      Text(this.ms().installedDetailsSection)
+        .fontSize(scaledFont(13, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink3)
+        .padding({ left: 4 });
+      Column({ space: 0 }) {
+        Row({ space: 10 }) {
+          Text(this.ms().installedTurnedOn)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink)
+            .layoutWeight(1);
+          Toggle({ type: ToggleType.Switch, isOn: p.enabled })
+            .selectedColor(this.palette.switchOn)
+            .enabled(!this.busyAction)
+            .onChange((isOn: boolean): void => {
+              if (isOn !== p.enabled) void this.runToggle(p, isOn);
+            });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 12, bottom: 12 });
+
+        if ((p.contents.version ?? '').length > 0) {
+          Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
+          Row() {
+            Text(this.ms().pluginVersionLabel)
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .layoutWeight(1);
+            Text(p.contents.version ?? '')
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontColor(this.palette.ink3);
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 13, bottom: 13 });
+        }
+      }
+      .width('100%')
+      .borderRadius(20)
+      .backgroundColor(this.palette.card)
+      .clip(true);
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+
+    // 8. Uninstall card
+    Row() {
+      Text(this.ms().installedUninstall)
+        .fontSize(scaledFont(15, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.danger)
+        .textAlign(TextAlign.Center)
+        .width('100%');
+    }
+    .width('100%')
+    .padding({ top: 14, bottom: 14 })
+    .borderRadius(20)
+    .backgroundColor(this.palette.card)
+    .onClick((): void => {
+      this.confirmUninstall = true;
+    });
+  }
+}

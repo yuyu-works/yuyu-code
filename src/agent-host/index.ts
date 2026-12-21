@@ -6,6 +6,7 @@ import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToHost } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
+import { createComputerLiveGate, isComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { parsePortDevice } from '@shared/remote/device'
 import { startAgentHost } from './start'
 
@@ -39,6 +40,19 @@ const host = startAgentHost({
   onMessage: (listener) =>
     parentPort.on('message', ({ data, ports }) => {
       const message = data as MainToHost
+      if (message.type === 'host:computer-live') {
+        const [viewer, gate] = ports
+        if (!viewer || !gate || ports.length !== 2 || !isComputerLiveBinding(message.binding)) {
+          for (const port of ports) port.close()
+          return
+        }
+        host.connectComputerLive(
+          message.binding,
+          channel(viewer),
+          createComputerLiveGate(channel(gate)),
+        )
+        return
+      }
       if (message.type === 'host:plugin-port') {
         if (ports[0]) host.connectPluginHost(channel(ports[0]))
         return

@@ -150,6 +150,7 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  computerLive?: RemoteHostDeps['computerLive']
   devices?: RemoteHostDeps['devices']
   account?: () => string | null
   relayPreference?: () => string
@@ -195,6 +196,7 @@ function createRemoteHost(options?: {
     ...(options?.relayPreference ? { relayPreference: options.relayPreference } : {}),
     relayTokenReady,
     openPort: () => null,
+    computerLive: options?.computerLive,
     openTerminalPort: () => null,
     hostsChanged,
     changed,
@@ -205,6 +207,44 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+describe('private window ports', () => {
+  it('returns an explicit denial, transfers only an authorized live window port and closes failed transfers', async () => {
+    const port = new FakeMessagePortMain()
+    const connect = vi.fn(() => port as unknown as Electron.MessagePortMain)
+    const unavailable = vi.fn<() => 'remote_disabled' | null>(() => 'remote_disabled')
+    const { host } = createRemoteHost({ computerLive: { connect, unavailable } })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const binding = {
+      deviceId: 'a'.repeat(32),
+      sessionId: 'session',
+      livePortId: '12345678-1234-4234-8123-123456789abc',
+    }
+    const request = { type: 'remote-host:open-computer-live' as const, requestId: 1, binding }
+    child.emit(request)
+    expect(connect).not.toHaveBeenCalled()
+    expect(child.posted.at(-1)).toEqual({ type: 'remote-host:port', requestId: 1 })
+    expect(child.postedTransfers.at(-1)?.[0]).toMatchObject({
+      received: [
+        {
+          type: 'status',
+          state: { state: 'unavailable', reason: 'remote_disabled', rev: 1, retryable: false },
+        },
+      ],
+    })
+    unavailable.mockReturnValue(null)
+    child.emit({ ...request, requestId: 2, binding: { ...binding, livePortId: '' } })
+    expect(connect).not.toHaveBeenCalled()
+    child.emit({ ...request, requestId: 3 })
+    expect(connect).toHaveBeenCalledWith(binding)
+    expect(child.postedTransfers.at(-1)).toEqual([port])
+    child.nextPostResult = false
+    child.emit({ ...request, requestId: 4 })
+    expect(port.closed).toBe(true)
+    await host.stop()
+  })
+})
 
 describe('two-way pairing with remote access off', () => {
   it('keeps the local prompt name across a peer rename and a restart', async () => {

@@ -1,0 +1,386 @@
+import { encodeHex } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
+import { ClientDataLane, DataLaneCancelled, DataLaneFailure } from './ClientDataLane';
+import type { DataLaneOptions } from './ClientDataLane';
+import { DATA_LANE_FEATURE } from './DataLane';
+import type { MuxStream } from './StreamMux';
+import {
+  encodeRemoteDesktopControlMessage, parseAvcConfiguration, REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+  RemoteDesktopControlDecoder, RemoteDesktopFrameGate, RemoteDesktopReceiveAckScheduler,
+  RemoteDesktopVideoStreamDecoder,
+} from './RemoteDesktopBinary';
+import type { RemoteDesktopReceiveAck, RemoteDesktopVideoPacket } from './RemoteDesktopBinary';
+import {
+  pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopKeyTracker, sanitizeRemoteDesktopInputEvent,
+} from './RemoteDesktopInput';
+import type { RemoteDesktopInputEvent, RemoteDesktopMode } from './RemoteDesktopInput';
+
+import { RD_PLUGIN_ID } from './RdRelay';
+
+export const REMOTE_DESKTOP_PLUGIN_ID = RD_PLUGIN_ID;
+
+function newViewerId(): string {
+  return 'rd_' + encodeHex(currentCryptoPrimitives().randomBytes(8));
+}
+export type RemoteDesktopQuality = 'auto' | 'smooth' | 'crisp' | 'native';
+
+export interface RemoteDesktopOpenParams {
+  mode: RemoteDesktopMode;
+  takeOver?: boolean;
+  quality?: RemoteDesktopQuality;
+  codec?: 'h264' | 'jpeg';
+  displayIndex?: number;
+  mapPrimaryModifier?: boolean;
+  localCursor?: boolean;
+}
+
+function openParams(params: RemoteDesktopOpenParams): Record<string, unknown> {
+  if ((params.mode !== 'control' && params.mode !== 'view') ||
+    (params.quality !== undefined && !['auto', 'smooth', 'crisp', 'native'].includes(params.quality)) ||
+    (params.codec !== undefined && params.codec !== 'h264' && params.codec !== 'jpeg') ||
+    (params.displayIndex !== undefined && !displayIndex(params.displayIndex))) {
+    throw new RangeError('Invalid desktop parameters');
+  }
+  return {
+    mode: params.mode, takeOver: params.takeOver === true, quality: params.quality,
+    codec: params.codec, displayIndex: params.displayIndex, mapPrimaryModifier: params.mapPrimaryModifier,
+    localCursor: params.localCursor ?? true,
+  };
+}
+
+function displayIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15;
+}
+
+export type DesktopEvent = Record<string, unknown>;
+
+export interface RemoteDesktopSink {
+  language?: string;
+  consent?: (node: string) => Promise<boolean>;
+  onControl: (message: DesktopEvent) => void;
+  onVideo: (packet: RemoteDesktopVideoPacket) => void;
+  onClose: (error?: Error) => void;
+  decoderQueueDepth: () => number;
+  nowUs: () => number;
+  pluginVersion?: string;
+}
+
+// This adapter must stay bound to one authenticated connection and never retry RPCs on a new route.
+export interface DesktopControlLink {
+  readonly hostId: string;
+  readonly features: readonly string[];
+  readonly route: 'direct' | 'ownRelay' | 'p2p' | 'cloud' | 'offline';
+  request(method: string, params: Record<string, unknown>): Promise<unknown>;
+}
+
+export class RemoteDesktopDisabled extends Error {}
+
+// Only status is safe on a restricted control link. A failed binary dial never enables legacy RPCs.
+export class RemoteDesktopClient {
+  private readonly link: DesktopControlLink;
+  private viewer = '';
+  private controls = false;
+  private modeRevision = 0;
+
+  constructor(link: DesktopControlLink) {
+    this.link = link;
+  }
+
+  status(): Promise<unknown> {
+    return this.link.request('remoteDesktop.status', {});
+  }
+
+  async confirmsDisabled(): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const status = await Promise.race([this.status(), new Promise<null>(resolve => {
+        timer = setTimeout((): void => resolve(null), 2000);
+      })]);
+      return (status as Record<string, unknown> | null)?.enabled === false;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async open(options: DataLaneOptions, params: RemoteDesktopOpenParams,
+    sink: RemoteDesktopSink): Promise<RemoteDesktopBinarySession> {
+    if (this.link.hostId !== options.host.id) throw new Error('Different desktop host');
+    const meta = openParams(params);
+    const viewerId = newViewerId();
+    let lane: ClientDataLane;
+    try {
+      lane = await ClientDataLane.dial(options, { viewerId, consent: sink.consent, language: sink.language });
+    } catch (error) {
+      if (error instanceof DataLaneFailure && await this.confirmsDisabled()) {
+        throw new RemoteDesktopDisabled('Desktop sharing is disabled on this host');
+      }
+      throw error;
+    }
+    return RemoteDesktopBinarySession.attach(lane, meta, sink, options.signal, viewerId);
+  }
+
+  private legacy(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if ((this.link.route !== 'direct' && this.link.route !== 'ownRelay') ||
+      this.link.features.includes(DATA_LANE_FEATURE)) {
+      return Promise.reject(new Error('Legacy desktop transport is not available'));
+    }
+    return this.link.request('remoteDesktop.' + method, params);
+  }
+
+  async openLegacy(params: RemoteDesktopOpenParams): Promise<unknown> {
+    const result = await this.legacy('open', openParams(params)) as DesktopEvent;
+    this.viewer = typeof result?.viewerId === 'string' ? result.viewerId : '';
+    this.legacyMode(this.viewer, params.mode === 'control' && result?.mode === 'control' ? 'control' : 'view');
+    return result;
+  }
+
+  legacyMode(viewerId: string, mode: RemoteDesktopMode): void {
+    if (viewerId !== this.viewer) return;
+    this.modeRevision++;
+    this.controls = mode === 'control' && viewerId.length > 0;
+  }
+
+  close(viewerId: string): Promise<unknown> {
+    if (viewerId === this.viewer) {
+      this.legacyMode(viewerId, 'view');
+      this.viewer = '';
+    }
+    return this.legacy('close', { viewerId });
+  }
+
+  private async changeMode(viewerId: string, mode: RemoteDesktopMode, takeOver: boolean): Promise<unknown> {
+    if (!viewerId || viewerId !== this.viewer) throw new Error('Unknown desktop viewer');
+    this.legacyMode(viewerId, 'view');
+    const revision = this.modeRevision;
+    const reply = await (takeOver ? this.legacy('takeOver', { viewerId }) :
+      this.legacy('setMode', { viewerId, mode })) as DesktopEvent;
+    if (revision === this.modeRevision && mode === 'control' && reply?.mode === 'control') {
+      this.legacyMode(viewerId, 'control');
+    }
+    return reply;
+  }
+
+  takeOver(viewerId: string): Promise<unknown> { return this.changeMode(viewerId, 'control', true); }
+  setMode(viewerId: string, mode: RemoteDesktopMode): Promise<unknown> {
+    return this.changeMode(viewerId, mode, false);
+  }
+  selectDisplay(viewerId: string, index: number): Promise<unknown> {
+    if (!displayIndex(index)) return Promise.reject(new RangeError('Invalid display'));
+    return this.legacy('selectDisplay', { viewerId, displayIndex: index });
+  }
+  setQuality(viewerId: string, quality: RemoteDesktopQuality): Promise<unknown> {
+    return this.legacy('setQuality', { viewerId, quality });
+  }
+  pause(viewerId: string, paused: boolean): Promise<unknown> { return this.legacy('pause', { viewerId, paused }); }
+  requestKeyframe(viewerId: string): Promise<unknown> { return this.legacy('requestKeyframe', { viewerId }); }
+  ack(viewerId: string, seq: number, recvAtUs?: number, bytes?: number, decodeMs?: number): Promise<unknown> {
+    return this.legacy('ack', { viewerId, seq, recvAtUs, bytes, decodeMs });
+  }
+  input(viewerId: string, input: RemoteDesktopInputEvent): Promise<unknown> {
+    if (!this.controls || viewerId !== this.viewer) return Promise.reject(new Error('Desktop is view-only'));
+    const event = sanitizeRemoteDesktopInputEvent(input);
+    if (!event) return Promise.reject(new RangeError('Invalid desktop input'));
+    return this.legacy('input', { viewerId, event });
+  }
+  releaseAll(viewerId: string): Promise<unknown> { return this.legacy('releaseAll', { viewerId }); }
+}
+
+export class RemoteDesktopBinarySession {
+  readonly viewerId: string;
+  readonly keys = new RemoteDesktopKeyTracker();
+  private readonly sink: RemoteDesktopSink;
+  private readonly lane: ClientDataLane;
+  private readonly controlDecoder = new RemoteDesktopControlDecoder();
+  private readonly videoDecoder = new RemoteDesktopVideoStreamDecoder();
+  private readonly gate = new RemoteDesktopFrameGate();
+  private readonly acks = new RemoteDesktopReceiveAckScheduler();
+  private control?: MuxStream;
+  private ended = false;
+  private mode: RemoteDesktopMode = 'view';
+  private display?: number;
+  private previousUs = 0;
+  private unsubscribe?: () => void;
+
+  private constructor(lane: ClientDataLane, sink: RemoteDesktopSink, viewerId: string) {
+    this.viewerId = viewerId;
+    this.lane = lane;
+    this.sink = sink;
+  }
+
+  get closed(): boolean { return this.ended; }
+
+  static async attach(lane: ClientDataLane, params: Record<string, unknown>, sink: RemoteDesktopSink,
+    signal?: DataLaneOptions['signal'], viewerId: string = newViewerId()): Promise<RemoteDesktopBinarySession> {
+    const session = new RemoteDesktopBinarySession(lane, sink, viewerId);
+    session.unsubscribe = signal?.onCancel((): void => session.close(new DataLaneCancelled()));
+    try {
+      if (signal?.aborted) throw new DataLaneCancelled();
+      const viewerId = session.viewerId;
+      const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
+      const control = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
+        { initWindow: 256 * 1024, meta: { ...params, viewerId } });
+      session.control = control;
+      session.watch(control, bytes => session.receiveControl(bytes));
+      const video = await lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/video' },
+        { initWindow: 1024 * 1024, meta: { viewerId } });
+      session.watch(video, bytes => session.receiveVideo(bytes));
+      if (session.closed) throw new Error('Desktop closed during setup');
+      return session;
+    } catch (error) {
+      session.close(error instanceof Error ? error : new Error('Failed to open desktop'));
+      if (signal?.aborted) throw new DataLaneCancelled();
+      throw error;
+    }
+  }
+
+  private watch(stream: MuxStream, read: (bytes: Uint8Array) => void): void {
+    stream.onData(bytes => {
+      if (this.ended) return;
+      try {
+        read(bytes);
+        stream.consume(bytes.length);
+      } catch (error) {
+        this.close(error instanceof Error ? error : new Error('Invalid desktop data'));
+      }
+    });
+    stream.onEnd(() => this.close());
+    stream.onClose(error => this.close(error));
+  }
+
+  private receiveControl(bytes: Uint8Array): void {
+    const result = this.controlDecoder.push(bytes);
+    if (result.ok === false) throw new Error(result.message);
+    for (const raw of result.messages) {
+      if (this.ended) break;
+      const message = raw as Record<string, unknown>;
+      const type = message.type;
+      if (type === 'session.ready' || type === 'mode.changed' || type === 'session.closed') {
+        if (message.viewerId !== this.viewerId) throw new Error('Unexpected desktop viewer');
+      }
+      if (type === 'session.ready' || type === 'displays.changed') {
+        const index = message.activeDisplayIndex;
+        if (!displayIndex(index)) throw new Error('Invalid desktop display');
+        if (index !== this.display) {
+          this.gate.lost(false);
+          this.display = index;
+        }
+      }
+      if (type === 'session.ready' || type === 'mode.changed') {
+        this.mode = message.mode === 'control' ? 'control' : 'view';
+        if (this.mode === 'view') this.keys.clear();
+      }
+      this.sink.onControl(message);
+      if (type === 'session.closed') this.close();
+    }
+  }
+
+  private send(message: Record<string, unknown>): Promise<void> {
+    if (!this.control || this.ended) return Promise.reject(new Error('Desktop session closed'));
+    return this.control.write(encodeRemoteDesktopControlMessage(message));
+  }
+
+  private enqueue(message: Record<string, unknown>): void {
+    void this.send(message).catch((error: Error): void => this.close(error));
+  }
+
+  private sendAcks(acks: RemoteDesktopReceiveAck[]): void {
+    for (const ack of acks) this.enqueue({ type: 'video.ack', ...ack });
+  }
+
+  private receiveVideo(bytes: Uint8Array): void {
+    const result = this.videoDecoder.push(bytes);
+    if (result.ok === false) throw new Error(result.message);
+    for (const packet of result.packets) {
+      if (this.ended) break;
+      const now = this.sink.nowUs();
+      if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid receiver clock');
+      this.previousUs = Math.max(now, this.previousUs);
+      this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
+        REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, this.sink.decoderQueueDepth()));
+      if (this.display !== undefined && packet.displayIndex !== this.display) continue;
+      if (packet.kind === 'config' && !parseAvcConfiguration(packet.payload)) {
+        this.gate.lost(false);
+        this.requestRecovery();
+      } else if (this.gate.admit(packet.kind) === 'skip') {
+        this.requestRecovery();
+      } else {
+        this.sink.onVideo(packet);
+      }
+    }
+  }
+
+  private requestRecovery(): void {
+    if (this.gate.shouldRequestKeyframe(this.sink.nowUs() / 1000)) {
+      this.enqueue({ type: 'video.requestKeyframe' });
+    }
+  }
+
+  decoderDrained(): void {
+    this.sendAcks(this.acks.onDecoderQueueDrained(this.sink.decoderQueueDepth()));
+  }
+
+  decoded(seq: number, decodeMs: number): void {
+    this.decoderDrained();
+    if (!this.acks.deferredCount && Number.isFinite(decodeMs) && decodeMs >= 0) {
+      this.enqueue({ type: 'video.ack', seq, decodeMs });
+    }
+  }
+
+  decodeFailed(): void {
+    this.gate.lost();
+    this.decoderDrained();
+    this.requestRecovery();
+  }
+
+  input(value: RemoteDesktopInputEvent): Promise<void> {
+    if (this.mode !== 'control') return Promise.reject(new Error('Desktop is view-only'));
+    const event = sanitizeRemoteDesktopInputEvent(value);
+    if (!event) return Promise.reject(new RangeError('Invalid desktop input'));
+    this.keys.recordEvent(event);
+    return this.send({ type: 'input', event });
+  }
+
+  async releaseAll(): Promise<void> {
+    const events = this.keys.releaseAll();
+    if (this.mode !== 'control') return;
+    if (pluginSupportsRemoteDesktopInputReleaseAll(this.sink.pluginVersion)) {
+      await this.send({ type: 'input.releaseAll' });
+    } else {
+      for (const event of events) await this.input(event);
+    }
+  }
+
+  async selectDisplay(index: number): Promise<void> {
+    if (!displayIndex(index)) throw new RangeError('Invalid display');
+    await this.releaseAll();
+    this.gate.lost(false);
+    await this.send({ type: 'session.selectDisplay', displayIndex: index });
+  }
+
+  async setMode(mode: RemoteDesktopMode): Promise<void> {
+    if (mode === 'view') {
+      await this.releaseAll();
+      this.mode = 'view';
+    }
+    await this.send({ type: 'session.setMode', mode });
+  }
+
+  takeOver(): Promise<void> { return this.send({ type: 'session.takeOver' }); }
+  setQuality(quality: RemoteDesktopQuality): Promise<void> { return this.send({ type: 'session.setQuality', quality }); }
+  setLocalCursor(localCursor: boolean): Promise<void> { return this.send({ type: 'session.setLocalCursor', localCursor }); }
+  ping(id: number): Promise<void> { return this.send({ type: 'session.ping', id, sentAtMs: this.sink.nowUs() / 1000 }); }
+  pause(paused: boolean): Promise<void> { return this.send({ type: 'video.pause', paused }); }
+
+  close(error?: Error): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.keys.clear();
+    this.acks.reset();
+    this.lane.close(error);
+    this.sink.onClose(error);
+  }
+}

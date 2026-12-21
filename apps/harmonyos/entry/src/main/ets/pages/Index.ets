@@ -1,0 +1,3807 @@
+// Root ArkUI entry page matching Kettu for iOS MainView:
+// - Welcome gate before pairing
+// - 4-tab shell (Sessions, Artifacts, Routines, Usage) with unified TabTopBar + ComputerScopeCapsule
+// - Multi-level NavRoute[] stack (ProjectPage, NoProjectPage, SessionDetailPage, BotChatPage,
+//   BotsTabView, RoutinePage, NewRoutinePage, TaskScreen, TaskDocumentScreen, WorkflowLibraryPage,
+//   WorkflowDetailPage, OverviewPage, OverviewDetailPage, ArchivedSessionsPage, WorktreeSettingsPage,
+//   NewSessionPage, GlobalSearch, Hosts, Settings)
+// - Global floating RequestBar + RequestSheet pager, RowDustOverlay, ToastOverlay, and LinkConfirmationOverlay
+
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
+import {
+  AccountViewState,
+  initialAccountState,
+  planExternalSession,
+  resolveAdaptiveLayout,
+  resolvedColorModeIsDark,
+  yuyuShownName,
+} from '@yuyu/kit';
+import type {
+  AdaptiveLayoutMetrics,
+  AdaptiveWidthTier,
+  ArtifactSummary,
+  ExternalDeepLink,
+  ExternalNavRoute,
+  ExternalNavTab,
+  ExternalSessionContext,
+  HostSummary,
+  MarketplaceCategory,
+  MarketplaceSpace,
+  PairingQueueNotificationSummary,
+  PendingPairingCard,
+  QuestionAnswer,
+  RecordedSpan,
+  Routine,
+  RoutineExample,
+  SessionSummary,
+  SwarmPendingApproval,
+  ThemeMode,
+} from '@yuyu/kit';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import {
+  BOTTOM_INSET_KEY,
+  DEMO_LAUNCH_KEY,
+  FOLD_STATUS_KEY,
+  HOST_FOREGROUND_KEY,
+  HOST_NETWORK_KEY,
+  MAIN_WINDOW_KEY,
+  NAV_INDICATOR_INSET_KEY,
+  PENDING_DEEP_LINK_KEY,
+  PENDING_NOTIFICATION_ACTION_KEY,
+  PENDING_PAIRING_LINK_KEY,
+  SYSTEM_BOTTOM_INSET_KEY,
+  SYSTEM_DARK_MODE_KEY,
+  SYSTEM_LANGUAGE_KEY,
+  TOP_INSET_KEY,
+  WINDOW_BREAKPOINT_KEY,
+  WINDOW_HEIGHT_KEY,
+  WINDOW_WIDTH_KEY,
+} from '../entryability/EntryAbility';
+import type { DemoLaunchConfig, FoldPostureName, PendingDeepLinkEnvelope } from '../entryability/EntryAbility';
+import {
+  DEMO_BOT_PRIMARY_ID,
+  DEMO_HERO_SESSION_ID,
+  DEMO_MAC_HOST_ID,
+  DEMO_PROJECT_HARMONY,
+  DEMO_SWARM_DONE_SESSION_ID,
+} from '../state/DemoHostResponder';
+import { AppStore, resolveLanguage } from '../state/AppStore';
+import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
+import { deviceCache } from '../state/DeviceCacheStore';
+import type { HostWireEvent } from '../state/LiveSessions';
+import { resolveNotificationPermission } from '../state/NotificationActions';
+import { notificationController } from '../state/NotificationController';
+import type { NeedItem } from '../state/RequestStore';
+import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
+import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
+import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
+import { YuyuStrings, stringsFor } from '../theme/Strings';
+import type { BotPanelTab, BotSettingsTab, NewBotPrefill } from '../theme/BotV2Strings';
+import { projectStrings } from '../theme/ProjectStrings';
+import { systemTabletStrings } from '../theme/SystemTabletStrings';
+import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { HdsBarStyle, HdsTabs, HdsTabsController } from '@kit.UIDesignKit';
+import { GLASS_MATERIAL, PageTitleBar } from '../components/PageTitleBar';
+import {
+  AdaptiveShellLayout,
+  dispatchHardwareKeyShortcut,
+  TabletWorkbenchColumn,
+} from '../components/AdaptiveShellLayout';
+import type {
+  AdaptiveBotColumnTab,
+  AdaptiveWorkbenchContextKind,
+} from '../components/AdaptiveShellLayout';
+import { BOT_AVATAR_ACTIVE_TAB_KEY } from '../components/BotAvatarView';
+import { BotMemoryView } from '../components/BotMemoryView';
+import { BotSpaceView } from '../components/BotSpaceView';
+import { BotTasksView } from '../components/BotTasksView';
+import {
+  BOTTOM_DOCK_HEIGHT,
+  computeDockContentClearance,
+  computeHdsTabBarBottomMargin,
+  computeRequestBarBottomOffset,
+} from '../components/BottomNavDock';
+import { ComputerPickerSheet } from '../components/ComputerPicker';
+import { YuyuIcon } from '../components/YuyuIcon';
+import { RequestBar } from '../components/RequestBar';
+import { RequestSheet } from '../components/RequestSheet';
+import { RowDustOverlay } from '../components/RowDustOverlay';
+import { InlineMathHost } from '../components/InlineMathHost';
+import type { SessionPanelKind } from '../components/SessionBarMenus';
+import { SessionWorkbenchPane } from '../components/SessionWorkbenchPane';
+import {
+  SessionWorkbenchPanelContent,
+  SessionWorkbenchSheet,
+  workbenchPanelTitle,
+} from '../components/SessionWorkbenchSheet';
+import type {
+  WorkbenchPanelKind,
+  WorkbenchPanelTarget,
+  WorkbenchSessionAction,
+} from '../components/SessionWorkbenchSheet';
+import { TabTopBar } from '../components/TabTopBar';
+import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
+import { ToastOverlay } from '../components/ToastOverlay';
+import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
+import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
+import { LaunchSplash } from '../components/LaunchSplash';
+import { PairingRequestSheet } from '../components/PairingRequestSheet';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { appUpdateStore } from '../state/AppUpdateStore';
+import { ArchivedSessionsPage } from './ArchivedSessionsPage';
+import { ArtifactsTabView } from './ArtifactsTabView';
+import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { BotChannelEntryPage } from './BotChannelEntryPage';
+import { BotChatPage } from './BotChatPage';
+import { BotPage } from './BotPage';
+import { BotPanelPage } from './BotPanelPage';
+import { BotSettingsPage } from './BotSettingsPage';
+import { BotsTabView } from './BotsTabView';
+import { BotWebhookDetailPage } from './BotWebhookDetailPage';
+import { BotWorkRecordPage } from './BotWorkRecordPage';
+import { CloudSyncPage } from './CloudSyncPage';
+import { HomeSessionsTab } from './HomeSessionsTab';
+import { ComputerUsePage } from './ComputerUsePage';
+import { HostAgentDetailPage } from './HostAgentDetailPage';
+import { HostAgentsPage } from './HostAgentsPage';
+import { HostDiagnosticsPage } from './HostDiagnosticsPage';
+import { HostGeneralSettingsPage } from './HostGeneralSettingsPage';
+import { HostHarnessesPage } from './HostHarnessesPage';
+import { HostLoadPage } from './HostLoadPage';
+import { HostMemoryPage } from './HostMemoryPage';
+import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
+import { HostOwnRelayPage } from './HostOwnRelayPage';
+import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
+import { HostRemoteActivityPage } from './HostRemoteActivityPage';
+import { HostReportPage } from './HostReportPage';
+import { HostSharingSettingsPage } from './HostSharingSettingsPage';
+import { HostUpdatesPage } from './HostUpdatesPage';
+import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
+import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
+import { HostManageDestination, HostViewPage } from './HostViewPage';
+import { RemoteDesktopPage } from './RemoteDesktopPage';
+import { MarketplacePluginPage } from './MarketplacePluginPage';
+import { McpServerPage } from './McpServerPage';
+import { HostAddedSetupSheet, HostsView } from './HostsView';
+import { ModelProvidersPage } from './ModelProvidersPage';
+import { NewBotPage } from './NewBotPage';
+import { NewRoutinePage } from './NewRoutinePage';
+import { SubSessionsPage } from '../components/SubagentViews';
+import { NewSubSessionPage } from './NewSubSessionPage';
+import { NewSessionPage } from './NewSessionPage';
+import { OverviewDetailPage } from './OverviewDetailPage';
+import { OverviewPage } from './OverviewPage';
+import { PairingSheet } from './PairingSheet';
+import { ProjectPage } from './ProjectPage';
+import { RemoteAccessPage } from './RemoteAccessPage';
+import { RoutinePage } from './RoutinePage';
+import { RoutinesTabView } from './RoutinesTabView';
+import { SessionDetailPage } from './SessionDetailPage';
+import { SettingsPage, YouSubPage } from './SettingsPage';
+import { SshServersPage } from './SshServersPage';
+import { TaskDocumentScreen } from './TaskDocumentScreen';
+import { TaskScreen } from './TaskScreen';
+import { UsageTabView } from './UsageTabView';
+import { GlobalSearchPage } from './GlobalSearchPage';
+import { SearchMarketplace } from './SearchMarketplace';
+import { WelcomeView } from './WelcomeView';
+import { WorkflowDetailPage } from './WorkflowDetailPage';
+import { WorkflowLibraryPage } from './WorkflowLibraryPage';
+import { WorktreeSettingsPage } from './WorktreeSettingsPage';
+
+type NavRouteKind =
+  | 'project'
+  | 'noProject'
+  | 'project_panel'
+  | 'artifact_viewer'
+  | 'session'
+  | 'subSessions'
+  | 'newSubSession'
+  | 'bots_list'
+  | 'bot'
+  | 'bot_hub'
+  | 'bot_chat'
+  | 'bot_panel'
+  | 'bot_work_record'
+  | 'bot_settings'
+  | 'bot_channel_entry'
+  | 'bot_webhook'
+  | 'new_bot'
+  | 'routine_detail'
+  | 'new_routine'
+  | 'task_detail'
+  | 'task_document'
+  | 'workflow_library'
+  | 'workflow_detail'
+  | 'overview_detail'
+  | 'archived'
+  | 'worktreeSettings'
+  | 'hosts'
+  | 'host_view'
+  | 'host_load'
+  | 'host_desktop'
+  | 'host_diagnostics'
+  | 'host_report'
+  | 'host_computer_use'
+  | 'host_updates'
+  | 'host_memory'
+  | 'host_agents'
+  | 'host_agent_detail'
+  | 'host_harnesses'
+  | 'host_general'
+  | 'host_sharing'
+  | 'host_own_relay'
+  | 'host_plugins'
+  | 'host_remote_activity'
+  | 'host_notifications'
+  | 'host_artifacts_permissions'
+  | 'host_devices'
+  | 'host_providers'
+  | 'host_ssh'
+  | 'host_sync'
+  | 'host_remote_access'
+  | 'mcp_server'
+  | 'marketplace_plugin'
+  | 'settings'
+  | 'create'
+  | 'overview'
+  | 'search'
+  | 'market';
+
+interface NavRoute {
+  id: number;
+  kind: NavRouteKind;
+  hostId?: string;
+  projectPath?: string | null;
+  projectName?: string;
+  projectPanelKind?: 'files' | 'changes' | 'artifacts';
+  artifact?: ArtifactSummary;
+  artifactInitialSheet?: string;
+  artifactInTrash?: boolean;
+  sessionId?: string;
+  entryId?: string;
+  botId?: string;
+  chatId?: string;
+  draftQuote?: string;
+  panelTab?: BotPanelTab;
+  settingsTab?: BotSettingsTab;
+  channelKey?: string;
+  webhookId?: string;
+  newBotPrefill?: NewBotPrefill;
+  noProject?: boolean;
+  routineId?: string;
+  routineTemplate?: RoutineExample;
+  duplicateRoutine?: Routine;
+  taskId?: string;
+  artifactId?: string;
+  docVersion?: number;
+  docTitle?: string;
+  reviewRoundId?: string;
+  workflowId?: string;
+  overviewRowId?: string;
+  agentId?: string;
+  recordedFrom?: number;
+  recordedTo?: number;
+  computerLiveMode?: boolean;
+  mcpServerId?: string;
+  pluginId?: string;
+  marketSpace?: MarketplaceSpace;
+  marketCategory?: MarketplaceCategory;
+  marketQuery?: string;
+  initialPrompt?: string;
+}
+
+interface DockTab {
+  index: number;
+  icon: string;
+  label: string;
+}
+
+// Floating dock geometry (capsule + round compose button).
+const DOCK_HEIGHT: number = BOTTOM_DOCK_HEIGHT;
+const TAB_TOP_BAR_HEIGHT: number = 54;
+
+@Entry
+@Component
+struct Index {
+  @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
+  @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
+  @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
+  @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
+  @StorageLink(THEME_PINNED_MODE_KEY) @Watch('syncStatusBar') themePinnedMode: string = '';
+  @StorageLink(TOP_INSET_KEY) topInset: number = 0;
+  @StorageLink(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageLink(NAV_INDICATOR_INSET_KEY) navIndicatorInset: number = 0;
+  @StorageLink(SYSTEM_BOTTOM_INSET_KEY) systemBottomInset: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) windowHeightVp: number = 840;
+  @StorageProp(WINDOW_BREAKPOINT_KEY) windowBreakpoint: AdaptiveWidthTier = 'compact';
+  @StorageProp(FOLD_STATUS_KEY) foldStatus: FoldPostureName = 'unknown';
+  @StorageLink(HOST_FOREGROUND_KEY) @Watch('syncHostForeground') hostForeground: boolean = true;
+  @StorageLink(HOST_NETWORK_KEY) @Watch('syncHostNetwork') hostNetwork: string = '';
+  @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
+  @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
+  @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
+  @StorageLink(DEMO_LAUNCH_KEY) @Watch('applyDemoLaunch') demoLaunchJson: string = '';
+  @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @State @Watch('syncStatusBar') store: AppStore = new AppStore();
+  @State demoOnboardingStep: string = '';
+  // Animated launch splash covering the live app beneath until it flies out.
+  @State @Watch('syncActiveMainTab') splashActive: boolean = true;
+  @State shellReady: boolean = false;
+  @State @Watch('syncActiveMainTab') currentTab: number = 0;
+  @State tabScrolled: boolean = false;
+  @State computerPickerOpen: boolean = false;
+  @State usageRefresh: number = 0;
+  @State usageBusy: boolean = false;
+  @State navStack: NavRoute[] = [];
+  @State activeBotHostId: string = '';
+  @State activeBotId: string = '';
+  @State botCreateTrigger: number = 0;
+  @State viewportWidth: number = 0;
+  @State viewportHeight: number = 0;
+  @State sidebarOpenWide: boolean = true;
+  @State sidebarOpenCompact: boolean = false;
+  @State workbenchOpen: boolean = false;
+  @State workbenchTarget: WorkbenchPanelTarget | null = null;
+  @State phoneWorkbenchOpen: boolean = false;
+  @State phoneWorkbenchTarget: WorkbenchPanelTarget | null = null;
+  @State botColumnTab: AdaptiveBotColumnTab = 'tasks';
+  @State overviewDetailRowId: string = '';
+  @State overviewDetailHostId: string = '';
+  @State showingShortcuts: boolean = false;
+  @State sessionActionSignal: string = '';
+  private tabsController: HdsTabsController = new HdsTabsController();
+  @State settingsSubPage: YouSubPage = 'none';
+  @State hostsRemoteAccessHostId: string = '';
+  // Folds to one glass circle while scrolling down; unfolds at the top or when tapped.
+  @State dockExpanded: boolean = true;
+  private routeSeq: number = 1;
+  private sessionActionSeq: number = 1;
+  private themeEventUnsub: HostEventUnsubscribe | null = null;
+
+  private isDark(): boolean {
+    const pinned: ThemeMode | null = this.themePinnedMode === 'light' || this.themePinnedMode === 'dark'
+      ? this.themePinnedMode as ThemeMode
+      : null;
+    return resolvedColorModeIsDark(this.store.themePreference, this.systemDark, pinned);
+  }
+
+  private palette(): ThemePalette {
+    // Read themeRev so dynamic theme switches repaint every tab & page immediately.
+    if (this.themeRev < 0) return resolvePalette(this.isDark());
+    return resolvePalette(this.isDark());
+  }
+
+  private protectedPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark());
+  }
+
+  private openMarketplace(
+    space: MarketplaceSpace = 'discover',
+    category: MarketplaceCategory = 'all',
+    hostId?: string,
+  ): void {
+    const resolvedHostId = hostId !== undefined && hostId.length > 0
+      ? hostId
+      : (this.store.selectedHostId ?? this.store.hosts[0]?.id ?? '');
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'market',
+      hostId: resolvedHostId,
+      marketSpace: space,
+      marketCategory: category,
+    });
+  }
+
+  private strings(): YuyuStrings {
+    return stringsFor(resolveLanguage(this.store.languagePreference, this.systemLanguage));
+  }
+
+  private effectiveViewportWidth(): number {
+    return this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+  }
+
+  private effectiveViewportHeight(): number {
+    return this.viewportHeight > 0 ? this.viewportHeight : this.windowHeightVp;
+  }
+
+  private layoutMetrics(): AdaptiveLayoutMetrics {
+    // Read breakpoint & fold posture so foldable transitions re-evaluate layout metrics.
+    const _tier = this.windowBreakpoint;
+    const _fold = this.foldStatus;
+    void _tier;
+    void _fold;
+    return resolveAdaptiveLayout(this.effectiveViewportWidth(), this.effectiveViewportHeight());
+  }
+
+  private isSplitLayout(): boolean {
+    return this.layoutMetrics().isSplit;
+  }
+
+  private showsDockedSidebarNow(): boolean {
+    const m = this.layoutMetrics();
+    if (!m.canDockSidebar || !this.sidebarOpenWide || this.topRoute()?.kind === 'artifact_viewer') {
+      return false;
+    }
+    const dockedWorkbench = m.canDockSidebar && this.canOpenWorkbenchInSplit() && this.workbenchOpen;
+    if (!m.canDockThreeColumns && dockedWorkbench) {
+      return false;
+    }
+    return true;
+  }
+
+  private showsNarrowSplitHomeRoot(): boolean {
+    return this.isSplitLayout() &&
+      !this.showsDockedSidebarNow() &&
+      this.topRoute() === undefined &&
+      this.currentTab === 0 &&
+      this.activeBotId.length === 0 &&
+      this.store.activeSessionId === null;
+  }
+
+  private showsDetailSidebarToggleOverlay(): boolean {
+    if (this.showsNarrowSplitHomeRoot()) {
+      return false;
+    }
+    const top = this.topRoute();
+    if (top === undefined) {
+      return true;
+    }
+    if (top.kind === 'settings') {
+      return this.showsDockedSidebarNow() &&
+        this.settingsSubPage !== 'themeLibrary' &&
+        this.settingsSubPage !== 'report' &&
+        this.settingsSubPage !== 'appIcon';
+    }
+    return false;
+  }
+
+  private dismissDrawerIfCompactSplit(): void {
+    if (!this.layoutMetrics().canDockSidebar) {
+      this.sidebarOpenCompact = false;
+    }
+  }
+
+  private selectSectionFromSidebar(idx: number): void {
+    this.navStack = [];
+    this.activeBotId = '';
+    this.activeBotHostId = '';
+    this.workbenchOpen = false;
+    this.workbenchTarget = null;
+    if (this.store.activeSessionId !== null) {
+      this.store.closeSession();
+    }
+    this.switchToTab(idx);
+    this.dismissDrawerIfCompactSplit();
+  }
+
+  private workbenchContextKind(): AdaptiveWorkbenchContextKind {
+    const top = this.topRoute();
+    if (top !== undefined) {
+      if (top.kind === 'overview') return 'overview';
+      if (top.kind === 'session' && this.store.activeSessionId !== null) return 'session';
+      return 'none';
+    }
+    if (this.currentTab !== 0) return 'none';
+    if (this.activeBotId.length > 0) return 'bot';
+    if (this.store.activeSessionId !== null) return 'session';
+    return 'none';
+  }
+
+  private canOpenWorkbenchInSplit(): boolean {
+    return this.workbenchContextKind() !== 'none';
+  }
+
+  private showsSplitWorkbenchToggle(): boolean {
+    return this.isSplitLayout() && this.canOpenWorkbenchInSplit();
+  }
+
+  private activeSessionHostId(): string {
+    const sid = this.store.activeSessionId;
+    if (sid === null || sid.length === 0) return '';
+    const summaryHost = this.store.activeSummary?.hostId;
+    if (summaryHost !== undefined && summaryHost.length > 0) return summaryHost;
+    const slash = sid.indexOf('/');
+    return slash > 0 ? sid.substring(0, slash) : '';
+  }
+
+  private activeSessionFolder(): string {
+    const summary = this.store.activeSummary;
+    const wt = summary?.worktree;
+    if (wt !== undefined && wt.path.length > 0 && wt.state !== 'removed' && wt.state !== 'gone') {
+      return wt.path;
+    }
+    if (summary !== undefined && summary.projectPath.length > 0) return summary.projectPath;
+    return this.store.activeThread.projectPath ?? '';
+  }
+
+  private activeSessionTurnsCount(): number {
+    const entries = this.store.activeThread.entries;
+    let count = 0;
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].kind === 'user') count++;
+    }
+    return count;
+  }
+
+  private workbenchHasAttention(): boolean {
+    const sid = this.store.activeSessionId;
+    if (sid === null) return false;
+    const items = this.store.globalNeedItems();
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].sessionId === sid) return true;
+    }
+    return false;
+  }
+
+  private mapSessionPanelToWorkbench(panel?: SessionPanelKind): WorkbenchPanelTarget | null {
+    if (panel === undefined) return null;
+    if (panel === 'surfaces') return { kind: 'terminal' };
+    const kind: WorkbenchPanelKind = panel;
+    return { kind };
+  }
+
+  private openSessionWorkbench(panel?: SessionPanelKind): void {
+    this.openSessionWorkbenchTarget(this.mapSessionPanelToWorkbench(panel));
+  }
+
+  private openSessionWorkbenchTarget(target: WorkbenchPanelTarget | null): void {
+    if (this.isSplitLayout()) {
+      if (target === null && this.workbenchOpen && this.workbenchTarget === null) {
+        this.workbenchOpen = false;
+      } else {
+        this.workbenchTarget = target;
+        this.workbenchOpen = true;
+      }
+      return;
+    }
+    this.phoneWorkbenchTarget = target;
+    this.phoneWorkbenchOpen = true;
+  }
+
+  private isSwarmPanelOpen(): boolean {
+    if (this.isSplitLayout()) {
+      return this.workbenchOpen && this.workbenchTarget?.kind === 'swarm';
+    }
+    return this.phoneWorkbenchOpen && this.phoneWorkbenchTarget?.kind === 'swarm';
+  }
+
+  private openSwarmWithApproval(approval: SwarmPendingApproval): void {
+    const activeId = this.store.activeSessionId ?? '';
+    const snap = this.store.swarmSnapshotFor(activeId);
+    this.store.requestOpenSwarmApproval({
+      swarmId: snap?.swarmId ?? this.store.swarmCoordinatorIdFor(activeId) ?? activeId,
+      sessionId: approval.sessionId,
+      entryId: approval.entryId,
+      memberName: approval.memberName,
+    });
+    this.openSessionWorkbenchTarget({ kind: 'swarm' });
+  }
+
+  private triggerSessionAction(action: WorkbenchSessionAction | 'focusComposer' | 'commands'): void {
+    this.sessionActionSeq += 1;
+    this.sessionActionSignal = `${this.sessionActionSeq}:${action}`;
+  }
+
+  private handoffToActiveComposer(prompt: string): void {
+    const sid = this.store.activeSessionId;
+    const trimmed = prompt.trim();
+    if (sid === null || sid.length === 0 || trimmed.length === 0) return;
+    const existing = this.store.activeDraft.text;
+    const nextText = existing.length > 0 ? `${existing}\n${trimmed}` : trimmed;
+    this.store.setDraft(sid, nextText);
+    this.triggerSessionAction('focusComposer');
+  }
+
+  private switchToTab(index: number): void {
+    this.currentTab = index;
+    this.tabScrolled = false;
+    if (index === 1) {
+      this.store.showArtifactLibrary(true);
+    } else {
+      this.store.showArtifactLibrary(false);
+    }
+    if (!this.isSplitLayout()) {
+      this.tabsController.changeIndex(index);
+    }
+  }
+
+  private topRoute(): NavRoute | undefined {
+    if (this.navStack.length === 0) return undefined;
+    return this.navStack[this.navStack.length - 1];
+  }
+
+  private nextRouteId(): number {
+    return this.routeSeq++;
+  }
+
+  private pushRoute(route: NavRoute): void {
+    this.navStack = this.navStack.concat([route]);
+  }
+
+  private replaceRoutes(routes: NavRoute[]): void {
+    this.navStack = routes;
+  }
+
+  private clearRoutes(): void {
+    this.navStack = [];
+    this.store.closeSession();
+    this.activeBotHostId = '';
+    this.activeBotId = '';
+    this.settingsSubPage = 'none';
+    this.hostsRemoteAccessHostId = '';
+    this.phoneWorkbenchOpen = false;
+    this.phoneWorkbenchTarget = null;
+    this.workbenchOpen = false;
+    this.workbenchTarget = null;
+    this.overviewDetailRowId = '';
+    this.overviewDetailHostId = '';
+  }
+
+  private popRoute(): boolean {
+    if (this.navStack.length === 0) return false;
+    const popped = this.navStack[this.navStack.length - 1];
+    const nextStack = this.navStack.slice(0, this.navStack.length - 1);
+    this.navStack = nextStack;
+    const revealed = nextStack.length > 0 ? nextStack[nextStack.length - 1] : undefined;
+
+    if (popped.kind === 'session') {
+      if (revealed !== undefined && (revealed.kind === 'session' || revealed.kind === 'subSessions') && revealed.sessionId !== undefined) {
+        void this.store.openSession(revealed.sessionId);
+      } else if (revealed !== undefined && revealed.kind === 'bot_chat' &&
+        revealed.hostId !== undefined && revealed.botId !== undefined) {
+        this.activeBotHostId = revealed.hostId;
+        this.activeBotId = revealed.botId;
+      } else {
+        this.store.closeSession();
+      }
+    } else if (popped.kind === 'bot' || popped.kind === 'bot_hub') {
+      this.store.closeSession();
+      this.activeBotHostId = '';
+      this.activeBotId = '';
+    } else if (popped.kind === 'bot_chat') {
+      this.store.closeSession();
+    } else if (popped.kind === 'settings') {
+      this.settingsSubPage = 'none';
+    } else if (popped.kind === 'hosts') {
+      this.hostsRemoteAccessHostId = '';
+    }
+    return true;
+  }
+
+  // Light status-bar glyphs over dark grounds, dark ones over light grounds.
+  syncStatusBar(): void {
+    const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
+    if (win === undefined) return;
+    const dark = this.isDark();
+    void win.setWindowSystemBarProperties({
+      statusBarContentColor: dark ? '#FFFFFF' : '#000000',
+      navigationBarContentColor: dark ? '#FFFFFF' : '#000000',
+    }).catch(() => {});
+  }
+
+  onBackPress(): boolean {
+    if (this.security.locked) return false;
+    if (this.showingShortcuts) {
+      this.showingShortcuts = false;
+      return true;
+    }
+    if (this.computerPickerOpen) {
+      this.computerPickerOpen = false;
+      return true;
+    }
+    if (this.phoneWorkbenchOpen) {
+      this.phoneWorkbenchOpen = false;
+      return true;
+    }
+    if (this.store.requestSheetOpen) {
+      this.store.closeRequestSheet();
+      return true;
+    }
+    if (this.store.newlyPairedHostId.length > 0) {
+      this.store.dismissNewlyPairedSetup();
+      return true;
+    }
+    if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed) {
+      this.store.dismissPairingRequestSheet();
+      return true;
+    }
+    if (this.store.pairing.active) {
+      this.store.closePairingSheet();
+      return true;
+    }
+    if (this.store.showsOnboarding && this.store.onboardingStep === 'pair') {
+      this.store.onboardingStep = 'welcome';
+      return true;
+    }
+    if (this.sidebarOpenCompact) {
+      this.sidebarOpenCompact = false;
+      return true;
+    }
+    if (this.isSplitLayout() && !this.layoutMetrics().canDockSidebar && this.workbenchOpen) {
+      this.workbenchOpen = false;
+      return true;
+    }
+    const top = this.topRoute();
+    if (top?.kind === 'hosts' && this.hostsRemoteAccessHostId.length > 0) {
+      this.hostsRemoteAccessHostId = '';
+      return true;
+    }
+    if (top?.kind === 'settings' && this.settingsSubPage !== 'none') {
+      if (this.settingsSubPage === 'themeLibrary' || this.settingsSubPage === 'appIcon') {
+        this.settingsSubPage = 'appearance';
+      } else {
+        this.settingsSubPage = 'none';
+      }
+      return true;
+    }
+    if (this.popRoute()) {
+      return true;
+    }
+    if (this.isSplitLayout() && (this.activeBotId.length > 0 || this.store.activeSessionId !== null)) {
+      this.activeBotId = '';
+      this.activeBotHostId = '';
+      this.workbenchOpen = false;
+      this.workbenchTarget = null;
+      this.store.closeSession();
+      return true;
+    }
+    return false;
+  }
+
+  private setDockExpanded(expanded: boolean): void {
+    if (this.dockExpanded === expanded) return;
+    this.tabsController.applyMiniBarStyle(expanded ? HdsBarStyle.COLLAPSE : HdsBarStyle.EXPAND);
+  }
+
+  private handleDockScroll(delta: number, atTop: boolean): void {
+    const nextScrolled = !atTop;
+    if (nextScrolled !== this.tabScrolled) {
+      this.tabScrolled = nextScrolled;
+    }
+    if (atTop) {
+      this.setDockExpanded(true);
+    } else if (delta > 2) {
+      this.setDockExpanded(false);
+    }
+  }
+
+  private handlePickComputer(hostId: string | null): void {
+    const needsUpdate = this.store.pickComputer(hostId);
+    if (needsUpdate) {
+      this.store.showToast(projectStrings(this.strings().language).needsKettuUpdate, '', undefined, 'alert');
+    }
+  }
+
+  private openSettings(subPage: YouSubPage = 'none'): void {
+    this.settingsSubPage = subPage;
+    this.pushRoute({ id: this.nextRouteId(), kind: 'settings' });
+  }
+
+  private openHosts(): void {
+    this.hostsRemoteAccessHostId = '';
+    this.pushRoute({ id: this.nextRouteId(), kind: 'hosts' });
+  }
+
+  private openProject(hostId: string, projectPath: string | null): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: projectPath === null ? 'noProject' : 'project',
+      hostId,
+      projectPath,
+    });
+  }
+
+  private openArchived(hostId: string | null, projectPath: string | null = null): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'archived',
+      hostId: hostId ?? undefined,
+      projectPath,
+    });
+  }
+
+  private openNewSession(
+    hostId?: string,
+    projectPath?: string | null,
+    workflowId?: string,
+    initialPrompt?: string,
+  ): void {
+    if (this.store.hosts.length === 0) {
+      this.store.openPairingSheet();
+      return;
+    }
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'create',
+      hostId,
+      projectPath: projectPath ?? undefined,
+      noProject: projectPath === null,
+      workflowId,
+      initialPrompt,
+    });
+  }
+
+  private openBotsList(): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'bots_list' });
+  }
+
+  private openRoutine(hostId: string, routineId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'routine_detail', hostId, routineId });
+  }
+
+  private openNewRoutine(template?: RoutineExample, duplicateFrom?: Routine): void {
+    if (!this.hasConnectedHost()) {
+      this.store.openPairingSheet();
+      return;
+    }
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'new_routine',
+      routineTemplate: template,
+      duplicateRoutine: duplicateFrom,
+    });
+  }
+
+  private openTask(hostId: string, taskId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'task_detail', hostId, taskId });
+  }
+
+  private openTaskDocument(
+    hostId: string,
+    taskId: string,
+    artifactId: string,
+    version: number,
+    title: string,
+    reviewRoundId: string = '',
+  ): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'task_document',
+      hostId,
+      taskId,
+      artifactId,
+      docVersion: version,
+      docTitle: title,
+      reviewRoundId,
+    });
+  }
+
+  private openWorkflowLibrary(hostId: string = ''): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'workflow_library', hostId });
+  }
+
+  private openWorkflowDetail(hostId: string, workflowId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'workflow_detail', hostId, workflowId });
+  }
+
+  private openOverviewDetail(rowId: string, hostId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'overview_detail', overviewRowId: rowId, hostId });
+  }
+
+  private openHostView(hostId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId });
+  }
+
+  private openArtifactViewer(art: ArtifactSummary, initialSheet?: string, inTrash: boolean = false): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'artifact_viewer',
+      hostId: art.hostId,
+      artifact: art,
+      artifactInitialSheet: initialSheet ?? '',
+      artifactInTrash: inTrash,
+    });
+  }
+
+  private openWorktreeSettingsRoute(hostId: string, projectPath: string, projectName: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'worktreeSettings',
+      hostId,
+      projectPath,
+      projectName,
+    });
+  }
+
+  private openHostManage(hostId: string, dest: HostManageDestination, span?: RecordedSpan): void {
+    if (dest === 'archived') {
+      this.openArchived(hostId, null);
+      return;
+    }
+    if (dest === 'report') {
+      this.pushRoute({
+        id: this.nextRouteId(),
+        kind: 'host_report',
+        hostId,
+        recordedFrom: span?.from ?? 0,
+        recordedTo: span?.to ?? 0,
+      });
+      return;
+    }
+    let kind: NavRouteKind = 'host_general';
+    if (dest === 'load') kind = 'host_load';
+    else if (dest === 'remoteDesktop') kind = 'host_desktop';
+    else if (dest === 'diagnostics') kind = 'host_diagnostics';
+    else if (dest === 'computerUse') kind = 'host_computer_use';
+    else if (dest === 'updates') kind = 'host_updates';
+    else if (dest === 'memory') kind = 'host_memory';
+    else if (dest === 'agents') kind = 'host_agents';
+    else if (dest === 'harnesses') kind = 'host_harnesses';
+    else if (dest === 'sharing') kind = 'host_sharing';
+    else if (dest === 'ownRelay') kind = 'host_own_relay';
+    else if (dest === 'plugins') kind = 'host_plugins';
+    else if (dest === 'remote') kind = 'host_remote_activity';
+    else if (dest === 'notifications') kind = 'host_notifications';
+    else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
+    else if (dest === 'mobileDevices') kind = 'host_devices';
+    else if (dest === 'providers') kind = 'host_providers';
+    else if (dest === 'ssh') kind = 'host_ssh';
+    else if (dest === 'sync') kind = 'host_sync';
+    else if (dest === 'remoteAccess') kind = 'host_remote_access';
+    this.pushRoute({ id: this.nextRouteId(), kind, hostId });
+  }
+
+  private openMcpServer(hostId: string, serverId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'mcp_server', hostId, mcpServerId: serverId });
+  }
+
+  private openMcpManage(hostId: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'market',
+      hostId,
+      marketSpace: 'installed',
+      marketCategory: 'mcp',
+    });
+  }
+
+  private openMemoryPluginsMarketplace(hostId: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'market',
+      hostId,
+      marketSpace: 'discover',
+      marketCategory: 'plugin',
+      marketQuery: 'memory',
+    });
+  }
+
+  private openPluginHome(hostId: string, pluginId: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'marketplace_plugin',
+      hostId,
+      pluginId,
+    });
+  }
+
+  private openHostAgentDetail(hostId: string, agentId: string): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'host_agent_detail', hostId, agentId });
+  }
+
+  private openBot(hostId: string, botId: string): void {
+    this.activeBotHostId = hostId;
+    this.activeBotId = botId;
+    this.sidebarOpenCompact = false;
+    if (this.isSplitLayout()) {
+      this.navStack = [];
+      this.currentTab = 0;
+    } else {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'bot_hub', hostId, botId });
+    }
+  }
+
+  private openBotChat(hostId: string, botId: string, chatId: string = 'main', draftQuote: string = ''): void {
+    this.activeBotHostId = hostId;
+    this.activeBotId = botId;
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'bot_chat',
+      hostId,
+      botId,
+      chatId,
+      draftQuote,
+    });
+  }
+
+  private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'bot_panel',
+      hostId,
+      botId,
+      panelTab,
+    });
+  }
+
+  private openBotWorkRecord(hostId: string, botId: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'bot_work_record',
+      hostId,
+      botId,
+    });
+  }
+
+  private openBotSettings(hostId: string, botId: string, settingsTab: BotSettingsTab = 'brain'): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'bot_settings',
+      hostId,
+      botId,
+      settingsTab,
+    });
+  }
+
+  private openBotChannelEntry(hostId: string, botId: string, channelKey: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'bot_channel_entry',
+      hostId,
+      botId,
+      channelKey,
+    });
+  }
+
+  private openBotWebhook(hostId: string, botId: string, webhookId: string): void {
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'bot_webhook',
+      hostId,
+      botId,
+      webhookId,
+    });
+  }
+
+  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill): void {
+    if (!this.hasConnectedHost()) {
+      this.store.openPairingSheet();
+      return;
+    }
+    const targetHostId = hostId.length > 0
+      ? hostId
+      : (this.store.selectedHostId ?? this.store.hosts.find((h: HostSummary): boolean => this.store.isHostConnected(h.id))?.id ?? '');
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'new_bot',
+      hostId: targetHostId,
+      newBotPrefill: prefill,
+    });
+  }
+
+  private async handleHomeBotAction(hostId: string, botId: string, action: 'new_chat' | 'tasks' | 'settings'): Promise<void> {
+    if (action === 'tasks') {
+      this.openBotPanel(hostId, botId, 'tasks');
+      return;
+    }
+    if (action === 'settings') {
+      this.openBotSettings(hostId, botId, 'brain');
+      return;
+    }
+    if (this.store.isHostConnected(hostId)) {
+      try {
+        const res = await this.store.newBotChat(hostId, botId);
+        this.openBotChat(hostId, botId, res.chatId);
+        return;
+      } catch { /* fall through to hub */ }
+    }
+    this.openBot(hostId, botId);
+  }
+
+  private openSubSessionPage(sessionId: string, kind: 'subSessions' | 'newSubSession'): void {
+    this.pushRoute({ id: this.nextRouteId(), kind, sessionId });
+  }
+
+  private openSessionInStack(fullSessionId: string, entryId: string = ''): void {
+    if (fullSessionId.length === 0) return;
+    this.activeBotHostId = '';
+    this.activeBotId = '';
+    this.sidebarOpenCompact = false;
+    this.phoneWorkbenchOpen = false;
+    void this.store.openSession(fullSessionId);
+    if (this.isSplitLayout() && this.topRoute()?.kind !== 'subSessions') {
+      this.navStack = [];
+      this.currentTab = 0;
+    } else {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'session', sessionId: fullSessionId, entryId });
+    }
+  }
+
+  private currentExternalTab(): ExternalNavTab {
+    if (this.currentTab === 1) return 'artifacts';
+    if (this.currentTab === 2) return 'routines';
+    if (this.currentTab === 3) return 'usage';
+    return 'sessions';
+  }
+
+  private currentExternalStack(): ExternalNavRoute[] {
+    const out: ExternalNavRoute[] = [];
+    for (let i = 0; i < this.navStack.length; i++) {
+      const r = this.navStack[i];
+      if (r.kind === 'project') {
+        out.push({ kind: 'project', hostId: r.hostId, path: r.projectPath ?? undefined });
+      } else if (r.kind === 'noProject') {
+        out.push({ kind: 'no_project', hostId: r.hostId });
+      } else if (r.kind === 'session') {
+        out.push({ kind: 'session', hostId: r.hostId, sessionId: r.sessionId });
+      } else if (r.kind === 'bot' || r.kind === 'bot_hub' || r.kind === 'bot_chat') {
+        out.push({ kind: 'bot', hostId: r.hostId, botId: r.botId });
+      } else {
+        out.push({ kind: 'other' });
+      }
+    }
+    return out;
+  }
+
+  private applyExternalRoutes(stack: ExternalNavRoute[], fallbackSessionId: string, entryId: string): void {
+    const routes: NavRoute[] = [];
+    for (let i = 0; i < stack.length; i++) {
+      const r = stack[i];
+      if (r.kind === 'project') {
+        routes.push({ id: this.nextRouteId(), kind: 'project', hostId: r.hostId, projectPath: r.path ?? null });
+      } else if (r.kind === 'no_project') {
+        routes.push({ id: this.nextRouteId(), kind: 'noProject', hostId: r.hostId, projectPath: null });
+      } else if (r.kind === 'bot' && r.hostId !== undefined && r.botId !== undefined) {
+        routes.push({ id: this.nextRouteId(), kind: 'bot_hub', hostId: r.hostId, botId: r.botId });
+      } else if (r.kind === 'session' || r.kind === 'routine_run') {
+        routes.push({ id: this.nextRouteId(), kind: 'session', hostId: r.hostId, sessionId: r.sessionId ?? fallbackSessionId, entryId });
+      }
+    }
+    if (routes.length === 0 && fallbackSessionId.length > 0) {
+      routes.push({ id: this.nextRouteId(), kind: 'session', sessionId: fallbackSessionId, entryId });
+    }
+    this.replaceRoutes(routes);
+  }
+
+  /** Uses ExternalNavigationPlan so jumping to a session from Search/Overview/RequestSheet pushes its project below it. */
+  private openSessionWithExternalPlan(fullSessionId: string, entryId: string = ''): void {
+    const summary = this.store.findSession(fullSessionId);
+    void this.store.openSession(fullSessionId);
+    if (this.isSplitLayout()) {
+      this.navStack = [];
+      return;
+    }
+    const tab = this.currentExternalTab();
+    const stacks: Record<string, ExternalNavRoute[]> = {};
+    stacks[tab] = this.currentExternalStack();
+    const hostId = summary?.hostId ?? fullSessionId.split('/')[0];
+    const ctx: ExternalSessionContext | undefined = summary !== undefined ? {
+      hostId: summary.hostId,
+      sessionId: fullSessionId,
+      origin: summary.origin ?? 'user',
+      projectPath: summary.projectPath.length > 0 ? summary.projectPath : undefined,
+      scratch: summary.scratch === true,
+      parentId: summary.parentId,
+      botId: summary.bot?.botId,
+      projectKnown: summary.projectPath.length > 0 && this.store.projectFor(summary.hostId, summary.projectPath) !== undefined,
+      botKnown: summary.bot?.botId !== undefined && this.store.bots.some((b): boolean => b.id === summary.bot?.botId),
+    } : undefined;
+    const action = planExternalSession(
+      tab,
+      stacks,
+      hostId,
+      fullSessionId,
+      ctx,
+      false,
+      this.store.homeProjectStyle,
+    );
+    if (this.store.homeProjectStyle === 'tree' && summary !== undefined) {
+      const origin = summary.origin ?? 'user';
+      if (origin === 'user' || origin === 'subagent' || origin === 'task') {
+        const targetPath: string | null =
+          summary.scratch === true || summary.projectPath.length === 0 ? null : summary.projectPath;
+        this.store.ensureHomeProjectExpanded(summary.hostId, targetPath);
+      }
+    }
+    if (action.kind === 'replace') {
+      this.applyExternalRoutes(action.stack, fullSessionId, entryId);
+    }
+  }
+
+  private openNeedItem(item: NeedItem): void {
+    if (item.kind === 'bot_work' && item.sessionId !== undefined) {
+      this.openSessionWithExternalPlan(item.sessionId);
+      return;
+    }
+    if (item.kind === 'bot_work' && item.botId !== undefined) {
+      this.openBot(item.botHomeHostId ?? item.hostId, item.botId);
+      return;
+    }
+    if (item.kind === 'task' && item.task !== undefined) {
+      if (this.store.homeProjectStyle === 'tree') {
+        const taskPath: string | null = item.task.projectPath.length > 0 ? item.task.projectPath : null;
+        this.store.ensureHomeProjectExpanded(item.hostId, taskPath);
+      }
+      this.openTask(item.hostId, item.task.id);
+      return;
+    }
+    if (item.kind === 'routine_run' && item.sessionId !== undefined) {
+      this.openSessionWithExternalPlan(item.sessionId);
+      return;
+    }
+    if (item.sessionId !== undefined) {
+      this.openSessionWithExternalPlan(item.sessionId);
+    }
+  }
+
+  private openProjectPanel(hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void {
+    const project = this.store.projectFor(hostId, projectPath);
+    const projectName = project?.name ?? (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? projectPath);
+    this.pushRoute({
+      id: this.nextRouteId(),
+      kind: 'project_panel',
+      hostId,
+      projectPath,
+      projectName,
+      projectPanelKind: panel,
+    });
+  }
+
+  private switchToUsageForHost(hostId: string): void {
+    this.clearRoutes();
+    this.store.pickComputer(hostId);
+    this.switchToTab(3);
+  }
+
+  private hasConnectedHost(): boolean {
+    return this.store.hosts.some((h: HostSummary) => this.store.isHostConnected(h.id));
+  }
+
+  private dockTabs(): DockTab[] {
+    return [
+      { index: 0, icon: 'sessions', label: this.strings().tabSessions },
+      { index: 1, icon: 'artifacts', label: this.strings().tabArtifacts },
+      { index: 2, icon: 'routines', label: this.strings().tabRoutines },
+      { index: 3, icon: 'usage', label: this.strings().tabUsage },
+    ];
+  }
+
+  // Room the tab pages keep clear below their last row for the floating dock (single-applied inset).
+  private dockSpace(includeRequestBar: boolean = false): number {
+    return computeDockContentClearance(
+      this.bottomInset,
+      includeRequestBar ? this.store.requestBarHeight : 0,
+      this.systemBottomInset,
+      this.navIndicatorInset,
+    );
+  }
+
+  private requestBarBottomMargin(): number {
+    return computeRequestBarBottomOffset(
+      this.bottomInset,
+      this.systemBottomInset,
+      this.navIndicatorInset,
+    );
+  }
+
+  private hdsTabBarBottomMargin(): number {
+    return computeHdsTabBarBottomMargin(this.bottomInset, this.systemBottomInset, this.navIndicatorInset);
+  }
+
+  private toastBottomOffset(): number {
+    const top = this.topRoute();
+    if (top?.kind === 'session' || top?.kind === 'bot' || top?.kind === 'bot_chat' || top?.kind === 'bot_hub') {
+      return 116 + this.bottomInset;
+    }
+    if (top === undefined) return 90 + this.store.requestBarHeight + this.bottomInset;
+    return 90 + this.bottomInset;
+  }
+
+  private accountInitial(): string {
+    const profile = this.account.reading?.account;
+    return (profile?.name || profile?.email || '').trim().slice(0, 1).toUpperCase();
+  }
+
+  private accountAvatarUrl(): string {
+    return this.account.reading?.account.avatarUrl ?? '';
+  }
+
+  private usageRefreshing(): boolean {
+    return this.usageBusy || this.store.usageLimitsBusy || this.store.usage?.syncing === true;
+  }
+
+  aboutToAppear(): void {
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    const font = this.getUIContext().getFont();
+    font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/frost_ui_serif.ttf') });
+    font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
+    themeStore.attachUIContext(this.getUIContext());
+    themeStore.initialize();
+    this.store.deviceCache = deviceCache() ?? null;
+    this.store.onHostConnected = (hostId: string): void => {
+      void themeStore.refresh(this.store, hostId);
+    };
+    this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
+      themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
+      notificationController.handleHostSoundEvent(ev.type, ev.raw);
+    });
+    this.store.onNotificationStateChanged = (
+      items: NeedItem[],
+      pendingPairingCount: number,
+      pairingSummary: PairingQueueNotificationSummary | null,
+      foreground: boolean,
+      activeSessionId: string | null,
+    ): void => {
+      const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
+      void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId);
+      void notificationController.syncPairingRequestNotification(pairingSummary, foreground, lang);
+    };
+    this.store.onTurnCompleted = (
+      ev: AppTurnCompletedEvent,
+      foreground: boolean,
+      activeSessionId: string | null,
+    ): void => {
+      if (foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
+        return;
+      }
+      const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
+      void notificationController.publishTurnEvent({
+        hostId: ev.hostId,
+        hostName: ev.hostName,
+        sessionId: ev.sessionId,
+        sessionTitle: ev.sessionTitle,
+        agentName: ev.agentName,
+        summaryText: ev.summaryText,
+        isError: ev.isError,
+        isRoutine: ev.isRoutine,
+        isSubtask: ev.isSubtask,
+        isBot: ev.isBot,
+        sessionOrigin: ev.sessionOrigin,
+        parentId: ev.parentId,
+        routineId: ev.routineId,
+      }, lang);
+    };
+    this.store.loadAppearance();
+    this.syncStatusBar();
+    this.store.setDesktopLocked(this.security.locked);
+    this.syncHostForeground();
+    this.syncActiveMainTab();
+    this.syncHostNetwork();
+    this.syncHostAccount();
+    this.store.restoreHosts();
+    this.applyDemoLaunch();
+    this.consumePairingLink();
+    this.consumeDeepLink();
+    this.consumeNotificationAction();
+    this.store.syncNotificationsNow();
+    if (this.demoLaunchJson.length === 0) {
+      void appUpdateStore.checkForUpdates(false, false);
+    }
+    setTimeout(() => {
+      this.shellReady = true;
+    }, 80);
+  }
+
+  aboutToDisappear(): void {
+    if (this.themeEventUnsub !== null) {
+      this.themeEventUnsub();
+      this.themeEventUnsub = null;
+    }
+    this.store.onHostConnected = null;
+    this.store.onNotificationStateChanged = null;
+    this.store.onTurnCompleted = null;
+    this.store.closeConnections();
+  }
+
+  syncHostForeground(): void {
+    this.store.setForeground(this.hostForeground);
+  }
+
+  syncActiveMainTab(): void {
+    const active = (!this.splashActive && !this.security.locked) ? this.currentTab : -1;
+    AppStorage.setOrCreate<number>(BOT_AVATAR_ACTIVE_TAB_KEY, active);
+  }
+
+  syncHostNetwork(): void {
+    this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+  }
+
+  syncHostAccount(): void {
+    this.store.accountChanged();
+  }
+
+  onSecurityChange(): void {
+    this.store.setDesktopLocked(this.security.locked);
+    this.syncActiveMainTab();
+    if (!this.security.locked) {
+      this.consumePairingLink();
+      this.consumeDeepLink();
+      this.consumeNotificationAction();
+    }
+  }
+
+  private lastDemoSeq: number = 0;
+
+  applyDemoLaunch(): void {
+    if (this.demoLaunchJson.length === 0) return;
+    let cfg: DemoLaunchConfig | null = null;
+    try {
+      cfg = JSON.parse(this.demoLaunchJson) as DemoLaunchConfig;
+    } catch {
+      return;
+    }
+    if (cfg === null || !cfg.enabled || cfg.seq === this.lastDemoSeq) return;
+    this.lastDemoSeq = cfg.seq;
+    this.splashActive = false;
+    this.shellReady = true;
+
+    if (cfg.lang === 'zh-CN' || cfg.lang === 'en') {
+      this.store.setLanguagePreference(cfg.lang);
+    }
+    if (cfg.theme === 'light' || cfg.theme === 'dark') {
+      this.store.setThemePreference(cfg.theme);
+    }
+    if (cfg.onboarding !== undefined && cfg.onboarding.length > 0) {
+      this.clearRoutes();
+      this.store.resetForDemoOnboarding();
+      this.demoOnboardingStep = cfg.onboarding;
+      this.syncStatusBar();
+      return;
+    }
+
+    this.demoOnboardingStep = '';
+    this.store.loadDemoHosts();
+    const targetRoute = cfg.route ?? '';
+    const targetThemeId = cfg.themeId ?? '';
+
+    if (targetThemeId.length > 0) {
+      setTimeout((): void => {
+        themeStore.selectTheme(targetThemeId);
+        this.syncStatusBar();
+      }, 150);
+    }
+    if (targetRoute.length > 0) {
+      setTimeout((): void => {
+        this.navigateToDemoRoute(targetRoute);
+      }, 220);
+    }
+    this.syncStatusBar();
+  }
+
+  private navigateToDemoRoute(route: string): void {
+    this.clearRoutes();
+    if (route === 'home') {
+      this.switchToTab(0);
+      return;
+    }
+    if (route === 'project') {
+      this.openProject(DEMO_MAC_HOST_ID, DEMO_PROJECT_HARMONY);
+      return;
+    }
+    if (route === 'artifacts') {
+      this.switchToTab(1);
+      return;
+    }
+    if (route === 'routines') {
+      this.switchToTab(2);
+      return;
+    }
+    if (route === 'usage') {
+      this.switchToTab(3);
+      return;
+    }
+    if (route === 'new_session') {
+      this.openNewSession(DEMO_MAC_HOST_ID, DEMO_PROJECT_HARMONY);
+      return;
+    }
+    if (route === 'session') {
+      this.openSessionInStack(DEMO_HERO_SESSION_ID);
+      return;
+    }
+    if (route === 'session_reply') {
+      this.openSessionInStack(`${DEMO_MAC_HOST_ID}/sess-usage-ranges`);
+      return;
+    }
+    if (route === 'workbench') {
+      this.openSessionInStack(DEMO_HERO_SESSION_ID);
+      setTimeout((): void => this.openSessionWorkbenchTarget(null), 260);
+      return;
+    }
+    if (route === 'swarm') {
+      this.openSessionInStack(DEMO_HERO_SESSION_ID);
+      setTimeout((): void => this.openSessionWorkbenchTarget({ kind: 'swarm' }), 260);
+      return;
+    }
+    if (route === 'swarm_done') {
+      this.openSessionInStack(DEMO_SWARM_DONE_SESSION_ID);
+      setTimeout((): void => this.openSessionWorkbenchTarget({ kind: 'swarm' }), 260);
+      return;
+    }
+    if (route === 'swarm_done_closed') {
+      this.openSessionInStack(DEMO_SWARM_DONE_SESSION_ID);
+      return;
+    }
+    if (route === 'files') {
+      this.openSessionInStack(DEMO_HERO_SESSION_ID);
+      setTimeout((): void => this.openSessionWorkbenchTarget({ kind: 'files' }), 260);
+      return;
+    }
+    if (route === 'bot') {
+      this.openBot(DEMO_MAC_HOST_ID, DEMO_BOT_PRIMARY_ID);
+      return;
+    }
+    if (route === 'bot_panel') {
+      this.openBotPanel(DEMO_MAC_HOST_ID, DEMO_BOT_PRIMARY_ID, 'tasks');
+      return;
+    }
+    if (route === 'bot_settings') {
+      this.openBotSettings(DEMO_MAC_HOST_ID, DEMO_BOT_PRIMARY_ID, 'brain');
+      return;
+    }
+    if (route === 'market') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: DEMO_MAC_HOST_ID });
+      return;
+    }
+    if (route === 'hosts') {
+      this.openHosts();
+      return;
+    }
+    if (route === 'host_view') {
+      this.openHostView(DEMO_MAC_HOST_ID);
+      return;
+    }
+    if (route === 'remote_access') {
+      this.openHostManage(DEMO_MAC_HOST_ID, 'remoteAccess');
+      return;
+    }
+    if (route === 'providers') {
+      this.openHostManage(DEMO_MAC_HOST_ID, 'providers');
+      return;
+    }
+    if (route === 'ssh') {
+      this.openHostManage(DEMO_MAC_HOST_ID, 'ssh');
+      return;
+    }
+    if (route === 'sync') {
+      this.openHostManage(DEMO_MAC_HOST_ID, 'sync');
+      return;
+    }
+    if (route === 'settings') {
+      this.openSettings('none');
+      return;
+    }
+    if (route === 'appearance') {
+      this.openSettings('appearance');
+      return;
+    }
+    if (route === 'theme_library') {
+      this.openSettings('themeLibrary');
+      return;
+    }
+    if (route === 'overview') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      return;
+    }
+  }
+
+  consumePairingLink(): void {
+    if (this.security.locked) return;
+    if (this.pendingPairingLink.length > 0) {
+      const link = this.pendingPairingLink;
+      this.pendingPairingLink = '';
+      this.store.openPairingSheet();
+      void this.store.submitPairingLink(link);
+    }
+  }
+
+  private qualifyDeepLinkSessionId(hostId?: string, sessionId?: string): string {
+    if (sessionId === undefined || sessionId.length === 0) return '';
+    if (sessionId.includes('/')) return sessionId;
+    if (hostId !== undefined && hostId.length > 0) return `${hostId}/${sessionId}`;
+    return sessionId;
+  }
+
+  private parsePendingEnvelope(raw: string): ExternalDeepLink | null {
+    if (raw.length === 0) return null;
+    try {
+      const parsed = JSON.parse(raw) as PendingDeepLinkEnvelope;
+      return parsed !== undefined && parsed !== null && parsed.link !== undefined ? parsed.link : null;
+    } catch {
+      return null;
+    }
+  }
+
+  consumeDeepLink(): void {
+    if (this.security.locked || this.pendingDeepLink.length === 0) return;
+    const raw = this.pendingDeepLink;
+    this.pendingDeepLink = '';
+    const link = this.parsePendingEnvelope(raw);
+    if (link === null) return;
+    this.routeExternalDeepLink(link);
+  }
+
+  consumeNotificationAction(): void {
+    if (this.security.locked || this.pendingNotificationAction.length === 0) return;
+    const raw = this.pendingNotificationAction;
+    this.pendingNotificationAction = '';
+    const link = this.parsePendingEnvelope(raw);
+    if (link === null) return;
+    void this.handleNotificationActionLink(link);
+  }
+
+  private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (link.kind === 'session') {
+      const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (fullId.length > 0) {
+        this.openSessionWithExternalPlan(fullId, link.entryId ?? '');
+      }
+      return;
+    }
+    if (link.kind === 'task' && link.hostId !== undefined && link.taskId !== undefined) {
+      this.openTask(link.hostId, link.taskId);
+      return;
+    }
+    if (link.kind === 'bot' && link.hostId !== undefined && link.botId !== undefined) {
+      if (link.chatId !== undefined && link.chatId.length > 0) {
+        this.openBotChat(link.hostId, link.botId, link.chatId);
+      } else {
+        this.openBot(link.hostId, link.botId);
+      }
+      return;
+    }
+    if (link.kind === 'routine') {
+      if (link.hostId !== undefined && link.routineId !== undefined) {
+        this.openRoutine(link.hostId, link.routineId);
+      } else {
+        const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+        if (fullId.length > 0) this.openSessionWithExternalPlan(fullId);
+      }
+      return;
+    }
+    if (link.kind === 'usage') {
+      if (link.hostId !== undefined && link.hostId.length > 0) {
+        this.switchToUsageForHost(link.hostId);
+      } else {
+        this.clearRoutes();
+        this.switchToTab(3);
+      }
+      return;
+    }
+    if (link.kind === 'overview') {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+      return;
+    }
+    if (link.kind === 'new_session') {
+      this.openNewSession(link.hostId);
+      return;
+    }
+    if (link.kind === 'pairing_requests') {
+      if (this.store.frontPairingRequest !== null) {
+        this.store.reopenPairingRequestSheet();
+      } else {
+        this.openHosts();
+      }
+    }
+  }
+
+  private async handleNotificationActionLink(link: ExternalDeepLink): Promise<void> {
+    const action = link.action ?? 'open';
+    const fullSessionId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+    if (action === 'mute' && fullSessionId.length > 0) {
+      await this.store.setSessionMuted(fullSessionId, true);
+      return;
+    }
+    if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {
+      const resolved = await resolveNotificationPermission(
+        link, this.store.globalNeedItems(), notificationController.snapshot().prefs,
+        (sessionId: string, requestId: string, optionId: string): Promise<void> =>
+          this.store.resolvePermission(sessionId, requestId, optionId),
+      );
+      if (resolved) return;
+      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
+      return;
+    }
+    if (action === 'reply' && fullSessionId.length > 0) {
+      const replyText = (link.replyText ?? '').trim();
+      if (replyText.length > 0) {
+        const items = this.store.globalNeedItems();
+        const targetItem = items.find((it: NeedItem): boolean =>
+          it.hostId === link.hostId && it.sessionId === fullSessionId &&
+          it.request?.kind === 'questions' && !!link.requestId &&
+          it.request.entry?.question?.requestId === link.requestId);
+        const q = targetItem?.request?.entry?.question;
+        if (q !== undefined) {
+          const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
+          await this.store.submitQuestion(fullSessionId, q.requestId, answers);
+          return;
+        }
+        this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
+        this.store.setDraft(fullSessionId, replyText);
+        return;
+      }
+    }
+    if (fullSessionId.length > 0) {
+      this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
+    } else if (link.taskId !== undefined && link.hostId !== undefined) {
+      this.openTask(link.hostId, link.taskId);
+    } else if (link.botId !== undefined && link.hostId !== undefined) {
+      this.openBot(link.hostId, link.botId);
+    } else if (link.routineId !== undefined && link.hostId !== undefined) {
+      this.openRoutine(link.hostId, link.routineId);
+    } else {
+      this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+    }
+  }
+
+  private stepAdjacentSession(delta: number): void {
+    const list = this.store.sessions.filter((s: SessionSummary): boolean => s.archivedAt === undefined);
+    if (list.length === 0) return;
+    const currentId = this.store.activeSessionId;
+    const idx = currentId !== null ? list.findIndex((s: SessionSummary): boolean => s.id === currentId) : -1;
+    const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+    this.openSessionInStack(list[nextIdx].id);
+  }
+
+  private handleHardwareKeyEvent(event: KeyEvent): boolean {
+    if (this.security.locked || this.store.showsOnboarding) return false;
+    return dispatchHardwareKeyShortcut(event, {
+      onNewSession: (): void => this.openNewSession(),
+      onSearch: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'search' }),
+      onOpenYou: (): void => this.openSettings(),
+      onToggleSidebar: (): void => {
+        if (!this.isSplitLayout()) return;
+        if (this.layoutMetrics().canDockSidebar) {
+          this.sidebarOpenWide = !this.sidebarOpenWide;
+        } else {
+          this.sidebarOpenCompact = !this.sidebarOpenCompact;
+        }
+      },
+      onGoBack: (): void => { this.onBackPress(); },
+      onToggleHelp: (): void => { this.showingShortcuts = !this.showingShortcuts; },
+      onCloseOrLeave: (): void => {
+        if (this.showingShortcuts) {
+          this.showingShortcuts = false;
+        } else if (this.phoneWorkbenchOpen) {
+          this.phoneWorkbenchOpen = false;
+        } else if (this.workbenchOpen) {
+          this.workbenchOpen = false;
+        } else {
+          this.onBackPress();
+        }
+      },
+      onPreviousSession: (): void => this.stepAdjacentSession(-1),
+      onNextSession: (): void => this.stepAdjacentSession(1),
+      onStopSession: (): void => {
+        if (this.store.activeSessionId !== null) {
+          void this.store.sessionAction(this.store.activeSessionId, 'cancel');
+        }
+      },
+      onToggleFind: (): void => {
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('findInSession');
+      },
+      onJumpToMessage: (): void => {
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('outline');
+      },
+      onFocusComposer: (): void => {
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('focusComposer');
+      },
+      onToggleSideChat: (): void => {
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('sideChat');
+      },
+      onAddFiles: (): void => {
+        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'files' });
+      },
+      onOpenAttachMenu: (): void => {
+        if (this.store.activeSessionId !== null) this.triggerSessionAction('commands');
+      },
+      onToggleTerminal: (): void => {
+        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'terminal' });
+      },
+      onNewTerminal: (): void => {
+        if (this.store.activeSessionId !== null) this.openSessionWorkbenchTarget({ kind: 'terminal' });
+      },
+      onAnswerRequest: (_digit: number): void => {
+        if (!this.store.requestSheetOpen && this.store.globalNeedItems().length > 0) {
+          this.store.openRequestSheet();
+        }
+      },
+    });
+  }
+
+  @Builder
+  private ActiveNavRoute(route: NavRoute) {
+    if (route.kind === 'project' || route.kind === 'noProject') {
+      ProjectPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        initialPath: route.kind === 'noProject' ? null : (route.projectPath ?? null),
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onSelectSession: (sid: string): void => this.openSessionInStack(sid),
+        onNewSession: (hId: string, pPath: string | null): void => this.openNewSession(hId, pPath),
+        onOpenPanel: (hId: string, pPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+          this.openProjectPanel(hId, pPath, panel),
+        onOpenWorktreeSettings: (hId: string, pPath: string, pName: string): void => {
+          this.pushRoute({
+            id: this.nextRouteId(),
+            kind: 'worktreeSettings',
+            hostId: hId,
+            projectPath: pPath,
+            projectName: pName,
+          });
+        },
+        onOpenArchived: (hId: string, pPath: string | null): void => this.openArchived(hId, pPath),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+      });
+    } else if (route.kind === 'project_panel') {
+      Column() {
+        PageTitleBar({
+          title: `${route.projectName ?? ''} · ${workbenchPanelTitle({ kind: route.projectPanelKind ?? 'files' }, workbenchSwarmCopy(this.strings().language))}`,
+          backLabel: this.strings().back,
+          palette: this.palette(),
+          isDark: this.isDark(),
+          textStep: this.store.textSizeIndex,
+          onBack: (): void => { this.popRoute(); },
+        });
+        Column() {
+          SessionWorkbenchPanelContent({
+            store: this.store,
+            target: { kind: route.projectPanelKind ?? 'files' },
+            hostId: route.hostId ?? '',
+            sessionId: '',
+            projectPath: route.projectPath ?? '',
+            palette: this.palette(),
+            strings: this.strings(),
+            isDark: this.isDark(),
+            onClose: (): void => { this.popRoute(); },
+            onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
+          });
+        }
+        .layoutWeight(1)
+        .width('100%');
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette().app);
+    } else if (route.kind === 'artifact_viewer' && route.artifact !== undefined) {
+      ArtifactViewerPage({
+        store: this.store,
+        art: route.artifact,
+        inTrash: route.artifactInTrash === true,
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        initialSheet: route.artifactInitialSheet ?? '',
+        onClose: (): void => { this.popRoute(); },
+        onOpenSession: (sid: string): void => {
+          this.popRoute();
+          this.openSessionWithExternalPlan(sid);
+        },
+      });
+    } else if (route.kind === 'archived') {
+      ArchivedSessionsPage({
+        store: this.store,
+        initialHostId: route.hostId ?? null,
+        initialProjectPath: route.projectPath ?? null,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+      });
+    } else if (route.kind === 'worktreeSettings') {
+      WorktreeSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        projectPath: route.projectPath ?? '',
+        projectName: route.projectName ?? '',
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'search') {
+      GlobalSearchPage({
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        dark: this.isDark(),
+        onCancel: (): void => { this.popRoute(); },
+        onSession: (id: string, entryId: string): void => this.openSessionWithExternalPlan(id, entryId),
+        onCreate: (): void => this.openNewSession(),
+        onMarket: (hostId: string): void => {
+          this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId });
+        },
+        onSettings: (sub: YouSubPage): void => this.openSettings(sub),
+        onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
+      });
+    } else if (route.kind === 'market') {
+      SearchMarketplace({
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        hostId: route.hostId ?? '',
+        initialSpace: route.marketSpace ?? 'discover',
+        initialCategory: route.marketCategory ?? 'all',
+        initialQuery: route.marketQuery ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
+        onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
+        onStartNewSession: (hId: string, prompt: string, projectPath?: string): void => {
+          this.openNewSession(hId, projectPath, undefined, prompt);
+        },
+        onOpenSignIn: (): void => this.openSettings('none'),
+        onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+      });
+    } else if (route.kind === 'marketplace_plugin') {
+      MarketplacePluginPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        hostName: this.store.hostById(route.hostId ?? '')?.name ?? (route.hostId ?? ''),
+        pluginId: route.pluginId ?? '',
+        palette: this.palette(),
+        strings: this.strings(),
+        textSizeIndex: this.store.textSizeIndex,
+        onBack: (): void => { this.popRoute(); },
+        onChanged: (): void => {
+          void this.store.refreshHostPlugins(route.hostId ?? '');
+        },
+        onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+      });
+    } else if (route.kind === 'mcp_server') {
+      McpServerPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        serverId: route.mcpServerId ?? '',
+        palette: this.palette(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'subSessions') {
+      SubSessionsPage({
+        store: this.store, sessionId: route.sessionId!, palette: this.palette(),
+        strings: this.strings(), isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+        onCreate: (): void => this.openSubSessionPage(route.sessionId!, 'newSubSession'),
+        onSelectSession: (id: string): void => this.openSessionInStack(id),
+      });
+    } else if (route.kind === 'newSubSession') {
+      NewSubSessionPage({
+        store: this.store, parentId: route.sessionId!, palette: this.palette(),
+        strings: this.strings(), isDark: this.isDark(), topInset: this.topInset,
+        onBack: (): void => { this.popRoute(); },
+        onCreated: (id: string): void => {
+          this.popRoute();
+          this.openSessionInStack(id);
+        },
+      });
+    } else if (route.kind === 'create') {
+      NewSessionPage({
+        hosts: this.store.hosts,
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: this.topInset,
+        bottomInset: this.bottomInset,
+        initialHostId: route.hostId ?? '',
+        initialProjectPath: route.projectPath ?? '',
+        initialNoProject: route.noProject === true,
+        initialWorkflowId: route.workflowId ?? '',
+        initialPrompt: route.initialPrompt ?? '',
+        onBack: (): void => { this.popRoute(); },
+        onCreated: (id: string): void => {
+          // Replace the create route with the newly created session on the stack.
+          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
+          this.navStack = trimmed;
+          this.openSessionInStack(id);
+        },
+        onCreatedTask: (hId: string, tId: string): void => {
+          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
+          this.navStack = trimmed;
+          this.openTask(hId, tId);
+        },
+        onOpenWorkflowLibrary: (hId: string): void => this.openWorkflowLibrary(hId),
+        onOpenSession: (sid: string): void => {
+          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
+          this.navStack = trimmed;
+          this.openSessionInStack(sid);
+        },
+        onOpenWorktreeSettings: (hId: string, pPath: string, pName: string): void =>
+          this.openWorktreeSettingsRoute(hId, pPath, pName),
+        onOpenManageAgents: (hId: string, agentId?: string): void => {
+          if (agentId !== undefined && agentId.length > 0) {
+            this.openHostAgentDetail(hId, agentId);
+          } else {
+            this.openHostManage(hId, 'agents');
+          }
+        },
+        onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+        onOpenArtifactsTab: (): void => {
+          this.clearRoutes();
+          this.switchToTab(1);
+        },
+        onAddComputer: (): void => { this.store.openPairingSheet(); },
+      });
+    } else if (route.kind === 'hosts') {
+      HostsView({
+        isDark: this.isDark(),
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        remoteAccessHostId: $hostsRemoteAccessHostId,
+        onBack: (): void => {
+          this.hostsRemoteAccessHostId = '';
+          this.popRoute();
+        },
+        onOpenHost: (hId: string): void => this.openHostView(hId),
+      });
+    } else if (route.kind === 'host_view') {
+      HostViewPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onNavigate: (dest: HostManageDestination, span?: RecordedSpan): void =>
+          this.openHostManage(route.hostId ?? '', dest, span),
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
+      });
+    } else if (route.kind === 'host_desktop') {
+      RemoteDesktopPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_load') {
+      HostLoadPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_diagnostics') {
+      HostDiagnosticsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenReport: (span?: RecordedSpan): void => this.openHostManage(route.hostId ?? '', 'report', span),
+      });
+    } else if (route.kind === 'host_report') {
+      HostReportPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        recordedFrom: route.recordedFrom ?? 0,
+        recordedTo: route.recordedTo ?? 0,
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_computer_use') {
+      ComputerUsePage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        sessionId: route.sessionId ?? '',
+        liveMode: route.computerLiveMode === true,
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_updates') {
+      HostUpdatesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_memory') {
+      HostMemoryPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+        onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
+      });
+    } else if (route.kind === 'host_agents') {
+      HostAgentsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
+        onOpenHarnesses: (): void => this.openHostManage(route.hostId ?? '', 'harnesses'),
+      });
+    } else if (route.kind === 'host_agent_detail') {
+      HostAgentDetailPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        agentId: route.agentId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_harnesses') {
+      HostHarnessesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_general') {
+      HostGeneralSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_sharing') {
+      HostSharingSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_own_relay') {
+      HostOwnRelayPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_plugins') {
+      HostPluginsSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+      });
+    } else if (route.kind === 'host_remote_activity') {
+      HostRemoteActivityPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenOwnRelay: (): void => this.openHostManage(route.hostId ?? '', 'ownRelay'),
+      });
+    } else if (route.kind === 'host_notifications') {
+      HostNotificationsSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_artifacts_permissions') {
+      HostArtifactsPermissionsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_devices') {
+      HostDevicesSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_providers') {
+      ModelProvidersPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        textScaleIndex: this.store.textSizeIndex,
+        onBack: (): void => { this.popRoute(); },
+        onOpenAgent: (agentId: string): void => this.openHostAgentDetail(route.hostId ?? '', agentId),
+      });
+    } else if (route.kind === 'host_ssh') {
+      SshServersPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        textScaleIndex: this.store.textSizeIndex,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_sync') {
+      CloudSyncPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        textScaleIndex: this.store.textSizeIndex,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_remote_access') {
+      RemoteAccessPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        isDark: this.isDark(),
+        strings: this.strings(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'overview') {
+      OverviewPage({
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        isWide: this.isSplitLayout(),
+        onBack: (): void => {
+          this.overviewDetailRowId = '';
+          this.overviewDetailHostId = '';
+          this.popRoute();
+        },
+        onOpenSession: (sessionId: string): void => this.openSessionInStack(sessionId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+        onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
+          this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
+        onOpenDetail: (rowId: string, hId: string): void => {
+          this.openOverviewDetail(rowId, hId);
+        },
+        onOpenUsage: (): void => {
+          this.popRoute();
+          this.switchToTab(3);
+        },
+        onOpenComputers: (): void => this.openHosts(),
+        onOpenHostAgents: (hId: string): void => this.openHostManage(hId, 'agents'),
+        onOpenRoutines: (): void => {
+          this.popRoute();
+          this.switchToTab(2);
+        },
+        onOpenUpdates: (): void => this.openSettings('about'),
+        onNewSession: (): void => this.openNewSession(),
+        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+      });
+    } else if (route.kind === 'overview_detail') {
+      OverviewDetailPage({
+        store: this.store,
+        rowId: route.overviewRowId ?? '',
+        hostId: route.hostId ?? '',
+        hostScope: this.store.selectedHostId,
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        embedded: false,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (sessionId: string): void => this.openSessionInStack(sessionId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
+          this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
+        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+      });
+    } else if (route.kind === 'bots_list') {
+      Column() {
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette().ink });
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(this.palette().subtle)
+          .onClick((): void => { this.popRoute(); });
+
+          Text(this.strings().tabBots)
+            .fontSize(17)
+            .fontWeight(600)
+            .fontColor(this.palette().ink)
+            .layoutWeight(1);
+
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'plus', iconSize: 18, tint: this.palette().ink2 });
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(this.palette().subtle)
+          .onClick((): void => this.openNewBotPage());
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 10 })
+        .backgroundColor(this.palette().app)
+        .border({ width: { bottom: 0.5 }, color: this.palette().lineSubtle })
+        .alignItems(VerticalAlign.Center);
+
+        BotsTabView({
+          store: this.store,
+          palette: this.palette(),
+          strings: this.strings(),
+          isDark: this.isDark(),
+          bottomSpace: this.bottomInset + 24,
+          createTrigger: this.botCreateTrigger,
+          onOpenBot: (hostId: string, botId: string): void => this.openBot(hostId, botId),
+          onOpenBotSettings: (hostId: string, botId: string, tab: BotSettingsTab): void =>
+            this.openBotSettings(hostId, botId, tab),
+          onNewBot: (hostId: string, prefill?: NewBotPrefill): void => this.openNewBotPage(hostId, prefill),
+          onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+          onOpenMarketplace: (hostId: string): void => this.openMarketplace('discover', 'plugin', hostId),
+          onOpenHostPlugins: (hostId: string): void => this.openHostManage(hostId, 'plugins'),
+          onDockScroll: (): void => {},
+        })
+        .layoutWeight(1);
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette().app);
+    } else if (route.kind === 'routine_detail') {
+      RoutinePage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        routineId: route.routineId ?? '',
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+        onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
+      });
+    } else if (route.kind === 'new_routine') {
+      NewRoutinePage({
+        store: this.store,
+        template: route.routineTemplate,
+        duplicateFrom: route.duplicateRoutine,
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        palette: this.palette(),
+        lang: this.strings().language,
+        onClose: (): void => { this.popRoute(); },
+        onCreated: (rt: Routine): void => {
+          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
+          this.navStack = trimmed;
+          this.openRoutine(rt.hostId, rt.id);
+        },
+      });
+    } else if (route.kind === 'task_detail') {
+      TaskScreen({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        taskId: route.taskId ?? '',
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+        onOpenDocument: (hId: string, tId: string, artId: string, ver: number, title: string, revId: string): void =>
+          this.openTaskDocument(hId, tId, artId, ver, title, revId),
+        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+      });
+    } else if (route.kind === 'task_document') {
+      TaskDocumentScreen({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        taskId: route.taskId ?? '',
+        artifactId: route.artifactId ?? '',
+        version: route.docVersion ?? 1,
+        docTitle: route.docTitle ?? '',
+        reviewRoundId: route.reviewRoundId ?? '',
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        textSizeIndex: this.store.textSizeIndex,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'workflow_library') {
+      WorkflowLibraryPage({
+        store: this.store,
+        initialHostId: route.hostId ?? '',
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        palette: this.palette(),
+        lang: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+        onOpenWorkflow: (hId: string, wfId: string): void => this.openWorkflowDetail(hId, wfId),
+      });
+    } else if (route.kind === 'workflow_detail') {
+      WorkflowDetailPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        workflowId: route.workflowId ?? '',
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        onBack: (): void => { this.popRoute(); },
+        onStartTask: (hId: string, wfId: string): void => this.openNewSession(hId, undefined, wfId),
+      });
+    } else if (route.kind === 'settings') {
+      SettingsPage({
+        isDark: this.isDark(),
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        subPage: $settingsSubPage,
+        splitRole: this.showsDockedSidebarNow() ? 'detail' : 'full',
+        onBack: (): void => { this.popRoute(); },
+        onOpenHosts: (): void => this.openHosts(),
+        onOpenHost: (hId: string): void => this.openHostView(hId),
+        onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenBots: (): void => this.openBotsList(),
+        onOpenWorkflows: (): void => this.openWorkflowLibrary(),
+        onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
+          this.openMarketplace(space, category),
+      });
+    } else if ((route.kind === 'bot' || route.kind === 'bot_hub') && route.botId !== undefined && route.botId.length > 0) {
+      BotPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        palette: this.palette(),
+        strings: this.strings(),
+        showBackButton: true,
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
+          this.openBotChat(hId, bId, cId, quote ?? ''),
+        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
+        onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
+        onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
+        onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+      });
+    } else if (route.kind === 'bot_chat' && route.botId !== undefined && route.botId.length > 0) {
+      BotChatPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        chatId: route.chatId ?? 'main',
+        draftQuote: route.draftQuote ?? '',
+        palette: this.palette(),
+        strings: this.strings(),
+        showBackButton: true,
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
+          this.openBotChat(hId, bId, cId, quote ?? ''),
+        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
+        onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
+        onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
+        onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
+      });
+    } else if (route.kind === 'bot_panel' && route.botId !== undefined && route.botId.length > 0) {
+      BotPanelPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        tab: route.panelTab ?? 'tasks',
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
+        onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
+        onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
+        onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+        onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
+        onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+      });
+    } else if (route.kind === 'bot_work_record' && route.botId !== undefined && route.botId.length > 0) {
+      BotWorkRecordPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+      });
+    } else if (route.kind === 'bot_settings' && route.botId !== undefined && route.botId.length > 0) {
+      BotSettingsPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        initialTab: route.settingsTab ?? 'brain',
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onDeleted: (): void => {
+          // Pop back past the deleted Bot's routes
+          const bid = route.botId;
+          this.navStack = this.navStack.filter((r: NavRoute): boolean => r.botId !== bid);
+          if (this.activeBotId === bid) {
+            this.activeBotId = '';
+            this.activeBotHostId = '';
+          }
+          this.store.closeSession();
+        },
+        onOpenChannel: (hId: string, bId: string, cKey: string): void => this.openBotChannelEntry(hId, bId, cKey),
+        onOpenWebhook: (hId: string, bId: string, wId: string): void => this.openBotWebhook(hId, bId, wId),
+        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
+        onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
+        onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
+        onOpenMarketplace: (hId: string): void => this.openMarketplace('discover', 'plugin', hId),
+      });
+    } else if (route.kind === 'bot_channel_entry' && route.botId !== undefined && route.channelKey !== undefined) {
+      BotChannelEntryPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        channelKey: route.channelKey,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'bot_webhook' && route.botId !== undefined && route.webhookId !== undefined) {
+      BotWebhookDetailPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        botId: route.botId,
+        webhookId: route.webhookId,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'new_bot') {
+      NewBotPage({
+        store: this.store,
+        initialHostId: route.hostId ?? '',
+        prefill: route.newBotPrefill ?? null,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        topInset: 0,
+        onBack: (): void => { this.popRoute(); },
+        onCreated: (hId: string, bId: string): void => {
+          const trimmed = this.navStack.slice(0, Math.max(0, this.navStack.length - 1));
+          this.navStack = trimmed;
+          this.openBot(hId, bId);
+        },
+      });
+    } else if (route.kind === 'session' && this.store.activeSessionId !== null) {
+      SessionDetailPage({
+        onSubSessions: (id: string, page: 'subSessions' | 'newSubSession'): void => this.openSubSessionPage(id, page),
+        store: this.store,
+        sessionId: this.store.activeSessionId,
+        searchEntryId: route.entryId ?? '',
+        palette: this.palette(),
+        strings: this.strings(),
+        showBackButton: true,
+        showPanelButton: !this.showsSplitWorkbenchToggle(),
+        swarmPanelOpen: this.isSwarmPanelOpen(),
+        externalActionSignal: this.sessionActionSignal,
+        isDark: this.isDark(),
+        topInset: this.topInset,
+        onBack: (): void => { this.popRoute(); },
+        onOpenWorkbench: (panel?: SessionPanelKind): void => this.openSessionWorkbench(panel),
+        onOpenSwarm: (): void => this.openSessionWorkbenchTarget({ kind: 'swarm' }),
+        onOpenSwarmApproval: (approval: SwarmPendingApproval): void => this.openSwarmWithApproval(approval),
+        onOpenComputerPanel: (): void => this.openSessionWorkbenchTarget({ kind: 'computer' }),
+        onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
+          this.openBotChat(hId, bId, cId, quote ?? ''),
+        onOpenBotTasks: (hId: string, bId: string): void => this.openBotPanel(hId, bId, 'tasks'),
+        onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
+        onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
+          this.openTaskDocument(hId, '', artId, ver, title, ''),
+        onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
+        onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
+        onManageMcp: (hId: string): void => this.openMcpManage(hId),
+      });
+    }
+  }
+
+  build() {
+    // Outer edge-to-edge layer: the launch splash and dust canvas ignore content insets.
+    Stack({ alignContent: Alignment.Center }) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        if (this.store.showsOnboarding) {
+          WelcomeView({
+            store: this.store,
+            palette: this.protectedPalette(),
+            strings: this.strings(),
+            isDark: this.isDark(),
+            topInset: this.topInset,
+            bottomInset: this.bottomInset,
+            initialStep: this.demoOnboardingStep,
+          });
+        } else if (!this.shellReady) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.palette().app);
+        } else {
+          ThemeBackgroundLayer({
+            region: 'window',
+            isDark: this.isDark(),
+            reduceMotion: this.store.reduceMotion,
+          });
+          AdaptiveShellLayout({
+            viewportWidth: this.effectiveViewportWidth(),
+            viewportHeight: this.effectiveViewportHeight(),
+            showingYou: this.topRoute()?.kind === 'settings',
+            sidebarOpenWide: this.sidebarOpenWide,
+            sidebarOpenCompact: this.sidebarOpenCompact,
+            workbenchOpen: this.workbenchOpen,
+            canOpenWorkbench: this.canOpenWorkbenchInSplit(),
+            workbenchHasAttention: this.workbenchHasAttention(),
+            artifactFullScreen: this.topRoute()?.kind === 'artifact_viewer' || this.topRoute()?.kind === 'host_desktop',
+            showNavigationRail: false,
+            showDetailSidebarToggle: this.showsDetailSidebarToggleOverlay(),
+            currentTab: this.currentTab,
+            bottomInset: this.bottomInset,
+            palette: this.palette(),
+            strings: this.strings(),
+            isDark: this.isDark(),
+            textSizeIndex: this.store.textSizeIndex,
+            reduceMotion: this.store.reduceMotion,
+            showingShortcuts: this.showingShortcuts,
+            compactContent: (): void => { this.CompactShellSlot(); },
+            sidebarContent: (): void => { this.SplitSidebarSlot(); },
+            detailContent: (): void => { this.SplitDetailSlot(); },
+            workbenchContent: (): void => { this.SplitWorkbenchSlot(); },
+            onToggleSidebar: (): void => {
+              if (this.layoutMetrics().canDockSidebar) {
+                this.sidebarOpenWide = !this.sidebarOpenWide;
+              } else {
+                this.sidebarOpenCompact = !this.sidebarOpenCompact;
+              }
+            },
+            onDismissDrawerSidebar: (): void => { this.sidebarOpenCompact = false; },
+            onToggleWorkbench: (): void => { this.workbenchOpen = !this.workbenchOpen; },
+            onSelectTab: (idx: number): void => {
+              if (this.navStack.length > 0 && idx !== this.currentTab) {
+                this.navStack = [];
+              }
+              this.switchToTab(idx);
+            },
+            onNewSession: (): void => this.openNewSession(),
+            onToggleShortcuts: (): void => { this.showingShortcuts = !this.showingShortcuts; },
+            onDismissShortcuts: (): void => { this.showingShortcuts = false; },
+          });
+        }
+
+        // Phone Session Workbench modal sheet (13-tile grid + live panels)
+        if (this.phoneWorkbenchOpen && !this.isSplitLayout() && this.store.activeSessionId !== null) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(this.palette().scrim)
+              .onClick((): void => { this.phoneWorkbenchOpen = false; });
+
+            Column() {
+              SessionWorkbenchSheet({
+                store: this.store,
+                hostId: this.activeSessionHostId(),
+                sessionId: this.store.activeSessionId,
+                projectPath: this.activeSessionFolder(),
+                sessionTitle: this.store.activeSummary?.title ?? this.store.activeThread.title ?? '',
+                turnsCount: this.activeSessionTurnsCount(),
+                initialTarget: this.phoneWorkbenchTarget,
+                palette: this.palette(),
+                strings: this.strings(),
+                isDark: this.isDark(),
+                onClose: (): void => { this.phoneWorkbenchOpen = false; },
+                onSessionAction: (action: WorkbenchSessionAction): void => {
+                  this.phoneWorkbenchOpen = false;
+                  this.triggerSessionAction(action);
+                },
+                onOpenSession: (fullId: string): void => {
+                  this.phoneWorkbenchOpen = false;
+                  this.openSessionInStack(fullId);
+                },
+                onHandoffToComposer: (prompt: string): void => {
+                  this.phoneWorkbenchOpen = false;
+                  this.handoffToActiveComposer(prompt);
+                },
+                onOpenPluginSettings: (_pluginId: string): void => {
+                  this.phoneWorkbenchOpen = false;
+                  const hId = this.activeSessionHostId();
+                  if (hId.length > 0) this.openHostManage(hId, 'plugins');
+                },
+                onOpenMarketplace: (): void => {
+                  this.phoneWorkbenchOpen = false;
+                  const hId = this.activeSessionHostId();
+                  if (hId.length > 0) {
+                    this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: hId });
+                  }
+                },
+              });
+            }
+            .width('100%')
+            .height('90%')
+            .borderRadius({ topLeft: 22, topRight: 22 })
+            .clip(true)
+            .backgroundColor(this.palette().desk);
+          }
+          .width('100%')
+          .height('100%');
+        }
+
+        // Computer Picker modal sheet
+        if (this.computerPickerOpen) {
+          ComputerPickerSheet({
+            store: this.store,
+            palette: this.palette(),
+            lang: this.strings().language,
+            textSizeIndex: this.store.textSizeIndex,
+            onDismiss: (): void => { this.computerPickerOpen = false; },
+            onPickHost: (id: string | null): void => this.handlePickComputer(id),
+            onOpenHost: (hId: string): void => this.openHostView(hId),
+            onAddComputer: (): void => this.store.openPairingSheet(),
+            onManageComputers: (): void => this.openHosts(),
+          });
+        }
+
+        // Global RequestSheet swipeable pager modal
+        if (this.store.requestSheetOpen) {
+          RequestSheet({
+            store: this.store,
+            palette: this.palette(),
+            lang: this.strings().language,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark(),
+            initialItemId: this.store.requestSheetStartId,
+            scopeHostId: this.store.requestSheetScopeHostId,
+            inboxFilter: this.store.requestSheetFilter,
+            onDismiss: (): void => { this.store.closeRequestSheet(); },
+            onOpenItem: (item: NeedItem): void => this.openNeedItem(item),
+            onOpenSession: (fullSessionId: string): void => this.openSessionWithExternalPlan(fullSessionId),
+          });
+        }
+
+        // Modal Pairing Sheet scrim + drawer (protected surface: always built-in Kettu palette)
+        if (this.store.pairing.active) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(this.protectedPalette().scrim)
+              .onClick(() => {
+                this.store.closePairingSheet();
+              });
+
+            PairingSheet({
+              store: this.store,
+              palette: this.protectedPalette(),
+              strings: this.strings(),
+              bottomInset: this.bottomInset,
+            });
+          }
+          .width('100%')
+          .height('100%');
+        }
+
+        // Post-pairing "Name this computer & notifications" setup sheet
+        if (this.store.newlyPairedHostId.length > 0 && !this.store.showsOnboarding && !this.store.pairing.active) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(this.palette().scrim)
+              .onClick((): void => { this.store.dismissNewlyPairedSetup(); });
+
+            Column() {
+              HostAddedSetupSheet({
+                store: this.store,
+                hostId: this.store.newlyPairedHostId,
+                palette: this.palette(),
+                strings: this.strings(),
+                onDismiss: (): void => { this.store.dismissNewlyPairedSetup(); },
+              });
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: 520 })
+            .borderRadius({ topLeft: 22, topRight: 22 })
+            .clip(true)
+            .padding({ bottom: this.bottomInset })
+            .backgroundColor(this.palette().desk);
+          }
+          .width('100%')
+          .height('100%');
+        }
+
+        ToastOverlay({
+          palette: this.palette(),
+          textSizeIndex: this.store.textSizeIndex,
+          bottomOffset: this.toastBottomOffset(),
+        });
+
+        LinkConfirmationOverlay({
+          palette: this.protectedPalette(),
+          language: this.strings().language,
+          textSizeIndex: this.store.textSizeIndex,
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .padding(this.store.showsOnboarding ? 0 : { top: this.topInset })
+      .backgroundColor(this.palette().app)
+      .onAreaChange((_oldArea, newArea) => {
+        if (typeof newArea.width === 'number' && newArea.width > 0) {
+          this.viewportWidth = newArea.width;
+        }
+        if (typeof newArea.height === 'number' && newArea.height > 0) {
+          this.viewportHeight = newArea.height;
+        }
+      });
+
+      // Full-screen Dust-Dissolve particle canvas overlay (HitTestMode.None)
+      RowDustOverlay();
+
+      InlineMathHost();
+
+      if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
+        this.PairingRequestOverlay(this.store.frontPairingRequest);
+      }
+
+      // Multitasking privacy blur veil while inactive/backgrounded (protected surface)
+      PrivacyBlurVeil({
+        palette: this.protectedPalette(),
+        isDark: this.isDark(),
+        lang: this.strings().language,
+        textSizeIndex: this.store.textSizeIndex,
+      });
+
+      if (this.security.locked) {
+        AppLockOverlay({
+          palette: this.protectedPalette(),
+          isDark: this.isDark(),
+          strings: this.strings(),
+          textSizeIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          canAutoPrompt: !this.splashActive && this.hostForeground,
+          reduceMotion: this.store.reduceMotion,
+        });
+      }
+
+      if (this.splashActive) {
+        LaunchSplash({
+          wordmark: yuyuShownName(this.strings().language === 'zh-CN'),
+          tagline: this.strings().welcomeTagline,
+          dark: this.isDark(),
+          landsInSnow: this.store.showsOnboarding,
+          reduceMotion: this.store.reduceMotion,
+          onDone: () => {
+            this.splashActive = false;
+          },
+        });
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKeyEvent(event));
+  }
+
+  @Builder
+  private CompactShellSlot() {
+    if (this.topRoute() !== undefined) {
+      ForEach(this.navStack.slice(this.navStack.length - 1), (route: NavRoute) => {
+        this.ActiveNavRoute(route);
+      }, (route: NavRoute): string => `${route.id}:${route.kind}`);
+    } else {
+      this.MainTabs();
+    }
+  }
+
+  @Builder
+  private SplitSidebarSlot() {
+    if (this.topRoute()?.kind === 'settings' && this.showsDockedSidebarNow()) {
+      SettingsPage({
+        isDark: this.isDark(),
+        store: this.store,
+        palette: this.palette(),
+        strings: this.strings(),
+        subPage: $settingsSubPage,
+        splitRole: 'sidebar',
+        onBack: (): void => { this.popRoute(); },
+        onOpenHosts: (): void => { this.openHosts(); },
+        onOpenHost: (hId: string): void => { this.openHostView(hId); },
+        onAddComputer: (): void => { this.store.openPairingSheet(); },
+        onOpenBots: (): void => { this.openBotsList(); },
+        onOpenWorkflows: (): void => { this.openWorkflowLibrary(); },
+        onOpenMarketplace: (space: MarketplaceSpace, category: MarketplaceCategory): void =>
+          this.openMarketplace(space, category),
+      });
+    } else {
+      Stack({ alignContent: Alignment.Top }) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          HomeSessionsTab({
+            store: this.store,
+            palette: this.palette(),
+            strings: this.strings(),
+            isDark: this.isDark(),
+            topSpace: TAB_TOP_BAR_HEIGHT,
+            bottomSpace: Math.max(24, this.bottomInset + 20) + this.store.requestBarHeight,
+            scopeHostId: this.store.selectedHostId ?? '',
+            hideGreeting: true,
+            transparentBackground: true,
+            sidebarSectionIndex: this.currentTab,
+            onSelectSidebarSection: (idx: number): void => this.selectSectionFromSidebar(idx),
+            onSelectSession: (sessionId: string): void => {
+              this.openSessionInStack(sessionId);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenTask: (hostId: string, taskId: string): void => {
+              this.openTask(hostId, taskId);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenProject: (hostId: string, projectPath: string | null): void => {
+              this.openProject(hostId, projectPath);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onNewSessionInProject: (hostId: string, projectPath: string | null): void => {
+              this.openNewSession(hostId, projectPath);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenProjectPanel: (hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void => {
+              this.openProjectPanel(hostId, projectPath, panel);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenWorktreeSettings: (hostId: string, projectPath: string, projectName: string): void => {
+              this.openWorktreeSettingsRoute(hostId, projectPath, projectName);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenNewSubSession: (parentId: string): void => {
+              this.openSubSessionPage(parentId, 'newSubSession');
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenArchived: (hostId: string | null): void => {
+              this.openArchived(hostId, null);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenHost: (hostId: string): void => {
+              this.openHostView(hostId);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onAddComputer: (): void => {
+              this.store.openPairingSheet();
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenBots: (): void => {
+              this.openBotsList();
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenBot: (hostId: string, botId: string): void => {
+              this.openBot(hostId, botId);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenBotAction: (hostId: string, botId: string, action: 'new_chat' | 'tasks' | 'settings'): void => {
+              void this.handleHomeBotAction(hostId, botId, action);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onCreateBot: (hostId: string): void => {
+              this.openNewBotPage(hostId);
+              this.dismissDrawerIfCompactSplit();
+            },
+            onDockScroll: (_delta: number, _atTop: boolean): void => {},
+            onScrollStateChange: (scrolled: boolean): void => {
+              this.tabScrolled = scrolled;
+            },
+          });
+
+          Row() {
+            RequestBar({
+              store: this.store,
+              palette: this.palette(),
+              lang: this.strings().language,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark(),
+              onOpenSheet: (): void => {
+                this.store.openRequestSheet();
+              },
+            });
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, bottom: Math.max(12, this.bottomInset + 8) })
+          .hitTestBehavior(HitTestMode.Transparent);
+        }
+        .width('100%')
+        .height('100%');
+
+        TabTopBar({
+          store: this.store,
+          currentTab: 0,
+          scrolled: this.tabScrolled,
+          accountInitial: this.accountInitial(),
+          accountAvatarUrl: this.accountAvatarUrl(),
+          overviewCount: this.store.globalNeedItems().length,
+          overviewReadyCount: this.store.overviewReadyCount(),
+          usageBusy: this.usageRefreshing(),
+          topInset: 0,
+          palette: this.palette(),
+          lang: this.strings().language,
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark(),
+          compact: true,
+          showSidebarToggle: false,
+          showNewSessionButton: true,
+          onOpenSettings: (): void => {
+            this.openSettings();
+            this.dismissDrawerIfCompactSplit();
+          },
+          onOpenComputerSheet: (): void => { this.computerPickerOpen = true; },
+          onPickHost: (id: string | null): void => this.handlePickComputer(id),
+          onAddComputer: (): void => {
+            this.store.openPairingSheet();
+            this.dismissDrawerIfCompactSplit();
+          },
+          onManageComputers: (): void => {
+            this.openHosts();
+            this.dismissDrawerIfCompactSplit();
+          },
+          onOpenOverview: (): void => {
+            this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
+            this.dismissDrawerIfCompactSplit();
+          },
+          onOpenSearch: (): void => {
+            this.pushRoute({ id: this.nextRouteId(), kind: 'search' });
+            this.dismissDrawerIfCompactSplit();
+          },
+          onNewBot: (): void => {
+            this.openNewBotPage();
+            this.dismissDrawerIfCompactSplit();
+          },
+          onNewRoutine: (): void => {
+            this.openNewRoutine();
+            this.dismissDrawerIfCompactSplit();
+          },
+          onRefreshUsage: (): void => {
+            if (!this.usageRefreshing()) this.usageRefresh++;
+          },
+          onNewSession: (): void => {
+            this.openNewSession();
+            this.dismissDrawerIfCompactSplit();
+          },
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent);
+    }
+  }
+
+  @Builder
+  private SplitEmptyDetailState() {
+    Column({ space: 14 }) {
+      Image($r('app.media.onboarding_fox'))
+        .width(52)
+        .height(52)
+        .objectFit(ImageFit.Contain)
+        .margin({ bottom: 2 });
+
+      Column({ space: 6 }) {
+        Text(systemTabletStrings(this.strings().language).shellSelectSessionTitle)
+          .fontSize(scaledFont(20, this.store.textSizeIndex))
+          .fontWeight(600)
+          .fontColor(this.palette().ink)
+          .textAlign(TextAlign.Center);
+
+        Text(systemTabletStrings(this.strings().language).shellSelectSessionEmpty)
+          .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+          .fontColor(this.palette().ink3)
+          .textAlign(TextAlign.Center)
+          .constraintSize({ maxWidth: 340 });
+      }
+      .alignItems(HorizontalAlign.Center);
+
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 7 }) {
+          YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette().primaryInk });
+          Text(this.strings().newSession)
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontWeight(600)
+            .fontColor(this.palette().primaryInk);
+        }
+        .padding({ left: 18, right: 20 });
+      }
+      .height(42)
+      .backgroundColor(this.palette().primaryBg)
+      .border({
+        width: 0.5,
+        color: this.palette().controlTint,
+        radius: this.palette().radii.control,
+      })
+      .borderRadius(this.palette().radii.control)
+      .clip(true)
+      .margin({ top: 4 })
+      .onClick((): void => this.openNewSession());
+
+      Row({ space: 6 }) {
+        YuyuIcon({ icon: 'keyboard', iconSize: 14, tint: this.palette().ink3 });
+        Text(systemTabletStrings(this.strings().language).shortcutsTitle)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette().ink3);
+        Text('Ctrl')
+          .fontSize(11)
+          .fontColor(this.palette().ink2)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(6)
+          .backgroundColor(this.palette().subtle)
+          .border({ width: 0.5, color: this.palette().line });
+        Text('+')
+          .fontSize(11)
+          .fontColor(this.palette().faint);
+        Text('/')
+          .fontSize(11)
+          .fontColor(this.palette().ink2)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(6)
+          .backgroundColor(this.palette().subtle)
+          .border({ width: 0.5, color: this.palette().line });
+      }
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .borderRadius(10)
+      .onClick((): void => { this.showingShortcuts = true; });
+    }
+    .width('100%')
+    .height('100%')
+    .padding(32)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor(this.palette().app);
+  }
+
+  @Builder
+  private NarrowSplitHomeDetail() {
+    Stack({ alignContent: Alignment.Top }) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        HomeSessionsTab({
+          store: this.store,
+          palette: this.palette(),
+          strings: this.strings(),
+          isDark: this.isDark(),
+          topSpace: TAB_TOP_BAR_HEIGHT,
+          bottomSpace: Math.max(24, this.bottomInset + 20) + this.store.requestBarHeight,
+          scopeHostId: this.store.selectedHostId ?? '',
+          hideGreeting: false,
+          onSelectSession: (sessionId: string): void => this.openSessionInStack(sessionId),
+          onOpenTask: (hostId: string, taskId: string): void => this.openTask(hostId, taskId),
+          onOpenProject: (hostId: string, projectPath: string | null): void => this.openProject(hostId, projectPath),
+          onNewSessionInProject: (hostId: string, projectPath: string | null): void =>
+            this.openNewSession(hostId, projectPath),
+          onOpenProjectPanel: (hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+            this.openProjectPanel(hostId, projectPath, panel),
+          onOpenWorktreeSettings: (hostId: string, projectPath: string, projectName: string): void =>
+            this.openWorktreeSettingsRoute(hostId, projectPath, projectName),
+          onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+          onOpenArchived: (hostId: string | null): void => this.openArchived(hostId, null),
+          onOpenHost: (hostId: string): void => this.openHostView(hostId),
+          onAddComputer: (): void => this.store.openPairingSheet(),
+          onOpenBots: (): void => this.openBotsList(),
+          onOpenBot: (hostId: string, botId: string): void => this.openBot(hostId, botId),
+          onOpenBotAction: (hostId: string, botId: string, action: 'new_chat' | 'tasks' | 'settings'): void => {
+            void this.handleHomeBotAction(hostId, botId, action);
+          },
+          onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
+          onDockScroll: (_delta: number, _atTop: boolean): void => {},
+          onScrollStateChange: (scrolled: boolean): void => {
+            this.tabScrolled = scrolled;
+          },
+        });
+
+        Row() {
+          RequestBar({
+            store: this.store,
+            palette: this.palette(),
+            lang: this.strings().language,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark(),
+            onOpenSheet: (): void => {
+              this.store.openRequestSheet();
+            },
+          });
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 560 })
+        .padding({ left: 16, right: 16, bottom: Math.max(12, this.bottomInset + 8) })
+        .hitTestBehavior(HitTestMode.Transparent);
+      }
+      .width('100%')
+      .height('100%');
+
+      TabTopBar({
+        store: this.store,
+        currentTab: 0,
+        scrolled: this.tabScrolled,
+        accountInitial: this.accountInitial(),
+        accountAvatarUrl: this.accountAvatarUrl(),
+        overviewCount: this.store.globalNeedItems().length,
+        overviewReadyCount: this.store.overviewReadyCount(),
+        usageBusy: this.usageRefreshing(),
+        topInset: 0,
+        palette: this.palette(),
+        lang: this.strings().language,
+        textSizeIndex: this.store.textSizeIndex,
+        isDark: this.isDark(),
+        compact: false,
+        showSidebarToggle: true,
+        showNewSessionButton: true,
+        onToggleSidebar: (): void => {
+          if (this.layoutMetrics().canDockSidebar) {
+            this.sidebarOpenWide = !this.sidebarOpenWide;
+          } else {
+            this.sidebarOpenCompact = !this.sidebarOpenCompact;
+          }
+        },
+        onOpenSettings: (): void => this.openSettings(),
+        onOpenComputerSheet: (): void => { this.computerPickerOpen = true; },
+        onPickHost: (id: string | null): void => this.handlePickComputer(id),
+        onAddComputer: (): void => this.store.openPairingSheet(),
+        onManageComputers: (): void => this.openHosts(),
+        onOpenOverview: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'overview' }),
+        onOpenSearch: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'search' }),
+        onNewBot: (): void => this.openNewBotPage(),
+        onNewRoutine: (): void => this.openNewRoutine(),
+        onRefreshUsage: (): void => {
+          if (!this.usageRefreshing()) this.usageRefresh++;
+        },
+        onNewSession: (): void => this.openNewSession(),
+      });
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette().app);
+  }
+
+  @Builder
+  private SplitDetailSlot() {
+    if (this.topRoute() !== undefined) {
+      ForEach(this.navStack.slice(this.navStack.length - 1), (route: NavRoute) => {
+        this.ActiveNavRoute(route);
+      }, (route: NavRoute): string => `${route.id}:${route.kind}`);
+    } else if (this.currentTab === 1) {
+      Column() {
+        ArtifactsTabView({
+          dark: this.isDark(),
+          store: this.store,
+          palette: this.palette(),
+          strings: this.strings(),
+          bottomSpace: Math.max(24, this.bottomInset + 16),
+          onDockScroll: (): void => {},
+          onOpenArtifact: (art: ArtifactSummary, initialSheet?: string): void =>
+            this.openArtifactViewer(art, initialSheet),
+          onOpenSession: (sid: string): void => this.openSessionWithExternalPlan(sid),
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: 52 });
+    } else if (this.currentTab === 2) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        RoutinesTabView({
+          store: this.store,
+          palette: this.palette(),
+          lang: this.strings().language,
+          topSpace: 52,
+          bottomSpace: Math.max(24, this.bottomInset + 16),
+          onDockScroll: (): void => {},
+          onOpenRoutine: (rt: Routine): void => this.openRoutine(rt.hostId, rt.id),
+          onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+          onNewRoutine: (tpl?: RoutineExample): void => this.openNewRoutine(tpl),
+        });
+
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette().ink });
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .margin({ top: 8, right: 16 })
+        .backgroundColor(this.palette().subtle)
+        .border({ width: 0.5, color: this.palette().line })
+        .onClick((): void => this.openNewRoutine());
+      }
+      .width('100%')
+      .height('100%');
+    } else if (this.currentTab === 3) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Column() {
+          UsageTabView({
+            store: this.store,
+            palette: this.palette(),
+            strings: this.strings(),
+            bottomSpace: Math.max(24, this.bottomInset + 16),
+            refreshRequest: this.usageRefresh,
+            onBusy: (busy: boolean) => { this.usageBusy = busy; },
+            onDockScroll: (): void => {},
+            onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+          });
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: 52 });
+
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette().ink2 });
+        }
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .margin({ top: 8, right: 16 })
+        .backgroundColor(this.palette().subtle)
+        .border({ width: 0.5, color: this.palette().line })
+        .onClick((): void => {
+          if (!this.usageRefreshing()) this.usageRefresh++;
+        });
+      }
+      .width('100%')
+      .height('100%');
+    } else if (this.activeBotId.length > 0) {
+      BotPage({
+        store: this.store,
+        hostId: this.activeBotHostId,
+        botId: this.activeBotId,
+        palette: this.palette(),
+        strings: this.strings(),
+        showBackButton: false,
+        isDark: this.isDark(),
+        topInset: 0,
+        onOpenChat: (hId: string, bId: string, cId: string, quote?: string): void =>
+          this.openBotChat(hId, bId, cId, quote ?? ''),
+        onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
+        onOpenSettings: (hId: string, bId: string, tab: BotSettingsTab): void => this.openBotSettings(hId, bId, tab),
+        onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
+        onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+      });
+    } else if (this.store.activeSessionId !== null) {
+      SessionDetailPage({
+        onSubSessions: (id: string, page: 'subSessions' | 'newSubSession'): void => this.openSubSessionPage(id, page),
+        store: this.store,
+        sessionId: this.store.activeSessionId,
+        searchEntryId: '',
+        palette: this.palette(),
+        strings: this.strings(),
+        splitDetail: true,
+        showBackButton: false,
+        showPanelButton: !this.showsSplitWorkbenchToggle(),
+        swarmPanelOpen: this.isSwarmPanelOpen(),
+        externalActionSignal: this.sessionActionSignal,
+        isDark: this.isDark(),
+        topInset: this.topInset,
+        onBack: (): void => { this.popRoute(); },
+        onOpenWorkbench: (panel?: SessionPanelKind): void => this.openSessionWorkbench(panel),
+        onOpenSwarm: (): void => this.openSessionWorkbenchTarget({ kind: 'swarm' }),
+        onOpenSwarmApproval: (approval: SwarmPendingApproval): void => this.openSwarmWithApproval(approval),
+        onOpenComputerPanel: (): void => this.openSessionWorkbenchTarget({ kind: 'computer' }),
+        onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
+          this.openBotChat(hId, bId, cId, quote ?? ''),
+        onOpenBotTasks: (hId: string, bId: string): void => this.openBotPanel(hId, bId, 'tasks'),
+        onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
+        onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
+          this.openTaskDocument(hId, '', artId, ver, title, ''),
+        onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
+        onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
+        onManageMcp: (hId: string): void => this.openMcpManage(hId),
+      });
+    } else if (this.showsNarrowSplitHomeRoot()) {
+      this.NarrowSplitHomeDetail();
+    } else {
+      this.SplitEmptyDetailState();
+    }
+  }
+
+  @Builder
+  private SplitBotColumnContent() {
+    if (this.store.botById(this.activeBotHostId, this.activeBotId) !== undefined) {
+      if (this.botColumnTab === 'tasks') {
+        BotTasksView({
+          store: this.store,
+          hostId: this.activeBotHostId,
+          bot: this.store.botById(this.activeBotHostId, this.activeBotId)!,
+          palette: this.palette(),
+          lang: this.strings().language,
+          isDark: this.isDark(),
+          onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+          onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
+          onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
+        });
+      } else if (this.botColumnTab === 'memory') {
+        BotMemoryView({
+          store: this.store,
+          hostId: this.activeBotHostId,
+          bot: this.store.botById(this.activeBotHostId, this.activeBotId)!,
+          palette: this.palette(),
+          lang: this.strings().language,
+          isDark: this.isDark(),
+          onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+          onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
+          onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+        });
+      } else {
+        BotSpaceView({
+          store: this.store,
+          hostId: this.activeBotHostId,
+          bot: this.store.botById(this.activeBotHostId, this.activeBotId)!,
+          palette: this.palette(),
+          lang: this.strings().language,
+          isDark: this.isDark(),
+        });
+      }
+    }
+  }
+
+  @Builder
+  private SplitOverviewColumnContent() {
+    if (this.overviewDetailRowId.length > 0) {
+      OverviewDetailPage({
+        store: this.store,
+        rowId: this.overviewDetailRowId,
+        hostId: this.overviewDetailHostId,
+        hostScope: this.store.selectedHostId,
+        topInset: 0,
+        bottomInset: this.bottomInset,
+        embedded: true,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        onBack: (): void => {
+          this.overviewDetailRowId = '';
+          this.overviewDetailHostId = '';
+        },
+        onOpenSession: (sessionId: string): void => this.openSessionInStack(sessionId),
+        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
+        onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
+          this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
+        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+      });
+    }
+  }
+
+  @Builder
+  private SplitWorkbenchSlot() {
+    if (this.workbenchContextKind() === 'session' && this.store.activeSessionId !== null) {
+      SessionWorkbenchPane({
+        store: this.store,
+        hostId: this.activeSessionHostId(),
+        sessionId: this.store.activeSessionId,
+        projectPath: this.activeSessionFolder(),
+        turnsCount: this.activeSessionTurnsCount(),
+        initialTarget: this.workbenchTarget,
+        palette: this.palette(),
+        strings: this.strings(),
+        isDark: this.isDark(),
+        onCollapsePane: (): void => { this.workbenchOpen = false; },
+        onSessionAction: (action: WorkbenchSessionAction): void => this.triggerSessionAction(action),
+        onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
+        onHandoffToComposer: (prompt: string): void => this.handoffToActiveComposer(prompt),
+        onOpenPluginSettings: (_pluginId: string): void => {
+          const hId = this.activeSessionHostId();
+          if (hId.length > 0) this.openHostManage(hId, 'plugins');
+        },
+        onOpenMarketplace: (): void => {
+          const hId = this.activeSessionHostId();
+          if (hId.length > 0) {
+            this.pushRoute({ id: this.nextRouteId(), kind: 'market', hostId: hId });
+          }
+        },
+      });
+    } else if (this.workbenchContextKind() === 'bot') {
+      TabletWorkbenchColumn({
+        contextKind: 'bot',
+        title: this.store.botById(this.activeBotHostId, this.activeBotId)?.name ?? '',
+        selectedBotTab: this.botColumnTab,
+        floating: !this.layoutMetrics().canDockSidebar,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        textSizeIndex: this.store.textSizeIndex,
+        hasCustomPanelContent: this.store.botById(this.activeBotHostId, this.activeBotId) !== undefined,
+        customPanelContent: (): void => { this.SplitBotColumnContent(); },
+        onClose: (): void => { this.workbenchOpen = false; },
+        onSelectBotTab: (tab: AdaptiveBotColumnTab): void => { this.botColumnTab = tab; },
+      });
+    } else if (this.workbenchContextKind() === 'overview') {
+      TabletWorkbenchColumn({
+        contextKind: 'overview',
+        floating: !this.layoutMetrics().canDockSidebar,
+        palette: this.palette(),
+        lang: this.strings().language,
+        isDark: this.isDark(),
+        textSizeIndex: this.store.textSizeIndex,
+        hasCustomPanelContent: this.overviewDetailRowId.length > 0,
+        customPanelContent: (): void => { this.SplitOverviewColumnContent(); },
+        onClose: (): void => { this.workbenchOpen = false; },
+      });
+    }
+  }
+
+  @Builder
+  private PairingRequestOverlay(request: PendingPairingCard) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.protectedPalette().scrim)
+        .onClick((): void => {
+          this.store.dismissPairingRequestSheet();
+        });
+
+      PairingRequestSheet({
+        store: this.store,
+        request: request,
+        palette: this.protectedPalette(),
+        strings: this.strings(),
+        bottomInset: this.bottomInset,
+        queueCount: this.store.pendingPairingCount,
+        onDismiss: () => {
+          this.store.dismissPairingRequestSheet();
+        },
+      });
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private MainTabs() {
+    WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      Stack({ alignContent: Alignment.Top }) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          HdsTabs({ barPosition: BarPosition.End, index: this.currentTab, controller: this.tabsController }) {
+            TabContent() {
+              HomeSessionsTab({
+                store: this.store,
+                palette: this.palette(),
+                strings: this.strings(),
+                isDark: this.isDark(),
+                topSpace: TAB_TOP_BAR_HEIGHT,
+                bottomSpace: this.dockSpace(true),
+                scopeHostId: this.store.selectedHostId ?? '',
+                onSelectSession: (sessionId: string): void => this.openSessionInStack(sessionId),
+                onOpenTask: (hostId: string, taskId: string): void => this.openTask(hostId, taskId),
+                onOpenProject: (hostId: string, projectPath: string | null): void => this.openProject(hostId, projectPath),
+                onNewSessionInProject: (hostId: string, projectPath: string | null): void =>
+                  this.openNewSession(hostId, projectPath),
+                onOpenProjectPanel: (hostId: string, projectPath: string, panel: 'files' | 'changes' | 'artifacts'): void =>
+                  this.openProjectPanel(hostId, projectPath, panel),
+                onOpenWorktreeSettings: (hostId: string, projectPath: string, projectName: string): void =>
+                  this.openWorktreeSettingsRoute(hostId, projectPath, projectName),
+                onOpenNewSubSession: (parentId: string): void => this.openSubSessionPage(parentId, 'newSubSession'),
+                onOpenArchived: (hostId: string | null): void => this.openArchived(hostId, null),
+                onOpenHost: (hostId: string): void => this.openHostView(hostId),
+                onAddComputer: (): void => this.store.openPairingSheet(),
+                onOpenBots: (): void => this.openBotsList(),
+                onOpenBot: (hostId: string, botId: string): void => this.openBot(hostId, botId),
+                onOpenBotAction: (hostId: string, botId: string, action: 'new_chat' | 'tasks' | 'settings'): void => {
+                  void this.handleHomeBotAction(hostId, botId, action);
+                },
+                onCreateBot: (hostId: string): void => this.openNewBotPage(hostId),
+                onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
+                onScrollStateChange: (scrolled: boolean): void => {
+                  if (this.currentTab === 0) this.tabScrolled = scrolled;
+                },
+              });
+            }
+            .tabBar(this.DockItem(this.dockTabs()[0]))
+
+            TabContent() {
+              Column() {
+                ArtifactsTabView({
+                  dark: this.isDark(),
+                  store: this.store,
+                  palette: this.palette(),
+                  strings: this.strings(),
+                  bottomSpace: this.dockSpace(true),
+                  onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
+                  onOpenArtifact: (art: ArtifactSummary, initialSheet?: string): void =>
+                    this.openArtifactViewer(art, initialSheet),
+                  onOpenSession: (sid: string): void => this.openSessionWithExternalPlan(sid),
+                });
+              }
+              .width('100%')
+              .height('100%')
+              .padding({ top: TAB_TOP_BAR_HEIGHT });
+            }
+            .onWillShow(() => this.store.showArtifactLibrary(true))
+            .onWillHide(() => this.store.showArtifactLibrary(false))
+            .tabBar(this.DockItem(this.dockTabs()[1]))
+
+            TabContent() {
+              RoutinesTabView({
+                store: this.store,
+                palette: this.palette(),
+                lang: this.strings().language,
+                topSpace: TAB_TOP_BAR_HEIGHT + 10,
+                bottomSpace: this.dockSpace(true),
+                onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
+                onOpenRoutine: (rt: Routine): void => this.openRoutine(rt.hostId, rt.id),
+                onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+                onNewRoutine: (tpl?: RoutineExample): void => this.openNewRoutine(tpl),
+              });
+            }
+            .tabBar(this.DockItem(this.dockTabs()[2]))
+
+            TabContent() {
+              if (this.currentTab === 3) {
+                Column() {
+                  UsageTabView({
+                    store: this.store,
+                    palette: this.palette(),
+                    strings: this.strings(),
+                    bottomSpace: this.dockSpace(true),
+                    refreshRequest: this.usageRefresh,
+                    onBusy: (busy: boolean) => { this.usageBusy = busy; },
+                    onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
+                    onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+                  });
+                }
+                .width('100%')
+                .height('100%')
+                .padding({ top: TAB_TOP_BAR_HEIGHT });
+              }
+            }
+            .tabBar(this.DockItem(this.dockTabs()[3]))
+          }
+          .barOverlap(true)
+          .barHeight(DOCK_HEIGHT)
+          .barFloatingStyle({
+            barBottomMargin: `${this.hdsTabBarBottomMargin()}vp`,
+            gradientMask: { maskColor: this.palette().app },
+            systemMaterialEffect: GLASS_MATERIAL,
+            miniBar: {
+              miniBarBuilder: () => this.ComposeButton(),
+              miniBarWidth: { smallWidth: `${DOCK_HEIGHT}vp`, mediumWidth: `${DOCK_HEIGHT}vp`, largeWidth: `${DOCK_HEIGHT}vp` },
+              onBarStyleChange: (_miniStyle: HdsBarStyle, tabStyle: HdsBarStyle) => {
+                this.dockExpanded = tabStyle === HdsBarStyle.EXPAND;
+              },
+            },
+          })
+          .scrollable(false)
+          .animationDuration(0)
+          .onChange((index: number) => {
+            this.currentTab = index;
+            this.tabScrolled = false;
+          })
+          .width('100%')
+          .height('100%');
+
+          // Global floating Liquid Glass RequestBar directly above the bottom tab bar across every tab root
+          Row() {
+            RequestBar({
+              store: this.store,
+              palette: this.palette(),
+              lang: this.strings().language,
+              textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark(),
+              onOpenSheet: (): void => {
+                this.store.openRequestSheet();
+              },
+            });
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, bottom: this.requestBarBottomMargin() })
+          .hitTestBehavior(HitTestMode.Transparent);
+        }
+        .width('100%')
+        .height('100%');
+
+        // Unified scroll-reactive TabTopBar across all 4 tab roots
+        TabTopBar({
+          store: this.store,
+          currentTab: this.currentTab,
+          scrolled: this.tabScrolled,
+          accountInitial: this.accountInitial(),
+          accountAvatarUrl: this.accountAvatarUrl(),
+          overviewCount: this.store.globalNeedItems().length,
+          overviewReadyCount: this.store.overviewReadyCount(),
+          usageBusy: this.usageRefreshing(),
+          topInset: 0,
+          palette: this.palette(),
+          lang: this.strings().language,
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark(),
+          onOpenSettings: (): void => this.openSettings(),
+          onOpenComputerSheet: (): void => { this.computerPickerOpen = true; },
+          onPickHost: (id: string | null): void => this.handlePickComputer(id),
+          onAddComputer: (): void => this.store.openPairingSheet(),
+          onManageComputers: (): void => this.openHosts(),
+          onOpenOverview: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'overview' }),
+          onOpenSearch: (): void => this.pushRoute({ id: this.nextRouteId(), kind: 'search' }),
+          onNewBot: (): void => this.openNewBotPage(),
+          onNewRoutine: (): void => this.openNewRoutine(),
+          onRefreshUsage: (): void => {
+            if (!this.usageRefreshing()) this.usageRefresh++;
+          },
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.palette().app);
+    }
+  }
+
+  @Builder
+  private ComposeButton() {
+    Stack() {
+      YuyuIcon({ icon: 'edit', iconSize: 24, tint: this.palette().ink });
+    }
+    .width('100%')
+    .height('100%')
+    .accessibilityText(this.strings().newSession)
+    .onClick(() => {
+      this.openNewSession();
+    });
+  }
+
+  @Builder
+  private DockItem(tab: DockTab) {
+    // Pending request counts live on the global floating RequestBar rather than bottom tab bar dots.
+    Stack({ alignContent: Alignment.Center }) {
+      YuyuIcon({
+        icon: tab.icon,
+        iconSize: 23,
+        tint: this.currentTab === tab.index ? this.palette().ink : this.palette().ink3,
+      });
+    }
+    .width('100%')
+    .height('100%')
+    .accessibilityText(tab.label);
+  }
+}

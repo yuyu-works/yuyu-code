@@ -25,23 +25,51 @@ func (l *rate) set(perSecond int64) {
 }
 
 func (l *rate) reserve(n int, now time.Time) time.Duration {
+	return l.reserveWithin(n, now, -1)
+}
+
+// A reservation beyond the queue deadline must not delay other streams.
+// A zero budget permits an immediate write. Only a negative limit is unbounded.
+func (l *rate) reserveWithin(n int, now time.Time, limit time.Duration) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.perSecond <= 0 {
 		return 0
 	}
-	if earliest := now.Add(-rateBurst); l.free.Before(earliest) {
-		l.free = earliest
+	return reserveRate(&l.free, l.perSecond, n, now, limit)
+}
+
+func transferTime(n int, perSecond int64) time.Duration {
+	return time.Duration(float64(n) / float64(perSecond) * float64(time.Second))
+}
+
+// The caller owns the reservation clock. Keep existing debt across share changes.
+func reserveRate(free *time.Time, perSecond int64, n int, now time.Time, limit time.Duration) time.Duration {
+	if earliest := now.Add(-rateBurst); free.Before(earliest) {
+		*free = earliest
 	}
-	l.free = l.free.Add(time.Duration(float64(n) / float64(l.perSecond) * float64(time.Second)))
-	return l.free.Sub(now)
+	next := free.Add(transferTime(n, perSecond))
+	delay := next.Sub(now)
+	if limit < 0 || delay <= limit {
+		*free = next
+	}
+	return delay
 }
 
 // wait holds a message of n bytes back until its turn; false when dead closed first.
 func (l *rate) wait(n int, dead <-chan struct{}) bool {
 	d := l.reserve(n, time.Now())
+	return waitForRate(d, dead)
+}
+
+func waitForRate(d time.Duration, dead <-chan struct{}) bool {
 	if d <= 0 {
-		return true
+		select {
+		case <-dead:
+			return false
+		default:
+			return true
+		}
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()

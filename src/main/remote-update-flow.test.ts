@@ -9,6 +9,7 @@ import type { RemoteStatus } from '@shared/remote/status'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { LOCAL_UPDATE_INITIATOR, type UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
+import { setLocale } from './i18n'
 import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
 import type {
@@ -2201,16 +2202,32 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(updater.getStatus().state.kind).toBe('available')
 
     // First attempt rejected by QuitFlow (another quit/move in progress): must not stick in accepted.
+    setLocale('en')
     await updater.download()
     expect(requestMove).toHaveBeenCalledTimes(1)
     expect(updater.getStatus().phase).toBe('failed')
     expect(updater.getStatus().outcome?.code).toBe('move_failed')
+    expect(updater.getStatus().outcome?.message).toBe(
+      'Another quit or restart is already in progress',
+    )
     expect(updater.getStatus().state.kind).toBe('available')
+
+    // Rejected again under zh-CN locale: outcome message is localized in Chinese.
+    try {
+      setLocale('zh-CN')
+      await updater.download()
+      expect(requestMove).toHaveBeenCalledTimes(2)
+      expect(updater.getStatus().phase).toBe('failed')
+      expect(updater.getStatus().outcome?.code).toBe('move_failed')
+      expect(updater.getStatus().outcome?.message).toBe('已有另一项退出或重启操作正在进行中')
+    } finally {
+      setLocale('en')
+    }
 
     // Subsequent attempt once QuitFlow is idle succeeds and enters accepted phase cleanly.
     requestMove.mockReturnValueOnce(true)
     await updater.download()
-    expect(requestMove).toHaveBeenCalledTimes(2)
+    expect(requestMove).toHaveBeenCalledTimes(3)
     expect(updater.getStatus().phase).toBe('accepted')
     expect(updater.getStatus().outcome).toBeNull()
   })

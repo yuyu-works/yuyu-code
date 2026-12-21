@@ -322,6 +322,9 @@ enum PermissionSubject {
       let root = unprivate(folder ?? "")
       let file = unprivate(path)
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
+    case .search, .fetch, .think:
+      let subject = tool.semanticSubject
+      return subject.isEmpty ? tool.title : subject
     default:
       return tool.rawInput ?? tool.displayTitle
     }

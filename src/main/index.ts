@@ -24,7 +24,12 @@ import {
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
-import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
+import {
+  BROWSER_PARTITION,
+  browserProfileHostName,
+  isDraftBrowserSession,
+  sessionBrowserTabsOf,
+} from '@shared/browser'
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
@@ -851,6 +856,7 @@ async function start(): Promise<void> {
   const hostRef: { current: AgentHost | null } = { current: null }
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
+  let remoteHostRef: RemoteHost | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
     remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
   const hostName = (): string => settings.get().remote.name?.trim() || hostname()
@@ -924,7 +930,7 @@ async function start(): Promise<void> {
   browserViewsRef.current = browserViews
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
-    hostName,
+    hostName: () => browserProfileHostName(hostName(), remoteHostRef?.hosts),
     onTabShared: onLocalBrowserBound,
     env: {
       platform: process.platform,
@@ -1301,10 +1307,20 @@ async function start(): Promise<void> {
   })
   registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
   const remoteDesktopSupported = process.platform === 'darwin' || process.platform === 'win32'
+  let screenLocked = false
+  let suspended = false
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settings.get().remoteDesktop,
+    isScreenLocked: () => {
+      if (screenLocked || suspended) return true
+      const state = powerMonitor.getSystemIdleState(1)
+      return state === 'locked' || state === 'unknown'
+    },
+    revokeComputerLive: (reason) => hostRef.current?.revokeComputerLive(reason),
+    hasAccessibility: () => systemPreferences.isTrustedAccessibilityClient(false),
+    hasScreenRecording: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
     getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
@@ -1387,7 +1403,6 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
-  let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
   let configSyncRef: ConfigSyncService | null = null
   let sharingRef: Sharing | null = null
@@ -2387,6 +2402,14 @@ async function start(): Promise<void> {
       agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
     },
     openPort: (device) => agentHost.connectDevice(device),
+    computerLive: {
+      unavailable: () => remoteDesktop.computerLiveUnavailable(),
+      connect: (binding) => {
+        const { port1, port2 } = new MessageChannelMain()
+        remoteDesktop.connectComputerLiveGate(portChannelOf(port1))
+        return agentHost.connectComputerLive(binding, port2)
+      },
+    },
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
     openRemoteDesktopPort: (device, via) => {
@@ -2397,10 +2420,16 @@ async function start(): Promise<void> {
       )
       return port2
     },
-    openRemoteDesktopLanePort: ({ device, via, channel, meta }) => {
+    openRemoteDesktopLanePort: ({ device, via, channel, meta, rdSessionId }) => {
       const { port1, port2 } = new MessageChannelMain()
       remoteDesktop.connectDataLanePort(
-        { deviceId: device.id, deviceName: device.name, via, role: 'owner' },
+        {
+          deviceId: device.id,
+          deviceName: device.name,
+          via,
+          role: 'owner',
+          ...(rdSessionId !== undefined ? { rdSessionId } : {}),
+        },
         channel,
         meta,
         portChannelOf<RemoteDesktopLanePortMessage>(port1),
@@ -3176,18 +3205,21 @@ async function start(): Promise<void> {
   globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
-    if (changed.has('appearance') || changed.has('general')) {
+    const localeChanged = localeOf(next) !== currentLocale()
+    if (localeChanged) {
+      setLocale(localeOf(next))
+    }
+    if (localeChanged || changed.has('appearance') || changed.has('general')) {
       browserViews.lookChanged()
       externalBrowser.lookChanged()
     }
     if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
-    const localeChanged = localeOf(next) !== currentLocale()
     if (localeChanged) {
-      setLocale(localeOf(next))
       installMenu(menuDeps)
       tray.updateMenu()
+      nativePlugins.localeChanged()
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
@@ -3225,6 +3257,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
+      if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
         void refreshOwnRelayCapabilities()
       } else {
@@ -3365,6 +3398,7 @@ async function start(): Promise<void> {
     genUiFrames,
     browserViews,
     externalBrowser,
+    browserSessionHostOf,
     onLocalBrowserBound,
     browserExtensionUpdater,
     siteIcons,
@@ -3593,7 +3627,16 @@ async function start(): Promise<void> {
     })
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
+  powerMonitor.on('lock-screen', () => {
+    screenLocked = true
+    remoteDesktop.revokeComputerLive('locked')
+  })
+  powerMonitor.on('unlock-screen', () => {
+    screenLocked = false
+  })
   powerMonitor.on('suspend', () => {
+    suspended = true
+    remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
     account.onSuspend()
     agentHost.power('suspend')
@@ -3629,6 +3672,7 @@ async function start(): Promise<void> {
     resumeConnections(jumpMs)
   })
   powerMonitor.on('resume', () => {
+    suspended = false
     clockJump?.reset()
     resumeConnections()
   })

@@ -38,12 +38,24 @@ import {
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
   type RemoteDesktopSize,
+  type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
 import { isLocalHost } from '@shared/remote/address'
 import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
+import { CONFIRM, LoadingDots, Segmented } from '@renderer/features/settings/controls'
+import { mainRelayOrigin, routeText } from '@renderer/features/settings/host-text'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -66,6 +78,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
+import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {
@@ -196,33 +209,58 @@ function CursorGlyph({ shape }: { shape: RemoteDesktopCursorShape }) {
   )
 }
 
-type P2pReasonCopyKey =
-  | 'viewer.p2p.symmetricNat'
-  | 'viewer.p2p.udpBlocked'
-  | 'viewer.p2p.timeout'
-  | 'viewer.p2p.rateLimited'
-  | 'viewer.p2p.unsupported'
-  | 'viewer.p2p.iceFailed'
-
-function p2pReasonCopyKey(reason: string | undefined): P2pReasonCopyKey {
-  switch (reason) {
-    case 'symmetric_nat':
-      return 'viewer.p2p.symmetricNat'
-    case 'udp_blocked':
-      return 'viewer.p2p.udpBlocked'
-    case 'timeout':
-      return 'viewer.p2p.timeout'
-    case 'rate_limited':
-      return 'viewer.p2p.rateLimited'
-    case 'unsupported':
-      return 'viewer.p2p.unsupported'
-    default:
-      return 'viewer.p2p.iceFailed'
+function RelayFailure({ error }: { error: RemoteDesktopViewerError }) {
+  const { t } = useTranslation(['remoteDesktop', 'yuyu'])
+  const node = error.nodeName || t('viewer.relay.node')
+  const message = () => {
+    switch (error.relayReason) {
+      case 'busy':
+        return t('viewer.relay.busy', { node })
+      case 'account-limit':
+        return error.maxStreams && error.maxStreams > 0
+          ? t('viewer.relay.accountLimit', { count: error.maxStreams })
+          : t('viewer.relay.limitUnknown')
+      case 'forbidden':
+        return t('viewer.relay.forbidden')
+      case 'unsupported':
+        return t('viewer.relay.unsupported')
+      case 'host-disabled':
+        return t('viewer.relay.hostDisabled')
+      case 'host-signed-out':
+        return t('viewer.relay.hostSignedOut')
+      default:
+        return t('viewer.relay.failed', { node })
+    }
   }
+  return (
+    <>
+      <h2>{t('viewer.relay.title')}</h2>
+      <p>{message()}</p>
+      {(error.directReason || error.p2pReason) && (
+        <div className="k-rd-guidance">
+          <p className="k-rd-guidance__title">{t('viewer.relay.attempts')}</p>
+          <ul>
+            {error.directReason && (
+              <li>
+                {t(
+                  error.directReason === 'unavailable'
+                    ? 'viewer.relay.noDirectAddress'
+                    : 'viewer.relay.directFailed',
+                )}
+              </li>
+            )}
+            {error.p2pReason && <li>{t(p2pReasonCopyKey(error.p2pReason))}</li>}
+          </ul>
+        </div>
+      )}
+    </>
+  )
 }
 
 export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerProps) {
-  const { t } = useTranslation('remoteDesktop')
+  const { t } = useTranslation(['remoteDesktop', 'yuyu'])
+  const { t: ts } = useTranslation('settings')
+  const { t: common } = useTranslation('common')
   const cornered = useCornered()
   const sessionKey = remoteDesktopSessionKey(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
@@ -230,6 +268,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const desktopHost = useHostsStore((s) =>
     hostId ? (s.status?.hosts?.find((h) => h.id === hostId) ?? null) : null,
   )
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const webHost = useWebHostStore((s) => (hostId === null ? s.host : null))
 
   const displayName = hostName || desktopHost?.name || webHost?.name || t('title')
@@ -291,6 +330,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const notice = session?.notice ?? null
   const closedReason = session?.closedReason ?? null
   const viewerError = session?.viewerError ?? null
+  const consent = session?.relayConsent
   const viewerId = session?.viewerId ?? null
   const hostStats = session?.hostStats ?? null
   const modeRef = useRef(mode)
@@ -742,7 +782,10 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
       : null
 
   const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
-  const routeLabel = t(`viewer.route.${effectiveRouteKind}`)
+  const viaNode = phase === 'live' && effectiveRouteKind === 'rd-relay' && session?.nodeName
+  const routeLabel = viaNode
+    ? t('viewer.relay.via', { node: viaNode })
+    : t(`viewer.route.${effectiveRouteKind}`)
   const effectiveRttMs =
     session?.rttMs ??
     (hostStats && hostStats.rttMs > 0 ? Math.max(1, Math.round(hostStats.rttMs)) : null)
@@ -809,7 +852,8 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const showLocalCursor =
     phase === 'live' && hasFirstFrame && !cursorIncluded && (cursor.visible || localCursorVisible)
   const isRestrictedError =
-    viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted'
+    phase === 'error' &&
+    (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
   const connectingMessage =
     phase === 'reconnecting-p2p'
@@ -862,6 +906,12 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
                 <dl className="k-rd-hud-grid">
                   <dt>{t('viewer.hud.transport')}</dt>
                   <dd>{routeLabel}</dd>
+                  {viaNode && desktopHost?.connection.state === 'online' && (
+                    <>
+                      <dt>{t('viewer.relay.sessionRoute')}</dt>
+                      <dd>{routeText(ts, desktopHost, mainRelayOrigin(relayNodes), relayNodes)}</dd>
+                    </>
+                  )}
                   <dt>{t('viewer.hud.rtt')}</dt>
                   <dd>
                     {effectiveRttMs !== null
@@ -1078,7 +1128,25 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           )}
         </div>
 
-        {(phase === 'connecting' ||
+        {consent && (
+          <AlertDialog open onOpenChange={(open) => !open && consent.answer(false)}>
+            <AlertDialogContent className={CONFIRM}>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {t('viewer.relay.ask', { node: consent.nodeName })}
+                </AlertDialogTitle>
+                <AlertDialogDescription>{t('viewer.relay.privacy')}</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>{common('actions.cancel')}</AlertDialogCancel>
+                <AlertDialogAction onClick={() => consent.answer(true)}>
+                  {t('viewer.relay.allow')}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+        {((phase === 'connecting' && !consent) ||
           phase === 'p2p' ||
           phase === 'reconnecting-p2p' ||
           (phase === 'live' && !hasFirstFrame)) && (
@@ -1096,33 +1164,37 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               <span className="k-rd-empty__icon" aria-hidden>
                 <Icon icon={phase === 'error' ? Alert02Icon : ComputerIcon} size={18} />
               </span>
-              <h2>
-                {phase === 'error'
-                  ? isRestrictedError
-                    ? t('viewer.p2p.restrictedTitle')
-                    : t('viewer.errorTitle')
-                  : t('viewer.disconnected')}
-              </h2>
-              <p>
-                {phase === 'error'
-                  ? isRestrictedError
-                    ? viewerError?.p2pReason
+              {phase === 'error' && viewerError?.relayReason ? (
+                <RelayFailure error={viewerError} />
+              ) : isRestrictedError ? (
+                <>
+                  <h2>{t('viewer.p2p.restrictedTitle')}</h2>
+                  <p>
+                    {viewerError?.p2pReason
                       ? t(p2pReasonCopyKey(viewerError.p2pReason))
-                      : t('viewer.p2p.restrictedSummary')
-                    : viewerError?.message
-                  : closedReason
-                    ? t(`viewer.closed.${closedReason}`)
-                    : t('viewer.disconnected')}
-              </p>
-              {phase === 'error' && isRestrictedError && (
-                <div className="k-rd-guidance">
-                  <p className="k-rd-guidance__title">{t('viewer.p2p.guidanceTitle')}</p>
-                  <ul>
-                    <li>{t('viewer.p2p.guidanceLan')}</li>
-                    <li>{t('viewer.p2p.guidanceIpv6')}</li>
-                    <li>{t('viewer.p2p.guidanceOwnRelay')}</li>
-                  </ul>
-                </div>
+                      : t('viewer.p2p.restrictedSummary')}
+                  </p>
+                  <div className="k-rd-guidance">
+                    <p className="k-rd-guidance__title">{t('viewer.p2p.guidanceTitle')}</p>
+                    <ul>
+                      <li>{t('viewer.p2p.guidanceLan')}</li>
+                      <li>{t('viewer.p2p.guidanceIpv6')}</li>
+                      <li>{t('viewer.p2p.guidanceOwnRelay')}</li>
+                    </ul>
+                  </div>
+                </>
+              ) : phase === 'error' ? (
+                <>
+                  <h2>{t('viewer.errorTitle')}</h2>
+                  <p>{formatRemoteDesktopViewerError(viewerError, t)}</p>
+                </>
+              ) : (
+                <>
+                  <h2>{t('viewer.disconnected')}</h2>
+                  <p>
+                    {closedReason ? t(`viewer.closed.${closedReason}`) : t('viewer.disconnected')}
+                  </p>
+                </>
               )}
               <Button
                 size="sm"

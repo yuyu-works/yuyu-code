@@ -8,12 +8,14 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as android from './rename/android.mjs'
 import * as desktop from './rename/desktop.mjs'
+import * as harmonyos from './rename/harmonyos.mjs'
 import * as ios from './rename/ios.mjs'
 import * as services from './rename/services.mjs'
 
 function rules(path) {
   if (path.startsWith('apps/ios/')) return ios
   if (path.startsWith('apps/android/')) return android
+  if (path.startsWith('apps/harmonyos/')) return harmonyos
   if (path.startsWith('services/relay/') || path.startsWith('apps/browser-extension/'))
     return services
   if (path.startsWith('tools/yuyu/') || path.startsWith('services/')) return null
@@ -32,6 +34,11 @@ const replacedAvatars = new Set([
   ...['bear', 'cat', 'fox', 'koala', 'owl', 'penguin', 'rabbit', 'shiba'].map(
     (name) => `apps/android/app/src/main/res/drawable-nodpi/bot_avatar_${name}.webp`,
   ),
+  'apps/harmonyos/yuyu_kit/src/main/ets/model/BotFigures.ts',
+  'apps/harmonyos/assets/lockup-horizontal.svg',
+  'apps/harmonyos/assets/lockup-horizontal-dark.svg',
+  'apps/harmonyos/assets/mobile-light.webp',
+  'apps/harmonyos/assets/mobile-dark.webp',
 ])
 
 export function renamePath(path) {

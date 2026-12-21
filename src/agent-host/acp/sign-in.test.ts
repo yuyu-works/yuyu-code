@@ -312,6 +312,51 @@ describe('signing in through the client', () => {
     connection.close()
   })
 
+  it('closes an unconfigured DevEco session instead of treating its placeholder as a model', async () => {
+    const closed: string[] = []
+    const app = agent({ name: 'deveco-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { close: {} } },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'empty',
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model' as const,
+            name: 'Model',
+            type: 'select' as const,
+            currentValue: 'unknown/unknown',
+            options: [],
+          },
+        ],
+      }))
+      .onRequest(methods.agent.session.close, (ctx) => {
+        closed.push(ctx.params.sessionId)
+        return {}
+      })
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'deveco',
+      name: 'DevEco Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await connection.initialize('1.0.0')
+      await expect(connection.newSession('/repo')).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: expect.stringContaining('deveco auth login'),
+      })
+      expect(closed).toEqual(['empty'])
+    } finally {
+      connection.close()
+    }
+  })
+
   it('maps glm-acp-agent missing Z_AI_API_KEY errors to auth_required', async () => {
     const app = agent({ name: 'glm-test' })
       .onRequest(methods.agent.initialize, () => ({

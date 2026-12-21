@@ -14,6 +14,20 @@ it('keeps an image and an account that a synced item cannot carry', () => {
   expect(keepOwnAgent('codex', 'claude-code~0123456789abcdef')).toBe('codex')
 })
 
+it('keeps an image only for the bare stand-in, not for the same fox picked in a set or an outfit', () => {
+  const image = { kind: 'image', file: 'avatar.webp' } as const
+  // An app that draws sets sends both with every character picked, the default fox included.
+  for (const picked of [
+    { ...IMAGE_AVATAR_STAND_IN, set: 'blob', outfit: 'none' },
+    { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'crown' },
+    { ...IMAGE_AVATAR_STAND_IN, set: 'geo', outfit: 'none' },
+    { ...IMAGE_AVATAR_STAND_IN, set: 'blob' },
+  ]) {
+    expect(keepOwnAvatar(picked, image)).toBe(picked)
+  }
+  expect(keepOwnAvatar({ ...IMAGE_AVATAR_STAND_IN }, image)).toBe(image)
+})
+
 it('tells a required value that did not sync from one that is filled or optional', () => {
   const spec = {
     type: 'stdio' as const,

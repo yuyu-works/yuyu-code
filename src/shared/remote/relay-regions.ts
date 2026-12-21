@@ -11,6 +11,7 @@ import {
   MAX_REGIONS,
   RELAY_URL,
   decodeRelayBytes,
+  encodeRelayBytes,
   isOwnRelayId,
   isRelayGroup,
   parseRelayGroups,
@@ -93,6 +94,15 @@ export interface SignedRegionList {
 /** `probe` regions are only measured, never signed in to or connected through. */
 export type RegionState = 'active' | 'probe'
 
+/** The dedicated listener in a signed sponsor entry. No browser endpoint in v1. */
+export interface RdRelayMarker {
+  v: 1
+  generation: number
+  port: number
+  maxStreams: number
+  load?: number
+}
+
 export interface ListedRegion {
   id: string
   name: string
@@ -111,13 +121,22 @@ export interface ListedRegion {
   group?: RelayGroup
   /** Set on every node of the sponsors' list. */
   operator?: 'sponsor'
+  /** Only present on a sponsor entry in the subscriber's signed view. */
+  proPool?: 'premium' | 'sponsor'
+  /** Descriptive only until revalidated at the main relay for this login. */
+  rd?: RdRelayMarker
   /** Server-reported load penalty in ms (0..60_000, default 0 when omitted in signed list). */
   penaltyMs: number
 }
 
 /** A region's round trip as ranking takes it, with the handicap of a sponsor node. */
-const rankedRtt = (region: { operator?: 'sponsor' }, rtt: number): number =>
-  effectiveRtt(region.operator === 'sponsor' ? rtt + SPONSOR_HANDICAP_MS : rtt)
+const rankedRtt = (region: HostLegRegion, rtt: number): number =>
+  effectiveRtt(
+    region.operator === 'sponsor' && region.proPool !== 'premium' ? rtt + SPONSOR_HANDICAP_MS : rtt,
+  )
+
+const poolOrder = (a: Pick<ListedRegion, 'proPool'>, b: Pick<ListedRegion, 'proPool'>): number =>
+  Number(a.proPool === 'sponsor') - Number(b.proPool === 'sponsor')
 
 /**
  * Resolves the effective relay pool tier for a listed or active region:
@@ -382,6 +401,9 @@ function parseRegion(value: unknown, main: string, kind: RegionListKind): Listed
       : parsedGroup
         ? { group: parsedGroup }
         : {}),
+    ...(kind === 'sponsors' && fields.pro === true
+      ? { proPool: fields.pool === 'premium' ? ('premium' as const) : ('sponsor' as const) }
+      : {}),
     penaltyMs: penaltyMs ?? 0,
   }
 }
@@ -394,6 +416,70 @@ function parseStun(value: unknown): string | null {
   if (!match) return null
   const port = Number(match[1])
   return port >= 1 && port <= 65535 ? value : null
+}
+
+/** Count conflicts before normalizing sponsors or truncating the list. */
+function markRdSponsors(entries: unknown[], kept: ListedRegion[], main: string): void {
+  const seen = new Set<string>()
+  const conflicts = new Set<string>()
+  const note = (value: string): void => {
+    if (seen.has(value)) conflicts.add(value)
+    else seen.add(value)
+  }
+  const markers = new Map<
+    string,
+    { entry: Record<string, unknown>; endpoint: string; port: number }
+  >()
+  for (const raw of entries) {
+    const entry = record(raw)
+    if (!entry) continue
+    if (typeof entry.id === 'string') note('id:' + entry.id)
+    const origin = typeof entry.url === 'string' ? relayOrigin(entry.url) : null
+    if (!origin) continue
+    note(origin)
+    const port = record(entry.rd)?.port
+    if (!isCount(port) || port < 1024 || port > 65535) continue
+    const endpoint = new URL(origin)
+    endpoint.port = String(port)
+    note(endpoint.origin)
+    if (typeof entry.id === 'string')
+      markers.set(entry.id, { entry, endpoint: endpoint.origin, port })
+  }
+  for (const region of kept) {
+    const marker = markers.get(region.id)
+    if (
+      !marker ||
+      conflicts.has('id:' + region.id) ||
+      conflicts.has(region.url) ||
+      conflicts.has(marker.endpoint)
+    )
+      continue
+    const { entry, endpoint } = marker
+    if (entry.group !== 'community' || entry.operator !== 'sponsor' || entry.state !== 'active')
+      continue
+    if (
+      !region.pin ||
+      region.url !== entry.url ||
+      region.url === main ||
+      endpoint === main ||
+      region.id === 'main'
+    )
+      continue
+    if (encodeRelayBytes(decodeRelayBytes(region.pin)!) !== region.pin) continue
+    const rd = record(entry.rd)!
+    if (rd.v !== 1 || Object.hasOwn(rd, 'webOrigin')) continue
+    const { generation, maxStreams, load } = rd
+    if (!isCount(generation) || generation === 0) continue
+    if (!isCount(maxStreams) || maxStreams === 0 || maxStreams > 0x7fffffff) continue
+    if (load !== undefined && (!isCount(load) || load > 100)) continue
+    region.rd = {
+      v: 1,
+      generation,
+      port: marker.port,
+      maxStreams,
+      ...(load !== undefined ? { load } : {}),
+    }
+  }
 }
 
 /** The list a verified payload holds, or null when it is not one; bad regions are dropped. */
@@ -415,6 +501,7 @@ export function parseRegionPayload(
     if (kept.some((other) => other.id === region.id || other.url === region.url)) continue
     kept.push(region)
   }
+  if (kind === 'sponsors') markRdSponsors(regions, kept, main)
   return {
     serial,
     issuedAt,
@@ -655,7 +742,7 @@ export function withSponsors(
         region.state === 'active' &&
         !regions.some((kept) => kept.url === region.url || kept.id === region.id),
     )
-    .sort((a, b) => order(rank(a), rank(b)) || order(score(a), score(b)))
+    .sort((a, b) => poolOrder(a, b) || order(rank(a), rank(b)) || order(score(a), score(b)))
     .slice(0, MAX_SPONSOR_REGIONS)
     .map(asRelay)
   return [...regions.slice(0, MAX_REGIONS - sponsors.length), ...sponsors]
@@ -663,6 +750,7 @@ export function withSponsors(
 
 /** A region a host is signed in to, with its leg: the host's round trip, null before the first. */
 export interface HostLegRegion extends RelayRegion {
+  proPool?: ListedRegion['proPool']
   hostRtt: number | null
   penaltyMs?: number
 }
@@ -701,7 +789,7 @@ export function rankRegions(
     if (region.bulk) entry.bulk = true
     if (region.group) entry.group = region.group
     if (region.operator) entry.operator = region.operator
-    return { entry, order, score, unknownPenalty: penaltyMs + failPenalty }
+    return { entry, order, score, proPool: region.proPool, unknownPenalty: penaltyMs + failPenalty }
   })
   ranked.sort((a, b) => {
     if (preferBulk) {
@@ -709,6 +797,8 @@ export function rankRegions(
       const bBulk = b.entry.bulk === true
       if (aBulk !== bBulk) return aBulk ? -1 : 1
     }
+    const pool = poolOrder(a, b)
+    if (pool !== 0) return pool
     if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
     if (a.score === null && b.score !== null) return 1
     if (a.score !== null && b.score === null) return -1
@@ -852,7 +942,11 @@ export function fastestRegions(
   const healthy = measured.filter((entry) => !entry.coolingDown)
   const pool = healthy.length > 0 ? healthy : measured
   return pool
-    .sort((a, b) => (a.score !== b.score ? a.score - b.score : a.order - b.order))
+    .sort(
+      (a, b) =>
+        poolOrder(a.region, b.region) ||
+        (a.score !== b.score ? a.score - b.score : a.order - b.order),
+    )
     .slice(0, PREFERRED_REGIONS)
     .map((entry) => entry.region.id)
 }

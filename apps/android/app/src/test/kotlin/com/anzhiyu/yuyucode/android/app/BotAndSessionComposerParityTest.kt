@@ -25,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
@@ -36,8 +37,12 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.DraftStore
+import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
+import com.anzhiyu.yuyucode.kit.model.ProviderEndpoints
+import com.anzhiyu.yuyucode.kit.model.ProviderModel
+import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionView
@@ -402,7 +407,7 @@ class BotAndSessionComposerParityTest {
                     put("entryId", "ent-h1")
                 }
             }
-            .respondOk("sessions.prompt")
+            .respondOk("sessions.queue")
             .handle("sessions.context") { JsonNull }
             .handle("workflows.suggestions") { buildJsonArray {} }
             .handle("browser.tabs") { buildJsonArray {} }
@@ -423,12 +428,12 @@ class BotAndSessionComposerParityTest {
             assertEquals("run nightly checks", handoffReq.params.str("text"))
             assertEquals("Demo Session", handoffReq.params.str("contextSummary"))
             assertEquals("", userSession.state.value.draft)
-            assertTrue(channel.recorded.none { it.method == "sessions.prompt" })
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" })
 
-            // 2. Empty body after @ops does NOT fall through to sessions.prompt
+            // 2. Empty body after @ops does NOT fall through to sessions.queue
             userSession.updateDraft("@ops   ")
             userSession.send()
-            assertTrue(channel.recorded.none { it.method == "sessions.prompt" })
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" })
 
             // 3. Failed handoff restores the original draft
             failNextHandoff = true
@@ -443,7 +448,7 @@ class BotAndSessionComposerParityTest {
             botMainSession.open()
             botMainSession.updateDraft("@ops echo hello")
             botMainSession.send()
-            val promptReq = channel.recorded.last { it.method == "sessions.prompt" }
+            val promptReq = channel.recorded.last { it.method == "sessions.queue" }
             assertEquals("s-bot-main", promptReq.params.str("sessionId"))
             botMainSession.close()
         } finally {
@@ -464,7 +469,7 @@ class BotAndSessionComposerParityTest {
                     suggestion = "Check the latest CI failures on dev",
                 )
             }
-            .respondOk("sessions.prompt")
+            .respondOk("sessions.queue")
             .handle("sessions.context") { JsonNull }
             .handle("workflows.suggestions") { buildJsonArray {} }
             .handle("browser.tabs") { buildJsonArray {} }
@@ -522,7 +527,7 @@ class BotAndSessionComposerParityTest {
                         suggestion = "Summarize open PRs",
                     )
                 }
-                .respondOk("sessions.prompt")
+                .respondOk("sessions.queue")
                 .handle("sessions.context") { JsonNull }
                 .handle("workflows.suggestions") { buildJsonArray {} }
                 .handle("browser.tabs") { buildJsonArray {} }
@@ -533,7 +538,7 @@ class BotAndSessionComposerParityTest {
                 assertEquals("Summarize open PRs", botSession2.state.value.activeSuggestion)
                 botSession2.sendSuggestion("Summarize open PRs")
                 assertNull(botSession2.state.value.activeSuggestion)
-                assertEquals("sessions.prompt", freshChannel.recorded.last { it.method == "sessions.prompt" }.method)
+                assertEquals("sessions.queue", freshChannel.recorded.last { it.method == "sessions.queue" }.method)
                 botSession2.close()
             } finally {
                 host2.stop()
@@ -949,8 +954,6 @@ class BotAndSessionComposerParityTest {
                 // Retrying while still failing keeps the unsent item with updated error and leaves composer intact.
                 controller.retryUnsent(
                     id = unsent.id,
-                    bot = bot,
-                    agentOptions = allAgentOptions,
                     onFailure = { failures += it },
                 )
                 assertFalse(controller.state.value.sending)
@@ -963,8 +966,6 @@ class BotAndSessionComposerParityTest {
                 var createdSessionId: String? = null
                 controller.retryUnsent(
                     id = unsent.id,
-                    bot = bot,
-                    agentOptions = allAgentOptions,
                     onSuccess = { createdSessionId = it },
                     onFailure = { failures += it },
                 )
@@ -1195,6 +1196,384 @@ class BotAndSessionComposerParityTest {
                 .filter { it.method == "attachments.remove" }
                 .mapNotNull { it.params.str("id") }
             assertTrue("att-4" in removedAfterDispose)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `BotComposerController retryUnsent preserves original agent, provider, and preSessionPicks across composer switches and repeated retries`() = runBlocking {
+        val claudeOpts = claudeOptions().copy(
+            config = claudeOptions().config + ConfigOption(
+                id = "web_search",
+                name = "Web search",
+                category = ConfigOption.Category.OTHER,
+                type = "boolean",
+                value = ConfigValue.Bool(false),
+            ),
+        )
+        val codexOpts = codexOptions().copy(
+            config = codexOptions().config + ConfigOption(
+                id = "service_tier",
+                name = "Speed",
+                category = ConfigOption.Category.OTHER,
+                type = "select",
+                value = ConfigValue.Text("standard"),
+                choices = listOf(
+                    ConfigOption.Choice("standard", "Standard"),
+                    ConfigOption.Choice("fast", "Fast"),
+                ),
+            ),
+        )
+        val allAgentOptions = listOf(claudeOpts, codexOpts)
+        val bot = BotView(
+            id = "bot-ops",
+            name = "Ops",
+            handle = "ops",
+            agentId = "claude-code",
+            chats = listOf(BotChat(id = "chat-2", kind = BotChatKind.USER, sessionId = null)),
+        )
+        val providerA = HostModelProvider(
+            id = "prov-a",
+            name = "Provider A",
+            endpoints = ProviderEndpoints(chat = "https://provider-a.example/v1"),
+            models = listOf(ProviderModel(id = "model-a", name = "Model A", enabled = true)),
+        )
+        val providerB = HostModelProvider(
+            id = "prov-b",
+            name = "Provider B",
+            endpoints = ProviderEndpoints(anthropic = "https://provider-b.example/anthropic"),
+            models = listOf(ProviderModel(id = "model-b", name = "Model B", enabled = true)),
+        )
+        val firstSendGate = CompletableDeferred<Unit>()
+        var sendAttempts = 0
+        val channel = FixtureChannel()
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(allAgentOptions) }
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("bots.sendChat") {
+                sendAttempts += 1
+                when (sendAttempts) {
+                    1 -> {
+                        firstSendGate.await()
+                        throw HostRpcException("internal", "Temporary error 1")
+                    }
+                    2 -> throw HostRpcException("internal", "Temporary error 2")
+                    else -> YuyuJson.parseToJsonElement(
+                        """{"sessionId":"sess-retry-preserved","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","chats":[{"id":"chat-2","kind":"user","sessionId":"sess-retry-preserved"}]}}""",
+                    )
+                }
+            }
+            .respondOk("sessions.setConfigOption")
+            .handle("sessions.snapshot") {
+                sessionSnapshotJson(sessionId = "sess-retry-preserved", agentId = "codex", config = codexOpts.config)
+            }
+
+        val host = sampleHost(channel)
+        try {
+            host.refreshAgentOptions()
+            host.refreshBots()
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                // Config A: Codex + custom provider A + low effort + read-only mode + extra speed pick.
+                controller.selectPreSessionAgent("codex", bot, allAgentOptions)
+                controller.pickPreSessionProvider(
+                    selection = ModelPickerProviderSelection(
+                        provider = providerA,
+                        protocol = ProviderProtocol.CHAT,
+                        modelId = "model-a",
+                        modelName = "Model A",
+                    ),
+                    agentId = "codex",
+                    agentOptions = allAgentOptions,
+                )
+                controller.pickPreSessionOption("reasoning_effort", ConfigValue.Text("low"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("mode", ConfigValue.Text("read-only"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("service_tier", ConfigValue.Text("fast"), "codex", allAgentOptions)
+                controller.updateDraft("Original config A message")
+
+                val failures = mutableListOf<String>()
+                controller.sendFirstChatMessage(
+                    bot = bot,
+                    chatId = "chat-2",
+                    agentOptions = allAgentOptions,
+                    onFailure = { failures += it },
+                )
+                assertTrue(controller.state.value.sending)
+
+                // User types a new draft while the first send is in flight, then first send fails into unsent.
+                controller.updateDraft("Follow-up draft")
+                firstSendGate.complete(Unit)
+
+                assertFalse(controller.state.value.sending)
+                assertEquals(listOf("Temporary error 1"), failures)
+                val unsent = controller.state.value.unsent.single()
+                val expectedEncodedModelA = AgentProviderRouting.encodeProviderModelChoice("prov-a", "model-a")
+
+                // Switch composer to Config B: Claude + custom provider B + high effort + bypassPermissions + web_search.
+                controller.selectPreSessionAgent("claude-code", bot, allAgentOptions)
+                controller.pickPreSessionProvider(
+                    selection = ModelPickerProviderSelection(
+                        provider = providerB,
+                        protocol = ProviderProtocol.ANTHROPIC,
+                        modelId = "model-b",
+                        modelName = "Model B",
+                    ),
+                    agentId = "claude-code",
+                    agentOptions = allAgentOptions,
+                )
+                controller.pickPreSessionOption("thought_level", ConfigValue.Text("high"), "claude-code", allAgentOptions)
+                controller.pickPreSessionOption("mode", ConfigValue.Text("bypassPermissions"), "claude-code", allAgentOptions)
+                controller.pickPreSessionOption("web_search", ConfigValue.Bool(true), "claude-code", allAgentOptions)
+
+                // Retry #1 fails: must still use Config A, not Config B.
+                controller.retryUnsent(
+                    id = unsent.id,
+                    onFailure = { failures += it },
+                )
+                assertFalse(controller.state.value.sending)
+                assertEquals(listOf("Temporary error 1", "Temporary error 2"), failures)
+                assertEquals("Temporary error 2", controller.state.value.unsent.single().failure)
+
+                val retry1Start = channel.recorded.filter { it.method == "bots.sendChat" }[1].params.obj("start")
+                assertNotNull(retry1Start)
+                assertEquals("codex", retry1Start!!.str("agentId"))
+                assertEquals(expectedEncodedModelA, retry1Start.str("model"))
+                assertEquals("low", retry1Start.str("effort"))
+                assertEquals("read-only", retry1Start.str("mode"))
+
+                // Switch composer again to Config C: Codex + official model + high effort + full access + standard speed.
+                controller.selectPreSessionAgent("codex", bot, allAgentOptions)
+                controller.pickPreSessionProvider(
+                    selection = ModelPickerProviderSelection(
+                        provider = null,
+                        protocol = null,
+                        modelId = "gpt-5.4",
+                        modelName = "GPT-5.4",
+                    ),
+                    agentId = "codex",
+                    agentOptions = allAgentOptions,
+                )
+                controller.pickPreSessionOption("reasoning_effort", ConfigValue.Text("high"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("mode", ConfigValue.Text("agent-full-access"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("service_tier", ConfigValue.Text("standard"), "codex", allAgentOptions)
+
+                // Retry #2 via retryNextUnsent succeeds: must still use Config A's start and extraPostPicks.
+                var createdSessionId: String? = null
+                controller.retryNextUnsent(
+                    onSuccess = { createdSessionId = it },
+                    onFailure = { failures += it },
+                )
+                assertEquals("sess-retry-preserved", createdSessionId)
+                assertTrue(controller.state.value.unsent.isEmpty())
+
+                val retry2Start = channel.recorded.filter { it.method == "bots.sendChat" }[2].params.obj("start")
+                assertNotNull(retry2Start)
+                assertEquals("codex", retry2Start!!.str("agentId"))
+                assertEquals(expectedEncodedModelA, retry2Start.str("model"))
+                assertEquals("low", retry2Start.str("effort"))
+                assertEquals("read-only", retry2Start.str("mode"))
+
+                val setOptionReqs = channel.recorded.filter { it.method == "sessions.setConfigOption" }
+                assertEquals(1, setOptionReqs.size)
+                assertEquals("sess-retry-preserved", setOptionReqs.single().params.str("sessionId"))
+                assertEquals("service_tier", setOptionReqs.single().params.str("optionId"))
+                assertEquals("fast", setOptionReqs.single().params.str("value"))
+            } finally {
+                controller.dispose()
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `BotComposerController retryUnsent preserves default Bot start plan when composer later sets overrides`() = runBlocking {
+        val codexOpts = codexOptions().copy(
+            config = codexOptions().config + ConfigOption(
+                id = "service_tier",
+                name = "Speed",
+                category = ConfigOption.Category.OTHER,
+                type = "select",
+                value = ConfigValue.Text("standard"),
+                choices = listOf(
+                    ConfigOption.Choice("standard", "Standard"),
+                    ConfigOption.Choice("fast", "Fast"),
+                ),
+            ),
+        )
+        val allAgentOptions = listOf(claudeOptions(), codexOpts)
+        val bot = BotView(
+            id = "bot-ops",
+            name = "Ops",
+            handle = "ops",
+            agentId = "claude-code",
+            model = "claude-opus-4-6",
+            effort = "high",
+        )
+        val firstSendGate = CompletableDeferred<Unit>()
+        var sendAttempts = 0
+        val channel = FixtureChannel()
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(allAgentOptions) }
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("bots.sendMain") {
+                sendAttempts += 1
+                when (sendAttempts) {
+                    1 -> {
+                        firstSendGate.await()
+                        throw HostRpcException("internal", "Booting 1")
+                    }
+                    2 -> throw HostRpcException("internal", "Booting 2")
+                    else -> YuyuJson.parseToJsonElement(
+                        """{"sessionId":"sess-default-retry","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","mainSessionId":"sess-default-retry"}}""",
+                    )
+                }
+            }
+            .respondOk("sessions.setConfigOption")
+
+        val host = sampleHost(channel)
+        try {
+            host.refreshAgentOptions()
+            host.refreshBots()
+            val controller = BotComposerController(botId = bot.id, host = host)
+            try {
+                // Original send uses the Bot's default configuration (start == null, no extraPostPicks).
+                controller.updateDraft("Default config message")
+                controller.sendFirstMessage(bot = bot, agentOptions = allAgentOptions)
+                controller.updateDraft("Second draft")
+                firstSendGate.complete(Unit)
+
+                val unsentId = controller.state.value.unsent.single().id
+
+                // Switch composer to non-default overrides before retrying.
+                controller.selectPreSessionAgent("codex", bot, allAgentOptions)
+                controller.pickPreSessionOption("model", ConfigValue.Text("gpt-5.3-codex"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("reasoning_effort", ConfigValue.Text("low"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("service_tier", ConfigValue.Text("fast"), "codex", allAgentOptions)
+
+                // Retry #1 fails and Retry #2 succeeds: both must keep start == null and apply no extraPostPicks.
+                controller.retryUnsent(id = unsentId)
+                var createdSessionId: String? = null
+                controller.retryUnsent(id = unsentId, onSuccess = { createdSessionId = it })
+                assertEquals("sess-default-retry", createdSessionId)
+
+                val mainReqs = channel.recorded.filter { it.method == "bots.sendMain" }
+                assertEquals(3, mainReqs.size)
+                assertNull(mainReqs[0].params.obj("start"))
+                assertNull(mainReqs[1].params.obj("start"))
+                assertNull(mainReqs[2].params.obj("start"))
+                assertTrue(channel.recorded.none { it.method == "sessions.setConfigOption" })
+            } finally {
+                controller.dispose()
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `BotComposerController ordinary new send uses current composer config independently of failed unsent items`() = runBlocking {
+        val allAgentOptions = listOf(claudeOptions(), codexOptions())
+        val bot = BotView(
+            id = "bot-ops",
+            name = "Ops",
+            handle = "ops",
+            agentId = "claude-code",
+        )
+        var sendGate = CompletableDeferred<Unit>()
+        var sendAttempts = 0
+        val channel = FixtureChannel()
+            .handle("agents.options") { YuyuJson.encodeToJsonElement(allAgentOptions) }
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("bots.sendMain") {
+                sendAttempts += 1
+                when (sendAttempts) {
+                    1, 2 -> {
+                        sendGate.await()
+                        throw HostRpcException("internal", "Failed attempt $sendAttempts")
+                    }
+                    3, 4 -> throw HostRpcException("internal", "Retry failed $sendAttempts")
+                    else -> YuyuJson.parseToJsonElement(
+                        """{"sessionId":"sess-current-cfg","bot":{"id":"bot-ops","name":"Ops","handle":"ops","agentId":"claude-code","mainSessionId":"sess-current-cfg"}}""",
+                    )
+                }
+            }
+
+        val host = sampleHost(channel)
+        try {
+            host.refreshAgentOptions()
+            host.refreshBots()
+            var fakeNow = 1_000L
+            val controller = BotComposerController(botId = bot.id, host = host, nowMs = { fakeNow++ })
+            try {
+                // First send fails into unsent with Config A (Codex + gpt-5.3-codex + low).
+                controller.selectPreSessionAgent("codex", bot, allAgentOptions)
+                controller.pickPreSessionOption("model", ConfigValue.Text("gpt-5.3-codex"), "codex", allAgentOptions)
+                controller.pickPreSessionOption("reasoning_effort", ConfigValue.Text("low"), "codex", allAgentOptions)
+                controller.updateDraft("Failed message A")
+                sendGate = CompletableDeferred()
+                controller.sendFirstMessage(bot = bot, agentOptions = allAgentOptions)
+                controller.updateDraft("Ordinary message B")
+                sendGate.complete(Unit)
+                assertEquals(1, controller.state.value.unsent.size)
+
+                // Switch composer to Config B (Claude + Opus + high + acceptEdits) and send a new message.
+                controller.selectPreSessionAgent("claude-code", bot, allAgentOptions)
+                controller.pickPreSessionOption("model", ConfigValue.Text("claude-opus-4-6"), "claude-code", allAgentOptions)
+                controller.pickPreSessionOption("thought_level", ConfigValue.Text("high"), "claude-code", allAgentOptions)
+                controller.pickPreSessionOption("mode", ConfigValue.Text("acceptEdits"), "claude-code", allAgentOptions)
+                sendGate = CompletableDeferred()
+                controller.sendFirstMessage(bot = bot, agentOptions = allAgentOptions)
+                controller.updateDraft("Ordinary message C")
+                sendGate.complete(Unit)
+
+                // Second send used current composer Config B and entered unsent alongside message A.
+                assertEquals(2, controller.state.value.unsent.size)
+                val unsentA = controller.state.value.unsent[0]
+                val unsentB = controller.state.value.unsent[1]
+                val secondStart = channel.recorded.filter { it.method == "bots.sendMain" }[1].params.obj("start")
+                assertNotNull(secondStart)
+                assertEquals("claude-code", secondStart!!.str("agentId"))
+                assertEquals("claude-opus-4-6", secondStart.str("model"))
+                assertEquals("high", secondStart.str("effort"))
+                assertEquals("acceptEdits", secondStart.str("mode"))
+
+                // Switch composer to Config C (Codex + o3-mini); retrying each unsent item uses its own original plan.
+                controller.selectPreSessionAgent("codex", bot, allAgentOptions)
+                controller.pickPreSessionOption("model", ConfigValue.Text("o3-mini"), "codex", allAgentOptions)
+
+                controller.retryUnsent(id = unsentA.id)
+                val retryAStart = channel.recorded.filter { it.method == "bots.sendMain" }[2].params.obj("start")
+                assertNotNull(retryAStart)
+                assertEquals("codex", retryAStart!!.str("agentId"))
+                assertEquals("gpt-5.3-codex", retryAStart.str("model"))
+                assertEquals("low", retryAStart.str("effort"))
+
+                controller.retryUnsent(id = unsentB.id)
+                val retryBStart = channel.recorded.filter { it.method == "bots.sendMain" }[3].params.obj("start")
+                assertNotNull(retryBStart)
+                assertEquals("claude-code", retryBStart!!.str("agentId"))
+                assertEquals("claude-opus-4-6", retryBStart.str("model"))
+                assertEquals("high", retryBStart.str("effort"))
+                assertEquals("acceptEdits", retryBStart.str("mode"))
+
+                // Sending a new ordinary message still uses the current composer Config C.
+                var createdSessionId: String? = null
+                controller.sendFirstMessage(
+                    bot = bot,
+                    agentOptions = allAgentOptions,
+                    onSuccess = { createdSessionId = it },
+                )
+                assertEquals("sess-current-cfg", createdSessionId)
+
+                val thirdStart = channel.recorded.filter { it.method == "bots.sendMain" }[4].params.obj("start")
+                assertNotNull(thirdStart)
+                assertEquals("codex", thirdStart!!.str("agentId"))
+                assertEquals("o3-mini", thirdStart.str("model"))
+                assertNull(thirdStart.str("effort"))
+                assertNull(thirdStart.str("mode"))
+            } finally {
+                controller.dispose()
+            }
         } finally {
             host.stop()
         }

@@ -72,8 +72,8 @@ export const YUYU_STRINGS: Strings = {
         },
     bots: {
       ...monsterLabels('en'),
-      'avatar.subtitle': 'Choose a geometric monster, a monogram, or a custom square image',
-      'avatar.tabPresets': 'Monsters',
+      'avatar.subtitle': 'A character, a monogram, or your own square image',
+      'avatar.tabPresets': 'Characters',
       'manage.webhookSignInHint':
         "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
       'manage.webhookRelayUpgradeHint':
@@ -145,6 +145,16 @@ export const YUYU_STRINGS: Strings = {
       }),
     },
     settings: {
+      'remote.keywords':
+        'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
+      'remote.devices.emptyHint':
+        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Hosts › Add computer…',
+      'remote.pair.scan':
+        'Scan with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview).',
+      'remote.pair.otherComputer':
+        'Or enter the 8-character code or paste the link in the app or under Settings › Hosts › Add computer.',
+      'remote.relay.note.pinned':
+        'The desktop, iPhone, iPad, Android and HarmonyOS (community preview) apps support pinned certificates. Browsers need a relay with a domain.',
       ...(!CLOUD_SYNC && {
         'pages.account': 'Your Yuyu Code account, devices and cloud services.',
         'account.plan.description':
@@ -321,8 +331,8 @@ export const YUYU_STRINGS: Strings = {
       : { 'signIn.doneLead': '这台电脑已开启鱼鱼 Code 云服务，随时可以配对手机。' },
     bots: {
       ...monsterLabels('zh'),
-      'avatar.subtitle': '选择 12 个几何小怪之一、双色字标或自定义图片',
-      'avatar.tabPresets': '几何小怪',
+      'avatar.subtitle': '选择几何小怪或毛绒萌团、双色字标或自定义图片',
+      'avatar.tabPresets': '角色',
       'manage.webhookSignInHint':
         'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
       'manage.webhookRelayUpgradeHint':
@@ -358,6 +368,13 @@ export const YUYU_STRINGS: Strings = {
       }),
     },
     settings: {
+      'remote.keywords':
+        '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
+      'remote.devices.emptyHint':
+        '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',
+      'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
+      'remote.relay.note.pinned':
+        '桌面版、iPhone、iPad、Android 和鸿蒙版（社区预览）都能按指纹验证证书。浏览器需要使用有域名的中继。',
       ...(!CLOUD_SYNC && {
         'pages.account': '管理鱼鱼 Code 账号、登录设备和云服务。',
         'account.plan.description': '档位决定可同时登录的设备数量。',

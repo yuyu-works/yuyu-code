@@ -1020,11 +1020,10 @@ export function AgentMenu({
               <>
                 <Separator className="bg-border-soft" />
                 <div className="p-1.5">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="w-full justify-start gap-2 px-2 font-mono text-code font-normal text-foreground"
-                    onClick={() => {
+                  <CustomModelOptionButton
+                    agentId={shownStatus.id}
+                    model={query.trim()}
+                    onSelect={() => {
                       const customId = query.trim()
                       if (!customId) return
                       if (hostId === null) {
@@ -1048,10 +1047,7 @@ export function AgentMenu({
                       onChoose(shownStatus.id, customId)
                       close()
                     }}
-                  >
-                    <AgentMark agent={shownStatus.id} size={14} />
-                    <span className="truncate">Use custom model “{query.trim()}”</span>
-                  </Button>
+                  />
                 </div>
               </>
             )}
@@ -1096,6 +1092,29 @@ export function AgentMenu({
         </ComboboxContent>
       </Combobox>
     </AgentMarkHost.Provider>
+  )
+}
+
+export function CustomModelOptionButton({
+  agentId,
+  model,
+  onSelect,
+}: {
+  agentId: AgentId
+  model: string
+  onSelect: () => void
+}) {
+  const { t } = useTranslation('session')
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="w-full justify-start gap-2 px-2 font-mono text-code font-normal text-foreground"
+      onClick={onSelect}
+    >
+      <AgentMark agent={agentId} size={14} />
+      <span className="truncate">{t('newSession.agentMenu.useCustomModel', { model })}</span>
+    </Button>
   )
 }
 

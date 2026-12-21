@@ -79,14 +79,16 @@ import Testing
   }
 
   @Test func classifiesNatFromMultiStunCandidates() {
-    // 1. No srflx when STUN servers were configured -> udp_blocked
+    // 1. No srflx when STUN servers were configured -> udp_blocked; with none configured -> no_stun
     let hostOnly = [
       "candidate:1 1 UDP 2122252543 192.168.1.10 50001 typ host"
     ]
     #expect(
       P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: true, fallback: .timeout) == .udpBlocked)
     #expect(
-      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .timeout) == .timeout)
+      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .timeout) == .noStun)
+    #expect(
+      P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers: false, fallback: .iceFailed) == .noStun)
 
     // 2. Two srflx candidates from same host raddr/rport mapping to DIFFERENT external ports -> symmetric_nat
     let symmetric = [
@@ -96,6 +98,11 @@ import Testing
     #expect(
       P2PValidation.diagnoseNatFromCandidates(symmetric, hadStunServers: true, fallback: .timeout) == .symmetricNat)
 
+    let peer = P2pPunchError.fromPeer(.iceFailed, candidates: symmetric, hadStun: true)
+    #expect(peer.reason == .iceFailed)
+    #expect(peer.localDiagnosis == .symmetricNat)
+    #expect(P2pPunchError.fromPeer(.closed, candidates: symmetric, hadStun: true).localDiagnosis == nil)
+
     // 3. Consistent external port across STUN servers (cone NAT) -> preserves fallback reason
     let cone = [
       "candidate:1 1 UDP 1694498815 198.51.100.2 41001 typ srflx raddr 192.168.1.10 rport 50001",
@@ -103,6 +110,18 @@ import Testing
     ]
     #expect(
       P2PValidation.diagnoseNatFromCandidates(cone, hadStunServers: true, fallback: .iceFailed) == .iceFailed)
+  }
+
+  @Test func blamesMissingStunServersNotTheNetworkForAPeerTimeoutOrIceFailure() {
+    let hostOnly = ["candidate:1 1 UDP 2122252543 192.168.1.10 50001 typ host"]
+    for reason in [P2pFailureReason.timeout, .iceFailed] {
+      let peer = P2pPunchError.fromPeer(reason, candidates: hostOnly, hadStun: false)
+      #expect(peer.reason == .noStun)
+      #expect(peer.localDiagnosis == nil)
+    }
+    #expect(P2pPunchError.fromPeer(.timeout, candidates: hostOnly, hadStun: true).reason == .timeout)
+    #expect(P2pPunchError.fromPeer(.rateLimited, candidates: hostOnly, hadStun: false).reason == .rateLimited)
+    #expect(P2pPunchError.fromPeer(.closed, candidates: hostOnly, hadStun: false).reason == .closed)
   }
 
   @Test func p2pBackoffProgresses15s30s60s120sAndResets() {
@@ -185,11 +204,12 @@ import Testing
     stats.punched(opened: false, reason: .symmetricNat, at: day1)
     stats.punched(opened: false, reason: .udpBlocked, at: day1)
     stats.punched(opened: false, reason: .iceFailed, at: day1)
+    stats.punched(opened: false, reason: .noStun, at: day1)
 
     let dueReport = stats.due(at: day2)
     let report = try #require(dueReport)
     let p2pJson = try #require(report["p2p"])
-    #expect(p2pJson["attempts"]?.intValue == 5)
+    #expect(p2pJson["attempts"]?.intValue == 6)
     #expect(p2pJson["opened"]?.intValue == 1)
     #expect(p2pJson["failedTimeout"]?.intValue == 1)
     #expect(p2pJson["failedSymmetricNat"]?.intValue == 1)

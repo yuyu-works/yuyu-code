@@ -175,7 +175,7 @@ struct ComposerQueue: View {
           Button("Resume") { model.resumeQueue() }
             .fontWeight(.semibold)
             .foregroundStyle(Palette.control)
-            .buttonStyle(.plain)
+            .buttonStyle(.asking)
         }
       }
       .font(.system(size: 11.5, weight: .medium))
@@ -254,6 +254,8 @@ struct ComposerQueue: View {
           let showActions = isSingle || isFocused
           let showFoldedCount = !isSingle && !effectiveOpen && index == 0
 
+          let isPendingConfirmation = item.isOptimisticPending
+
           QueueStackCard(
             number: index + 1,
             item: item,
@@ -264,8 +266,10 @@ struct ComposerQueue: View {
             isFocused: isFocused,
             showActions: showActions,
             showFoldedCount: showFoldedCount,
-            canSendNow: running && item.isSendable,
+            canSendNow: running && (item.isSendable || (isPendingConfirmation && !item.content.isEmpty)),
+            isPendingConfirmation: isPendingConfirmation,
             sendingNow: model.isSendingQueuedNow,
+            editingQueued: model.isEditingQueued || model.rewinding || model.puttingBack,
             onTap: {
               if !effectiveOpen && !isSingle {
                 expandStack()
@@ -275,7 +279,7 @@ struct ComposerQueue: View {
             },
             sendNow: { model.sendNow(item.id) },
             edit: { model.edit(item) },
-            remove: { model.unqueue(item.id) }
+            remove: { await model.unqueue(item.id) }
           )
           .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin + placement.horizontalInset))
           .offset(y: baseTopY + CGFloat(placement.offsetY))
@@ -408,11 +412,13 @@ private struct QueueStackCard: View {
   let showActions: Bool
   let showFoldedCount: Bool
   let canSendNow: Bool
+  let isPendingConfirmation: Bool
   let sendingNow: Bool
+  let editingQueued: Bool
   let onTap: () -> Void
   let sendNow: () -> Void
   let edit: () -> Void
-  let remove: () -> Void
+  let remove: () async -> Void
 
   @State private var dragX: CGFloat = 0
   @Environment(\.colorScheme) private var colorScheme
@@ -517,10 +523,10 @@ private struct QueueStackCard: View {
       } else if showActions {
         HStack(spacing: 2) {
           if canSendNow {
-            action(.send, label: "Send now", primary: true, disabled: sendingNow, run: sendNow)
+            action(.send, label: "Send now", primary: true, disabled: sendingNow || isPendingConfirmation, run: sendNow)
           }
-          action(.edit, label: "Edit", run: edit)
-          action(.close, label: "Remove", run: remove)
+          action(.edit, label: "Edit", disabled: editingQueued || isPendingConfirmation, run: edit)
+          action(.close, label: "Remove", disabled: isPendingConfirmation) { Task { await remove() } }
         }
       }
     }
@@ -546,17 +552,21 @@ private struct QueueStackCard: View {
     .simultaneousGesture(
       DragGesture(minimumDistance: 16)
         .onChanged { drag in
-          guard showActions || !showFoldedCount else { return }
+          guard !isPendingConfirmation, showActions || !showFoldedCount else { return }
           if abs(drag.translation.width) > abs(drag.translation.height) * 1.3 {
             dragX = min(0, drag.translation.width)
           }
         }
         .onEnded { drag in
-          guard showActions || !showFoldedCount else { return }
+          guard !isPendingConfirmation, showActions || !showFoldedCount else { return }
           let isHorizontal = abs(drag.translation.width) > abs(drag.translation.height) * 1.3
           if isHorizontal && drag.translation.width < -90 {
             withAnimation(.easeOut(duration: 0.18)) { dragX = -400 }
-            remove()
+            Task {
+              await remove()
+              // One that is still queued comes back into view.
+              withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { dragX = 0 }
+            }
           } else if dragX != 0 {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { dragX = 0 }
           }
@@ -564,7 +574,10 @@ private struct QueueStackCard: View {
     )
     .accessibilityElement(children: showFoldedCount ? .combine : .contain)
     .accessibilityHint(showFoldedCount ? Text("Expands the queued messages") : Text(verbatim: ""))
-    .accessibilityAction(named: "Remove", remove)
+    .accessibilityAction(named: "Remove") {
+      guard !isPendingConfirmation else { return }
+      Task { await remove() }
+    }
   }
 
   private func action(
@@ -575,48 +588,63 @@ private struct QueueStackCard: View {
     run: @escaping () -> Void
   ) -> some View {
     Button(action: run) {
-      Image(icon: icon)
-        .font(Typography.icon(15))
+      AskingIcon { Image(icon: icon).font(Typography.icon(15)) }
         .foregroundStyle(primary ? Palette.primaryInk : Palette.ink2)
         .frame(width: 28, height: 28)
         .background(primary ? Palette.primaryBg : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle().inset(by: -5))
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.asking)
     .disabled(disabled)
     .opacity(disabled ? 0.45 : 1)
     .accessibilityLabel(Text(label))
   }
 }
 
-/// Messages written while the computer is being reached again, each removable; they go in order
-/// once it is back.
+/// Messages the computer has not taken: those written while it is being reached again, each
+/// removable, which go in order once it is back, and those on their way.
 struct HeldMessages: View {
   let model: SessionModel
 
   var body: some View {
     ComposerTab {
       VStack(alignment: .leading, spacing: 4) {
-        ForEach(model.held) { message in
+        ForEach(model.heldCards) { message in
           HStack(spacing: 8) {
-            Image(icon: .clock).font(Typography.icon(14)).foregroundStyle(.secondary)
+            Group {
+              if message.isSending {
+                ProgressView().controlSize(.mini)
+              } else {
+                Image(icon: .clock).font(Typography.icon(14)).foregroundStyle(.secondary)
+              }
+            }
+            .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
               Text(verbatim: message.text.isEmpty ? (message.comments.first?.note ?? "") : message.text)
                 .font(.system(size: 14.5)).foregroundStyle(Palette.ink).lineLimit(1)
-              Text("Sends when it is back").font(.caption).foregroundStyle(.tertiary)
+              what(message).font(.caption).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 4)
-            Button {
-              withAnimation(.easeOut(duration: 0.18)) { model.removeHeld(message) }
-            } label: {
-              Image(icon: .close).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
-                .frame(width: 30, height: 30).contentShape(Rectangle())
+            if message.isWaiting {
+              Button {
+                withAnimation(.easeOut(duration: 0.18)) { model.removeHeld(message) }
+              } label: {
+                Image(icon: .close).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+                  .frame(width: 30, height: 30).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Remove")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove")
           }
+          .frame(minHeight: 30)
         }
       }
     }
+  }
+
+  private func what(_ message: HeldMessage) -> Text {
+    if message.isSending { return Text("Sending…") }
+    guard let agent = message.switchTo?.agentId else { return Text("Sends when it is back") }
+    return Text("Goes to \(model.host.agentName(agent)) when it is back", tableName: "Yuyu")
   }
 }

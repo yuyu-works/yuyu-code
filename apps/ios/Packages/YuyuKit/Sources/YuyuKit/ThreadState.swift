@@ -115,7 +115,7 @@ public struct ThreadState: Sendable {
   public func botWorkFailure(_ summary: SessionSummary?) -> BotWorkFailure? {
     guard session.origin == .botWork, let summary, summary.id == session.id, summary.origin == .botWork,
       summary.agentId == session.agentId, summary.canRetryBotWorkWithAgent == true,
-      summary.archivedAt == nil, session.heldOutside != true,
+      summary.archivedAt == nil, session.heldOutside != true, summary.worktree?.isUnreadable != true,
       !session.status.isRunning, session.status != .starting, !summary.status.isRunning, summary.status != .starting
     else { return nil }
     let startup = session.status == .failed || session.status == .authRequired
@@ -318,7 +318,7 @@ public struct ThreadState: Sendable {
     put(id, entry)
   }
 
-  /// 移除指定 ID 的条目（用于撤回失败的乐观发送气泡或在原位替换前清理）。
+  /// 移除指定 ID 的条目（用于撤回失败的乐观发送气泡或在应用补丁前暂离）。
   @discardableResult
   public mutating func removeEntry(id: String) -> Bool {
     guard raw[id] != nil else { return false }
@@ -326,24 +326,6 @@ public struct ThreadState: Sendable {
     byId[id] = nil
     versions[id] = nil
     order.removeAll { $0 == id }
-    return true
-  }
-
-  /// 将指定的乐观条目 ID 原地替换为真实条目（保持在线程中的相对位置，不闪烁）。
-  @discardableResult
-  public mutating func replaceEntry(id oldId: String, with entry: JSONObject) -> Bool {
-    guard let newId = entry["id"]?.stringValue, let index = order.firstIndex(of: oldId) else { return false }
-    raw[oldId] = nil
-    byId[oldId] = nil
-    versions[oldId] = nil
-    if oldId != newId, let existing = order.firstIndex(of: newId) {
-      // 目标真实条目若已存在，删除旧占位避免重复 ID
-      order.remove(at: index)
-      _ = existing
-    } else {
-      order[index] = newId
-    }
-    put(newId, entry)
     return true
   }
 

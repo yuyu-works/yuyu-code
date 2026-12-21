@@ -163,10 +163,6 @@ public struct HostClient: Sendable {
     try await send("sessions.show", ["sessionIds": .array(sessionIds.map(JSONValue.string))])
   }
 
-  public func prompt(_ sessionId: String, content: [UserContent]) async throws {
-    try await send("sessions.prompt", ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)])
-  }
-
   /// Queues a prompt behind the running turn; nil when the host sent it at once. `comments` marks
   /// a message built from comments on passages, for its queue row; hosts before 0.1.15 drop it.
   public func queue(_ sessionId: String, content: [UserContent], comments: QueuedComments? = nil) async throws

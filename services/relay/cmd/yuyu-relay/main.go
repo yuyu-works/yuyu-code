@@ -26,6 +26,7 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/config"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/node"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/private"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/stunserver"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/web"
 	"github.com/yuyu-works/yuyu-code/services/relay/link"
 )
@@ -275,6 +276,11 @@ func run() error {
 		}
 	}
 
+	stun, err := stunserver.Start(cfg.STUNListen, logf)
+	if err != nil {
+		return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
+	}
+	defer stun.Close()
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
