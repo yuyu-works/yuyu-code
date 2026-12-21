@@ -432,3 +432,52 @@ public enum DraftAttachmentImagePipeline {
     }.value
   }
 }
+
+/// Resolves remote bytes for restored draft image previews while propagating task cancellation
+/// instead of decoding thumbnail fallbacks or issuing secondary fetches.
+public enum DraftAttachmentPreviewLoader {
+  public static func loadHostAttachment(
+    isolation: isolated (any Actor)? = #isolation,
+    fallbackThumbDataURL: String?,
+    load: () async throws -> MediaBytesPayload
+  ) async throws -> MediaBytesPayload {
+    do {
+      return try await load()
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      // Return thumbnail fallback uncached so reconnecting can fetch full resolution later.
+      guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
+      return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
+    }
+  }
+
+  public static func loadSessionBlob(
+    isolation: isolated (any Actor)? = #isolation,
+    attachmentId: String?,
+    fallbackThumbDataURL: String?,
+    loadCached: (@escaping @Sendable () async throws -> Data) async throws -> MediaBytesPayload,
+    fetchBlob: @escaping @Sendable () async throws -> Data,
+    fetchAttachment: @escaping @Sendable (String) async throws -> Data
+  ) async throws -> MediaBytesPayload {
+    do {
+      return try await loadCached {
+        do {
+          return try await fetchBlob()
+        } catch is CancellationError {
+          throw CancellationError()
+        } catch {
+          if let attachmentId {
+            return try await fetchAttachment(attachmentId)
+          }
+          throw error
+        }
+      }
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
+      return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
+    }
+  }
+}
