@@ -113,13 +113,14 @@ private struct LanguageStage: ViewModifier {
       .blur(radius: hidden && !reduceMotion ? 4 : 0)
       .offset(y: hidden && !reduceMotion ? 4 : 0)
       .background(Palette.app.ignoresSafeArea())
-      .onChange(of: app.language) { _, next in
+      .onChange(of: app.effectiveLanguage) { _, next in
         let code = next.localization
         guard code != (shown ?? ShownLanguage.code ?? Bundle.main.preferredLocalizations.first) else { return }
         withAnimation(.easeOut(duration: 0.14)) {
           hidden = true
         } completion: {
           ShownLanguage.show(code)
+          app.didApplyShownLanguage()
           shown = code
           withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.32)) { hidden = false }
         }

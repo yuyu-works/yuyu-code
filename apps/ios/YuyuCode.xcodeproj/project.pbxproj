@@ -91,6 +91,7 @@
 		B00000000000000000000044 /* Exceptions for "YuyuCode" folder in "YuyuWidgets" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				App/ShownStrings.swift,
 				Common/DotMatrix.swift,
 				Common/StatusMarks.swift,
 				Surfaces/RequestIntents.swift,
@@ -110,6 +111,7 @@
 		B00000000000000000000045 /* Exceptions for "YuyuCode" folder in "YuyuShare" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				App/ShownStrings.swift,
 				Theme/AgentMark.swift,
 				Theme/AgentMarkArt.swift,
 				Theme/HostIcon.swift,

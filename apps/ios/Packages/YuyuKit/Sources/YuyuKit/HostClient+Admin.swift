@@ -42,8 +42,8 @@ extension HostClient {
     if let remote = patch.json["remote"], remote.objectValue?.keys.allSatisfy(Self.canUpdateRemoteSetting) != true {
       throw HostRequestError(
         code: "forbidden",
-        message: String(
-          localized: "Change remote access, permissions, direct connections and relays on the host computer.",
+        message: ShownLanguage.localized(
+          "Change remote access, permissions, direct connections and relays on the host computer.",
           table: "Yuyu"))
     }
     return try await call("settings.update", ["patch": .object(patch.json)])

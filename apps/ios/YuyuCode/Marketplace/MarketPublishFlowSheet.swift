@@ -411,7 +411,7 @@ struct MarketPublishFlowSheet: View {
           ok: true,
           text: String(
             localized:
-              "\(ask.files.count) files · \(ByteCountFormatter.string(fromByteCount: Int64(ask.bytes), countStyle: .file))"
+              "\(ask.files.count) files · \(Int64(ask.bytes).formatted(.byteCount(style: .file)))"
           ))
         checkRow(ok: true, text: String(localized: "No secrets detected in checked files"))
       } else {

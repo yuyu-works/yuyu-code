@@ -242,7 +242,7 @@ struct RequestCard: View {
                 Text(verbatim: file.name).font(Typography.mono(13, relativeTo: .footnote)).foregroundStyle(Palette.ink)
                   .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 6)
-                Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
                   .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
               }
             }

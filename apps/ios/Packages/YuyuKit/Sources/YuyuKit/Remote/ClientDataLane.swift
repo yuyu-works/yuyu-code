@@ -719,9 +719,8 @@ public final class ClientDataLane: Sendable {
       message:
         YuyuBrand.PRO_RELAY
         ? "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay."
-        : String(
-          localized:
-            "Remote Desktop requires a direct connection, VPN, peer-to-peer connection or a self-hosted relay.",
+        : ShownLanguage.localized(
+          "Remote Desktop requires a direct connection, VPN, peer-to-peer connection or a self-hosted relay.",
           table: "Yuyu"),
       key: "remoteDesktop.officialRelayRestricted",
       officialRelayRestricted: true,
