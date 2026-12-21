@@ -343,10 +343,14 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
       for: host, hostRelay: relay, includeOfficial: true, policy: .noCommunity)
     #expect(desktop.endpoints.isEmpty)
     let result = try await Relay.dial(
-      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(3), mode: .priority,
+      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+      tierStagger: .seconds(4),
       open: { url, _ in
-        let delay = url.host() == "192.0.2.2" ? 10 : url.host() == "192.0.2.1" ? 0 : 60
-        return AnsweringSocket(after: .milliseconds(delay), refusing: nil)
+        let delay: Duration =
+          url.host() == "192.0.2.2" ? .milliseconds(50)
+          : url.host() == "192.0.2.1" ? .zero
+          : .seconds(10)
+        return AnsweringSocket(after: delay, refusing: nil)
       })
     guard case .joined(_, let winner) = result else {
       Issue.record("No relay joined")
