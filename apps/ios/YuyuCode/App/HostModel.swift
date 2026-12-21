@@ -963,6 +963,17 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Refreshes an Example-mode host's localized name and re-localizes its `SampleChannel`
+  /// without discarding answered permissions or sent messages.
+  func reloadSampleLocalization(info nextInfo: HostInfo) {
+    info = nextInfo
+    (client.channel as? SampleChannel)?.reloadLocalization()
+    for model in sessionModels.values {
+      model.unwatched()
+      model.releaseThread()
+    }
+  }
+
   // MARK: Session actions the list and the session menu share
 
   private func run(_ action: @escaping () async throws -> Void) {

@@ -132,21 +132,45 @@ import Testing
     ShownLanguage.show("en")
     let enZero = ShownLanguage.formatByteCount(0)
     let enBytes = ShownLanguage.formatByteCount(12, allowedUnits: [.bytes, .kb, .mb, .gb])
-    let enWeekdays = ShownLanguage.calendar(Calendar(identifier: .gregorian)).standaloneWeekdaySymbols
+    let enCal = ShownLanguage.calendar(Calendar(identifier: .gregorian))
+    let enWeekdays = enCal.standaloneWeekdaySymbols
+    let enShortWeekdays = enCal.shortStandaloneWeekdaySymbols
+    let enVeryShortWeekdays = enCal.veryShortStandaloneWeekdaySymbols
     let enLangName = ShownLanguage.localizedLanguageName(for: "zh-CN")
 
     ShownLanguage.show("zh-Hans")
     let zhZero = ShownLanguage.formatByteCount(0)
     let zhBytes = ShownLanguage.formatByteCount(12, allowedUnits: [.bytes, .kb, .mb, .gb])
-    let zhWeekdays = ShownLanguage.calendar(Calendar(identifier: .gregorian)).standaloneWeekdaySymbols
+    let zhCal = ShownLanguage.calendar(Calendar(identifier: .gregorian))
+    let zhWeekdays = zhCal.standaloneWeekdaySymbols
+    let zhShortWeekdays = zhCal.shortStandaloneWeekdaySymbols
+    let zhVeryShortWeekdays = zhCal.veryShortStandaloneWeekdaySymbols
     let zhLangName = ShownLanguage.localizedLanguageName(for: "zh-CN")
 
     #expect(enZero != zhZero)
     #expect(enBytes != zhBytes)
     #expect(enWeekdays.first == "Sunday")
     #expect(zhWeekdays.first == "星期日")
+    #expect(enShortWeekdays.first == "Sun")
+    #expect(zhShortWeekdays.first == "周日")
+    #expect(enVeryShortWeekdays[1] == "M")
+    #expect(zhVeryShortWeekdays[1] == "一")
     #expect(enLangName != zhLangName)
     #expect(zhLangName.contains("中文"))
+  }
+
+  @Test func sessionCostFormattedDefaultsToShownLanguageLocale() {
+    defer { resetShownLanguage() }
+    let cost = SessionUsage.Cost(amount: 1.25, currency: "USD")
+
+    ShownLanguage.show("en")
+    let enFormatted = cost.formatted()
+    #expect(enFormatted == cost.formatted(locale: ShownLanguage.locale))
+
+    ShownLanguage.show("fr")
+    let frFormatted = cost.formatted()
+    #expect(frFormatted == cost.formatted(locale: ShownLanguage.locale))
+    #expect(frFormatted != enFormatted)
   }
 
   @Test func pushPresentationFollowsAppGroupLanguage() throws {

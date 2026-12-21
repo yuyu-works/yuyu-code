@@ -454,7 +454,7 @@ public struct SessionUsage: Codable, Hashable, Sendable {
     }
 
     /// Every currency's amount, as the desktop writes them.
-    public func formatted(locale: Locale = .autoupdatingCurrent) -> String {
+    public func formatted(locale: Locale = ShownLanguage.locale) -> String {
       let amounts = [Amount(currency: currency, amount: amount)] + (others ?? [])
       return "\u{2248} "
         + amounts.map { $0.amount.formatted(.currency(code: $0.currency).locale(locale)) }

@@ -148,7 +148,7 @@ struct HeatmapCard: View {
   /// Monday's, Wednesday's and Friday's initials beside their rows, wherever the week starts.
   private var weekdayLabels: some View {
     let calendar = page.calendar
-    let symbols = calendar.calendar.veryShortStandaloneWeekdaySymbols
+    let symbols = ShownLanguage.calendar(calendar.calendar).veryShortStandaloneWeekdaySymbols
     return VStack(alignment: .leading, spacing: gap) {
       ForEach(0..<7, id: \.self) { row in
         let weekday = ((calendar.firstWeekday + row) % 7 + 7) % 7

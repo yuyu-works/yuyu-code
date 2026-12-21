@@ -789,19 +789,13 @@ final class AppModel {
     self.sample = sample
   }
 
-  /// Rebuilds the example's hosts so computer names, session titles and entries re-evaluate in
-  /// the newly shown language.
+  /// Re-localizes the example's hosts and channels in place so computer names, session titles and
+  /// built-in entries follow the newly shown language without resetting in-session interactions.
   func reloadSampleForLanguage() {
     guard let sample else { return }
-    sample.allHosts.forEach { $0.stop() }
-    let refused: @Sendable () async -> Void = { [weak sample] in await sample?.turnDown() }
-    sample.allHosts = [
-      HostModel(info: Sample.mac, channel: SampleChannel.mac(refused: refused)),
-      HostModel(info: Sample.pc, channel: SampleChannel.pc(refused: refused)),
-    ]
-    sample.allHosts.forEach {
-      $0.app = sample
-      $0.start()
+    for host in sample.allHosts {
+      let nextInfo = host.id == Sample.mac.id ? Sample.mac : Sample.pc
+      host.reloadSampleLocalization(info: nextInfo)
     }
   }
 

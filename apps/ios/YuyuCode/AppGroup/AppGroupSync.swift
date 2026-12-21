@@ -48,6 +48,7 @@ extension AppModel {
         }
       }
       await nextChange {
+        _ = languageRevision
         _ = usageReadings
         _ = hosts.map(\.displayName)
       }
