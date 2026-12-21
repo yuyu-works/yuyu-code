@@ -31,8 +31,12 @@ import JSZip from 'jszip'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import {
+  createPartial,
   INSTALLED_FILE,
+  PARTIAL_MARKER,
   PARTIAL_PREFIX,
+  recordedVersion,
+  removeEmptyFolder,
   removeStalePartials,
   removeTree,
   renameWithRetry,
@@ -92,6 +96,7 @@ export interface ArchiveInstallOptions {
 
 /** An archive install on disk, named by its complete `installed.json`. */
 export interface InstalledArchive {
+  entries?: string[]
   version: string
   dir: string
   url: string
@@ -103,6 +108,7 @@ export interface InstalledArchive {
 }
 
 interface ArchiveRecord {
+  entries?: string[]
   version: string
   url: string
   sha256: string
@@ -1702,9 +1708,12 @@ async function readRecord(dir: string): Promise<InstalledArchive | null> {
   } catch {
     return null
   }
-  if (!isRecord(parsed)) return null
+  if (!isRecord(parsed) || !(await recordedVersion(dir, parsed))) return null
   const record = parsed
   return {
+    ...(Array.isArray(record.entries) && record.entries.every((entry) => typeof entry === 'string')
+      ? { entries: record.entries }
+      : {}),
     version: record.version,
     dir,
     url: record.url,
@@ -1749,8 +1758,34 @@ export async function removeStaleArchives(
   keep: InstalledArchive,
 ): Promise<string[]> {
   const stale = staleInstalls(await listArchiveInstalls(root, agentId), keep)
-  await Promise.all(stale.map((install) => removeTree(install.dir)))
+  await Promise.all(stale.map(removeArchive))
   return stale.map((install) => path.basename(install.dir))
+}
+
+export async function removeArchive(install: InstalledArchive): Promise<void> {
+  const current = await readRecord(install.dir)
+  if (
+    !current ||
+    current.version !== install.version ||
+    current.installedAt !== install.installedAt
+  )
+    return
+  if (!/^[a-f0-9]{64}$/i.test(current.sha256)) return
+  const { dir } = current
+  const file = programPath(dir, current.cmd, process.platform)
+  if (!(await isFile(file))) return
+  // Match the on-disk tree instead of treating paths in a record as deletion targets.
+  // Old records name only the program. Leave anything else in its folder alone.
+  const owned = new Set(current.entries ?? [path.relative(dir, file)])
+  const found = await readdir(dir, { recursive: true, withFileTypes: true })
+  for (const entry of found.reverse()) {
+    const full = path.join(entry.parentPath, entry.name)
+    if (!owned.has(path.relative(dir, full))) continue
+    if (entry.isDirectory()) await removeEmptyFolder(full)
+    else if (entry.isFile() || entry.isSymbolicLink()) await rm(full, { force: true })
+  }
+  await rm(path.join(dir, INSTALLED_FILE), { force: true })
+  await removeEmptyFolder(dir)
 }
 
 /**
@@ -1766,7 +1801,7 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
   const partial = p.join(agentDir, `${PARTIAL_PREFIX}${randomBytes(6).toString('hex')}`)
   const file = `${partial}.download`
   const timeout = AbortSignal.timeout(options.timeoutMs)
-  await mkdir(partial)
+  await createPartial(partial)
   try {
     // Refused before anything is downloaded, when the catalog names a path outside the install.
     const program = programPath(partial, options.cmd, options.platform)
@@ -1793,7 +1828,9 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
       )
     }
     if (options.signal?.aborted) throw new Error(t('agent.installStopped'))
+    await rm(path.join(partial, PARTIAL_MARKER))
     const record: ArchiveRecord = {
+      entries: await readdir(partial, { recursive: true }),
       version: options.version,
       url: options.url,
       sha256: downloaded.sha256,
@@ -1804,15 +1841,14 @@ export async function installArchive(options: ArchiveInstallOptions): Promise<In
     }
     await writeFile(path.join(partial, INSTALLED_FILE), `${JSON.stringify(record, null, 2)}\n`)
     const target = p.join(agentDir, options.version)
-    const existing = await stat(target).catch(() => null)
+    const existing = await lstat(target).catch(() => null)
     if (existing) {
-      // A complete install of this version is kept; an incomplete one is replaced.
       const current = await readRecord(target)
       if (current?.version === options.version) {
         await removeTree(partial)
         return current
       }
-      await removeTree(target)
+      throw new Error(t('files.alreadyExists', { path: target }))
     }
     await renameWithRetry(partial, target, options.platform)
     const installed = await readRecord(target)

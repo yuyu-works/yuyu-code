@@ -320,6 +320,22 @@ describe('agent install location', () => {
     expect(updated.entry).toBe(second)
     expect(await detect()).toMatchObject({ spec: { args: [second, 'acp'] } })
     expect(await readFile(first, 'utf8')).toBe('')
+    const occupied = path.join(current, 'bob', '3.0.0')
+    await mkdir(occupied)
+    await writeFile(path.join(occupied, 'notes.txt'), 'keep')
+    const next = await installAdapter({
+      root: current,
+      agentId: 'bob',
+      package: '@ibm/bob',
+      version: '3.0.0',
+      platform: process.platform,
+      npm,
+      nodeVersion: '24.0.0',
+      env: { PATH: process.env.PATH ?? '' },
+      timeoutMs: 10000,
+    })
+    expect(next.dir).toBe(occupied + '~' + next.installedAt)
+    expect(await readFile(path.join(occupied, 'notes.txt'), 'utf8')).toBe('keep')
   })
 })
 

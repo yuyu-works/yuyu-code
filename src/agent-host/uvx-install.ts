@@ -2,9 +2,10 @@
 // it once uv has fetched it, and a start runs it while it is newer than the pinned version.
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId } from '@shared/thread'
+import { t } from './i18n'
 
 /** The record in the harness's folder of `~/.kettu/harnesses`. */
 export const UVX_FILE = 'uvx.json'
@@ -15,14 +16,22 @@ const PLAIN_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/
 /** The version recorded for the harness; null when none is, or the record is not one. */
 export async function readUvxVersion(root: string, agentId: AgentId): Promise<string | null> {
   try {
-    const record = JSON.parse(await readFile(path.join(root, agentId, UVX_FILE), 'utf8')) as {
+    const dir = path.join(root, agentId)
+    const file = path.join(dir, UVX_FILE)
+    if (!(await lstat(dir)).isDirectory() || !(await lstat(file)).isFile()) return null
+    const record = JSON.parse(await readFile(file, 'utf8')) as {
       version?: unknown
     } | null
-    const version = record?.version
+    if (!record || Object.keys(record).length !== 1) return null
+    const { version } = record
     return typeof version === 'string' && PLAIN_VERSION.test(version) ? version : null
   } catch {
     return null
   }
+}
+
+export async function removeUvxVersion(root: string, agentId: AgentId): Promise<void> {
+  if (await readUvxVersion(root, agentId)) await rm(path.join(root, agentId, UVX_FILE))
 }
 
 /** Records the version a start runs from now on, whole or not at all. */
@@ -34,6 +43,10 @@ export async function writeUvxVersion(
   if (!PLAIN_VERSION.test(version)) throw new Error(`${version} is not a plain version`)
   const dir = path.join(root, agentId)
   await mkdir(dir, { recursive: true })
+  const target = path.join(dir, UVX_FILE)
+  if ((await lstat(target).catch(() => null)) && !(await readUvxVersion(root, agentId))) {
+    throw new Error(t('files.alreadyExists', { path: target }))
+  }
   const partial = path.join(dir, `.${UVX_FILE}-${randomBytes(6).toString('hex')}`)
   try {
     await writeFile(partial, `${JSON.stringify({ version }, null, 2)}\n`)
