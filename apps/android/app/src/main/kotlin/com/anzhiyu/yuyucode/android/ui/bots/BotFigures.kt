@@ -292,6 +292,11 @@ internal object BotFigures {
         private set
     private val felts = ConcurrentHashMap<String, Felt>()
 
+    /** Releases decoded Plush felt bitmaps under memory pressure; disk assets reload on demand. */
+    fun trimMemory() {
+        felts.clear()
+    }
+
     fun load(context: Context): BotFigureLibrary? {
         cached?.let { return it }
         return synchronized(this) {

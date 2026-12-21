@@ -294,7 +294,13 @@ internal class AccountAvatarController(
     ) {
         val activeStore = store ?: return
         val normalized = AccountAvatarStore.normalizeUrl(rawUrl) ?: return
-        val gen = generation.get()
+        val gen = if (resetRetry && cancelInFlight) {
+            // Bump generation before cancelling in-flight loads so a cancelled predecessor cannot
+            // call markLoadFailed and flash Fallback or drop retainedBitmap while refresh runs.
+            generation.incrementAndGet()
+        } else {
+            generation.get()
+        }
         try {
             if (resetRetry) {
                 activeStore.resetRetryState(cancelInFlight = cancelInFlight)
@@ -317,6 +323,16 @@ internal class AccountAvatarController(
         } catch (_: Throwable) {
             // Never clear an already-displayed valid avatar on transient refresh errors.
             markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
+        }
+    }
+
+    /** Releases memory-only decoded bitmaps under memory pressure while keeping disk cache intact. */
+    fun trimMemory() {
+        fingerprints.clear()
+        scope.launch(mainDispatcher) {
+            bitmaps.clear()
+            retainedAccountId = null
+            retainedBitmap = null
         }
     }
 
@@ -473,6 +489,8 @@ object AccountAvatarRegistry {
         resetRetry = resetRetry,
         cancelInFlight = cancelInFlight,
     )
+
+    fun trimMemory() = controller.trimMemory()
 
     suspend fun clear() = controller.clear()
 }

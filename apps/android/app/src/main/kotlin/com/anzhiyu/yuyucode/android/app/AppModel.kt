@@ -768,6 +768,10 @@ class AppModel(val context: Context) {
             account.status.collect { status ->
                 val signedIn = status is AccountStatus.SignedIn
                 val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
+                val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
+                    previousAccountId = lastAccountId,
+                    nextStatus = status,
+                )
                 externalPairing.invalidateSession()
                 if (signedIn && _state.value.localMode) {
                     prefs.edit().putBoolean("localMode", false).apply()
@@ -781,7 +785,7 @@ class AppModel(val context: Context) {
                 // dials never observe active == false on cold start or sign-in.
                 applyRegionsActive()
                 initialRegionsReady.complete(Unit)
-                rebuildVisibleHosts()
+                rebuildVisibleHosts(clearBotAvatars = clearBotAvatars)
                 // Disconnect remaining channels from official Kettu relays on sign-out while
                 // leaving direct LAN and owner-hosted relay sessions intact.
                 if (!signedIn) {
@@ -794,7 +798,9 @@ class AppModel(val context: Context) {
                 if (signedIn) {
                     scope.launch { account.syncClientMetadata() }
                 }
-                lastAccountId = newAccountId
+                if (status !is AccountStatus.SigningIn) {
+                    lastAccountId = newAccountId
+                }
             }
         }
         scope.launch {
@@ -839,7 +845,10 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun rebuildVisibleHosts(removedHostIds: Collection<String> = emptyList()) {
+    private fun rebuildVisibleHosts(
+        removedHostIds: Collection<String> = emptyList(),
+        clearBotAvatars: Boolean = false,
+    ) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
         val desiredIds = groups.current.map { it.id }.toSet()
@@ -851,6 +860,10 @@ class AppModel(val context: Context) {
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
+            BotAvatarRegistry.evictHost(id)
+        }
+        if (clearBotAvatars) {
+            BotAvatarRegistry.clear()
         }
 
         // Freshly paired channels are already installed by pairComputer.
@@ -2459,6 +2472,7 @@ class AppModel(val context: Context) {
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
         drafts.remove(hostId)
+        BotAvatarRegistry.evictHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
@@ -3502,4 +3516,19 @@ internal class AppForegroundState(
         leavingForeground = true
         hasForegroundActivity = false
     }
+}
+
+/**
+ * Returns true when an account status transition should clear [BotAvatarRegistry] memory and disk
+ * caches (sign-out or switching to another account, while preserving disk caches across cold
+ * starts under the same account and across cancelled OAuth attempts).
+ */
+internal fun shouldClearBotAvatarsOnAccountChange(
+    previousAccountId: String?,
+    nextStatus: AccountStatus,
+): Boolean {
+    if (nextStatus is AccountStatus.SigningIn) return false
+    val nextAccountId = (nextStatus as? AccountStatus.SignedIn)?.account?.profile?.id
+    if (previousAccountId != nextAccountId) return true
+    return nextStatus is AccountStatus.SignedOut && nextStatus.reason != null
 }

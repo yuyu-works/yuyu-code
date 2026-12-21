@@ -356,4 +356,127 @@ class AccountAvatarCacheTest {
             storeScope.cancel()
         }
     }
+
+    @Test
+    fun `refresh with cancelInFlight does not flash Fallback or drop retainedBitmap while replacing in-flight load`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val url1 = "https://lh3.googleusercontent.com/a/ACg8ocCancelV1=s96-c"
+        val url2 = "https://lh3.googleusercontent.com/a/ACg8ocCancelV2=s96-c"
+        val bitmapV1 = FakeImageBitmap("v1")
+        val bitmapV2 = FakeImageBitmap("v2")
+        val firstUrl2Started = CompletableDeferred<Unit>()
+        val firstUrl2Gate = CompletableDeferred<AccountAvatarFetchResult>()
+        val secondUrl2Started = CompletableDeferred<Unit>()
+        val secondUrl2Gate = CompletableDeferred<AccountAvatarFetchResult>()
+        var url2Fetches = 0
+
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AccountAvatarStore(
+                folder = tempDir,
+                scope = storeScope,
+                fetch = { url, _, _ ->
+                    if (url == url1) {
+                        AccountAvatarFetchResult.Updated(bytes = pngV1)
+                    } else {
+                        url2Fetches += 1
+                        if (url2Fetches == 1) {
+                            firstUrl2Started.complete(Unit)
+                            firstUrl2Gate.await()
+                        } else {
+                            secondUrl2Started.complete(Unit)
+                            secondUrl2Gate.await()
+                        }
+                    }
+                },
+            )
+            val controller = AccountAvatarController(
+                decode = { bytes ->
+                    when {
+                        bytes.contentEquals(pngV1) -> bitmapV1
+                        bytes.contentEquals(pngV2) -> bitmapV2
+                        else -> null
+                    }
+                },
+                mainDispatcher = Dispatchers.Unconfined,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = ctrlScope,
+            )
+            controller.attach(store)
+
+            controller.syncForAccount(accountId = "acc-1", rawUrl = url1)
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url1, accountId = "acc-1"))
+
+            // Start switching to url2; v1 remains retained while url2 loads.
+            val firstLoad = launch {
+                controller.syncForAccount(accountId = "acc-1", rawUrl = url2)
+            }
+            firstUrl2Started.await()
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url2, accountId = "acc-1"))
+
+            // Network recovery / manual refresh cancels the in-flight load and starts a fresh one.
+            val refreshJob = launch {
+                controller.refresh(url2, force = false, resetRetry = true, cancelInFlight = true)
+            }
+            secondUrl2Started.await()
+            firstLoad.join()
+
+            // The cancelled predecessor must NOT flash Fallback or clear retainedBitmap.
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url2, accountId = "acc-1"))
+
+            secondUrl2Gate.complete(AccountAvatarFetchResult.Updated(bytes = pngV2))
+            refreshJob.join()
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV2), controller.resolve(url2, accountId = "acc-1"))
+        } finally {
+            ctrlScope.cancel()
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun `trimMemory releases in-memory bitmaps while preserving durable disk cache`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val url = "https://lh3.googleusercontent.com/a/ACg8ocTrim=s96-c"
+        val bitmapV1 = FakeImageBitmap("v1")
+        var fetches = 0
+
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AccountAvatarStore(
+                folder = tempDir,
+                scope = storeScope,
+                fetch = { _, _, _ ->
+                    fetches += 1
+                    AccountAvatarFetchResult.Updated(bytes = pngV1)
+                },
+            )
+            val controller = AccountAvatarController(
+                decode = { bytes -> if (bytes.contentEquals(pngV1)) bitmapV1 else null },
+                mainDispatcher = Dispatchers.Unconfined,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = ctrlScope,
+            )
+            controller.attach(store)
+
+            controller.syncForAccount(accountId = "acc-1", rawUrl = url)
+            assertEquals(1, fetches)
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url, accountId = "acc-1"))
+
+            controller.trimMemory()
+            assertTrue(controller.bitmaps.isEmpty())
+            assertEquals(AccountAvatarDisplayState.Loading, controller.resolve(url, accountId = "acc-1"))
+
+            // Reloading hydrates from durable disk without any second network fetch.
+            controller.load(url, accountId = "acc-1")
+            assertEquals(1, fetches)
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url, accountId = "acc-1"))
+        } finally {
+            ctrlScope.cancel()
+            storeScope.cancel()
+        }
+    }
 }
