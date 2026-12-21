@@ -5,7 +5,6 @@
 
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { LengthMetrics } from '@kit.ArkUI';
 import {
   BOT_AVATAR_OUTFITS,
   BOT_AVATAR_PALETTES,
@@ -226,11 +225,6 @@ export struct BotAvatarPickerSheet {
     return avatarPickerLayout(this.roomWidth, this.roomHeight, this.topInset, this.headHeight, this.roomTop);
   }
 
-  private wideControlsLabel(): string {
-    const sep = this.chinese() ? '、' : ', ';
-    return `${yuyuText(YUYU_AVATAR_SET_LABEL, this.chinese())}${sep}${yuyuText(YUYU_AVATAR_PALETTE_LABEL, this.chinese())}${sep}${yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese())}`;
-  }
-
   @Builder
   private Swatch(pal: BotAvatarPalette) {
     Stack({ alignContent: Alignment.Center }) {
@@ -285,6 +279,8 @@ export struct BotAvatarPickerSheet {
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .minFontSize(10)
+          .maxFontSize(scaledFont(13, this.store.textSizeIndex))
           .fontWeight(this.drawnSet() === item ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.drawnSet() === item ? this.palette.ink : this.palette.ink3)
           .maxLines(1)
@@ -368,6 +364,8 @@ export struct BotAvatarPickerSheet {
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .minFontSize(10)
+          .maxFontSize(scaledFont(13, this.store.textSizeIndex))
           .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
           .maxLines(1)
@@ -400,6 +398,7 @@ export struct BotAvatarPickerSheet {
           this.Preview(36);
         }
         .accessibilityGroup(true)
+        .accessibilityLevel('yes')
         .accessibilityText(botV2Strings(this.lang).botAvatarTitle);
         Row() {
           this.Tabs();
@@ -486,13 +485,12 @@ export struct BotAvatarPickerSheet {
 
   @Builder
   private WideCharacters() {
-    // Keep the characters visually on the left while letting screen readers visit the set,
-    // palette and outfit controls before the character grid they affect.
-    Flex({
-      direction: FlexDirection.RowReverse,
-      alignItems: ItemAlign.Center,
-      space: { main: LengthMetrics.vp(16) },
-    }) {
+    Row({ space: 16 }) {
+      Column() {
+        this.CharacterGrid();
+      }
+      .layoutWeight(1);
+
       Column({ space: 12 }) {
         this.SetPicker();
         Grid() {
@@ -511,15 +509,9 @@ export struct BotAvatarPickerSheet {
         this.OutfitPicker();
       }
       .width('37%')
-      .alignItems(HorizontalAlign.Center)
-      .accessibilityDescription(this.wideControlsLabel());
-
-      Column() {
-        this.CharacterGrid();
-      }
-      .layoutWeight(1)
-      .accessibilityDescription(yuyuText(YUYU_AVATAR_TAB, this.chinese()));
+      .alignItems(HorizontalAlign.Center);
     }
+    .alignItems(VerticalAlign.Center)
     .width('100%');
   }
 

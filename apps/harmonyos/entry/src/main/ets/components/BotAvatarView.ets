@@ -6,6 +6,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { image } from '@kit.ImageKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
   BOT_FIGURE_DONE_MS,
@@ -30,7 +31,7 @@ import type {
   YuyuPathSegment,
 } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
-import { FeltImageCache, FeltImagePair } from './BotAvatarFeltCache';
+import { FeltImageCache, FeltImageErrorStage, FeltImagePair } from './BotAvatarFeltCache';
 
 export const BOT_AVATAR_ACTIVE_TAB_KEY = 'yuyu_bot_avatar_active_tab';
 
@@ -79,9 +80,26 @@ async function decodeRawImage(context: common.Context, path: string): Promise<im
   }
 }
 
+function formatFeltError(error: Object): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** Reads a preset's felt in the background; releases partial decode and retries on failure. */
 function loadFelt(context: common.Context, animal: string): Promise<boolean> {
-  return feltCache.load(animal, (path: string): Promise<image.PixelMap> => decodeRawImage(context, path));
+  return feltCache.load(
+    animal,
+    (path: string): Promise<image.PixelMap> => decodeRawImage(context, path),
+    (stage: FeltImageErrorStage, preset: string, error: Object): void => {
+      hilog.warn(
+        0x0000,
+        'YuyuCode',
+        'felt image %{public}s failed for %{public}s: %{public}s',
+        stage,
+        preset,
+        formatFeltError(error),
+      );
+    },
+  );
 }
 
 /** Colors and optional felt for a single redraw. */

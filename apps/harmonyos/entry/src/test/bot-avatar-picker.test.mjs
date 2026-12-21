@@ -57,7 +57,7 @@ test('changing the palette repaints each existing character canvas without repla
   assert.match(grid, /\.accessibilitySelected\(this\.selectedPreset === preset\)/);
 });
 
-test('side-by-side layout keeps title, group descriptions, control-first reading order and silent previews', () => {
+test('side-by-side layout keeps title, group descriptions, left-to-right reading order and silent previews', () => {
   const setPicker = builderBody(sheet, 'SetPicker');
   assert.match(setPicker, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_SET_LABEL, this\.chinese\(\)\)\)/);
 
@@ -73,29 +73,34 @@ test('side-by-side layout keeps title, group descriptions, control-first reading
 
   const header = builderBody(sheet, 'Header');
   const wideHeader = header.slice(header.indexOf('if (this.layout().sideBySide)'), header.indexOf('} else {'));
-  assert.match(wideHeader, /\.accessibilityGroup\(true\)/);
-  assert.match(wideHeader, /\.accessibilityText\(botV2Strings\(this\.lang\)\.botAvatarTitle\)/);
+  assert.match(
+    wideHeader,
+    /Stack\(\)\s*\{\s*this\.Preview\(36\);\s*\}\s*\.accessibilityGroup\(true\)\s*\.accessibilityLevel\('yes'\)\s*\.accessibilityText\(botV2Strings\(this\.lang\)\.botAvatarTitle\);/,
+    'side-by-side header preview slot exposes the sheet title without grouping sibling controls',
+  );
 
   const wide = builderBody(sheet, 'WideCharacters');
-  assert.match(wide, /FlexDirection\.RowReverse/);
+  assert.match(wide, /Row\(\{\s*space:\s*16\s*\}\)/);
+  assert.doesNotMatch(wide, /RowReverse/);
+  assert.doesNotMatch(wide, /\.accessibilityDescription\(/);
+  const gridPos = wide.indexOf('this.CharacterGrid()');
   const setPos = wide.indexOf('this.SetPicker()');
   const outfitPos = wide.indexOf('this.OutfitPicker()');
-  const gridPos = wide.indexOf('this.CharacterGrid()');
-  assert.ok(setPos !== -1 && outfitPos !== -1 && gridPos !== -1);
-  assert.ok(setPos < outfitPos && outfitPos < gridPos, 'controls appear before the character grid in tree order');
-  assert.match(wide, /\.accessibilityDescription\(this\.wideControlsLabel\(\)\)/);
-  assert.match(wide, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_TAB, this\.chinese\(\)\)\)/);
+  assert.ok(gridPos !== -1 && setPos !== -1 && outfitPos !== -1);
+  assert.ok(gridPos < setPos && setPos < outfitPos, 'tree order matches the left-to-right visual layout');
 });
 
-test('tabs and set picker keep labels on a single line with ellipsis at tight widths and large text', () => {
+test('tabs and set picker shrink before ellipsizing on a single line at tight widths and large text', () => {
   for (const name of ['Tabs', 'SetPicker']) {
     const body = builderBody(sheet, name);
+    assert.match(body, /\.minFontSize\(10\)/, `${name} shrinks down to 10 fp before clipping`);
+    assert.match(body, /\.maxFontSize\(scaledFont\(13, this\.store\.textSizeIndex\)\)/, `${name} caps auto-size at scaledFont(13)`);
     assert.match(body, /\.maxLines\(1\)/, `${name} clamps to one line`);
     assert.match(body, /\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/, `${name} ellipsizes overflow`);
   }
 });
 
-test('canvas painting resets globalCompositeOperation to source-over before clearing', () => {
+test('canvas painting resets globalCompositeOperation to source-over before clearing and logs felt failures', () => {
   const start = avatarView.indexOf('private paintLayers(');
   assert.notEqual(start, -1);
   const body = avatarView.slice(start, avatarView.indexOf('redraw(', start));
@@ -104,14 +109,19 @@ test('canvas painting resets globalCompositeOperation to source-over before clea
   assert.notEqual(resetOp, -1, 'paintLayers explicitly resets globalCompositeOperation');
   assert.ok(resetOp < clear, 'globalCompositeOperation resets before clearRect');
   assert.match(avatarView, /new FeltImageCache<image\.PixelMap>\(\)/);
+  assert.match(avatarView, /hilog\.warn\(\s*0x0000,\s*'YuyuCode',/);
 });
 
-test('felt cache releases dye when shade decode fails and retries instead of caching failure', async () => {
+test('felt cache releases dye when shade decode fails, reports error stage and retries instead of caching failure', async () => {
   const { FeltImageCache } = await import('../main/ets/components/BotAvatarFeltCache.ts');
   const cache = new FeltImageCache();
 
   let released = 0;
   let attempts = 0;
+  const errors = [];
+  const onError = (stage, animal, error) => {
+    errors.push({ stage, animal, message: error instanceof Error ? error.message : String(error) });
+  };
   const decode = async (path) => {
     attempts++;
     if (path.endsWith('-dye.png')) {
@@ -133,28 +143,34 @@ test('felt cache releases dye when shade decode fails and retries instead of cac
     };
   };
 
-  assert.equal(await cache.load('fox', decode), false);
+  assert.equal(await cache.load('fox', decode, onError), false);
   assert.equal(released, 1, 'dye image is released when shade fails');
   assert.equal(cache.get('fox'), undefined, 'failed pair is not stored');
+  assert.deepEqual(errors, [{ stage: 'shade', animal: 'fox', message: 'transient shade decode failure' }]);
 
   // Subsequent attempt retries instead of sticking at cached false.
-  assert.equal(await cache.load('fox', decode), true);
+  assert.equal(await cache.load('fox', decode, onError), true);
   assert.equal(released, 1);
+  assert.equal(errors.length, 1);
   assert.equal(cache.get('fox')?.dye.tag, 'dye-3');
   assert.equal(cache.get('fox')?.shade.tag, 'shade-4');
 
   // Once ready, another load resolves true without decoding again.
   const callsBefore = attempts;
-  assert.equal(await cache.load('fox', decode), true);
+  assert.equal(await cache.load('fox', decode, onError), true);
   assert.equal(attempts, callsBefore);
 });
 
-test('felt cache deduplicates concurrent loads and ignores release errors during failure cleanup', async () => {
+test('felt cache deduplicates concurrent loads, logs release errors, and allows retry afterwards', async () => {
   const { FeltImageCache } = await import('../main/ets/components/BotAvatarFeltCache.ts');
   const cache = new FeltImageCache();
 
   let releaseCalls = 0;
   let decodeCalls = 0;
+  const errors = [];
+  const onError = (stage, animal, error) => {
+    errors.push({ stage, animal, message: error instanceof Error ? error.message : String(error) });
+  };
   let releaseDye;
   const barrier = new Promise((resolve) => {
     releaseDye = resolve;
@@ -174,8 +190,8 @@ test('felt cache deduplicates concurrent loads and ignores release errors during
     throw new Error('shade broken');
   };
 
-  const p1 = cache.load('owl', failingDecode);
-  const p2 = cache.load('owl', failingDecode);
+  const p1 = cache.load('owl', failingDecode, onError);
+  const p2 = cache.load('owl', failingDecode, onError);
   releaseDye();
   const [r1, r2] = await Promise.all([p1, p2]);
   assert.equal(r1, false);
@@ -183,4 +199,22 @@ test('felt cache deduplicates concurrent loads and ignores release errors during
   assert.equal(decodeCalls, 2, 'concurrent loads share one dye+shade decode attempt');
   assert.equal(releaseCalls, 1, 'failed dye release is attempted once and swallowed');
   assert.equal(cache.get('owl'), undefined);
+  assert.deepEqual(errors, [
+    { stage: 'shade', animal: 'owl', message: 'shade broken' },
+    { stage: 'release', animal: 'owl', message: 'already freed' },
+  ]);
+
+  // After concurrent failure and a throwing release(), the in-flight entry is cleared and retry succeeds.
+  let retryCalls = 0;
+  const succeedingDecode = async (path) => {
+    retryCalls++;
+    return {
+      tag: path,
+      async release() {},
+    };
+  };
+  assert.equal(await cache.load('owl', succeedingDecode, onError), true);
+  assert.equal(retryCalls, 2);
+  assert.equal(cache.get('owl')?.dye.tag, 'bot-felt/owl-dye.png');
+  assert.equal(cache.get('owl')?.shade.tag, 'bot-felt/owl-shade.png');
 });
