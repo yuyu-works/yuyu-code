@@ -3,8 +3,9 @@
 // served file, which shows it but cannot change it.
 
 import '@shared/url-parse-polyfill'
-import i18next from 'i18next'
+import i18next, { type i18n as I18nInstance } from 'i18next'
 import { initReactI18next } from 'react-i18next'
+import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
 import {
   isArtifactTypeName,
   VIEWER_CONFIG_ID,
@@ -12,7 +13,7 @@ import {
   type ViewerView,
 } from '@shared/artifact-types'
 import { CONTENT_CAPABILITY, type ContentNamespace } from '@shared/artifact-runtime/content'
-import { i18nOptions, isLocale } from '@shared/locale'
+import { i18nOptions, isLocale, type Locale } from '@shared/locale'
 import en from '@shared/locales/en/viewers.json'
 import zhCN from '@shared/locales/zh-CN/viewers.json'
 
@@ -42,12 +43,42 @@ export function readView(): ViewerView {
   return view === 'thumbnail' || view === 'print' ? view : 'normal'
 }
 
-export function startI18n(config: ViewerConfig): void {
-  void i18next
+/** Extracts a valid locale from a parent `viewer-locale` drive message, or null. */
+export function parseViewerLocale(data: unknown): Locale | null {
+  if (!data || typeof data !== 'object') return null
+  const message = data as { v?: unknown; kind?: unknown; locale?: unknown }
+  if (message.v !== RUNTIME_VERSION || message.kind !== 'viewer-locale') return null
+  return isLocale(message.locale) ? message.locale : null
+}
+
+/** Applies a locale update to the viewer document and its i18next instance. */
+export function applyViewerLocale(locale: Locale, instance: I18nInstance = i18next): void {
+  if (typeof document !== 'undefined') document.documentElement.lang = locale
+  if (instance.isInitialized && instance.language !== locale) {
+    void instance.changeLanguage(locale)
+  }
+}
+
+/** Subscribes to `viewer-locale` messages from the parent window and returns an unsubscribe handle. */
+export function followViewerLocale(instance: I18nInstance = i18next): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const onMessage = (event: MessageEvent): void => {
+    if (event.source !== window.parent || window.parent === window) return
+    const locale = parseViewerLocale(event.data)
+    if (locale) applyViewerLocale(locale, instance)
+  }
+  window.addEventListener('message', onMessage)
+  return () => window.removeEventListener('message', onMessage)
+}
+
+export function startI18n(config: ViewerConfig, instance: I18nInstance = i18next): () => void {
+  if (typeof document !== 'undefined') document.documentElement.lang = config.locale
+  void instance
     .use(initReactI18next)
     .init(
       i18nOptions(config.locale, { en: { viewers: en }, 'zh-CN': { viewers: zhCN } }, 'viewers'),
     )
+  return followViewerLocale(instance)
 }
 
 /** The slide a thumbnail of one slide shows, from 1, from its address; null for the first. */

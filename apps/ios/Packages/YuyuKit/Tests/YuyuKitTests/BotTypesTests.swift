@@ -425,8 +425,8 @@ import Testing
           "bot.avatar.palettes.fox": {
             "extractionState": "manual",
             "localizations": {
-              "en": { "stringUnit": { "state": "translated", "value": "Fox" } },
-              "zh-Hans": { "stringUnit": { "state": "translated", "value": "狐狸橙" } }
+              "en": { "stringUnit": { "state": "translated", "value": "Tangerine" } },
+              "zh-Hans": { "stringUnit": { "state": "translated", "value": "柑橘橙" } }
             }
           },
           "untranslated.key": {
@@ -450,8 +450,8 @@ import Testing
       }
       """#
     let catalog = try JSONDecoder().decode(StringCatalog.self, from: Data(json.utf8))
-    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "en") == "Fox")
-    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "zh-Hans") == "狐狸橙")
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "en") == "Tangerine")
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "zh-Hans") == "柑橘橙")
     #expect(catalog.value(for: "untranslated.key", lang: "en") == nil)
     #expect(catalog.value(for: "plural.chats", lang: "en") == nil)
   }

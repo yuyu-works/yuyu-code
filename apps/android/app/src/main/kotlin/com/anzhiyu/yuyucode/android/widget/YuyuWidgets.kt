@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.NotificationActionReceiver
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.PendingWidgetApprovalCache
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
@@ -61,6 +62,8 @@ import com.anzhiyu.yuyucode.kit.model.WidgetWindowResolver
 import com.anzhiyu.yuyucode.kit.model.WidgetWindowSelection
 import com.anzhiyu.yuyucode.kit.model.widgetBriefLabel
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.max
 
 /** Lightweight on-disk snapshot powering the Plan Limits and Overview Glance widgets. */
@@ -452,6 +455,135 @@ internal fun renderLimitBarBitmap(
     return bitmap
 }
 
+internal const val MAX_WIDGET_PLAN_ACCOUNTS = 4
+
+/** Per-host plan-limit state used to reconcile [WidgetPlanSnapshot] across syncs. */
+internal data class WidgetPlanHostInput(
+    val hostId: String,
+    val accounts: List<WidgetPlanAccount>,
+    val authoritative: Boolean,
+)
+
+/** Outcome of reconciling the persisted [WidgetPlanSnapshot] against currently visible hosts. */
+internal sealed interface WidgetPlanSyncDecision {
+    /** Leave the persisted plan snapshot untouched (e.g., cold start before visible hosts load). */
+    data object Skip : WidgetPlanSyncDecision
+
+    /** Persist [snapshot] and refresh Plan Limits and Overview widgets. */
+    data class Save(val snapshot: WidgetPlanSnapshot) : WidgetPlanSyncDecision
+}
+
+/** Builds a host's [WidgetPlanHostInput] from its visible agents and authority state. */
+internal fun buildWidgetPlanHostInput(
+    hostId: String,
+    agents: List<AgentStatus>,
+    authoritative: Boolean,
+    nowMs: Long,
+    formatResetCountdown: (Double) -> String,
+): WidgetPlanHostInput {
+    val accounts = agents
+        .filter { it.limits.isNotEmpty() }
+        .map { agent ->
+            val resolved = WidgetWindowResolver.resolve(
+                limits = agent.limits,
+                selection = null,
+                now = nowMs.toDouble(),
+            )
+            val primary = resolved.primaryWindow
+            val tightest = primary?.limit ?: agent.limits.maxByOrNull {
+                if (it.state == PlanLimit.State.REACHED) 100.0 else (it.usedPercent ?: 0.0)
+            }
+            val usedPct = when {
+                primary != null -> if (primary.reached) 100 else primary.percent.coerceIn(0, 100)
+                tightest == null -> 0
+                tightest.state == PlanLimit.State.REACHED -> 100
+                else -> (tightest.usedPercent ?: 0.0).toInt().coerceIn(0, 100)
+            }
+            WidgetPlanAccount(
+                name = agent.name,
+                plan = agent.account?.tier ?: agent.account?.label.orEmpty(),
+                windowLabel = tightest?.label ?: "Weekly",
+                percent = usedPct,
+                resetText = tightest?.resetsAt?.let(formatResetCountdown).orEmpty(),
+                hostId = hostId,
+                agentId = agent.id,
+                limits = agent.limits,
+            )
+        }
+    return WidgetPlanHostInput(
+        hostId = hostId,
+        accounts = accounts,
+        authoritative = authoritative,
+    )
+}
+
+/**
+ * Reconciles the persisted [WidgetPlanSnapshot] against currently visible hosts:
+ * - Skips before visible hosts finish initializing so cold-start lifecycle hooks never wipe cache.
+ * - Clears to empty when no visible paired hosts remain.
+ * - Drops entries belonging to removed or out-of-scope hosts immediately.
+ * - Replaces entries for hosts whose agent state is authoritative (including authoritative empty)
+ *   or that already hold in-memory plan accounts.
+ * - Preserves existing cached entries only for still-paired hosts whose agent list has not yet
+ *   synced in this process (transient offline/loading state).
+ */
+internal fun resolveWidgetPlanSnapshot(
+    visibleHostsInitialized: Boolean,
+    hosts: List<WidgetPlanHostInput>,
+    displayMode: String,
+    existing: WidgetPlanSnapshot,
+): WidgetPlanSyncDecision {
+    if (!visibleHostsInitialized && hosts.isEmpty()) {
+        return WidgetPlanSyncDecision.Skip
+    }
+    if (hosts.isEmpty()) {
+        return WidgetPlanSyncDecision.Save(
+            WidgetPlanSnapshot(
+                accounts = emptyList(),
+                displayMode = displayMode,
+            ),
+        )
+    }
+    val existingByHost = existing.accounts
+        .filter { it.hostId.isNotBlank() }
+        .groupBy { it.hostId }
+    val legacyExisting = existing.accounts.filter { it.hostId.isBlank() }
+
+    val merged = ArrayList<WidgetPlanAccount>()
+    for (host in hosts) {
+        val hostAccounts = when {
+            host.authoritative -> host.accounts
+            host.accounts.isNotEmpty() -> host.accounts
+            else -> existingByHost[host.hostId].orEmpty()
+        }
+        merged.addAll(hostAccounts)
+    }
+
+    val finalAccounts = if (
+        merged.isEmpty() &&
+        legacyExisting.isNotEmpty() &&
+        hosts.any { !it.authoritative }
+    ) {
+        legacyExisting
+    } else {
+        merged
+    }.take(MAX_WIDGET_PLAN_ACCOUNTS)
+
+    val preservedUpdatedAt = if (finalAccounts.isNotEmpty() && finalAccounts == existing.accounts) {
+        existing.updatedAt
+    } else {
+        ""
+    }
+
+    return WidgetPlanSyncDecision.Save(
+        WidgetPlanSnapshot(
+            updatedAt = preservedUpdatedAt,
+            accounts = finalAccounts,
+            displayMode = displayMode,
+        ),
+    )
+}
+
 /** Persists lightweight widget snapshots and triggers Glance widget + dynamic shortcut updates. */
 object WidgetSnapshotStore {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -459,22 +591,106 @@ object WidgetSnapshotStore {
     private fun planFile(context: Context) = File(context.filesDir, "widget_plan_snapshot.json")
     private fun sessionsFile(context: Context) = File(context.filesDir, "widget_sessions_snapshot.json")
 
-    suspend fun savePlan(context: Context, snapshot: WidgetPlanSnapshot) {
-        runCatching { planFile(context).writeText(json.encodeToString(snapshot)) }
-        runCatching { PlanLimitsWidgetReceiver().updateInstances(context) }
-        runCatching { OverviewWidgetReceiver().updateInstances(context) }
+    private fun writeAtomicText(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        try {
+            Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: Exception) {
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Exception) {
+                file.writeText(text, Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
     }
 
-    fun readPlan(context: Context): WidgetPlanSnapshot {
+    internal fun writePlanFile(file: File, snapshot: WidgetPlanSnapshot) {
+        writeAtomicText(file, json.encodeToString(snapshot))
+    }
+
+    internal fun readPlanFile(file: File): WidgetPlanSnapshot {
         return runCatching {
-            val file = planFile(context)
             if (file.exists()) json.decodeFromString<WidgetPlanSnapshot>(file.readText())
             else WidgetPlanSnapshot()
         }.getOrDefault(WidgetPlanSnapshot())
     }
 
+    internal suspend fun reconcileAndSavePlanToFile(
+        file: File,
+        visibleHostsInitialized: Boolean,
+        hosts: List<WidgetPlanHostInput>,
+        displayMode: String,
+        onRefreshWidgets: suspend () -> Unit = {},
+    ): WidgetPlanSnapshot? {
+        val decision = resolveWidgetPlanSnapshot(
+            visibleHostsInitialized = visibleHostsInitialized,
+            hosts = hosts,
+            displayMode = displayMode,
+            existing = readPlanFile(file),
+        )
+        return when (decision) {
+            WidgetPlanSyncDecision.Skip -> null
+            is WidgetPlanSyncDecision.Save -> {
+                runCatching { writePlanFile(file, decision.snapshot) }
+                runCatching { onRefreshWidgets() }
+                decision.snapshot
+            }
+        }
+    }
+
+    internal suspend fun syncSnapshots(
+        context: Context,
+        sessions: WidgetSessionsSnapshot,
+        visibleHostsInitialized: Boolean,
+        planHosts: List<WidgetPlanHostInput>,
+        planDisplayMode: String,
+    ) {
+        val planDecision = resolveWidgetPlanSnapshot(
+            visibleHostsInitialized = visibleHostsInitialized,
+            hosts = planHosts,
+            displayMode = planDisplayMode,
+            existing = readPlan(context),
+        )
+        if (planDecision is WidgetPlanSyncDecision.Save) {
+            runCatching { writePlanFile(planFile(context), planDecision.snapshot) }
+        }
+        runCatching { writeAtomicText(sessionsFile(context), json.encodeToString(sessions)) }
+        runCatching { SessionsWidgetReceiver().updateInstances(context) }
+        if (planDecision is WidgetPlanSyncDecision.Save) {
+            runCatching { PlanLimitsWidgetReceiver().updateInstances(context) }
+        }
+        runCatching { OverviewWidgetReceiver().updateInstances(context) }
+        runCatching {
+            AppShortcutsController.sync(
+                context = context,
+                waitingCount = sessions.waitingCount,
+                hasPairedHosts = sessions.hasPairedHosts,
+            )
+        }
+    }
+
+    suspend fun savePlan(context: Context, snapshot: WidgetPlanSnapshot) {
+        runCatching { writePlanFile(planFile(context), snapshot) }
+        runCatching { PlanLimitsWidgetReceiver().updateInstances(context) }
+        runCatching { OverviewWidgetReceiver().updateInstances(context) }
+    }
+
+    fun readPlan(context: Context): WidgetPlanSnapshot = readPlanFile(planFile(context))
+
     suspend fun saveSessions(context: Context, snapshot: WidgetSessionsSnapshot) {
-        runCatching { sessionsFile(context).writeText(json.encodeToString(snapshot)) }
+        runCatching { writeAtomicText(sessionsFile(context), json.encodeToString(snapshot)) }
         runCatching { SessionsWidgetReceiver().updateInstances(context) }
         runCatching { OverviewWidgetReceiver().updateInstances(context) }
         runCatching {

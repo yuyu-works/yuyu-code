@@ -595,7 +595,7 @@ struct ModelMenu: View {
 
   // MARK: Levels
 
-  private var main: some View {
+  @ViewBuilder private var main: some View {
     let grouped = useGroupedMenu
     let sections = grouped ? groupedSections : []
     let groupedShown = grouped ? mainGroupedEntries(from: sections) : []
@@ -615,7 +615,7 @@ struct ModelMenu: View {
       } else {
         lit.map { ModelFacts.of($0, agentId: agentId).line ?? $0.name } ?? " "
       }
-    return ScrollView {
+    let scroll = ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         if grouped {
           if !groupedShown.isEmpty {
@@ -644,12 +644,21 @@ struct ModelMenu: View {
         foot(Text(verbatim: footerLine))
       }
       .padding(6)
-      .onGeometryChange(for: CGFloat.self, of: \.size.height) { mainHeight = $0 }
+      .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+        if !sheetMode { mainHeight = height }
+      }
     }
     .scrollBounceBehavior(.basedOnSize)
     .scrollIndicators(.hidden)
-    .frame(maxHeight: sheetMode ? .infinity : maxHeight)
-    .fixedSize(horizontal: false, vertical: !sheetMode)
+
+    if let cap = FloatingMenuLayout.levelMaxHeight(fillsContainer: sheetMode, maxHeight: maxHeight) {
+      scroll
+        .frame(maxHeight: cap)
+        .fixedSize(horizontal: false, vertical: true)
+    } else {
+      scroll
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
   }
 
   private func moreModelsButton(count: Int) -> some View {
@@ -733,119 +742,146 @@ struct ModelMenu: View {
         }
       }
     let shownCount = filteredSections.reduce(0) { $0 + $1.entries.count }
-    return VStack(alignment: .leading, spacing: 0) {
-      backRow(Text("More models")) {
-        if trimmed.isEmpty {
-          Text(totalCount, format: .number)
-        } else {
-          Text("\(shownCount) of \(totalCount)")
-        }
-      }
-      SearchBox(prompt: "Search models", text: $query, focused: $searching)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          if filteredSections.isEmpty {
-            Text("No models match")
-              .font(Typography.scaled(14, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink3)
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 24)
+    return secondaryLevelContainer {
+      VStack(alignment: .leading, spacing: 0) {
+        backRow(Text("More models")) {
+          if trimmed.isEmpty {
+            Text(totalCount, format: .number)
+          } else {
+            Text("\(shownCount) of \(totalCount)")
           }
-          ForEach(filteredSections) { section in
-            groupedSectionHead(section)
-            ForEach(section.entries) { entry in
-              groupedMoreRow(entry)
+        }
+        SearchBox(prompt: "Search models", text: $query, focused: $searching)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            if filteredSections.isEmpty {
+              Text("No models match")
+                .font(Typography.scaled(14, relativeTo: .subheadline))
+                .foregroundStyle(Palette.ink3)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            }
+            ForEach(filteredSections) { section in
+              groupedSectionHead(section)
+              ForEach(section.entries) { entry in
+                groupedMoreRow(entry)
+              }
             }
           }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .mask {
+          LinearGradient(
+            stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)], startPoint: .top,
+            endPoint: .bottom)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        foot(Text("From \(source)"))
       }
-      .scrollBounceBehavior(.basedOnSize)
-      .mask {
-        LinearGradient(
-          stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)], startPoint: .top,
-          endPoint: .bottom)
-      }
-      .frame(maxHeight: .infinity)
-      foot(Text("From \(source)"))
     }
-    .padding(6)
-    .frame(height: levelHeight)
   }
 
   private var officialMore: some View {
     let shown = filtered(moreModels) { $0.name }
     let groups = Self.groups(shown)
-    return VStack(alignment: .leading, spacing: 0) {
-      backRow(Text("More models")) {
-        if query.isEmpty {
-          Text(moreModels.count, format: .number)
-        } else {
-          Text("\(shown.count) of \(moreModels.count)")
-        }
-      }
-      SearchBox(prompt: "Search models", text: $query, focused: $searching)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          if shown.isEmpty {
-            Text("No models match")
-              .font(Typography.scaled(14, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink3)
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 24)
+    return secondaryLevelContainer {
+      VStack(alignment: .leading, spacing: 0) {
+        backRow(Text("More models")) {
+          if query.isEmpty {
+            Text(moreModels.count, format: .number)
+          } else {
+            Text("\(shown.count) of \(moreModels.count)")
           }
-          ForEach(groups, id: \.name) { group in
-            if groups.count > 1 { groupHead(group.name) }
-            ForEach(group.items, id: \.value) { choice in
-              if let modelOption { moreRow(choice, option: modelOption) }
+        }
+        SearchBox(prompt: "Search models", text: $query, focused: $searching)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            if shown.isEmpty {
+              Text("No models match")
+                .font(Typography.scaled(14, relativeTo: .subheadline))
+                .foregroundStyle(Palette.ink3)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+            }
+            ForEach(groups, id: \.name) { group in
+              if groups.count > 1 { groupHead(group.name) }
+              ForEach(group.items, id: \.value) { choice in
+                if let modelOption { moreRow(choice, option: modelOption) }
+              }
             }
           }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .mask {
+          LinearGradient(
+            stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)], startPoint: .top,
+            endPoint: .bottom)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        foot(Text("From \(source)"))
       }
-      .scrollBounceBehavior(.basedOnSize)
-      .mask {
-        LinearGradient(
-          stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)], startPoint: .top,
-          endPoint: .bottom)
-      }
-      .frame(maxHeight: .infinity)
-      foot(Text("From \(source)"))
     }
-    .padding(6)
-    .frame(height: levelHeight)
   }
 
-  private var agents: some View {
+  @ViewBuilder private var agents: some View {
     let list = host.agents.menuAgents.filter { $0.disabled != true }
     let shown = filtered(list) { host.agentName($0.id) }
     let searchable = list.count > 7
     let scrollTarget = AnyHashable(activeRole.map(AgentScrollID.role) ?? .agent(agentId))
-    // Keep header/footer chrome pinned whenever the search field is shown (so opening the keyboard
-    // never swaps view branches and drops focus) or when there is enough room for a usable list.
-    let pinChrome =
-      searchable
-      || FloatingMenuLayout.keepsPinnedChrome(
-        cardMaxHeight: maxHeight,
-        fixedChromeHeight: 76
-      )
-    return MenuMaxHeightCapLayout(maxHeight: maxHeight) {
-      VStack(alignment: .leading, spacing: 0) {
-        if pinChrome {
-          backRow(Text(agentTitle)) { EmptyView() }
-          // A long list of agents can be searched; a short one shows whole.
-          if searchable { SearchBox(prompt: "Search agents", text: $query, focused: $searching) }
-          MenuAdaptiveScroll(scrollToID: scrollTarget) {
-            agentList(shown)
-          }
-          foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
-        } else {
-          MenuAdaptiveScroll(scrollToID: scrollTarget) {
+    if let cap = FloatingMenuLayout.levelMaxHeight(fillsContainer: sheetMode, maxHeight: maxHeight) {
+      // Keep header/footer chrome pinned whenever the search field is shown (so opening the keyboard
+      // never swaps view branches and drops focus) or when there is enough room for a usable list.
+      let pinChrome =
+        searchable
+        || FloatingMenuLayout.keepsPinnedChrome(
+          cardMaxHeight: cap,
+          fixedChromeHeight: 76
+        )
+      MenuMaxHeightCapLayout(maxHeight: cap) {
+        VStack(alignment: .leading, spacing: 0) {
+          if pinChrome {
             backRow(Text(agentTitle)) { EmptyView() }
-            agentList(shown)
+            // A long list of agents can be searched; a short one shows whole.
+            if searchable { SearchBox(prompt: "Search agents", text: $query, focused: $searching) }
+            MenuAdaptiveScroll(scrollToID: scrollTarget) {
+              agentList(shown)
+            }
             foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+          } else {
+            MenuAdaptiveScroll(scrollToID: scrollTarget) {
+              backRow(Text(agentTitle)) { EmptyView() }
+              agentList(shown)
+              foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+            }
           }
         }
+        .padding(6)
       }
-      .padding(6)
+    } else {
+      // Resizable bottom sheet: fill the live detent height across `.medium` and `.large` so the
+      // scrollable agent list expands smoothly with the sheet instead of stopping at a card cap.
+      VStack(alignment: .leading, spacing: 0) {
+        backRow(Text(agentTitle)) { EmptyView() }
+        // A long list of agents can be searched; a short one shows whole.
+        if searchable { SearchBox(prompt: "Search agents", text: $query, focused: $searching) }
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+              agentList(shown)
+            }
+          }
+          .scrollBounceBehavior(.basedOnSize)
+          .onAppear {
+            proxy.scrollTo(scrollTarget, anchor: .center)
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+      }
+      .padding(.top, 12)
+      .padding(.horizontal, 6)
+      .padding(.bottom, 6)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
   }
 
@@ -863,10 +899,30 @@ struct ModelMenu: View {
     }
   }
 
-  /// A second level keeps the main level's height, so the card does not jump; the keyboard takes
-  /// height from it.
-  private var levelHeight: CGFloat {
-    min(maxHeight, max(mainHeight, 360))
+  /// Fixed height for floating-card secondary levels so pushing from `main` does not jump; `nil` in
+  /// `sheetMode` so the level tracks `.medium`/`.large` detents and keyboard insets freely.
+  private var levelHeight: CGFloat? {
+    FloatingMenuLayout.secondaryLevelHeight(
+      fillsContainer: sheetMode,
+      mainHeight: mainHeight,
+      maxHeight: maxHeight
+    )
+  }
+
+  @ViewBuilder private func secondaryLevelContainer<Content: View>(
+    @ViewBuilder _ content: () -> Content
+  ) -> some View {
+    if let height = levelHeight {
+      content()
+        .padding(6)
+        .frame(height: height)
+    } else {
+      content()
+        .padding(.top, 12)
+        .padding(.horizontal, 6)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
   }
 
   // MARK: Parts

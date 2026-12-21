@@ -25,6 +25,7 @@ import type {
   RelayRoutingMode,
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute } from './ProtocolTypes';
+import { PRO_RELAY } from '../yuyu/YuyuBrand';
 
 export const REGIONS_PATH = '/v1/regions';
 export const PING_PATH = '/v1/ping';
@@ -426,6 +427,25 @@ export function parseRelayPreference(raw: string | null | undefined): RelayPrefe
   return { kind: 'official', id: text };
 }
 
+/** Only a known paid region suspends a saved selection. Keep unknown and legacy IDs intact. */
+export function effectiveRelayPreference(
+  preference: RelayPreference,
+  regions: ReadonlyArray<RegionGroupIdentity>,
+): RelayPreference {
+  if (!PRO_RELAY && preference.kind === 'official' && preference.id !== 'main') {
+    const id = preference.id;
+    if (regions.some((row: RegionGroupIdentity): boolean => row.id === id && regionGroupOf(row) === 'official')) {
+      return { kind: 'auto' };
+    }
+  }
+  return preference;
+}
+
+export function effectiveHostRelayPreference(pref: HostRelayRoutePreference | undefined): HostRelayRoutePreference {
+  const route = normalizeHostRelayRoute(pref) ?? 'follow';
+  return !PRO_RELAY && route === 'prefer:official' ? 'follow' : route;
+}
+
 export function relayPreferenceRaw(preference: RelayPreference): string {
   if (preference.kind === 'own') {
     return `own:${preference.origin}`;
@@ -792,7 +812,7 @@ export function resolveEffectiveRelayPolicy(
     return slots;
   };
 
-  const route = normalizeHostRelayRoute(routePreference) ?? 'follow';
+  const route = effectiveHostRelayPreference(routePreference);
   if (route === 'auto') {
     return { mode: 'auto', order: defaultOrder(), hasHostPolicy: hostPolicy !== undefined };
   }
@@ -1147,7 +1167,7 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     allOwns,
     input.main,
   );
-  const routePref: HostRelayRoutePreference = normalizeHostRelayRoute(input.routePreference) ?? 'follow';
+  const routePref = effectiveHostRelayPreference(input.routePreference);
   const compareScore = (a: ScoredEndpointEntry, b: ScoredEndpointEntry): number => {
     if (a.tier !== b.tier) {
       return a.tier - b.tier;

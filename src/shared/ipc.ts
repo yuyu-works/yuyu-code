@@ -407,6 +407,9 @@ export interface PowerState {
   lowPower: boolean
 }
 
+export type ProxyTestResult =
+  'reachable' | 'auth' | 'unreachable' | 'timeout' | 'invalid' | 'cancelled'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
@@ -418,6 +421,7 @@ export interface IpcInvokeContract {
     result: void
   }
   'settings:get': { args: []; result: SettingsFile }
+  'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
@@ -1663,6 +1667,7 @@ export interface YuyuApi {
   }
   settings: {
     get(): Promise<SettingsFile>
+    testProxy(url: string): Promise<ProxyTestResult>
     update(patch: SettingsPatch): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
     /** Adds an agent to a multi-agent harness, in a folder from `chooseAgentFolder` or a new one. */

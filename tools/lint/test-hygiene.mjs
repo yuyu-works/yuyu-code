@@ -31,6 +31,7 @@ const FORBIDDEN_TEST_PREFIXES = [
 const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/app/host-sessions.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
+  'src/renderer/src/features/settings/proxy.test.ts',
   'src/renderer/src/lib/host.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/renderer/src/lib/protected-surface-core.test.ts',
@@ -47,6 +48,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 
 const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/account/plan-ring.test.ts',
+  'src/renderer/src/features/board/language-switch-sync.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
   'src/renderer/src/features/session/i18n-regressions.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
@@ -54,6 +56,7 @@ const STATIC_RENDER_REGRESSIONS = new Set([
 ])
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
+  'src/renderer/src/features/artifacts/viewer-locale-sync.test.ts',
   'src/renderer/src/features/board/command-logs-dialog.test.ts',
   'src/renderer/src/features/bots/avatar-picks.test.ts',
   'src/renderer/src/features/bots/yuyu/felt-queue.test.ts',

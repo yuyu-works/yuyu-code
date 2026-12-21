@@ -96,6 +96,9 @@ struct RemoteDesktopView: View {
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.pendingNodeName != nil { disconnectAndClose() }
     }
+    .onChange(of: stream.activeDisplayIndex) { _, _ in
+      viewport.reset()
+    }
   }
 
   // MARK: - Top Compact HUD

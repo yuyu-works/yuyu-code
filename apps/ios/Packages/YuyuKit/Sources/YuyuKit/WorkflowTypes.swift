@@ -179,6 +179,14 @@ public struct StepPick: Codable, Hashable, Sendable {
   }
 }
 
+/// Why an enabled workflow cannot start a task now, most pressing first.
+public enum WorkflowBlock: Hashable, Sendable {
+  case unreadable, problems, pending, changed, unavailable
+
+  /// Approval waits on the person, the rest on the file or an unknown host state.
+  public var waits: Bool { self == .pending || self == .changed }
+}
+
 public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   public var id: String
   public var source: WorkflowSource
@@ -207,9 +215,153 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   /// Whether this workflow is currently enabled.
   public var isEnabled: Bool { enabled ?? true }
 
+  /// Why this workflow cannot start a task when enabled, most pressing first; nil when readable,
+  /// valid and approved.
+  public var block: WorkflowBlock? {
+    if workflow == nil { return .unreadable }
+    if approval == .pending { return .pending }
+    if approval == .changed { return .changed }
+    if !problems.isEmpty { return .problems }
+    if approval != .official && approval != .approved { return .unavailable }
+    return nil
+  }
+
   /// It reads, has no problem, is enabled and is approved, so a new task may use it.
   public var usable: Bool {
     workflow != nil && problems.isEmpty && isEnabled && (approval == .official || approval == .approved)
+  }
+}
+
+/// Pure filtering and default-selection helpers for New session's Workflow menu, matching host
+/// `usable` semantics.
+public enum WorkflowMenu {
+  /// Workflows shown in New session's Workflow menu: disabled workflows are hidden, while enabled
+  /// entries that still wait on approval or cannot run stay visible as blocked rows.
+  public static func entries(from library: [WorkflowEntry]) -> [WorkflowEntry] {
+    library.filter(\.isEnabled)
+  }
+
+  /// Workflows that can start a new task right now.
+  public static func usableEntries(from library: [WorkflowEntry]) -> [WorkflowEntry] {
+    library.filter(\.usable)
+  }
+
+  /// The first workflow eligible for automatic default selection in Workflow mode.
+  public static func defaultEntry(in entries: [WorkflowEntry]) -> WorkflowEntry? {
+    entries.first(where: \.usable)
+  }
+
+  /// Resolves the active workflow for Workflow mode: keeps `rememberedId` only while it is still
+  /// `usable`, otherwise falls back to the first `usable` entry.
+  public static func resolve(
+    rememberedId: String?,
+    in entries: [WorkflowEntry]
+  ) -> (entry: WorkflowEntry, workflow: Workflow)? {
+    if let id = rememberedId,
+      let entry = entries.first(where: { $0.id == id }),
+      entry.usable,
+      let workflow = entry.workflow
+    {
+      return (entry, workflow)
+    }
+    if let first = defaultEntry(in: entries), let workflow = first.workflow {
+      return (first, workflow)
+    }
+    return nil
+  }
+}
+
+/// The workflow chosen for each project, kept on this device as the desktop keeps it, so New
+/// session in a project starts as it was left; a project not listed starts as Chat.
+public struct WorkflowChoice {
+  public static let defaultsKey = "workflowChoice"
+  private let defaults: UserDefaults
+  private var chosen: [String: String]
+
+  public init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    self.chosen = defaults.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
+  }
+
+  private static func key(host: String, project: String) -> String { "\(host)\n\(project)" }
+
+  public func chosen(host: String, project: String) -> String? {
+    chosen[Self.key(host: host, project: project)]
+  }
+
+  public mutating func choose(_ workflowId: String?, host: String, project: String) {
+    let entryKey = Self.key(host: host, project: project)
+    guard chosen[entryKey] != workflowId else { return }
+    chosen[entryKey] = workflowId
+    defaults.set(chosen, forKey: Self.defaultsKey)
+  }
+
+  /// Persists `workflowId` when it is `nil` (Chat) or names a `usable` entry in `entries`.
+  /// Returns `true` when the selection was accepted.
+  @discardableResult
+  public mutating func chooseUsable(
+    _ workflowId: String?,
+    host: String,
+    project: String,
+    entries: [WorkflowEntry]
+  ) -> Bool {
+    guard let workflowId else {
+      choose(nil, host: host, project: project)
+      return true
+    }
+    guard entries.first(where: { $0.id == workflowId })?.usable == true else { return false }
+    choose(workflowId, host: host, project: project)
+    return true
+  }
+
+  /// Returns the active usable workflow for `(host, project)`, falling back to the first `usable`
+  /// entry when the persisted choice is missing or no longer `usable`.
+  public func resolve(
+    host: String,
+    project: String,
+    entries: [WorkflowEntry]
+  ) -> (entry: WorkflowEntry, workflow: Workflow)? {
+    WorkflowMenu.resolve(rememberedId: chosen(host: host, project: project), in: entries)
+  }
+
+  /// Ensures `(host, project)` has a usable workflow selected when entering Workflow mode: keeps
+  /// a still-usable persisted choice, otherwise falls back to and persists the first `usable`
+  /// entry (or clears a stale persisted choice when the loaded library has no usable workflow).
+  @discardableResult
+  public mutating func selectForWorkflowMode(
+    host: String,
+    project: String,
+    entries: [WorkflowEntry],
+    loaded: Bool = true,
+    error: String? = nil
+  ) -> WorkflowEntry? {
+    let remembered = chosen(host: host, project: project)
+    if let resolved = WorkflowMenu.resolve(rememberedId: remembered, in: entries) {
+      choose(resolved.entry.id, host: host, project: project)
+      return resolved.entry
+    }
+    if remembered != nil, loaded, error == nil || !entries.isEmpty {
+      choose(nil, host: host, project: project)
+    }
+    return nil
+  }
+
+  /// Reconciles any persisted workflow for `(host, project)` against the loaded library: keeps it
+  /// only while it remains `usable`, otherwise replaces it with the first `usable` entry or clears
+  /// it when none is usable. Preserves persisted state until the library finishes loading cleanly.
+  @discardableResult
+  public mutating func reconcile(
+    host: String,
+    project: String,
+    entries: [WorkflowEntry],
+    loaded: Bool,
+    error: String? = nil
+  ) -> String? {
+    guard let remembered = chosen(host: host, project: project) else { return nil }
+    guard loaded, error == nil || !entries.isEmpty else { return remembered }
+    let next = WorkflowMenu.resolve(rememberedId: remembered, in: entries)?.entry.id
+    choose(next, host: host, project: project)
+    return next
   }
 }
 

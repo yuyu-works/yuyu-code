@@ -286,7 +286,7 @@ enum class YuyuAppIcon(
     OrangeFlat("orange-flat", "Orange Flat", "com.anzhiyu.yuyucode.android.launcher.OrangeFlatIcon"),
     InkSheets("ink-sheets", "Ink Sheets", "com.anzhiyu.yuyucode.android.launcher.InkSheetsIcon"),
     PaperSheets("paper-sheets", "Paper Sheets", "com.anzhiyu.yuyucode.android.launcher.PaperSheetsIcon"),
-    OrigamiYuyu("origami-kettu", "Origami Kettu", "com.anzhiyu.yuyucode.android.launcher.OrigamiYuyuIcon", true),
+    OrigamiYuyu("origami-kettu", "Origami Yuyu", "com.anzhiyu.yuyucode.android.launcher.OrigamiYuyuIcon", true),
     OrigamiWarm("origami-warm", "Origami Warm", "com.anzhiyu.yuyucode.android.launcher.OrigamiWarmIcon", true),
     OrigamiOrange("origami-orange", "Origami Orange", "com.anzhiyu.yuyucode.android.launcher.OrigamiOrangeIcon", true),
     OrigamiInk("origami-ink", "Origami Ink", "com.anzhiyu.yuyucode.android.launcher.OrigamiInkIcon", true),

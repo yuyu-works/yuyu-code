@@ -7,10 +7,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.exportArtifact
 import com.anzhiyu.yuyucode.kit.client.printArtifactPdf
+import com.anzhiyu.yuyucode.kit.client.readArtifact
+import com.anzhiyu.yuyucode.kit.model.ArtifactContent
+import com.anzhiyu.yuyucode.kit.model.ArtifactExportFiles
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
+import com.anzhiyu.yuyucode.kit.model.ArtifactPaths
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
+import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -104,8 +110,151 @@ internal object ArtifactOpenHistory {
     }
 }
 
+/** Execution route for exporting an artifact version in a requested format. */
+internal enum class ArtifactExportRoute {
+    /** Render WEB or CANVAS locally on Android in a sandboxed WebView and print via PrintManager. */
+    LOCAL_WEBVIEW_PDF,
+    /** Ask the desktop host's typed-only `artifacts.printPdf` RPC (document / slides / sheet). */
+    HOST_TYPED_PRINT_PDF,
+    /** Ask the host's typed `artifacts.export` RPC (docx / md / pptx / xlsx / csv). */
+    HOST_TYPED_EXPORT,
+}
+
 /**
- * Fetches exported bytes from the host, writes them into app cache, and opens the Android share sheet.
+ * Resolves the export route for `(kind, format)`.
+ * `WEB` and `CANVAS` PDF exports MUST stay local and never call the typed-only `artifacts.printPdf`.
+ */
+internal fun resolveArtifactExportRoute(
+    kind: ArtifactKind,
+    format: ArtifactExportFormat,
+): ArtifactExportRoute? = when (format) {
+    ArtifactExportFormat.PDF -> when (kind) {
+        ArtifactKind.WEB, ArtifactKind.CANVAS -> ArtifactExportRoute.LOCAL_WEBVIEW_PDF
+        ArtifactKind.DOCUMENT, ArtifactKind.SLIDES, ArtifactKind.SHEET -> ArtifactExportRoute.HOST_TYPED_PRINT_PDF
+    }
+    ArtifactExportFormat.WORD,
+    ArtifactExportFormat.MARKDOWN,
+    -> if (kind == ArtifactKind.DOCUMENT) ArtifactExportRoute.HOST_TYPED_EXPORT else null
+    ArtifactExportFormat.POWERPOINT -> if (kind == ArtifactKind.SLIDES) ArtifactExportRoute.HOST_TYPED_EXPORT else null
+    ArtifactExportFormat.EXCEL,
+    ArtifactExportFormat.CSV,
+    -> if (kind == ArtifactKind.SHEET) ArtifactExportRoute.HOST_TYPED_EXPORT else null
+}
+
+/** Derives the authoritative [ArtifactKind] of a loaded version from its wire [ArtifactContent]. */
+internal fun resolveArtifactKindFromContent(
+    content: ArtifactContent,
+    fallback: ArtifactKind,
+): ArtifactKind = when (content.type?.name) {
+    ArtifactTypeName.DOCUMENT.rawValue -> ArtifactKind.DOCUMENT
+    ArtifactTypeName.SLIDES.rawValue -> ArtifactKind.SLIDES
+    ArtifactTypeName.SHEET.rawValue -> ArtifactKind.SHEET
+    else -> when {
+        content.isCanvasDocument -> ArtifactKind.CANVAS
+        fallback == ArtifactKind.CANVAS -> ArtifactKind.CANVAS
+        else -> ArtifactKind.WEB
+    }
+}
+
+/** Dependency seam separating export dispatch logic from Android UI and host transport. */
+internal interface ArtifactExportBackend {
+    suspend fun readArtifact(artifactId: String, version: Int): ArtifactContent
+    suspend fun fetchArtifactFile(artifactId: String, version: Int, path: String): ByteArray
+    suspend fun printTypedPdf(artifactId: String, version: Int): ByteArray
+    suspend fun exportTypedFile(artifactId: String, version: Int, wireFormat: String): ArtifactExportFiles
+    suspend fun printLocalWebViewPdf(document: LocalPdfPrintDocument)
+    suspend fun shareExportedBytes(fileName: String, bytes: ByteArray, title: String, mimeType: String)
+}
+
+/**
+ * Dispatches artifact export along the matching path:
+ * - `WEB` / `CANVAS` + `PDF` -> local sandboxed WebView + PrintManager (never `artifacts.printPdf`).
+ * - Typed (`DOCUMENT` / `SLIDES` / `SHEET`) + `PDF` -> host `artifacts.printPdf` -> share sheet.
+ * - Typed non-PDF formats -> host `artifacts.export` -> share sheet.
+ */
+internal suspend fun executeArtifactExport(
+    backend: ArtifactExportBackend,
+    artifactId: String,
+    title: String,
+    version: Int,
+    kind: ArtifactKind,
+    format: ArtifactExportFormat,
+    entryPath: String = ArtifactPaths.ENTRY,
+    runtimeScript: String = "",
+    fileCache: CoalescingArtifactFileCache? = null,
+    nothingToExportMessage: String = "Nothing to export",
+    unsupportedExportMessage: String = "Export failed",
+) {
+    val route = resolveArtifactExportRoute(kind, format)
+        ?: throw IllegalArgumentException(unsupportedExportMessage)
+    when (route) {
+        ArtifactExportRoute.LOCAL_WEBVIEW_PDF -> {
+            val content = backend.readArtifact(artifactId, version)
+            val effectiveKind = resolveArtifactKindFromContent(content, fallback = kind)
+            val effectiveRoute = resolveArtifactExportRoute(effectiveKind, format)
+            when (effectiveRoute) {
+                ArtifactExportRoute.LOCAL_WEBVIEW_PDF -> {
+                    val cache = fileCache ?: CoalescingArtifactFileCache { ver, path ->
+                        backend.fetchArtifactFile(artifactId, ver, path)
+                    }
+                    val printDocument = buildLocalPdfPrintDocument(
+                        content = content,
+                        title = title,
+                        entryPath = entryPath,
+                        runtimeScript = runtimeScript,
+                        fileCache = cache,
+                        nothingToExportMessage = nothingToExportMessage,
+                    )
+                    backend.printLocalWebViewPdf(printDocument)
+                }
+                ArtifactExportRoute.HOST_TYPED_PRINT_PDF -> {
+                    val effectiveTitle = title.ifBlank { content.title }
+                    val pdfBytes = backend.printTypedPdf(artifactId, content.version)
+                    backend.shareExportedBytes(
+                        fileName = sanitizeExportFileName(effectiveTitle, format.extension),
+                        bytes = pdfBytes,
+                        title = effectiveTitle,
+                        mimeType = format.mimeType,
+                    )
+                }
+                else -> throw IllegalArgumentException(unsupportedExportMessage)
+            }
+        }
+        ArtifactExportRoute.HOST_TYPED_PRINT_PDF -> {
+            val pdfBytes = backend.printTypedPdf(artifactId, version)
+            backend.shareExportedBytes(
+                fileName = sanitizeExportFileName(title, format.extension),
+                bytes = pdfBytes,
+                title = title,
+                mimeType = format.mimeType,
+            )
+        }
+        ArtifactExportRoute.HOST_TYPED_EXPORT -> {
+            val exported = backend.exportTypedFile(artifactId, version, format.wireFormat)
+            val primary = exported.files.firstOrNull {
+                it.path.endsWith(".${format.extension}", ignoreCase = true)
+            } ?: exported.files.firstOrNull()
+                ?: throw IllegalStateException(nothingToExportMessage)
+            val baseName = primary.path.substringAfterLast('/').substringAfterLast('\\')
+            val chosenName = if (baseName.isNotBlank()) {
+                sanitizeExportFileName(baseName.substringBeforeLast('.', baseName), format.extension)
+            } else {
+                sanitizeExportFileName(exported.title.ifBlank { title }, format.extension)
+            }
+            backend.shareExportedBytes(
+                fileName = chosenName,
+                bytes = primary.data,
+                title = title,
+                mimeType = format.mimeType,
+            )
+        }
+    }
+}
+
+/**
+ * Exports an artifact version and either prints it locally via WebView + PrintManager (`WEB` /
+ * `CANVAS` PDF) or fetches the converted/printed bytes from the host and opens the Android share
+ * sheet (typed artifacts).
  */
 internal suspend fun exportAndShareArtifact(
     context: Context,
@@ -113,54 +262,81 @@ internal suspend fun exportAndShareArtifact(
     artifactId: String,
     title: String,
     version: Int,
+    kind: ArtifactKind,
     format: ArtifactExportFormat,
+    entryPath: String = ArtifactPaths.ENTRY,
+    runtimeScript: String = "",
+    fileCache: CoalescingArtifactFileCache? = null,
 ): Result<Unit> = runCatching {
-    val (fileName, bytes) = withContext(Dispatchers.IO) {
-        when (format) {
-            ArtifactExportFormat.PDF -> {
-                val pdfBytes = host.client.printArtifactPdf(artifactId, version)
-                sanitizeExportFileName(title, format.extension) to pdfBytes
+    val resolvedRuntimeScript = if (runtimeScript.isNotEmpty()) {
+        runtimeScript
+    } else if (resolveArtifactExportRoute(kind, format) == ArtifactExportRoute.LOCAL_WEBVIEW_PDF) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                context.assets.open("page-runtime.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrNull().orEmpty()
+        }
+    } else {
+        ""
+    }
+
+    val backend = object : ArtifactExportBackend {
+        override suspend fun readArtifact(artifactId: String, version: Int): ArtifactContent =
+            withContext(Dispatchers.IO) { host.client.readArtifact(artifactId, version = version) }
+
+        override suspend fun fetchArtifactFile(artifactId: String, version: Int, path: String): ByteArray =
+            withContext(Dispatchers.IO) { host.client.artifactFile(artifactId, version, path) }
+
+        override suspend fun printTypedPdf(artifactId: String, version: Int): ByteArray =
+            withContext(Dispatchers.IO) { host.client.printArtifactPdf(artifactId, version) }
+
+        override suspend fun exportTypedFile(artifactId: String, version: Int, wireFormat: String): ArtifactExportFiles =
+            withContext(Dispatchers.IO) { host.client.exportArtifact(artifactId, version, wireFormat) }
+
+        override suspend fun printLocalWebViewPdf(document: LocalPdfPrintDocument) {
+            printLocalArtifactWebViewPdf(context, document)
+        }
+
+        override suspend fun shareExportedBytes(fileName: String, bytes: ByteArray, title: String, mimeType: String) {
+            val outFile = withContext(Dispatchers.IO) {
+                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                File(dir, fileName).apply { writeBytes(bytes) }
             }
-            ArtifactExportFormat.WORD,
-            ArtifactExportFormat.MARKDOWN,
-            ArtifactExportFormat.POWERPOINT,
-            ArtifactExportFormat.EXCEL,
-            ArtifactExportFormat.CSV,
-            -> {
-                val exported = host.client.exportArtifact(artifactId, version, format.wireFormat)
-                val primary = exported.files.firstOrNull()
-                    ?: throw IllegalStateException(YuyuStrings.t("Nothing to export"))
-                val baseName = primary.path.substringAfterLast('/').substringAfterLast('\\')
-                val chosenName = if (baseName.isNotBlank()) {
-                    sanitizeExportFileName(baseName.substringBeforeLast('.', baseName), format.extension)
-                } else {
-                    sanitizeExportFileName(exported.title.ifBlank { title }, format.extension)
-                }
-                chosenName to primary.data
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile,
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            withContext(Dispatchers.Main) {
+                context.startActivity(chooser)
             }
         }
     }
 
-    val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        File(dir, fileName).apply { writeBytes(bytes) }
-    }
-
-    val uri = FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.fileprovider",
-        outFile,
+    executeArtifactExport(
+        backend = backend,
+        artifactId = artifactId,
+        title = title,
+        version = version,
+        kind = kind,
+        format = format,
+        entryPath = entryPath,
+        runtimeScript = resolvedRuntimeScript,
+        fileCache = fileCache,
+        nothingToExportMessage = YuyuStrings.t("Nothing to export"),
+        unsupportedExportMessage = YuyuStrings.t("Export failed"),
     )
-    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-        type = format.mimeType
-        putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, title)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    val chooser = Intent.createChooser(shareIntent, title).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(chooser)
+}.onFailure { err ->
+    if (err is kotlinx.coroutines.CancellationException) throw err
 }
 
 /** Resolves the sort order for artifacts matching iOS `ArtifactSort`. */

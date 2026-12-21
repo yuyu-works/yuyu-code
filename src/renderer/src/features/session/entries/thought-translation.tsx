@@ -6,6 +6,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
 import {
+  thoughtTranslationErrorText,
   thoughtTranslationOf,
   useThoughtTranslationsStore,
   type ThoughtTranslateRequester,
@@ -340,9 +341,7 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
               aria-hidden
               className="size-3.5 shrink-0"
             />
-            <span className="min-w-0 break-words">
-              {record.error || t('thoughtTranslation.failed')}
-            </span>
+            <span className="min-w-0 break-words">{thoughtTranslationErrorText(record, t)}</span>
           </span>
           <Button size="xs" variant="outline" data-thought-retry="" onClick={handleTranslate}>
             {t('common:actions.retry')}

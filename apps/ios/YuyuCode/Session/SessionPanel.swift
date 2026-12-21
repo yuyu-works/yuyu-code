@@ -48,7 +48,7 @@ enum SessionPanel: String, Identifiable, CaseIterable, Hashable {
 
 /// Complete set of Workbench destinations, including Live Surfaces (Terminal, Devices, Browser,
 /// Computer), Swarm, and installed Plugin panels (`"<pluginId>/<viewId>"`).
-enum WorkbenchPanel: Identifiable, Hashable {
+nonisolated enum WorkbenchPanel: Identifiable, Hashable, Sendable {
   case files
   case changes
   case artifacts
@@ -80,7 +80,9 @@ enum WorkbenchPanel: Identifiable, Hashable {
     case .pluginPanel(let raw): "plugin:\(raw)"
     }
   }
+}
 
+extension WorkbenchPanel {
   var title: LocalizedStringKey {
     switch self {
     case .files: "Files"
@@ -140,6 +142,56 @@ enum WorkbenchPanel: Identifiable, Hashable {
 /// is kept so the panel button can indicate fresh updates.
 @Observable
 final class PanelSummary {
+  private struct CacheEntry {
+    weak var host: HostModel?
+    let summary: PanelSummary
+  }
+
+  @ObservationIgnored private static var cache: [String: CacheEntry] = [:]
+  @ObservationIgnored private static var cacheOrder: [String] = []
+  private static let maxCachedSessions = 24
+
+  /// Returns a shared `PanelSummary` for `(session.host, session.id)` so `SessionScreen` and
+  /// `TabletSessionWorkbenchGrid` reuse one live subscription and Column 3 starts warm on Frame 0.
+  static func of(_ session: SessionModel) -> PanelSummary {
+    let key = "\(session.host.id)\n\(session.id)"
+    if let entry = cache[key], entry.host === session.host {
+      touchCacheOrder(key)
+      return entry.summary
+    }
+    pruneStaleCache()
+    let summary = PanelSummary()
+    cache[key] = CacheEntry(host: session.host, summary: summary)
+    touchCacheOrder(key)
+    evictOverflowCache()
+    return summary
+  }
+
+  private static func touchCacheOrder(_ key: String) {
+    cacheOrder.removeAll { $0 == key }
+    cacheOrder.append(key)
+  }
+
+  private static func pruneStaleCache() {
+    let dead = cache.compactMap { $0.value.host == nil ? $0.key : nil }
+    for key in dead {
+      cache.removeValue(forKey: key)
+    }
+    if !dead.isEmpty {
+      let deadSet = Set(dead)
+      cacheOrder.removeAll { deadSet.contains($0) }
+    }
+  }
+
+  private static func evictOverflowCache() {
+    while cache.count > maxCachedSessions,
+      let victim = cacheOrder.first(where: { (cache[$0]?.summary.followers ?? 0) == 0 })
+    {
+      cache.removeValue(forKey: victim)
+      cacheOrder.removeAll { $0 == victim }
+    }
+  }
+
   /// The working tree's changes; nil until the repository is read, and for a folder that is not one.
   private(set) var changes: GitStatus.Changes?
   private(set) var changedFiles: Int?
@@ -150,6 +202,9 @@ final class PanelSummary {
   /// The changes and artifacts as they were when their part was last opened, or first read.
   private var seenChanges: [Int]?
   private var seenArtifacts: Int?
+  @ObservationIgnored private var followers = 0
+  @ObservationIgnored private var activeFollowKey: String?
+  @ObservationIgnored private var followTask: Task<Void, Never>?
 
   var insertions: Int { changes?.insertions ?? 0 }
   var deletions: Int { changes?.deletions ?? 0 }
@@ -172,9 +227,33 @@ final class PanelSummary {
   private var changeKey: [Int]? { changedFiles.map { [$0, insertions, deletions] } }
 
   /// `folder` is where its files change, a session's worktree when it has one, and `projectPath`
-  /// where its artifacts belong.
+  /// where its artifacts belong. Reference-counted so opening Workbench beside an already-live
+  /// `SessionScreen` reuses the existing subscription without starting duplicate `GitWatch` RPCs.
   func follow(_ host: HostModel, folder: String? = nil, projectPath: String, sessionId: String) async {
     let targetFolder = folder ?? projectPath
+    let key = "\(host.id)\n\(targetFolder)\n\(projectPath)\n\(sessionId)"
+    followers += 1
+    if followTask == nil || activeFollowKey != key {
+      followTask?.cancel()
+      activeFollowKey = key
+      followTask = Task { [weak self] in
+        await self?.runFollow(host, targetFolder: targetFolder, projectPath: projectPath, sessionId: sessionId)
+      }
+    }
+    defer {
+      followers = max(0, followers - 1)
+      if followers == 0 {
+        followTask?.cancel()
+        followTask = nil
+        activeFollowKey = nil
+      }
+    }
+    while !Task.isCancelled {
+      try? await Task.sleep(for: .seconds(3600))
+    }
+  }
+
+  private func runFollow(_ host: HostModel, targetFolder: String, projectPath: String, sessionId: String) async {
     let watch = GitWatch(client: host.client, projectPath: targetFolder, watcher: "panel")
     async let git: Void = followGit(host, watch, folder: targetFolder)
     async let artifacts: Void = followArtifacts(host, projectPath, sessionId)
@@ -189,8 +268,10 @@ final class PanelSummary {
 
   func opened(_ panel: WorkbenchPanel) {
     switch panel {
-    case .changes: seenChanges = changeKey
-    case .artifacts: seenArtifacts = artifacts
+    case .changes:
+      if seenChanges != changeKey { seenChanges = changeKey }
+    case .artifacts:
+      if seenArtifacts != artifacts { seenArtifacts = artifacts }
     default: break
     }
   }
@@ -200,22 +281,26 @@ final class PanelSummary {
     if let status = try? await watch.status() {
       show(status)
       if status.repo != nil {
-        pullRequestNumber = (try? await host.client.currentPullRequest(folder))?.number
+        let nextPR = (try? await host.client.currentPullRequest(folder))?.number
+        if pullRequestNumber != nextPR { pullRequestNumber = nextPR }
       }
     }
     for await update in updates {
       if let status = try? await watch.status(after: update) {
         show(status)
         if status.repo != nil {
-          pullRequestNumber = (try? await host.client.currentPullRequest(folder))?.number
+          let nextPR = (try? await host.client.currentPullRequest(folder))?.number
+          if pullRequestNumber != nextPR { pullRequestNumber = nextPR }
         }
       }
     }
   }
 
   private func show(_ status: GitStatus) {
-    changes = status.repo == nil ? nil : status.changes
-    changedFiles = status.repo == nil ? nil : status.changeCount
+    let nextChanges = status.repo == nil ? nil : status.changes
+    let nextChangedFiles = status.repo == nil ? nil : status.changeCount
+    if changes != nextChanges { changes = nextChanges }
+    if changedFiles != nextChangedFiles { changedFiles = nextChangedFiles }
     if seenChanges == nil { seenChanges = changeKey }
   }
 
@@ -229,15 +314,21 @@ final class PanelSummary {
 
   private func readArtifacts(_ host: HostModel, _ projectPath: String, _ sessionId: String) async {
     guard let list = try? await host.client.artifacts() else { return }
-    let mine = list.filter { $0.project == projectPath && !$0.scratch && $0.deletedAt == nil }
-    artifacts = mine.count
-    sessionArtifacts = mine.count { $0.sessionId == sessionId }
+    ArtifactsModel.seedLiveCache(hostId: host.id, artifacts: list)
+    var projectCount = 0
+    var sessionCount = 0
+    for item in list where item.project == projectPath && !item.scratch && item.deletedAt == nil {
+      projectCount += 1
+      if item.sessionId == sessionId { sessionCount += 1 }
+    }
+    if artifacts != projectCount { artifacts = projectCount }
+    if sessionArtifacts != sessionCount { sessionArtifacts = sessionCount }
     if seenArtifacts == nil { seenArtifacts = artifacts }
   }
 
   private func readRequests(_ host: HostModel, sessionId: String) async {
     if let overview = try? await host.client.modelRequestsOverview(sessionId) {
-      requestCount = overview.requests
+      if requestCount != overview.requests { requestCount = overview.requests }
     }
   }
 }
@@ -476,6 +567,14 @@ struct SessionWorkbenchView: View {
   private var host: HostModel { session.host }
   private var sessionId: String { session.id }
 
+  private var shouldFollowSwarm: Bool {
+    session.thread?.swarm != nil
+      || session.summary?.swarm != nil
+      || session.session?.origin == .subagent
+      || session.summary?.origin == .subagent
+      || swarm.hasSwarm
+  }
+
   private let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 3)
 
   var body: some View {
@@ -503,14 +602,17 @@ struct SessionWorkbenchView: View {
       )
     }
     .task {
+      // Yield once so Frame 0 mounts and paints the cached tile grid before kicking off RPC refreshes.
+      await Task.yield()
       async let loadTerminals: Void = loadTerminalsIfNeeded()
-      async let loadDevices: Void = devices.load()
-      async let loadTabs: [SessionBrowserTab] = host.refreshBrowserTabs(for: sessionId)
+      async let loadDevices: Void = loadDevicesIfNeeded()
+      async let loadTabs: Void = host.ensureBrowserTabs(for: sessionId)
       async let followPlugins: Void = plugins.follow()
-      async let followSwarm: Void = swarm.follow()
+      async let followSwarm: Void = followSwarmIfNeeded()
       _ = await (loadTerminals, loadDevices, loadTabs, followPlugins, followSwarm)
     }
-    .task(id: swarm.waitingRequestsKey) {
+    .task(id: shouldFollowSwarm ? swarm.waitingRequestsKey : nil) {
+      guard shouldFollowSwarm else { return }
       await swarm.refreshPendingApprovals()
     }
   }
@@ -521,71 +623,41 @@ struct SessionWorkbenchView: View {
     }
   }
 
+  private func loadDevicesIfNeeded() async {
+    if devices.offered == nil {
+      await devices.load()
+    }
+  }
+
+  private func followSwarmIfNeeded() async {
+    guard shouldFollowSwarm else { return }
+    await swarm.follow()
+  }
+
   // MARK: 3-column fixed-position tile grid
 
   private var tileGrid: some View {
-    let pluginEntries = OpenedPluginPanels.openedEntries(on: host)
-    return LazyVGrid(columns: columns, spacing: 10) {
+    LazyVGrid(columns: columns, spacing: 10) {
       filesTile
       changesTile
       terminalTile
       browserTile
       devicesTile
       computerTile
-      boardTile
+      WorkbenchBoardTile(host: host, session: session, onSelect: { onSelectPanel(.board) })
       if session.session?.origin != .subagent {
-        subSessionsTile
+        WorkbenchSubSessionsTile(host: host, sessionId: sessionId, swarm: swarm) {
+          onSelectPanel(.subSessions)
+        }
       }
       requestsTile
       artifactsTile
       if swarm.hasSwarm {
-        swarmTile(swarm.activityCounts)
+        WorkbenchSwarmTile(swarm: swarm) { onSelectPanel(.swarm) }
       }
-      ForEach(pluginEntries) { entry in
-        pluginTile(entry)
-      }
+      WorkbenchPluginTiles(host: host, plugins: plugins, onSelectPanel: onSelectPanel)
       addPanelTile
     }
-  }
-
-  private func swarmTile(_ counts: SwarmActivityCounts) -> some View {
-    WorkbenchTileButton(
-      title: Text("Swarm"),
-      highlightBorder: counts.needsYouCount > 0 || counts.workingCount > 0,
-      iconView: {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-          .fill(Palette.primaryBg)
-          .frame(width: 34, height: 34)
-          .overlay {
-            Image(icon: .share).font(Typography.icon(19)).foregroundStyle(Palette.control)
-          }
-      },
-      subtitle: {
-        Group {
-          if counts.workingCount > 0 && counts.needsYouCount > 0 {
-            HStack(spacing: 3) {
-              Text("\(counts.workingCount) working")
-                .foregroundStyle(Palette.ink2)
-              Text(verbatim: "·")
-                .foregroundStyle(Palette.disabled)
-              Text(verbatim: SwarmHeaderChip.needsYouLabel(counts.needsYouCount))
-                .foregroundStyle(Palette.att)
-            }
-          } else if counts.workingCount > 0 {
-            Text("\(counts.workingCount) working")
-              .foregroundStyle(Palette.primaryInk)
-          } else if counts.needsYouCount > 0 {
-            Text(verbatim: SwarmHeaderChip.needsYouLabel(counts.needsYouCount))
-              .foregroundStyle(Palette.att)
-          } else {
-            Text("Done")
-              .foregroundStyle(Palette.ink3)
-          }
-        }
-        .monospacedDigit()
-      },
-      action: { onSelectPanel(.swarm) }
-    )
   }
 
   private var filesTile: some View {
@@ -721,51 +793,6 @@ struct SessionWorkbenchView: View {
     )
   }
 
-  private var boardTile: some View {
-    let agents = host.subagents(of: sessionId)
-    let waiting = agents.count(where: \.needsAnswer)
-    let running = BoardPage.running(host, session: session)
-    let subtitleText: String = {
-      if waiting > 0 { return String(localized: "\(waiting) needs you") }
-      if running > 0 { return String(localized: "\(running) running") }
-      return String(localized: "Idle")
-    }()
-    return WorkbenchTileButton(
-      title: Text("Board"),
-      dimmed: running == 0 && waiting == 0 && agents.isEmpty && (session.session?.background ?? []).isEmpty,
-      iconView: { tileIcon(.taskDaily, badgeDot: waiting > 0 ? Palette.attDot : nil) },
-      subtitle: {
-        Text(verbatim: subtitleText).foregroundStyle(waiting > 0 ? Palette.att : Palette.ink3)
-      },
-      action: { onSelectPanel(.board) }
-    )
-  }
-
-  private var subSessionsTile: some View {
-    let subs = host.subSessionList(of: sessionId)
-    let waiting = subs.count(where: \.needsAnswer)
-    let running = subs.count { !$0.needsAnswer && ($0.status.isRunning || $0.status == .starting) }
-    return WorkbenchTileButton(
-      title: Text("Sub-sessions"),
-      dimmed: subs.isEmpty && !swarm.hasSwarm,
-      iconView: { tileIcon(.subsession, badgeDot: waiting > 0 ? Palette.attDot : nil) },
-      subtitle: {
-        if waiting > 0 {
-          Text("\(waiting) needs you").foregroundStyle(Palette.att)
-        } else if running > 0 {
-          Text("\(running) running").foregroundStyle(Palette.ink3)
-        } else if let members = swarm.snapshot?.liveMembers.count, members > 1 {
-          Text("\(members - 1) members").foregroundStyle(Palette.ink3)
-        } else if !subs.isEmpty {
-          Text("\(subs.count)").foregroundStyle(Palette.ink3).monospacedDigit()
-        } else {
-          Text("None").foregroundStyle(Palette.ink3)
-        }
-      },
-      action: { onSelectPanel(.subSessions) }
-    )
-  }
-
   private var requestsTile: some View {
     let count = summary.requestCount
     return WorkbenchTileButton(
@@ -802,23 +829,6 @@ struct SessionWorkbenchView: View {
     )
   }
 
-  private func pluginTile(_ entry: PluginPanelEntry) -> some View {
-    WorkbenchTileButton(
-      title: Text(verbatim: entry.pluginTitle),
-      iconView: {
-        PluginPanelMark(plugin: entry.plugin, size: 34, cornerRadius: 10)
-      },
-      subtitle: {
-        if entry.needsSetup {
-          Text("Needs setup").foregroundStyle(Palette.warning)
-        } else {
-          Text(verbatim: entry.viewTitle).foregroundStyle(Palette.ink3)
-        }
-      },
-      action: { onSelectPanel(.pluginPanel(entry.id)) }
-    )
-  }
-
   private var addPanelTile: some View {
     WorkbenchTileButton(
       title: Text("Add a panel"),
@@ -839,21 +849,7 @@ struct SessionWorkbenchView: View {
   }
 
   private func tileIcon(_ icon: ImageResource, badgeDot: Color? = nil) -> some View {
-    RoundedRectangle(cornerRadius: 10, style: .continuous)
-      .fill(Palette.subtle)
-      .frame(width: 34, height: 34)
-      .overlay {
-        Image(icon: icon).font(Typography.icon(19)).foregroundStyle(Palette.iconInk)
-      }
-      .overlay(alignment: .topTrailing) {
-        if let badgeDot {
-          Circle()
-            .fill(badgeDot)
-            .frame(width: 9, height: 9)
-            .overlay(Circle().strokeBorder(Palette.card, lineWidth: 1.5))
-            .offset(x: 3, y: -3)
-        }
-      }
+    WorkbenchTileIcon(icon: icon, badgeDot: badgeDot)
   }
 
   // MARK: Session actions list below grid (`group wbl`)
@@ -939,6 +935,166 @@ struct SessionWorkbenchView: View {
   }
 }
 
+/// Isolated tile icon shared by `SessionWorkbenchView` and its extracted host-observing tiles.
+private struct WorkbenchTileIcon: View {
+  let icon: ImageResource
+  var badgeDot: Color? = nil
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: 10, style: .continuous)
+      .fill(Palette.subtle)
+      .frame(width: 34, height: 34)
+      .overlay {
+        Image(icon: icon).font(Typography.icon(19)).foregroundStyle(Palette.iconInk)
+      }
+      .overlay(alignment: .topTrailing) {
+        if let badgeDot {
+          Circle()
+            .fill(badgeDot)
+            .frame(width: 9, height: 9)
+            .overlay(Circle().strokeBorder(Palette.card, lineWidth: 1.5))
+            .offset(x: 3, y: -3)
+        }
+      }
+  }
+}
+
+/// Isolated Board tile so `host.summaries` updates only redraw this tile rather than the whole grid.
+private struct WorkbenchBoardTile: View {
+  let host: HostModel
+  let session: SessionModel
+  let onSelect: () -> Void
+
+  var body: some View {
+    let agents = host.subagents(of: session.id)
+    let waiting = agents.count(where: \.needsAnswer)
+    let running = BoardPage.running(host, session: session)
+    let subtitleText: String = {
+      if waiting > 0 { return String(localized: "\(waiting) needs you") }
+      if running > 0 { return String(localized: "\(running) running") }
+      return String(localized: "Idle")
+    }()
+    WorkbenchTileButton(
+      title: Text("Board"),
+      dimmed: running == 0 && waiting == 0 && agents.isEmpty && (session.session?.background ?? []).isEmpty,
+      iconView: { WorkbenchTileIcon(icon: .taskDaily, badgeDot: waiting > 0 ? Palette.attDot : nil) },
+      subtitle: {
+        Text(verbatim: subtitleText).foregroundStyle(waiting > 0 ? Palette.att : Palette.ink3)
+      },
+      action: onSelect
+    )
+  }
+}
+
+/// Isolated Sub-sessions tile so `host.summaries` updates only redraw this tile rather than the whole grid.
+private struct WorkbenchSubSessionsTile: View {
+  let host: HostModel
+  let sessionId: String
+  let swarm: SwarmSessionModel
+  let onSelect: () -> Void
+
+  var body: some View {
+    let subs = host.subSessionList(of: sessionId)
+    let waiting = subs.count(where: \.needsAnswer)
+    let running = subs.count { !$0.needsAnswer && ($0.status.isRunning || $0.status == .starting) }
+    WorkbenchTileButton(
+      title: Text("Sub-sessions"),
+      dimmed: subs.isEmpty && !swarm.hasSwarm,
+      iconView: { WorkbenchTileIcon(icon: .subsession, badgeDot: waiting > 0 ? Palette.attDot : nil) },
+      subtitle: {
+        if waiting > 0 {
+          Text("\(waiting) needs you").foregroundStyle(Palette.att)
+        } else if running > 0 {
+          Text("\(running) running").foregroundStyle(Palette.ink3)
+        } else if let members = swarm.snapshot?.liveMembers.count, members > 1 {
+          Text("\(members - 1) members").foregroundStyle(Palette.ink3)
+        } else if !subs.isEmpty {
+          Text("\(subs.count)").foregroundStyle(Palette.ink3).monospacedDigit()
+        } else {
+          Text("None").foregroundStyle(Palette.ink3)
+        }
+      },
+      action: onSelect
+    )
+  }
+}
+
+/// Isolated Swarm tile observing `swarm.activityCounts` independently of the remaining grid tiles.
+private struct WorkbenchSwarmTile: View {
+  let swarm: SwarmSessionModel
+  let onSelect: () -> Void
+
+  var body: some View {
+    let counts = swarm.activityCounts
+    WorkbenchTileButton(
+      title: Text("Swarm"),
+      highlightBorder: counts.needsYouCount > 0 || counts.workingCount > 0,
+      iconView: {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .fill(Palette.primaryBg)
+          .frame(width: 34, height: 34)
+          .overlay {
+            Image(icon: .share).font(Typography.icon(19)).foregroundStyle(Palette.control)
+          }
+      },
+      subtitle: {
+        Group {
+          if counts.workingCount > 0 && counts.needsYouCount > 0 {
+            HStack(spacing: 3) {
+              Text("\(counts.workingCount) working")
+                .foregroundStyle(Palette.ink2)
+              Text(verbatim: "·")
+                .foregroundStyle(Palette.disabled)
+              Text(verbatim: SwarmHeaderChip.needsYouLabel(counts.needsYouCount))
+                .foregroundStyle(Palette.att)
+            }
+          } else if counts.workingCount > 0 {
+            Text("\(counts.workingCount) working")
+              .foregroundStyle(Palette.primaryInk)
+          } else if counts.needsYouCount > 0 {
+            Text(verbatim: SwarmHeaderChip.needsYouLabel(counts.needsYouCount))
+              .foregroundStyle(Palette.att)
+          } else {
+            Text("Done")
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+        .monospacedDigit()
+      },
+      action: onSelect
+    )
+  }
+}
+
+/// Isolated plugin panel tiles so plugin list changes only redraw plugin entries.
+private struct WorkbenchPluginTiles: View {
+  let host: HostModel
+  let plugins: HostPlugins
+  let onSelectPanel: (WorkbenchPanel) -> Void
+
+  var body: some View {
+    // Observe `plugins.installed` explicitly so plugin loads refresh the pinned tiles.
+    let _ = plugins.installed
+    let entries = OpenedPluginPanels.openedEntries(on: host)
+    ForEach(entries) { entry in
+      WorkbenchTileButton(
+        title: Text(verbatim: entry.pluginTitle),
+        iconView: {
+          PluginPanelMark(plugin: entry.plugin, size: 34, cornerRadius: 10)
+        },
+        subtitle: {
+          if entry.needsSetup {
+            Text("Needs setup").foregroundStyle(Palette.warning)
+          } else {
+            Text(verbatim: entry.viewTitle).foregroundStyle(Palette.ink3)
+          }
+        },
+        action: { onSelectPanel(.pluginPanel(entry.id)) }
+      )
+    }
+  }
+}
+
 /// One tile in the 3-column Workbench grid (`wbt`).
 private struct WorkbenchTileButton<IconView: View, Subtitle: View>: View {
   let title: Text
@@ -951,6 +1107,8 @@ private struct WorkbenchTileButton<IconView: View, Subtitle: View>: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    let fill = dashed ? Palette.card.opacity(0.65) : Palette.card
+    let shadowColor = highlightBorder ? Palette.control.opacity(0.12) : .black.opacity(0.03)
     Button(action: action) {
       VStack(alignment: .leading, spacing: 0) {
         iconView
@@ -966,7 +1124,10 @@ private struct WorkbenchTileButton<IconView: View, Subtitle: View>: View {
       }
       .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
       .padding(10.5)
-      .background(dashed ? Palette.card.opacity(0.65) : Palette.card, in: shape)
+      .background {
+        // Render the drop shadow on the vector shape itself to avoid offscreen subtree rasterization.
+        shape.fill(fill.shadow(.drop(color: shadowColor, radius: 6, y: 2)))
+      }
       .overlay {
         if highlightBorder {
           shape.strokeBorder(Palette.control, lineWidth: 1.5)
@@ -976,10 +1137,6 @@ private struct WorkbenchTileButton<IconView: View, Subtitle: View>: View {
           shape.strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
         }
       }
-      .shadow(
-        color: highlightBorder ? Palette.control.opacity(0.12) : .black.opacity(0.03),
-        radius: 6, y: 2
-      )
       .opacity(dimmed ? 0.68 : 1)
       .contentShape(shape)
     }
@@ -993,40 +1150,24 @@ private struct WorkbenchTileButton<IconView: View, Subtitle: View>: View {
 /// `In this project` filter pills with counts, defaulting to `In this project`, and marks cards
 /// written by this session with the `This session` tag.
 struct SessionArtifactsPane: View {
-  enum Filter: Hashable {
-    case session
-    case project
-  }
+  typealias Filter = SessionArtifactsFilter
 
   let session: SessionModel
-  @State private var model = ArtifactsModel()
+  @State private var model: ArtifactsModel
   @State private var filter: Filter = .project
   @State private var opened: ArtifactRef?
   @Environment(\.horizontalSizeClass) private var sizeClass
 
+  init(session: SessionModel) {
+    self.session = session
+    let artifacts = ArtifactsModel()
+    artifacts.seedFromCache(for: [session.host])
+    _model = State(initialValue: artifacts)
+  }
+
   private var host: HostModel { session.host }
   private var projectPath: String? {
     host.summary(session.id)?.projectPath ?? session.session?.projectPath ?? session.folder
-  }
-
-  private var projectArtifacts: [ArtifactSummary] {
-    let list = host.state.isConnected ? (model.live[host.id] ?? []) : (model.copies[host.id]?.artifacts ?? [])
-    return
-      list
-      .filter { item in
-        guard !item.scratch, item.deletedAt == nil else { return false }
-        if let projectPath { return item.project == projectPath }
-        return item.sessionId == session.id
-      }
-      .sorted { $0.updatedAt > $1.updatedAt }
-  }
-
-  private var sessionArtifacts: [ArtifactSummary] {
-    projectArtifacts.filter { $0.sessionId == session.id }
-  }
-
-  private var shownArtifacts: [ArtifactSummary] {
-    filter == .session ? sessionArtifacts : projectArtifacts
   }
 
   private var gridColumns: [GridItem] {
@@ -1035,20 +1176,28 @@ struct SessionArtifactsPane: View {
   }
 
   var body: some View {
+    let rawArtifacts =
+      host.state.isConnected ? (model.live[host.id] ?? []) : (model.copies[host.id]?.artifacts ?? [])
+    let snapshot = SessionArtifactsSnapshot.build(
+      from: rawArtifacts,
+      projectPath: projectPath,
+      sessionId: session.id,
+      filter: filter
+    )
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
         // Filter pills row (`achips`)
         HStack(spacing: 8) {
           filterPill(
             title: Text("This session"),
-            count: sessionArtifacts.count,
+            count: snapshot.sessionCount,
             selected: filter == .session
           ) {
             filter = .session
           }
           filterPill(
             title: Text("In this project"),
-            count: projectArtifacts.count,
+            count: snapshot.projectCount,
             selected: filter == .project
           ) {
             filter = .project
@@ -1058,9 +1207,9 @@ struct SessionArtifactsPane: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
 
-        if !model.loaded.contains(host.id) && host.state.isConnected && projectArtifacts.isEmpty {
+        if !model.loaded.contains(host.id) && host.state.isConnected && snapshot.projectArtifacts.isEmpty {
           ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
-        } else if shownArtifacts.isEmpty {
+        } else if snapshot.shownArtifacts.isEmpty {
           PanelEmpty(
             icon: .artifacts,
             title: Text(filter == .session ? "No artifacts in this session" : "No artifacts in this project"),
@@ -1068,7 +1217,7 @@ struct SessionArtifactsPane: View {
           )
         } else {
           LazyVGrid(columns: gridColumns, spacing: 12) {
-            ForEach(shownArtifacts) { artifact in
+            ForEach(snapshot.shownArtifacts) { artifact in
               Button {
                 opened = ArtifactRef(hostId: host.id, id: artifact.id)
               } label: {
@@ -1088,16 +1237,17 @@ struct SessionArtifactsPane: View {
       }
       .padding(.bottom, 28)
     }
-    .refreshable { await model.load(host) }
+    .refreshable { await model.load(host, includeDeleted: false) }
     .panelPage(Text("Artifacts"), subtitle: projectPath.map { host.projectName($0) }, gradient: false)
     .navigationDestination(item: $opened) { ref in
       ArtifactViewer(host: host, id: ref.id)
     }
-    .task {
+    .task(id: "\(host.id):\(host.state.isConnected)") {
+      await Task.yield()
       if host.state.isConnected {
-        await model.follow([host])
+        await model.follow([host], includeDeleted: false)
       } else {
-        model.readCopies([host])
+        await model.readCopiesAsync([host])
       }
     }
   }

@@ -64,7 +64,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -74,11 +73,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -131,8 +125,11 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.devices.DeviceVideoDecoder
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.terminal.TERMINAL_CTRL_C
+import com.anzhiyu.yuyucode.android.ui.terminal.TERMINAL_ENTER
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalCanvasView
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalGridSize
+import com.anzhiyu.yuyucode.android.ui.terminal.TerminalHiddenImeField
+import com.anzhiyu.yuyucode.android.ui.terminal.TerminalImeInputController
 import com.anzhiyu.yuyucode.android.ui.terminal.applyStickyModifiers
 import com.anzhiyu.yuyucode.kit.client.revokeTerminalAccess
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -247,7 +244,6 @@ fun SurfacesPanelScreen(
     var ctrlSticky by remember { mutableStateOf(false) }
     var shiftSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
-    var hiddenImeText by remember { mutableStateOf("") }
     var renamingTerminal by remember { mutableStateOf<TerminalInfo?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     val terminalFocusRequester = remember { FocusRequester() }
@@ -1027,6 +1023,8 @@ fun SurfacesPanelScreen(
                 val isStale = term.id in staleTerminalIds || term.exitCode != null
                 val heldByAgent = control == SurfaceControlState.AGENT
                 val canType = !terminalLocked && !heldByAgent && !isStale
+                val terminalImeController = remember(term.id) { TerminalImeInputController() }
+                var imeClearEpoch by remember(term.id) { mutableIntStateOf(0) }
 
                 // Optional "Started by <Agent>" strip or password Ask banner
                 if (term.waiting == "password") {
@@ -1161,43 +1159,12 @@ fun SurfacesPanelScreen(
 
                     // Invisible direct keyboard receiver (replaces legacy bottom command bar!)
                     if (canType) {
-                        BasicTextField(
-                            value = hiddenImeText,
-                            onValueChange = { next ->
-                                if (next.isNotEmpty()) {
-                                    sendTerminalBytes(next)
-                                    hiddenImeText = ""
-                                }
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(color = Color.Transparent),
-                            cursorBrush = SolidColor(Color.Transparent),
-                            keyboardOptions = KeyboardOptions(
-                                autoCorrectEnabled = false,
-                                imeAction = ImeAction.Send,
-                            ),
-                            keyboardActions = KeyboardActions(onSend = { sendTerminalBytes("\r") }),
-                            modifier = Modifier
-                                .size(1.dp)
-                                .alpha(0f)
-                                .focusRequester(terminalFocusRequester)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type == KeyEventType.KeyDown && hiddenImeText.isEmpty()) {
-                                        when (event.key) {
-                                            Key.Backspace -> {
-                                                sendTerminalBytes("\u007F")
-                                                true
-                                            }
-                                            Key.Enter -> {
-                                                sendTerminalBytes("\r")
-                                                true
-                                            }
-                                            else -> false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                },
+                        TerminalHiddenImeField(
+                            controller = terminalImeController,
+                            focusRequester = terminalFocusRequester,
+                            hasStickyModifier = ctrlSticky || shiftSticky || altSticky,
+                            clearEpoch = imeClearEpoch,
+                            onSendBytes = { bytes -> sendTerminalBytes(bytes) },
                         )
                     }
 
@@ -1360,17 +1327,30 @@ fun SurfacesPanelScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             val arrow: (Char) -> String = { dir -> coordinatorOf(term.id).encodeArrowKey(dir) }
-                            CompactTermKey("esc") { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); sendTerminalBytes("\u001B") }
-                            CompactTermKey("tab") { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); sendTerminalBytes("\t") }
-                            CompactTermKey("^C") { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); sendTerminalRawImmediate(TERMINAL_CTRL_C) }
+                            CompactTermKey("esc") {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                terminalImeController.onExternalKeySent()
+                                sendTerminalBytes("\u001B")
+                            }
+                            CompactTermKey("tab") {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                terminalImeController.onExternalKeySent()
+                                sendTerminalBytes("\t")
+                            }
+                            CompactTermKey("^C") {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                terminalImeController.reset()
+                                imeClearEpoch++
+                                sendTerminalRawImmediate(TERMINAL_CTRL_C)
+                            }
                             CompactTermKey("ctrl", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
                             CompactTermKey("shift", active = shiftSticky) { shiftSticky = !shiftSticky }
                             CompactTermKey("alt", active = altSticky) { altSticky = !altSticky }
-                            CompactTermKey("←") { sendTerminalBytes(arrow('D')) }
-                            CompactTermKey("↓") { sendTerminalBytes(arrow('B')) }
-                            CompactTermKey("↑") { sendTerminalBytes(arrow('A')) }
-                            CompactTermKey("→") { sendTerminalBytes(arrow('C')) }
-                            CompactTermKey("↵") { sendTerminalBytes("\r") }
+                            CompactTermKey("←") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('D')) }
+                            CompactTermKey("↓") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('B')) }
+                            CompactTermKey("↑") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('A')) }
+                            CompactTermKey("→") { terminalImeController.onExternalKeySent(); sendTerminalBytes(arrow('C')) }
+                            CompactTermKey("↵") { terminalImeController.onExternalKeySent(); sendTerminalBytes(TERMINAL_ENTER) }
                         }
                     }
                 }
