@@ -12,6 +12,11 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import {
+  pairFailConfirmationDetailText,
+  pairFailConfirmationTitleText,
+  pairFailGenericTagText,
+} from '../yuyu/YuyuPairingText';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
@@ -122,7 +127,7 @@ export struct PairingSheet {
       case 'unreachable':
         return isOwn ? this.strings.pfOwnUnreachable : this.strings.pfUnreachable;
       case 'confirmation_incomplete':
-        return this.st().pairFailConfirmationDetail;
+        return pairFailConfirmationDetailText(this.strings.language);
       case 'rejected':
         return this.st().pairFailRejectedDetail;
       case 'busy':
@@ -150,12 +155,15 @@ export struct PairingSheet {
     if (this.store.pairing.failure === 'device_limit') {
       return this.st().pairFailDeviceLimitTag;
     }
-    return this.st().pairFailUnreachableTag;
+    if (this.store.pairing.failure === 'unreachable') {
+      return this.st().pairFailUnreachableTag;
+    }
+    return pairFailGenericTagText(this.strings.language);
   }
 
   private failureHeadline(): string {
     if (this.store.pairing.failure === 'confirmation_incomplete') {
-      return this.st().pairFailConfirmationTitle;
+      return pairFailConfirmationTitleText(this.strings.language);
     }
     if (this.store.pairing.errorMessage === 'code_not_found') {
       return this.st().pairFailCodeExpiredTitle;
