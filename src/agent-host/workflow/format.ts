@@ -43,26 +43,22 @@ import {
   type WorkflowProblem,
   type WorkflowStep,
 } from '@shared/workflow'
-import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
+import { translate, translateEnglish, type HostMessage } from '../i18n'
 
-// The words to translate for a problem, kept apart so its `message` stays English and plain data.
-const words = new WeakMap<WorkflowProblem, HostMessage>()
+type ProblemKey = NonNullable<WorkflowProblem['code']>
 
 export function fileProblem(
   at: string,
-  key: HostKey,
+  key: ProblemKey,
   params?: HostMessage['params'],
 ): WorkflowProblem {
   const text: HostMessage = params ? { key, params } : { key }
-  const problem = { at, message: translateEnglish(text) }
-  words.set(problem, text)
-  return problem
+  return { at, message: translateEnglish(text), code: key, ...(params ? { params } : {}) }
 }
 
 /** A problem's message in the user's language. */
 export function problemText(problem: WorkflowProblem): string {
-  const text = words.get(problem)
-  return text ? translate(text) : problem.message
+  return problem.code ? translate({ key: problem.code, params: problem.params }) : problem.message
 }
 
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
@@ -80,7 +76,7 @@ type Data = Record<string, unknown>
 /** Gathers problems while the reader goes on, so one file lists all of them at once. */
 class Problems {
   readonly list: WorkflowProblem[] = []
-  add(at: string, key: HostKey, params?: HostMessage['params']): void {
+  add(at: string, key: ProblemKey, params?: HostMessage['params']): void {
     if (this.list.length < 50) this.list.push(fileProblem(at, key, params))
   }
 }

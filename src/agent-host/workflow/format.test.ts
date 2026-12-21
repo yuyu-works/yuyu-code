@@ -255,6 +255,13 @@ steps:
     expect(read.workflow!.steps[0]!.outcomes[0]!.to).toEqual(['a', 'b'])
   })
 
+  it('keeps workflow problem codes and parameters across the wire', () => {
+    const read = parseWorkflow(workflow(STEPS.replace('to: review', 'to: nowhere')))
+    expect(JSON.parse(JSON.stringify(read.problems))).toContainEqual(
+      expect.objectContaining({ code: 'workflowFile.noStep', params: { id: 'nowhere' } }),
+    )
+  })
+
   it('names where each problem is', () => {
     expect(problemsOf(workflow(STEPS.replace('to: review', 'to: nowhere')))).toContain(
       'steps[0].outcomes[0].to: no step "nowhere"',
@@ -357,7 +364,12 @@ steps:
     expect(read.problems).toEqual([])
     const problems = toolProblems(read.workflow!, { mcp: new Set(['figma']), skills: new Set() })
     expect(problems).toEqual([
-      { at: 'steps[0].tools.skills[0]', message: 'no Skill "pdf" is installed in Yuyu Code' },
+      {
+        at: 'steps[0].tools.skills[0]',
+        code: 'workflowFile.noSkill',
+        params: { name: 'pdf' },
+        message: 'no Skill "pdf" is installed in Yuyu Code',
+      },
     ])
   })
 

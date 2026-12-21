@@ -5108,6 +5108,7 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
       timeout: 2_000,
     })
     const stoppedReq = (await manager.workOf(bot.id))[0]!
+    expect(stoppedReq).toMatchObject({ errorCode: 'bot_time_limit', errorParams: { minutes: 15 } })
     expect(stoppedReq.error).toMatch(/15-minute time limit/)
     expect(stoppedReq.workedMs).toBe(300)
     expect(sessions.stopped).toEqual([req.sessionId])

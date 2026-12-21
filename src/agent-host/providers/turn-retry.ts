@@ -56,7 +56,7 @@ export function retryDelay(attempt: number, random: () => number = Math.random):
 }
 
 /** Why a request goes out again, in the few words the turn's status has room for. */
-export function retryReason(error: RetriedError): string {
+export function retryMessage(error: RetriedError) {
   const { status, words } = told(error)
   const kind =
     /error sending request/i.test(words) || (status === undefined && words === 'unknown')
@@ -66,13 +66,22 @@ export function retryReason(error: RetriedError): string {
           )
         ? 'cut'
         : providerFailureOf(retriedErrorLine(error))
-  const reason =
+  const key =
     kind === 'offline' || kind === 'cut' || kind === 'rateLimited' || kind === 'server'
-      ? tYuyu(`turnRetry.${kind}`)
-      : words
-  return status === undefined || reason.includes(String(status))
-    ? reason
-    : `${reason} · HTTP ${status}`
+      ? (`turnRetry.${kind}` as const)
+      : undefined
+  const reason = key ? tYuyu(key) : words
+  return {
+    text:
+      status === undefined || reason.includes(String(status))
+        ? reason
+        : `${reason} · HTTP ${status}`,
+    ...(key ? { errorTemplate: { key }, httpStatus: status } : {}),
+  }
+}
+
+export function retryReason(error: RetriedError): string {
+  return retryMessage(error).text
 }
 
 /** The error of a turn that gives up since its provider asks for a longer wait than one is given. */

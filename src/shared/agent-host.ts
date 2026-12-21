@@ -1,3 +1,4 @@
+import type { ErrorTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -969,6 +970,7 @@ export interface AgentStatus {
   resets?: PlanResets
   resetsError?: ResetsError
   detail: string | null // install hint or error message
+  detailTemplate?: import('./message-templates').MessageTemplate
   // Why it cannot run while `state` is `not-installed`, `node-missing` or `node-outdated`; null
   // otherwise, and absent on older hosts, which say it in `detail` alone.
   reason?: HarnessReason | null
@@ -2746,7 +2748,7 @@ export interface HostContract {
    */
   'bots.channelTest': {
     params: { channelKey: string; botId?: string }
-    result: { ok: boolean; label?: string; error?: string; conflict?: boolean }
+    result: ErrorTemplate & { ok: boolean; label?: string; error?: string; conflict?: boolean }
   }
   /** Makes a 6-digit `/pair <code>` code for that Bot's own connection, or for a shared app. */
   'bots.channelPairStart': {
@@ -4546,6 +4548,14 @@ export interface HostContract {
 }
 
 export type HostMethod = keyof HostContract
+/** Market RPC callers may include locale alongside their normal parameters, even for empty requests. */
+export type HostRequestParams<M extends HostMethod> = M extends `market.${string}`
+  ? | HostParams<M>
+    | ((HostParams<M> extends void ? object : HostParams<M>) & {
+        locale: import('./locale').Locale
+      })
+  : HostParams<M>
+
 export type HostParams<M extends HostMethod> = HostContract[M]['params']
 export type HostResult<M extends HostMethod> = HostContract[M]['result']
 /** What a paired device's port gets: a method's `deviceResult` where it has one, else its result. */
@@ -5403,7 +5413,7 @@ export interface TaskLogResult {
 }
 
 export interface AgentsApi {
-  request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
+  request<M extends HostMethod>(method: M, params: HostRequestParams<M>): Promise<HostResult<M>>
   onEvent(listener: (event: HostEvent) => void): () => void
   /** Calls the listener with the current state, if there is one yet, and then on every change. */
   onConnection(listener: (state: PortConnectionState) => void): () => void

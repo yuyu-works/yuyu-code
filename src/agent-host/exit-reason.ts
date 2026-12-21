@@ -3,7 +3,8 @@
 import { redactLogText } from '@shared/log/process-log'
 import type { ExitInfo } from './agent-process'
 import { isDiskFullText } from './disk-full'
-import { t } from './i18n'
+import { template, type MessageTemplate } from '@shared/message-templates'
+import { translate } from './i18n'
 
 /** Max stderr lines inspected from the tail of the agent's stderr stream. */
 const TAIL_LINES = 60
@@ -160,6 +161,13 @@ export function formatExitReason(
   detail: AgentExitDetail,
   options: StderrSummaryOptions = {},
 ): string | undefined {
+  return exitReason(detail, options).text
+}
+
+export function exitReason(
+  detail: AgentExitDetail,
+  options: StderrSummaryOptions = {},
+): { text?: string; descriptionTemplate?: MessageTemplate } {
   const redact = options.redact ?? redactLogText
   const maxChars = options.maxChars ?? MAX_SUMMARY_CHARS
   const stderrInfo = detail.stderr ? extractStderrSummary(detail.stderr, options) : null
@@ -182,27 +190,26 @@ export function formatExitReason(
   )
 
   const info = detail.info ?? null
-  let exitLine = ''
+  let line
   if (info?.signal) {
-    exitLine = detailText
-      ? t('notice.stopped.signalWithDetail', { signal: info.signal, detail: detailText })
-      : t('notice.stopped.signal', { signal: info.signal })
+    line = detailText
+      ? template('notice.stopped.signalWithDetail', { signal: info.signal, detail: detailText })
+      : template('notice.stopped.signal', { signal: info.signal })
   } else if (info && info.code !== null) {
-    exitLine = detailText
-      ? t('notice.stopped.codeWithDetail', { code: String(info.code), detail: detailText })
-      : t('notice.stopped.code', { code: String(info.code) })
+    line = detailText
+      ? template('notice.stopped.codeWithDetail', { code: String(info.code), detail: detailText })
+      : template('notice.stopped.code', { code: String(info.code) })
   } else if (info?.closed) {
-    exitLine = detailText
-      ? t('notice.stopped.closedWithDetail', { detail: detailText })
-      : t('notice.stopped.closed')
-  } else if (detailText) {
-    exitLine = detailText
+    line = detailText
+      ? template('notice.stopped.closedWithDetail', { detail: detailText })
+      : template('notice.stopped.closed')
   }
-
+  const text = line ? translate(line) : detailText
   if (diskFull) {
-    return exitLine
-      ? t('notice.stopped.diskFullWithDetail', { detail: exitLine })
-      : t('notice.stopped.diskFull')
+    line = text
+      ? template('notice.stopped.diskFullWithDetail', { detail: text })
+      : template('notice.stopped.diskFull')
+    return { text: translate(line), descriptionTemplate: line }
   }
-  return exitLine || undefined
+  return { text: text || undefined, descriptionTemplate: line }
 }

@@ -1,6 +1,7 @@
 // The requests `codex app-server` sends for the user to answer, as Kettu's permission requests:
 // each option is a decision the request lists, under the option ids codex-acp used.
 
+import { template, type MessageTemplate } from '@shared/message-templates'
 import type {
   FormValues,
   PendingPermission,
@@ -67,16 +68,20 @@ function output(): MapperOutput {
 }
 
 function permissionsText(permissions: AdditionalPermissions | null | undefined): ToolContent[] {
+  const permissionLines: MessageTemplate[] = []
   const lines: string[] = []
+  if (permissions?.network?.enabled) permissionLines.push(template('codex.approval.network'))
   if (permissions?.network?.enabled) lines.push(t('codex.approval.network'))
   for (const file of permissions?.fileSystem?.read ?? []) {
+    permissionLines.push(template('codex.approval.read', { path: file }))
     lines.push(t('codex.approval.read', { path: file }))
   }
   for (const file of permissions?.fileSystem?.write ?? []) {
+    permissionLines.push(template('codex.approval.write', { path: file }))
     lines.push(t('codex.approval.write', { path: file }))
   }
   return lines.length > 0
-    ? [{ type: 'markdown', markdown: lines.map((l) => `- ${l}`).join('\n') }]
+    ? [{ type: 'markdown', permissionLines, markdown: lines.map((l) => `- ${l}`).join('\n') }]
     : []
 }
 
@@ -141,6 +146,7 @@ function commandOption(
     return {
       option: {
         id: 'accept_execpolicy_amendment',
+        ruleMeta: { label: template('codex.approval.allowPrefix', { command: words.join(' ') }) },
         name: t('codex.approval.allowPrefix', { command: words.join(' ') }),
         kind: 'allow_always',
       },
@@ -153,6 +159,11 @@ function commandOption(
     return {
       option: {
         id: `apply_network_policy_amendment:${index}`,
+        ruleMeta: {
+          label: template(allow ? 'codex.approval.allowHost' : 'codex.approval.denyHost', {
+            host: amendment.host,
+          }),
+        },
         name: t(allow ? 'codex.approval.allowHost' : 'codex.approval.denyHost', {
           host: amendment.host,
         }),

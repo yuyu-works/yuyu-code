@@ -1,6 +1,12 @@
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
+import {
+  template,
+  type NoticeTemplates,
+  type NotificationTemplates,
+  type MessageTemplate,
+} from '@shared/message-templates'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import {
   buildProviderEffortOption,
@@ -428,7 +434,7 @@ import {
   MAX_RETRY_WAIT_MS,
   MAX_TURN_RETRIES,
   retriedErrorLine,
-  retryReason,
+  retryMessage,
   waitTooLong,
 } from './providers/turn-retry'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
@@ -453,7 +459,7 @@ import {
   liveQuickOptions,
   permissionDiffCounts,
   replySummary,
-  requestText,
+  requestMessage,
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
 } from './attention'
@@ -590,14 +596,14 @@ import {
 } from './connection'
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
-import { formatExitReason, type AgentExitDetail } from './exit-reason'
+import { exitReason, type AgentExitDetail } from './exit-reason'
 import { answeredFields, checkedValues } from './elicitation'
 import { holdsNothing, mayBeEmpty } from './empty-sessions'
 import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, notFound } from './errors'
-import { currentLocale, listOf, t, tYuyu, type HostKey } from './i18n'
+import { currentLocale, listOf, t, tYuyu, translate, type HostMessage, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -1113,7 +1119,10 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-    meta?: { changedFiles?: number; soundScenario?: NotificationSoundScenario },
+    meta?: NotificationTemplates & {
+      changedFiles?: number
+      soundScenario?: NotificationSoundScenario
+    },
   ): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
@@ -2383,12 +2392,12 @@ const ROUTINE_ATTENTION = {
   run: 'attention.routineRun',
 } as const satisfies Record<RoutineAction, HostKey>
 
-const BOT_ATTENTION: Record<BotChangeAction, HostKey> = {
+const BOT_ATTENTION = {
   create: 'attention.botCreate',
   update: 'attention.botUpdate',
   delete: 'attention.botDelete',
   role_edit: 'attention.botRoleEdit',
-}
+} as const satisfies Record<BotChangeAction, HostKey>
 
 /** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */
 interface BotTargetWait {
@@ -3777,6 +3786,23 @@ export class SessionManager {
     if (this.promptPrefixSweepPending) {
       await this.sweepPromptPrefixes()
     }
+  }
+
+  private permissionAttention(
+    sessionId: string,
+    kind: 'permission',
+    title: string,
+    body: (MessageTemplate & HostMessage) | string,
+    request: AttentionRequest,
+    facts?: RequestFacts,
+  ): void {
+    if (typeof body === 'string') {
+      this.deps.events.attention(sessionId, kind, title, body, request, facts)
+      return
+    }
+    this.deps.events.attention(sessionId, kind, title, translate(body), request, facts, {
+      bodyTemplate: body,
+    })
   }
 
   // Lookups.
@@ -6554,11 +6580,11 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.browserOrigin', { site: originLabel(origin) }),
+      template('attention.browserOrigin', { site: originLabel(origin) }),
       { id: entry.id },
     )
   }
@@ -6637,11 +6663,11 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.deviceAccess', { device: deviceName }),
+      template('attention.deviceAccess', { device: deviceName }),
       { id: entry.id },
     )
     return new Promise((resolve) => {
@@ -6696,22 +6722,22 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
       target.surface === 'browser'
         ? ask.browserUpload
-          ? t('attention.browserUploadAccess', {
+          ? template('attention.browserUploadAccess', {
               site: target.name,
               count: ask.browserUpload.files.length,
             })
           : ask.browserTarget
-            ? t('attention.browserTargetAccess', { target: target.name })
-            : t('attention.tabAccess', { tab: target.name })
+            ? template('attention.browserTargetAccess', { target: target.name })
+            : template('attention.tabAccess', { tab: target.name })
         : ask.rename !== undefined
-          ? t('attention.terminalRename', { terminal: target.name, name: ask.rename })
-          : t('attention.terminalAccess', { terminal: target.name }),
+          ? template('attention.terminalRename', { terminal: target.name, name: ask.rename })
+          : template('attention.terminalAccess', { terminal: target.name }),
       { id: entry.id },
     )
     return new Promise((resolve) => {
@@ -6897,11 +6923,11 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t(ask.action === 'unlist' ? 'attention.marketUnlist' : 'attention.marketPublish', {
+      template(ask.action === 'unlist' ? 'attention.marketUnlist' : 'attention.marketPublish', {
         name: ask.item.name,
       }),
       { id: entry.id },
@@ -7048,11 +7074,11 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.settingsChange', { count: ask.items.length }),
+      template('attention.settingsChange', { count: ask.items.length }),
       { id: entry.id },
     )
     const answer = new Promise<SettingsAnswer>((resolve) => {
@@ -7425,11 +7451,11 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.genui', { title }),
+      template('attention.genui', { title }),
       { id: entryId },
     )
     return new Promise<GenUiAnswer>((resolve) => {
@@ -7550,11 +7576,11 @@ export class SessionManager {
       this.syncWaitingDecisionsRecord(live)
       this.touch(live.id)
       this.updateBadge()
-      this.deps.events.attention(
+      this.permissionAttention(
         live.id,
         'permission',
         this.titleOf(live),
-        t('attention.decision', { title: entry.title }),
+        template('attention.decision', { title: entry.title }),
         { id: entry.id },
       )
     }
@@ -7637,11 +7663,11 @@ export class SessionManager {
       this.stopWaiting(live)
       this.touch(live.id)
       this.updateBadge()
-      this.deps.events.attention(
+      this.permissionAttention(
         live.id,
         'permission',
         this.titleOf(live),
-        t('attention.decision', { title: nextTitle }),
+        template('attention.decision', { title: nextTitle }),
         { id: entryId },
       )
     }
@@ -8209,11 +8235,11 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.decision', { title }),
+      template('attention.decision', { title }),
       { id: entryId },
     )
     return new Promise<DecisionWaitOutcome>((resolve) => {
@@ -8408,14 +8434,14 @@ export class SessionManager {
     this.updateBadge()
     const titles = [...new Set(ask.items.map((item) => item.title))]
     const body = ask.server
-      ? t('attention.mcpAdd', { name: ask.server.title })
-      : t(ask.items.every((item) => item.to) ? 'attention.mcpOn' : 'attention.mcpOff', {
+      ? template('attention.mcpAdd', { name: ask.server.title })
+      : template(ask.items.every((item) => item.to) ? 'attention.mcpOn' : 'attention.mcpOff', {
           name: listOf(titles),
         })
     if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-      this.deps.routine?.current?.waiting(live.id, true, body)
+      this.deps.routine?.current?.waiting(live.id, true, translate(body))
     } else {
-      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+      this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     }
     const answer = new Promise<McpAnswer>((resolve) => {
       const timer = setTimeout(
@@ -8574,12 +8600,12 @@ export class SessionManager {
     this.updateBadge()
     const titles = [...new Set(ask.items.map((item) => item.title))]
     const body = ask.install
-      ? t('attention.extensionInstall', { name: ask.install.title })
-      : t('attention.extensionSwitch', { name: listOf(titles) })
+      ? template('attention.extensionInstall', { name: ask.install.title })
+      : template('attention.extensionSwitch', { name: listOf(titles) })
     if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-      this.deps.routine?.current?.waiting(live.id, true, body)
+      this.deps.routine?.current?.waiting(live.id, true, translate(body))
     } else {
-      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+      this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     }
     const answer = new Promise<ExtensionAnswer>((resolve) => {
       const timer = setTimeout(
@@ -8792,11 +8818,11 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    const body = t(ROUTINE_ATTENTION[ask.action], { name: ask.routine.name })
+    const body = template(ROUTINE_ATTENTION[ask.action], { name: ask.routine.name })
     if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-      this.deps.routine?.current?.waiting(live.id, true, body)
+      this.deps.routine?.current?.waiting(live.id, true, translate(body))
     } else {
-      this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+      this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     }
     const answer = new Promise<RoutineAnswer>((resolve) => {
       const timer = setTimeout(
@@ -8918,8 +8944,8 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    const body = t(BOT_ATTENTION[ask.action], { name: ask.bot.name })
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const body = template(BOT_ATTENTION[ask.action], { name: ask.bot.name })
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     const answer = new Promise<BotAnswer>((resolve) => {
       const timer = setTimeout(
         () => this.settleBot(sessionId, entry.id, { decision: 'expired' }),
@@ -9390,8 +9416,8 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    const body = t('attention.botTargetAccess', { bot: ask.botName, host: ask.hostName })
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const body = template('attention.botTargetAccess', { bot: ask.botName, host: ask.hostName })
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     return { entryId: entry.id, answer }
   }
 
@@ -9679,8 +9705,8 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    const body = t('attention.botSshAccess', { bot: draft.botName, server: draft.alias })
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const body = template('attention.botSshAccess', { bot: draft.botName, server: draft.alias })
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     const answer = new Promise<BotSshAnswer>((resolve) => {
       const timer = setTimeout(
         () => this.settleBotSshAccess(sessionId, entry.id, { decision: 'expired' }),
@@ -9779,8 +9805,8 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    const body = t('attention.sshAccess', { count: draft.targets.length })
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+    const body = template('attention.sshAccess', { count: draft.targets.length })
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     const waitKey = this.sshWaitKey(sessionId, entry.id)
     const answer = new Promise<SshAccessAnswer>((resolve) => {
       const timer = setTimeout(
@@ -9909,9 +9935,9 @@ export class SessionManager {
     this.updateBadge()
     // Keep lock-screen push body redacted (counts + tier only, never the raw command).
     const body = draft.hasProduction
-      ? t('attention.sshExecProd', { count: draft.targets.length })
-      : t('attention.sshExec', { count: draft.targets.length })
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
+      ? template('attention.sshExecProd', { count: draft.targets.length })
+      : template('attention.sshExec', { count: draft.targets.length })
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entry.id })
     const waitKey = this.sshWaitKey(sessionId, entry.id)
     const answer = new Promise<SshExecAnswer>((resolve) => {
       const timer = setTimeout(
@@ -10029,8 +10055,8 @@ export class SessionManager {
     }
     this.touch(live.id)
     this.updateBadge()
-    const body = t('attention.sshCanary')
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, { id: entryId })
+    const body = template('attention.sshCanary')
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, { id: entryId })
     const waitKey = this.sshWaitKey(sessionId, entryId)
     return new Promise<SshRolloutAnswer>((resolve) => {
       const timer = setTimeout(
@@ -10540,6 +10566,7 @@ export class SessionManager {
           id: this.nextId(live),
           severity: 'error',
           cause: 'turn_failed',
+          titleTemplate: template('notice.turnFailed'),
           title: t('notice.turnFailed'),
           description: mapped.message,
           after: agentEntryBefore(live.thread),
@@ -10630,7 +10657,7 @@ export class SessionManager {
   /** Appends a visible notice entry to a Bot main session thread, reviving closed threads without starting an agent. */
   async addBotNotice(
     sessionId: string,
-    notice: {
+    notice: NoticeTemplates & {
       severity: 'info' | 'warning' | 'error'
       title: string
       description?: string
@@ -10655,6 +10682,8 @@ export class SessionManager {
           id: this.nextId(live),
           severity: notice.severity,
           title: notice.title,
+          titleTemplate: notice.titleTemplate,
+          descriptionTemplate: notice.descriptionTemplate,
           ...(notice.description ? { description: notice.description } : {}),
           ...(notice.cause ? { cause: notice.cause } : {}),
           after: agentEntryBefore(live.thread),
@@ -11509,7 +11538,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.botWork.deleteRunning'))
     }
     if (!this.isArchived(record)) {
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
   }
 
@@ -11579,7 +11608,7 @@ export class SessionManager {
   /** 拒绝用户对 `bot_private` 态的 Bot 所属工作会话执行写操作；`project` 态允许用户直接协作。 */
   assertUserWritable(sessionId: string): void {
     if (this.isBotWorkReadOnly(sessionId)) {
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
   }
 
@@ -11592,11 +11621,11 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     if (record.origin !== 'bot_work') return
     if (this.deps.botWorkSuperseded?.(sessionId)) {
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
     if (!switching && !this.isBotWorkReadOnly(sessionId)) return
     if (this.isArchived(record) || (switching && record.lastTurn?.reason === 'cancelled')) {
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
     const retryStopped =
       switching && (record.lastTurn?.reason === 'failed' || record.lastTurn?.reason === 'limit')
@@ -11610,7 +11639,7 @@ export class SessionManager {
         status === 'starting' ||
         status === 'awaiting_permission'
       ) {
-        throw new HostError('restricted', t('session.botWork.readOnly'))
+        throw restrictedSession('session.botWork.readOnly')
       }
       const retryable =
         status === 'failed' ||
@@ -11619,7 +11648,7 @@ export class SessionManager {
           (retryableTurn(live.thread, retryStopped) !== null ||
             trailingRetryableNotice(live.thread, retryStopped) !== null))
       if (!retryable) {
-        throw new HostError('restricted', t('session.botWork.readOnly'))
+        throw restrictedSession('session.botWork.readOnly')
       }
       return
     }
@@ -11636,10 +11665,10 @@ export class SessionManager {
       ) {
         return
       }
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
     if (record.lastTurn?.reason !== 'failed' && record.lastTurn?.reason !== 'limit') {
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
   }
 
@@ -11660,7 +11689,7 @@ export class SessionManager {
     }
     if (record.origin !== 'bot_work') return
     if (record.parentId !== null) {
-      throw new HostError('restricted', t('session.botWork.readOnly'))
+      throw restrictedSession('session.botWork.readOnly')
     }
     if (this.isWorkSessionActive(sessionId) || this.deps.botWorkHasActiveRequest?.(sessionId)) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
@@ -12011,7 +12040,7 @@ export class SessionManager {
       permission.questions && permission.questions.length > 0 && permission.questions[0]!.question
         ? permission.questions[0]!.question
         : displayToolTitle(draft.toolTitle, currentLocale()) || draft.workSessionTitle
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, {
+    this.permissionAttention(live.id, 'permission', this.titleOf(live), body, {
       id: requestId,
       ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
       ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
@@ -12293,13 +12322,13 @@ export class SessionManager {
       this.update(live, { status: 'awaiting_permission' })
     this.touch(live.id)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
       step.target === null
-        ? t('attention.controlAsk.nowhere')
-        : t(`attention.controlAsk.${step.step}`, { target: step.target }),
+        ? template('attention.controlAsk.nowhere')
+        : template(`attention.controlAsk.${step.step}`, { target: step.target }),
       { id: entry.id },
     )
   }
@@ -12474,11 +12503,11 @@ export class SessionManager {
       })
       return
     }
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.computerApp', { app: app.name }),
+      template('attention.computerApp', { app: app.name }),
       { id: entry.id },
     )
   }
@@ -12520,11 +12549,11 @@ export class SessionManager {
     this.persist(mainLive)
     if (this.live.has(workSessionId)) this.touch(workSessionId)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       mainLive.id,
       'permission',
       this.titleOf(mainLive),
-      t('attention.computerApp', { app: app.name }),
+      template('attention.computerApp', { app: app.name }),
       { id: entry.id },
     )
     return entry.id
@@ -12634,11 +12663,11 @@ export class SessionManager {
       })
       return
     }
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      t('attention.computerSetup'),
+      template('attention.computerSetup'),
       { id: entry.id },
     )
   }
@@ -12682,11 +12711,11 @@ export class SessionManager {
     this.persist(mainLive)
     if (this.live.has(workSessionId)) this.touch(workSessionId)
     this.updateBadge()
-    this.deps.events.attention(
+    this.permissionAttention(
       mainLive.id,
       'permission',
       this.titleOf(mainLive),
-      t('attention.computerSetup'),
+      template('attention.computerSetup'),
       { id: entry.id },
     )
     return entry.id
@@ -12777,11 +12806,13 @@ export class SessionManager {
     this.touch(live.id)
     this.updateBadge()
     const firstFile = info.paths[0] ? path.basename(info.paths[0]) : ''
-    this.deps.events.attention(
+    this.permissionAttention(
       live.id,
       'permission',
       this.titleOf(live),
-      firstFile ? t('attention.fileAccessFile', { file: firstFile }) : t('attention.fileAccess'),
+      firstFile
+        ? template('attention.fileAccessFile', { file: firstFile })
+        : template('attention.fileAccess'),
       { id: entry.id },
     )
     return entry.id
@@ -13080,7 +13111,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
+          titleTemplate: template('notice.computerStopped.title'),
           title: t('notice.computerStopped.title'),
+          descriptionTemplate: template('notice.computerStopped.description'),
           description: t('notice.computerStopped.description'),
           after: agentEntryBefore(live.thread),
         },
@@ -13725,6 +13758,8 @@ export class SessionManager {
             severity: 'error',
             title,
             description,
+            titleTemplate: template('notice.diskFull.title'),
+            descriptionTemplate: template('notice.diskFull.description'),
             after: agentEntryBefore(live.thread),
           },
         },
@@ -13739,7 +13774,15 @@ export class SessionManager {
     if (notified.length > 0) {
       this.diskFullAttentionAt = now
       const primary = notified[0]!
-      this.deps.events.attention(primary.id, 'error', this.titleOf(primary), title)
+      this.deps.events.attention(
+        primary.id,
+        'error',
+        this.titleOf(primary),
+        title,
+        undefined,
+        undefined,
+        { bodyTemplate: template('notice.diskFull.title') },
+      )
       return
     }
     // Even if every session is currently closed (e.g. just dropped after an agent crash), still
@@ -13750,7 +13793,9 @@ export class SessionManager {
         this.diskFullAttentionAt = now
         const label =
           fallback.customTitle ?? fallback.title ?? this.deps.agents.name(fallback.agentId)
-        this.deps.events.attention(fallback.id, 'error', label, title)
+        this.deps.events.attention(fallback.id, 'error', label, title, undefined, undefined, {
+          bodyTemplate: template('notice.diskFull.title'),
+        })
       }
     }
   }
@@ -20879,7 +20924,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
+          titleTemplate: template('notice.closedBeforeSent.title'),
           title: t('notice.closedBeforeSent.title'),
+          descriptionTemplate: template('notice.closedBeforeSent.description'),
           description: t('notice.closedBeforeSent.description'),
           after: agentEntryBefore(live.thread),
         },
@@ -20913,6 +20960,9 @@ export class SessionManager {
           kind: 'notice',
           id,
           severity: 'error',
+          titleTemplate: template('notice.signInNeeded', {
+            agent: this.deps.agents.name(live.record.agentId),
+          }),
           title: t('notice.signInNeeded', { agent: this.deps.agents.name(live.record.agentId) }),
           description: error.message,
           after: agentEntryBefore(live.thread),
@@ -21967,7 +22017,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
+          titleTemplate: template('notice.fullAccessNotCarried.title'),
           title: t('notice.fullAccessNotCarried.title'),
+          descriptionTemplate: template('notice.fullAccessNotCarried.description', { mode: name }),
           description: t('notice.fullAccessNotCarried.description', { mode: name }),
           after: agentEntryBefore(live.thread),
         },
@@ -22468,7 +22520,11 @@ export class SessionManager {
               kind: 'notice',
               id: this.nextId(live),
               severity: 'info',
+              titleTemplate: template('notice.historyUnavailable.title'),
               title: t('notice.historyUnavailable.title'),
+              descriptionTemplate: template('notice.historyUnavailable.description', {
+                agent: this.deps.agents.name(live.record.agentId),
+              }),
               description: t('notice.historyUnavailable.description', {
                 agent: this.deps.agents.name(live.record.agentId),
               }),
@@ -23310,7 +23366,10 @@ export class SessionManager {
             {
               op: 'entry.update',
               id: cutNoticeId,
-              changes: { description: notice.description },
+              changes: {
+                description: notice.description,
+                descriptionTemplate: notice.descriptionTemplate,
+              },
             },
           ])
           this.checkpoint(live, { final: true })
@@ -23362,6 +23421,11 @@ export class SessionManager {
             'error',
             this.titleOf(live),
             notice.description ?? notice.title,
+            undefined,
+            undefined,
+            {
+              bodyTemplate: notice.description ? notice.descriptionTemplate : notice.titleTemplate,
+            },
           )
         }
       }
@@ -23603,8 +23667,10 @@ export class SessionManager {
     const agent = this.deps.agents.name(live.record.agentId)
     const changes = {
       severity: 'info' as const,
+      titleTemplate: template('notice.signedIn.title', { agent }),
       title: t('notice.signedIn.title', { agent }),
       // A description is replaced rather than dropped, since a patch sent as JSON drops undefined.
+      descriptionTemplate: template('notice.signedIn.description'),
       description: t('notice.signedIn.description'),
     }
     this.emit(
@@ -28036,7 +28102,11 @@ export class SessionManager {
                 kind: 'notice',
                 id: this.nextId(live),
                 severity: 'error',
+                titleTemplate: template('notice.pendingModelSwitchFailed.title'),
                 title: t('notice.pendingModelSwitchFailed.title'),
+                descriptionTemplate: template('notice.pendingModelSwitchFailed.description', {
+                  detail: failureDetail,
+                }),
                 description: t('notice.pendingModelSwitchFailed.description', {
                   detail: failureDetail,
                 }),
@@ -28637,10 +28707,10 @@ export class SessionManager {
     return null
   }
 
-  private conversionFailureTitle(failure: { stage: string | null }): string {
-    if (failure.stage === 'download') return t('notice.protocolBridgeDownloadFailed')
-    if (failure.stage === 'upstream') return t('notice.protocolBridgeUpstreamFailed')
-    return t('notice.protocolConversionFailed')
+  private conversionFailureTitle(failure: { stage: string | null }) {
+    if (failure.stage === 'download') return 'notice.protocolBridgeDownloadFailed' as const
+    if (failure.stage === 'upstream') return 'notice.protocolBridgeUpstreamFailed' as const
+    return 'notice.protocolConversionFailed' as const
   }
 
   private formatConversionFailureDescription(failure: {
@@ -31782,7 +31852,9 @@ export class SessionManager {
           kind: 'notice',
           id: noticeId,
           severity: 'info',
+          titleTemplate: template('notice.forkCarried.title'),
           title: t('notice.forkCarried.title'),
+          descriptionTemplate: template('notice.forkCarried.description'),
           description: t('notice.forkCarried.description'),
           after: agentEntryBefore(live.thread),
         },
@@ -32166,9 +32238,10 @@ export class SessionManager {
         ? effect.maxAttempts
         : undefined
     // yuyu: over a provider, the reason is put in words.
-    const retryError = live.record.provider
-      ? retryReason({ message: effect.error ?? '', status: effect.status })
-      : effect.error
+    const retry = live.record.provider
+      ? retryMessage({ message: effect.error ?? '', status: effect.status })
+      : undefined
+    const retryError = retry?.text ?? effect.error
     const cleanedError = retryError ? sanitizeModelRetryError(retryError) : ''
     const nextRetryAt =
       effect.nextRetryAt !== undefined &&
@@ -32180,7 +32253,13 @@ export class SessionManager {
       since: prev?.since ?? turn.lastActivityAt,
       attempt,
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-      ...(cleanedError ? { error: cleanedError } : {}),
+      ...(cleanedError
+        ? {
+            error: cleanedError,
+            errorTemplate: retry?.errorTemplate,
+            httpStatus: retry?.httpStatus,
+          }
+        : {}),
       ...(nextRetryAt !== undefined ? { nextRetryAt } : {}),
     }
     this.disarmModelWait(turn)
@@ -33130,7 +33209,15 @@ export class SessionManager {
         }) || this.reportStep(live, turn, false, overflowTitle)
       this.resolveAutoFixTurn(live.id, { ok: false, error: overflowTitle })
       if (!routineTurn) {
-        this.deps.events.attention(live.id, 'error', this.titleOf(live), overflowTitle)
+        this.deps.events.attention(
+          live.id,
+          'error',
+          this.titleOf(live),
+          overflowTitle,
+          undefined,
+          undefined,
+          { bodyTemplate: template('notice.contextOverflow.title') },
+        )
       }
       this.checkpoint(live)
       return
@@ -33374,7 +33461,17 @@ export class SessionManager {
       changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
       undefined,
       undefined,
-      attentionMeta,
+      {
+        ...attentionMeta,
+        ...(stopReason === 'end_turn'
+          ? { titleTemplate: template('attention.done', { title: this.titleOf(live) }) }
+          : {}),
+        ...(changed > 0
+          ? { bodyTemplate: template('attention.withChanges', { text, count: changed }) }
+          : reply == null
+            ? { bodyTemplate: template(`attention.turnEnd.${stopReason}`) }
+            : {}),
+      },
     )
   }
 
@@ -34103,7 +34200,11 @@ export class SessionManager {
             kind: 'notice',
             id: this.nextId(live),
             severity: 'warning',
+            titleTemplate: template('notice.continueColdCachePaused.title'),
             title: t('notice.continueColdCachePaused.title'),
+            descriptionTemplate: template('notice.continueColdCachePaused.description', {
+              tokens: contextK,
+            }),
             description: t('notice.continueColdCachePaused.description', { tokens: contextK }),
             after: agentEntryBefore(live.thread),
           },
@@ -35029,7 +35130,9 @@ export class SessionManager {
             id: existingNoticeId,
             changes: {
               severity: 'info',
+              titleTemplate: template('notice.contextOverflow.title'),
               title: t('notice.contextOverflow.title'),
+              descriptionTemplate: template('notice.contextOverflow.compacting'),
               description: t('notice.contextOverflow.compacting'),
             },
           },
@@ -35055,7 +35158,7 @@ export class SessionManager {
       : null
     const failureText =
       conversionFailure && conversionDescription
-        ? `${this.conversionFailureTitle(conversionFailure)}: ${conversionDescription}`
+        ? `${t(this.conversionFailureTitle(conversionFailure))}: ${conversionDescription}`
         : cutNotice
           ? cutNotice.description
             ? `${cutNotice.title}: ${cutNotice.description}`
@@ -35152,15 +35255,30 @@ export class SessionManager {
       live.record.provider && refusal !== null && !closed && !contextOverflow
         ? (this.deps.agentProviders?.turnFailureNotice(live.record.provider, refusal) ?? null)
         : null
+    const providerTemplates: NoticeTemplates = providerFailure
+      ? {
+          failureKind: providerFailure.failureKind,
+          titleTemplate: providerFailure.titleTemplate,
+          descriptionTemplate: providerFailure.descriptionTemplate,
+          routeTemplate: providerFailure.routeTemplate,
+          link: providerFailure.link,
+          detail: providerFailure.detail,
+        }
+      : {}
     const noticeDetails = conversionFailure
       ? {
-          title: providerFailure?.title ?? this.conversionFailureTitle(conversionFailure),
+          titleTemplate: template(this.conversionFailureTitle(conversionFailure)),
+          ...providerTemplates,
+          title: providerFailure?.title ?? t(this.conversionFailureTitle(conversionFailure)),
           description:
             providerFailure?.description ?? conversionDescription ?? conversionFailure.detail,
           cause: 'protocol_conversion_failed' as const,
         }
       : authRequired
         ? {
+            titleTemplate: template('notice.signInNeeded', {
+              agent: agentName,
+            }),
             title: t('notice.signInNeeded', {
               agent: agentName,
             }),
@@ -35172,7 +35290,11 @@ export class SessionManager {
             ? {
                 ...outOfCreditNotice(agentName, live.thread.session.config, mapped.message),
                 ...(providerFailure
-                  ? { title: providerFailure.title, description: providerFailure.description }
+                  ? {
+                      ...providerTemplates,
+                      title: providerFailure.title,
+                      description: providerFailure.description,
+                    }
                   : {}),
               }
             : contextOverflow
@@ -35188,11 +35310,15 @@ export class SessionManager {
                 })
               : error instanceof BotReportStallError
                 ? {
+                    titleTemplate: template('notice.botReportStalled.title', { agent: agentName }),
+                    descriptionTemplate: template('notice.botReportStalled.description'),
                     title: error.noticeTitle,
                     description: error.noticeDescription,
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
                 : {
+                    titleTemplate: template('notice.turnFailed'),
+                    ...providerTemplates,
                     title: providerFailure?.title ?? t('notice.turnFailed'),
                     description: providerFailure?.description ?? mapped.message,
                     // A turn of a message has Retry, which sends it again; the agent's own has none.
@@ -35217,6 +35343,7 @@ export class SessionManager {
       // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
       const nextDescription = noticeDetails.description ?? ''
       if (
+        reusedErrorNotice.titleTemplate?.key !== noticeDetails.titleTemplate?.key ||
         reusedErrorNotice.title !== noticeDetails.title ||
         (reusedErrorNotice.description ?? '') !== nextDescription
       ) {
@@ -35226,7 +35353,8 @@ export class SessionManager {
             id: reusedErrorNotice.id,
             changes: {
               severity: 'error',
-              title: noticeDetails.title,
+              ...noticeDetails,
+              cause: reusedErrorNotice.cause,
               ...(noticeDetails.description !== undefined
                 ? { description: noticeDetails.description }
                 : {}),
@@ -35349,6 +35477,15 @@ export class SessionManager {
         'error',
         this.titleOf(live),
         cutNotice?.description ?? cutNotice?.title ?? mapped.message,
+        undefined,
+        undefined,
+        cutNotice
+          ? {
+              bodyTemplate: cutNotice.description
+                ? cutNotice.descriptionTemplate
+                : cutNotice.titleTemplate,
+            }
+          : undefined,
       )
     }
     this.maybeEmitAutoTurnFailedInbox(live, turn, {
@@ -35397,7 +35534,8 @@ export class SessionManager {
       // without disturbing directly connected sessions or locking agent sign-in.
       const now = this.now()
       const description = this.formatConversionFailureDescription(conversionFailure)
-      const title = this.conversionFailureTitle(conversionFailure)
+      const titleKey = this.conversionFailureTitle(conversionFailure)
+      const title = t(titleKey)
       this.finishTurn(live, turn, null)
       live.failure = null
       live.record.lastTurn = this.failedTurn(live, `${title}: ${description}`, now, {
@@ -35411,6 +35549,7 @@ export class SessionManager {
             id: this.nextId(live),
             severity: 'error',
             title,
+            titleTemplate: template(titleKey),
             description,
             cause: 'protocol_conversion_failed',
             after: agentEntryBefore(live.thread),
@@ -36533,8 +36672,14 @@ export class SessionManager {
             kind: 'notice',
             id: this.nextId(live),
             severity: 'warning',
+            titleTemplate: template('notice.cancelUnconfirmed.title', {
+              agent: this.deps.agents.name(live.record.agentId),
+            }),
             title: t('notice.cancelUnconfirmed.title', {
               agent: this.deps.agents.name(live.record.agentId),
+            }),
+            descriptionTemplate: template('notice.cancelUnconfirmed.description', {
+              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
             }),
             description: t('notice.cancelUnconfirmed.description', {
               seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
@@ -39313,8 +39458,8 @@ export class SessionManager {
         const body =
           request.questions && request.questions.length > 0 && request.questions[0]!.question
             ? request.questions[0]!.question
-            : requestText(tool, workDir(live.record))
-        this.deps.events.attention(
+            : requestMessage(tool, workDir(live.record))
+        this.permissionAttention(
           live.id,
           'permission',
           this.titleOf(live),
@@ -42396,7 +42541,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
+          titleTemplate: template('notice.notArchivedByAgent.title', { agent: byAgent }),
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
+          descriptionTemplate: template('notice.notArchivedByAgent.description', { work }),
           description: t('notice.notArchivedByAgent.description', { work }),
           after: agentEntryBefore(live.thread),
         },
@@ -42414,7 +42561,9 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
+          titleTemplate: template('notice.notArchivedByAgent.title', { agent: byAgent }),
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
+          descriptionTemplate: template('notice.notArchivedByAgent.disabledDescription'),
           description: t('notice.notArchivedByAgent.disabledDescription'),
           after: agentEntryBefore(live.thread),
         },
@@ -42433,6 +42582,7 @@ export class SessionManager {
           kind: 'notice',
           id: this.nextId(live),
           severity: 'info',
+          titleTemplate: template('notice.archivedByAgent', { agent: byAgent }),
           title: t('notice.archivedByAgent', { agent: byAgent }),
           after: agentEntryBefore(live.thread),
         },
@@ -42766,7 +42916,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.archived'))
     }
     if (this.isProjectArchived(parent)) {
-      throw new HostError('restricted', t('session.projectArchived'))
+      throw restrictedSession('session.projectArchived')
     }
     return parent
   }
@@ -42891,7 +43041,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.archived'))
     }
     if (reason === 'project_archived') {
-      throw new HostError('restricted', t('session.projectArchived'))
+      throw restrictedSession('session.projectArchived')
     }
 
     const targetStatus = agentStatuses.find((status) => status.id === params.agentId)
@@ -43506,16 +43656,16 @@ export class SessionManager {
   ): Promise<ToolDelivery> {
     const targetRecord = this.recordOf(sessionId)
     if (this.isProjectArchived(targetRecord)) {
-      throw new HostError('restricted', t('session.projectArchived'))
+      throw restrictedSession('session.projectArchived')
     }
     if (targetRecord.worktree?.removed === 'branch') {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const content: UserContent[] = [{ type: 'text', text }]
     await this.unarchive(sessionId)
     const live = await this.revive(sessionId)
     if (live.record.worktree?.removed === 'branch') {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const effectiveFrom =
       from ??
@@ -43684,11 +43834,11 @@ export class SessionManager {
       throw new HostError('restricted', 'A Bot cannot write into an archived session.')
     }
     if (record.worktree?.removed === 'branch') {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const live = await this.revive(sessionId)
     if (live.record.worktree?.removed === 'branch') {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
@@ -44740,7 +44890,9 @@ export class SessionManager {
             kind: 'notice',
             id: this.nextId(live),
             severity: 'info',
+            titleTemplate: template('notice.reportsPaused.title'),
             title: t('notice.reportsPaused.title'),
+            descriptionTemplate: template('notice.reportsPaused.description', { count: sent }),
             description: t('notice.reportsPaused.description', { count: sent }),
             cause: 'reports_paused',
             after: agentEntryBefore(live.thread),
@@ -44798,11 +44950,11 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     if (this.isArchived(record)) throw new HostError('restricted', t('session.archived'))
     if (this.isProjectArchived(record)) {
-      throw new HostError('restricted', t('session.projectArchived'))
+      throw restrictedSession('session.projectArchived')
     }
     if (record.worktree?.removed === 'branch') {
       if (options?.allowRecoverGoneWorktree !== true || isWorktreeUnreadable(record.worktree)) {
-        throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+        throw restrictedSession('session.worktreeGone')
       }
     }
   }
@@ -44885,7 +45037,7 @@ export class SessionManager {
         const fresh = await this.recoverGoneWorktree(live, options.hintText)
         return fresh.cwd ?? fresh.path
       }
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const targetCwd = worktree.cwd ?? worktree.path
     const key = pathKey(worktree.path, this.deps.platform)
@@ -44912,7 +45064,7 @@ export class SessionManager {
           const fresh = await this.recoverGoneWorktree(live, options.hintText)
           return fresh.cwd ?? fresh.path
         }
-        throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+        throw restrictedSession('session.worktreeGone')
       }
       throw error
     }
@@ -44931,11 +45083,11 @@ export class SessionManager {
     const { record } = live
     const previous = record.worktree
     if (!previous || isWorktreeUnreadable(previous)) {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const manager = this.deps.worktrees
     if (!manager) {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+      throw restrictedSession('session.worktreeGone')
     }
     const text =
       (hintText && hintText.trim() !== '' ? hintText : null) ??
@@ -47632,7 +47784,7 @@ export class SessionManager {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
     if (!isRecoverableInterruptedOrigin(record.origin)) {
-      throw new HostError('restricted', t('session.subagent.noPrompt'))
+      throw restrictedSession('session.subagent.noPrompt')
     }
     this.refuseIfCannotSend(sessionId)
     if (!record.interrupted || this.resumingInterrupted.has(sessionId)) {
@@ -48744,13 +48896,28 @@ function formatSessionError(
   return message || detail || null
 }
 
+function restrictedSession(
+  reason:
+    | 'session.projectArchived'
+    | 'session.worktreeGone'
+    | 'session.botWork.readOnly'
+    | 'session.subagent.noPrompt',
+): HostError {
+  return new HostError(
+    'restricted',
+    t(reason),
+    reason === 'session.worktreeGone' ? { reason, worktreeGone: true } : { reason },
+  )
+}
+
 function busyError(status: SessionStatus, detail?: string | null): HostError {
   const base = t('session.busy', { status: t(`session.status.${status}`) })
   const trimmed = detail?.trim()
+  const data = { status, reason: 'session.busy', params: { status } }
   if (trimmed) {
-    return new HostError('busy', `${base}: ${trimmed}`, { status, error: trimmed })
+    return new HostError('busy', `${base}: ${trimmed}`, { ...data, error: trimmed })
   }
-  return new HostError('busy', base, { status })
+  return new HostError('busy', base, data)
 }
 
 function isAccountOrModelRefusal(message: string): boolean {
@@ -48773,7 +48940,7 @@ function outOfCreditNotice(
   agent: string,
   config: readonly ConfigOption[],
   message: string,
-): {
+): NoticeTemplates & {
   severity: 'warning'
   title: string
   description: string
@@ -48785,6 +48952,9 @@ function outOfCreditNotice(
   const name = model && (option?.choices?.find((c) => c.value === model)?.name ?? model)
   return {
     severity: 'warning',
+    titleTemplate: name
+      ? template('notice.outOfCredit.title', { model: name.slice(name.lastIndexOf('/') + 1) })
+      : template('notice.outOfCredit.titleNoModel', { agent }),
     title: name
       ? t('notice.outOfCredit.title', { model: name.slice(name.lastIndexOf('/') + 1) })
       : t('notice.outOfCredit.titleNoModel', { agent }),
@@ -48802,7 +48972,7 @@ function contextOverflowNotice(
     detail?: string | null
     retryable?: boolean
   },
-): {
+): NoticeTemplates & {
   title: string
   description: string
   cause?: 'turn_failed'
@@ -48818,6 +48988,13 @@ function contextOverflowNotice(
       ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail })
       : guidance
   return {
+    descriptionTemplate: options.compactFailed
+      ? template('notice.contextOverflow.descriptionCompactFailed')
+      : options.compactSupported
+        ? template('notice.contextOverflow.description')
+        : template('notice.contextOverflow.descriptionNoCompact', { agent }),
+    ...(detail && detail !== guidance ? { detail } : {}),
+    titleTemplate: template('notice.contextOverflow.title'),
     title: t('notice.contextOverflow.title'),
     description,
     ...(options.retryable ? { cause: 'turn_failed' as const } : {}),
@@ -48829,9 +49006,12 @@ function contextOverflowNotice(
 function stoppedNotice(
   name: string,
   detail?: AgentExitDetail,
-): { title: string; description?: string; cause: 'agent_stopped' } {
-  const description = detail ? formatExitReason(detail) : undefined
+): NoticeTemplates & { title: string; description?: string; cause: 'agent_stopped' } {
+  const reason = detail ? exitReason(detail) : undefined
+  const description = reason?.text
   return {
+    descriptionTemplate: reason?.descriptionTemplate,
+    titleTemplate: template('notice.stopped.title', { agent: name }),
     title: t('notice.stopped.title', { agent: name }),
     ...(description ? { description } : {}),
     cause: 'agent_stopped',

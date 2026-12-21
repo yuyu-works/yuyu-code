@@ -4,6 +4,7 @@
 // replaces one still waiting; a gateway or network that fails is tried again later. The log says
 // which device and why, never the content, the tokens or the target.
 
+import type { NotificationTemplates } from '@shared/message-templates'
 import {
   LIVE_ACTIVITY_V1,
   LIVE_ACTIVITY_V2,
@@ -514,6 +515,24 @@ export class PushSender {
       const sealed = encodeSealed(await sealPush(content, recipientKey, key))
       return sealed.length <= MAX_SEALED ? sealed : null
     }
+    // Keep template parameters behind the same privacy and clipping limits as their text.
+    // Retry without them before dropping any legacy content or actions.
+    const sealWithTemplates = async (
+      content: PushContent,
+      source: NotificationTemplates & { title?: string | null; body?: string },
+    ) => {
+      const titleTemplate =
+        details && content.title && content.title === source.title
+          ? source.titleTemplate
+          : undefined
+      const bodyTemplate =
+        details && content.body && content.body === source.body ? source.bodyTemplate : undefined
+      if (titleTemplate || bodyTemplate) {
+        const rich = await seal({ ...content, titleTemplate, bodyTemplate })
+        if (rich) return rich
+      }
+      return seal(content)
+    }
     switch (job.type) {
       case 'alert': {
         // Answering from a notification asks to see what it answers.
@@ -523,7 +542,8 @@ export class PushSender {
           : {}
         // A text too long once sealed goes without it, as with details off.
         const sealed =
-          (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
+          (await sealWithTemplates({ ...base, ...text, ...event }, job)) ??
+          (await seal({ ...base, ...event }))
         return sealed
           ? { type: 'alert', sealed, collapse: tag, ttl: alertTtlSeconds(job.event) }
           : null
@@ -666,7 +686,10 @@ export class PushSender {
         }
         let sealed: string | null = null
         for (const tier of [0, 1, 2, 3, 4, 5] as const) {
-          sealed = await seal(buildState(tier))
+          sealed =
+            job.payload && job.payload.kind !== 'limit'
+              ? await sealWithTemplates(buildState(tier), job.payload)
+              : await seal(buildState(tier))
           if (sealed) break
         }
         if (!sealed) return null

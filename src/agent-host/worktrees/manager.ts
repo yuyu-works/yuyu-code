@@ -388,7 +388,12 @@ export class WorktreeManager {
     }
     const stopped = (): PrepareState => ({
       state: 'setup-failed',
-      failure: { stage: 'setup', exitCode: null, message: t('worktree.setupStopped') },
+      failure: {
+        stage: 'setup',
+        exitCode: null,
+        reason: 'worktree.setupStopped',
+        message: t('worktree.setupStopped'),
+      },
     })
     const copyTargets =
       record.repositories && record.repositories.length > 0
