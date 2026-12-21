@@ -17273,6 +17273,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
   interface AgyFixtureOptions {
     trae?: Awaited<ReturnType<typeof traeAgent>>
+    plugins?: SessionManagerDeps['plugins']
     timings?: Partial<SessionTimings>
     agyStore?: (parentIds: readonly string[]) => Promise<
       {
@@ -17436,7 +17437,10 @@ describe('Antigravity full-access switching under prompts, background work, and 
       runtime: (id: AgentId) => (id === 'trae' ? opts.trae : runtime),
       ensureReady: async (id: AgentId) => (id === 'trae' ? opts.trae : runtime),
     }
-    const { sessions } = manager({}, { agents, threads, diagnostics, timings: opts.timings })
+    const { sessions } = manager(
+      {},
+      { agents, threads, diagnostics, timings: opts.timings, plugins: opts.plugins },
+    )
     await sessions.load()
 
     const created = await sessions.create({
@@ -17452,6 +17456,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
     return {
       sessions,
+      agents,
+      threads,
       connection,
       diagnostics,
       db,
@@ -17499,32 +17505,35 @@ describe('Antigravity full-access switching under prompts, background work, and 
   async function traeAgent(mode = 'bypass_permissions') {
     let nextId = 0
     const answers = new Map<string, unknown>()
+    const setup = () => ({
+      modes: {
+        currentModeId: mode,
+        availableModes: [
+          { id: 'default', name: 'Ask' },
+          { id: 'bypass_permissions', name: 'Allow all' },
+        ],
+      },
+      configOptions: [
+        {
+          id: '_permissions',
+          name: 'Permissions',
+          type: 'select' as const,
+          currentValue: 'always_allow',
+          options: [{ value: 'always_allow', name: 'Allow all' }],
+        },
+      ],
+    })
     const app = agent({ name: 'trae' })
       .onRequest(methods.agent.session.setMode, () => ({}))
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
-        agentCapabilities: {},
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
         authMethods: [],
       }))
-      .onRequest(methods.agent.session.new, () => ({
-        sessionId: `trae-${++nextId}`,
-        modes: {
-          currentModeId: mode,
-          availableModes: [
-            { id: 'default', name: 'Ask' },
-            { id: 'bypass_permissions', name: 'Allow all' },
-          ],
-        },
-        configOptions: [
-          {
-            id: '_permissions',
-            name: 'Permissions',
-            type: 'select' as const,
-            currentValue: 'always_allow',
-            options: [{ value: 'always_allow', name: 'Allow all' }],
-          },
-        ],
-      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: `trae-${++nextId}`, ...setup() }))
+      .onRequest(methods.agent.session.resume, setup)
+      .onRequest(methods.agent.session.load, setup)
+      .onRequest(methods.agent.session.close, () => ({}))
       .onRequest(methods.agent.session.prompt, async (ctx) => {
         const { sessionId } = ctx.params
         const answer = await ctx.client.request(methods.client.session.requestPermission, {
@@ -17630,6 +17639,130 @@ describe('Antigravity full-access switching under prompts, background work, and 
       }
     },
   )
+
+  it('records delegated TRAE Write approvals in the stored thread', async () => {
+    const trae = await traeAgent()
+    const fx = await setupAgyFixture({ trae })
+    try {
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      const id = await fx.sessions.startFromTool(fx.sessionId, {
+        agentId: 'trae',
+        prompt: 'Write',
+        options: {},
+        report: false,
+      })
+      await checkTraeWrite(fx.sessions, trae, id, 'allow')
+      await vi.waitFor(() => expect(fx.sessions.summary(id).status).toBe('ready'))
+      await fx.sessions.flush()
+      expect(fx.db.load(id)?.entries.filter(({ entry }) => entry.kind === 'tool')).toMatchObject([
+        {
+          entry: { permission: null, permissionResult: { optionId: 'allow', kind: 'allow_once' } },
+        },
+      ])
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('asks when TRAE loses Full access during plugin preflight', async () => {
+    const trae = await traeAgent()
+    const check = vi.fn(async (summary: SessionSummary) => {
+      await fx.sessions.setConfigOption(summary.id, '__mode', 'default')
+      return null
+    })
+    const fx = await setupAgyFixture({
+      trae,
+      plugins: {
+        wants: (event) => event === 'session.permissionRequested',
+        emit: () => {},
+        attachments: async () => [],
+        mentions: async () => [],
+        check,
+      },
+    })
+    try {
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      const id = await fx.sessions.startFromTool(fx.sessionId, {
+        agentId: 'trae',
+        prompt: 'Write',
+        options: {},
+        report: false,
+      })
+      await checkTraeWrite(fx.sessions, trae, id, 'ask')
+      expect(check).toHaveBeenCalledOnce()
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it.each([
+    'reconnect',
+    'restart',
+    'remote',
+    'missing',
+    'wrong starter',
+    'wrong host',
+    'missing remote source',
+    'lower tier',
+    'wrong target',
+  ] as const)('verifies the TRAE edit grant on resume (%s)', async (kind) => {
+    const trae = await traeAgent()
+    const fx = await setupAgyFixture({ trae })
+    const { sessions, repo, sessionId } = fx
+    let resumed = sessions
+    try {
+      await sessions.setConfigOption(sessionId, 'mode', AGY_FULL)
+      const remote = kind === 'remote' || kind === 'wrong host' || kind === 'missing remote source'
+      const id = remote
+        ? (
+            await sessions.create({
+              agentId: 'trae',
+              projectPath: repo,
+              device: { id: 'paired', name: 'Desktop' },
+              permissionMode: 'full-access',
+              from: { hostId: 'peer', sessionId: 'caller', title: 'Owner' },
+              remoteStartedBy: { hostId: 'peer', sessionId: 'caller', ownerInitiated: true },
+              prompt: [{ type: 'text', text: 'Write' }],
+            })
+          ).id
+        : await sessions.startFromTool(sessionId, {
+            agentId: 'trae',
+            prompt: 'Write',
+            options: {},
+            report: false,
+          })
+      await checkTraeWrite(sessions, trae, id, 'allow')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      await sessions.close(id)
+      await sessions.flush()
+      if (kind !== 'reconnect') {
+        const restart = manager({}, { agents: fx.agents, threads: fx.threads })
+        const saved = (await index())!
+        const record = saved.sessions.find((item) => item.id === id)!
+        if (kind === 'missing') delete record.ownerDelegatedTraeEdits
+        if (kind === 'wrong starter') record.startedBy = 'someone-else'
+        if (kind === 'wrong host') record.remoteStartedBy!.hostId = 'other'
+        if (kind === 'missing remote source') delete record.remoteStartedBy
+        if (kind === 'lower tier')
+          record.permissionPolicy = { source: 'inherited', level: 'accept-edits' }
+        if (kind === 'wrong target' && record.ownerDelegatedTraeEdits) {
+          record.ownerDelegatedTraeEdits.targetId = 'another-session'
+        }
+        restart.file.save(saved)
+        await restart.file.flush()
+        resumed = restart.sessions
+        await resumed.load()
+      }
+      await resumed.prompt(id, [{ type: 'text', text: 'Write again' }])
+      const valid = kind === 'restart' || kind === 'remote' || kind === 'reconnect'
+      await checkTraeWrite(resumed, trae, id, valid ? 'allow' : 'ask')
+      expect(resumed.isOwnerDelegationSource(id)).toBe(false)
+      expect(resumed.isSessionFullAccess(id)).toBe(false)
+    } finally {
+      await resumed.flush()
+      await fx.cleanup()
+    }
+  })
 
   async function checkAgyApproval(
     fx: Awaited<ReturnType<typeof setupAgyFixture>>,

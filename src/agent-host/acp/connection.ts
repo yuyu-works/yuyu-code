@@ -62,6 +62,7 @@ import {
   type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
+  type PermissionRequest,
   type PromptBlock,
   ForkSubagentUnsupportedError,
   RewindPointMissingError,
@@ -234,7 +235,7 @@ import {
   withGrokMode,
   type GrokMode,
 } from './grok-access'
-import { isDelegatedTraeEdit } from './trae-access'
+import { isTraeEdit, requestTraeEdit } from './trae-access'
 import {
   AGY_PROCESS_LOST_KEY,
   AUTO_MODE,
@@ -1328,17 +1329,14 @@ export class AcpConnection implements AgentConnection {
           }
         }
 
-        if (allowOnceId !== null) {
+        if (this.grok && allowOnceId !== null) {
           // Older Grok versions may still ask while switching modes.
-          const access = this.grok ? this.grokAccess.get(ctx.params.sessionId) : undefined
+          const access = this.grokAccess.get(ctx.params.sessionId)
           const grokFullAccess =
             access !== undefined &&
             !access.nativeMode &&
             (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
-          if (
-            (grokFullAccess && isOwnerDirectTarget(target)) ||
-            isDelegatedTraeEdit(this.hooks.agentId, target, ctx.params.toolCall.kind)
-          ) {
+          if (grokFullAccess && isOwnerDirectTarget(target)) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
@@ -1490,23 +1488,28 @@ export class AcpConnection implements AgentConnection {
               : ompDecision?.action === 'ask'
                 ? ompDecision
                 : null
-          answer = await target.requestPermission(
-            {
-              toolCallId: ctx.params.toolCall.toolCallId,
-              toolEntryId: entryId,
-              output,
-              options,
-              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
-              ...(riskDecision
-                ? {
-                    risk: riskDecision.risk,
-                    ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
-                  }
-                : {}),
-              ...(autoReview ? { autoReview } : {}),
-            },
-            ctx.signal,
-          )
+          const request: PermissionRequest = {
+            toolCallId: ctx.params.toolCall.toolCallId,
+            toolEntryId: entryId,
+            output,
+            options,
+            ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+            ...(riskDecision
+              ? {
+                  risk: riskDecision.risk,
+                  ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
+                }
+              : {}),
+            ...(autoReview ? { autoReview } : {}),
+          }
+          answer = isTraeEdit(this.hooks.agentId, ctx.params.toolCall.kind)
+            ? await requestTraeEdit(
+                target,
+                request,
+                ctx.signal,
+                () => this.targets.get(ctx.params.sessionId) === target,
+              )
+            : await target.requestPermission(request, ctx.signal)
         } finally {
           this.agyWait?.onCardEnd(ctx.params.sessionId)
           this.ompWait?.onCardEnd(ctx.params.sessionId)

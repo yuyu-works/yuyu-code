@@ -586,6 +586,13 @@ export interface SessionRecord {
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
   /** Verified at dispatch, before the starter's turn or the child's startup mode can change. */
   ownerDelegatedFullAccess?: true
+  /** A non-transferable TRAE edit grant, bound to both ends of the original dispatch. */
+  ownerDelegatedTraeEdits?: {
+    targetId: string
+    agentId: AgentId
+    starterId: string
+    hostId: string | null
+  }
   /** 跨主机派生来源标识；存在时表示该会话是远端主机派生的叶子节点，禁止再跨机套娃。 */
   remoteStartedBy?: RemoteStarterRef
   configDir?: string // the configuration folder picked for its agent when it was created
@@ -1838,6 +1845,26 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   }
 }
 
+function traeEditGrantOf(
+  item: Record<string, unknown>,
+): Pick<SessionRecord, 'ownerDelegatedTraeEdits'> {
+  const grant = item.ownerDelegatedTraeEdits
+  if (
+    !isRecord(grant) ||
+    !isString(grant.targetId) ||
+    grant.targetId !== item.id ||
+    !isAgentId(grant.agentId) ||
+    grant.agentId !== item.agentId ||
+    !isString(grant.starterId) ||
+    !grant.starterId ||
+    !(grant.hostId === null || (isString(grant.hostId) && grant.hostId))
+  ) {
+    return {}
+  }
+  const { targetId, agentId, starterId, hostId } = grant
+  return { ownerDelegatedTraeEdits: { targetId, agentId, starterId, hostId } }
+}
+
 function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
   return (
     value === 'user' ||
@@ -1939,6 +1966,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(item.ownerDelegatedFullAccess === true
         ? { ownerDelegatedFullAccess: true as const }
         : {}),
+      ...traeEditGrantOf(item),
       ...(parseRemoteStarter(item.remoteStartedBy)
         ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
         : {}),
