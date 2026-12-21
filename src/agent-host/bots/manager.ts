@@ -20553,7 +20553,6 @@ export class BotManager {
           if (!keepWaitingForInFlightAnswer) {
             request.status = 'running'
           }
-          request.status = 'running'
         } else if (update.status === 'failed' || update.status === 'auth_required') {
           if (request.sessionId) {
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')

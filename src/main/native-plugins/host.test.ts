@@ -2240,6 +2240,7 @@ describe('uninstall 取消与隔离在途 install/update (#7590)', () => {
       arch: 'arm64',
       route: () => ({ downloadSource: 'github', cloudEnabled: true }),
       keys: [rawPubKey],
+      initialCatalog: [rdEntry],
       bundledSource: (id) => (id === REMOTE_DESKTOP_PLUGIN_ID ? bundledV1 : null),
       fetcher: async (url) => {
         if (url.endsWith('/manifest.json')) {

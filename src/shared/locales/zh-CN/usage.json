@@ -499,7 +499,7 @@
     "reimport": {
       "button": "重新导入…",
       "title": "重新导入 {{agent}} 的日志？",
-      "description": "Kettu 会清掉从它导入的数据，再重新读取日志；它已经从日志里删掉的历史就找不回了。",
+      "description": "Kettu 会清除从 {{agent}} 导入的数据，再重新读取日志。日志中已删除的历史无法恢复。",
       "confirm": "重新导入"
     },
     "sidebar": {

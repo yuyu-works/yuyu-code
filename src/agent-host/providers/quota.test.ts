@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EXTERNAL_QUOTA_LIMITS } from '@shared/external-quotas'
 import type { ModelProvider } from '@shared/providers'
 import { probeProviderQuota, readProviderQuotas } from './quota'
@@ -140,6 +140,16 @@ describe('readProviderQuotas and probeProviderQuota', () => {
     expect(res?.ok).toBe(true)
     if (!res?.ok) return
     expect(res.cards[0]?.pooled).toEqual({ count: 3 })
+  })
+
+  it('limits custom quota requests to the configured provider origins', async () => {
+    const provider = makeProvider({
+      quotaSpec: { mode: 'kettu-v1', url: 'https://other.example/quotas' },
+    })
+    const request = vi.fn<typeof fetch>()
+    expect(await readProviderQuotas(provider, null, request)).toMatchObject({ ok: false })
+    expect(await probeProviderQuota(provider, null, request)).toMatchObject({ ok: false })
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('returns null when quotaSpec is absent or off', async () => {

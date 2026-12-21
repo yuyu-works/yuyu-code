@@ -69,21 +69,6 @@ const PLACEHOLDER_MISMATCH_ALLOWLIST: Readonly<Record<string, PlaceholderExcepti
     zhCN: ['minVersion'],
     reason: 'zh-CN states the minimum required version without repeating the installed version.',
   },
-  'settings:remote.relay.confirm.kettuBody_web': {
-    en: ['count', 'host'],
-    zhCN: ['count'],
-    reason: 'zh-CN omits the host name in the reconnect instructions.',
-  },
-  'settings:remote.relay.confirm.ownOnlyBody_web': {
-    en: ['count', 'host'],
-    zhCN: ['count'],
-    reason: 'zh-CN omits the host name in the reconnect instructions.',
-  },
-  'terminal:closeAll.title': {
-    en: ['count'],
-    zhCN: [],
-    reason: 'zh-CN omits the count in the dialog title; the dialog body states the count.',
-  },
   'updates:releaseNotes.eyebrow.pendingFrom': {
     en: [],
     zhCN: ['from'],

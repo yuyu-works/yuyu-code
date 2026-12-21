@@ -462,10 +462,15 @@ describe('provider test credentials', () => {
     await update(home + '/v2')
     expect(library.getForHost(providerId)?.endpoints.chat).toBe(home + '/v2?' + query)
     for (const chat of [foreign, 'http://relay.example', home + ':8443']) {
+      requests.length = 0
       await update(chat)
       await library.test({ providerId })
       expect(library.getForHost(providerId)?.endpoints).toEqual({ chat })
-      expect(requests.pop()).toEqual({ url: chat + '/v1/models', auth: null, custom: null })
+      expect(requests).toContainEqual({ url: chat + '/v1/models', auth: null, custom: null })
+      for (const request of requests) {
+        expect(request).toMatchObject({ auth: null, custom: null })
+        expect(request.url).not.toContain('fixture')
+      }
     }
     const file = path.join(userDataPath, 'state', 'providers.json')
     expect(await readFile(file, 'utf8')).not.toMatch(/fixture%2Fquery|fixture-token/)

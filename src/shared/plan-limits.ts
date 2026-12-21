@@ -520,9 +520,13 @@ export function isNonLimitTurnError(message: string | null | undefined): boolean
   if (typeof message !== 'string') return false
   const text = message.trim()
   if (!text) return false
+  const kind = classifyTurnError(text).kind
   return (
     isLocalTurnError(text) ||
     NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text) ||
+    kind === 'content_restricted' ||
+    kind === 'concurrency_limit' ||
+    kind === 'account_disabled_or_revoked' ||
     isTransientRateLimit(text)
   )
 }
@@ -536,7 +540,9 @@ const REACHED_QUOTA_RE =
   /\b(?:reached|hit|exceeded|exhausted|used up)\s+(?:(?:your|the|its|current|plan|model|daily|weekly|monthly)\s+)*(?:quota|usage limit)\b/i
 
 function hasExplicitQuotaError(text: string): boolean {
-  return QUOTA_REACHED_RE.test(text) || REACHED_QUOTA_RE.test(text)
+  return (
+    QUOTA_REACHED_RE.test(text) || REACHED_QUOTA_RE.test(text) || AGY_QUOTA_REACHED_RE.test(text)
+  )
 }
 
 const THROTTLE_RE =

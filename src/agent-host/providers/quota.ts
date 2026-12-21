@@ -17,6 +17,7 @@ import {
   type ProviderQuotaProbeResult,
   type ProviderQuotaSpec,
 } from '@shared/providers'
+import { keyOriginsOf } from '@shared/yuyu/key-origins'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
@@ -106,6 +107,17 @@ export async function readProviderQuotas(
     }
   }
 
+  // A custom quota path can use the provider's credentials only on a configured origin.
+  const origins = keyOriginsOf(provider.endpoints)
+  if (fallbackBaseUrl) origins.push(...keyOriginsOf({ chat: fallbackBaseUrl }))
+  if (!origins.includes(new URL(safeUrl).origin)) {
+    return {
+      ok: false,
+      url: null,
+      error: 'Quota endpoint must share an origin with the provider.',
+      latencyMs: null,
+    }
+  }
   const headers = buildQuotaHeaders(provider.headers, provider.authKind, apiKey)
   const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
   const startedAt = Date.now()

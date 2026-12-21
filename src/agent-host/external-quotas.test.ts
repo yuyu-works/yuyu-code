@@ -699,7 +699,7 @@ describe('ExternalQuotaRegistry', () => {
     const pKey = pluginQuotaSourceKey('p1', 'gw')
     let pluginSources: InstalledQuotaSource[] = [makePluginSource('p1', 'gw', 20)]
     let providers: ModelProvider[] = [
-      makeProvider('gw-http', { mode: 'kettu-v1', url: 'http://127.0.0.1:8317/old-quotas' }),
+      makeProvider('gw-http', { mode: 'kettu-v1', url: `${baseUrl}/old-quotas` }),
     ]
 
     const readPlugin = vi.fn(async (): Promise<PluginQuotaReadResult> => {
@@ -758,10 +758,10 @@ describe('ExternalQuotaRegistry', () => {
     const oldUrlGate = deferred<Response>()
     holdOldUrlFetch = oldUrlGate
     await vi.advanceTimersByTimeAsync(1)
-    expect(requestedUrls).toEqual(['http://127.0.0.1:8317/old-quotas'])
+    expect(requestedUrls).toEqual([`${baseUrl}/old-quotas`])
 
     providers = [
-      makeProvider('gw-http', { mode: 'kettu-v1', url: 'http://127.0.0.1:8317/new-quotas' }),
+      makeProvider('gw-http', { mode: 'kettu-v1', url: `${baseUrl}/new-quotas` }),
     ]
     registry.reconcileSources()
 
@@ -776,10 +776,7 @@ describe('ExternalQuotaRegistry', () => {
     // Advance 60s (total 120s): plugin polls at 110s, and reconfigured provider polls /new-quotas at 120s.
     await vi.advanceTimersByTimeAsync(60_000)
     expect(readPlugin).toHaveBeenCalledTimes(2)
-    expect(requestedUrls).toEqual([
-      'http://127.0.0.1:8317/old-quotas',
-      'http://127.0.0.1:8317/new-quotas',
-    ])
+    expect(requestedUrls).toEqual([`${baseUrl}/old-quotas`, `${baseUrl}/new-quotas`])
     expect(
       registry.snapshot().cards.find((c) => c.sourceKey === providerQuotaSourceKey('gw-http'))
         ?.limits[0]?.usedPercent,

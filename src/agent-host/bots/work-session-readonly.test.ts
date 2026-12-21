@@ -5804,7 +5804,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
         })
         expect(oldHostReq.status).toBe('failed')
         expect(oldHostReq.sessionId).toBeNull()
-        expect(oldHostReq.error).toMatch(/upgrade kettu/i)
+        expect(oldHostReq.error).toMatch(/upgrade yuyu code/i)
         expect(remoteCallHost).not.toHaveBeenCalled()
       } finally {
         await homeMgr.dispose()

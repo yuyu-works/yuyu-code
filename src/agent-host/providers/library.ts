@@ -2303,16 +2303,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       error: null,
       errorKind: null,
       httpStatus: probe.httpStatus ?? 200,
-      ...(probe.protocols
-        ? {
-            protocols: {
-              ...(latest.status.protocols ?? {}),
-              ...probe.protocols,
-            },
-          }
-        : latest.status.protocols
-          ? { protocols: latest.status.protocols }
-          : {}),
+      ...(latest.status.protocols ? { protocols: latest.status.protocols } : {}),
       ...((probe.codexCatalog ?? latest.status.codexCatalog) ? { codexCatalog: true } : {}),
     }
     if (flaggedChanged) {
@@ -2499,16 +2490,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           error: null,
           errorKind: null,
           httpStatus: probe.httpStatus ?? 200,
-          ...(probe.protocols
-            ? {
-                protocols: {
-                  ...(current.status.protocols ?? {}),
-                  ...probe.protocols,
-                },
-              }
-            : current.status.protocols
-              ? { protocols: current.status.protocols }
-              : {}),
+          ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
           ...((probe.codexCatalog ?? current.status.codexCatalog) ? { codexCatalog: true } : {}),
         }
       }
