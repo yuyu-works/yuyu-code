@@ -3,6 +3,17 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const sheet = readFileSync(new URL('../main/ets/components/BotAvatarPickerSheet.ets', import.meta.url), 'utf8');
+const avatarView = readFileSync(new URL('../main/ets/components/BotAvatarView.ets', import.meta.url), 'utf8');
+
+function builderBody(source, name) {
+  const start = source.indexOf(`private ${name}(`);
+  assert.notEqual(start, -1, `missing ${name}`);
+  const next = source.indexOf('\n  @Builder', start + 1);
+  const build = source.indexOf('\n  build()', start + 1);
+  const ends = [next, build].filter((i) => i !== -1);
+  const end = ends.length > 0 ? Math.min(...ends) : source.length;
+  return source.slice(start, end);
+}
 
 test('a short screen keeps the title bar and gives the list room for both rows of swatches', async () => {
   // Node cannot render ArkUI. Check that the measured sheet uses the layout we exercise here.
@@ -44,4 +55,132 @@ test('changing the palette repaints each existing character canvas without repla
   assert.match(grid, /\(preset: BotAvatarPreset\): string => preset\);/);
   assert.match(grid, /BotFigureCanvas\(\{[^}]*paletteKey: this\.selectedPalette,/);
   assert.match(grid, /\.accessibilitySelected\(this\.selectedPreset === preset\)/);
+});
+
+test('side-by-side layout keeps title, group descriptions, control-first reading order and silent previews', () => {
+  const setPicker = builderBody(sheet, 'SetPicker');
+  assert.match(setPicker, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_SET_LABEL, this\.chinese\(\)\)\)/);
+
+  const outfitPicker = builderBody(sheet, 'OutfitPicker');
+  const outfitDescs = outfitPicker.match(/\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_OUTFIT_LABEL, this\.chinese\(\)\)\)/g) ?? [];
+  assert.equal(outfitDescs.length, 2, 'both outfit chips and the plush no-outfit note carry the outfit group label');
+
+  const charGrid = builderBody(sheet, 'CharacterGrid');
+  assert.match(charGrid, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_TAB, this\.chinese\(\)\)\)/);
+
+  const preview = builderBody(sheet, 'Preview');
+  assert.match(preview, /\.accessibilityLevel\('no-hide-descendants'\)/);
+
+  const header = builderBody(sheet, 'Header');
+  const wideHeader = header.slice(header.indexOf('if (this.layout().sideBySide)'), header.indexOf('} else {'));
+  assert.match(wideHeader, /\.accessibilityGroup\(true\)/);
+  assert.match(wideHeader, /\.accessibilityText\(botV2Strings\(this\.lang\)\.botAvatarTitle\)/);
+
+  const wide = builderBody(sheet, 'WideCharacters');
+  assert.match(wide, /FlexDirection\.RowReverse/);
+  const setPos = wide.indexOf('this.SetPicker()');
+  const outfitPos = wide.indexOf('this.OutfitPicker()');
+  const gridPos = wide.indexOf('this.CharacterGrid()');
+  assert.ok(setPos !== -1 && outfitPos !== -1 && gridPos !== -1);
+  assert.ok(setPos < outfitPos && outfitPos < gridPos, 'controls appear before the character grid in tree order');
+  assert.match(wide, /\.accessibilityDescription\(this\.wideControlsLabel\(\)\)/);
+  assert.match(wide, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_TAB, this\.chinese\(\)\)\)/);
+});
+
+test('tabs and set picker keep labels on a single line with ellipsis at tight widths and large text', () => {
+  for (const name of ['Tabs', 'SetPicker']) {
+    const body = builderBody(sheet, name);
+    assert.match(body, /\.maxLines\(1\)/, `${name} clamps to one line`);
+    assert.match(body, /\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/, `${name} ellipsizes overflow`);
+  }
+});
+
+test('canvas painting resets globalCompositeOperation to source-over before clearing', () => {
+  const start = avatarView.indexOf('private paintLayers(');
+  assert.notEqual(start, -1);
+  const body = avatarView.slice(start, avatarView.indexOf('redraw(', start));
+  const resetOp = body.indexOf("ctx.globalCompositeOperation = 'source-over';");
+  const clear = body.indexOf('ctx.clearRect(0, 0, w, h);');
+  assert.notEqual(resetOp, -1, 'paintLayers explicitly resets globalCompositeOperation');
+  assert.ok(resetOp < clear, 'globalCompositeOperation resets before clearRect');
+  assert.match(avatarView, /new FeltImageCache<image\.PixelMap>\(\)/);
+});
+
+test('felt cache releases dye when shade decode fails and retries instead of caching failure', async () => {
+  const { FeltImageCache } = await import('../main/ets/components/BotAvatarFeltCache.ts');
+  const cache = new FeltImageCache();
+
+  let released = 0;
+  let attempts = 0;
+  const decode = async (path) => {
+    attempts++;
+    if (path.endsWith('-dye.png')) {
+      return {
+        tag: `dye-${attempts}`,
+        async release() {
+          released++;
+        },
+      };
+    }
+    if (attempts <= 2) {
+      throw new Error('transient shade decode failure');
+    }
+    return {
+      tag: `shade-${attempts}`,
+      async release() {
+        released++;
+      },
+    };
+  };
+
+  assert.equal(await cache.load('fox', decode), false);
+  assert.equal(released, 1, 'dye image is released when shade fails');
+  assert.equal(cache.get('fox'), undefined, 'failed pair is not stored');
+
+  // Subsequent attempt retries instead of sticking at cached false.
+  assert.equal(await cache.load('fox', decode), true);
+  assert.equal(released, 1);
+  assert.equal(cache.get('fox')?.dye.tag, 'dye-3');
+  assert.equal(cache.get('fox')?.shade.tag, 'shade-4');
+
+  // Once ready, another load resolves true without decoding again.
+  const callsBefore = attempts;
+  assert.equal(await cache.load('fox', decode), true);
+  assert.equal(attempts, callsBefore);
+});
+
+test('felt cache deduplicates concurrent loads and ignores release errors during failure cleanup', async () => {
+  const { FeltImageCache } = await import('../main/ets/components/BotAvatarFeltCache.ts');
+  const cache = new FeltImageCache();
+
+  let releaseCalls = 0;
+  let decodeCalls = 0;
+  let releaseDye;
+  const barrier = new Promise((resolve) => {
+    releaseDye = resolve;
+  });
+
+  const failingDecode = async (path) => {
+    decodeCalls++;
+    if (path.endsWith('-dye.png')) {
+      await barrier;
+      return {
+        async release() {
+          releaseCalls++;
+          throw new Error('already freed');
+        },
+      };
+    }
+    throw new Error('shade broken');
+  };
+
+  const p1 = cache.load('owl', failingDecode);
+  const p2 = cache.load('owl', failingDecode);
+  releaseDye();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1, false);
+  assert.equal(r2, false);
+  assert.equal(decodeCalls, 2, 'concurrent loads share one dye+shade decode attempt');
+  assert.equal(releaseCalls, 1, 'failed dye release is attempted once and swallowed');
+  assert.equal(cache.get('owl'), undefined);
 });

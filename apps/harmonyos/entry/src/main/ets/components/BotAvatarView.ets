@@ -30,6 +30,7 @@ import type {
   YuyuPathSegment,
 } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
+import { FeltImageCache, FeltImagePair } from './BotAvatarFeltCache';
 
 export const BOT_AVATAR_ACTIVE_TAB_KEY = 'yuyu_bot_avatar_active_tab';
 
@@ -62,18 +63,9 @@ function botFigureLibrary(context: common.Context | undefined): BotFigureLibrary
 }
 
 /** The plush set's felt: a mask the body color shows through, and the light and shade over it. */
-class FeltImages {
-  dye: image.PixelMap;
-  shade: image.PixelMap;
+type FeltImages = FeltImagePair<image.PixelMap>;
 
-  constructor(dye: image.PixelMap, shade: image.PixelMap) {
-    this.dye = dye;
-    this.shade = shade;
-  }
-}
-
-const feltReady: Map<string, FeltImages> = new Map<string, FeltImages>();
-const feltLoading: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
+const feltCache: FeltImageCache<image.PixelMap> = new FeltImageCache<image.PixelMap>();
 
 async function decodeRawImage(context: common.Context, path: string): Promise<image.PixelMap> {
   const bytes = await context.resourceManager.getRawFileContent(path);
@@ -87,24 +79,9 @@ async function decodeRawImage(context: common.Context, path: string): Promise<im
   }
 }
 
-async function readFelt(context: common.Context, animal: string): Promise<boolean> {
-  try {
-    const dye = await decodeRawImage(context, `bot-felt/${animal}-dye.png`);
-    const shade = await decodeRawImage(context, `bot-felt/${animal}-shade.png`);
-    feltReady.set(animal, new FeltImages(dye, shade));
-    return true;
-  } catch (error) {
-    return false;
-  }
-}
-
-/** Reads a preset's felt in the background, once; true when it is ready to draw. */
+/** Reads a preset's felt in the background; releases partial decode and retries on failure. */
 function loadFelt(context: common.Context, animal: string): Promise<boolean> {
-  const pending = feltLoading.get(animal);
-  if (pending !== undefined) return pending;
-  const load = readFelt(context, animal);
-  feltLoading.set(animal, load);
-  return load;
+  return feltCache.load(animal, (path: string): Promise<image.PixelMap> => decodeRawImage(context, path));
 }
 
 /** Colors and optional felt for a single redraw. */
@@ -616,6 +593,7 @@ export struct BotFigureCanvas {
     const h = ctx.height;
     ctx.resetTransform();
     ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, w, h);
     const side = Math.min(w, h);
     if (side <= 0) return;
@@ -655,7 +633,7 @@ export struct BotFigureCanvas {
     if (this.fade !== fade) this.fade = fade;
     let felt: FeltImages | undefined = undefined;
     if (figure !== null && figure.felt) {
-      felt = feltReady.get(animal);
+      felt = feltCache.get(animal);
       if (felt === undefined && context !== undefined && this.pendingFelt !== animal) {
         // A palette change during decoding only needs the latest color when the mask arrives.
         this.pendingFelt = animal;
