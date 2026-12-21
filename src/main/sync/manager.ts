@@ -45,6 +45,7 @@ import {
   providerChoiceOf,
   type ModelsHere,
 } from '@shared/yuyu/provider-choices'
+import { renewLocalProfileFields } from '../market-keys'
 import { readJsonFile } from '../json-file'
 import { t } from '../i18n'
 import {
@@ -144,6 +145,7 @@ const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
   'backup_only',
   'unmapped_bot',
   'not_visible',
+  'plugin_field_conflict',
 ])
 
 /** Deferrals where the copy here differs from the cloud's on purpose. */
@@ -180,6 +182,7 @@ const HOST_SCOPES: Partial<
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
   upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  expectedPluginSecrets?: { pluginId: string; values: Record<string, string> }
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
@@ -557,6 +560,19 @@ function exportedItem(
 
 function isFields(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function pluginValues(item: unknown, pluginId: string) {
+  if (
+    !isFields(item) ||
+    item.kind !== 'plugin_secret' ||
+    item.pluginId !== pluginId ||
+    !isFields(item.values) ||
+    !Object.values(item.values).every((value) => typeof value === 'string')
+  ) {
+    throw new Error(t('marketKeys.pluginConflict'))
+  }
+  return item.values as Record<string, string>
 }
 
 /** The setting a name stands for, and which of its fields if it is a section. */
@@ -1768,7 +1784,9 @@ export class ConfigSyncManager {
         if (
           local &&
           domain !== 'settings' &&
-          (asked !== 'local' || pair) &&
+          (asked !== 'local' ||
+            pair ||
+            (domain === 'secrets' && itemId.startsWith('plugin-secret:'))) &&
           local.gaps.has(domain, itemId)
         ) {
           throw new Error('This item cannot be read on this computer right now')
@@ -1845,12 +1863,36 @@ export class ConfigSyncManager {
           settled.set(itemKey(conflict.domain, conflict.itemId), undefined)
           continue
         }
-        const chosenValue =
+        let chosenValue =
           choice === 'local'
             ? (current ?? conflict.localValue)
             : choice === 'remote'
               ? conflict.remoteValue
               : customValue
+        if (
+          conflict.domain === 'secrets' &&
+          conflict.itemId.startsWith('plugin-secret:') &&
+          chosenValue != null
+        ) {
+          const pluginId = conflict.itemId.slice('plugin-secret:'.length)
+          const values = current === undefined ? {} : pluginValues(current, pluginId)
+          batch.expectedPluginSecrets = { pluginId, values }
+          if (choice === 'local') {
+            if (current === undefined) throw new Error(t('marketKeys.pluginConflict'))
+            if (conflict.remoteValue !== null) {
+              chosenValue = {
+                kind: 'plugin_secret',
+                pluginId,
+                values: renewLocalProfileFields(
+                  values,
+                  pluginValues(conflict.remoteValue, pluginId),
+                ),
+              }
+            }
+          } else {
+            pluginValues(chosenValue, pluginId)
+          }
+        }
         if (
           local &&
           choice !== 'local' &&
@@ -4628,12 +4670,12 @@ export class ConfigSyncManager {
         existing.keyOrigins = keyOrigins
         existing.pendingUpload = true
       } else if (
-        isChangedHere &&
+        (isChangedHere || existing.pendingApplyReason === 'plugin_field_conflict') &&
         existing.record.value !== null &&
         !isUntouchedItem(domain, itemId, value) &&
         !BOT_OWNERSHIP_DEFERRALS.has(existing.pendingApplyReason ?? '')
       ) {
-        // Edited here while the cloud's version was still waiting to be written.
+        // The local copy changed or its field versions rule out the incoming snapshot.
         this.holdConflict(round, existing, activeRecord(null))
       }
       return

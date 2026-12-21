@@ -6,8 +6,9 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // the agent host only: a client learns which inputs are set, never what they hold, and nothing of
 // a sign-in.
 
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { stamped } from '@shared/file-stamp'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -119,6 +120,44 @@ function valueProblem(value: string, header: boolean): ValueProblem | null {
   return null
 }
 
+function profileField(name: string, value: string) {
+  const match = /^(:v2:[0-9a-f]{64}:)([0-9]{16})-[0-9a-f-]{36}$/.exec(name)
+  if (!match || typeof value !== 'string' || !value.trim() || valueProblem(value, true)) return
+  const version = Number(match[2])
+  if (!Number.isSafeInteger(version) || version <= 0 || version >= Number.MAX_SAFE_INTEGER) return
+  return { prefix: match[1]!, name, version, value }
+}
+
+// An explicit local choice is a new edit for each field the peer would otherwise reject.
+export function renewLocalProfileFields(
+  local: Record<string, string>,
+  remote: Record<string, string>,
+) {
+  const chosen = { ...local }
+  const fields = new Map<string, NonNullable<ReturnType<typeof profileField>>>()
+  for (const [name, value] of Object.entries(local)) {
+    if (!name.startsWith(':v2:')) continue
+    const field = profileField(name, value)
+    if (!field || fields.has(field.prefix)) throw new Error(t('marketKeys.pluginConflict'))
+    fields.set(field.prefix, field)
+  }
+  for (const [name, value] of Object.entries(remote)) {
+    if (!name.startsWith(':v2:')) continue
+    const peer = profileField(name, value)
+    const current = peer && fields.get(peer.prefix)
+    // A missing local field cannot authorize a new value or erase the peer's copy.
+    if (!peer || !current) throw new Error(t('marketKeys.pluginConflict'))
+    fields.delete(peer.prefix)
+    if (current.version > peer.version || (current.name === name && current.value === value))
+      continue
+    const version = Math.max(Date.now(), peer.version + 1)
+    if (version >= Number.MAX_SAFE_INTEGER) throw new Error(t('marketKeys.pluginConflict'))
+    delete chosen[current.name]
+    chosen[current.prefix + String(version).padStart(16, '0') + '-' + randomUUID()] = current.value
+  }
+  return chosen
+}
+
 // Persist each accepted version in the encrypted vault as soon as it arrives.
 // A script may not read the field before the next snapshot or restart.
 function mergeProfileSecrets(
@@ -128,13 +167,10 @@ function mergeProfileSecrets(
   const fields = new Map<string, { name: string; version: number; value: string }>()
   const ordinary: [string, string][] = []
   const accept = (name: string, value: string) => {
-    const match = /^(:v2:[0-9a-f]{64}:)([0-9]{16})-[0-9a-f-]{36}$/.exec(name)
-    if (!match || typeof value !== 'string' || !value.trim() || valueProblem(value, true)) return
-    const version = Number(match[2])
-    if (!Number.isSafeInteger(version) || version <= 0 || version >= Number.MAX_SAFE_INTEGER) return
-    const prefix = match[1]!
-    const current = fields.get(prefix)
-    if (!current || version > current.version) fields.set(prefix, { name, version, value })
+    const field = profileField(name, value)
+    if (!field) return
+    const current = fields.get(field.prefix)
+    if (!current || field.version > current.version) fields.set(field.prefix, field)
   }
   for (const [name, value] of previous ?? []) if (name.startsWith(':v2:')) accept(name, value)
   for (const [name, value] of Object.entries(incoming)) {
@@ -947,15 +983,21 @@ export class MarketKeys {
   }
 
   /** Applies E2EE synced secrets (upserts & deletes) atomically without ever touching `backupKey`. */
-  async applySyncSecrets(patch: {
-    providerKeys?: Record<string, string | null>
-    mcpValues?: Record<string, Record<string, string> | null>
-    mcpOauth?: Record<string, string | null>
-    agentEnv?: Record<string, Record<string, string> | null>
-    pluginSecrets?: Record<string, Record<string, string> | null>
-    botWebhookSecrets?: Record<string, string | null>
-    botChannelSecrets?: Record<string, Record<string, string> | null>
-  }): Promise<void> {
+  async applySyncSecrets(
+    patch: {
+      providerKeys?: Record<string, string | null>
+      mcpValues?: Record<string, Record<string, string> | null>
+      mcpOauth?: Record<string, string | null>
+      agentEnv?: Record<string, Record<string, string> | null>
+      pluginSecrets?: Record<string, Record<string, string> | null>
+      botWebhookSecrets?: Record<string, string | null>
+      botChannelSecrets?: Record<string, Record<string, string> | null>
+    },
+    snapshots?: {
+      expected?: { pluginId: string; values: Record<string, string> }
+      conflicts: Set<string>
+    },
+  ): Promise<void> {
     await this.run(async () => {
       if (this.readOnly) return
       const keys: Keys = new Map(Array.from(this.contents.keys, ([k, v]) => [k, new Map(v)]))
@@ -1097,6 +1139,24 @@ export class MarketKeys {
         MAX_SECRET_PLUGINS,
         MAX_INPUTS,
       )
+      // Sync acknowledges one snapshot per plugin. Validate the whole candidate
+      // inside the write queue before publishing any of that plugin's fields.
+      if (snapshots) {
+        const { expected, conflicts } = snapshots
+        for (const [id, values] of Object.entries(patch.pluginSecrets ?? {})) {
+          if (values === null) continue
+          const before = this.contents.pluginSecrets.get(id)
+          if (
+            isDeepStrictEqual(Object.fromEntries(pluginSecrets.get(id) ?? []), values) &&
+            (expected?.pluginId !== id ||
+              isDeepStrictEqual(Object.fromEntries(before ?? []), expected.values))
+          )
+            continue
+          conflicts.add(id)
+          if (before) pluginSecrets.set(id, before)
+          else pluginSecrets.delete(id)
+        }
+      }
       applyFlat(
         'botWebhookSecrets',
         botWebhookSecrets,

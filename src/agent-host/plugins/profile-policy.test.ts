@@ -82,12 +82,12 @@ it('retires a changed target without invalidating other templates', () => {
   }
 })
 
-it('includes the referenced secret policy when retiring a static binding', () => {
+it('keeps referenced bindings when only required changes and retires them on access changes', () => {
   const before = { ...inject, profiles: [{ ...service, secret: undefined, secretKey: 'token' }] }
   const original = profileBindings(before)
   const changed = { ...before, settings: [{ ...token, required: false }] }
   const updatedPolicy = profileBindings(changed, original, before)
-  expect(updatedPolicy.templates.service).not.toBe(original.templates.service)
+  expect(updatedPolicy).toEqual(original)
   const after = { ...before, settings: read.settings, profiles: [] }
   const updated = profileBindings(after, original, before)
   const restored = profileBindings(before, updated, after)

@@ -113,7 +113,11 @@ async function setup() {
 const readableOwner: ProfileOwner = {
   ...owner,
   templates: [],
-  settings: [{ ...secret, key: 'local', access: 'read', sync: true }],
+  bindings: { ...owner.bindings, settings: { ...owner.bindings.settings, other: 'other-1' } },
+  settings: [
+    { ...secret, key: 'local', access: 'read', sync: true },
+    { ...secret, key: 'other', access: 'read', sync: true },
+  ],
 }
 const change = (value: string) => ({ action: 'secret', key: 'local', consent: true, value })
 
@@ -138,12 +142,38 @@ async function syncedStore(dir: string, cipher: IdentityCipher) {
   })
   store.activate([readableOwner])
   const read = () => store.read(pluginId)
-  const save = async (text: string) => store.save(pluginId, (await read()).version, change(text))
-  const use = () => store.request(pluginId, { type: 'secret', key: 'local' })
+  const save = async (text: string, key = 'local') =>
+    store.save(pluginId, (await read()).version, { ...change(text), key })
+  const use = (key = 'local') => store.request(pluginId, { type: 'secret', key })
   const snapshot = () => keys.pluginSecretsForSync()
   const apply = (pluginSecrets: ReturnType<typeof snapshot>) =>
     keys.applySyncSecrets({ pluginSecrets })
   return { keys, store, read, save, use, snapshot, apply, restart: () => syncedStore(dir, cipher) }
+}
+
+async function syncedDevices() {
+  const gateway = new FakeSyncGateway()
+  const { a, b } = await pair(gateway)
+  const open = async (device: TestDevice, id: string) => {
+    const { cipher } = await setup()
+    const local = await syncedStore(device.dir, cipher)
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: device.dir,
+      settings: device.settings,
+      marketKeys: local.keys,
+    })
+    const sync = manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] })
+    return {
+      ...local,
+      sync,
+      adapter,
+      reopenSync: () => manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] }),
+    }
+  }
+  const left = await open(a, 'dev-a')
+  const right = await open(b, 'dev-b')
+
+  return { left, right }
 }
 
 describe('synced profile fields', () => {
@@ -189,24 +219,130 @@ describe('synced profile fields', () => {
     expect(await (await reopened.restart()).use()).toBe('newer')
   })
 
+  it('publishes an older local choice as a new field and converges after restart', async () => {
+    const { left, right } = await syncedDevices()
+    await left.save('initial')
+    await left.sync.sync()
+    await right.sync.sync()
+    await right.save('chosen')
+    await left.save('replaced')
+    await left.save('later')
+    await left.sync.sync()
+    const { conflicts } = await right.sync.sync()
+    expect(conflicts).toHaveLength(1)
+    await right.sync.resolveConflict(conflicts[0]!.id, 'local')
+    for (let i = 0; i < 3; i++) {
+      await right.sync.sync()
+      await left.sync.sync()
+    }
+    expect(await (await left.restart()).use()).toBe('chosen')
+    expect(await (await right.restart()).use()).toBe('chosen')
+    expect(await left.reopenSync().listConflicts()).toHaveLength(0)
+    expect(await right.reopenSync().listConflicts()).toHaveLength(0)
+    expect(left.snapshot()).toEqual(right.snapshot())
+  })
+
+  it('keeps a local edit made while the conflict choice waits for the vault', async () => {
+    const { left, right } = await syncedDevices()
+    await left.save('initial')
+    await left.sync.sync()
+    await right.sync.sync()
+    await right.save('chosen')
+    await left.save('replacement')
+    await left.save('latest')
+    await left.sync.sync()
+    const { conflicts } = await right.sync.sync()
+    const apply = right.keys.applySyncSecrets.bind(right.keys)
+    const write = vi
+      .spyOn(right.keys, 'applySyncSecrets')
+      .mockImplementationOnce(async (...args) => {
+        const pending = right.keys.setPluginSecret(pluginId, 'token', 'concurrent')
+        await apply(...args)
+        await pending
+      })
+    try {
+      await expect(right.sync.resolveConflict(conflicts[0]!.id, 'remote')).rejects.toThrow(
+        /plugin/i,
+      )
+      expect((await right.restart()).snapshot()[pluginId]).toMatchObject({ token: 'concurrent' })
+      expect(await right.use()).toBe('chosen')
+      expect(await right.reopenSync().listConflicts()).toHaveLength(1)
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  it('leaves every local field untouched when a remote choice mixes newer and older fields', async () => {
+    const { left, right } = await syncedDevices()
+    await left.save('base')
+    await left.save('other-base', 'other')
+    await left.sync.sync()
+    await right.sync.sync()
+    await right.save('right-first')
+    await left.save('left-second', 'other')
+    await left.save('left-first')
+    await left.save('left-latest')
+    await right.save('right-second', 'other')
+    await right.save('right-latest', 'other')
+    const original = right.snapshot()
+    const remote = left.snapshot()
+    await left.sync.sync()
+    const { conflicts } = await right.sync.sync()
+    expect(conflicts).toHaveLength(1)
+    const id = conflicts[0]!.id
+    await expect(right.sync.resolveConflict(id, 'remote')).rejects.toThrow(/plugin/i)
+    expect(right.snapshot()).toEqual(original)
+    const reopened = await right.restart()
+    expect(await reopened.use()).toBe('right-first')
+    expect(await reopened.use('other')).toBe('right-latest')
+    expect(left.snapshot()).toEqual(remote)
+    const again = right.reopenSync()
+    expect(await again.listConflicts()).toHaveLength(1)
+    await expect(again.resolveConflict(id, 'remote')).rejects.toThrow(/plugin/i)
+    expect(right.snapshot()).toEqual(original)
+    await again.resolveConflict(id, 'local')
+    await again.sync()
+    await left.sync.sync()
+    expect(await left.use()).toBe('right-first')
+    expect(await left.use('other')).toBe('right-latest')
+  })
+
+  it('holds an incompatible incoming plugin version as a conflict instead of retrying writes', async () => {
+    const { left, right } = await syncedDevices()
+    await left.save('initial')
+    const earlier = left.snapshot()
+    await left.sync.sync()
+    await right.sync.sync()
+    await right.save('current')
+    await right.sync.sync()
+    await left.sync.sync()
+    expect(await left.use()).toBe('current')
+    // A client restored from an earlier backup publishes its old field under a new revision.
+    await left.keys.setPluginSecret(pluginId, null, null)
+    await left.apply(earlier)
+    await left.sync.sync()
+    const apply = vi.spyOn(right.adapter, 'applyRemoteChanges')
+    try {
+      await right.sync.sync()
+      expect(await right.sync.listConflicts()).toHaveLength(1)
+      apply.mockClear()
+      for (let i = 0; i < 3; i++) await right.sync.sync()
+      expect(
+        apply.mock.calls
+          .flatMap(([batch]) => batch.upserts)
+          .filter((item) => item.domain === 'secrets'),
+      ).toHaveLength(0)
+      expect(await right.reopenSync().listConflicts()).toHaveLength(1)
+      expect(await (await right.restart()).use()).toBe('current')
+    } finally {
+      apply.mockRestore()
+    }
+  })
+
   it.each(['older', 'newer'])(
     'only resolves a remote profile conflict with a newer value, remote is %s',
     async (age) => {
-      const gateway = new FakeSyncGateway()
-      const { a, b } = await pair(gateway)
-      const open = async (device: TestDevice, id: string) => {
-        const { cipher } = await setup()
-        const local = await syncedStore(device.dir, cipher)
-        const adapter = new DesktopLocalSyncAdapter({
-          userDataPath: device.dir,
-          settings: device.settings,
-          marketKeys: local.keys,
-        })
-        const sync = manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] })
-        return { ...local, sync }
-      }
-      const left = await open(a, 'dev-a')
-      const right = await open(b, 'dev-b')
+      const { left, right } = await syncedDevices()
       await left.save('initial')
       await left.sync.sync()
       await right.sync.sync()
@@ -237,6 +373,90 @@ describe('synced profile fields', () => {
 })
 
 describe('profile boundaries', () => {
+  it.each([true, false])(
+    'preserves two rows, their keys and the default when required changes from %s',
+    async (required) => {
+      const { store, create, save, read } = await setup()
+      const before = updatePolicy(owner, {
+        templates: [{ ...template, secret: { ...secret, required } }],
+      })
+      store.activate([before])
+      const first = (await save()).rows[0]!
+      await save({ ...add, label: 'Second', model: 'm2', value: 'second' })
+      const original = (await save({ action: 'setDefault', id: first.id })).rows
+      const queued = await store.approve(
+        pluginId,
+        first.id,
+        original[0]!.revision,
+        'draw',
+        destination,
+      )
+      const changed = updatePolicy(before, {
+        templates: [{ ...template, secret: { ...secret, required: !required } }],
+      })
+      store.activate([changed])
+      expect((await read()).rows).toEqual(original)
+      await expect(queued(vi.fn())).rejects.toThrow()
+      const reopened = create()
+      reopened.activate([updatePolicy(changed, before)])
+      expect((await reopened.read(pluginId)).rows).toEqual(original)
+      for (const row of original) {
+        const target = destination.replace('m1', row.model)
+        const send = vi.fn()
+        const dispatch = await reopened.approve(pluginId, row.id, row.revision, 'draw', target)
+        await dispatch(send)
+        expect(send).toHaveBeenCalledWith(target, 'bearer', row.id === first.id ? value : 'second')
+      }
+    },
+  )
+
+  it.each([{ auth: 'x-goog-api-key' as const }, { secret: { ...secret, key: 'changed' } }])(
+    'retains endpoint details but requires a new key for a changed binding %j',
+    async (change) => {
+      const { store, create, save, read } = await setup()
+      const id = (await save()).rows[0]!.id
+      const row = (await save({ action: 'setDefault', id })).rows[0]!
+      const updated = updatePolicy(owner, { templates: [{ ...template, ...change }] })
+      store.activate([updated])
+      const retired = { ...row, revision: row.revision + 1, secretState: 'reenter' }
+      expect((await read()).rows).toEqual([retired])
+      await expect(
+        store.approve(pluginId, id, retired.revision, 'draw', destination),
+      ).rejects.toThrow()
+      await expect(save({ ...add, action: 'edit', id, value: undefined })).rejects.toThrow()
+      await save({ action: 'secret', key: 'local', value: 'keep' })
+      const again = create()
+      again.activate([updatePolicy(updated, owner)])
+      const view = await again.read(pluginId)
+      expect(view.rows).toMatchObject([
+        {
+          id,
+          label: row.label,
+          model: row.model,
+          address: row.address,
+          secretState: 'reenter',
+          isDefault: true,
+        },
+      ])
+      const replacement = await again.save(pluginId, view.version, {
+        ...add,
+        action: 'edit',
+        id,
+        value: 'new-key',
+      })
+      const dispatch = await again.approve(
+        pluginId,
+        id,
+        replacement.rows[0]!.revision,
+        'draw',
+        destination,
+      )
+      const send = vi.fn()
+      await dispatch(send)
+      expect(send).toHaveBeenCalledWith(destination, 'bearer', 'new-key')
+    },
+  )
+
   it('retains unrelated bindings across translation edits, policy changes and rollback', async () => {
     const { save, store, read, use } = await setup()
     const row = (await save()).rows[0]!
@@ -263,7 +483,9 @@ describe('profile boundaries', () => {
     store.activate([
       updatePolicy(rollback, { templates: [{ ...template, auth: 'x-goog-api-key' }] }),
     ])
-    expect((await read()).rows).toEqual([])
+    expect((await read()).rows).toEqual([
+      { ...row, revision: row.revision + 1, secretState: 'reenter' },
+    ])
     expect(await use('local')).toBe('second')
   })
 
@@ -368,8 +590,6 @@ describe('profile boundaries', () => {
     for (const change of [
       { epoch: 'second' },
       { source: { kind: 'kettu' as const, id: 'other' } },
-      { templates: [{ ...template, auth: 'x-goog-api-key' as const }] },
-      { templates: [{ ...template, secret: { ...secret, key: 'changed' } }] },
     ]) {
       store.activate([updatePolicy(owner, change)])
       expect((await read()).rows).toEqual([])
@@ -479,7 +699,17 @@ describe('profile boundaries', () => {
     store.activate([
       updatePolicy(owner, { templates: [{ ...template, secret: undefined, secretKey: 'token' }] }),
     ])
-    await save()
+    const rows = await store.request(pluginId, { type: 'list' })
+    expect(rows).toMatchObject([
+      { id: first.id, secretState: 'reenter' },
+      { secretState: 'reenter' },
+    ])
+    await expect(save()).rejects.toThrow()
+    const other = view.rows[1]!
+    await save({ ...add, action: 'edit', id: first.id })
+    await expect(save({ ...add, action: 'edit', id: other.id })).rejects.toThrow()
+    await save({ action: 'delete', id: first.id })
+    await save({ ...add, action: 'edit', id: other.id })
     await expect(save()).rejects.toThrow()
   })
 

@@ -22,7 +22,16 @@ type Active = () => boolean
 
 function publicRow(row: Endpoint): ProfileRow {
   const { id, label, kind, model, enabled, isDefault, revision } = row
-  return { id, label, kind, model, enabled, isDefault, revision, secretState: 'set' }
+  return {
+    id,
+    label,
+    kind,
+    model,
+    enabled,
+    isDefault,
+    revision,
+    secretState: row.sealed ? 'set' : 'reenter',
+  }
 }
 
 function view(owner: ProfileOwner, storage?: ProfileStorage): ProfileView {
@@ -134,10 +143,10 @@ async function edit(storage: ProfileStorage, change: ProfileChange, current: () 
         enabled: change.enabled,
         isDefault: change.enabled && !!previous?.isDefault,
         revision: (previous?.revision ?? 0) + 1,
-        sealed: '',
+        sealed: null,
       }
       if (
-        previous &&
+        previous?.sealed &&
         previous.address === row.address &&
         previous.model === row.model &&
         change.value === undefined
@@ -283,10 +292,10 @@ export class PluginProfiles {
     const check = (s: ProfileStorage) => {
       const row = s.data.rows.find((r) => r.id === id)
       const t = s.owner.templates.find((t) => t.id === row?.template)
-      if (!row?.enabled || row.revision !== revision || !t) unavailable()
+      if (!row?.enabled || !row.sealed || row.revision !== revision || !t) unavailable()
       const index = t.operations.findIndex((op) => op.id === operation)
       if (index < 0 || profileTargets(t, row.address, row.model)?.[index] !== target) unavailable()
-      return { row, auth: t.auth }
+      return { row, sealed: row.sealed, auth: t.auth }
     }
     return this.run(pluginId, async (snapshot) => {
       check(snapshot)
@@ -297,8 +306,8 @@ export class PluginProfiles {
         await this.run(
           pluginId,
           async (s) => {
-            const { row, auth } = check(s)
-            const value = await s.open(s.binding(row), row.sealed)
+            const { row, auth, sealed } = check(s)
+            const value = await s.open(s.binding(row), sealed)
             if (!s.active()) unavailable()
             await send(target, auth, value)
           },

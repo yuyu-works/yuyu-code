@@ -2045,12 +2045,23 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     if (hasMarketSecretsChange && this.deps.marketKeys) {
       try {
         const keys = this.deps.marketKeys
-        await keys.applySyncSecrets(marketSecretsPatch)
+        const conflicts = new Set<string>()
+        await keys.applySyncSecrets(marketSecretsPatch, {
+          expected: batch.expectedPluginSecrets,
+          conflicts,
+        })
         if (pluginSecretUpserts.size && keys.pluginSecretsForSync) {
           const stored = keys.pluginSecretsForSync()
           for (const [id, itemId] of pluginSecretUpserts) {
             const values = marketSecretsPatch.pluginSecrets[id]
-            if (keys.isReadOnly() || !isDeepStrictEqual(stored[id] ?? {}, values))
+            if (conflicts.has(id)) {
+              upsertOutcomes.push({
+                domain: 'secrets',
+                itemId,
+                status: 'deferred',
+                reason: 'plugin_field_conflict',
+              })
+            } else if (keys.isReadOnly() || !isDeepStrictEqual(stored[id] ?? {}, values))
               failSecrets([itemId])
           }
         }

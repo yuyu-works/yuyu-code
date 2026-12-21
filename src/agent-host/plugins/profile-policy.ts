@@ -6,8 +6,9 @@ import type { PluginSetting } from '@shared/plugins'
 
 type Policy = Pick<PluginPlatform, 'settings' | 'profiles'>
 
-function fieldPolicy({ key, type, access, sync, required }: PlatformSecret) {
-  return { key, type, access, sync, required }
+// Required controls validation. It does not change who can use an existing key.
+function fieldPolicy({ key, type, access, sync }: PlatformSecret) {
+  return { key, type, access, sync }
 }
 
 function templatePolicy(template: PlatformProfile, settings: Record<string, string>) {

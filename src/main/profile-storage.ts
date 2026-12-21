@@ -12,7 +12,7 @@ export interface Endpoint extends Omit<ProfileRow, 'secretState'> {
   policy: string
   template: string
   address: string
-  sealed: string
+  sealed: string | null
 }
 
 type Field = { key: string; policy: string } & (
@@ -74,9 +74,18 @@ function retainActive(data: unknown, owner: ProfileOwner) {
   const index = data as Data
   if (!Array.isArray(index.fields) || !Array.isArray(index.rows)) unavailable()
   index.fields = index.fields.filter((f) => activeBinding(f.policy, owner.bindings.settings[f.key]))
-  index.rows = index.rows.filter((r) =>
-    activeBinding(r.policy, owner.bindings.templates[r.template]),
-  )
+  // A template can outlive its credential policy. Keep the user's endpoint and
+  // default selection, but never open or reuse an envelope from the old policy.
+  index.rows = index.rows.filter((row) => {
+    const policy = owner.bindings.templates[row.template]
+    if (!policy || !owner.templates.some((t) => t.id === row.template)) return false
+    if (!activeBinding(row.policy, policy)) {
+      row.sealed = null
+      row.policy = policy
+      row.revision++
+    }
+    return true
+  })
 }
 
 function valid(data: unknown, scope: string, owner: ProfileOwner): data is Data {
@@ -123,9 +132,9 @@ function valid(data: unknown, scope: string, owner: ProfileOwner): data is Data 
         typeof row.enabled === 'boolean' &&
         typeof row.isDefault === 'boolean' &&
         (!row.isDefault || row.enabled) &&
-        typeof row.sealed === 'string' &&
-        !!row.sealed &&
-        (!t.secretKey || rows.filter((r) => r.template === t.id).length === 1) &&
+        (row.sealed === null || (typeof row.sealed === 'string' && !!row.sealed)) &&
+        (!t.secretKey ||
+          rows.filter((r) => r.template === t.id && r.sealed !== null).length <= 1) &&
         !!profileTargets(t, row.address, row.model)
       )
     })
