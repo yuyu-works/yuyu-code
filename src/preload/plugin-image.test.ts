@@ -228,8 +228,9 @@ class HeadlessDecoder {
           })
         }, 45_000)
         const onStderr = (chunk: Buffer): void => {
-          stderr = (stderr + chunk.toString('utf8')).slice(-4096)
-          const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)
+          const next = stderr + chunk.toString('utf8')
+          const match = /DevTools listening on (ws:\/\/\S+)/.exec(next)
+          stderr = next.slice(-4096)
           if (match) {
             finish(() => resolveUrl(match[1]!))
           }
