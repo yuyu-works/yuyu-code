@@ -2029,9 +2029,8 @@ describe('Remote Desktop Data Lane', () => {
 
     const handle = bridge.viewerHandles.get('rd_p2p_1')!
     expect(handle).toBeDefined()
-    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+    expect(handle.sentControls).toEqual([])
 
-    // A plugin can send the decoder configuration before the viewer opens its video lane.
     const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
       handle.emitVideo(
         encodeRemoteDesktopVideoFrame({
@@ -2048,7 +2047,16 @@ describe('Remote Desktop Data Lane', () => {
       )
     }
 
-    emitRaw('config', 0)
+    // A fast encoder can emit its only keyframe synchronously on start.
+    const send = handle.sendControl
+    handle.sendControl = (msg) => {
+      const sent = send(msg)
+      if (msg.type === 'session.start') {
+        emitRaw('config', 0)
+        emitRaw('key', 1)
+      }
+      return sent
+    }
 
     await router.dispatch({
       streamId: 2,
@@ -2067,10 +2075,12 @@ describe('Remote Desktop Data Lane', () => {
       },
     })
 
+    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
     expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
       kind: 'config',
       seq: 0,
     })
+    expect(decodeRemoteDesktopVideoFrame(vidMock.written[1])).toMatchObject({ kind: 'key', seq: 1 })
 
     // Verify viewer control -> plugin forwarding (video.ack, session.setLocalCursor, session.ping).
     ctrlMock.pushInbound(
@@ -2142,7 +2152,6 @@ describe('Remote Desktop Data Lane', () => {
       ),
     ).toBe(true)
 
-    emitRaw('key', 1)
     emitRaw('delta', 2)
 
     // Backpressure drops deltas 3 and 4. Replay the cached avcC before resuming at key 5.
@@ -2355,7 +2364,7 @@ describe('Remote Desktop Data Lane', () => {
         onEnd: () => () => {},
         onClose: () => () => {},
       }
-      await router.dispatch({
+      const request = {
         streamId: idx + 10,
         device,
         via: tc.via,
@@ -2366,9 +2375,15 @@ describe('Remote Desktop Data Lane', () => {
         meta: { viewerId: tc.viewerId, mode: 'view', quality: 'auto' },
         initWindow: 262_144,
         accept: () => noopStream,
-        reject: (err) => {
+        reject: (err?: PortError) => {
           throw new Error(`Unexpected lane reject (${tc.viewerId}): ${err?.message ?? 'unknown'}`)
         },
+      }
+      await router.dispatch(request)
+      await router.dispatch({
+        ...request,
+        streamId: idx + 20,
+        target: { ...target, channel: REMOTE_DESKTOP_VIDEO_CHANNEL },
       })
     }
 
@@ -2404,12 +2419,27 @@ describe('Remote Desktop Data Lane', () => {
       { viewerId: 'rd_port_p2p', mode: 'view', quality: 'auto' },
       bridgePort,
     )
-    await new Promise((r) => setTimeout(r, 15))
+    await vi.waitFor(() => expect(lanePortMessages.length).toBeGreaterThanOrEqual(2))
     expect(lanePortMessages.slice(0, 2)).toEqual([
       { type: 'lane.ack', ok: true },
       { type: 'lane.data', data: expect.any(Uint8Array) },
     ])
-    expect(bridge.viewerHandles.get('rd_port_p2p')!.sentControls[0]).toMatchObject({
+    const handle = bridge.viewerHandles.get('rd_port_p2p')!
+    expect(handle.sentControls).toEqual([])
+    service.connectDataLanePort(
+      { deviceId: 'bridge-dev-1', deviceName: 'Bridge P2P', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_VIDEO_CHANNEL,
+      { viewerId: 'rd_port_p2p' },
+      {
+        ...bridgePort,
+        send: (msg) => {
+          if (msg.type === 'lane.ack') lanePortMessages.push(msg, ...handle.sentControls)
+        },
+      },
+    )
+    await vi.waitFor(() => expect(handle.sentControls).toHaveLength(1))
+    expect(lanePortMessages.slice(2)).toEqual([{ type: 'lane.ack', ok: true }])
+    expect(handle.sentControls[0]).toMatchObject({
       type: 'session.start',
       viewerId: 'rd_port_p2p',
       transportHint: 'p2p',

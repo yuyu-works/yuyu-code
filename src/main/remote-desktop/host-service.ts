@@ -211,8 +211,8 @@ interface ViewerRecord {
   needsConfigReplay: boolean
   /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
   lastDeliveredWasConfig: boolean
-  /** Deferred `session.start` control frame flushed right after `remoteDesktop.open` responds. */
-  pendingStart: RemoteDesktopHostToPluginControl | null
+  /** Start after the RPC reply or the standalone video lane acknowledgement. */
+  pendingStart: Extract<RemoteDesktopHostToPluginControl, { type: 'session.start' }> | null
   /** Key codes currently pressed down by this viewer (fallback release for plugins <= 1.1.0). */
   readonly pressedKeys: Set<string>
   closing: boolean
@@ -1434,8 +1434,18 @@ export class RemoteDesktopHostService {
         await this.disconnectAll('host_disconnected')
         return { ok: true }
 
-      case 'remoteDesktop.open':
-        return this.handleOpen(caller, asRecord(params) as RemoteDesktopOpenParams, portEntry)
+      case 'remoteDesktop.open': {
+        const opened = await this.handleOpen(
+          caller,
+          asRecord(params) as RemoteDesktopOpenParams,
+          portEntry,
+        )
+        if (!portEntry) {
+          const viewer = this.viewers.get(opened.viewerId)
+          if (viewer) this.flushViewerStart(viewer)
+        }
+        return opened
+      }
 
       case 'remoteDesktop.close': {
         const viewerId = requireViewerId(asRecord(params))
@@ -1794,9 +1804,14 @@ export class RemoteDesktopHostService {
           viewer.dataLaneVideo = null
         }
       })
-      // Replay cached avcC config (if available) and request a fresh keyframe once accepted.
       return () => {
         if (viewer.closing || viewer.dataLaneVideo !== sink) return
+        // Standalone viewers have no RPC sink. Starting at control open can exhaust the
+        // encoder's unacked frame budget before rd/video arrives, blocking even a new IDR.
+        if (!viewer.portEntry && viewer.pendingStart) {
+          this.flushViewerStart(viewer)
+          return
+        }
         if (viewer.lastConfigPacket !== null) {
           void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
         }
@@ -1995,6 +2010,7 @@ export class RemoteDesktopHostService {
         break
       }
       case 'session.setLocalCursor': {
+        if (viewer.pendingStart) viewer.pendingStart.localCursor = parsed.localCursor
         await viewer.pluginStreams
           .sendControl({ type: 'session.setLocalCursor', localCursor: parsed.localCursor })
           .catch(() => {})
@@ -2229,14 +2245,7 @@ export class RemoteDesktopHostService {
       localCursor,
       transportHint: transportHintFromVia(caller.via),
     }
-    // Defer `session.start` until after the `remoteDesktop.open` RPC response is dispatched so the
-    // initial `H264_CONFIG` + `H264_KEY` packets do not race ahead of the open reply.
     viewer.pendingStart = startMsg
-    if (portEntry === null) {
-      queueMicrotask(() => {
-        this.flushViewerStart(viewer)
-      })
-    }
 
     this.syncIndicator()
     this.broadcastStatus()
@@ -2707,11 +2716,18 @@ export class RemoteDesktopHostService {
     const startMsg = viewer.pendingStart
     if (!startMsg || viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) return
     viewer.pendingStart = null
+    // Control messages can change these while a standalone viewer opens its video lane.
+    startMsg.mode = viewer.mode
+    startMsg.quality = viewer.quality
+    startMsg.displayIndex = viewer.displayIndex
     void viewer.pluginStreams.sendControl(startMsg).catch(() => {
       if (!viewer.closing) {
         void this.closeViewer(viewer, 'plugin_stopped', true)
       }
     })
+    if (viewer.paused) {
+      void viewer.pluginStreams.sendControl({ type: 'video.pause', paused: true }).catch(() => {})
+    }
   }
 
   private async closeViewer(

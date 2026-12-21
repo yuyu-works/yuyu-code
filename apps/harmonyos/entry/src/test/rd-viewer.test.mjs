@@ -297,6 +297,30 @@ async function binary(t) {
   return f;
 }
 
+test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
+});
+
+test('a presented picture or closed viewer cancels startup recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const closed = await binary(t);
+  closed.viewer.close('paused');
+  t.mock.timers.tick(2000);
+  assert.equal(f.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(closed.messages.some(m => m.type === 'video.pause'), false);
+});
+
 test('an early binary frame for another display cannot mark the active screen live or enable input', async t => {
   const f = await binary(t);
   f.video(1, 1);
