@@ -4,6 +4,8 @@
 
 import type { ErrorTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import type { SheetResults } from './artifact-sheet'
+import type { ArtifactExportFormat } from './artifact-types'
 import { cleanBotLabel } from './bot-prompts'
 import type { BotDelivery } from './bot-delivery'
 import type { MediaFile, MediaGrant } from './media'
@@ -1128,6 +1130,189 @@ export function isBotWorkReadOnly(
 /** Where the work a Bot holds began: the user in person, the user's own Routine, or outside. */
 export type BotWorkOrigin = 'owner' | 'routine' | 'outside'
 
+/** Artifact categories surfaced on Bot deliverables. */
+export const BOT_DELIVERABLE_ARTIFACT_TYPES = [
+  'page',
+  'document',
+  'sheet',
+  'slides',
+  'canvas',
+] as const
+export type BotDeliverableArtifactType = (typeof BOT_DELIVERABLE_ARTIFACT_TYPES)[number]
+
+/** Maximum deliverables retained per Bot work request or handoff. */
+export const BOT_MAX_DELIVERABLES = 32
+
+const BOT_DELIVERABLE_TITLE_CHARS = 240
+const BOT_DELIVERABLE_PATH_CHARS = 4096
+const BOT_DELIVERABLE_MIME_CHARS = 128
+
+/** Structured deliverable produced by a Bot work session or handoff. */
+export type BotDeliverable =
+  | {
+      kind: 'artifact'
+      artifactId: string
+      version: number
+      title: string
+      artifactType: BotDeliverableArtifactType
+      hostId: string | null
+      projectPath: string
+    }
+  | {
+      kind: 'file'
+      name: string
+      relativePath: string
+      bytes: number
+      mimeType?: string | null
+      hostId: string | null
+    }
+  | {
+      kind: 'code_change'
+      requestId: string
+    }
+
+export function isBotDeliverableArtifactType(value: unknown): value is BotDeliverableArtifactType {
+  return (
+    typeof value === 'string' &&
+    (BOT_DELIVERABLE_ARTIFACT_TYPES as readonly string[]).includes(value)
+  )
+}
+
+function isSafeDeliverableRelativePath(relPath: string): boolean {
+  if (
+    relPath.length === 0 ||
+    relPath.length > 1024 ||
+    relPath.startsWith('/') ||
+    relPath.includes('\\') ||
+    relPath.includes('\0')
+  ) {
+    return false
+  }
+  const parts = relPath.split('/')
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..')
+}
+
+function isOptionalHostId(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === 'string' &&
+      value.trim().length > 0 &&
+      value.length <= 128 &&
+      !value.includes('\0'))
+  )
+}
+
+/** Validates a single BotDeliverable record. */
+export function isBotDeliverable(value: unknown): value is BotDeliverable {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.kind === 'artifact') {
+    return (
+      typeof o.artifactId === 'string' &&
+      o.artifactId.trim().length > 0 &&
+      o.artifactId.length <= 128 &&
+      typeof o.version === 'number' &&
+      Number.isInteger(o.version) &&
+      o.version >= 1 &&
+      typeof o.title === 'string' &&
+      o.title.length <= BOT_DELIVERABLE_TITLE_CHARS &&
+      isBotDeliverableArtifactType(o.artifactType) &&
+      isOptionalHostId(o.hostId) &&
+      typeof o.projectPath === 'string' &&
+      o.projectPath.length <= BOT_DELIVERABLE_PATH_CHARS &&
+      !o.projectPath.includes('\0')
+    )
+  }
+  if (o.kind === 'file') {
+    const validMime =
+      o.mimeType === undefined ||
+      o.mimeType === null ||
+      (typeof o.mimeType === 'string' &&
+        o.mimeType.length <= BOT_DELIVERABLE_MIME_CHARS &&
+        !o.mimeType.includes('\0'))
+    return (
+      typeof o.name === 'string' &&
+      o.name.trim().length > 0 &&
+      o.name.length <= 255 &&
+      !o.name.includes('/') &&
+      !o.name.includes('\\') &&
+      !o.name.includes('\0') &&
+      typeof o.relativePath === 'string' &&
+      isSafeDeliverableRelativePath(o.relativePath) &&
+      typeof o.bytes === 'number' &&
+      Number.isFinite(o.bytes) &&
+      o.bytes >= 0 &&
+      validMime &&
+      isOptionalHostId(o.hostId)
+    )
+  }
+  if (o.kind === 'code_change') {
+    return (
+      typeof o.requestId === 'string' && o.requestId.trim().length > 0 && o.requestId.length <= 128
+    )
+  }
+  return false
+}
+
+/** Normalizes and deduplicates a raw deliverable list, keeping the latest version per artifact. */
+export function normalizeBotDeliverables(value: unknown): BotDeliverable[] {
+  if (!Array.isArray(value)) return []
+  const byKey = new Map<string, BotDeliverable>()
+  for (const item of value) {
+    if (!isBotDeliverable(item)) continue
+    if (item.kind === 'artifact') {
+      const normalized: Extract<BotDeliverable, { kind: 'artifact' }> = {
+        kind: 'artifact',
+        artifactId: item.artifactId.trim(),
+        version: item.version,
+        title: item.title.trim().slice(0, BOT_DELIVERABLE_TITLE_CHARS) || item.artifactId.trim(),
+        artifactType: item.artifactType,
+        hostId: item.hostId === null ? null : item.hostId.trim(),
+        projectPath: item.projectPath,
+      }
+      const key = `artifact:${normalized.hostId ?? ''}:${normalized.artifactId}`
+      const prev = byKey.get(key)
+      if (!prev || prev.kind !== 'artifact' || normalized.version >= prev.version) {
+        byKey.delete(key)
+        byKey.set(key, normalized)
+      }
+      continue
+    }
+    if (item.kind === 'file') {
+      const normalized: Extract<BotDeliverable, { kind: 'file' }> = {
+        kind: 'file',
+        name: item.name.trim(),
+        relativePath: item.relativePath,
+        bytes: Math.floor(item.bytes),
+        ...(item.mimeType !== undefined
+          ? { mimeType: item.mimeType === null ? null : item.mimeType.trim() || null }
+          : {}),
+        hostId: item.hostId === null ? null : item.hostId.trim(),
+      }
+      const key = `file:${normalized.hostId ?? ''}:${normalized.relativePath}`
+      byKey.delete(key)
+      byKey.set(key, normalized)
+      continue
+    }
+    const normalized: Extract<BotDeliverable, { kind: 'code_change' }> = {
+      kind: 'code_change',
+      requestId: item.requestId.trim(),
+    }
+    const key = `code_change:${normalized.requestId}`
+    byKey.delete(key)
+    byKey.set(key, normalized)
+  }
+  return [...byKey.values()].slice(0, BOT_MAX_DELIVERABLES)
+}
+
+/** Merges new deliverables into an existing list with deduplication and bounded length. */
+export function mergeBotDeliverables(
+  existing: readonly BotDeliverable[] | undefined,
+  incoming: readonly BotDeliverable[] | undefined,
+): BotDeliverable[] {
+  return normalizeBotDeliverables([...(existing ?? []), ...(incoming ?? [])])
+}
+
 /** How a job handed to a Bot stands. */
 export type BotHandoffStatus = 'running' | 'completed' | 'failed'
 
@@ -1143,6 +1328,8 @@ export interface BotHandoffView {
   /** Every Bot the work passed through, the one it was handed to last. */
   chain: string[]
   status: BotHandoffStatus
+  /** Deliverables produced while fulfilling this handoff. */
+  deliverables?: BotDeliverable[]
   createdAt: number
   endedAt: number | null
   /** Set when this handoff was replaced by reassigning the job elsewhere. */
@@ -2203,6 +2390,8 @@ export interface BotRequest extends ErrorTemplate {
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */
   escalatedSessionId?: string | null
+  /** Structured deliverables (artifacts, delivery files, or code changes) produced by this work. */
+  deliverables?: BotDeliverable[]
   /** How its code change is delivered, once its work session checked it and reported. */
   delivery?: BotDelivery
   /** Set when this work request was replaced by reassigning it elsewhere. */
@@ -2762,6 +2951,18 @@ export type BotRemoteCall =
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+  | { kind: 'read_session_artifacts'; hostId: string; sessionId: string }
+  | {
+      kind: 'read_artifact'
+      hostId: string
+      op: 'read' | 'file' | 'export' | 'versions'
+      id: string
+      version?: number
+      path?: string
+      format?: ArtifactExportFormat
+      sheet?: number
+      results?: SheetResults
+    }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {
       kind: 'respond_permission'
