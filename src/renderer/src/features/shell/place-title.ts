@@ -77,7 +77,7 @@ export function placeTitle(place: HistoryPlace): string {
         ? t('history.places.settingsItem', { section, item })
         : t('history.places.settings', { section })
     }
-    case 'pluginPage': {
+    case 'plugin-page': {
       const surfaces = usePluginSurfacesStore.getState().byHost[place.hostId ?? '']?.pages ?? []
       const surface = surfaces.find((s) => s.pluginId === place.pluginId)
       const decl = surface?.pages.find((p) => p.id === place.pageId)
@@ -111,7 +111,7 @@ export function usePlaceTitle(place: HistoryPlace): string {
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.catalog : null))
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.plugins : null))
   usePluginSurfacesStore((s) =>
-    place.kind === 'pluginPage' ? (s.byHost[place.hostId ?? '']?.pages ?? null) : null,
+    place.kind === 'plugin-page' ? (s.byHost[place.hostId ?? '']?.pages ?? null) : null,
   )
   return placeTitle(place)
 }
