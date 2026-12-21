@@ -32,6 +32,9 @@ public enum FloatingMenuLayout {
   public static let defaultCardVerticalPadding: CGFloat = 12
   /// Minimum list height required to keep fixed header/footer chrome pinned outside the scroll view.
   public static let minimumPinnedListHeight: CGFloat = 88
+  /// Minimum height of a floating menu's secondary level (such as More models) so pushing from a
+  /// short main level does not collapse the card.
+  public static let secondaryLevelMinimumHeight: CGFloat = 360
 
   /// Maximum height for a floating menu growing upward from `anchorY` in global coordinates.
   ///
@@ -172,6 +175,32 @@ public enum FloatingMenuLayout {
     let safeWidth = menuWidth.isFinite ? max(0, menuWidth) : 0
     let maxLeading = max(margin, containerWidth - margin - safeWidth)
     return max(margin, min(safeAnchorX - safeLeadInset, maxLeading))
+  }
+
+  /// Resolved fixed height for a secondary menu level (`More models`).
+  ///
+  /// When presented inside a resizable container such as a bottom sheet (`fillsContainer == true`),
+  /// returns `nil` so the level expands and shrinks with the live sheet detent (`.medium`, `.large`,
+  /// or keyboard-adjusted height) rather than locking the scrollable list viewport to `mainHeight`.
+  /// In floating cards, anchors the secondary level to `mainHeight` (at least `minimumHeight`)
+  /// clamped by `maxHeight`.
+  public static func secondaryLevelHeight(
+    fillsContainer: Bool,
+    mainHeight: CGFloat,
+    maxHeight: CGFloat,
+    minimumHeight: CGFloat = secondaryLevelMinimumHeight
+  ) -> CGFloat? {
+    if fillsContainer { return nil }
+    let safeMax = maxHeight.isFinite ? max(0, maxHeight) : 0
+    let safeMain = mainHeight.isFinite ? max(0, mainHeight) : 0
+    let safeMin = minimumHeight.isFinite ? max(0, minimumHeight) : 0
+    return min(safeMax, max(safeMain, safeMin))
+  }
+
+  /// Resolved vertical cap for a menu level (`nil` when filling a resizable sheet container).
+  public static func levelMaxHeight(fillsContainer: Bool, maxHeight: CGFloat) -> CGFloat? {
+    if fillsContainer { return nil }
+    return maxHeight.isFinite ? max(0, maxHeight) : 0
   }
 
   private static func applyCap(_ value: CGFloat, cap: CGFloat?) -> CGFloat {

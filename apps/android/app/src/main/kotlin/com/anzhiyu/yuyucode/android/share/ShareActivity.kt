@@ -81,6 +81,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
+import com.anzhiyu.yuyucode.android.ui.newsession.reconcileNewSessionAgent
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import java.net.URI
@@ -334,6 +335,7 @@ private fun ShareSheetScreen(
     var selectedHostId by remember { mutableStateOf(onlineHostStates.firstOrNull()?.first?.id) }
     var selectedProjectPath by remember { mutableStateOf<String?>(null) }
     var selectedAgentId by remember { mutableStateOf<String?>(null) }
+    var agentUserSelected by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf(if (linkPreview != null) "" else initialText) }
 
     // Keep defaults valid as hosts come online or sessions refresh.
@@ -351,6 +353,13 @@ private fun ShareSheetScreen(
             selectedHostId = nextHostId
             selectedProjectPath = null
             selectedAgentId = null
+            agentUserSelected = false
+        }
+    }
+    LaunchedEffect(selectedOnlineHost?.first?.id, selectedOnlineHost?.second?.hostSettingsLoaded) {
+        val (host, hostState) = selectedOnlineHost ?: return@LaunchedEffect
+        if (host.isOnline && !hostState.hostSettingsLoaded) {
+            host.refreshHostSettings()
         }
     }
     val activeProjects = remember(selectedOnlineHost) {
@@ -362,15 +371,29 @@ private fun ShareSheetScreen(
     val activeAgents = remember(selectedOnlineHost) {
         selectableShareAgents(selectedOnlineHost?.second?.agents.orEmpty())
     }
-    LaunchedEffect(selectedHostId, activeProjects, activeAgents) {
+    LaunchedEffect(
+        selectedHostId,
+        activeProjects,
+        activeAgents,
+        selectedOnlineHost?.second?.defaultAgentId,
+        selectedOnlineHost?.second?.disabledAgentIds,
+    ) {
         if (selectedProjectPath != null && activeProjects.none { it.path == selectedProjectPath }) {
             selectedProjectPath = activeProjects.firstOrNull()?.path
         } else if (selectedProjectPath == null && activeProjects.isNotEmpty() && selectedAgentId == null) {
             selectedProjectPath = activeProjects.first().path
         }
-        if (selectedAgentId == null || activeAgents.none { it.id == selectedAgentId }) {
-            selectedAgentId = activeAgents.firstOrNull { it.isDefault == true }?.id
-                ?: activeAgents.firstOrNull()?.id
+        val reconciled = reconcileNewSessionAgent(
+            currentAgentId = selectedAgentId,
+            agentNeedsChoice = false,
+            agentUserSelected = agentUserSelected,
+            usableAgents = activeAgents,
+            configuredDefaultAgentId = selectedOnlineHost?.second?.defaultAgentId,
+            disabledAgentIds = selectedOnlineHost?.second?.disabledAgentIds.orEmpty(),
+        )
+        if (reconciled.agentChanged || reconciled.agentUserSelected != agentUserSelected) {
+            selectedAgentId = reconciled.agentId
+            agentUserSelected = reconciled.agentUserSelected
         }
     }
 
@@ -642,6 +665,7 @@ private fun ShareSheetScreen(
                                         selectedHostId = host.id
                                         selectedProjectPath = null
                                         selectedAgentId = null
+                                        agentUserSelected = false
                                     },
                                 )
                             }
@@ -761,6 +785,7 @@ private fun ShareSheetScreen(
                                         onClick = {
                                             agentMenuOpen = false
                                             selectedAgentId = agent.id
+                                            agentUserSelected = true
                                         },
                                     )
                                 }
@@ -826,7 +851,7 @@ private fun ShareSheetScreen(
                                 NewSessionTarget(
                                     hostId = selectedHostId,
                                     projectPath = selectedProjectPath,
-                                    agentId = selectedAgentId,
+                                    agentId = if (agentUserSelected) selectedAgentId else null,
                                     draft = finalDraft,
                                     sharedFiles = files,
                                     noProject = selectedProjectPath == null,

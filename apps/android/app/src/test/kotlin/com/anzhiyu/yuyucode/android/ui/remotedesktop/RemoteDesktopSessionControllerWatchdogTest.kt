@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -32,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
+import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.NoiseKeyPair
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
@@ -195,8 +197,10 @@ class RemoteDesktopSessionControllerWatchdogTest {
             onRemoteCursorUpdate = {},
             onToast = {},
             confirmRdRelay = { false },
-            postMain = { it() },
+            mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
+            elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
         )
         try {
             controller.start()
@@ -323,6 +327,108 @@ class RemoteDesktopSessionControllerWatchdogTest {
         }
     }
 
+    @Test
+    fun `cancels first-frame watchdog on lifecycle pause and restarts fresh window on resume`() = runTest {
+        withBinaryHarness { harness ->
+            harness.controller.start()
+            runCurrent()
+
+            val port = harness.ports.single()
+            port.emit(
+                RemoteDesktopBinaryInbound.PhaseChanged(
+                    phase = RemoteDesktopBinaryInbound.Phase.LIVE,
+                    routeKind = RemoteDesktopRouteKind.LAN_DIRECT,
+                ),
+            )
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
+            assertTrue(harness.controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(500L)
+            runCurrent()
+            harness.controller.setLifecyclePaused(true)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, harness.controller.uiState.value.phase)
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(20_000L)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, harness.controller.uiState.value.phase)
+            assertFalse(port.isClosed)
+            assertEquals(0, port.sent.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe })
+
+            // Resuming before any frame renders starts a fresh 15s watchdog window.
+            harness.controller.setLifecyclePaused(false)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
+            assertTrue(harness.controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(14_999L)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(
+                RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
+                harness.controller.uiState.value.phase,
+            )
+        }
+    }
+
+    @Test
+    fun `cancels legacy RPC first-frame watchdog on lifecycle pause and restarts on resume`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val hostKey = NoiseKeyPair.generate()
+        val channel = FakeLegacyChannel(viewerId = "v-legacy-pause")
+        val host = HostModel(
+            knownHost = KnownHost(
+                name = "Studio",
+                publicKey = hostKey.publicKey,
+                addresses = listOf(DirectAddress("203.0.113.7", 47821)),
+            ),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = dispatcher,
+        )
+        val controller = RemoteDesktopSessionController(
+            host = host,
+            scope = this,
+            onRemoteCursorUpdate = {},
+            onToast = {},
+            confirmRdRelay = { false },
+            mainExecutor = { it() },
+            elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
+            elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
+        )
+        try {
+            controller.start()
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase)
+            assertTrue(controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(500L)
+            runCurrent()
+            controller.setLifecyclePaused(true)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, controller.uiState.value.phase)
+            assertFalse(controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(20_000L)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, controller.uiState.value.phase)
+
+            controller.setLifecyclePaused(false)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase)
+            assertTrue(controller.isFirstFrameWatchdogActive)
+        } finally {
+            controller.closeAndRelease()
+            host.stop()
+        }
+    }
+
     private suspend fun TestScope.withBinaryHarness(
         routeKind: RemoteDesktopRouteKind = RemoteDesktopRouteKind.LAN_DIRECT,
         block: suspend (BinaryHarness) -> Unit,
@@ -348,21 +454,29 @@ class RemoteDesktopSessionControllerWatchdogTest {
         )
         val ports = mutableListOf<FakeBinaryPort>()
         val openedParams = mutableListOf<RemoteDesktopBinaryOpenParams>()
+        val transport = object : RemoteDesktopRemoteTransport {
+            override val reachState: Flow<HostReach?> = MutableStateFlow(null)
+            override fun isOnBlockedRdRelay(): Boolean = false
+            override fun closeP2pConnections() = Unit
+            override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
+                openedParams += params
+                return FakeBinaryPort(
+                    viewerId = "v-bin-${ports.size + 1}",
+                    routeKind = routeKind,
+                ).also { ports += it }
+            }
+        }
         val controller = RemoteDesktopSessionController(
             host = host,
             scope = this,
             onRemoteCursorUpdate = {},
             onToast = {},
             confirmRdRelay = { false },
-            postMain = { it() },
+            remoteTransport = transport,
+            mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
-            openBinarySession = { _, params ->
-                openedParams += params
-                FakeBinaryPort(
-                    viewerId = "v-bin-${ports.size + 1}",
-                    routeKind = routeKind,
-                ).also { ports += it }
-            },
+            elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
         )
         try {
             block(BinaryHarness(controller, ports, openedParams))
@@ -382,7 +496,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
     private class FakeBinaryPort(
         override val viewerId: String,
         override val routeKind: RemoteDesktopRouteKind?,
-    ) : RemoteDesktopBinaryPort {
+    ) : RemoteDesktopBinarySessionHandle {
         private val channel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
         private var closedFlag = false
         val sent = mutableListOf<RemoteDesktopViewerToHostControl>()
@@ -428,5 +542,19 @@ class RemoteDesktopSessionControllerWatchdogTest {
         fun push(event: HostEvent) {
             eventFlow.tryEmit(event)
         }
+    }
+
+    private class InlineDecoderExecutor : DecoderExecutor {
+        override val isCurrentThread: Boolean get() = true
+        override fun post(task: Runnable): Boolean {
+            task.run()
+            return true
+        }
+        override fun postAtFrontOfQueue(task: Runnable): Boolean {
+            task.run()
+            return true
+        }
+        override fun removeCallbacks(task: Runnable) = Unit
+        override fun quitSafely() = Unit
     }
 }

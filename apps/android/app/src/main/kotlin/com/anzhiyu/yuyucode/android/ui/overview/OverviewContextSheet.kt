@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.kit.client.artifactFile
@@ -387,6 +389,10 @@ private fun ContextDiffTabBody(
         return
     }
 
+    val diffKeys = remember(diffFiles) {
+        LazyListKeyUtils.uniqueScopedKeys("diff", diffFiles) { it.path }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
@@ -423,7 +429,7 @@ private fun ContextDiffTabBody(
                 }
             }
         } else {
-            items(diffFiles, key = { it.path }) { file ->
+            itemsIndexed(diffFiles, key = { idx, _ -> diffKeys[idx] }) { _, file ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -538,7 +544,7 @@ private fun ContextArtifactTabBody(
         if (artifacts.size > 1) {
             item(key = "art_pills") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(artifacts, key = { it.id }) { art ->
+                    items(LazyListKeyUtils.deduplicateByKey(artifacts) { it.id }, key = { "art:${it.id}" }) { art ->
                         val selected = art.id == activeArtifact.id
                         Box(
                             modifier = Modifier
@@ -689,6 +695,10 @@ private fun ContextThreadTabBody(
         return
     }
 
+    val recentMessageKeys = remember(recentMessages) {
+        LazyListKeyUtils.uniqueScopedKeys("msg", recentMessages) { it.id }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
@@ -761,7 +771,7 @@ private fun ContextThreadTabBody(
                 }
             }
         }
-        items(recentMessages, key = { it.id }) { msg ->
+        itemsIndexed(recentMessages, key = { idx, _ -> recentMessageKeys[idx] }) { _, msg ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

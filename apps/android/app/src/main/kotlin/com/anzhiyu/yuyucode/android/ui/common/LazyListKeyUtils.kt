@@ -55,6 +55,41 @@ object LazyListKeyUtils {
     fun scopedKey(scope: String, rawId: String): String = "${scope}_${rawId}"
 
     /**
+     * Builds a strictly unique, namespace-scoped list of Compose LazyList keys parallel to [items].
+     *
+     * Every emitted key starts with `"$scope:"` so dynamic item keys stay disjoint from static
+     * section keys in the same `LazyListScope` (for example, a workflow step whose `id` is
+     * `"brief"` rendered alongside a static brief summary card). If [items] contains duplicate raw
+     * IDs, later occurrences receive a deterministic disambiguating suffix (`#2`, `#3`, ...)
+     * checked against all previously issued keys so list length and index alignment stay intact
+     * with zero collisions even for adversarial IDs (such as `["a", "a", "a#2"]`).
+     */
+    fun <T> uniqueScopedKeys(
+        scope: String,
+        items: List<T>,
+        idOf: (T) -> String,
+    ): List<String> {
+        if (items.isEmpty()) return emptyList()
+        val used = HashSet<String>(items.size)
+        val result = ArrayList<String>(items.size)
+        for (item in items) {
+            val base = "$scope:${idOf(item)}"
+            if (used.add(base)) {
+                result.add(base)
+            } else {
+                var suffix = 2
+                var candidate = "$base#$suffix"
+                while (!used.add(candidate)) {
+                    suffix++
+                    candidate = "$base#$suffix"
+                }
+                result.add(candidate)
+            }
+        }
+        return result
+    }
+
+    /**
      * Deduplicates items within and across ordered sections so a given logical ID appears at most
      * once across the whole `LazyColumn` while preserving section order and first-seen placement.
      */

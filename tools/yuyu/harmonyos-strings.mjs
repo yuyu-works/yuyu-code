@@ -87,48 +87,6 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/Strings.ets:zh:appIconUnsupported', '社区预览版不支持更换应用图标。'],
   ['entry/src/main/ets/theme/Strings.ets:en:aboutUpdateDownloadHap', 'Download unsigned HAP'],
   ['entry/src/main/ets/theme/Strings.ets:zh:aboutUpdateDownloadHap', '下载未签名 HAP'],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:communityTitle', 'Community relay'],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:routeBadgeCommunity', 'Community relay'],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:pickerCommunitySection', 'Community nodes'],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:previewRdSkipsCommunity',
-    'Ordinary cloud relays skipped',
-  ],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:communityNoRdNote',
-    'Video requires a separately approved desktop node.',
-  ],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdDirectP2pOnly', 'Direct / P2P only'],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdCommunitySkipped',
-    'Ordinary cloud relays do not carry video',
-  ],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:officialDescPro', 'Managed high-speed nodes'],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:officialDescFreeLocked',
-    'Upgrade to Pro to unlock managed high-speed nodes.',
-  ],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:en:pickerOfficialSectionSub',
-    'Managed high-speed nodes',
-  ],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:previewRdLabel', 'Remote Desktop'],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:en:routeRdPathTitle', 'Remote Desktop path'],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:officialDescPro', '官方托管高速节点'],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:zh:officialDescFreeLocked',
-    '升级 Pro 即可解锁官方高速中继节点。',
-  ],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:zh:pickerOfficialSectionSub',
-    '官方托管高速节点',
-  ],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:previewRdLabel', '远程桌面'],
-  ['entry/src/main/ets/theme/RelayComboStrings.ets:zh:routeRdPathTitle', '远程桌面通道'],
-  [
-    'entry/src/main/ets/theme/RelayComboStrings.ets:zh:communityNoRdNote',
-    '只有获批的画面节点可通过专用入口转发远程桌面。',
-  ],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:origamiTab', 'Monsters'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:zh:origamiTab', '几何小怪'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:avatarTabAnimal', 'Monsters'],
@@ -136,6 +94,39 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:accessCode', '访问密码'],
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:newCode', '更换访问密码'],
 ])
+
+// Keep upstream keys for sync. The community slot is the free official relay.
+for (const [key, en, zh] of [
+  ['communityTitle', 'Official relay', '官方中继'],
+  ['communityDesc', 'For sessions and tools', '用于会话和工具调用'],
+  [
+    'communityNoRdNote',
+    'Video requires a separately approved desktop node.',
+    '只有获批的画面节点可通过专用入口转发远程桌面。',
+  ],
+  ['routeBadgeCommunity', 'Official relay', '官方中继'],
+  ['routeBadgeCommunityRegion', 'Official · %s', '官方 · %s'],
+  ['pickerCommunitySection', 'Official relay', '官方中继'],
+  ['pickerCommunitySectionSub', 'For sessions and tools', '用于会话和工具调用'],
+  ['officialTitle', 'Official relay', '官方中继'],
+  ['officialBadgePro', 'Dedicated', '专属'],
+  ['officialDescPro', 'Dedicated relay nodes', '专属中继节点'],
+  ['officialDescFreeLocked', 'Unavailable for this account.', '此账号暂不可用。'],
+  ['pickerOfficialSection', 'Official relay', '官方中继'],
+  ['pickerOfficialSectionSub', 'Dedicated relay nodes', '专属中继节点'],
+  ['previewRdLabel', 'Remote Desktop', '远程桌面'],
+  ['previewRdSkipsCommunity', 'Official relay skipped', '跳过官方中继'],
+  ['routeRdPathTitle', 'Remote Desktop path', '远程桌面通道'],
+  ['routeRdDirectP2pOnly', 'Direct / P2P only', '仅直连 / P2P'],
+  [
+    'routeRdCommunitySkipped',
+    'The official relay does not carry Remote Desktop video.',
+    '官方中继不传输远程桌面画面。',
+  ],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/RelayComboStrings.ets:en:${key}`, en)
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/RelayComboStrings.ets:zh:${key}`, zh)
+}
 
 function brandValue(text, chinese, path = '', key = '') {
   const keyed = OWN_BY_KEY.get(`${path}:${chinese ? 'zh' : 'en'}:${key}`)

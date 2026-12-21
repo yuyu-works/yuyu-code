@@ -28,6 +28,7 @@ const unavailable = (): PortError => ({
 const tooMany = (): PortError => ({
   code: 'busy',
   message: 'Too many remote desktop requests in flight',
+  data: { errorReason: 'too_many_requests' },
 })
 
 const forbiddenLocalOnly = (method: string): PortError => ({

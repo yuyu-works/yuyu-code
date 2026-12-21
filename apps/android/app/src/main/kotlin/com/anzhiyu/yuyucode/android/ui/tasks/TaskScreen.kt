@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1653,6 +1654,8 @@ private fun TaskTimelineContent(
         }
     }
 
+    val stepKeys = remember(view.workflow.steps) { TaskTimelineKeys.stepKeys(view.workflow.steps) }
+
     CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
@@ -1669,8 +1672,8 @@ private fun TaskTimelineContent(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 需求说明与元数据摘要卡
-            item(key = "brief") {
+            // Task brief and metadata summary card
+            item(key = TaskTimelineKeys.BRIEF) {
                 YuyuCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1709,10 +1712,10 @@ private fun TaskTimelineContent(
                 }
             }
 
-            // 交付物清单（若有）
+            // Deliverables card (when present)
             val deliverables = view.deliverables.orEmpty()
             if (deliverables.isNotEmpty()) {
-                item(key = "deliverables") {
+                item(key = TaskTimelineKeys.DELIVERABLES) {
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = YuyuStrings.t("Deliverables"),
@@ -1739,8 +1742,8 @@ private fun TaskTimelineContent(
                 }
             }
 
-            // 步骤时间线标题
-            item(key = "steps_head") {
+            // Step timeline section header
+            item(key = TaskTimelineKeys.STEPS_HEAD) {
                 YuyuSectionHeader(
                     title = YuyuStrings.t("Steps"),
                     count = view.workflow.steps.size,
@@ -1748,15 +1751,17 @@ private fun TaskTimelineContent(
                 )
             }
 
-            // 每个步骤节点卡片
-            items(view.workflow.steps, key = { it.id }) { step ->
+            // Workflow step cards (scoped under `step:` so step IDs like "brief" never collide)
+            itemsIndexed(
+                items = view.workflow.steps,
+                key = { idx, _ -> stepKeys[idx] },
+            ) { idx, step ->
                 val stepSummary = summaryByStep[step.id]
                 val stepRounds = roundsByStep[step.id].orEmpty()
                 val stepNeeds = needsByStep[step.id].orEmpty()
                 val stepPin = view.pins[step.id]
                 val state = stepSummary?.state ?: StepState.NOT_REACHED
-                val stepIndex = view.workflow.stepIndex(step.id) ?: 0
-                val isLast = stepIndex == view.workflow.steps.lastIndex
+                val isLast = idx == view.workflow.steps.lastIndex
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1809,16 +1814,16 @@ private fun TaskTimelineContent(
                 }
             }
 
-            // 任务备注历史（Notes）
+            // Task note history
             if (view.notes.isNotEmpty()) {
-                item(key = "notes_head") {
+                item(key = TaskTimelineKeys.NOTES_HEAD) {
                     YuyuSectionHeader(
                         title = YuyuStrings.t("Task notes"),
                         count = view.notes.size,
                         modifier = Modifier.padding(horizontal = 0.dp),
                     )
                 }
-                items(view.notes.size, key = { idx -> "note_$idx" }) { idx ->
+                items(view.notes.size, key = { idx -> TaskTimelineKeys.noteKey(idx) }) { idx ->
                     val n = view.notes[idx]
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         Text(text = n.text, style = YuyuType.body, color = colors.ink)
@@ -1832,7 +1837,7 @@ private fun TaskTimelineContent(
                 }
             }
 
-            item { Spacer(Modifier.height(12.dp)) }
+            item(key = TaskTimelineKeys.BOTTOM_SPACER) { Spacer(Modifier.height(12.dp)) }
         }
 
         // Bottom dock overlay: iOS-style TaskReviewDock when needs await, note composer while running,

@@ -523,6 +523,7 @@ class ThemePackagesTest {
         // Fresh cache instance loads everything cleanly offline.
         val reloaded = YuyuThemeCache(tempDir.toFile()).load()
         assertNull(reloaded.cacheError)
+        assertNull(reloaded.cacheErrorCode)
         assertEquals("aurora", reloaded.selection.selectedId)
         assertEquals("Workstation", reloaded.selection.sourceHostName)
         assertEquals("Aurora", reloaded.resolvedActiveTheme?.theme?.name)
@@ -534,11 +535,12 @@ class ThemePackagesTest {
         }
         assertNull(cache.assetFile("aurora", "../outside.png"))
 
-        // Corrupt snapshot reports cacheError instead of crashing.
+        // Corrupt snapshot reports structured cacheErrorCode instead of crashing.
         val snapshotFile = File(tempDir.toFile(), "packages/aurora/installed-theme.json")
         snapshotFile.writeText("{corrupt-json", Charsets.UTF_8)
         val corrupted = YuyuThemeCache(tempDir.toFile()).load()
         assertNotNull(corrupted.cacheError)
+        assertEquals(ThemeCacheError.CORRUPT_SNAPSHOT, corrupted.cacheErrorCode)
 
         // Prune and remove clean up cached package folders.
         cache.prunePackages(keeping = emptySet())

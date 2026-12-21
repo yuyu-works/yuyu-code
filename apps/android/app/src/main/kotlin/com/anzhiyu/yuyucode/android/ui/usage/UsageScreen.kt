@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,9 +113,6 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
 import com.anzhiyu.yuyucode.kit.client.refreshLimits
 import com.anzhiyu.yuyucode.kit.client.spendReset
 import com.anzhiyu.yuyucode.kit.client.syncUsage
-import com.anzhiyu.yuyucode.kit.client.usageStatus
-import com.anzhiyu.yuyucode.kit.client.usageSummary
-import com.anzhiyu.yuyucode.kit.client.usageTotal
 import com.anzhiyu.yuyucode.kit.model.AccountResets
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -122,13 +120,11 @@ import com.anzhiyu.yuyucode.kit.model.BalanceTotal
 import com.anzhiyu.yuyucode.kit.model.BreakdownRow
 import com.anzhiyu.yuyucode.kit.model.CardGroup
 import com.anzhiyu.yuyucode.kit.model.CardWindow
-import com.anzhiyu.yuyucode.kit.model.ClockRequest
 import com.anzhiyu.yuyucode.kit.model.DayRange
 import com.anzhiyu.yuyucode.kit.model.DayTotal
 import com.anzhiyu.yuyucode.kit.model.DayUsage
 import com.anzhiyu.yuyucode.kit.model.HostPlanSnapshot
 import com.anzhiyu.yuyucode.kit.model.HourUsage
-import com.anzhiyu.yuyucode.kit.model.HourlyUsageSnapshot
 import com.anzhiyu.yuyucode.kit.model.ModelUsage
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
@@ -142,12 +138,10 @@ import com.anzhiyu.yuyucode.kit.model.TrendSeries
 import com.anzhiyu.yuyucode.kit.model.TrendUnit
 import com.anzhiyu.yuyucode.kit.model.UsageCalendar
 import com.anzhiyu.yuyucode.kit.model.UsageMetric
-import com.anzhiyu.yuyucode.kit.model.UsagePageSnapshot
 import com.anzhiyu.yuyucode.kit.model.UsagePreset
 import com.anzhiyu.yuyucode.kit.model.UsageRange
 import com.anzhiyu.yuyucode.kit.model.UsageScope
 import com.anzhiyu.yuyucode.kit.model.UsageSource
-import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UsageSummary
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
 import com.anzhiyu.yuyucode.kit.model.currencyTotals
@@ -158,8 +152,6 @@ import com.anzhiyu.yuyucode.kit.model.hasMultiWindowModelGroups
 import com.anzhiyu.yuyucode.kit.model.hasTimedBasePool
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.listedAgents
-import com.anzhiyu.yuyucode.kit.model.mergeUsagePageSnapshots
-import com.anzhiyu.yuyucode.kit.model.offlineCachedUsagePage
 import com.anzhiyu.yuyucode.kit.model.planName
 import com.anzhiyu.yuyucode.kit.model.resetsSoon
 import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
@@ -260,50 +252,6 @@ private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
     }
 }
 
-/** Per-host cached usage snapshot & filter persistence across tab switches and offline fallback. */
-private data class SavedHostUsage(
-    val page: UsagePageSnapshot,
-    val status: UsageStatus?,
-    val readAtMs: Double,
-)
-
-private data class CachedTodayTotal(
-    val dayMs: Double,
-    val total: UsageTotal,
-)
-
-private object UsageSessionCache {
-    val saved: MutableMap<String, SavedHostUsage> = mutableMapOf()
-    val todayKept: MutableMap<String, CachedTodayTotal> = mutableMapOf()
-    var keptRange: UsageRange = UsageRange.Days(1)
-    var keptAgent: String? = null
-    var keptScope: UsageScope = UsageScope.COMPUTER
-    var keptMetric: UsageMetric = UsageMetric.TOKENS
-
-    fun todayTotal(hostId: String, todayMs: Double): UsageTotal? {
-        val kept = todayKept[hostId] ?: return null
-        return if (kept.dayMs == todayMs) kept.total else null
-    }
-
-    fun offlineSnapshotForHosts(hosts: List<HostModel>, requestedRange: UsageRange, cal: UsageCalendar): UsagePageSnapshot? {
-        val pages = hosts.mapNotNull { host ->
-            saved[host.id]?.page?.let { cached -> offlineCachedUsagePage(cached, requestedRange) }
-        }
-        return mergeUsagePageSnapshots(pages, cal)
-    }
-
-    fun offlineStatusesForHosts(hosts: List<HostModel>): List<UsageStatus> =
-        hosts.mapNotNull { saved[it.id]?.status }
-}
-
-private data class HostUsageFetchResult(
-    val hostId: String,
-    val page: UsagePageSnapshot?,
-    val todayTotal: UsageTotal?,
-    val status: UsageStatus?,
-    val error: String?,
-)
-
 // ============================================================================
 // 1. Usage Tab Screen (Hello + Plan Limits + 6-Segment Range Bar + Overview + Trend + Breakdown + Time of Day + Heatmap)
 // ============================================================================
@@ -344,14 +292,32 @@ fun UsageTabScreen(
         UsageSessionCache.keptMetric = metric
     }
 
-    // Atomic usage snapshot state (always keeps starts aligned with summary.days indices)
-    var pageSnapshot by remember { mutableStateOf<UsagePageSnapshot?>(null) }
-    var statuses by remember { mutableStateOf<List<UsageStatus>>(emptyList()) }
-    var todayByHost by remember { mutableStateOf<Map<String, CachedTodayTotal>>(UsageSessionCache.todayKept.toMap()) }
-    var loading by remember { mutableStateOf(false) }
+    // Generation-tracked usage loader (atomic snapshot, cancellation-safe, timeout-bounded)
+    val coordinator = remember(scope, cal) {
+        UsagePageCoordinator(
+            scope = scope,
+            calendar = cal,
+            cache = UsageSessionCache,
+        )
+    }
+    DisposableEffect(coordinator) {
+        onDispose { coordinator.cancel() }
+    }
+    val pageState by coordinator.state.collectAsState()
+    val pageSnapshot = pageState.pageSnapshot
+    val statuses = pageState.statuses
+    val todayByHost = pageState.todayByHost
+    val loading = pageState.loading
+    val loadError = pageState.loadError
     var syncing by remember { mutableStateOf(false) }
-    var loadError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(pageState.effectiveRangeOverride) {
+        val override = pageState.effectiveRangeOverride
+        if (override != null && usageRange != override) {
+            usageRange = override
+        }
+    }
 
     // Interactive chart state
     var hiddenAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -378,209 +344,37 @@ fun UsageTabScreen(
     val todayMs = remember(nowMs) { cal.day(nowMs) }
 
     // Observe each target host's state stream for live plan limits and connectivity changes
-    val hostStatesKey = targetHosts.map { it.state.collectAsState().value }
+    val hostStatesKey = targetHosts.map { host ->
+        key(host.id) { host.state.collectAsState().value }
+    }
     val planCards = remember(targetHosts, hostStatesKey) { buildPlanCards(targetHosts) }
     val anyOnline = targetHosts.any { it.isOnline }
     val offlineHosts = remember(targetHosts, hostStatesKey) { targetHosts.filter { !it.isOnline } }
 
-    // Subscribe to usage.changed / usage.status events for automatic refreshes
+    // Subscribe to usage.changed / usage.status events without starving active range switches
     targetHosts.forEach { host ->
-        LaunchedEffect(host.id) {
-            host.channel.events.collect { ev ->
-                if (ev.name == "usage.changed" || ev.name == "usage.status") {
-                    reloadNonce++
+        key(host.id) {
+            LaunchedEffect(host.id, coordinator) {
+                host.channel.events.collect { ev ->
+                    if (ev.name == "usage.changed" || ev.name == "usage.status") {
+                        coordinator.notifyHostEvent(ev.name)
+                    }
                 }
             }
         }
     }
 
-    // Fetch online hosts with 2-pass All-range expansion & 53-week unified starts, or safely re-slice cache offline
+    // Fetch online hosts with generation tracking, bounded timeouts, and offline fallback
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
     LaunchedEffect(onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
         selectedHour = null
-
-        val onlineHosts = targetHosts.filter { it.isOnline }
-        if (onlineHosts.isEmpty()) {
-            // Never present yesterday's cached figures as "Today" when all computers are offline.
-            val effectiveRange = if (usageRange == UsageRange.Days(1)) {
-                usageRange = UsageRange.Days(7)
-                UsageRange.Days(7)
-            } else {
-                usageRange
-            }
-            pageSnapshot = UsageSessionCache.offlineSnapshotForHosts(targetHosts, effectiveRange, cal)
-            statuses = UsageSessionCache.offlineStatusesForHosts(targetHosts)
-            loadError = null
-            loading = false
-            return@LaunchedEffect
-        }
-
-        // Show cached snapshot immediately if available while online refresh runs
-        if (pageSnapshot == null) {
-            pageSnapshot = UsageSessionCache.offlineSnapshotForHosts(targetHosts, usageRange, cal)
-            statuses = UsageSessionCache.offlineStatusesForHosts(targetHosts)
-        }
-        loading = true
-        loadError = null
-
-        suspend fun fetchHostPage(host: HostModel, seedFirst: Double?): HostUsageFetchResult {
-            var first = seedFirst
-            var finalPage: UsagePageSnapshot? = null
-            var lastErr: String? = null
-            val heat = cal.heatmapRange(todayMs)
-
-            for (pass in 0 until 2) {
-                val resolvedRange = cal.range(usageRange, todayMs, first)
-                val fullSpan = DayRange(
-                    from = min(resolvedRange.from, heat.from),
-                    to = max(resolvedRange.to, heat.to),
-                )
-                val starts = cal.dayStarts(fullSpan)
-                val clockR = cal.clockRange(resolvedRange)
-                val clockReq = ClockRequest(
-                    from = clockR.from,
-                    to = clockR.to,
-                    zones = cal.clockZones(clockR.from, clockR.to),
-                )
-                val sumRes = runCatching {
-                    host.client.usageSummary(
-                        dayStarts = starts,
-                        from = resolvedRange.from,
-                        to = resolvedRange.to,
-                        scope = usageScope,
-                        clock = clockReq,
-                    )
-                }
-                val sum = sumRes.getOrNull()
-                if (sum == null) {
-                    lastErr = sumRes.exceptionOrNull()?.message
-                    break
-                }
-                val knownFirst = listOfNotNull(first, sum.first)
-                    .filter { it.isFinite() && it > 0.0 }
-                    .minOrNull()
-                if (pass == 0 && cal.range(usageRange, todayMs, knownFirst).from != resolvedRange.from) {
-                    first = knownFirst
-                    continue
-                }
-                val hourlySnap = if (cal.isOneDay(resolvedRange)) {
-                    val hStarts = cal.hourStarts(resolvedRange)
-                    runCatching {
-                        host.client.usageSummary(
-                            dayStarts = hStarts,
-                            from = resolvedRange.from,
-                            to = resolvedRange.to,
-                            scope = usageScope,
-                            clock = null,
-                        )
-                    }.getOrNull()?.let { HourlyUsageSnapshot(starts = hStarts, summary = it) }
-                } else {
-                    null
-                }
-                finalPage = UsagePageSnapshot(
-                    calendar = cal,
-                    todayMs = todayMs,
-                    starts = starts,
-                    range = resolvedRange,
-                    summary = sum,
-                    hourly = hourlySnap,
-                    clockRange = clockR,
-                )
-                lastErr = null
-                break
-            }
-
-            val todayTot = runCatching {
-                host.client.usageTotal(from = todayMs, to = cal.addDays(1, todayMs))
-            }.getOrNull()
-            val statusVal = runCatching { host.client.usageStatus() }.getOrNull()
-            return HostUsageFetchResult(
-                hostId = host.id,
-                page = finalPage,
-                todayTotal = todayTot,
-                status = statusVal,
-                error = lastErr,
-            )
-        }
-
-        val seedFirst = targetHosts.mapNotNull { UsageSessionCache.saved[it.id]?.page?.summary?.first }
-            .filter { it.isFinite() && it > 0.0 }
-            .minOrNull()
-
-        val initialResults = coroutineScope {
-            onlineHosts.map { host -> async { fetchHostPage(host, seedFirst) } }.awaitAll()
-        }
-
-        // Catch-up pass for All time when multiple hosts report different earliest history dates
-        val globalEarliest = initialResults.mapNotNull { it.page?.summary?.first }
-            .filter { it.isFinite() && it > 0.0 }
-            .minOrNull()
-        val finalResults = if (usageRange == UsageRange.All && globalEarliest != null) {
-            val wantedFrom = cal.range(UsageRange.All, todayMs, globalEarliest).from
-            coroutineScope {
-                initialResults.map { res ->
-                    val host = onlineHosts.firstOrNull { it.id == res.hostId }
-                    if (host != null && res.page != null && res.page.range.from > wantedFrom) {
-                        async { fetchHostPage(host, globalEarliest) }
-                    } else {
-                        async { res }
-                    }
-                }.awaitAll()
-            }
-        } else {
-            initialResults
-        }
-
-        val nowReadMs = System.currentTimeMillis().toDouble()
-        val onlinePagesById = mutableMapOf<String, UsagePageSnapshot>()
-        val collectedStatuses = mutableListOf<UsageStatus>()
-        var anyOnlineSuccess = false
-
-        for (res in finalResults) {
-            if (res.page != null) {
-                anyOnlineSuccess = true
-                onlinePagesById[res.hostId] = res.page
-                UsageSessionCache.saved[res.hostId] = SavedHostUsage(
-                    page = res.page,
-                    status = res.status ?: UsageSessionCache.saved[res.hostId]?.status,
-                    readAtMs = nowReadMs,
-                )
-            }
-            if (res.todayTotal != null) {
-                UsageSessionCache.todayKept[res.hostId] = CachedTodayTotal(todayMs, res.todayTotal)
-            }
-            if (res.status != null) {
-                collectedStatuses.add(res.status)
-            }
-        }
-        todayByHost = UsageSessionCache.todayKept.toMap()
-
-        // Include cached snapshots from offline hosts that are part of the current filter
-        val mergedInputs = mutableListOf<UsagePageSnapshot>()
-        for (host in targetHosts) {
-            val livePage = onlinePagesById[host.id]
-            if (livePage != null) {
-                mergedInputs.add(livePage)
-            } else if (!host.isOnline) {
-                UsageSessionCache.saved[host.id]?.page?.let { cached ->
-                    mergedInputs.add(offlineCachedUsagePage(cached, usageRange))
-                }
-                UsageSessionCache.saved[host.id]?.status?.let { collectedStatuses.add(it) }
-            }
-        }
-
-        if (!anyOnlineSuccess && finalResults.isNotEmpty()) {
-            loadError = finalResults.firstNotNullOfOrNull { it.error }
-                ?: YuyuStrings.t("Could not load usage data")
-            if (mergedInputs.isNotEmpty()) {
-                pageSnapshot = mergeUsagePageSnapshots(mergedInputs, cal)
-            }
-        } else {
-            pageSnapshot = mergeUsagePageSnapshots(mergedInputs, cal)
-            statuses = collectedStatuses
-        }
-        loading = false
+        coordinator.load(
+            hosts = targetHosts.map { it.toUsageHostTarget() },
+            range = usageRange,
+            usageScope = usageScope,
+            todayMs = todayMs,
+        )
     }
 
     // Derived chart data computed strictly from the atomic pageSnapshot
@@ -693,22 +487,25 @@ fun UsageTabScreen(
         if (online.isEmpty() || syncing) return
         syncing = true
         scope.launch {
-            coroutineScope {
-                online.map { h ->
-                    async {
-                        runCatching { h.client.syncUsage() }
-                        h.state.value.agents.listedAgents().forEach { ag ->
-                            if (ag.limits.isNotEmpty() || ag.account?.kind == "account") {
-                                runCatching { h.client.refreshLimits(ag.id) }
+            try {
+                coroutineScope {
+                    online.map { h ->
+                        async {
+                            runSuspendCatching { h.client.syncUsage() }
+                            h.state.value.agents.listedAgents().forEach { ag ->
+                                if (ag.limits.isNotEmpty() || ag.account?.kind == "account") {
+                                    runSuspendCatching { h.client.refreshLimits(ag.id) }
+                                }
                             }
+                            runSuspendCatching { h.refreshAll() }
                         }
-                        runCatching { h.refreshAll() }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+                reloadNonce++
+                app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
+            } finally {
+                syncing = false
             }
-            reloadNonce++
-            syncing = false
-            app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
         }
     }
 
@@ -1012,6 +809,18 @@ fun UsageTabScreen(
                                         style = YuyuType.facts.tabular,
                                         color = colors.control,
                                     )
+                                } else if (loading) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                                        Text(
+                                            text = YuyuStrings.t("Loading…"),
+                                            style = YuyuType.facts.tabular,
+                                            color = colors.ink3,
+                                        )
+                                    }
                                 } else if (lastSynced != null) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1069,7 +878,7 @@ fun UsageTabScreen(
                         OverviewMetricsCard(
                             figures = overviewFigures,
                             scope = usageScope,
-                            loading = loading && figures.tokens == 0L,
+                            loading = loading,
                             isZh = isZh,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -1369,12 +1178,12 @@ private fun UsageHelloHeader(
         }
         offlineHosts.forEach { host ->
             val hState by host.state.collectAsState()
-            val saved = UsageSessionCache.saved[host.id]
-            val note = if (saved != null) {
+            val savedReadAt = UsageSessionCache.lastReadAtMs(host.id)
+            val note = if (savedReadAt != null) {
                 trU(
                     isZh,
-                    "is offline · as read ${formatUsageClockShort(saved.readAtMs)}",
-                    "已离线 · 缓存于 ${formatUsageClockShort(saved.readAtMs)}",
+                    "is offline · as read ${formatUsageClockShort(savedReadAt)}",
+                    "已离线 · 缓存于 ${formatUsageClockShort(savedReadAt)}",
                 )
             } else {
                 YuyuStrings.t("is offline · its usage shows once it is back")
@@ -4784,49 +4593,52 @@ private fun ResetCreditsSheet(
                         spending = true
                         feedback = null
                         scope.launch {
-                            runCatching {
-                                host.client.spendReset(
-                                    agentId = resets.agentId,
-                                    creditId = credit.id,
-                                    requestId = requestId,
-                                )
-                            }.onSuccess { code ->
-                                when (code) {
-                                    ResetSpendCode.RESET, ResetSpendCode.ALREADY_REDEEMED -> {
-                                        requestId = UUID.randomUUID()
-                                        haptics.confirm()
-                                        onSpent()
+                            try {
+                                runSuspendCatching {
+                                    host.client.spendReset(
+                                        agentId = resets.agentId,
+                                        creditId = credit.id,
+                                        requestId = requestId,
+                                    )
+                                }.onSuccess { code ->
+                                    when (code) {
+                                        ResetSpendCode.RESET, ResetSpendCode.ALREADY_REDEEMED -> {
+                                            requestId = UUID.randomUUID()
+                                            haptics.confirm()
+                                            onSpent()
+                                        }
+                                        ResetSpendCode.NOTHING_TO_RESET -> {
+                                            haptics.reject()
+                                            feedback = trU(
+                                                isZh,
+                                                "No active limit window needs resetting right now.",
+                                                "当前窗口无需重置。",
+                                            )
+                                        }
+                                        ResetSpendCode.NO_CREDIT -> {
+                                            haptics.reject()
+                                            feedback = trU(
+                                                isZh,
+                                                "This reset credit is no longer available.",
+                                                "该重置额度已不可用。",
+                                            )
+                                        }
+                                        ResetSpendCode.OTHER -> {
+                                            haptics.reject()
+                                            feedback = trU(
+                                                isZh,
+                                                "Reset could not be completed. Please try again.",
+                                                "未能完成重置，请稍后重试。",
+                                            )
+                                        }
                                     }
-                                    ResetSpendCode.NOTHING_TO_RESET -> {
-                                        haptics.reject()
-                                        feedback = trU(
-                                            isZh,
-                                            "No active limit window needs resetting right now.",
-                                            "当前窗口无需重置。",
-                                        )
-                                    }
-                                    ResetSpendCode.NO_CREDIT -> {
-                                        haptics.reject()
-                                        feedback = trU(
-                                            isZh,
-                                            "This reset credit is no longer available.",
-                                            "该重置额度已不可用。",
-                                        )
-                                    }
-                                    ResetSpendCode.OTHER -> {
-                                        haptics.reject()
-                                        feedback = trU(
-                                            isZh,
-                                            "Reset could not be completed. Please try again.",
-                                            "未能完成重置，请稍后重试。",
-                                        )
-                                    }
+                                }.onFailure { err ->
+                                    haptics.reject()
+                                    feedback = err.message ?: trU(isZh, "Request failed", "请求失败")
                                 }
-                            }.onFailure { err ->
-                                haptics.reject()
-                                feedback = err.message ?: trU(isZh, "Request failed", "请求失败")
+                            } finally {
+                                spending = false
                             }
-                            spending = false
                         }
                     },
                     modifier = Modifier.weight(1f),

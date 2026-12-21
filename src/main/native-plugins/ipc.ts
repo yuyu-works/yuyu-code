@@ -5,6 +5,7 @@
 import type { IpcInvokeChannel, IpcInvokeResult } from '@shared/ipc'
 import { isNativePluginId, type NativePluginId } from '@shared/native-plugins'
 import type { ClientNativePluginHost } from './host'
+import { NativePluginError } from './manifest'
 
 /** IPC 层依赖的原生插件宿主能力子集。 */
 export type NativePluginIpcHost = Pick<
@@ -33,7 +34,7 @@ export type SafeIpcHandle = <C extends IpcInvokeChannel>(
 /** 严格校验客户端原生插件 ID 参数，防止路径穿越或类型注入。 */
 export function nativePluginIdArg(value: unknown): NativePluginId {
   if (!isNativePluginId(value)) {
-    throw new Error('无效的客户端原生插件 ID')
+    throw new NativePluginError('invalid', { key: 'invalidIdArg' })
   }
   return value
 }
@@ -41,7 +42,7 @@ export function nativePluginIdArg(value: unknown): NativePluginId {
 /** 严格校验启停开关布尔值参数。 */
 export function nativePluginEnabledArg(value: unknown): boolean {
   if (typeof value !== 'boolean') {
-    throw new Error('启用状态必须是布尔值')
+    throw new NativePluginError('invalid', { key: 'invalidEnabledArg' })
   }
   return value
 }

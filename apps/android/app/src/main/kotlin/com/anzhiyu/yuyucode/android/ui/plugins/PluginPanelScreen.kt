@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,6 +70,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
@@ -433,6 +434,10 @@ private fun PluginListViewBody(
         }
     }
 
+    val filteredRowKeys = remember(filteredRows) {
+        LazyListKeyUtils.uniqueScopedKeys("row", filteredRows) { it.id }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -523,7 +528,7 @@ private fun PluginListViewBody(
                 }
             }
         } else {
-            items(filteredRows, key = { it.id }) { row ->
+            itemsIndexed(filteredRows, key = { idx, _ -> filteredRowKeys[idx] }) { _, row ->
                 PluginListRowCard(
                     row = row,
                     runningActionId = runningActionId,

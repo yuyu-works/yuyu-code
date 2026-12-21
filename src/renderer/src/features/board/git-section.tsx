@@ -41,6 +41,7 @@ import { useBoardStore } from '@renderer/stores/board'
 import type { BoardGitRepoItem } from '@renderer/stores/board-git'
 import {
   ghStateOf,
+  gitFailureText,
   openGitDialog,
   refreshGitProject,
   selectProjectRepository,
@@ -321,7 +322,7 @@ export function BoardGitSectionContent({
           onClick={() => openGitDialog(repoKey, { kind: 'log' })}
         >
           <PaneIcon icon={Alert02Icon} size={12} />
-          <span className="kb-git-error__text">{failed.log}</span>
+          <span className="kb-git-error__text">{gitFailureText(failed, tg('failure.busy'))}</span>
           <span className="kb-git-error__link">{t('git.viewLog')}</span>
         </button>
       )}
@@ -575,7 +576,8 @@ export function BoardGitMultiRepoList({
               >
                 <PaneIcon icon={Alert02Icon} size={12} />
                 <span className="kb-git-error__text">
-                  {repo.failedOperation.log || t('git.repoFetchFailed')}
+                  {gitFailureText(repo.failedOperation, tg('failure.busy')) ||
+                    t('git.repoFetchFailed')}
                 </span>
                 <span className="kb-git-error__link">{t('git.viewLog')}</span>
               </button>

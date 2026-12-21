@@ -3,10 +3,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { LaunchOptions } from '@renderer/web/launch'
 
-const { boot, render, account } = vi.hoisted(() => ({
+const { boot, render, account, launchImportsReady } = vi.hoisted(() => ({
   boot: { step: vi.fn(), leave: vi.fn(), interrupt: vi.fn(), hold: vi.fn(), appRendered: vi.fn() },
   render: vi.fn(),
   account: { state: 'signed-out' } as Record<string, unknown>,
+  launchImportsReady: vi.fn(),
 }))
 
 vi.mock('@renderer/boot/boot', () => ({ boot }))
@@ -43,6 +44,18 @@ vi.mock('@renderer/web/media', () => ({ startMediaWorker: () => {} }))
 vi.mock('@renderer/web/media-worker.ts?worker&url', () => ({ default: '' }))
 vi.mock('@renderer/web/api', () => ({ webApi: () => ({}) }))
 vi.mock('@renderer/web/push', () => ({ WebPush: class {} }))
+vi.mock('@renderer/app/bootstrap', () => ({
+  bootstrap: () => {
+    launchImportsReady()
+    return new Promise(() => {})
+  },
+}))
+vi.mock('@renderer/app/render', () => ({ renderApp: () => {} }))
+vi.mock('@renderer/features/artifacts/frame-link', () => ({ setRuntimeRelay: () => {} }))
+vi.mock('@renderer/features/artifacts/virtual-frame-host', () => ({
+  setVirtualFrameHost: () => {},
+}))
+vi.mock('@renderer/web/runtime-relay', () => ({ attachRuntimePort: () => {} }))
 
 const base = {
   settings: {},
@@ -123,14 +136,9 @@ it('names the computer it dials, and gives way once it cannot be reached', async
     // Only the dial matters here: the app itself is not loaded.
     ready: () => {},
   }
-  vi.doMock('@renderer/app/bootstrap', () => ({ bootstrap: () => new Promise(() => {}) }))
-  vi.doMock('@renderer/app/render', () => ({ renderApp: () => {} }))
-  vi.doMock('@renderer/features/artifacts/frame-link', () => ({ setRuntimeRelay: () => {} }))
-  vi.doMock('@renderer/features/artifacts/virtual-frame-host', () => ({
-    setVirtualFrameHost: () => {},
-  }))
-  vi.doMock('@renderer/web/runtime-relay', () => ({ attachRuntimePort: () => {} }))
   void launchApp(options as unknown as LaunchOptions, {} as HTMLElement)
   expect(boot.step).toHaveBeenCalledWith('connecting', 'MacBook Pro')
   await vi.waitFor(() => expect(boot.interrupt).toHaveBeenCalled())
+  // Wait for launchApp's dynamic imports to settle before afterEach unstubs globals.
+  await vi.waitFor(() => expect(launchImportsReady).toHaveBeenCalled())
 })

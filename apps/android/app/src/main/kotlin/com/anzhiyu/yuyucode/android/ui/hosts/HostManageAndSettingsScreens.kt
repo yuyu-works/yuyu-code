@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -98,6 +100,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
@@ -132,7 +135,6 @@ import com.anzhiyu.yuyucode.kit.client.draftReport
 import com.anzhiyu.yuyucode.kit.client.forwardsStatus
 import com.anzhiyu.yuyucode.kit.client.gitTools
 import com.anzhiyu.yuyucode.kit.client.hostDetails
-import com.anzhiyu.yuyucode.kit.client.canUpdateRemoteSetting
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.importMemory
 import com.anzhiyu.yuyucode.kit.client.inboxStatus
@@ -198,7 +200,6 @@ import com.anzhiyu.yuyucode.kit.client.updateAgent
 import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.client.updateProgram
 import com.anzhiyu.yuyucode.kit.client.usageStatus
-import com.anzhiyu.yuyucode.kit.client.useOwnRelay
 import com.anzhiyu.yuyucode.kit.client.workflowSettings
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -211,7 +212,6 @@ import com.anzhiyu.yuyucode.kit.model.CloudflareConnection
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.DeviceActivity
 import com.anzhiyu.yuyucode.kit.model.DeviceReport
-import com.anzhiyu.yuyucode.kit.model.DirectAddress
 import com.anzhiyu.yuyucode.kit.model.DirectStatus
 import com.anzhiyu.yuyucode.kit.model.DiscoveredLoopbackPort
 import com.anzhiyu.yuyucode.kit.model.EnvironmentInfo
@@ -240,8 +240,6 @@ import com.anzhiyu.yuyucode.kit.model.buildDefaultProviderUpdate
 import com.anzhiyu.yuyucode.kit.model.buildLayerOverrideUpdate
 import com.anzhiyu.yuyucode.kit.model.isValidExternalMemoryUrl
 import com.anzhiyu.yuyucode.kit.model.memoryBackendDisplayName
-import com.anzhiyu.yuyucode.kit.model.OwnRelayCheck
-import com.anzhiyu.yuyucode.kit.model.OwnRelayProblem
 import com.anzhiyu.yuyucode.kit.model.OwnRelayReport
 import com.anzhiyu.yuyucode.kit.model.PairedDevice
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
@@ -251,10 +249,10 @@ import com.anzhiyu.yuyucode.kit.model.RelayDisableWarning
 import com.anzhiyu.yuyucode.kit.model.RelayLink
 import com.anzhiyu.yuyucode.kit.model.RelayRegionStatus
 import com.anzhiyu.yuyucode.kit.model.RelayReport
+import com.anzhiyu.yuyucode.kit.model.RemoteAccessPolicy
 import com.anzhiyu.yuyucode.kit.model.RemoteAccessStatus
 import com.anzhiyu.yuyucode.kit.model.evaluateRelayDisableWarning
 import com.anzhiyu.yuyucode.kit.model.ReportExtra
-import com.anzhiyu.yuyucode.kit.model.ReportOrigin
 import com.anzhiyu.yuyucode.kit.model.ReportRange
 import com.anzhiyu.yuyucode.kit.model.ShareAccess
 import com.anzhiyu.yuyucode.kit.model.SharingStatus
@@ -267,7 +265,6 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSettings
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
-import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -915,7 +912,7 @@ private fun HostHarnessesManagePage(
             } else {
                 if (updatable.isNotEmpty()) {
                     item { YuyuSectionHeader(title = YuyuStrings.t("Updates available"), count = updatable.size) }
-                    items(updatable, key = { "upd_${it.id}" }) { agent ->
+                    items(LazyListKeyUtils.deduplicateByKey(updatable) { it.id }, key = { "upd_${it.id}" }) { agent ->
                         HarnessItemCard(
                             agent = agent,
                             autoUpdate = settings?.agents?.get(agent.harnessId ?: agent.id)?.autoUpdate ?: true,
@@ -950,7 +947,7 @@ private fun HostHarnessesManagePage(
 
                 if (installed.isNotEmpty()) {
                     item { YuyuSectionHeader(title = YuyuStrings.t("Installed"), count = installed.size) }
-                    items(installed, key = { "inst_${it.id}" }) { agent ->
+                    items(LazyListKeyUtils.deduplicateByKey(installed) { it.id }, key = { "inst_${it.id}" }) { agent ->
                         HarnessItemCard(
                             agent = agent,
                             autoUpdate = settings?.agents?.get(agent.harnessId ?: agent.id)?.autoUpdate ?: true,
@@ -980,7 +977,7 @@ private fun HostHarnessesManagePage(
 
                 if (available.isNotEmpty()) {
                     item { YuyuSectionHeader(title = YuyuStrings.t("Available to install"), count = available.size) }
-                    items(available, key = { "avail_${it.id}" }) { agent ->
+                    items(LazyListKeyUtils.deduplicateByKey(available) { it.id }, key = { "avail_${it.id}" }) { agent ->
                         HarnessItemCard(
                             agent = agent,
                             autoUpdate = true,
@@ -1943,13 +1940,6 @@ fun HarnessLogScreen(
     }
 }
 
-private data class RemoteSafetyConfirm(
-    val title: String,
-    val message: String,
-    val confirmLabel: String,
-    val onConfirm: () -> Unit,
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HostRemoteAccessPage(
@@ -1968,10 +1958,6 @@ private fun HostRemoteAccessPage(
         runCatching { KnownHost.deviceId(app.deviceKeyStore.key().publicKey) }.getOrNull()
     }
     val accountStatus by app.account.status.collectAsState()
-    val activeReach = hostUi.reach ?: host.remote?.reachState?.value
-    val isUsingDirect = activeReach is HostReach.Direct
-    val isUsingOfficialRelay = (activeReach as? HostReach.Relay)?.own == false
-    val isUsingOwnRelay = (activeReach as? HostReach.Relay)?.own == true
     val remoteDesktopStatus = rememberRemoteDesktopStatus(host = host, online = host.isOnline)
 
     var status by remember { mutableStateOf<RemoteAccessStatus?>(null) }
@@ -1988,15 +1974,8 @@ private fun HostRemoteAccessPage(
     // Editable host display name (`remote.name`).
     var hostNameDraft by remember { mutableStateOf("") }
 
-    // Selected device detail sheet, safety confirmation, port/address/own-relay/pairing dialogs.
+    // Selected device detail sheet (rename, 30-day activity, and self-removal only).
     var selectedDevice by remember { mutableStateOf<PairedDevice?>(null) }
-    var pendingConfirm by remember { mutableStateOf<RemoteSafetyConfirm?>(null) }
-    var showEditPortDialog by remember { mutableStateOf(false) }
-    var portDraft by remember { mutableStateOf("") }
-    var showAddAddressDialog by remember { mutableStateOf(false) }
-    var addressHostDraft by remember { mutableStateOf("") }
-    var addressPortDraft by remember { mutableStateOf("") }
-    var showOwnRelaySheet by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = true
@@ -2034,6 +2013,7 @@ private fun HostRemoteAccessPage(
     }
 
     fun updateSettings(patch: HostSettingsPatch) {
+        if (!RemoteAccessPolicy.isRemoteSettingsPatchAllowedForAndroid(patch)) return
         busy = true
         error = null
         scope.launch {
@@ -2070,78 +2050,20 @@ private fun HostRemoteAccessPage(
     }
 
     val isDaemon = details?.remoteSwitch == false
-    val isOwner = remember(status?.account, accountStatus) {
+    val isDaemonHost = isDaemon || status?.service == true
+    val isSameAccount = remember(status?.account, accountStatus) {
         val hostAccount = status?.account
         val myAccount = accountStatus.accountOrNull?.profile?.id
         hostAccount == null || myAccount == null || hostAccount == myAccount
     }
-    fun canEdit(key: String) = isOwner && canUpdateRemoteSetting(key)
+    val capabilities = remember(isSameAccount, details?.remoteDataControl, details?.relayMeasure) {
+        RemoteAccessPolicy.resolveAndroidCapabilities(
+            isSameAccount = isSameAccount,
+            remoteDataControlSupported = details?.remoteDataControl == true,
+            relayMeasureSupported = details?.relayMeasure != false,
+        )
+    }
     val displayHostName = status?.hostName?.takeIf { it.isNotBlank() } ?: hostUi.name
-
-    fun askTurnOffRemoteAccess(st: RemoteAccessStatus?) {
-        val otherCount = ((st?.devices?.size ?: 1) - 1).coerceAtLeast(0)
-        pendingConfirm = RemoteSafetyConfirm(
-            title = YuyuStrings.t("Turn off remote access?"),
-            message = YuyuStrings.tf(
-                "This phone and %lld other device(s) will disconnect from %@ right away. To reconnect later, turn Remote access back on at %@.",
-                otherCount,
-                displayHostName,
-                displayHostName,
-            ),
-            confirmLabel = YuyuStrings.t("Turn off"),
-            onConfirm = { updateSettings(HostSettingsPatch().remoteAccess(false)) },
-        )
-    }
-
-    fun askTurnOffOfficialRelay(ownWillRemainOn: Boolean, legacyOff: Boolean = false) {
-        pendingConfirm = RemoteSafetyConfirm(
-            title = if (legacyOff) YuyuStrings.t("Switch to no relay?") else YuyuStrings.t("Turn off official Kettu relay?"),
-            message = if (ownWillRemainOn) {
-                YuyuStrings.t("This phone is connected through the official Kettu relay right now. Turning it off will disconnect this phone immediately while it switches over to your own relay or local network.")
-            } else {
-                YuyuStrings.tf(
-                    "This phone is connected through the official Kettu relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as %@, or turn the relay back on at %@.",
-                    displayHostName,
-                    displayHostName,
-                )
-            },
-            confirmLabel = if (legacyOff) YuyuStrings.t("Switch to no relay") else YuyuStrings.t("Turn off"),
-            onConfirm = {
-                if (legacyOff) updateSettings(HostSettingsPatch().relay(HostSettings.RelayChoice.OFF))
-                else updateSettings(HostSettingsPatch().relay(false))
-            },
-        )
-    }
-
-    fun askTurnOffOwnRelay(officialWillRemainOn: Boolean, legacyChoice: HostSettings.RelayChoice? = null) {
-        pendingConfirm = RemoteSafetyConfirm(
-            title = YuyuStrings.t("Turn off your own relay?"),
-            message = if (officialWillRemainOn) {
-                YuyuStrings.t("This phone is connected through your own relay right now. Turning it off will disconnect this phone immediately while it switches to the official Kettu relay or local network.")
-            } else {
-                YuyuStrings.tf(
-                    "This phone is connected through your own relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as %@, or turn a relay back on at %@.",
-                    displayHostName,
-                    displayHostName,
-                )
-            },
-            confirmLabel = YuyuStrings.t("Turn off"),
-            onConfirm = {
-                if (legacyChoice != null) updateSettings(HostSettingsPatch().relay(legacyChoice))
-                else updateSettings(HostSettingsPatch().ownRelayEnabled(false))
-            },
-        )
-    }
-
-    fun askTurnOffDirect() {
-        pendingConfirm = RemoteSafetyConfirm(
-            title = YuyuStrings.t("Turn off direct connections?"),
-            message = YuyuStrings.t("This phone is connected over the local network right now. Turning off direct connections will drop this connection immediately and reconnect through a relay if one is reachable."),
-            confirmLabel = YuyuStrings.t("Turn off"),
-            onConfirm = { updateSettings(HostSettingsPatch().directEnabled(false)) },
-        )
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2198,7 +2120,7 @@ private fun HostRemoteAccessPage(
                 val ownLink = st?.ownRelay?.connection ?: (st?.relay as? RelayReport.On)?.relays?.firstOrNull()?.connection
                 val savedKeyEnd = st?.ownRelay?.keyEnd ?: st?.ownRelayKeyEnd
 
-                // Computer identity, writable display name, and read-only protected switches.
+                // Computer identity, writable display name (`remote.name`), and read-only protected switches.
                 item {
                     YuyuSectionHeader(title = YuyuStrings.t("Computer identity"))
                     Spacer(Modifier.height(4.dp))
@@ -2237,24 +2159,11 @@ private fun HostRemoteAccessPage(
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            if (canEdit("enabled")) {
-                                HostSwitchRow(
-                                    title = YuyuStrings.t("Remote access"),
-                                    subtitle = YuyuStrings.t("Let paired devices connect to this computer"),
-                                    checked = cfg.remote.enabled,
-                                    enabled = !busy,
-                                    onCheckedChange = { next ->
-                                        if (!next) askTurnOffRemoteAccess(st)
-                                        else updateSettings(HostSettingsPatch().remoteAccess(true))
-                                    },
-                                )
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = YuyuStrings.t("Remote access"),
-                                    subtitle = YuyuStrings.t("Let paired devices connect to this computer"),
-                                    on = cfg.remote.enabled,
-                                )
-                            }
+                            HostReadOnlyStatusRow(
+                                title = YuyuStrings.t("Remote access"),
+                                subtitle = YuyuStrings.t("Let paired devices connect to this computer"),
+                                on = cfg.remote.enabled,
+                            )
                         } else if (isDaemon) {
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -2273,10 +2182,10 @@ private fun HostRemoteAccessPage(
                                 value = hostNameDraft,
                                 onValueChange = { hostNameDraft = it },
                                 placeholder = YuyuStrings.t("Display name for this computer"),
-                                enabled = canEdit("name") && !busy,
+                                enabled = capabilities.canEditHostName && !busy,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (canEdit("name")) {
+                            if (capabilities.canEditHostName) {
                                 YuyuButton(
                                     text = YuyuStrings.t("Save"),
                                     compact = true,
@@ -2296,77 +2205,34 @@ private fun HostRemoteAccessPage(
                                 ownOn = ownOn,
                                 currentChoice = currentChoice,
                             )
-                            if (canEdit("terminal")) {
-                                HostSwitchRow(
-                                    title = YuyuStrings.t("Allow remote terminal"),
-                                    subtitle = YuyuStrings.t("Let paired phones open a shell on this computer"),
-                                    checked = cfg.remote.terminal,
-                                    enabled = !busy,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().terminal(on)) },
-                                )
+                            HostReadOnlyStatusRow(
+                                title = YuyuStrings.t("Allow remote terminal"),
+                                subtitle = YuyuStrings.t("Let paired phones open a shell on this computer"),
+                                on = cfg.remote.terminal,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            HostReadOnlyStatusRow(
+                                title = discoverableDisplay.title,
+                                subtitle = discoverableDisplay.subtitle,
+                                on = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
+                            )
+                            cfg.remote.preventSleep?.let { sleepMode ->
                                 Spacer(Modifier.height(10.dp))
-                                HostSwitchRow(
-                                    title = discoverableDisplay.title,
-                                    subtitle = discoverableDisplay.subtitle,
-                                    checked = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
-                                    enabled = !busy && discoverableDisplay.canDiscover,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().discoverable(on)) },
+                                HostReadOnlyValueRow(
+                                    title = YuyuStrings.t("Prevent idle sleep"),
+                                    subtitle = YuyuStrings.tf("Keep %@ awake while remote access is on.", displayHostName),
+                                    value = when (sleepMode) {
+                                        "ac" -> YuyuStrings.t("On power")
+                                        "always" -> YuyuStrings.t("Always")
+                                        else -> YuyuStrings.t("Off")
+                                    },
                                 )
-                                cfg.remote.preventSleep?.let { sleepMode ->
-                                    Spacer(Modifier.height(10.dp))
-                                    HostCardDivider(startIndent = 0.dp)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = YuyuStrings.t("Prevent idle sleep"),
-                                        style = YuyuType.rowTitle,
-                                        color = colors.ink,
-                                    )
-                                    Text(
-                                        text = YuyuStrings.tf("Keep %@ awake while remote access is on.", displayHostName),
-                                        style = YuyuType.facts,
-                                        color = colors.ink3,
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    YuyuSegmentedControl(
-                                        options = listOf(
-                                            "off" to YuyuStrings.t("Off"),
-                                            "ac" to YuyuStrings.t("On power"),
-                                            "always" to YuyuStrings.t("Always"),
-                                        ),
-                                        selected = sleepMode,
-                                        onSelect = { mode -> updateSettings(HostSettingsPatch().preventSleep(mode)) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = YuyuStrings.t("Allow remote terminal"),
-                                    subtitle = YuyuStrings.t("Let paired phones open a shell on this computer"),
-                                    on = cfg.remote.terminal,
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                HostReadOnlyStatusRow(
-                                    title = discoverableDisplay.title,
-                                    subtitle = discoverableDisplay.subtitle,
-                                    on = discoverableDisplay.canDiscover && (cfg.remote.discoverable ?: true),
-                                )
-                                cfg.remote.preventSleep?.let { sleepMode ->
-                                    Spacer(Modifier.height(10.dp))
-                                    HostReadOnlyValueRow(
-                                        title = YuyuStrings.t("Prevent idle sleep"),
-                                        value = when (sleepMode) {
-                                            "ac" -> YuyuStrings.t("On power")
-                                            "always" -> YuyuStrings.t("Always")
-                                            else -> YuyuStrings.t("Off")
-                                        },
-                                    )
-                                }
                             }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     HostBanner(
-                        text = YuyuStrings.t("Change remote access, permissions, direct connections and relays on the host computer."),
+                        text = hostOnlyRemoteAccessGuidance(displayHostName, isDaemonHost),
                         icon = YuyuIcon.Lock,
                         tone = "neutral",
                     )
@@ -2384,28 +2250,22 @@ private fun HostRemoteAccessPage(
                     }
                 }
 
-                // Three-tier multi-relay combination UI for newer hosts; falls back to dual/legacy UI for older hosts.
+                // Read-only three-tier multi-relay combination UI for newer hosts; falls back to dual/legacy UI for older hosts.
                 if (isMultiRelay && cfg != null) {
                     item(key = "multi_relay_host_section") {
                         MultiRelayHostSection(
-                            host = host,
                             displayHostName = displayHostName,
+                            isDaemon = isDaemonHost,
                             remote = cfg.remote,
                             status = st,
                             hasOfficialEntitlement = hasOfficialEntitlement,
-                            canManageRelays = canEdit("relayMode"),
-                            busy = busy,
-                            thisDeviceId = thisDeviceId,
                             regionSnapshot = regionSnapshot,
                             relayMain = app.regions.main,
-                            onPatchSettings = { patch -> updateSettings(patch) },
-                            onReload = { reload() },
-                            onToast = { msg -> app.showToast(msg) },
                         )
                     }
                     if (officialOn && (st?.relay is RelayReport.On || st?.relay is RelayReport.SignedOut)) {
                         item(key = "multi_relay_regions_section") {
-                            val canMeasure = st.relay is RelayReport.On && details?.relayMeasure != false
+                            val canMeasure = st.relay is RelayReport.On && capabilities.canMeasureRelays
                             YuyuSectionHeader(
                                 title = YuyuStrings.t("Cloud relay nodes"),
                                 trailing = if (canMeasure) {
@@ -2467,77 +2327,21 @@ private fun HostRemoteAccessPage(
                                 } else {
                                     YuyuStrings.t("Run by Kettu, with your Kettu account.")
                                 }
-                                if (canEdit("relay")) {
-                                    HostSwitchRow(
-                                        title = YuyuStrings.t("Use official Kettu relay"),
-                                        subtitle = officialSub,
-                                        checked = officialOn,
-                                        enabled = !busy,
-                                        onCheckedChange = { next ->
-                                            if (!next && isUsingOfficialRelay) {
-                                                askTurnOffOfficialRelay(ownWillRemainOn = ownOn)
-                                            } else {
-                                                updateSettings(HostSettingsPatch().relay(next))
-                                            }
-                                        },
-                                    )
-                                } else {
-                                    HostReadOnlyStatusRow(
-                                        title = YuyuStrings.t("Use official Kettu relay"),
-                                        subtitle = officialSub,
-                                        on = officialOn,
-                                    )
-                                }
+                                HostReadOnlyStatusRow(
+                                    title = YuyuStrings.t("Use official Kettu relay"),
+                                    subtitle = officialSub,
+                                    on = officialOn,
+                                )
                             }
                             HostCardDivider(startIndent = 0.dp)
                             Box(modifier = Modifier.padding(14.dp)) {
                                 val ownSub = keptOwn?.let { OwnRelay.name(it.url) }
                                     ?: YuyuStrings.t("One you run on your own server. No account needed.")
-                                if (canEdit("ownRelayEnabled")) {
-                                    HostSwitchRow(
-                                        title = YuyuStrings.t("Use your own relay"),
-                                        subtitle = ownSub,
-                                        checked = ownOn,
-                                        enabled = !busy,
-                                        onCheckedChange = { next ->
-                                            if (next && keptOwn == null) {
-                                                showOwnRelaySheet = true
-                                            } else if (!next && isUsingOwnRelay) {
-                                                askTurnOffOwnRelay(officialWillRemainOn = officialOn)
-                                            } else {
-                                                updateSettings(HostSettingsPatch().ownRelayEnabled(next))
-                                            }
-                                        },
-                                    )
-                                } else {
-                                    HostReadOnlyStatusRow(
-                                        title = YuyuStrings.t("Use your own relay"),
-                                        subtitle = ownSub,
-                                        on = ownOn,
-                                    )
-                                }
-                            }
-                            if (canEdit("ownRelay")) {
-                                HostCardDivider(startIndent = 0.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = !busy) { showOwnRelaySheet = true }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = if (keptOwn == null) {
-                                            YuyuStrings.t("Set up your own relay…")
-                                        } else {
-                                            YuyuStrings.t("Configure your own relay…")
-                                        },
-                                        style = YuyuType.rowTitle,
-                                        color = colors.primaryInk,
-                                    )
-                                    YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
-                                }
+                                HostReadOnlyStatusRow(
+                                    title = YuyuStrings.t("Use your own relay"),
+                                    subtitle = ownSub,
+                                    on = ownOn,
+                                )
                             }
                         }
                         if (officialOn && ownOn) {
@@ -2578,11 +2382,17 @@ private fun HostRemoteAccessPage(
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        HostBanner(
+                            text = hostOnlyRelayGuidance(displayHostName, isDaemonHost),
+                            icon = YuyuIcon.Lock,
+                            tone = "neutral",
+                        )
                     }
 
                     if (officialOn && (st?.relay is RelayReport.On || st?.relay is RelayReport.SignedOut)) {
                         item {
-                            val canMeasure = st.relay is RelayReport.On && details?.relayMeasure != false
+                            val canMeasure = st.relay is RelayReport.On && capabilities.canMeasureRelays
                             YuyuSectionHeader(
                                 title = YuyuStrings.t("Automatic regions"),
                                 trailing = if (canMeasure) {
@@ -2686,76 +2496,27 @@ private fun HostRemoteAccessPage(
                         YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             if (supportsOwnRelay) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    if (canEdit("relay")) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(text = YuyuStrings.t("Relay mode"), style = YuyuType.rowTitle, color = colors.ink)
-                                            YuyuSegmentedControl(
-                                                options = listOf(
-                                                    HostSettings.RelayChoice.KETTU to YuyuStrings.t("Kettu relay"),
-                                                    HostSettings.RelayChoice.OWN to YuyuStrings.t("Your own relay"),
-                                                    HostSettings.RelayChoice.OFF to YuyuStrings.t("No relay"),
-                                                ),
-                                                selected = currentChoice,
-                                                onSelect = { next ->
-                                                    if (next == currentChoice) return@YuyuSegmentedControl
-                                                    when {
-                                                        next == HostSettings.RelayChoice.OWN && cfg?.remote?.ownRelay == null -> {
-                                                            showOwnRelaySheet = true
-                                                        }
-                                                        next == HostSettings.RelayChoice.OFF && isUsingOfficialRelay -> {
-                                                            askTurnOffOfficialRelay(ownWillRemainOn = false, legacyOff = true)
-                                                        }
-                                                        currentChoice == HostSettings.RelayChoice.OWN && isUsingOwnRelay -> {
-                                                            askTurnOffOwnRelay(
-                                                                officialWillRemainOn = next == HostSettings.RelayChoice.KETTU,
-                                                                legacyChoice = next,
-                                                            )
-                                                        }
-                                                        else -> updateSettings(HostSettingsPatch().relay(next))
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
-                                    } else {
-                                        val (modeLabel, modeSubtitle) = when (currentChoice) {
-                                            HostSettings.RelayChoice.KETTU -> YuyuStrings.t("Kettu relay") to
-                                                YuyuStrings.t("Run by Kettu, with your Kettu account.")
-                                            HostSettings.RelayChoice.OWN -> YuyuStrings.t("Your own relay") to
-                                                YuyuStrings.t("A kettu-relay you run yourself. No Kettu account needed.")
-                                            HostSettings.RelayChoice.OFF -> YuyuStrings.t("No relay") to
-                                                YuyuStrings.t("Direct connections over your own network, VPN, or SSH only.")
-                                        }
-                                        HostReadOnlyValueRow(
-                                            title = YuyuStrings.t("Relay mode"),
-                                            subtitle = modeSubtitle,
-                                            value = modeLabel,
-                                        )
+                                    val (modeLabel, modeSubtitle) = when (currentChoice) {
+                                        HostSettings.RelayChoice.KETTU -> YuyuStrings.t("Kettu relay") to
+                                            YuyuStrings.t("Run by Kettu, with your Kettu account.")
+                                        HostSettings.RelayChoice.OWN -> YuyuStrings.t("Your own relay") to
+                                            YuyuStrings.t("A kettu-relay you run yourself. No Kettu account needed.")
+                                        HostSettings.RelayChoice.OFF -> YuyuStrings.t("No relay") to
+                                            YuyuStrings.t("Direct connections over your own network, VPN, or SSH only.")
                                     }
+                                    HostReadOnlyValueRow(
+                                        title = YuyuStrings.t("Relay mode"),
+                                        subtitle = modeSubtitle,
+                                        value = modeLabel,
+                                    )
                                 }
                             } else if (cfg != null) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    if (canEdit("relay")) {
-                                        HostSwitchRow(
-                                            title = YuyuStrings.t("Use the Kettu relay"),
-                                            subtitle = YuyuStrings.t("Run by Kettu, with your Kettu account."),
-                                            checked = cfg.remote.relay,
-                                            enabled = !busy,
-                                            onCheckedChange = { next ->
-                                                if (!next && isUsingOfficialRelay) {
-                                                    askTurnOffOfficialRelay(ownWillRemainOn = false)
-                                                } else {
-                                                    updateSettings(HostSettingsPatch().relay(next))
-                                                }
-                                            },
-                                        )
-                                    } else {
-                                        HostReadOnlyStatusRow(
-                                            title = YuyuStrings.t("Use the Kettu relay"),
-                                            subtitle = YuyuStrings.t("Run by Kettu, with your Kettu account."),
-                                            on = cfg.remote.relay,
-                                        )
-                                    }
+                                    HostReadOnlyStatusRow(
+                                        title = YuyuStrings.t("Use the Kettu relay"),
+                                        subtitle = YuyuStrings.t("Run by Kettu, with your Kettu account."),
+                                        on = cfg.remote.relay,
+                                    )
                                 }
                             }
 
@@ -2805,17 +2566,23 @@ private fun HostRemoteAccessPage(
                                     regionSnapshot = regionSnapshot,
                                     relayMain = app.regions.main,
                                     onRetry = ::retryHostRelay,
-                                    canMeasure = details?.relayMeasure != false,
+                                    canMeasure = capabilities.canMeasureRelays,
                                     measuring = measuringRelays,
                                     onMeasure = ::triggerMeasureRelays,
                                     modifier = Modifier.padding(14.dp),
                                 )
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        HostBanner(
+                            text = hostOnlyRelayGuidance(displayHostName, isDaemonHost),
+                            icon = YuyuIcon.Lock,
+                            tone = "neutral",
+                        )
                     }
                 }
 
-                // Direct LAN connection status, including the addresses the host detected.
+                // Direct LAN connections: read-only host settings with live Retry direct action.
                 item {
                     YuyuSectionHeader(title = YuyuStrings.t("Direct connections"))
                     Spacer(Modifier.height(4.dp))
@@ -2832,79 +2599,27 @@ private fun HostRemoteAccessPage(
                             } else {
                                 YuyuStrings.t("Fastest connection when phone and computer share a network")
                             }
-                            if (canEdit("direct") && directCanTurnOff) {
-                                HostSwitchRow(
-                                    title = YuyuStrings.t("Allow direct LAN connections"),
-                                    subtitle = directSub,
-                                    checked = cfg.remote.direct.enabled,
-                                    enabled = !busy,
-                                    onCheckedChange = { next ->
-                                        if (!next && isUsingDirect) {
-                                            askTurnOffDirect()
-                                        } else {
-                                            updateSettings(HostSettingsPatch().directEnabled(next))
-                                        }
-                                    },
-                                )
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = YuyuStrings.t("Allow direct LAN connections"),
-                                    subtitle = directSub,
-                                    on = cfg.remote.direct.enabled,
-                                )
-                            }
+                            HostReadOnlyStatusRow(
+                                title = YuyuStrings.t("Allow direct LAN connections"),
+                                subtitle = directSub,
+                                on = cfg.remote.direct.enabled,
+                            )
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            if (canEdit("direct")) {
-                                HostSwitchRow(
-                                    title = YuyuStrings.t("LAN HTTP web client"),
-                                    subtitle = YuyuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
-                                    checked = cfg.remote.direct.web,
-                                    enabled = !busy && (!directCanTurnOff || cfg.remote.direct.enabled),
-                                    onCheckedChange = { next -> updateSettings(HostSettingsPatch().directWeb(next)) },
-                                )
-                            } else {
-                                HostReadOnlyStatusRow(
-                                    title = YuyuStrings.t("LAN HTTP web client"),
-                                    subtitle = YuyuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
-                                    on = cfg.remote.direct.web,
-                                )
-                            }
+                            HostReadOnlyStatusRow(
+                                title = YuyuStrings.t("LAN HTTP web client"),
+                                subtitle = YuyuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
+                                on = cfg.remote.direct.web,
+                            )
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(
-                                        if (canEdit("direct")) {
-                                            Modifier.clickable(enabled = !busy) {
-                                                portDraft = cfg.remote.direct.port?.toString().orEmpty()
-                                                showEditPortDialog = true
-                                            }
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = YuyuStrings.t("Port"),
-                                    style = YuyuType.rowTitle,
-                                    color = colors.ink,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = cfg.remote.direct.port?.toString() ?: YuyuStrings.t("Automatic"),
-                                    style = if (cfg.remote.direct.port != null) YuyuType.code else YuyuType.facts,
-                                    color = colors.ink2,
-                                )
-                                if (canEdit("direct")) {
-                                    YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
-                                }
-                            }
+                            HostReadOnlyValueRow(
+                                title = YuyuStrings.t("Port"),
+                                value = cfg.remote.direct.port?.toString() ?: YuyuStrings.t("Automatic"),
+                                mono = cfg.remote.direct.port != null,
+                            )
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
@@ -2978,37 +2693,16 @@ private fun HostRemoteAccessPage(
                             }
                         }
 
-                        // Editable list of custom direct addresses configured on the host.
+                        // Read-only list of custom direct addresses configured on the host.
                         if (cfg != null) {
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = YuyuStrings.t("Extra direct addresses (VPN / Tailscale)"),
-                                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink2,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (canEdit("direct")) {
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Add"),
-                                        icon = YuyuIcon.Plus,
-                                        style = YuyuButtonStyle.Subtle,
-                                        compact = true,
-                                        enabled = !busy,
-                                        onClick = {
-                                            addressHostDraft = ""
-                                            addressPortDraft = (cfg.remote.direct.port ?: (st?.direct as? DirectStatus.Listening)?.port ?: 8877).toString()
-                                            showAddAddressDialog = true
-                                        },
-                                    )
-                                }
-                            }
+                            Text(
+                                text = YuyuStrings.t("Extra direct addresses (VPN / Tailscale)"),
+                                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink2,
+                            )
                             if (cfg.remote.direct.addresses.isEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
@@ -3019,39 +2713,25 @@ private fun HostRemoteAccessPage(
                             } else {
                                 Spacer(Modifier.height(6.dp))
                                 cfg.remote.direct.addresses.forEach { extra ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "${extra.host}:${extra.port}",
-                                            style = YuyuType.code,
-                                            color = colors.ink,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (canEdit("direct")) {
-                                            YuyuButton(
-                                                text = YuyuStrings.t("Remove"),
-                                                style = YuyuButtonStyle.Ghost,
-                                                compact = true,
-                                                enabled = !busy,
-                                                onClick = {
-                                                    val next = cfg.remote.direct.addresses.filterNot { it.key == extra.key }
-                                                    updateSettings(HostSettingsPatch().directAddresses(next))
-                                                },
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = "${extra.host}:${extra.port}",
+                                        style = YuyuType.code,
+                                        color = colors.ink,
+                                        modifier = Modifier.padding(vertical = 3.dp),
+                                    )
                                 }
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    HostBanner(
+                        text = hostOnlyDirectGuidance(displayHostName, isDaemonHost),
+                        icon = YuyuIcon.Lock,
+                        tone = "neutral",
+                    )
                 }
 
-                // Paired devices list with host-only pairing and management guidance.
+                // Paired devices list with host-only pairing and other-device management guidance.
                 item {
                     val devices = st?.devices.orEmpty()
                     val onlineSet = st?.online.orEmpty().toSet()
@@ -3072,7 +2752,7 @@ private fun HostRemoteAccessPage(
                             devices.forEachIndexed { idx, device ->
                                 if (idx > 0) HostCardDivider()
                                 val isOnline = device.id in onlineSet
-                                val isCurrent = thisDeviceId != null && device.id == thisDeviceId
+                                val isCurrent = RemoteAccessPolicy.canAndroidRemoveDevice(device.id, thisDeviceId)
                                 val devIcon = pairedDeviceIcon(device.kind)
                                 Row(
                                     modifier = Modifier
@@ -3158,6 +2838,12 @@ private fun HostRemoteAccessPage(
                         color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                    Spacer(Modifier.height(8.dp))
+                    HostBanner(
+                        text = hostOnlyDevicesGuidance(displayHostName, isDaemonHost),
+                        icon = YuyuIcon.Lock,
+                        tone = "neutral",
+                    )
                 }
 
                 if (details?.remoteDataControl == true && cfg != null) {
@@ -3168,7 +2854,7 @@ private fun HostRemoteAccessPage(
                             val tunnelsAllowed = forwards?.allowed ?: (cfg.remote.allowUserForwards ?: true)
                             val lanAllowed = forwards?.allowLan ?: (cfg.remote.allowLanForwards ?: false)
                             val confirmInbox = inbox?.requireConfirm ?: (cfg.remote.inbox?.requireConfirm ?: false)
-                            if (isOwner) {
+                            if (capabilities.canEditPortForwardsAndInbox) {
                                 HostSwitchRow(
                                     title = YuyuStrings.t("Allow loopback port forwarding"),
                                     subtitle = YuyuStrings.tf("Paired devices can tunnel localhost ports on %@.", displayHostName),
@@ -3226,7 +2912,7 @@ private fun HostRemoteAccessPage(
                                     },
                                 )
                                 val activeCount = forwards?.activeTunnels?.size ?: 0
-                                if (isOwner && activeCount > 0) {
+                                if (capabilities.canDisconnectAllForwards && activeCount > 0) {
                                     YuyuButton(
                                         text = YuyuStrings.tf("Disconnect all tunnels (%lld)", activeCount),
                                         style = YuyuButtonStyle.Danger,
@@ -3284,284 +2970,36 @@ private fun HostRemoteAccessPage(
                         }
                     }
                 }
+                // Reset Remote Access is strictly host-local (`remote.reset` always returns `forbidden`).
+                if (details?.remoteReset != false) {
+                    item {
+                        YuyuSectionHeader(title = YuyuStrings.t("Reset remote access"))
+                        Spacer(Modifier.height(4.dp))
+                        HostBanner(
+                            text = hostOnlyResetGuidance(displayHostName, isDaemonHost),
+                            icon = YuyuIcon.Lock,
+                            tone = "neutral",
+                        )
+                    }
+                }
             }
         }
     }
 
-    // Mandatory disconnect safety confirmation dialog (D2).
-    pendingConfirm?.let { confirm ->
-        AlertDialog(
-            onDismissRequest = { pendingConfirm = null },
-            containerColor = colors.card,
-            title = { Text(confirm.title, style = YuyuType.navTitle, color = colors.ink) },
-            text = { Text(confirm.message, style = YuyuType.facts, color = colors.ink2) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingConfirm = null
-                        confirm.onConfirm()
-                    },
-                ) { Text(confirm.confirmLabel, color = colors.dangerStrong) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingConfirm = null }) {
-                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    // Edit direct port dialog.
-    if (showEditPortDialog) {
-        AlertDialog(
-            onDismissRequest = { showEditPortDialog = false },
-            containerColor = colors.card,
-            title = { Text(YuyuStrings.t("Direct port"), style = YuyuType.navTitle, color = colors.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = YuyuStrings.tf(
-                            "Choose a TCP port from 1024 to 65535 for direct connections on %@.",
-                            displayHostName,
-                        ),
-                        style = YuyuType.facts,
-                        color = colors.ink2,
-                    )
-                    HostTextField(
-                        value = portDraft,
-                        onValueChange = { portDraft = it.filter(Char::isDigit).take(5) },
-                        placeholder = "1024 – 65535",
-                        mono = true,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val port = portDraft.trim().toIntOrNull()
-                        if (port == null || port !in 1024..65535) {
-                            error = YuyuStrings.t("Enter a port between 1024 and 65535.")
-                        } else {
-                            showEditPortDialog = false
-                            updateSettings(HostSettingsPatch().directPort(port))
-                        }
-                    },
-                ) { Text(YuyuStrings.t("Save"), color = colors.control) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditPortDialog = false }) {
-                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    // Add extra direct address dialog.
-    if (showAddAddressDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddAddressDialog = false },
-            containerColor = colors.card,
-            title = { Text(YuyuStrings.t("Add direct address"), style = YuyuType.navTitle, color = colors.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HostTextField(
-                        value = addressHostDraft,
-                        onValueChange = { addressHostDraft = it },
-                        placeholder = YuyuStrings.t("Hostname or IP (e.g. 100.64.0.10)"),
-                        mono = true,
-                    )
-                    HostTextField(
-                        value = addressPortDraft,
-                        onValueChange = { addressPortDraft = it.filter(Char::isDigit).take(5) },
-                        placeholder = YuyuStrings.t("Port (1 – 65535)"),
-                        mono = true,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val h = addressHostDraft.trim()
-                        val p = addressPortDraft.trim().toIntOrNull()
-                        if (h.isEmpty() || p == null || p !in 1..65535) {
-                            error = YuyuStrings.t("Enter a valid hostname and port.")
-                        } else {
-                            showAddAddressDialog = false
-                            val current = settings?.remote?.direct?.addresses.orEmpty()
-                            val nextAddr = DirectAddress(h, p)
-                            if (current.none { it.key == nextAddr.key }) {
-                                updateSettings(HostSettingsPatch().directAddresses(current + nextAddr))
-                            }
-                        }
-                    },
-                ) { Text(YuyuStrings.t("Add"), color = colors.control) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddAddressDialog = false }) {
-                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-
-    // Own relay configuration sheet.
-    if (showOwnRelaySheet) {
-        OwnRelayConfigSheet(
-            host = host,
-            hostName = displayHostName,
-            initialUrl = settings?.remote?.ownRelay?.url.orEmpty(),
-            initialPin = settings?.remote?.ownRelay?.pin.orEmpty(),
-            onDismiss = { showOwnRelaySheet = false },
-            onSaved = {
-                showOwnRelaySheet = false
-                app.showToast(YuyuStrings.t("Own relay updated"))
-                scope.launch { reload() }
-            },
-        )
-    }
-
-    // Paired device details and self-removal.
+    // Paired device detail sheet (rename, 30-day activity, and self-removal only).
     selectedDevice?.let { device ->
         PairedDeviceSheet(
             host = host,
             hostName = displayHostName,
-            isDaemon = isDaemon,
+            isDaemon = isDaemonHost,
             device = device,
-            isThisDevice = thisDeviceId != null && device.id == thisDeviceId,
+            thisDeviceId = thisDeviceId,
             onDismiss = { selectedDevice = null },
             onMutated = {
                 selectedDevice = null
                 scope.launch { reload() }
             },
         )
-    }
-}
-
-/** Bottom sheet for owners to configure and verify their own relay on this computer (`remote.useOwnRelay`). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun OwnRelayConfigSheet(
-    host: HostModel,
-    hostName: String,
-    initialUrl: String,
-    initialPin: String,
-    onDismiss: () -> Unit,
-    onSaved: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf(initialUrl) }
-    var accessKey by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf(initialPin) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = YuyuStrings.t("Your own relay"), style = YuyuType.navTitle, color = colors.ink)
-            Text(
-                text = YuyuStrings.tf("Connect %@ to a kettu-relay server you run yourself.", hostName),
-                style = YuyuType.facts,
-                color = colors.ink3,
-            )
-            if (!error.isNullOrBlank()) {
-                HostBanner(text = error!!, tone = "danger")
-            }
-            HostTextField(
-                value = url,
-                onValueChange = { url = it },
-                placeholder = "https://relay.example.com",
-                mono = true,
-            )
-            HostTextField(
-                value = accessKey,
-                onValueChange = { accessKey = it },
-                placeholder = YuyuStrings.t("Access key (blank keeps saved key)"),
-                mono = true,
-                secret = true,
-            )
-            HostTextField(
-                value = pin,
-                onValueChange = { pin = it },
-                placeholder = YuyuStrings.t("TLS certificate pin (optional)"),
-                mono = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                YuyuButton(
-                    text = YuyuStrings.t("Cancel"),
-                    style = YuyuButtonStyle.Ghost,
-                    enabled = !saving,
-                    onClick = onDismiss,
-                )
-                Spacer(Modifier.width(8.dp))
-                YuyuButton(
-                    text = if (saving) YuyuStrings.t("Checking…") else YuyuStrings.t("Save"),
-                    enabled = !saving && url.trim().isNotEmpty(),
-                    onClick = {
-                        saving = true
-                        error = null
-                        scope.launch {
-                            runCatching {
-                                host.client.useOwnRelay(
-                                    url = url.trim(),
-                                    key = accessKey.trim().ifBlank { null },
-                                    pin = pin.trim().ifBlank { null },
-                                )
-                            }.onSuccess { result ->
-                                when (result) {
-                                    is OwnRelayCheck.Ok -> onSaved()
-                                    is OwnRelayCheck.Failed -> {
-                                        error = when (result.problem) {
-                                            OwnRelayProblem.ADDRESS, OwnRelayProblem.KETTU, OwnRelayProblem.HTTP ->
-                                                YuyuStrings.t("Enter a valid relay URL.")
-                                            OwnRelayProblem.KEY, OwnRelayProblem.NO_ACCESS_KEY ->
-                                                YuyuStrings.t("Enter the relay access key.")
-                                            OwnRelayProblem.UNREACHABLE ->
-                                                YuyuStrings.t("Could not reach the relay server.")
-                                            OwnRelayProblem.KEY_REFUSED ->
-                                                YuyuStrings.t("The relay refused the access key.")
-                                            OwnRelayProblem.CERTIFICATE ->
-                                                YuyuStrings.t("The server certificate does not match the pin.")
-                                            OwnRelayProblem.NOT_KETTU, OwnRelayProblem.PROTOCOL ->
-                                                YuyuStrings.t("That address is not a Kettu relay.")
-                                            OwnRelayProblem.DUPLICATE ->
-                                                YuyuStrings.t("A self-hosted relay with this URL is already configured.")
-                                            OwnRelayProblem.LIMIT_REACHED ->
-                                                YuyuStrings.t("Maximum number of self-hosted relays reached.")
-                                            OwnRelayProblem.NOT_FOUND ->
-                                                YuyuStrings.t("This self-hosted relay entry no longer exists on the computer.")
-                                            OwnRelayProblem.INVALID_NAME ->
-                                                YuyuStrings.t("Display name must be 1–64 characters without control characters.")
-                                            OwnRelayProblem.OTHER ->
-                                                YuyuStrings.t("Could not verify your relay.")
-                                        }
-                                    }
-                                }
-                            }.onFailure {
-                                error = it.message ?: YuyuStrings.t("Could not configure your own relay.")
-                            }
-                            saving = false
-                        }
-                    },
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
     }
 }
 
@@ -3748,12 +3186,16 @@ private fun PairedDeviceSheet(
     hostName: String,
     isDaemon: Boolean,
     device: PairedDevice,
-    isThisDevice: Boolean,
+    thisDeviceId: String?,
     onDismiss: () -> Unit,
     onMutated: () -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val canRemoveThisDevice = RemoteAccessPolicy.canAndroidRemoveDevice(
+        targetDeviceId = device.id,
+        thisDeviceId = thisDeviceId,
+    )
     var nameDraft by remember(device.id) { mutableStateOf(device.name) }
     var activities by remember(device.id) { mutableStateOf<List<DeviceActivity>>(emptyList()) }
     var loadingActivity by remember(device.id) { mutableStateOf(true) }
@@ -3867,7 +3309,8 @@ private fun PairedDeviceSheet(
                 }
             }
 
-            if (isThisDevice) {
+            // Paired Android clients may only remove themselves (`remote.removeDevice` rejects other IDs with `forbidden`).
+            if (canRemoveThisDevice) {
                 YuyuButton(
                     text = YuyuStrings.t("Remove this device"),
                     icon = YuyuIcon.Trash,
@@ -3878,11 +3321,7 @@ private fun PairedDeviceSheet(
                 )
             } else {
                 HostBanner(
-                    text = if (isDaemon) {
-                        YuyuStrings.tf("Manage or remove other devices on %@ using the kettu CLI.", hostName)
-                    } else {
-                        YuyuStrings.tf("Other devices can only be removed on %@.", hostName)
-                    },
+                    text = hostOnlyRemoveOtherDeviceGuidance(hostName, isDaemon),
                     icon = YuyuIcon.Lock,
                     tone = "neutral",
                 )
@@ -3891,7 +3330,7 @@ private fun PairedDeviceSheet(
         }
     }
 
-    if (confirmRemove && isThisDevice) {
+    if (confirmRemove && canRemoveThisDevice) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             containerColor = colors.card,
@@ -5692,7 +5131,7 @@ private fun HostMemoryPage(
                         }
                     }
                 } else {
-                    items(filtered, key = { it.id }) { entry ->
+                    items(LazyListKeyUtils.deduplicateByKey(filtered) { it.id }, key = { "mem:${it.id}" }) { entry ->
                         YuyuCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -6921,7 +6360,7 @@ private fun HostSharingPage(
             val obj = raw.payload as? JsonObject ?: return@collect
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SharingChanged -> status = ev.status
-                is HostAdminEvent.SettingsChanged -> host.applyCloudEnabled(ev.settings.cloudEnabled)
+                is HostAdminEvent.SettingsChanged -> host.applyHostSettings(ev.settings)
                 else -> Unit
             }
         }
@@ -7401,30 +6840,43 @@ private fun HostReportProblemPage(
     val clipboard = LocalClipboardManager.current
 
     val saveOnly = appState.localMode || !hostUi.cloudEnabled
+    val hostOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
 
-    LaunchedEffect(host.id, host.isOnline) {
-        if (host.isOnline) host.refreshCloudEnabled()
-    }
-
-    var description by remember { mutableStateOf("") }
-    var range by remember(recordedSpan) {
+    var description by remember(host.id) { mutableStateOf("") }
+    var range by remember(host.id, recordedSpan) {
         mutableStateOf<ReportRange>(
             recordedSpan?.let { ReportRange.Span(it.from, it.to) } ?: ReportRange.TODAY,
         )
     }
-    var includeTitles by remember { mutableStateOf(false) }
-    var includeMessages by remember { mutableStateOf(false) }
-    var includeVerbose by remember(recordedSpan) { mutableStateOf(recordedSpan != null) }
-    var includeDumps by remember { mutableStateOf(false) }
+    var includeTitles by remember(host.id) { mutableStateOf(false) }
+    var includeMessages by remember(host.id) { mutableStateOf(false) }
+    var includeVerbose by remember(host.id, recordedSpan) { mutableStateOf(recordedSpan != null) }
+    var includeDumps by remember(host.id) { mutableStateOf(false) }
 
-    var drafting by remember { mutableStateOf(false) }
-    var building by remember { mutableStateOf(false) }
-    var submitting by remember { mutableStateOf(false) }
-    var built by remember { mutableStateOf<DeviceReport?>(null) }
-    var submitted by remember { mutableStateOf<SubmittedReport?>(null) }
-    var savedLocally by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var confirmUrl by remember { mutableStateOf<String?>(null) }
+    var drafting by remember(host.id) { mutableStateOf(false) }
+    var draftNotice by remember(host.id) { mutableStateOf<String?>(null) }
+    var draftNoticeTone by remember(host.id) { mutableStateOf(HostReportDraftNoticeTone.Info) }
+    var draftJob by remember(host.id) { mutableStateOf<Job?>(null) }
+    var draftRequestId by remember(host.id) { mutableLongStateOf(0L) }
+    var building by remember(host.id) { mutableStateOf(false) }
+    var submitting by remember(host.id) { mutableStateOf(false) }
+    var built by remember(host.id) { mutableStateOf<DeviceReport?>(null) }
+    var submitted by remember(host.id) { mutableStateOf<SubmittedReport?>(null) }
+    var savedLocally by remember(host.id) { mutableStateOf(false) }
+    var error by remember(host.id) { mutableStateOf<String?>(null) }
+    var confirmUrl by remember(host.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(host.id, hostOnline) {
+        if (hostOnline) {
+            if (error == hostReportOfflineMessage(hostUi.name)) {
+                error = null
+            }
+            host.refreshCloudEnabled()
+        }
+    }
+    DisposableEffect(host.id) {
+        onDispose { draftJob?.cancel() }
+    }
 
     val saveZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -7437,7 +6889,9 @@ private fun HostReportProblemPage(
             } ?: error(YuyuStrings.t("Could not open destination file"))
             savedLocally = true
             app.showToast(YuyuStrings.t("Saved locally"))
-        }.onFailure { error = it.message }
+        }.onFailure {
+            error = formatLocalReportActionError(it, YuyuStrings.t("Could not open destination file"))
+        }
     }
 
     fun shareZipLocally(report: DeviceReport) {
@@ -7452,7 +6906,9 @@ private fun HostReportProblemPage(
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, YuyuStrings.t("Share diagnostic report")))
-        }.onFailure { error = it.message }
+        }.onFailure {
+            error = formatLocalReportActionError(it, YuyuStrings.t("Something went wrong on this phone. Try again."))
+        }
     }
 
     Column(
@@ -7473,8 +6929,16 @@ private fun HostReportProblemPage(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (!error.isNullOrBlank()) {
-                item { HostBanner(text = error!!, tone = "danger") }
+            if (!hostOnline) {
+                item { HostBanner(text = hostReportOfflineMessage(hostUi.name), tone = "warn") }
+            }
+            val bannerError = visibleHostReportErrorBanner(
+                error = error,
+                hostOnline = hostOnline,
+                hostName = hostUi.name,
+            )
+            if (bannerError != null) {
+                item { HostBanner(text = bannerError, tone = "danger") }
             }
 
             // 提交成功回执卡
@@ -7527,6 +6991,9 @@ private fun HostReportProblemPage(
                         onValueChange = {
                             description = it
                             built = null
+                            if (draftNoticeTone == HostReportDraftNoticeTone.Warning) {
+                                draftNotice = null
+                            }
                         },
                         placeholder = YuyuStrings.t("Describe what went wrong and what you expected…"),
                         singleLine = false,
@@ -7540,20 +7007,74 @@ private fun HostReportProblemPage(
                         style = YuyuButtonStyle.Subtle,
                         compact = true,
                         enabled = !drafting,
+                        loading = drafting,
                         onClick = {
+                            if (drafting) return@YuyuButton
+                            val requestId = ++draftRequestId
+                            val onlineNow = hostOnline && host.isOnline
+                            if (!onlineNow) {
+                                val transition = applyHostReportDraftOutcome(
+                                    currentDescription = description,
+                                    outcome = HostReportDraftOutcome.HostOffline(
+                                        hostReportOfflineMessage(hostUi.name),
+                                    ),
+                                )
+                                draftNotice = transition.draftNotice
+                                draftNoticeTone = transition.draftNoticeTone
+                                error = transition.error
+                                transition.toastMessage?.let(app::showToast)
+                                return@YuyuButton
+                            }
                             drafting = true
                             error = null
-                            scope.launch {
-                                runCatching {
-                                    val lang = if (YuyuStrings.isChinese()) "zh-CN" else "en"
-                                    host.client.draftReport(ReportOrigin.HOST, null, null, null, lang)
-                                }.onSuccess { res ->
-                                    if (!res.draft.isNullOrBlank()) description = res.draft!!
-                                }.onFailure { error = it.message }
-                                drafting = false
+                            draftNotice = null
+                            draftJob?.cancel()
+                            draftJob = scope.launch {
+                                try {
+                                    val outcome = requestHostReportDraft(
+                                        isHostOnline = hostOnline && host.isOnline,
+                                        hostName = hostUi.name,
+                                        origin = hostReportDraftOrigin(hasRecordedSpan = recordedSpan != null),
+                                        language = hostReportDraftLanguage(),
+                                    ) { origin, lang ->
+                                        host.client.draftReport(origin, null, null, null, lang)
+                                    }
+                                    if (draftRequestId != requestId) return@launch
+                                    val transition = applyHostReportDraftOutcome(
+                                        currentDescription = description,
+                                        outcome = outcome,
+                                    )
+                                    description = transition.description
+                                    if (transition.invalidateBuilt) built = null
+                                    draftNotice = transition.draftNotice
+                                    draftNoticeTone = transition.draftNoticeTone
+                                    error = transition.error
+                                    transition.toastMessage?.let(app::showToast)
+                                } finally {
+                                    if (draftRequestId == requestId) {
+                                        drafting = false
+                                    }
+                                }
                             }
                         },
                     )
+                    val inlineHint = if (!hostOnline) {
+                        hostReportOfflineMessage(hostUi.name)
+                    } else {
+                        draftNotice?.takeIf { it.isNotBlank() }
+                    }
+                    if (inlineHint != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = inlineHint,
+                            style = YuyuType.tag,
+                            color = if (!hostOnline || draftNoticeTone == HostReportDraftNoticeTone.Warning) {
+                                colors.warning
+                            } else {
+                                colors.ink3
+                            },
+                        )
+                    }
                 }
             }
 
@@ -7629,6 +7150,12 @@ private fun HostReportProblemPage(
                     enabled = !building && description.trim().isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
+                        if (!hostOnline || !host.isOnline) {
+                            val msg = hostReportOfflineMessage(hostUi.name)
+                            error = msg
+                            app.showToast(msg)
+                            return@YuyuButton
+                        }
                         building = true
                         error = null
                         submitted = null
@@ -7639,10 +7166,15 @@ private fun HostReportProblemPage(
                             if (includeDumps) add(ReportExtra.DUMPS)
                         }
                         scope.launch {
-                            runCatching { host.client.buildReport(description.trim(), range, extras) }
-                                .onSuccess { built = it }
-                                .onFailure { error = formatProblemReportFailure(it, hostUi.name) }
-                            building = false
+                            try {
+                                built = host.client.buildReport(description.trim(), range, extras)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (t: Throwable) {
+                                error = formatProblemReportFailure(t, hostUi.name)
+                            } finally {
+                                building = false
+                            }
                         }
                     },
                 )
@@ -7731,16 +7263,25 @@ private fun HostReportProblemPage(
                                     enabled = !submitting,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
+                                        if (!hostOnline || !host.isOnline) {
+                                            val msg = hostReportOfflineMessage(hostUi.name)
+                                            error = msg
+                                            app.showToast(msg)
+                                            return@YuyuButton
+                                        }
                                         submitting = true
                                         error = null
                                         scope.launch {
-                                            runCatching { host.client.submitReport(pkg.ref) }
-                                                .onSuccess {
-                                                    submitted = it
-                                                    app.showToast(YuyuStrings.t("Report submitted"))
-                                                }
-                                                .onFailure { error = formatProblemReportFailure(it, hostUi.name) }
-                                            submitting = false
+                                            try {
+                                                submitted = host.client.submitReport(pkg.ref)
+                                                app.showToast(YuyuStrings.t("Report submitted"))
+                                            } catch (cancel: CancellationException) {
+                                                throw cancel
+                                            } catch (t: Throwable) {
+                                                error = formatProblemReportFailure(t, hostUi.name)
+                                            } finally {
+                                                submitting = false
+                                            }
                                         }
                                     },
                                 )
@@ -9054,7 +8595,7 @@ fun HostSettingsScreen(
         runCatching {
             val cfg = host.client.hostSettings()
             settings = cfg
-            host.applyCloudEnabled(cfg.cloudEnabled)
+            host.applyHostSettings(cfg)
             shellDraft = cfg.terminal.shellPath.orEmpty()
             worktreeRootDraft = cfg.git.worktreeRoot.orEmpty()
             (cfg.proxy as? HostSettings.Proxy.Custom)?.let {
@@ -9090,7 +8631,7 @@ fun HostSettingsScreen(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SettingsChanged -> {
                     settings = ev.settings
-                    host.applyCloudEnabled(ev.settings.cloudEnabled)
+                    host.applyHostSettings(ev.settings)
                 }
                 is HostAdminEvent.DiagnosticsChanged -> {
                     diagnostics = ev.status
@@ -9106,7 +8647,9 @@ fun HostSettingsScreen(
         error = null
         scope.launch {
             runCatching {
-                settings = host.client.updateHostSettings(patch)
+                val updated = host.client.updateHostSettings(patch)
+                settings = updated
+                host.applyHostSettings(updated)
                 if (toast != null) app.showToast(toast)
             }.onFailure { error = it.message ?: YuyuStrings.t("Could not save setting") }
             busy = false
@@ -9718,7 +9261,7 @@ fun HostSettingsScreen(
                         diagnostics = diagnostics ?: hostUi.diagnosticsStatus,
                         onSettingsUpdated = { updated ->
                             settings = updated
-                            host.applyCloudEnabled(updated.cloudEnabled)
+                            host.applyHostSettings(updated)
                         },
                         onDiagnosticsUpdated = { updated -> diagnostics = updated },
                         onError = { msg -> error = msg },
@@ -10486,5 +10029,83 @@ internal fun resolveHostDiscoverableStatus(
         canDiscover = canDiscover,
         title = title,
         subtitle = subtitle,
+    )
+}
+
+/** Read-only guidance banner explaining that host-local remote access settings must be changed on the host. */
+internal fun hostOnlyRemoteAccessGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    YuyuStrings.tf(
+        "Remote access settings, device pairing, and device management can only be changed on %@ (for example with kettu pair).",
+        hostName,
+    )
+} else {
+    YuyuStrings.tf(
+        "Remote access settings, device pairing, and device management can only be changed on %@.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner for multi-relay, dual-relay, and legacy relay settings. */
+internal fun hostOnlyRelayGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    YuyuStrings.tf(
+        "Relay settings, routing policy, and self-hosted relays can only be changed on %@.",
+        hostName,
+    )
+} else {
+    YuyuStrings.tf(
+        "Relay settings, routing policy, and self-hosted relays can only be changed locally on %@ in Settings › Remote access.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner for direct LAN switches, port, and extra addresses. */
+internal fun hostOnlyDirectGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    YuyuStrings.tf(
+        "Direct connection switches, port, and extra addresses can only be changed on %@.",
+        hostName,
+    )
+} else {
+    YuyuStrings.tf(
+        "Direct connection switches, port, and extra addresses can only be changed locally on %@ in Settings › Remote access.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner below Paired devices explaining how to add or remove other devices on the host. */
+internal fun hostOnlyDevicesGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    YuyuStrings.tf(
+        "To add or remove other devices, run kettu pair or manage devices on %@.",
+        hostName,
+    )
+} else {
+    YuyuStrings.tf(
+        "To add or remove other devices, open Settings › Remote access on %@.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner shown in PairedDeviceSheet when viewing another paired device. */
+internal fun hostOnlyRemoveOtherDeviceGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    YuyuStrings.tf(
+        "Manage or remove other devices on %@ using the kettu CLI.",
+        hostName,
+    )
+} else {
+    YuyuStrings.tf(
+        "Other devices can only be removed on %@.",
+        hostName,
+    )
+}
+
+/** Read-only guidance banner explaining that resetting remote access must be performed on the host. */
+internal fun hostOnlyResetGuidance(hostName: String, isDaemon: Boolean): String = if (isDaemon) {
+    YuyuStrings.tf(
+        "Resetting remote access can only be done directly on %@.",
+        hostName,
+    )
+} else {
+    YuyuStrings.tf(
+        "Resetting remote access can only be done locally on %@ in Settings › Remote access.",
+        hostName,
     )
 }

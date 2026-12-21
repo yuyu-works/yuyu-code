@@ -329,6 +329,7 @@ class AccountService(
         description: String,
         version: String,
         platform: String,
+        language: String? = null,
     ): String {
         val boundary = "kettu-${UUID.randomUUID()}"
         val multipartBody = buildMultipart(
@@ -339,14 +340,16 @@ class AccountService(
             fileContentType = "application/zip",
             fileData = bundle,
         )
+        val reportHeaders = buildMap {
+            put("Authorization", "Bearer $accessToken")
+            put("Content-Type", "multipart/form-data; boundary=$boundary")
+            language?.trim()?.takeIf { it.isNotEmpty() }?.let { put("Accept-Language", it) }
+        }
         val body = send(
             AccountHttpRequest(
                 url = "$normalizedBase/api/v1/reports",
                 method = "POST",
-                headers = mapOf(
-                    "Authorization" to "Bearer $accessToken",
-                    "Content-Type" to "multipart/form-data; boundary=$boundary",
-                ),
+                headers = reportHeaders,
                 body = multipartBody,
                 contentType = "multipart/form-data; boundary=$boundary",
                 timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
@@ -396,7 +399,10 @@ class AccountService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            throw AccountNetworkException("无法连接账号服务 $normalizedBase: ${e.message ?: e.javaClass.simpleName}", e)
+            throw AccountNetworkException(
+                "Could not reach account service $normalizedBase: ${e.message ?: e.javaClass.simpleName}",
+                e,
+            )
         }
 
         val parsed: JsonElement? = if (response.body.isEmpty()) {
@@ -418,8 +424,9 @@ class AccountService(
         val code = parsed.str("error")?.takeIf { it.isNotEmpty() }
             ?: throw AccountServiceException(
                 code = "server_error",
-                message = "$path 返回状态码 ${response.statusCode}",
+                message = "$path returned HTTP ${response.statusCode}",
                 status = response.statusCode,
+                reason = "http_status",
             )
         // For report quotas, error_description just spells out the code. Only message is localized.
         val description = if (code == "report_quota_exceeded") null else parsed.str("error_description")
@@ -438,7 +445,12 @@ class AccountService(
     }
 
     private fun unexpected(path: String): AccountServiceException =
-        AccountServiceException(code = "server_error", message = "$path 返回了无法解析的数据", status = 200)
+        AccountServiceException(
+            code = "server_error",
+            message = "$path returned unreadable data",
+            status = 200,
+            reason = "invalid_response",
+        )
 
     companion object {
         /** 生产环境官网及账号 API 源地址。 */

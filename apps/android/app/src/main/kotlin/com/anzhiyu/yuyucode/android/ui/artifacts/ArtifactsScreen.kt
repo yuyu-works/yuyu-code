@@ -542,6 +542,7 @@ fun ArtifactsTabScreen(
                 artifactId = item.artifact.id,
                 title = item.artifact.title,
                 version = item.artifact.version,
+                kind = item.artifact.kind,
                 format = format,
             ).onFailure { err ->
                 app.showToast(err.message ?: YuyuStrings.t("Failed"))

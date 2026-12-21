@@ -494,7 +494,7 @@ private object SwarmBadgeSummarySerializer : KSerializer<SwarmBadgeSummary> {
     }
 }
 
-/** Full live swarm snapshot carried inside `session.swarm` and patched via `session.patch`. */
+/** Full live swarm snapshot carried inside `session.swarm` and patched via `session.patches`. */
 @Serializable(with = SwarmSnapshotSerializer::class)
 data class SwarmSnapshot(
     val id: String,
@@ -539,37 +539,69 @@ data class SwarmSnapshot(
         members.firstOrNull { it.name.equals(name, ignoreCase = true) }
 
     companion object {
-        /**
-         * Extracts a swarm snapshot update from a `session.patch` / `session.update` raw event
-         * matching [sessionId], or returns null when the event does not update `swarm`.
-         */
-        fun fromEvent(eventJson: JsonElement?, sessionId: String): SwarmSnapshot? {
+        private fun extractSwarmChange(
+            eventJson: JsonElement?,
+            sessionId: String,
+            eventName: String? = null,
+        ): JsonElement? {
             val obj = eventJson as? JsonObject ?: return null
-            val type = obj.str("type")
-            if (type != "session.patch" && type != "session.update" && type != "swarm.update") return null
-            val evSessionId = obj.str("sessionId")
-            if (evSessionId != null && evSessionId != sessionId) return null
-            val patch = obj["patch"] as? JsonObject
-            val swarmEl = obj["swarm"] ?: patch?.get("swarm") ?: return null
+            val type = obj.str("type") ?: eventName ?: return null
+            if (type == "session.patches") {
+                val batch = obj["batch"] as? JsonObject ?: return null
+                val batchSessionId = batch.str("sessionId") ?: return null
+                if (batchSessionId != sessionId) return null
+                val patches = batch["patches"] as? JsonArray ?: return null
+                var latestSwarm: JsonElement? = null
+                for (item in patches) {
+                    val patchObj = item as? JsonObject ?: continue
+                    if (patchObj.str("op") != "session.update") continue
+                    val changes = patchObj["changes"] as? JsonObject ?: continue
+                    if (changes.containsKey("swarm")) {
+                        latestSwarm = changes["swarm"]
+                    }
+                }
+                return latestSwarm
+            }
+            if (type == "session.patch" || type == "session.update" || type == "swarm.update") {
+                val evSessionId = obj.str("sessionId")
+                if (evSessionId != null && evSessionId != sessionId) return null
+                val patch = obj["patch"] as? JsonObject
+                return when {
+                    obj.containsKey("swarm") -> obj["swarm"]
+                    patch != null && patch.containsKey("swarm") -> patch["swarm"]
+                    else -> null
+                }
+            }
+            return null
+        }
+
+        /**
+         * Extracts the latest swarm snapshot update for [sessionId] from a desktop
+         * `session.patches` batch (`batch.patches[*]` where `op == "session.update"` and
+         * `changes["swarm"]` is an object) or a legacy `session.patch` / `session.update` /
+         * `swarm.update` event, or returns null when the event does not update `swarm` (or clears
+         * it to `null`).
+         */
+        fun fromEvent(
+            eventJson: JsonElement?,
+            sessionId: String,
+            eventName: String? = null,
+        ): SwarmSnapshot? {
+            val swarmEl = extractSwarmChange(eventJson, sessionId, eventName) ?: return null
             if (swarmEl is JsonNull) return null
             return runCatching { ModelJson.decodeFromJsonElement<SwarmSnapshot>(swarmEl) }.getOrNull()
         }
 
         /**
-         * Returns true when a raw `session.patch`, `session.update`, or `swarm.update` event
-         * explicitly clears the `swarm` field (`"swarm": null`) for [sessionId].
+         * Returns true when a desktop `session.patches` batch (or a legacy `session.patch` /
+         * `session.update` / `swarm.update` event) explicitly clears the `swarm` field
+         * (`"swarm": null`) as its final swarm change for [sessionId].
          */
-        fun isClearedInEvent(eventJson: JsonElement?, sessionId: String): Boolean {
-            val obj = eventJson as? JsonObject ?: return false
-            val type = obj.str("type")
-            if (type != "session.patch" && type != "session.update" && type != "swarm.update") return false
-            val evSessionId = obj.str("sessionId")
-            if (evSessionId != null && evSessionId != sessionId) return false
-            val patch = obj["patch"] as? JsonObject
-            val hasTopNull = obj.containsKey("swarm") && obj["swarm"] is JsonNull
-            val hasPatchNull = patch != null && patch.containsKey("swarm") && patch["swarm"] is JsonNull
-            return hasTopNull || hasPatchNull
-        }
+        fun isClearedInEvent(
+            eventJson: JsonElement?,
+            sessionId: String,
+            eventName: String? = null,
+        ): Boolean = extractSwarmChange(eventJson, sessionId, eventName) is JsonNull
     }
 }
 

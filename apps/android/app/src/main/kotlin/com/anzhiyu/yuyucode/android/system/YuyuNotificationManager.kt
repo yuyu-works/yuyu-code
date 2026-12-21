@@ -129,6 +129,10 @@ class YuyuNotificationManager(
     @Volatile
     var onCancelLiveUpdates: (() -> Unit)? = null
 
+    /** Optional hook invoked when background keep-alive preference changes. */
+    @Volatile
+    var onKeepAlivePreferenceChanged: (() -> Unit)? = null
+
     /** Settings > Allow notifications, which every notification of Kettu's follows. */
     var enabled: Boolean
         get() = prefs.getBoolean("notificationsEnabled", true)
@@ -164,6 +168,7 @@ class YuyuNotificationManager(
             if (!value) {
                 YuyuKeepAliveService.stop(context)
             }
+            onKeepAlivePreferenceChanged?.invoke()
         }
 
     /** Registers notification channels, isolating the API 36+ promoted channel from the legacy channel. */
@@ -914,6 +919,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onRetryUpdateDownload: (() -> Unit)? = null
+
+        @Volatile
+        var onKeepAliveStoppedByUser: (() -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -929,6 +937,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (intent.action == YuyuKeepAliveService.ACTION_STOP_BROADCAST) {
             YuyuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(YuyuKeepAliveService.NOTIFICATION_ID) }
+            val hook = onKeepAliveStoppedByUser
+            if (hook != null) {
+                hook.invoke()
+            } else {
+                (context.applicationContext as? YuyuApplication)?.appModel?.onKeepAliveStoppedByUser()
+            }
             return
         }
         if (intent.action == AppUpdateDownloadService.ACTION_CANCEL_BROADCAST) {

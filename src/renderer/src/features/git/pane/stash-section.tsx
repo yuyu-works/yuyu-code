@@ -32,7 +32,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { gitFailureText, openGitDialog, useGitStore } from '@renderer/stores/git'
 import { Count, ErrorRow } from '../rows'
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
@@ -124,7 +124,7 @@ export function StashSection({
       setOpen(true)
       stashes.refresh()
     } else {
-      setSaveError(useGitStore.getState().failed[projectPath]?.log ?? '')
+      setSaveError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
     }
   }
 

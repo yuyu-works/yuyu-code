@@ -48,9 +48,17 @@ suspend fun HostClient.agentInboxAnswer(
         label?.trim()?.takeIf { it.isNotEmpty() }?.let { put("label", it) }
     }
     val result = channel.request("agentInbox.answer", params) as? JsonObject
-        ?: throw HostRpcException("internal", "Malformed response for agentInbox.answer")
+        ?: throw HostRpcException(
+            "internal",
+            "Malformed response for agentInbox.answer",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     val itemEl = result["item"]
-        ?: throw HostRpcException("internal", "Missing item in agentInbox.answer response")
+        ?: throw HostRpcException(
+            "internal",
+            "Missing item in agentInbox.answer response",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(itemEl)
 }
 
@@ -64,9 +72,17 @@ suspend fun HostClient.agentInboxMarkRead(
         put("unread", unread)
     }
     val result = channel.request("agentInbox.markRead", params) as? JsonObject
-        ?: throw HostRpcException("internal", "Malformed response for agentInbox.markRead")
+        ?: throw HostRpcException(
+            "internal",
+            "Malformed response for agentInbox.markRead",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     val itemEl = result["item"]
-        ?: throw HostRpcException("internal", "Missing item in agentInbox.markRead response")
+        ?: throw HostRpcException(
+            "internal",
+            "Missing item in agentInbox.markRead response",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(itemEl)
 }
 
@@ -91,9 +107,17 @@ suspend fun HostClient.agentInboxLater(
         if (untilMs != null) put("until", untilMs)
     }
     val result = channel.request("agentInbox.later", params) as? JsonObject
-        ?: throw HostRpcException("internal", "Malformed response for agentInbox.later")
+        ?: throw HostRpcException(
+            "internal",
+            "Malformed response for agentInbox.later",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     val itemEl = result["item"]
-        ?: throw HostRpcException("internal", "Missing item in agentInbox.later response")
+        ?: throw HostRpcException(
+            "internal",
+            "Missing item in agentInbox.later response",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(itemEl)
 }
 
@@ -102,9 +126,17 @@ suspend fun HostClient.agentInboxReopen(id: String): AgentInboxItem {
     val result = channel.request(
         "agentInbox.reopen",
         buildJsonObject { put("id", id) },
-    ) as? JsonObject ?: throw HostRpcException("internal", "Malformed response for agentInbox.reopen")
+    ) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Malformed response for agentInbox.reopen",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     val itemEl = result["item"]
-        ?: throw HostRpcException("internal", "Missing item in agentInbox.reopen response")
+        ?: throw HostRpcException(
+            "internal",
+            "Missing item in agentInbox.reopen response",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(itemEl)
 }
 
@@ -113,9 +145,17 @@ suspend fun HostClient.agentInboxArchive(id: String): AgentInboxItem {
     val result = channel.request(
         "agentInbox.archive",
         buildJsonObject { put("id", id) },
-    ) as? JsonObject ?: throw HostRpcException("internal", "Malformed response for agentInbox.archive")
+    ) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Malformed response for agentInbox.archive",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     val itemEl = result["item"]
-        ?: throw HostRpcException("internal", "Missing item in agentInbox.archive response")
+        ?: throw HostRpcException(
+            "internal",
+            "Missing item in agentInbox.archive response",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(itemEl)
 }
 

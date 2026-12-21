@@ -120,6 +120,7 @@
     }
   },
   "sheet": {
-    "removeChart": "移除图表"
+    "removeChart": "移除图表",
+    "defaultName": "工作表{{number}}"
   }
 }
