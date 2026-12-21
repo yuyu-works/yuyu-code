@@ -240,7 +240,7 @@ internal fun NewSessionComputerSheet(
                                     val cpuPct = load.cpu.percent.roundToInt().coerceIn(0, 100)
                                     val memPct = load.memory.percent.roundToInt().coerceIn(0, 100)
                                     Text(
-                                        text = "CPU $cpuPct% · Mem $memPct%",
+                                        text = "${YuyuStrings.t("CPU")} $cpuPct% · ${YuyuStrings.t("Mem")} $memPct%",
                                         style = YuyuType.tag.tabular,
                                         color = colors.ink3,
                                         maxLines = 1,

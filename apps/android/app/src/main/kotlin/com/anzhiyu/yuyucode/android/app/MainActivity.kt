@@ -45,6 +45,7 @@ import com.anzhiyu.yuyucode.android.ui.main.BootClock
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.kit.model.ExternalShortcutDestination
 import com.anzhiyu.yuyucode.kit.push.PushNotice
+import java.util.Locale
 
 /**
  * Kettu Android 主 Activity。
@@ -165,6 +166,8 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         // Re-evaluate portrait lock when unfolding/folding a foldable or resizing into tablet width.
         AppOrientationLock.apply(this)
+        val systemLocale = newConfig.locales[0] ?: Locale.getDefault()
+        appModel.onSystemLocaleChanged(systemLocale)
     }
 
     override fun onNewIntent(intent: Intent) {

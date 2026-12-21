@@ -4056,7 +4056,7 @@ internal fun routineDeleteConfirmationMessage(sessionCount: Int, isZh: Boolean):
     else -> YuyuStrings.tf("Its %lld run sessions are deleted with it.", sessionCount)
 }
 
-private fun describeScheduleProblem(problem: ScheduleProblem, isZh: Boolean): String = when (val r = problem.reason) {
+internal fun describeScheduleProblem(problem: ScheduleProblem, isZh: Boolean): String = when (val r = problem.reason) {
     ScheduleProblem.Reason.Past -> tr(isZh, "Choose a date and time in the future.", "请选择未来的日期和时间。")
     ScheduleProblem.Reason.Empty -> tr(isZh, "Pick at least one day of the week.", "请至少选择一周中的一天。")
     ScheduleProblem.Reason.Frequent -> tr(isZh, "Runs must be at least 5 minutes apart.", "两次运行间隔不能短于 5 分钟。")
@@ -4066,11 +4066,33 @@ private fun describeScheduleProblem(problem: ScheduleProblem, isZh: Boolean): St
         "${r.value} must be between ${r.min} and ${r.max}.",
         "${r.value} 需在 ${r.min} 到 ${r.max} 之间。",
     )
-    is ScheduleProblem.Reason.Format -> tr(
-        isZh,
-        "Invalid schedule (${r.detail}).",
-        "定时格式无效（${r.detail}）。",
-    )
+    is ScheduleProblem.Reason.Format -> {
+        val arg = r.argument.orEmpty()
+        when (r.code) {
+            ScheduleProblem.FormatCode.USE_HH_MM ->
+                tr(isZh, "Invalid time format (use HH:mm).", "时间格式无效（请使用 HH:mm）。")
+            ScheduleProblem.FormatCode.CHOOSE_DATE ->
+                tr(isZh, "Choose a valid date.", "请选择有效的日期。")
+            ScheduleProblem.FormatCode.START_TIME ->
+                tr(isZh, "Invalid schedule (missing a start time).", "定时格式无效（缺少开始时间）。")
+            ScheduleProblem.FormatCode.EACH_DAY_ONCE ->
+                tr(isZh, "Pick each day of the week at most once.", "一周中的每一天只能选择一次。")
+            ScheduleProblem.FormatCode.UNKNOWN_SCHEDULE_KIND ->
+                tr(isZh, "Unsupported schedule kind.", "不支持的定时计划类型。")
+            ScheduleProblem.FormatCode.INVALID_CRON_MACRO ->
+                tr(isZh, "\"$arg\" is not a valid cron macro.", "“$arg”不是有效的 Cron 宏。")
+            ScheduleProblem.FormatCode.USE_FIVE_FIELDS ->
+                tr(isZh, "Invalid cron expression (use five fields).", "Cron 表达式无效（需要 5 个字段）。")
+            ScheduleProblem.FormatCode.INVALID_CRON_TERM ->
+                tr(isZh, "\"$arg\" is not a valid number, name, range, or step.", "“$arg”不是有效的数字、名称、范围或步长。")
+            ScheduleProblem.FormatCode.RANGE_ENDS_BEFORE_START ->
+                tr(isZh, "Range \"$arg\" ends before it starts.", "范围“$arg”的结束值小于起始值。")
+            ScheduleProblem.FormatCode.EMPTY_CRON_ITEM ->
+                tr(isZh, "\"$arg\" contains an empty item.", "“$arg”包含空项。")
+            ScheduleProblem.FormatCode.OTHER ->
+                tr(isZh, "Invalid schedule (${r.detail}).", "定时格式无效（${r.detail}）。")
+        }
+    }
 }
 
 private fun formatDurationMs(ms: Double, isZh: Boolean): String {

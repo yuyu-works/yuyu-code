@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.YuyuProtectedSurface
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
@@ -109,7 +110,8 @@ fun PendingPairingBanner(
     val first = dismissedCards.firstOrNull() ?: return
     val colors = Palette.colors
 
-    val targetNames = remember(first.id, first.requests) {
+    val langVersion = LocalLanguageVersion.current
+    val targetNames = remember(first.id, first.requests, langVersion) {
         val names = first.requests.mapNotNull { req -> app.hostById(req.hostId)?.state?.value?.name }
         if (names.isEmpty()) {
             YuyuStrings.t("your computer")
@@ -193,7 +195,8 @@ internal fun PairingRequestSheet(
     val hostNames: List<String> = hosts.map { it.state.value.name }.ifEmpty {
         card.requests.map { it.hostId }
     }
-    val joinedHostNames = remember(hostNames) {
+    val langVersion = LocalLanguageVersion.current
+    val joinedHostNames = remember(hostNames, langVersion) {
         val separator = if (YuyuStrings.isChinese()) "、" else ", "
         hostNames.joinToString(separator)
     }

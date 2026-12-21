@@ -1,0 +1,448 @@
+package com.anzhiyu.yuyucode.android.app
+
+import com.anzhiyu.yuyucode.android.system.KeepAliveStateMachine
+import com.anzhiyu.yuyucode.android.system.KeepAliveSyncAction
+import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.android.ui.artifacts.sharingFailureText
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.main.formatOfflineSeen
+import com.anzhiyu.yuyucode.android.ui.marketplace.formatIsoShortDate
+import com.anzhiyu.yuyucode.android.ui.overview.localizedInboxOutcomeLabel
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopFailure
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSessionUiState
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.localizedNoticeMessage
+import com.anzhiyu.yuyucode.android.ui.requests.OrderedPermissionOption
+import com.anzhiyu.yuyucode.android.ui.requests.PermissionActionRole
+import com.anzhiyu.yuyucode.android.ui.requests.distinctPermissionOptionsByLabel
+import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
+import com.anzhiyu.yuyucode.android.ui.routines.describeScheduleProblem
+import com.anzhiyu.yuyucode.android.ui.session.NoticeCauses
+import com.anzhiyu.yuyucode.android.ui.session.formatRoutineBannerTime
+import com.anzhiyu.yuyucode.android.ui.session.localizeTurnFailedTitle
+import com.anzhiyu.yuyucode.android.ui.session.localizedHoldReason
+import com.anzhiyu.yuyucode.android.ui.settings.whatsNewHighlights
+import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PlanLimit
+import com.anzhiyu.yuyucode.kit.model.Schedule
+import com.anzhiyu.yuyucode.kit.model.ScheduleField
+import com.anzhiyu.yuyucode.kit.model.ScheduleProblem
+import com.anzhiyu.yuyucode.kit.model.SharingFailureException
+import java.time.ZoneOffset
+import java.util.Locale
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+
+class AndroidI18nMappingsAndSyncTest {
+
+    private lateinit var savedCurrentLocale: String
+    private lateinit var savedJvmLocale: Locale
+
+    @BeforeEach
+    fun setUp() {
+        savedCurrentLocale = YuyuStrings.currentLocale
+        savedJvmLocale = Locale.getDefault()
+    }
+
+    @AfterEach
+    fun tearDown() {
+        YuyuStrings.currentLocale = savedCurrentLocale
+        Locale.setDefault(savedJvmLocale)
+    }
+
+    // ---- A-03: Inbox resolved outcome labels ----
+
+    @Test
+    fun `A-03 translates standard inbox outcome labels and keeps custom answers verbatim`() {
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("已归档", localizedInboxOutcomeLabel("Archived"))
+        assertEquals("保持了默认", localizedInboxOutcomeLabel("Kept the default"))
+        assertEquals("已批准", localizedInboxOutcomeLabel("Approved"))
+        assertEquals("已拒绝", localizedInboxOutcomeLabel("Declined"))
+        assertEquals("已回传", localizedInboxOutcomeLabel("Replied"))
+        assertEquals("Deploy to staging", localizedInboxOutcomeLabel("Deploy to staging"))
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals("Archived", localizedInboxOutcomeLabel("Archived"))
+        assertEquals("Kept the default", localizedInboxOutcomeLabel("Kept the default"))
+    }
+
+    // ---- A-08: Routine schedule validation errors ----
+
+    @Test
+    fun `A-08 localizes all structured schedule format problems without English leaks in Chinese`() {
+        val nowMs = 1_767_225_600_000.0
+        val cases = listOf(
+            Schedule.Once("2026-06-01T99:99").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.Once("bad").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.Every(minutes = 30, from = Double.NaN).problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.Weekly(days = listOf(2, 2), time = "09:00").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.Unknown("custom").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.CronExpr("@bogus").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.CronExpr("0 9 * *").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.CronExpr("abc 9 * * *").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.CronExpr("10-5 9 * * *").problem(nowMs, ZoneOffset.UTC)!!,
+            Schedule.CronExpr("0,,15 9 * * *").problem(nowMs, ZoneOffset.UTC)!!,
+        )
+        for (problem in cases) {
+            val zh = describeScheduleProblem(problem, isZh = true)
+            val en = describeScheduleProblem(problem, isZh = false)
+            assertNotEquals(en, zh, "Chinese and English wording must differ for $problem")
+            assertFalse(zh.contains("use HH:mm"), "Leaked raw English in: $zh")
+            assertFalse(zh.contains("use five fields"), "Leaked raw English in: $zh")
+            assertFalse(zh.contains("choose a date"), "Leaked raw English in: $zh")
+            assertFalse(zh.contains("ends before it starts"), "Leaked raw English in: $zh")
+            assertFalse(zh.contains("has an empty item"), "Leaked raw English in: $zh")
+        }
+
+        val fallback = ScheduleProblem(ScheduleProblem.Reason.Format("unknown detail"), ScheduleField.EXPRESSION)
+        assertTrue(describeScheduleProblem(fallback, isZh = true).contains("unknown detail"))
+        assertTrue(describeScheduleProblem(fallback, isZh = false).contains("unknown detail"))
+    }
+
+    // ---- A-09: What's new parity without disabled app icon copy ----
+
+    @Test
+    fun `A-09 whatsNewHighlights keeps English and Chinese in sync without disabled app icon copy`() {
+        val zh = whatsNewHighlights(isChinese = true)
+        val en = whatsNewHighlights(isChinese = false)
+        assertEquals(en.size, zh.size)
+        assertEquals(7, zh.size)
+        for (i in zh.indices) {
+            assertEquals(en[i].icon, zh[i].icon)
+            assertTrue(zh[i].title.isNotBlank() && zh[i].detail.isNotBlank())
+            assertTrue(en[i].title.isNotBlank() && en[i].detail.isNotBlank())
+            assertFalse(zh[i].title.contains("桌面图标") || zh[i].title.contains("品牌图标"))
+            assertFalse(zh[i].detail.contains("桌面图标") || zh[i].detail.contains("品牌图标"))
+            assertFalse(en[i].title.contains("app icons", ignoreCase = true))
+            assertFalse(en[i].detail.contains("launcher icons", ignoreCase = true))
+        }
+    }
+
+    // ---- A-17: System locale change detection ----
+
+    @Test
+    fun `A-17 refreshes only when language preference is system and effective language changes`() {
+        val zhKey = resolveEffectiveLanguageKey("system", Locale.SIMPLIFIED_CHINESE)
+        val enKey = resolveEffectiveLanguageKey("system", Locale.US)
+        assertNotEquals(zhKey, enKey)
+
+        assertTrue(shouldRefreshOnSystemLocaleChange("system", zhKey, Locale.US))
+        assertTrue(shouldRefreshOnSystemLocaleChange("system", enKey, Locale.SIMPLIFIED_CHINESE))
+        assertFalse(shouldRefreshOnSystemLocaleChange("system", zhKey, Locale.CHINA))
+        assertFalse(shouldRefreshOnSystemLocaleChange("en", enKey, Locale.SIMPLIFIED_CHINESE))
+        assertFalse(shouldRefreshOnSystemLocaleChange("zh-CN", zhKey, Locale.US))
+    }
+
+    // ---- A-19: Active locale formatting ----
+
+    @Test
+    fun `A-19 activeLocale and date formatters follow in-app language regardless of system Locale`() {
+        // Simulate a Chinese device with the in-app language explicitly switched to English.
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        YuyuStrings.currentLocale = "en"
+        assertEquals(Locale.US, YuyuStrings.activeLocale())
+
+        val isoEn = formatIsoShortDate("2025-11-28T12:00:00Z")
+        assertTrue(isoEn != null && isoEn.startsWith("Nov "), "Expected English month, got: $isoEn")
+
+        val offlineEn = formatOfflineSeen(
+            epochMs = 1_764_331_200_000L, // 2025-11-28T12:00:00Z
+            nowMs = 1_767_182_400_000L, // 2025-12-31T12:00:00Z
+            zoneId = ZoneOffset.UTC,
+        )
+        assertEquals("Nov 28, 12:00", offlineEn)
+
+        val bannerEn = formatRoutineBannerTime(1_732_795_200_000.0) // 2024-11-28 (not today)
+        assertFalse(bannerEn.contains("月"), "Expected English month on Chinese system, got: $bannerEn")
+
+        // Simulate an English device with the in-app language explicitly switched to Chinese.
+        Locale.setDefault(Locale.US)
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals(Locale.SIMPLIFIED_CHINESE, YuyuStrings.activeLocale())
+
+        val isoZh = formatIsoShortDate("2025-11-28T12:00:00Z")
+        assertTrue(isoZh != null && isoZh.contains("11月") && isoZh.endsWith("日"), "Expected Chinese date, got: $isoZh")
+
+        val offlineZh = formatOfflineSeen(
+            epochMs = 1_764_331_200_000L,
+            nowMs = 1_767_182_400_000L,
+            zoneId = ZoneOffset.UTC,
+        )
+        assertEquals("11月28日 12:00", offlineZh)
+    }
+
+    // ---- A-20: Themed channels, KeepAliveStateMachine, and RemoteDesktopFailure ----
+
+    @Test
+    fun `A-20 KeepAliveStateMachine updates running notification when language changes`() {
+        val sm = KeepAliveStateMachine()
+        assertEquals(
+            KeepAliveSyncAction.StartService(runningCount = 1, waitingCount = 0),
+            sm.sync(shouldRun = true, allowStart = true, runningCount = 1, waitingCount = 0, isChinese = false),
+        )
+        sm.onServiceStartCommand(isStopAction = false, fallbackRunning = 1, fallbackWaiting = 0)
+        sm.onPromoteResult(succeeded = true)
+
+        assertEquals(
+            KeepAliveSyncAction.NoOp,
+            sm.sync(shouldRun = true, allowStart = false, runningCount = 1, waitingCount = 0, isChinese = false),
+        )
+        assertEquals(
+            KeepAliveSyncAction.UpdateNotification(runningCount = 1, waitingCount = 0),
+            sm.sync(shouldRun = true, allowStart = false, runningCount = 1, waitingCount = 0, isChinese = true),
+        )
+        assertEquals(
+            KeepAliveSyncAction.NoOp,
+            sm.sync(shouldRun = true, allowStart = false, runningCount = 1, waitingCount = 0, isChinese = true),
+        )
+    }
+
+    @Test
+    fun `A-20 themed notification channel copy and RemoteDesktopFailure re-localize dynamically`() {
+        YuyuStrings.currentLocale = "en"
+        val enAttn = YuyuNotificationManager.localizedThemedChannelCopy("kettu_attention_kettu-theme-approval-1")
+        val enUpd = YuyuNotificationManager.localizedThemedChannelCopy("kettu_updates_kettu-theme-error-2")
+        assertEquals("Needs your answer", enAttn?.first)
+        assertEquals("Session updates", enUpd?.first)
+        assertNull(YuyuNotificationManager.localizedThemedChannelCopy("other_channel"))
+
+        YuyuStrings.currentLocale = "zh-CN"
+        val zhAttn = YuyuNotificationManager.localizedThemedChannelCopy("kettu_attention_kettu-theme-approval-1")
+        val zhUpd = YuyuNotificationManager.localizedThemedChannelCopy("kettu_updates_kettu-theme-error-2")
+        assertNotEquals(enAttn?.first, zhAttn?.first)
+        assertNotEquals(enUpd?.first, zhUpd?.first)
+
+        val disabled = RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.HostDisabled("Studio"))
+        YuyuStrings.currentLocale = "en"
+        val enDisabled = disabled.message
+        YuyuStrings.currentLocale = "zh-CN"
+        val zhDisabled = disabled.message
+        assertTrue(enDisabled.contains("Studio"))
+        assertTrue(zhDisabled.contains("Studio"))
+        assertNotEquals(enDisabled, zhDisabled)
+
+        val stateWithNotice = RemoteDesktopSessionUiState(
+            noticeCode = "display_asleep",
+            noticeRawMessage = "Host display is asleep and could not be woken.",
+        )
+        YuyuStrings.currentLocale = "en"
+        val enNotice = stateWithNotice.noticeMessage
+        YuyuStrings.currentLocale = "zh-CN"
+        val zhNotice = stateWithNotice.noticeMessage
+        assertNotEquals(enNotice, zhNotice)
+    }
+
+    // ---- S-01: Remote desktop notice codes ----
+
+    @Test
+    fun `S-01 maps display_asleep and no_active_display and keeps unknown codes as raw fallback`() {
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals(
+            "电脑显示器处于休眠状态，无法唤醒。",
+            localizedNoticeMessage("display_asleep", "Host display is asleep and could not be woken."),
+        )
+        assertEquals(
+            "电脑上没有可用的活动显示器。",
+            localizedNoticeMessage("no_active_display", "No active display is available on the host computer."),
+        )
+        assertEquals(
+            "Future notice text",
+            localizedNoticeMessage("future_code", "Future notice text"),
+        )
+        assertEquals(
+            "future_code",
+            localizedNoticeMessage("future_code", ""),
+        )
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals(
+            "Host display is asleep and could not be woken.",
+            localizedNoticeMessage("display_asleep", "ignored"),
+        )
+        assertEquals(
+            "No active display is available on the host computer.",
+            localizedNoticeMessage("no_active_display", "ignored"),
+        )
+    }
+
+    // ---- S-02: Session turn_failed title ----
+
+    @Test
+    fun `S-02 re-localizes generic turn failed titles and leaves specific or non-error notices intact`() {
+        val englishTurnFailed = NoticeEntry(
+            id = "n1",
+            severity = NoticeEntry.Severity.ERROR,
+            title = "The turn failed",
+            cause = NoticeCauses.TURN_FAILED,
+        )
+        val chineseTurnFailed = NoticeEntry(
+            id = "n2",
+            severity = NoticeEntry.Severity.ERROR,
+            title = "本轮对话失败",
+            cause = null,
+        )
+        val providerFailure = NoticeEntry(
+            id = "n3",
+            severity = NoticeEntry.Severity.ERROR,
+            title = "OpenAI is out of balance",
+            cause = NoticeCauses.TURN_FAILED,
+        )
+        val infoNotice = NoticeEntry(
+            id = "n4",
+            severity = NoticeEntry.Severity.INFO,
+            title = "The turn failed",
+            cause = null,
+        )
+        val agentStopped = NoticeEntry(
+            id = "n5",
+            severity = NoticeEntry.Severity.ERROR,
+            title = "The turn failed",
+            cause = NoticeCauses.AGENT_STOPPED,
+        )
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("本轮对话失败", localizeTurnFailedTitle(englishTurnFailed))
+        assertEquals("本轮对话失败", localizeTurnFailedTitle(chineseTurnFailed))
+        assertEquals("OpenAI is out of balance", localizeTurnFailedTitle(providerFailure))
+        assertEquals("The turn failed", localizeTurnFailedTitle(infoNotice))
+        assertEquals("The turn failed", localizeTurnFailedTitle(agentStopped))
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals("The turn failed", localizeTurnFailedTitle(chineseTurnFailed))
+        assertEquals("The turn failed", localizeTurnFailedTitle(englishTurnFailed))
+    }
+
+    // ---- S-05: Fixed permission option IDs ----
+
+    @Test
+    fun `S-05 maps fixed Codex and Claude option IDs and keeps decline distinct from cancel`() {
+        val allowSession = PendingPermission.Option("allow_for_session", "Allow for this session", PermissionKind.ALLOW_ALWAYS)
+        val allowPermTurn = PendingPermission.Option("allow_permissions_turn", "Allow for this turn", PermissionKind.ALLOW_ONCE)
+        val allowPermSession = PendingPermission.Option("allow_permissions_session", "Allow for this session", PermissionKind.ALLOW_ALWAYS)
+        val allowEdit = PendingPermission.Option("allow_once", "Allow this edit", PermissionKind.ALLOW_ONCE)
+        val decline = PendingPermission.Option("decline", "Deny, and keep going", PermissionKind.REJECT_ONCE)
+        val cancel = PendingPermission.Option("cancel", "Deny, and say what to do instead", PermissionKind.REJECT_ONCE)
+        val exitAuto = PendingPermission.Option("exit-plan-auto", "Auto", PermissionKind.ALLOW_ALWAYS)
+        val exitAcceptEdits = PendingPermission.Option("exit-plan-accept-edits", "Accept edits", PermissionKind.ALLOW_ALWAYS)
+        val exitDefault = PendingPermission.Option("exit-plan-default", "Ask before edits", PermissionKind.ALLOW_ONCE)
+        val keepPlanning = PendingPermission.Option("reject", "Keep planning", PermissionKind.REJECT_ONCE, note = true)
+        val dynamicRule = PendingPermission.Option("allow-with-updates", "Always allow `git status` in this project", PermissionKind.ALLOW_ALWAYS)
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("本次会话允许", localizedPermissionOptionLabel(allowSession))
+        assertEquals("这一轮内都允许", localizedPermissionOptionLabel(allowPermTurn))
+        assertEquals("本次会话允许", localizedPermissionOptionLabel(allowPermSession))
+        assertEquals("允许这次修改", localizedPermissionOptionLabel(allowEdit))
+        assertEquals("拒绝，并继续", localizedPermissionOptionLabel(decline))
+        assertEquals("拒绝，并说明该怎么做", localizedPermissionOptionLabel(cancel))
+        assertEquals("自动", localizedPermissionOptionLabel(exitAuto))
+        assertEquals("接受编辑", localizedPermissionOptionLabel(exitAcceptEdits))
+        assertEquals("编辑前询问", localizedPermissionOptionLabel(exitDefault))
+        assertEquals("继续规划", localizedPermissionOptionLabel(keepPlanning))
+        assertEquals("Always allow `git status` in this project", localizedPermissionOptionLabel(dynamicRule))
+
+        val distinct = distinctPermissionOptionsByLabel(
+            listOf(
+                OrderedPermissionOption(decline, PermissionActionRole.Destructive),
+                OrderedPermissionOption(cancel, PermissionActionRole.Destructive),
+            ),
+        )
+        assertEquals(2, distinct.size)
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals("Keep planning", localizedPermissionOptionLabel(keepPlanning.copy(name = "继续规划")))
+        assertEquals("Allow this edit", localizedPermissionOptionLabel(allowEdit.copy(name = "允许这次修改")))
+    }
+
+    // ---- S-09: Plan limit window labels ----
+
+    @Test
+    fun `S-09 localizes known and scoped plan limit labels while preserving unknown labels`() {
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("5 小时", localizedPlanLimitLabel(PlanLimit(window = "five_hour", label = "5-hour")))
+        assertEquals("每周", localizedPlanLimitLabel(PlanLimit(window = "seven_day", label = "Weekly")))
+        assertEquals("会话", localizedPlanLimitLabel(PlanLimit(window = "session", label = "Session")))
+        assertEquals("额外用量", localizedPlanLimitLabel(PlanLimit(window = "overage", label = "Extra usage")))
+        assertEquals(
+            "每周 · Sonnet",
+            localizedPlanLimitLabel(PlanLimit(window = "seven_day_sonnet", label = "Weekly · Sonnet")),
+        )
+        assertEquals(
+            "每周 · GPT-5.3-Codex-Spark",
+            localizedPlanLimitLabel(PlanLimit(window = "spark_seven_day", label = "Weekly · GPT-5.3-Codex-Spark")),
+        )
+        assertEquals("5 小时", localizedPlanLimitLabel(PlanLimit(window = "five_hour", label = "")))
+        assertEquals("Custom quota", localizedPlanLimitLabel(PlanLimit(window = "custom", label = "Custom quota")))
+
+        YuyuStrings.currentLocale = "en"
+        assertEquals("Weekly · Sonnet", localizedPlanLimitLabel("Weekly · Sonnet"))
+        assertEquals("Extra usage", localizedPlanLimitLabel("Extra usage"))
+    }
+
+    // ---- S-10: Marketplace holdReason codes ----
+
+    @Test
+    fun `S-10 maps all 5 Marketplace holdReason codes and keeps unknown codes verbatim`() {
+        val codes = listOf("native_review", "script_review", "permission_review", "scan_error", "scan_review")
+        for (code in codes) {
+            YuyuStrings.currentLocale = "en"
+            val en = localizedHoldReason(code)
+            YuyuStrings.currentLocale = "zh-CN"
+            val zh = localizedHoldReason(code)
+            assertNotEquals(code, en, "Expected localized English text for $code")
+            assertNotEquals(code, zh, "Expected localized Chinese text for $code")
+            assertNotEquals(en, zh, "Expected distinct EN and ZH text for $code")
+        }
+        assertEquals("future_hold_code", localizedHoldReason("future_hold_code"))
+    }
+
+    // ---- S-11: All 17 Page Sharing failure codes ----
+
+    @Test
+    fun `S-11 maps all 17 sharing failure codes in Chinese and English with unknown fallback`() {
+        val all17 = listOf(
+            "network",
+            "signed_out",
+            "other_account",
+            "storage_full",
+            "page_too_large",
+            "taken_down",
+            "sharing_suspended",
+            "sharing_disabled",
+            "unsupported_file",
+            "rate_limited",
+            "not_found",
+            "invalid_token",
+            "no_subdomain",
+            "worker_limit",
+            "no_account",
+            "encryption",
+            "unavailable",
+        )
+        for (code in all17) {
+            val err = SharingFailureException(reason = code, detailMessage = "raw server english")
+            YuyuStrings.currentLocale = "zh-CN"
+            val zh = sharingFailureText(err)
+            assertNotEquals("raw server english", zh, "Code $code fell back to raw English in ZH")
+            assertNotEquals(code, zh, "Code $code fell back to raw code in ZH")
+
+            YuyuStrings.currentLocale = "en"
+            val en = sharingFailureText(err)
+            assertNotEquals("raw server english", en, "Code $code fell back to raw server message in EN")
+            assertFalse(en.contains("Kettu"), "Brand leak in EN sharing text for $code: $en")
+        }
+
+        val unknownWithDetail = SharingFailureException(reason = "future_reason", detailMessage = "Custom server text")
+        assertEquals("Custom server text", sharingFailureText(unknownWithDetail))
+        val unknownNoDetail = SharingFailureException(reason = "future_reason", detailMessage = null)
+        assertEquals("future_reason", sharingFailureText(unknownNoDetail))
+    }
+}

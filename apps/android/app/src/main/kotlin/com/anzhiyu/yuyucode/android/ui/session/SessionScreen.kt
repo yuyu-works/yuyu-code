@@ -117,6 +117,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.SessionModel
@@ -127,6 +128,7 @@ import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.ThemeBackgroundLayer
 import com.anzhiyu.yuyucode.android.theme.tabular
@@ -4115,13 +4117,14 @@ private fun RoutineRunBanner(
     runRef: RoutineRunRef,
     onClick: () -> Unit,
 ) {
+    val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val levelLabel = when (runRef.level) {
         PermissionScope.Level.READ -> YuyuStrings.t("Read")
         PermissionScope.Level.EDIT -> YuyuStrings.t("Edit")
         PermissionScope.Level.COMMANDS -> YuyuStrings.t("Commands")
-    }.lowercase(java.util.Locale.getDefault())
-    val runWhen = remember(runRef.runTime) {
+    }.lowercase(YuyuStrings.activeLocale())
+    val runWhen = remember(runRef.runTime, langVersion) {
         runRef.runTime?.let { formatRoutineBannerTime(it) }
     }
     val shape = RoundedCornerShape(999.dp)
@@ -4164,8 +4167,8 @@ private fun RoutineRunBanner(
     }
 }
 
-private fun formatRoutineBannerTime(epochMs: Double): String {
-    val locale = if (YuyuStrings.isChinese()) java.util.Locale.SIMPLIFIED_CHINESE else java.util.Locale.getDefault()
+internal fun formatRoutineBannerTime(epochMs: Double): String {
+    val locale = YuyuStrings.activeLocale()
     val cal = java.util.Calendar.getInstance().apply { timeInMillis = epochMs.toLong() }
     val now = java.util.Calendar.getInstance()
     val sameDay = cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) &&

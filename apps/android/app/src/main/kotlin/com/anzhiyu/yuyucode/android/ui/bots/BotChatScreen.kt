@@ -423,7 +423,7 @@ fun BotChatScreen(
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
 
-    val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id) {
+    val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id, langVersion) {
         val out = mutableListOf<BotWorkApprovalItem>()
         val seenSessions = mutableSetOf<String>()
         for (req in botRequests) {
@@ -802,6 +802,7 @@ fun BotChatScreen(
         composerAgentId,
         activeBotProviderModelName,
         hideOfficialBotModelLabel,
+        langVersion,
     ) {
         activeBotProviderModelName
             ?: if (hideOfficialBotModelLabel) {

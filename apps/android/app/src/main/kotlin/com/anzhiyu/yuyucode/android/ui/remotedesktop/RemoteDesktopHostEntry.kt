@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -110,7 +111,8 @@ internal fun RemoteDesktopHostNavEntry(
     val colors = Palette.colors
     var showHint by remember(status.isReady) { mutableStateOf(!status.isReady) }
 
-    val readySubtitle = remember(status) {
+    val langVersion = LocalLanguageVersion.current
+    val readySubtitle = remember(status, langVersion) {
         val controller = status.activeController?.deviceName?.takeIf { it.isNotBlank() }
         val primaryDisplay = status.displays.firstOrNull { it.primary } ?: status.displays.firstOrNull()
         when {
