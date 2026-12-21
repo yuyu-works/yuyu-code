@@ -17,7 +17,7 @@ struct DraftImagePresentation: Identifiable {
     let kind: DraftAttachmentPreviewInput.Kind =
       switch attachment.kind {
       case .image: .image
-      case .file: .file
+      case .video, .file: .file
       case .folder: .folder
       case .text: .text
       }

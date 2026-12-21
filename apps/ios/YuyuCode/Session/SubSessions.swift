@@ -173,7 +173,8 @@ extension PendingAsk {
       let root = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
       return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
     }
-    return tool.rawInput ?? tool.displayTitle
+    let target = tool.target
+    return target.isEmpty ? tool.displayTitle : target
   }
 }
 

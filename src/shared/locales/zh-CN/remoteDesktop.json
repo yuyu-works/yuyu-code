@@ -127,6 +127,7 @@
       "permissions_missing": "该电脑尚未授予屏幕录制与辅助功能权限。",
       "control_permission_missing": "远程桌面插件缺少桌面控制权限。",
       "window_viewer_busy": "当前有窗口查看器正在占用控制权。",
+      "too_many_requests": "当前远程桌面请求过多，请稍后重试。",
       "bot_forbidden": "外部 Bot 会话无法访问远程桌面。",
       "viewer_not_active": "当前远程桌面会话已失效。",
       "viewer_not_owned": "你只能控制自己的远程桌面会话。",

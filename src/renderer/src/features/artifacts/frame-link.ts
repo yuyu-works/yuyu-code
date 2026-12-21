@@ -17,6 +17,7 @@ import {
 import type { DeckReport } from '@shared/artifact-runtime/deck-sheet'
 import type { DocReport } from '@shared/artifact-runtime/document-sheet'
 import type { BookReport } from '@shared/artifact-runtime/workbook-sheet'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { listenPageErrors, receivePageError } from './page-errors'
 
@@ -106,6 +107,7 @@ type Sticky =
   | 'select-deck'
   | 'select-book'
   | 'params'
+  | 'viewer-locale'
 
 const CLIP_OVERFLOW = new Set(['hidden', 'auto', 'scroll', 'clip'])
 const SCROLL_OVERFLOW = new Set(['auto', 'scroll'])
@@ -130,6 +132,10 @@ export class FrameLink {
   private onDoc: DocListener | null = null
   private onDeck: DeckListener | null = null
   private onBook: BookListener | null = null
+  private listeningLanguage = false
+  private readonly onLanguageChanged = (): void => {
+    this.post({ v: RUNTIME_VERSION, kind: 'viewer-locale', locale: currentLocale() })
+  }
 
   /** `origin` is the artifact's URL as `artifact:open` gave it, without its last slash. */
   constructor(
@@ -297,6 +303,11 @@ export class FrameLink {
     })
     listen()
     listenPageErrors()
+    this.post({ v: RUNTIME_VERSION, kind: 'viewer-locale', locale: currentLocale() })
+    if (!this.listeningLanguage) {
+      this.listeningLanguage = true
+      i18n.on('languageChanged', this.onLanguageChanged)
+    }
   }
 
   attach(frame: HTMLIFrameElement | null): void {
@@ -350,7 +361,8 @@ export class FrameLink {
       message.kind === 'select-keys' ||
       message.kind === 'select-doc' ||
       message.kind === 'select-deck' ||
-      message.kind === 'select-book'
+      message.kind === 'select-book' ||
+      message.kind === 'viewer-locale'
     ) {
       this.sticky.set(message.kind, message)
     }
@@ -369,6 +381,10 @@ export class FrameLink {
 
   dispose(): void {
     channels.delete(this.channel)
+    if (this.listeningLanguage) {
+      this.listeningLanguage = false
+      i18n.off('languageChanged', this.onLanguageChanged)
+    }
     this.closePort()
     this.frame = null
   }

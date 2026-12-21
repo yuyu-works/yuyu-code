@@ -16,13 +16,20 @@ export function windowTitle(): string {
 }
 
 /** Keeps the window's title, which the system's window lists show, naming the host. */
-export function followWindowTitle(): void {
+export function followWindowTitle(): () => void {
   const update = () => {
     const title = windowTitle()
     if (document.title !== title) document.title = title
   }
-  useViewStore.subscribe(update)
-  useSessionsStore.subscribe(update)
-  useHostsStore.subscribe(update)
+  const stopView = useViewStore.subscribe(update)
+  const stopSessions = useSessionsStore.subscribe(update)
+  const stopHosts = useHostsStore.subscribe(update)
+  i18n.on('languageChanged', update)
   update()
+  return () => {
+    stopView()
+    stopSessions()
+    stopHosts()
+    i18n.off('languageChanged', update)
+  }
 }

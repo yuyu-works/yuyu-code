@@ -1,6 +1,7 @@
 // A workbook in `workbook.json` as the grid's own data, and the grid's data back as a workbook,
 // so what the user edits in the grid is saved in Kettu's format.
 
+import i18next from 'i18next'
 import {
   BooleanNumber,
   BorderStyleTypes,
@@ -15,6 +16,7 @@ import {
   type IWorkbookData,
   type IWorksheetData,
 } from '@univerjs/presets'
+import type { Locale } from '@shared/locale'
 import {
   BORDER_SIDES,
   cellName,
@@ -273,13 +275,31 @@ function sheetData(book: Workbook, sheet: WorkbookSheet, id: string): Partial<IW
   }
 }
 
+/** Maps an interface locale to Univer's LocaleType. */
+export function univerLocale(locale: Locale): LocaleType {
+  return locale === 'zh-CN' ? LocaleType.ZH_CN : LocaleType.EN_US
+}
+
+/** Default name for an unnamed or newly inserted worksheet in the active viewer language. */
+export function defaultSheetName(number: number, locale?: Locale): string {
+  const options = locale ? { lng: locale } : undefined
+  if (i18next.isInitialized && i18next.exists('viewers:sheet.defaultName', options)) {
+    return i18next.t('viewers:sheet.defaultName', { number, ...options })
+  }
+  return locale === 'zh-CN' ? `工作表${number}` : `Sheet${number}`
+}
+
 /** A sheet's id in the grid's data, by its place in the workbook. */
 export function sheetId(index: number): string {
   return `sheet-${index}`
 }
 
 /** The grid's data for a workbook; `face` is the font cells take when they name none. */
-export function univerData(book: Workbook, face: string): Partial<IWorkbookData> {
+export function univerData(
+  book: Workbook,
+  face: string,
+  locale: Locale = 'en',
+): Partial<IWorkbookData> {
   const sheets: Record<string, Partial<IWorksheetData>> = {}
   const order: string[] = []
   const filters: Record<string, GridFilter> = {}
@@ -293,7 +313,7 @@ export function univerData(book: Workbook, face: string): Partial<IWorkbookData>
   return {
     id: 'workbook',
     name: book.title ?? '',
-    locale: LocaleType.EN_US,
+    locale: univerLocale(locale),
     sheetOrder: order,
     styles: {},
     sheets,
@@ -407,6 +427,7 @@ export function workbookOf(
   title: string | undefined,
   face: string,
   charts: ReadonlyMap<string, SheetChart[]>,
+  fallbackSheetName: (number: number) => string = defaultSheetName,
 ): Workbook {
   const styles = new Map<string, { name: string; style: CellStyle }>()
   const filters = savedFilters(data)
@@ -439,7 +460,7 @@ export function workbookOf(
     }
     cells.sort((a, b) => a.row - b.row || a.col - b.col)
     const out: WorkbookSheet = {
-      name: sheet.name ?? `Sheet${sheets.length + 1}`,
+      name: sheet.name ?? fallbackSheetName(sheets.length + 1),
       cells: writeCells(cells, styles),
     }
     const columns: Record<string, number> = {}
@@ -487,7 +508,7 @@ export function workbookOf(
   return {
     ...(title !== undefined && { title }),
     ...(styles.size > 0 && { styles: stylesOf(styles) }),
-    sheets: sheets.length > 0 ? sheets : [{ name: 'Sheet1', cells: {} }],
+    sheets: sheets.length > 0 ? sheets : [{ name: fallbackSheetName(1), cells: {} }],
   }
 }
 

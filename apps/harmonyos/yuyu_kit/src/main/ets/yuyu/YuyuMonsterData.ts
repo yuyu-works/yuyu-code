@@ -26,7 +26,7 @@ export const YUYU_AVATAR_OUTFIT_NAMES: Map<string, YuyuText> = new Map<string, Y
 ]);
 export const YUYU_AVATAR_PALETTE_LABEL: YuyuText = { en: "Color palette", zh: "主题配色" };
 export const YUYU_AVATAR_PALETTE_NAMES: Map<string, YuyuText> = new Map<string, YuyuText>([
-  ["fox", { en: "Fox", zh: "狐狸橙" }],
+  ["fox", { en: "Tangerine", zh: "柑橘橙" }],
   ["slate", { en: "Slate", zh: "岩板灰" }],
   ["sage", { en: "Sage", zh: "鼠尾草绿" }],
   ["indigo", { en: "Indigo", zh: "靛蓝" }],

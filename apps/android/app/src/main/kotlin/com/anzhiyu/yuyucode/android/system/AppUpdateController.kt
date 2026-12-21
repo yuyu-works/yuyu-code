@@ -343,11 +343,14 @@ class AppUpdateController internal constructor(
                 updatesDir.listFiles()?.forEach { file ->
                     if (file.name.endsWith(".part") && file != activePart) {
                         file.delete()
-                    } else if (file.name.startsWith("Kettu-") && file.name.endsWith(".apk")) {
-                        val ver = file.name.removePrefix("Kettu-").removeSuffix(".apk")
+                    } else if (file.name.startsWith(APK_FILE_PREFIX) && file.name.endsWith(".apk")) {
+                        val ver = file.name.removePrefix(APK_FILE_PREFIX).removeSuffix(".apk")
                         if (!AppUpdateHelper.isNewer(ver, current)) {
                             file.delete()
                         }
+                    } else if (file.name.startsWith(LEGACY_APK_FILE_PREFIX) && file.name.endsWith(".apk")) {
+                        // Remove legacy Kettu-*.apk downloads left over from earlier builds.
+                        file.delete()
                     }
                 }
             }
@@ -687,7 +690,7 @@ class AppUpdateController internal constructor(
             try {
                 if (!isCurrentGeneration(generation) || !coroutineContext.isActive) return@launch
 
-                val targetApk = File(updatesDir, "Kettu-${release.version}.apk")
+                val targetApk = File(updatesDir, apkFileName(release.version))
                 // Reuse an already-downloaded APK if its SHA-256 still matches.
                 val cachedOk = withContext(ioDispatcher) {
                     if (!isCurrentGeneration(generation) || !coroutineContext.isActive) return@withContext false
@@ -706,7 +709,7 @@ class AppUpdateController internal constructor(
                 }
 
                 val downloadResult = withContext(ioDispatcher) {
-                    val partFile = File(updatesDir, "Kettu-${release.version}-$generation.apk.part")
+                    val partFile = File(updatesDir, "${APK_FILE_PREFIX}${release.version}-$generation.apk.part")
                     var completed = false
                     var call: Call? = null
                     try {
@@ -1011,7 +1014,7 @@ class AppUpdateController internal constructor(
         }
         scope.launch {
             try {
-                val targetApk = File(updatesDir, "Kettu-${record.release.version}.apk")
+                val targetApk = File(updatesDir, apkFileName(record.release.version))
                 val verified = withContext(ioDispatcher) {
                     if (!isCurrentGeneration(restoreGeneration) || !coroutineContext.isActive) {
                         return@withContext false
@@ -1289,6 +1292,10 @@ class AppUpdateController internal constructor(
 
     companion object {
         internal const val KEY_PERSISTED_RECORD = "persisted_update_record"
+        internal const val APK_FILE_PREFIX = "YuyuCode-"
+        private const val LEGACY_APK_FILE_PREFIX = "Kettu-"
+
+        internal fun apkFileName(version: String): String = "$APK_FILE_PREFIX$version.apk"
 
         private const val PREFS_NAME = "kettu_app_update_prefs"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"

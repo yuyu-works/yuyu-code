@@ -1047,7 +1047,7 @@ private final class DiscoveringHost: Sendable {
     #expect(try store.summary() == nil)
   }
 
-  @Test func rejectsInvalidOwnRelayLinksBeforeWriting() {
+  @Test func rejectsInvalidOwnRelayLinksBeforeWriting() throws {
     let secrets = MemorySecrets()
     let store = OwnRelayDiscoveryStore(store: secrets)
     let validKey = "krk_valid_access_key_1234"
@@ -1068,6 +1068,9 @@ private final class DiscoveringHost: Sendable {
     #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidKey) {
       try store.save(OwnRelay.Link(url: "https://relay.example.com", key: "short"))
     }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidKey) {
+      try store.save(OwnRelay.Link(url: "https://relay.example.com", key: "example_key\n_newline"))
+    }
     #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidPin) {
       try store.save(OwnRelay.Link(url: "http://127.0.0.1:8080", key: validKey, pin: pin))
     }
@@ -1075,6 +1078,13 @@ private final class DiscoveringHost: Sendable {
       try store.save(OwnRelay.Link(url: "https://relay.example.com", key: validKey, pin: "not-a-pin"))
     }
     #expect(secrets.secrets.withLock { $0.isEmpty })
+
+    // A relay link with an embedded newline parses cleanly and can be saved without error.
+    let parsed = try #require(
+      OwnRelay.parse("https://server.relay-example.ts.net:8443#key=example_key\n_newline"))
+    let saved = try store.save(parsed)
+    #expect(saved.url == "https://server.relay-example.ts.net:8443")
+    #expect(try store.read()?.key == "example_key_newline")
   }
 }
 

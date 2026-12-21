@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 /// 指向指定 Home Host 上某个 Bot 的导航标识符（统一推入方案 C 的 `BotPage`）。
@@ -38,6 +39,9 @@ struct BotChatView: View {
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var currentChatId: String
+  /// Tracks a chat ID that has already been observed with a live session so only remotely deleted
+  /// populated chats passively fall back to `defaultChat`, never a newly started empty chat.
+  @State private var seenPopulatedChatId: String?
   @State private var asks = PendingAsks()
   @State private var selectedWaitingId: String?
   @State private var messageInstead = false
@@ -47,11 +51,14 @@ struct BotChatView: View {
   @State private var firstChoosingPhotos = false
   @State private var firstTakingPhoto = false
   @State private var firstChoosingFiles = false
-  @State private var sendingFirst = false
-  @State private var creatingChat = false
-  @State private var sendError: String?
-  @State private var activeSessionId: String?
+  @State private var firstSendState: BotFirstMessageState
   @State private var firstFocused = false
+  @State private var firstCaret = 0
+  @State private var firstMoveCaret: Int?
+  @State private var firstSlashHighlighted = 0
+  @State private var firstSlashPopover = SlashPopoverState()
+  @State private var firstCompletedSlash: CompletedSlash?
+  @State private var firstPreparedFor: String?
   @State private var firstCard: FirstCard?
   @State private var firstComposerArea: CGRect = .zero
   @State private var firstControlTop: CGFloat = 0
@@ -73,6 +80,25 @@ struct BotChatView: View {
     self.chatId = chatId
     self.draftQuote = draftQuote
     _currentChatId = State(initialValue: chatId)
+    let initialBot = host.bot(botId)
+    let initialSeenPopulated = initialBot?.chat(id: chatId)?.sessionId?.isEmpty == false ? chatId : nil
+    _seenPopulatedChatId = State(initialValue: initialSeenPopulated)
+    let initialTarget = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: chatId)
+    let initialChatId =
+      initialBot.map {
+        BotChatResolution.resolve(
+          bot: $0,
+          hostId: host.id,
+          requestedChatId: chatId,
+          allowDefaultFallback: initialSeenPopulated == chatId,
+          firstSendState: BotFirstMessageState(target: initialTarget)
+        ).effectiveChatId
+      } ?? chatId
+    _firstSendState = State(
+      initialValue: BotFirstMessageState(
+        target: BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: initialChatId)
+      )
+    )
   }
 
   private var activeFirstAttachments: DraftAttachments? {
@@ -84,21 +110,39 @@ struct BotChatView: View {
 
   private var bot: BotView? { host.bot(botId) }
 
-  private var chat: BotChat? {
+  private var chatResolution: BotChatResolution? {
     guard let bot else { return nil }
-    return bot.chat(id: currentChatId) ?? bot.defaultChat ?? bot.allChats.first
+    return BotChatResolution.resolve(
+      bot: bot,
+      hostId: host.id,
+      requestedChatId: currentChatId,
+      allowDefaultFallback: seenPopulatedChatId == currentChatId,
+      firstSendState: firstSendState
+    )
+  }
+
+  private var chat: BotChat? {
+    chatResolution?.chat
   }
 
   private var isDefaultChat: Bool {
-    guard let bot else { return false }
-    if let chat { return bot.isDefaultChat(chat) }
-    return currentChatId == (bot.defaultChat?.id ?? "main")
+    chatResolution?.isDefaultChat ?? false
+  }
+
+  private var currentFirstMessageTarget: BotFirstMessageTarget {
+    BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: chatResolution?.effectiveChatId ?? currentChatId)
+  }
+
+  private var sendingFirst: Bool {
+    firstSendState.isSending(for: currentFirstMessageTarget)
+  }
+
+  private var sendError: String? {
+    firstSendState.sendError(for: currentFirstMessageTarget)
   }
 
   private var resolvedSessionId: String? {
-    if let sid = chat?.sessionId, !sid.isEmpty { return sid }
-    if isDefaultChat, let mainId = bot?.mainSessionId, !mainId.isEmpty { return mainId }
-    return activeSessionId
+    chatResolution?.sessionId
   }
 
   /// 是否是全 Bot 唯一一条尚未发送任何消息的空白默认槽位。
@@ -229,6 +273,7 @@ struct BotChatView: View {
             botHeader: headerCtx,
             botApprovalDock: shouldShowApprovalDock ? AnyView(approvalDock) : nil
           )
+          .id("\(host.id)/\(sessionId)")
           .safeAreaInset(edge: .top, spacing: 0) {
             statusBannerOverlay(bot)
           }
@@ -349,15 +394,27 @@ struct BotChatView: View {
       ensureFirstAttachments()
       if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
         firstDraft = draftQuote
+        let endOffset = (draftQuote as NSString).length
+        firstCaret = endOffset
+        firstMoveCaret = endOffset
         didApplyQuote = true
         firstFocused = true
       }
     }
-    .onChange(of: host.id, initial: true) {
-      ensureFirstAttachments()
+    .onChange(of: host.id, initial: true) { oldId, newId in
+      if oldId != newId {
+        switchToChat(chatId)
+      } else {
+        ensureFirstAttachments()
+      }
     }
-    .onChange(of: resolvedSessionId) { _, sid in
-      if sid != nil { firstCard = nil }
+    .onChange(of: resolvedSessionId, initial: true) { _, sid in
+      if let sid, !sid.isEmpty {
+        firstCard = nil
+        if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
+          seenPopulatedChatId = currentChatId
+        }
+      }
     }
     .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
     .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
@@ -372,17 +429,15 @@ struct BotChatView: View {
       if shown { firstCard = nil }
     }
     .onChange(of: botId) {
-      currentChatId = chatId
-      activeSessionId = nil
-      pendingModel = nil
-      firstCard = nil
-      firstAttachments?.removeAll()
-      firstAttachments = DraftAttachments(host: host, kept: false)
+      switchToChat(chatId)
     }
     .onChange(of: chatId) { _, next in
       if currentChatId != next {
         switchToChat(next)
       }
+    }
+    .onChange(of: currentFirstMessageTarget) { _, next in
+      firstSendState.syncTarget(to: next)
     }
     .attachmentPickers(
       activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
@@ -404,27 +459,54 @@ struct BotChatView: View {
     }
   }
 
+  private func resolvedTarget(for nextChatId: String, allowDefaultFallback: Bool) -> BotFirstMessageTarget {
+    let fallbackTarget = BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: nextChatId)
+    let resolvedChatId =
+      bot.map {
+        BotChatResolution.resolve(
+          bot: $0,
+          hostId: host.id,
+          requestedChatId: nextChatId,
+          allowDefaultFallback: allowDefaultFallback,
+          firstSendState: BotFirstMessageState(target: fallbackTarget)
+        ).effectiveChatId
+      } ?? nextChatId
+    return BotFirstMessageTarget(hostId: host.id, botId: botId, chatId: resolvedChatId)
+  }
+
   private func switchToChat(_ nextChatId: String) {
     currentChatId = nextChatId
-    activeSessionId = nil
+    let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
+    seenPopulatedChatId = nextSeenPopulated
+    firstSendState.switchTarget(
+      to: resolvedTarget(for: nextChatId, allowDefaultFallback: nextSeenPopulated == nextChatId)
+    )
     firstDraft = ""
-    sendError = nil
+    firstCaret = 0
+    firstMoveCaret = nil
+    firstFocused = false
+    firstSlashHighlighted = 0
+    firstSlashPopover = SlashPopoverState()
+    firstCompletedSlash = nil
     pendingModel = nil
     firstCard = nil
     firstAttachments?.removeAll()
     firstAttachments = DraftAttachments(host: host, kept: false)
+    firstKeyboard.reconcileNow()
   }
 
   private func startNewChat(_ bot: BotView) {
-    guard !creatingChat else { return }
-    creatingChat = true
+    let target = BotNewChatTarget(hostId: host.id, botId: bot.id)
+    guard let token = firstSendState.beginNewChat(for: target) else { return }
+    let requestHost = host
     Task {
-      defer { creatingChat = false }
       do {
-        let result = try await host.newBotChat(bot.id)
+        let result = try await requestHost.newBotChat(target.botId)
+        guard firstSendState.completeNewChat(token) else { return }
         switchToChat(result.chatId)
       } catch {
-        host.actionError = host.words(for: error)
+        guard firstSendState.failNewChat(token) else { return }
+        requestHost.actionError = requestHost.words(for: error)
       }
     }
   }
@@ -755,18 +837,7 @@ struct BotChatView: View {
       }
       if phase == .idle { firstKeyboard.reconcileIfNeeded() }
     }
-    .background(Palette.app)
-    .navigationBarTitleDisplayMode(.inline)
-    .measureMenuSafeTop($firstSafeTop)
-    .toolbarVisibility(.hidden, for: .tabBar)
-    .toolbar {
-      ToolbarItem(placement: .principal) {
-        BotNavTitleView(context: headerCtx)
-      }
-      ToolbarItem(placement: .topBarTrailing) {
-        BotNavTrailingActions(context: headerCtx)
-      }
-    }
+    .background { Palette.app.ignoresSafeArea() }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       KeyboardSafeBottomBar(observer: firstKeyboard) {
         Group {
@@ -777,14 +848,176 @@ struct BotChatView: View {
             firstComposerStack(bot, header: headerCtx)
           }
         }
+        .frame(maxWidth: .infinity)
       }
+      .frame(maxWidth: .infinity)
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .background { KeyboardInsetAnchor(observer: firstKeyboard).ignoresSafeArea() }
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbarVisibility(.hidden, for: .tabBar)
+    .toolbar {
+      ToolbarItem(placement: .principal) {
+        BotNavTitleView(context: headerCtx)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        BotNavTrailingActions(context: headerCtx)
+      }
+    }
+    .measureMenuSafeTop($firstSafeTop)
+    .task(id: host.id) {
+      await HostPlugins.of(host).follow()
+    }
+    .task(id: firstPreparedKey(for: bot)) {
+      await followFirstPrepared(for: bot)
+    }
+  }
+
+  private func firstPreparedKey(for bot: BotView) -> String {
+    "\(host.id)\n\(firstAgentId(for: bot))\n"
+  }
+
+  private func firstPreparedSession(for bot: BotView) -> SessionSummary? {
+    let key = firstPreparedKey(for: bot)
+    let agent = firstAgentId(for: bot)
+    guard firstPreparedFor == key, let held = host.prepared, held.agentId == agent else { return nil }
+    return held
+  }
+
+  private func followFirstPrepared(for bot: BotView) async {
+    let agent = firstAgentId(for: bot)
+    guard !agent.isEmpty else { return }
+    let key = firstPreparedKey(for: bot)
+    host.claimPrepared(key)
+    defer { host.releasePrepared(key) }
+    let updates = host.updates()
+    if host.state.isConnected {
+      await openFirstPrepared(agent: agent, key: key)
+    }
+    for await update in updates {
+      if case .connected = update {
+        await openFirstPrepared(agent: agent, key: key)
+      }
+    }
+  }
+
+  private func openFirstPrepared(agent: String, key: String) async {
+    let opening = Task {
+      try? await host.client.prepareSession(agentId: agent, projectPath: nil)
+    }
+    guard let summary = await opening.value else { return }
+    guard let currentBot = bot, resolvedSessionId == nil,
+      key == firstPreparedKey(for: currentBot), !Task.isCancelled
+    else {
+      if !host.preparedClaimedByOthers(key) { try? await host.client.discardSession(summary.id) }
+      return
+    }
+    host.hold(prepared: summary, for: key)
+    firstPreparedFor = key
+  }
+
+  private func firstAgentCommands(for bot: BotView) -> [SlashCommand] {
+    let agent = firstAgentId(for: bot)
+    if let preparedCommands = firstPreparedSession(for: bot)?.prepared?.commands, !preparedCommands.isEmpty {
+      return preparedCommands
+    }
+    for existing in bot.allChats {
+      guard let sid = existing.sessionId,
+        let session = host.loadedThread(sid)?.session,
+        session.agentId == agent,
+        !session.commands.isEmpty
+      else { continue }
+      return session.commands
+    }
+    return []
+  }
+
+  private func firstCommands(for bot: BotView) -> [SlashCommand] {
+    SlashQuery.botEmptyCommands(
+      agentCommands: firstAgentCommands(for: bot),
+      kettuCommands: HostPlugins.of(host).commands
+    )
+  }
+
+  private func firstActiveSlash(commands: [SlashCommand]) -> SlashQuery? {
+    guard host.state.isConnected, firstFocused, firstCard == nil, !commands.isEmpty else { return nil }
+    return SlashQuery.nextPopoverState(
+      from: firstSlashPopover,
+      text: firstDraft,
+      caret: firstCaret,
+      commands: commands,
+      completed: firstCompletedSlash
+    ).slash
+  }
+
+  private func syncFirstSlashPopover(text: String, caret: Int, commands: [SlashCommand]) {
+    let raw = SlashQuery.at(text, caret: caret)
+    if !SlashQuery.keepsCompleted(text, completed: firstCompletedSlash, raw: raw) {
+      firstCompletedSlash = nil
+    }
+    firstSlashPopover =
+      SlashQuery.nextPopoverState(
+        from: firstSlashPopover,
+        text: text,
+        caret: caret,
+        commands: commands,
+        completed: firstCompletedSlash
+      ).state
+  }
+
+  private func pickFirstSlashCommand(_ command: SlashCommand, replacing slash: SlashQuery?) {
+    let insertedStart: Int
+    let next: (text: String, caret: Int)
+    if let slash {
+      insertedStart = slash.start
+      next = slash.replaced(in: firstDraft, with: command.name)
+    } else {
+      let inserted = SlashQuery.insertCommand(command.name, in: firstDraft, at: firstCaret)
+      insertedStart = max(0, inserted.caret - (command.name as NSString).length - 2)
+      next = inserted
+    }
+    firstCompletedSlash = CompletedSlash(start: insertedStart, name: command.name)
+    firstSlashPopover = SlashPopoverState(text: next.text, caret: next.caret, activeStart: nil)
+    firstSlashHighlighted = 0
+    firstDraft = next.text
+    firstCaret = next.caret
+    firstMoveCaret = next.caret
+    firstFocused = true
+  }
+
+  private func startFirstCommand() {
+    firstCard = nil
+    let (text, at) = SlashQuery.insert(in: firstDraft, at: firstCaret)
+    firstCompletedSlash = nil
+    firstSlashHighlighted = 0
+    firstSlashPopover = SlashPopoverState(
+      text: text,
+      caret: at,
+      activeStart: SlashQuery.at(text, caret: at)?.start
+    )
+    firstDraft = text
+    firstCaret = at
+    firstMoveCaret = at
+    firstFocused = true
   }
 
   private func firstComposerStack(_ bot: BotView, header: BotChatHeaderContext) -> some View {
-    VStack(spacing: 0) {
+    let commands = firstCommands(for: bot)
+    let activeSlash = firstActiveSlash(commands: commands)
+    let matches = activeSlash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
+    return VStack(spacing: 0) {
+      if let activeSlash, !matches.isEmpty {
+        SlashMenu(
+          commands: matches,
+          query: activeSlash.query,
+          highlighted: min(firstSlashHighlighted, matches.count - 1),
+          agentId: firstAgentId(for: bot)
+        ) { command in
+          pickFirstSlashCommand(command, replacing: activeSlash)
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+      }
       if let sendError {
         Text(verbatim: sendError)
           .font(Typography.facts)
@@ -799,8 +1032,14 @@ struct BotChatView: View {
           .padding(.bottom, 7)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
-      firstMessageComposer(bot, header: header)
-        .zIndex(1)
+      firstMessageComposer(
+        bot,
+        header: header,
+        commands: commands,
+        activeSlash: activeSlash,
+        slashMatches: matches
+      )
+      .zIndex(1)
     }
     .animation(.easeOut(duration: 0.22), value: activeWorkRequest?.id)
     .coordinateSpace(.named(ComposerCard.space))
@@ -815,7 +1054,43 @@ struct BotChatView: View {
     .keyboardAway(while: firstCard == .model, focused: $firstFocused)
   }
 
-  private func firstMessageComposer(_ bot: BotView, header: BotChatHeaderContext) -> some View {
+  private func insertFirstPastedText(_ pasted: String) {
+    let draft = firstDraft as NSString
+    let at = min(max(0, firstCaret), draft.length)
+    let next = draft.replacingCharacters(in: NSRange(location: at, length: 0), with: pasted)
+    let nextCaret = at + (pasted as NSString).length
+    firstDraft = next
+    firstCaret = nextCaret
+    firstMoveCaret = nextCaret
+  }
+
+  private func handleFirstComposerKey(_ key: UIKeyboardHIDUsage, for bot: BotView) -> Bool {
+    let currentCommands = firstCommands(for: bot)
+    let currentSlash = firstActiveSlash(commands: currentCommands)
+    let currentMatches = currentSlash.map { SlashQuery.matching(currentCommands, query: $0.query) } ?? []
+    guard !currentMatches.isEmpty else { return false }
+    switch key {
+    case .keyboardUpArrow:
+      firstSlashHighlighted = max(0, min(firstSlashHighlighted, currentMatches.count - 1) - 1)
+    case .keyboardDownArrow:
+      firstSlashHighlighted = min(currentMatches.count - 1, firstSlashHighlighted + 1)
+    case .keyboardReturnOrEnter, .keyboardTab:
+      pickFirstSlashCommand(
+        currentMatches[min(firstSlashHighlighted, currentMatches.count - 1)],
+        replacing: currentSlash
+      )
+    default: return false
+    }
+    return true
+  }
+
+  private func firstMessageComposer(
+    _ bot: BotView,
+    header: BotChatHeaderContext,
+    commands: [SlashCommand],
+    activeSlash: SlashQuery?,
+    slashMatches: [SlashCommand]
+  ) -> some View {
     let connected = host.state.isConnected
     let trimmed = firstDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = activeFirstAttachments
@@ -837,9 +1112,7 @@ struct BotChatView: View {
         if let attachments, AttachmentTray.shows(attachments) {
           AttachmentTray(
             attachments: attachments,
-            pasteAsText: { pasted in
-              firstDraft = firstDraft.isEmpty ? pasted : "\(firstDraft)\n\(pasted)"
-            }
+            pasteAsText: insertFirstPastedText
           )
           .padding(.horizontal, 8)
         }
@@ -868,7 +1141,10 @@ struct BotChatView: View {
               Task { @MainActor in
                 let text = await firstVoice.finish()
                 guard !text.isEmpty else { return }
-                firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text
+                let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+                firstDraft = inserted.text
+                firstCaret = inserted.caretUTF16Offset
+                firstMoveCaret = inserted.caretUTF16Offset
                 firstFocused = true
               }
             },
@@ -876,7 +1152,9 @@ struct BotChatView: View {
               Task { @MainActor in
                 let text = await firstVoice.finish()
                 guard !text.isEmpty else { return }
-                firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text
+                let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+                firstDraft = inserted.text
+                firstCaret = inserted.caretUTF16Offset
                 let nextTrimmed = firstDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 if connected && !sendingFirst && (attachments?.isReady ?? true) && !nextTrimmed.isEmpty {
                   sendFirstMessage(bot: bot, text: nextTrimmed)
@@ -892,7 +1170,12 @@ struct BotChatView: View {
                 text: $firstDraft,
                 lines: 2...6,
                 isFocused: $firstFocused,
+                onKey: { handleFirstComposerKey($0, for: bot) },
                 style: .callout,
+                references: SlashQuery.committedTokens(in: firstDraft, commands: commands, active: activeSlash),
+                tinted: slashMatches.isEmpty ? nil : activeSlash?.range,
+                caret: $firstCaret,
+                moveCaret: $firstMoveCaret,
                 onPaste: { text in
                   (text as NSString).length > Self.pastedTextChars
                     && (activeFirstAttachments?.attachPastedText(text) ?? false)
@@ -901,6 +1184,10 @@ struct BotChatView: View {
                 canSubmit: canSend,
                 onSubmit: { sendFirstMessage(bot: bot, text: trimmed) }
               )
+              .onChange(of: firstDraft) { firstSlashHighlighted = 0 }
+              .onChange(of: SlashTriggerInput(text: firstDraft, caret: firstCaret)) { _, input in
+                syncFirstSlashPopover(text: input.text, caret: input.caret, commands: firstCommands(for: bot))
+              }
             } else {
               Text("You can send when \(host.displayName) is back")
                 .font(.callout)
@@ -914,11 +1201,12 @@ struct BotChatView: View {
           HStack(spacing: 6) {
             AttachMenu(
               attachments: attachments,
-              commands: [],
-              addCommand: { _ in },
+              commands: commands,
+              addCommand: { pickFirstSlashCommand($0, replacing: activeSlash) },
               choosePhotos: { firstChoosingPhotos = true },
               takePhoto: { firstTakingPhoto = true },
               chooseFiles: { firstChoosingFiles = true },
+              command: commands.isEmpty ? nil : { startFirstCommand() },
               quickDispatch: header.onQuickDispatch
             )
             .layoutPriority(3)
@@ -991,7 +1279,10 @@ struct BotChatView: View {
       .voiceInput(firstVoice, keyboard: firstKeyboard)
       .onAppear {
         firstVoice.onAutoFinish = { text in
-          firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text
+          let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+          firstDraft = inserted.text
+          firstCaret = inserted.caretUTF16Offset
+          firstMoveCaret = inserted.caretUTF16Offset
         }
       }
       .onDisappear {
@@ -1272,6 +1563,8 @@ struct BotChatView: View {
   }
 
   private func sendFirstMessage(bot: BotView, text: String, includeAttachments: Bool = true) {
+    let target = BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: chat?.id ?? currentChatId)
+    guard !firstSendState.isSending(for: target) else { return }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = activeFirstAttachments
     let shouldTakeAttachments =
@@ -1279,40 +1572,62 @@ struct BotChatView: View {
     let taken = shouldTakeAttachments ? (attachments?.take() ?? .empty) : .empty
     let attachmentBlocks = taken.content
     guard !trimmed.isEmpty || !attachmentBlocks.isEmpty else { return }
+    guard let token = firstSendState.beginSend(for: target) else {
+      if shouldTakeAttachments {
+        attachments?.putBack(taken)
+      }
+      return
+    }
 
     let content: [UserContent]? =
       attachmentBlocks.isEmpty
       ? nil
       : (trimmed.isEmpty ? [] : [.text(trimmed)]) + attachmentBlocks
     let previousDraft = firstDraft
-    sendingFirst = true
-    sendError = nil
     if includeAttachments {
       firstDraft = ""
+      firstCaret = 0
+      firstMoveCaret = nil
+      firstSlashHighlighted = 0
+      firstSlashPopover = SlashPopoverState()
+      firstCompletedSlash = nil
     }
     let chosenStart = pendingModel.map {
       BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
     }
-    let targetChatId = chat?.id ?? currentChatId
+    let isMainRoute = isDefaultChat && target.chatId == "main"
+    let requestHost = host
     Task {
       do {
         let result: BotSendMainResult
-        if isDefaultChat && targetChatId == "main" {
-          result = try await host.sendBotMain(
-            botId: bot.id, text: trimmed, content: content, start: chosenStart)
+        if isMainRoute {
+          result = try await requestHost.sendBotMain(
+            botId: target.botId, text: trimmed, content: content, start: chosenStart)
         } else {
-          result = try await host.sendBotChat(
-            botId: bot.id, chatId: targetChatId, text: trimmed, content: content, start: chosenStart)
+          result = try await requestHost.sendBotChat(
+            botId: target.botId, chatId: target.chatId, text: trimmed, content: content, start: chosenStart)
         }
-        activeSessionId = result.sessionId
+        firstSendState.completeSend(token, sessionId: result.sessionId)
       } catch {
-        if includeAttachments && firstDraft.isEmpty {
-          firstDraft = previousDraft
+        let errorMessage = requestHost.words(for: error)
+        if firstSendState.failSend(token, message: errorMessage) {
+          if includeAttachments && firstDraft.isEmpty {
+            firstDraft = previousDraft
+            let restoredEnd = (previousDraft as NSString).length
+            firstCaret = restoredEnd
+            firstMoveCaret = restoredEnd
+          }
+          if shouldTakeAttachments {
+            if attachments === activeFirstAttachments {
+              attachments?.putBack(taken)
+            } else if !taken.records.isEmpty {
+              requestHost.removeAttachments(taken.records)
+            }
+          }
+        } else if !taken.records.isEmpty {
+          requestHost.removeAttachments(taken.records)
         }
-        attachments?.putBack(taken)
-        sendError = host.words(for: error)
       }
-      sendingFirst = false
     }
   }
 }

@@ -27,6 +27,7 @@ data class RecordedRequest(
     val method: String,
     val params: JsonObject,
     val binaryUploads: Map<String, ByteArray> = emptyMap(),
+    val rawParams: JsonElement = params,
 )
 
 /**
@@ -101,12 +102,39 @@ class FixtureChannel(
     override suspend fun request(method: String, params: JsonObject): JsonElement? =
         request(method, params, emptyMap())
 
+    override suspend fun requestNull(method: String): JsonElement? =
+        dispatchRequest(
+            method = method,
+            params = JsonObject(emptyMap()),
+            binaryUploads = emptyMap(),
+            rawParams = JsonNull,
+        )
+
     override suspend fun request(
         method: String,
         params: JsonObject,
         binaryUploads: Map<String, ByteArray>,
+    ): JsonElement? = dispatchRequest(
+        method = method,
+        params = params,
+        binaryUploads = binaryUploads,
+        rawParams = params,
+    )
+
+    private suspend fun dispatchRequest(
+        method: String,
+        params: JsonObject,
+        binaryUploads: Map<String, ByteArray>,
+        rawParams: JsonElement,
     ): JsonElement? {
-        _recorded.add(RecordedRequest(method = method, params = params, binaryUploads = binaryUploads))
+        _recorded.add(
+            RecordedRequest(
+                method = method,
+                params = params,
+                binaryUploads = binaryUploads,
+                rawParams = rawParams,
+            ),
+        )
         val handler = synchronized(handlers) { handlers[method] }
         if (handler != null) return handler(params)
         if (fallback != null) return fallback.invoke(method, params)
