@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
-import type {
-  RemoteDesktopBinaryViewerHandle,
-  RemoteDesktopEvent,
-  RemoteDesktopHostStatus,
-  RemoteDesktopViewerInbound,
-  RemoteDesktopViewerToHostControl,
+import {
+  REMOTE_DESKTOP_ERROR_REASONS,
+  type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopEvent,
+  type RemoteDesktopHostStatus,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { PortRequestError } from '@shared/port-rpc'
+import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
+import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
   detachRemoteDesktopViewer,
@@ -818,7 +822,13 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     vi.useRealTimers()
   })
 
-  it('suspends with video.pause on detach, keeps thumbnail, and resumes without reconnecting', () => {
+  it('suspends with video.pause on detach, keeps thumbnail, and resumes without reconnecting', async () => {
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi
+        .fn()
+        .mockResolvedValue({ width: 1920, height: 1080, close: vi.fn() } as unknown as ImageBitmap),
+    )
     const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
     resetRemoteDesktopSessionsForTest({
       openBinaryViewer: () => {
@@ -853,6 +863,21 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         activeDisplayIndex: 0,
       },
     })
+    conn.emit({
+      type: 'video',
+      packet: {
+        kind: 'jpeg',
+        displayIndex: 0,
+        cursorIncluded: true,
+        hardwareEncoded: false,
+        seq: 1,
+        timestampUs: 16_667,
+        width: 1920,
+        height: 1080,
+        payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      },
+    })
+    await flushMicrotasks()
 
     const key = remoteDesktopSessionKey('host-a')
     expect(useRemoteDesktopSessionsStore.getState().byKey[key]?.phase).toBe('live')
@@ -1478,7 +1503,13 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(finalSnap.activeDisplayIndex).toBe(0)
   })
 
-  it('transitions a stuck connecting or p2p session to error after connect timeout and allows reconnect (#6929)', () => {
+  it('transitions a stuck connecting or p2p session to error after connect timeout and allows reconnect (#6929)', async () => {
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi
+        .fn()
+        .mockResolvedValue({ width: 1280, height: 720, close: vi.fn() } as unknown as ImageBitmap),
+    )
     const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
     resetRemoteDesktopSessionsForTest({
       openBinaryViewer: () => {
@@ -1507,20 +1538,145 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const timedOut = useRemoteDesktopSessionsStore.getState().byKey['host-timeout']!
     expect(timedOut.phase).toBe('error')
     expect(timedOut.viewerError?.code).toBe('timeout')
+    expect(timedOut.viewerError?.errorReason).toBe('connect_timeout')
     expect(conn1.isClosed()).toBe(true)
 
     // Late messages on the timed-out handle are ignored.
     conn1.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('error')
 
-    // 2. Reconnecting succeeds and reaching 'live' clears the connect timeout.
+    // 2. Reconnecting succeeds and reaching 'live' with a first frame clears connect and frame timers.
     reconnectRemoteDesktopSession('host-timeout', 'Stuck Host')
     const conn2 = opens[1]!
     conn2.emit({ type: 'phase', phase: 'p2p', routeKind: 'p2p' })
     conn2.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    conn2.emit({
+      type: 'video',
+      packet: {
+        kind: 'jpeg',
+        displayIndex: 0,
+        cursorIncluded: true,
+        hardwareEncoded: false,
+        seq: 1,
+        timestampUs: 16_667,
+        width: 1280,
+        height: 720,
+        payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      },
+    })
+    await flushMicrotasks()
     vi.advanceTimersByTime(60_000)
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('live')
     expect(conn2.isClosed()).toBe(false)
+  })
+
+  it('times out after 15s without a first frame, re-arms after unhiding, and clears on frame or disconnect', async () => {
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi
+        .fn()
+        .mockResolvedValue({ width: 1280, height: 720, close: vi.fn() } as unknown as ImageBitmap),
+    )
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const fake = createFakeBinaryHandle()
+        opens.push(fake)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    const advance = (ms: number): void => {
+      fakeNow += ms
+      vi.advanceTimersByTime(ms)
+    }
+
+    // 1. Live with no first frame requests keyframes at 1.5s and 4s, then errors with frame_timeout at 15s.
+    attachRemoteDesktopViewer('host-first-frame', 'Blank Host', noopCanvasSink)
+    const conn1 = opens[0]!
+    conn1.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+    advance(1_500)
+    expect(conn1.sent.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+    advance(2_500)
+    expect(conn1.sent.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(2)
+    advance(10_999)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']?.phase).toBe('live')
+    expect(conn1.isClosed()).toBe(false)
+
+    advance(1)
+    const timedOut = useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']!
+    expect(timedOut.phase).toBe('error')
+    expect(timedOut.viewerError).toEqual({
+      code: 'frame_timeout',
+      message: 'No new picture arrived. Try again.',
+    })
+    expect(conn1.isClosed()).toBe(true)
+
+    // 2. Hiding the page pauses the watchdog; returning without a first frame re-arms a fresh 15s timer.
+    reconnectRemoteDesktopSession('host-first-frame', 'Blank Host')
+    const conn2 = opens[1]!
+    conn2.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+    advance(10_000)
+    setRemoteDesktopDocumentHidden('host-first-frame', true)
+    advance(30_000)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']?.phase).toBe('live')
+    expect(conn2.isClosed()).toBe(false)
+
+    setRemoteDesktopDocumentHidden('host-first-frame', false)
+    advance(14_999)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']?.phase).toBe('live')
+    expect(conn2.isClosed()).toBe(false)
+
+    advance(1)
+    const rearmedTimedOut = useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']!
+    expect(rearmedTimedOut.phase).toBe('error')
+    expect(rearmedTimedOut.viewerError?.code).toBe('frame_timeout')
+    expect(conn2.isClosed()).toBe(true)
+
+    // 3. A decoded frame clears the watchdog, including across hide/show cycles.
+    reconnectRemoteDesktopSession('host-first-frame', 'Blank Host')
+    const conn3 = opens[2]!
+    conn3.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    conn3.emit({
+      type: 'video',
+      packet: {
+        kind: 'jpeg',
+        displayIndex: 0,
+        cursorIncluded: true,
+        hardwareEncoded: false,
+        seq: 1,
+        timestampUs: 16_667,
+        width: 1280,
+        height: 720,
+        payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      },
+    })
+    await flushMicrotasks()
+    setRemoteDesktopDocumentHidden('host-first-frame', true)
+    setRemoteDesktopDocumentHidden('host-first-frame', false)
+    advance(30_000)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']?.phase).toBe('live')
+    expect(conn3.isClosed()).toBe(false)
+
+    // 4. Manual disconnect before 15s cancels the watchdog and preserves closed state.
+    reconnectRemoteDesktopSession('host-first-frame', 'Blank Host')
+    const conn4 = opens[3]!
+    conn4.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    advance(5_000)
+    disconnectRemoteDesktopSession('host-first-frame', 'user')
+    advance(20_000)
+    const closed = useRemoteDesktopSessionsStore.getState().byKey['host-first-frame']!
+    expect(closed.phase).toBe('closed')
+    expect(closed.viewerError).toBeNull()
+    expect(conn4.isClosed()).toBe(true)
   })
 
   it('unsubscribes legacy status events when remoteDesktop.open fails (#7118)', async () => {
@@ -1630,6 +1786,107 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(
       useRemoteDesktopSessionsStore.getState().byKey['host-legacy-race']?.agentOperator,
     ).toEqual({ sessionId: 'sess-live', agentName: 'Codex' })
+  })
+
+  it('propagates structured errorReason on legacy open failure and formats errors per locale', async () => {
+    const initialLocale = currentLocale()
+    try {
+      const requestMock = vi.fn((_hostId: string | null, method: string) => {
+        if (method === 'remoteDesktop.status') return Promise.resolve(makeStatus())
+        if (method === 'remoteDesktop.open') {
+          return Promise.reject(
+            new PortRequestError({
+              code: 'forbidden',
+              message:
+                'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
+              data: { errorReason: 'permissions_missing' },
+            }),
+          )
+        }
+        return Promise.resolve({ ok: true })
+      })
+
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: () => null,
+        request: requestMock as never,
+        subscribe: () => () => {},
+        supportsWebCodecs: () => true,
+        now: () => fakeNow,
+        monotonicMs: () => fakeNow,
+        idleSuspendMs: 5 * 60_000,
+      })
+
+      attachRemoteDesktopViewer('host-perm-err', 'Mac Mini', noopCanvasSink)
+      await flushMicrotasks()
+
+      const snap = useRemoteDesktopSessionsStore.getState().byKey['host-perm-err']!
+      expect(snap.phase).toBe('error')
+      expect(snap.viewerError?.errorReason).toBe('permissions_missing')
+
+      applyLanguage('zh-CN')
+      const tZh = i18n.getFixedT('zh-CN', ['remoteDesktop', 'yuyu'] as const)
+      const tEn = i18n.getFixedT('en', ['remoteDesktop', 'yuyu'] as const)
+      const tReqZh = i18n.getFixedT('zh-CN', 'remoteDesktop')
+      const tReqEn = i18n.getFixedT('en', 'remoteDesktop')
+
+      expect(formatRemoteDesktopViewerError(snap.viewerError, tZh)).toBe(
+        '该电脑尚未授予屏幕录制与辅助功能权限。',
+      )
+      expect(formatRemoteDesktopViewerError(snap.viewerError, tEn)).toBe(
+        'Screen Recording and Accessibility permissions are not granted on this computer.',
+      )
+
+      // Every structured reason has distinct localized text in en and zh-CN without raw placeholders.
+      for (const reason of REMOTE_DESKTOP_ERROR_REASONS) {
+        const enText = formatRemoteDesktopViewerError(
+          { code: 'unavailable', errorReason: reason, message: 'raw fallback' },
+          tEn,
+        )
+        const zhText = formatRemoteDesktopViewerError(
+          { code: 'unavailable', errorReason: reason, message: 'raw fallback' },
+          tZh,
+        )
+        expect(enText).not.toBe('raw fallback')
+        expect(zhText).not.toBe('raw fallback')
+        expect(zhText).not.toBe(enText)
+        expect(zhText).not.toMatch(/{{[^{}]+}}/)
+      }
+
+      // Falls back by error code when an older host omits errorReason, and to raw message when unknown.
+      expect(
+        formatRemoteDesktopViewerError(
+          { code: 'frame_timeout', message: 'No new picture arrived. Try again.' },
+          tZh,
+        ),
+      ).toBe('未能及时收到画面，请重试。')
+      expect(
+        formatRemoteDesktopViewerError({ code: 'timeout', message: 'Connection timed out' }, tZh),
+      ).toBe('连接超时。')
+      expect(
+        formatRemoteDesktopViewerError(
+          { code: 'busy', message: 'A window viewer holds control.' },
+          tZh,
+        ),
+      ).toBe('当前有窗口查看器正在占用控制权。')
+      expect(
+        formatRemoteDesktopViewerError({ code: 'denied', message: 'Custom upstream detail' }, tZh),
+      ).toBe('Custom upstream detail')
+
+      // Request error formatter translates structured PortRequestError reasons too.
+      const pluginErr = new PortRequestError({
+        code: 'unavailable',
+        message: 'Install the Remote Desktop plugin first',
+        data: { errorReason: 'plugin_not_installed' },
+      })
+      expect(formatRemoteDesktopRequestError(pluginErr, tReqZh)).toBe(
+        '请先在该电脑安装远程桌面插件。',
+      )
+      expect(formatRemoteDesktopRequestError(pluginErr, tReqEn)).toBe(
+        'Install the Remote Desktop plugin on this computer first.',
+      )
+    } finally {
+      applyLanguage(initialLocale)
+    }
   })
 })
 

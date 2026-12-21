@@ -33,7 +33,7 @@ import { lastLine } from './board-model'
 import {
   classifyLogLine,
   formatByteSize,
-  type CommandRunKind,
+  scheduleModeLabel,
   type LogLineLevel,
   type SessionCommandRun,
 } from './command-runs-model'
@@ -93,10 +93,6 @@ function safeDownloadFilename(run: SessionCommandRun): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
   return `${slug || run.id}.log`
-}
-
-function scheduleModeLabel(kind: CommandRunKind): string {
-  return kind === 'cron' ? 'Recurring cron' : 'One-shot timer'
 }
 
 /** Renders a single ANSI-parsed log line with optional search highlighting and match index. */
@@ -875,7 +871,7 @@ export function CommandLogsDialog({
                         <p className="kl-empty-desc">{t('logs.noLogScheduleDesc')}</p>
                         <dl className="kl-empty-meta">
                           <dt>{t('logs.scheduleMode')}</dt>
-                          <dd>{scheduleModeLabel(selectedRun.kind)}</dd>
+                          <dd>{scheduleModeLabel(selectedRun.kind, t)}</dd>
                           {selectedRun.schedule?.durationSeconds !== undefined && (
                             <>
                               <dt>{t('logs.scheduleDuration')}</dt>

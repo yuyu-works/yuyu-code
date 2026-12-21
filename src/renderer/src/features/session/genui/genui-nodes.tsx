@@ -94,6 +94,7 @@ export function GenUiNodeList({
 }
 
 export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRenderContext }) {
+  const { t } = useTranslation('session')
   if (!evalGenUiCondition(node.visibleWhen, ctx.state)) return null
 
   switch (node.type) {
@@ -321,7 +322,7 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
               className="ks-genui-number__step"
               disabled={ctx.readOnly || ctx.busy || (node.min !== undefined && current <= node.min)}
               onClick={() => ctx.onChange(node.bind, clamp(current - step))}
-              aria-label={`Decrease ${node.label}`}
+              aria-label={t('genui.decrease', { label: node.label })}
             >
               −
             </button>
@@ -345,7 +346,7 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
               className="ks-genui-number__step"
               disabled={ctx.readOnly || ctx.busy || (node.max !== undefined && current >= node.max)}
               onClick={() => ctx.onChange(node.bind, clamp(current + step))}
-              aria-label={`Increase ${node.label}`}
+              aria-label={t('genui.increase', { label: node.label })}
             >
               +
             </button>

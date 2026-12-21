@@ -4,7 +4,8 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setLocale } from './i18n'
 import {
   WIN32_ERROR_CANCELLED,
   WIN32_ERROR_ELEVATION_REQUIRED,
@@ -223,6 +224,10 @@ describe('canWriteInstallDir (#6878)', () => {
 })
 
 describe('runWindowsInstaller', () => {
+  afterEach(() => {
+    setLocale('en')
+  })
+
   it('launches direct installer with /D= last for writable non-C directories', async () => {
     const calls: { command: string; args: readonly string[] }[] = []
     const spawn: WindowsSpawn = (command, args) => {
@@ -389,6 +394,53 @@ describe('runWindowsInstaller', () => {
     expect(isWindowsElevationRequired({ errno: WIN32_ERROR_ELEVATION_REQUIRED })).toBe(true)
     expect(isWindowsCancelError(null, WIN32_ERROR_CANCELLED)).toBe(true)
     expect(isWindowsCancelError(new Error('operation was canceled by user'))).toBe(true)
+  })
+
+  it('localizes UAC cancellation and elevation failure messages in en and zh-CN', async () => {
+    const runWithCloseCode = (exitCode: number | null) =>
+      runWindowsInstaller({
+        installerPath: 'C:\\Temp\\Kettu-setup.exe',
+        isSilent: true,
+        isForceRunAfter: true,
+        isAdminRightsRequired: true,
+        installDirectory: 'C:\\Program Files\\Kettu',
+        resourcesPath: 'C:\\Program Files\\Kettu\\resources',
+        canWriteDir: async () => false,
+        spawn: () => {
+          const child = makeChildProcess()
+          queueMicrotask(() => child.emit('close', exitCode))
+          return child
+        },
+      })
+
+    setLocale('en')
+    expect(await runWithCloseCode(WIN32_ERROR_CANCELLED)).toMatchObject({
+      kind: 'cancelled',
+      code: 'host_confirmation_cancelled',
+      message: 'Windows system confirmation was cancelled on the host',
+    })
+    expect(await runWithCloseCode(5)).toMatchObject({
+      kind: 'failed',
+      code: 'host_confirmation_failed',
+      message: 'Windows installer elevation exited with code 5',
+    })
+
+    setLocale('zh-CN')
+    expect(await runWithCloseCode(WIN32_ERROR_CANCELLED)).toMatchObject({
+      kind: 'cancelled',
+      code: 'host_confirmation_cancelled',
+      message: '主机上取消了 Windows 系统确认',
+    })
+    expect(await runWithCloseCode(5)).toMatchObject({
+      kind: 'failed',
+      code: 'host_confirmation_failed',
+      message: 'Windows 安装程序提权进程已退出（退出码 5）',
+    })
+    expect(await runWithCloseCode(null)).toMatchObject({
+      kind: 'failed',
+      code: 'host_confirmation_failed',
+      message: 'Windows 系统确认未完成',
+    })
   })
 })
 

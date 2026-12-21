@@ -12,6 +12,7 @@ import {
   type NativePluginManifestEntry,
   type SignedReleaseManifest,
 } from '@shared/native-plugins'
+import { setLocale } from '../i18n'
 import { updateFileMessage } from '../update-sources'
 import {
   channelManifestSigningBytes,
@@ -44,6 +45,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  setLocale('en')
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -767,5 +769,137 @@ describe('downloadToTempFile stream error handling and backpressure cleanup', ()
     expect(createdStream!.listenerCount('error')).toBe(0)
     expect(createdStream!.listenerCount('drain')).toBe(0)
     expect(createdStream!.listenerCount('close')).toBe(0)
+  })
+})
+
+describe('localized native plugin manifest and install errors', () => {
+  it('returns English and Chinese messages for release and channel manifest validation errors', () => {
+    const keys = makeEd25519Keys()
+    const payload = Buffer.from('binary', 'utf8')
+    const signedRelease = signReleaseManifest(
+      {
+        kettuVersion: '0.1.50',
+        releasedAt: '2026-12-01T00:00:00Z',
+        plugins: [makeEntry(payload)],
+      },
+      keys.privateKey,
+    )
+
+    setLocale('en')
+    expect(
+      verifyReleaseManifest(signedRelease, {
+        keys: [keys.rawPublicKey],
+        expectedKettuVersion: '0.1.51',
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'version_mismatch',
+      message: 'Release manifest version 0.1.50 does not match current Yuyu Code version 0.1.51',
+    })
+    expect(verifyChannelManifest({ schemaVersion: 1 })).toMatchObject({
+      ok: false,
+      reason: 'invalid',
+      message: 'Plugin channel manifest schemaVersion must be 2',
+    })
+
+    setLocale('zh-CN')
+    expect(
+      verifyReleaseManifest(signedRelease, {
+        keys: [keys.rawPublicKey],
+        expectedKettuVersion: '0.1.51',
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'version_mismatch',
+      message: '清单版本 0.1.50 与当前鱼鱼 Code 版本 0.1.51 不匹配',
+    })
+    expect(verifyChannelManifest({ schemaVersion: 1 })).toMatchObject({
+      ok: false,
+      reason: 'invalid',
+      message: '频道清单 schemaVersion 必须为 2',
+    })
+  })
+
+  it('localizes integrity, rollback, and network fetch errors in en and zh-CN', async () => {
+    const baseDir = await makeTempDir()
+    const goodBytes = Buffer.from('trusted-binary-content', 'utf8')
+    const badBytes = Buffer.from('tampered-binary-conten', 'utf8')
+    const entry = makeEntry(goodBytes)
+
+    setLocale('en')
+    await expect(
+      installNativePluginBinary(entry, {
+        baseDir,
+        route: { downloadSource: 'github', cloudEnabled: true },
+        appVersion: '0.1.51',
+        platform: 'darwin',
+        fetcher: async () => makeBinaryResponse(badBytes, 200),
+      }),
+    ).rejects.toThrow('File SHA-256 verification failed; installation rejected')
+
+    await expect(
+      fetchSignedChannelManifest({
+        pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+        appVersion: '0.1.64',
+        route: { downloadSource: 'github', cloudEnabled: true },
+        fetcher: async () => makeJsonResponse('not-json', 200),
+      }),
+    ).rejects.toThrow(
+      `Could not fetch channel manifest for ${DYNAMIC_ISLAND_PLUGIN_ID}: Plugin channel manifest is not valid JSON`,
+    )
+
+    setLocale('zh-CN')
+    await expect(
+      installNativePluginBinary(entry, {
+        baseDir,
+        route: { downloadSource: 'github', cloudEnabled: true },
+        appVersion: '0.1.51',
+        platform: 'darwin',
+        fetcher: async () => makeBinaryResponse(badBytes, 200),
+      }),
+    ).rejects.toThrow('文件 SHA-256 校验失败，已拒绝安装')
+
+    await expect(
+      fetchSignedChannelManifest({
+        pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
+        appVersion: '0.1.64',
+        route: { downloadSource: 'github', cloudEnabled: true },
+        fetcher: async () => makeJsonResponse('not-json', 200),
+      }),
+    ).rejects.toThrow(`无法获取 ${DYNAMIC_ISLAND_PLUGIN_ID} 独立频道清单：频道清单不是合法的 JSON`)
+
+    const installed = await installNativePluginBinary(entry, {
+      baseDir,
+      route: { downloadSource: 'github', cloudEnabled: true },
+      appVersion: '0.1.51',
+      platform: 'darwin',
+      fetcher: async () => makeBinaryResponse(goodBytes, 200),
+    })
+    await chmod(installed.binaryPath, 0o644)
+    await writeFile(installed.binaryPath, badBytes)
+
+    setLocale('en')
+    await expect(
+      rollbackNativePluginVersion({
+        baseDir,
+        pluginId: entry.id,
+        previousVersion: entry.version,
+        binaryName: entry.binaryName,
+        expectedSha256: entry.sha256,
+      }),
+    ).rejects.toThrow(
+      `Could not roll back to version ${entry.version}: File SHA-256 checksum mismatch`,
+    )
+
+    setLocale('zh-CN')
+    await expect(
+      rollbackNativePluginVersion({
+        baseDir,
+        pluginId: entry.id,
+        previousVersion: entry.version,
+        binaryName: entry.binaryName,
+        expectedSha256: entry.sha256,
+      }),
+    ).rejects.toThrow(`无法回滚至版本 ${entry.version}：文件 SHA-256 校验不匹配`)
   })
 })

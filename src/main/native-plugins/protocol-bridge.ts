@@ -128,13 +128,13 @@ export async function ensureProtocolBridge(
 ): Promise<string> {
   const record = host.get(PROTOCOL_BRIDGE_PLUGIN_ID)
   if (!record) {
-    throw new NativePluginError('invalid', 'The protocol converter does not run on this system')
+    throw new NativePluginError('invalid', { key: 'protocolBridgeUnsupported' })
   }
   const installed = host.getInstalledBinaryPath(PROTOCOL_BRIDGE_PLUGIN_ID)
   if (installed && record.installedVersion === record.manifest.version) return installed
   const next = await host.install(PROTOCOL_BRIDGE_PLUGIN_ID, onProgress)
   if (!next.installedPath) {
-    throw new NativePluginError('io', 'The protocol converter installed without its binary')
+    throw new NativePluginError('io', { key: 'protocolBridgeMissingBinary' })
   }
   return next.installedPath
 }

@@ -15,6 +15,7 @@ import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/R
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopStrings, DesktopStrings } from '../theme/RemoteDesktopStrings';
+import { p2pAcrossNetworksText } from '../yuyu/YuyuDesktopText';
 
 @Component
 export struct RemoteDesktopPage {
@@ -258,6 +259,7 @@ struct DesktopStage {
       const reason = peer.localDiagnosis ?? peer.reason;
       if (reason === 'symmetric_nat') return copy.nat;
       if (reason === 'udp_blocked') return copy.blocked;
+      if (reason === 'no_stun') return p2pAcrossNetworksText(this.language);
       if (reason === 'rate_limited') return copy.retryLater;
       if (reason === 'timeout') return copy.timedOut;
       if (reason === 'unsupported') return copy.peerUnsupported;

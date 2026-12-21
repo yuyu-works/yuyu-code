@@ -76,7 +76,13 @@
     "chooseEditor": "选择编辑器",
     "chooseSshKey": "选择 SSH 密钥文件",
     "chooseInboxDir": "选择文件收件箱接收目录",
-    "chooseScratchRoot": "选择无项目会话根目录"
+    "chooseScratchRoot": "选择无项目会话根目录",
+    "mcpbFilter": "MCP 包",
+    "extensionFilter": "扩展文件（.zip / .json / .yaml / .mcpb）",
+    "publishZipFilter": "压缩包（.zip）",
+    "zipArchiveFilter": "ZIP 压缩包",
+    "themeFilter": "主题",
+    "themePackageFilter": "主题包（.zip）"
   },
   "quit": {
     "titleQuit": "退出 {{name}}？",
@@ -194,7 +200,8 @@
       "tooManyListings": "一个账号能发布的条目有上限，这个账号已经到了。",
       "conflict": "这个条目刚好被同时发布了，请再试一次。",
       "scriptNotAllowed": "带脚本的插件暂时只有 Kettu 自己的发布者能发布。",
-      "kindClosed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。"
+      "kindClosed": "Harness 插件不再接收新版本，请转换成 Kettu 插件再发布。",
+      "publishingOff": "此账号未开启发布功能。"
     }
   },
   "agentHost": {
@@ -341,7 +348,11 @@
     "windowsLockedFilesMore": "……另有 {{count}} 项",
     "windowsLockedFilesDetail": "被占用的文件：\n{{lines}}\n\n请关闭上述进程后点击“重试”继续。",
     "windowsLockedFilesRetry": "重试",
-    "windowsLockedFilesCancel": "取消"
+    "windowsLockedFilesCancel": "取消",
+    "quitOrRestartInProgress": "已有另一项退出或重启操作正在进行中",
+    "windowsConfirmationCancelled": "主机上取消了 Windows 系统确认",
+    "windowsConfirmationIncomplete": "Windows 系统确认未完成",
+    "windowsElevationExited": "Windows 安装程序提权进程已退出（退出码 {{code}}）"
   },
   "marketKeys": {
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",
@@ -394,6 +405,84 @@
   },
   "fileAccess": {
     "openTitle": "允许 Kettu 读取这个文件",
-    "openButton": "允许"
+    "openButton": "允许",
+    "macOnly": "仅在 macOS 上可用。"
+  },
+  "browser": {
+    "devtoolsTitle": "开发者工具 - {{label}}",
+    "fallbackTitle": "浏览器",
+    "externalOverlay": {
+      "defaultAgent": "Kettu 智能体",
+      "usingSuffix": " 正在操作此标签",
+      "takeOver": "接管",
+      "youPrefix": "你已接管",
+      "waitingSuffix": " · {{name}} 正在等待",
+      "handBack": "交还",
+      "asksFallback": "{{name}} 需要你完成这一步",
+      "done": "完成",
+      "bubbleTitle": "{{name}} 正在操作此标签",
+      "bubbleHint": "页面已锁定，点「接管」后再操作"
+    }
+  },
+  "nativePlugins": {
+    "invalidIdArg": "无效的客户端原生插件 ID",
+    "invalidEnabledArg": "启用状态必须是布尔值",
+    "invalidPublicKey": "无效的 Ed25519 公钥",
+    "invalidId": "非法的原生插件 ID：{{id}}",
+    "invalidVersion": "非法的版本号：{{version}}",
+    "invalidBinaryName": "非法的二进制文件名：{{binaryName}}",
+    "invalidEntryIdOrVersion": "原生插件条目 ID 或版本号非法",
+    "invalidEntryBinaryName": "原生插件条目 binaryName 非法",
+    "notFound": "未找到客户端原生插件：{{id}}",
+    "desktopOnly": "原生插件 {{id}} 仅支持桌面界面，无法在无头守护进程模式下运行",
+    "unsupportedPlatform": "原生插件 {{id}} 不支持当前系统平台 {{platform}}",
+    "notInstalledEnable": "原生插件 {{id}} 尚未安装，无法启用",
+    "notInstalledRestart": "原生插件 {{id}} 尚未安装，无法重启",
+    "noRollbackVersion": "原生插件 {{id}} 没有可回滚的历史版本",
+    "noSignedDownload": "当前版本没有 {{id}} 的已签名下载包",
+    "crashSignal": "收到信号 {{signal}}",
+    "crashExitCode": "退出码 {{code}}",
+    "crashedAutoDisabled": "1 分钟内连续崩溃 {{maxCrashes}} 次已自动停用（{{detail}}）",
+    "manifestInvalidRoot": "清单格式无效：根节点不是对象",
+    "manifestMissingAppVersion": "清单缺少合法的 kettuVersion",
+    "manifestMissingReleasedAt": "清单缺少合法的 releasedAt",
+    "manifestMissingSignature": "清单缺少 Ed25519 签名",
+    "manifestInvalidSignatureFormat": "清单 Ed25519 签名格式无效",
+    "manifestInvalidPlugins": "清单 plugins 字段无效或超过数量上限",
+    "manifestSignatureFailed": "清单 Ed25519 签名校验失败，已拒绝信任",
+    "manifestInvalidEntry": "清单中存在字段不合法的原生插件条目",
+    "manifestDuplicateId": "清单中存在重复的插件 ID：{{id}}",
+    "manifestVersionMismatch": "清单版本 {{manifestVersion}} 与当前 Kettu 版本 {{currentVersion}} 不匹配",
+    "manifestTooLarge": "发版清单体积超过上限",
+    "manifestInvalidJson": "发版清单不是合法的 JSON",
+    "manifestFetchFailed": "无法获取原生插件发版清单：{{reason}}",
+    "channelInvalidRoot": "频道清单格式无效：根节点不是对象",
+    "channelInvalidSchemaVersion": "频道清单 schemaVersion 必须为 2",
+    "channelMissingPluginId": "频道清单缺少合法的 pluginId",
+    "channelPluginIdMismatch": "频道清单 pluginId（{{actual}}）与目标插件（{{expected}}）不匹配",
+    "channelMissingReleasedAt": "频道清单缺少合法的 releasedAt",
+    "channelMissingSignature": "频道清单缺少 Ed25519 签名",
+    "channelInvalidSignatureFormat": "频道清单 Ed25519 签名格式无效",
+    "channelInvalidReleases": "频道清单 releases 字段无效或为空",
+    "channelSignatureFailed": "频道清单 Ed25519 签名校验失败，已拒绝信任",
+    "channelInvalidReleaseEntry": "频道清单中存在字段不合法或 ID 不匹配的发布条目",
+    "channelTooLarge": "频道清单体积超过上限",
+    "channelInvalidJson": "频道清单不是合法的 JSON",
+    "channelFetchFailed": "无法获取 {{id}} 独立频道清单：{{reason}}",
+    "binaryNotRegularFile": "目标路径不是普通文件",
+    "binarySizeMismatch": "文件大小不匹配（实际 {{actual}}，预期 {{expected}}）",
+    "binarySha256Mismatch": "文件 SHA-256 校验不匹配",
+    "downloadStreamClosed": "下载写入流意外关闭",
+    "downloadStreamClosedBeforeDrain": "下载写入流在刷新前关闭",
+    "downloadStreamClosedBeforeFinish": "下载写入流在完成前关闭",
+    "downloadSizeExceeded": "下载体积超出清单声明上限（已接收 {{received}}，声明 {{expected}}）",
+    "bundledFileInvalidSize": "本地随包文件体积异常：{{path}}",
+    "installSizeMismatch": "文件大小校验失败：实际 {{actual}} 字节，预期 {{expected}} 字节",
+    "installSha256Failed": "文件 SHA-256 校验失败，已拒绝安装",
+    "installSignatureFailed": "原生插件二进制 Ed25519 签名校验失败",
+    "downloadFailed": "下载原生插件 {{id}} 失败：{{reason}}",
+    "rollbackFailed": "无法回滚至版本 {{version}}：{{reason}}",
+    "protocolBridgeUnsupported": "协议转换组件不支持当前系统",
+    "protocolBridgeMissingBinary": "协议转换组件安装后缺少可执行文件"
   }
 }

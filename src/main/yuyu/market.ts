@@ -5,6 +5,7 @@ import type {
   MarketMine,
 } from '@shared/market-publish'
 import { canPublish } from '@shared/yuyu/features'
+import { t } from '../i18n'
 import { runMarketCall, type MarketCallsDeps } from '../market-api'
 
 const PUBLISHING_CALLS = new Set<MarketCall['kind']>([
@@ -17,11 +18,13 @@ const PUBLISHING_CALLS = new Set<MarketCall['kind']>([
   'delete',
 ])
 
-const refusal = {
-  code: 'refused',
-  status: null,
-  message: 'Publishing is off for this account.',
-} as const
+function refusal() {
+  return {
+    code: 'refused',
+    status: null,
+    message: t('market.failure.publishingOff'),
+  } as const
+}
 
 /** Main and the daemon enforce the same grant for the window, agent tools and paired devices. */
 export async function guardedMarketCall(
@@ -36,7 +39,7 @@ export async function guardedMarketCall(
       const mine: MarketMine = { publisher: null, listings: [], storage: { bytes: 0, limit: 0 } }
       return { result: mine }
     }
-    return { error: refusal }
+    return { error: refusal() }
   }
   const answer = await runMarketCall(call, {
     ...deps,
@@ -44,8 +47,9 @@ export async function guardedMarketCall(
     fetch: (url, init) => {
       const current = deps.account()
       if (current?.email !== account.email || !canPublish(current)) {
+        const denied = refusal()
         return Promise.resolve(
-          Response.json({ error: refusal.code, message: refusal.message }, { status: 403 }),
+          Response.json({ error: denied.code, message: denied.message }, { status: 403 }),
         )
       }
       return deps.fetch(url, init)

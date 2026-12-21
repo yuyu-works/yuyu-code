@@ -60,6 +60,8 @@ final class RemoteDesktopStream {
   }
 
   private static let monotonicOrigin = ContinuousClock.now
+  /// How long a stream the host called ready may show no picture before it ends with a reason.
+  private static let firstFrameTimeout: Duration = .seconds(15)
   private static let p2pAutoReconnectDelays: [Duration] = [
     .milliseconds(1500),
     .milliseconds(3000),
@@ -1385,7 +1387,24 @@ final class RemoteDesktopStream {
           self.requestKeyframeRecovery()
         }
       }
+      try? await Task.sleep(for: Self.firstFrameTimeout - delays.reduce(.zero, +))
+      guard !Task.isCancelled, let self else { return }
+      guard self.generation == gen, self.viewerId == targetViewerId, !self.hasRenderedFrame else { return }
+      guard self.started, self.sceneActive, !self.pausedByScene else { return }
+      self.endWithoutFirstFrame()
     }
+  }
+
+  /// Ends a stream whose keyframe requests brought no picture, so the viewer offers a retry rather
+  /// than loading on. A retry stays the user's to start: the same host would likely send nothing again.
+  private func endWithoutFirstFrame() {
+    requiresManualRetry = true
+    generation += 1
+    teardownActiveSession(closeRemoteViewer: true)
+    phase = .failed(
+      String(
+        localized: "No new picture arrived. Try again.", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale))
   }
 
   private func teardownActiveSession(closeRemoteViewer: Bool) {
