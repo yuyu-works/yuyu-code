@@ -304,6 +304,7 @@ internal class RemoteDesktopSessionController(
                 val vid = _uiState.value.viewerId
                 if (vid != null) {
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
+                    if (!_uiState.value.hasRenderedVideo) startFirstFrameWatchdog(generation)
                     scope.launch {
                         runCatching { host.remoteDesktop.pause(vid, false) }.onFailure { err ->
                             if (err is HostRpcException && err.isOfficialRelayRestricted) {
@@ -318,6 +319,8 @@ internal class RemoteDesktopSessionController(
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
                     bin.send(RemoteDesktopViewerToHostControl.VideoPause(false))
                     requestFreshKeyframe(force = true)
+                    // A pause stops the first-frame watchdog, so a picture still missing gets it again.
+                    if (!_uiState.value.hasRenderedVideo) startFirstFrameWatchdog(generation)
                 } else if (_uiState.value.phase is RemoteDesktopSessionUiState.Phase.Paused) {
                     reconnect(bypassBackoff = true)
                 }
@@ -1047,13 +1050,28 @@ internal class RemoteDesktopSessionController(
         watchdogJob?.cancel()
         watchdogJob = scope.launch {
             delay(1_500L)
-            if (stopped || generation != gen || pausedByLifecycle || _uiState.value.hasRenderedVideo) return@launch
+            if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
             delay(2_500L)
-            if (stopped || generation != gen || pausedByLifecycle || _uiState.value.hasRenderedVideo) return@launch
+            if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
+            delay(FIRST_FRAME_TIMEOUT_MS - 4_000L)
+            if (!awaitingFirstFrame(gen)) return@launch
+            // The keyframe requests brought no picture: end with a reason rather than wait on.
+            watchdogJob = null
+            generation++
+            tearDownSession(closeRemoteViewer = true, resetPhase = false)
+            _uiState.update {
+                it.copy(
+                    phase = RemoteDesktopSessionUiState.Phase.Failed(YuyuStrings.t("No new picture arrived. Try again.")),
+                    viewerId = null,
+                )
+            }
         }
     }
+
+    private fun awaitingFirstFrame(gen: Int): Boolean =
+        !stopped && generation == gen && !pausedByLifecycle && !_uiState.value.hasRenderedVideo
 
     private fun requestFreshKeyframe(force: Boolean = false) {
         if (stopped || pausedByLifecycle) return
@@ -1280,6 +1298,7 @@ internal class RemoteDesktopSessionController(
     private companion object {
         private const val INPUT_COALESCE_INTERVAL_MS: Long = 16L
         private const val PING_INTERVAL_MS: Long = 2_000L
+        private const val FIRST_FRAME_TIMEOUT_MS: Long = 15_000L
         private val P2P_RECONNECT_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L)
     }
 }
