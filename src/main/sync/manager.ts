@@ -1882,8 +1882,12 @@ export class ConfigSyncManager {
           batch.pluginChoiceCurrent = pluginChoiceCurrent
           const values = current === undefined ? {} : pluginValues(current, pluginId)
           batch.expectedPluginSecrets = { [pluginId]: values }
-          if (choice === 'local' && chosenValue != null && current === undefined) {
-            throw new Error(t('marketKeys.pluginConflict'))
+          if (choice === 'local' && current === undefined) {
+            // The readable vault may have been cleared since the conflict opened.
+            if (!this.isItemEnabled(conflict.domain, conflict.itemId)) {
+              throw new Error(t('marketKeys.pluginConflict'))
+            }
+            chosenValue = null
           }
           if (chosenValue != null && (choice === 'local' || choice === 'remote')) {
             if (conflict.remoteValue !== null) {
@@ -3848,6 +3852,17 @@ export class ConfigSyncManager {
       entry.record.baseChecksum = remote.checksum
       return false
     }
+    this.keepConcurrentChange(round, entry, current)
+    return false
+  }
+
+  private keepConcurrentChange(
+    round: SyncRound,
+    entry: PersistedItemState,
+    current: unknown,
+  ): void {
+    const { state } = round
+    const { domain, itemId, checksum } = entry.record
     state.lamport += 1
     const mine =
       current === undefined
@@ -3865,14 +3880,17 @@ export class ConfigSyncManager {
             lamport: state.lamport,
             updatedAt: round.now,
             deviceId: this.options.deviceId,
-            baseChecksum: SINGLETON_ITEM_IDS.has(itemId) ? remote.checksum : null,
+            baseChecksum: SINGLETON_ITEM_IDS.has(itemId) ? checksum : null,
           })
     if (SINGLETON_ITEM_IDS.has(itemId) && !mine.deleted) {
-      state.items[key] = { ...withoutPending(entry), pendingUpload: true, record: mine }
-      return false
+      state.items[itemKey(domain, itemId)] = {
+        ...withoutPending(entry),
+        pendingUpload: true,
+        record: mine,
+      }
+      return
     }
     this.holdConflict(round, entry, mine)
-    return false
   }
 
   /** Leaves an incoming change for a later round, as if this one had not seen it. */
@@ -4326,11 +4344,25 @@ export class ConfigSyncManager {
         if (local.gaps.has(domain, itemId) || SINGLETON_ITEM_IDS.has(itemId)) continue
         if (
           entry.gated ||
-          entry.pendingApply ||
           entry.conflictHold ||
           state.stagedExecutables[`${domain}:${itemId}`] ||
           this.hasUnresolvedConflict(domain, itemId, state)
         ) {
+          continue
+        }
+        if (entry.pendingApply) {
+          // Clearing the last key in the vault queue leaves no item for reconcileItem.
+          // Only a previously present key can conflict with the incoming update this way.
+          if (
+            domain === 'secrets' &&
+            itemId.startsWith('plugin-secret:') &&
+            entry.pendingApply === 'deferred' &&
+            entry.pendingApplyReason === 'plugin_field_conflict' &&
+            entry.pendingLocalChecksum != null &&
+            entry.record.value !== null
+          ) {
+            this.keepConcurrentChange(round, entry, undefined)
+          }
           continue
         }
         if (domain === 'optional' && isRemoteOwnedSingleHostBot(entry.record.value, local.owner)) {
