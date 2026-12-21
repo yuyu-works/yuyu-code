@@ -63,6 +63,7 @@ import {
 } from '@renderer/stores/autofix'
 import { CopyButton } from './copy-button'
 import {
+  referenceHeadLabel,
   referenceTitleOf,
   shortReference,
   useGitHostId,
@@ -276,7 +277,7 @@ export function ReferenceText({
           size={14}
           className="relative -top-[1.5px] mr-1 inline-block align-middle"
         />
-        {bare ? <span className="font-medium">{shortReference(reference, repo)}</span> : null}
+        {bare ? <span className="font-medium">{shortReference(reference, repo, t)}</span> : null}
       </span>
       {bare ? title && <span className="text-tertiary"> · {clip(title)}</span> : children}
     </>
@@ -343,6 +344,7 @@ function Head({
   pill: ReactNode
   when: string | null
 }) {
+  const { t } = useTranslation('git')
   return (
     <div className="flex min-w-0 items-center gap-2">
       {pill ?? (
@@ -351,9 +353,7 @@ function Head({
         </Pill>
       )}
       <span className="min-w-0 truncate text-xs text-tertiary">
-        {reference.kind === 'stack'
-          ? `${reference.owner}/${reference.repo} · Stack #${reference.number}`
-          : `${reference.owner}/${reference.repo} #${reference.number}`}
+        {referenceHeadLabel(reference, t)}
       </span>
       {when && (
         <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-tertiary tabular">
@@ -588,7 +588,7 @@ function IssueDetails({
             className="inline-flex items-center gap-1 rounded-sm font-medium text-primary no-underline focus-ring hover:underline"
           >
             <PrIcon state={issue.closedBy.state} size={12} />
-            {shortReference(closedBy, repo)}
+            {shortReference(closedBy, repo, t)}
           </a>
         </div>
       )}

@@ -455,6 +455,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop helper is not running',
+        data: { errorReason: 'helper_not_running' },
       })
     }
     const reply = await this.sendStdioRequest('rd.probe', {})
@@ -469,6 +470,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop helper is not running',
+        data: { errorReason: 'helper_not_running' },
       })
     }
     const reply = await this.sendStdioRequest('rd.requestPermission', { permission })
@@ -486,6 +488,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop helper is not running',
+        data: { errorReason: 'helper_not_running' },
       })
     }
     await this.waitForSocketConnected()
@@ -585,6 +588,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         throw new PortRequestError({
           code: 'forbidden',
           message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
+          data: { errorReason: 'control_permission_missing' },
         })
       }
     }
@@ -761,6 +765,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
             new PortRequestError({
               code: 'timeout',
               message: 'Remote Desktop helper timed out during startup',
+              data: { errorReason: 'helper_start_timeout' },
             }),
           )
         }
@@ -802,6 +807,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       const exitError = new PortRequestError({
         code: 'unavailable',
         message: `Remote Desktop helper exited (code=${String(code)}, signal=${String(signal)})`,
+        data: { errorReason: 'helper_not_running' },
       })
       if (this.readyReject) {
         this.readyReject(exitError)
@@ -918,6 +924,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         new PortRequestError({
           code: 'unavailable',
           message: 'Remote Desktop helper is not running',
+          data: { errorReason: 'helper_not_running' },
         }),
       )
     }
@@ -925,7 +932,13 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingStdio.delete(id)
-        reject(new PortRequestError({ code: 'timeout', message: `Timed out waiting for ${type}` }))
+        reject(
+          new PortRequestError({
+            code: 'timeout',
+            message: `Timed out waiting for ${type}`,
+            data: { errorReason: 'helper_rpc_timeout' },
+          }),
+        )
       }, this.rpcTimeoutMs)
       timer.unref?.()
       this.pendingStdio.set(id, { resolve, reject, timer })
@@ -945,6 +958,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop helper socket is not bound',
+        data: { errorReason: 'helper_not_running' },
       })
     }
     if (binding.connected) return
@@ -954,12 +968,14 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         throw new PortRequestError({
           code: 'unavailable',
           message: 'Remote Desktop helper disconnected before attaching stream socket',
+          data: { errorReason: 'helper_not_running' },
         })
       }
       if (Date.now() >= deadline) {
         throw new PortRequestError({
           code: 'timeout',
           message: 'Timed out waiting for Remote Desktop helper to connect to local Stream Bus',
+          data: { errorReason: 'helper_stream_timeout' },
         })
       }
       await new Promise((resolve) => setTimeout(resolve, 15))
@@ -1001,7 +1017,11 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
             settled = true
             reject(
               new PortRequestError(
-                error ?? { code: 'unavailable', message: `Plugin refused ${channel}` },
+                error ?? {
+                  code: 'unavailable',
+                  message: `Plugin refused ${channel}`,
+                  data: { errorReason: 'helper_stream_refused' },
+                },
               ),
             )
           },
@@ -1013,6 +1033,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
               new PortRequestError({
                 code: 'unavailable',
                 message: `Plugin did not accept ${channel}`,
+                data: { errorReason: 'helper_stream_refused' },
               }),
             )
           }

@@ -53,6 +53,36 @@ export function isProjectScriptIcon(value: unknown): value is ProjectScriptIcon 
 
 export type ProjectScriptCommandProblem = ReplyCommandProblem
 
+export type ProjectScriptErrorCode =
+  | 'limit_exceeded'
+  | 'not_object'
+  | 'not_list'
+  | 'id_invalid'
+  | 'id_duplicate'
+  | 'name_not_string'
+  | 'name_empty'
+  | 'name_too_long'
+  | 'name_invalid_chars'
+  | 'command_not_string'
+  | 'command_empty'
+  | 'command_too_long'
+  | 'command_control_chars'
+  | 'command_invisible_chars'
+  | 'icon_invalid'
+
+function commandProblemErrorCode(problem: ProjectScriptCommandProblem): ProjectScriptErrorCode {
+  switch (problem) {
+    case 'empty':
+      return 'command_empty'
+    case 'too_long':
+      return 'command_too_long'
+    case 'control':
+      return 'command_control_chars'
+    case 'invisible':
+      return 'command_invisible_chars'
+  }
+}
+
 /** 校验脚本 Shell 命令是否安全可执行，返回具体错误类型或 null（合法）。 */
 export function projectScriptCommandProblem(command: string): ProjectScriptCommandProblem | null {
   if (command.length > PROJECT_SCRIPT_COMMAND_MAX) return 'too_long'
@@ -60,12 +90,12 @@ export function projectScriptCommandProblem(command: string): ProjectScriptComma
 }
 
 export type ProjectScriptValidation =
-  { ok: true; script: ProjectScript } | { ok: false; reason: string }
+  { ok: true; script: ProjectScript } | { ok: false; code: ProjectScriptErrorCode; reason: string }
 
 /** 严格校验来自 IPC 或远端请求的单条项目脚本载荷。 */
 export function validateProjectScript(value: unknown, label = 'script'): ProjectScriptValidation {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return { ok: false, reason: `${label} must be an object` }
+    return { ok: false, code: 'not_object', reason: `${label} must be an object` }
   }
   const record = value as Record<string, unknown>
 
@@ -73,35 +103,46 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
   if (typeof id !== 'string' || !PROJECT_SCRIPT_ID_RE.test(id)) {
     return {
       ok: false,
+      code: 'id_invalid',
       reason: `${label}.id must be 1 to ${PROJECT_SCRIPT_ID_MAX} URL-safe identifier characters`,
     }
   }
 
   if (typeof name !== 'string') {
-    return { ok: false, reason: `${label}.name must be a string` }
+    return { ok: false, code: 'name_not_string', reason: `${label}.name must be a string` }
   }
   const trimmedName = name.trim()
-  if (trimmedName.length === 0 || trimmedName.length > PROJECT_SCRIPT_NAME_MAX) {
+  if (trimmedName.length === 0) {
     return {
       ok: false,
+      code: 'name_empty',
+      reason: `${label}.name must be 1 to ${PROJECT_SCRIPT_NAME_MAX} characters`,
+    }
+  }
+  if (trimmedName.length > PROJECT_SCRIPT_NAME_MAX) {
+    return {
+      ok: false,
+      code: 'name_too_long',
       reason: `${label}.name must be 1 to ${PROJECT_SCRIPT_NAME_MAX} characters`,
     }
   }
   if (NAME_CONTROL_RE.test(trimmedName) || INVISIBLE_CHAR_RE.test(trimmedName)) {
     return {
       ok: false,
+      code: 'name_invalid_chars',
       reason: `${label}.name must be one line without control or invisible characters`,
     }
   }
 
   if (typeof command !== 'string') {
-    return { ok: false, reason: `${label}.command must be a string` }
+    return { ok: false, code: 'command_not_string', reason: `${label}.command must be a string` }
   }
   const normalizedCommand = command.replace(/\r\n/g, '\n').trim()
   const commandProblem = projectScriptCommandProblem(normalizedCommand)
   if (commandProblem !== null) {
     return {
       ok: false,
+      code: commandProblemErrorCode(commandProblem),
       reason: `${label}.command is invalid (${commandProblem})`,
     }
   }
@@ -109,7 +150,11 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
   let normalizedIcon: ProjectScriptIcon | undefined
   if (icon !== undefined && icon !== null) {
     if (!isProjectScriptIcon(icon)) {
-      return { ok: false, reason: `${label}.icon must be a supported script icon` }
+      return {
+        ok: false,
+        code: 'icon_invalid',
+        reason: `${label}.icon must be a supported script icon`,
+      }
     }
     normalizedIcon = icon
   }
@@ -126,15 +171,20 @@ export function validateProjectScript(value: unknown, label = 'script'): Project
 }
 
 export type ProjectScriptsValidation =
-  { ok: true; scripts: ProjectScript[] } | { ok: false; reason: string }
+  | { ok: true; scripts: ProjectScript[] }
+  | { ok: false; code: ProjectScriptErrorCode; reason: string }
 
 /** 严格校验来自 RPC 的项目脚本列表，限制数量上限并禁止重复 ID。 */
 export function validateProjectScripts(value: unknown): ProjectScriptsValidation {
   if (!Array.isArray(value)) {
-    return { ok: false, reason: 'scripts must be a list' }
+    return { ok: false, code: 'not_list', reason: 'scripts must be a list' }
   }
   if (value.length > MAX_PROJECT_SCRIPTS) {
-    return { ok: false, reason: `scripts holds more than ${MAX_PROJECT_SCRIPTS}` }
+    return {
+      ok: false,
+      code: 'limit_exceeded',
+      reason: `scripts holds more than ${MAX_PROJECT_SCRIPTS}`,
+    }
   }
   const seen = new Set<string>()
   const scripts: ProjectScript[] = []
@@ -142,7 +192,11 @@ export function validateProjectScripts(value: unknown): ProjectScriptsValidation
     const checked = validateProjectScript(value[index], `scripts[${index}]`)
     if (!checked.ok) return checked
     if (seen.has(checked.script.id)) {
-      return { ok: false, reason: `scripts[${index}].id "${checked.script.id}" is duplicated` }
+      return {
+        ok: false,
+        code: 'id_duplicate',
+        reason: `scripts[${index}].id "${checked.script.id}" is duplicated`,
+      }
     }
     seen.add(checked.script.id)
     scripts.push(checked.script)

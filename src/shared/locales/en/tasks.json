@@ -398,6 +398,7 @@
     "outcomesTitle": "Outcomes & routing",
     "addOutcome": "Add branch",
     "removeOutcome": "Remove branch",
+    "outcomeDefaultName": "Branch {{index}}",
     "outcomeNamePlaceholder": "Outcome label (e.g. Done)",
     "outcomeToSteps": "Go to step(s)",
     "outcomeEndDone": "End · Done",

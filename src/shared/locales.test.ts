@@ -8,19 +8,37 @@ import { addLocaleFormats, i18nOptions } from './locale'
 const LOCALES_DIR = fileURLToPath(new URL('./locales', import.meta.url))
 
 // Only suffixes used by en (one, other) and zh-CN (other), plus the i18next zero form, are plural
-// suffixes; snake_case keys such as `page.importFailed.too_many` stay plain keys.
+// suffixes; snake_case keys such as `page.importFailed.too_many` or a solitary `step_one` stay
+// plain keys.
 type PluralSuffix = 'zero' | 'one' | 'other'
 type VariantKey = PluralSuffix | ''
 type LeafValue = string | readonly string[]
+type VariantMap = Map<VariantKey, LeafValue>
 
 const PLURAL_SUFFIX_RE = /_(zero|one|other)$/
 const PLACEHOLDER_RE = /\{\{\s*-?\s*([^},\s]+)(?:[^}]*)\}\}/g
+const SELF_CLOSING_TAG_RE = /<([A-Za-z0-9_-]+)\s*\/>/g
+const OPEN_TAG_RE = /<([A-Za-z0-9_-]+)>/g
+const CLOSE_TAG_RE = /<\/([A-Za-z0-9_-]+)>/g
 const HAN_RE = /\p{Script=Han}/u
 
 interface PlaceholderException {
   readonly en: readonly string[]
   readonly zhCN: readonly string[]
   readonly reason: string
+}
+
+interface FlattenedCatalog {
+  readonly entries: Map<string, LeafValue>
+  readonly issues: string[]
+}
+
+interface NamespacePair {
+  readonly ns: string
+  readonly enFlat: FlattenedCatalog
+  readonly zhFlat: FlattenedCatalog
+  readonly enGroups: Map<string, VariantMap>
+  readonly zhGroups: Map<string, VariantMap>
 }
 
 // Audited cases where en and zh-CN intentionally format different subsets of the variables supplied
@@ -101,40 +119,84 @@ function readCatalog(locale: string, namespace: string): Record<string, unknown>
 }
 
 function flattenCatalog(
+  locale: string,
+  ns: string,
   value: Record<string, unknown>,
   prefix = '',
-  out = new Map<string, LeafValue>(),
-): Map<string, LeafValue> {
-  for (const [key, child] of Object.entries(value)) {
+  out: FlattenedCatalog = { entries: new Map<string, LeafValue>(), issues: [] },
+): FlattenedCatalog {
+  const pairs = Object.entries(value)
+  if (pairs.length === 0) {
+    out.issues.push(`${locale}:${ns}:${prefix || '<root>'} (empty object)`)
+    return out
+  }
+
+  for (const [key, child] of pairs) {
     const path = prefix ? `${prefix}.${key}` : key
     if (typeof child === 'string') {
-      out.set(path, child)
-    } else if (Array.isArray(child) && child.every((item) => typeof item === 'string')) {
-      out.set(path, child as string[])
-    } else if (child !== null && typeof child === 'object' && !Array.isArray(child)) {
-      flattenCatalog(child as Record<string, unknown>, path, out)
+      out.entries.set(path, child)
+    } else if (Array.isArray(child)) {
+      if (child.length === 0) {
+        out.issues.push(`${locale}:${ns}:${path} (empty array)`)
+      } else if (child.every((item) => typeof item === 'string')) {
+        out.entries.set(path, child as string[])
+      } else {
+        out.issues.push(`${locale}:${ns}:${path} (non-string array element)`)
+      }
+    } else if (child !== null && typeof child === 'object') {
+      flattenCatalog(locale, ns, child as Record<string, unknown>, path, out)
     } else {
-      throw new Error(`Unexpected catalog leaf value at ${path}: ${typeof child}`)
+      out.issues.push(`${locale}:${ns}:${path} (unexpected ${typeof child})`)
     }
   }
   return out
 }
 
-function splitPluralKey(key: string): { base: string; suffix: VariantKey } {
-  const match = PLURAL_SUFFIX_RE.exec(key)
-  if (!match) return { base: key, suffix: '' }
-  return {
-    base: key.slice(0, -match[0].length),
-    suffix: match[1] as PluralSuffix,
+function collectPluralBases(
+  enEntries: Map<string, LeafValue>,
+  zhEntries: Map<string, LeafValue>,
+): Set<string> {
+  const allKeys = new Set<string>([...enEntries.keys(), ...zhEntries.keys()])
+  const suffixesByBase = new Map<string, Set<VariantKey>>()
+
+  for (const key of allKeys) {
+    const match = PLURAL_SUFFIX_RE.exec(key)
+    if (!match) continue
+    const base = key.slice(0, -match[0].length)
+    const suffix = match[1] as PluralSuffix
+    let suffixes = suffixesByBase.get(base)
+    if (!suffixes) {
+      suffixes = new Set<VariantKey>()
+      suffixesByBase.set(base, suffixes)
+    }
+    suffixes.add(suffix)
+    if (allKeys.has(base)) suffixes.add('')
   }
+
+  const pluralBases = new Set<string>()
+  for (const [base, suffixes] of suffixesByBase) {
+    // Only treat a base as plural when `_other` exists anywhere in the group, or when multiple
+    // forms coexist under the same base (such as `[plain, _one]` in artifacts). A solitary
+    // snake_case key ending in `_one` or `_zero` stays a plain key.
+    if (suffixes.has('other') || suffixes.size > 1) {
+      pluralBases.add(base)
+    }
+  }
+  return pluralBases
 }
 
-function groupByPluralBase(
+function groupEntries(
   entries: Map<string, LeafValue>,
-): Map<string, Map<VariantKey, LeafValue>> {
-  const groups = new Map<string, Map<VariantKey, LeafValue>>()
+  pluralBases: Set<string>,
+): Map<string, VariantMap> {
+  const groups = new Map<string, VariantMap>()
   for (const [key, value] of entries) {
-    const { base, suffix } = splitPluralKey(key)
+    const match = PLURAL_SUFFIX_RE.exec(key)
+    const candidateBase = match ? key.slice(0, -match[0].length) : key
+    const isPluralVariant = match !== null && pluralBases.has(candidateBase)
+    const base = isPluralVariant ? candidateBase : key
+    const suffix: VariantKey = isPluralVariant ? (match[1] as PluralSuffix) : ''
+
     let variants = groups.get(base)
     if (!variants) {
       variants = new Map<VariantKey, LeafValue>()
@@ -145,24 +207,126 @@ function groupByPluralBase(
   return groups
 }
 
-function extractPlaceholders(variants: Map<VariantKey, LeafValue>): string[] {
+function loadNamespacePairs(namespaces: readonly string[]): NamespacePair[] {
+  return namespaces.map((ns) => {
+    const enFlat = flattenCatalog('en', ns, readCatalog('en', ns))
+    const zhFlat = flattenCatalog('zh-CN', ns, readCatalog('zh-CN', ns))
+    const pluralBases = collectPluralBases(enFlat.entries, zhFlat.entries)
+    return {
+      ns,
+      enFlat,
+      zhFlat,
+      enGroups: groupEntries(enFlat.entries, pluralBases),
+      zhGroups: groupEntries(zhFlat.entries, pluralBases),
+    }
+  })
+}
+
+function variantPairs(
+  enVariants: VariantMap,
+  zhVariants: VariantMap,
+): readonly [VariantKey, VariantKey][] {
+  const seen = new Set<string>()
+  const pairs: [VariantKey, VariantKey][] = []
+
+  const add = (enKey: VariantKey, zhKey: VariantKey) => {
+    const id = `${enKey}|${zhKey}`
+    if (seen.has(id)) return
+    seen.add(id)
+    pairs.push([enKey, zhKey])
+  }
+
+  for (const enKey of enVariants.keys()) {
+    const zhKey: VariantKey | null = zhVariants.has(enKey)
+      ? enKey
+      : zhVariants.has('other')
+        ? 'other'
+        : zhVariants.has('')
+          ? ''
+          : null
+    if (zhKey !== null) add(enKey, zhKey)
+  }
+
+  for (const zhKey of zhVariants.keys()) {
+    const enKey: VariantKey | null = enVariants.has(zhKey)
+      ? zhKey
+      : enVariants.has('other')
+        ? 'other'
+        : enVariants.has('')
+          ? ''
+          : null
+    if (enKey !== null) add(enKey, zhKey)
+  }
+
+  return pairs
+}
+
+function extractPlaceholders(value: LeafValue): string[] {
   const names = new Set<string>()
-  for (const value of variants.values()) {
-    const texts = typeof value === 'string' ? [value] : value
-    for (const text of texts) {
-      for (const match of text.matchAll(PLACEHOLDER_RE)) {
-        names.add(match[1]!)
-      }
+  const texts = typeof value === 'string' ? [value] : value
+  for (const text of texts) {
+    for (const match of text.matchAll(PLACEHOLDER_RE)) {
+      names.add(match[1]!)
     }
   }
   return [...names].sort()
 }
 
-function formatSuffixes(variants: Map<VariantKey, LeafValue>): string {
-  return `[${[...variants.keys()]
-    .map((s) => (s === '' ? 'plain' : `_${s}`))
-    .sort()
-    .join(', ')}]`
+function extractTransTags(
+  value: LeafValue,
+  strictUnpairedOpen: boolean,
+): { readonly signature: string; readonly unbalanced: string[] } {
+  const counts = new Map<string, number>()
+  const unbalanced: string[] = []
+  const texts = typeof value === 'string' ? [value] : value
+
+  for (const text of texts) {
+    for (const match of text.matchAll(SELF_CLOSING_TAG_RE)) {
+      const token = `<${match[1]!}/>`
+      counts.set(token, (counts.get(token) ?? 0) + 1)
+    }
+
+    const openCounts = new Map<string, number>()
+    const closeCounts = new Map<string, number>()
+    for (const match of text.matchAll(OPEN_TAG_RE)) {
+      const name = match[1]!
+      openCounts.set(name, (openCounts.get(name) ?? 0) + 1)
+    }
+    for (const match of text.matchAll(CLOSE_TAG_RE)) {
+      const name = match[1]!
+      closeCounts.set(name, (closeCounts.get(name) ?? 0) + 1)
+    }
+
+    const tagNames = strictUnpairedOpen
+      ? new Set([...openCounts.keys(), ...closeCounts.keys()])
+      : new Set(closeCounts.keys())
+
+    for (const name of tagNames) {
+      const opens = openCounts.get(name) ?? 0
+      const closes = closeCounts.get(name) ?? 0
+      if (opens > 0) counts.set(`<${name}>`, (counts.get(`<${name}>`) ?? 0) + opens)
+      if (closes > 0) counts.set(`</${name}>`, (counts.get(`</${name}>`) ?? 0) + closes)
+      if (opens !== closes) unbalanced.push(`${name} (open=${opens}, close=${closes})`)
+    }
+  }
+
+  const signature = [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([token, count]) => (count === 1 ? token : `${token}x${count}`))
+    .join(', ')
+  return { signature, unbalanced }
+}
+
+function formatVariant(suffix: VariantKey): string {
+  return suffix === '' ? 'plain' : `_${suffix}`
+}
+
+function formatSuffixes(variants: VariantMap): string {
+  return `[${[...variants.keys()].map(formatVariant).sort().join(', ')}]`
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
@@ -180,19 +344,22 @@ function createTestI18n(locale: 'en' | 'zh-CN', namespaces: readonly string[]): 
 
 describe('locale catalogs (en vs zh-CN)', () => {
   const namespaces = listNamespaces('en')
+  const pairs = loadNamespacePairs(namespaces)
 
   it('ships the same namespace files for en and zh-CN', () => {
     expect(namespaces.length).toBeGreaterThan(0)
     expect(listNamespaces('zh-CN')).toEqual(namespaces)
   })
 
+  it('contains no empty objects or invalid leaf values', () => {
+    const issues = pairs.flatMap((pair) => [...pair.enFlat.issues, ...pair.zhFlat.issues])
+    expect(issues).toEqual([])
+  })
+
   it('matches normalized key sets across every namespace', () => {
     const issues: string[] = []
 
-    for (const ns of namespaces) {
-      const enGroups = groupByPluralBase(flattenCatalog(readCatalog('en', ns)))
-      const zhGroups = groupByPluralBase(flattenCatalog(readCatalog('zh-CN', ns)))
-
+    for (const { ns, enGroups, zhGroups } of pairs) {
       for (const base of enGroups.keys()) {
         if (!zhGroups.has(base)) issues.push(`${ns}:${base} (missing in zh-CN)`)
       }
@@ -207,10 +374,7 @@ describe('locale catalogs (en vs zh-CN)', () => {
   it('uses matching i18next plural forms in en and zh-CN', () => {
     const issues: string[] = []
 
-    for (const ns of namespaces) {
-      const enGroups = groupByPluralBase(flattenCatalog(readCatalog('en', ns)))
-      const zhGroups = groupByPluralBase(flattenCatalog(readCatalog('zh-CN', ns)))
-
+    for (const { ns, enGroups, zhGroups } of pairs) {
       for (const [base, enVariants] of enGroups) {
         const zhVariants = zhGroups.get(base)
         if (!zhVariants) continue
@@ -229,6 +393,9 @@ describe('locale catalogs (en vs zh-CN)', () => {
 
         // Under i18next v4, Intl.PluralRules('en') resolves to one/other and
         // Intl.PluralRules('zh-CN') resolves to other.
+        if (enVariants.has('other') && !enVariants.has('one')) {
+          issues.push(`${ns}:${base} (en missing _one: ${formatSuffixes(enVariants)})`)
+        }
         if (enVariants.has('one') && !enVariants.has('other') && !enVariants.has('')) {
           issues.push(`${ns}:${base} (en missing _other fallback: ${formatSuffixes(enVariants)})`)
         }
@@ -237,9 +404,19 @@ describe('locale catalogs (en vs zh-CN)', () => {
             `${ns}:${base} (zh-CN missing _other: en=${formatSuffixes(enVariants)}, zh-CN=${formatSuffixes(zhVariants)})`,
           )
         }
+        if (zhIsPlural && !zhVariants.has('other') && !zhVariants.has('')) {
+          issues.push(
+            `${ns}:${base} (zh-CN missing _other or plain fallback: en=${formatSuffixes(enVariants)}, zh-CN=${formatSuffixes(zhVariants)})`,
+          )
+        }
         if (enVariants.has('zero') && !zhVariants.has('zero')) {
           issues.push(
             `${ns}:${base} (zh-CN missing _zero: en=${formatSuffixes(enVariants)}, zh-CN=${formatSuffixes(zhVariants)})`,
+          )
+        }
+        if (zhVariants.has('zero') && !enVariants.has('zero')) {
+          issues.push(
+            `${ns}:${base} (en missing _zero: en=${formatSuffixes(enVariants)}, zh-CN=${formatSuffixes(zhVariants)})`,
           )
         }
       }
@@ -248,51 +425,115 @@ describe('locale catalogs (en vs zh-CN)', () => {
     expect(issues).toEqual([])
   })
 
-  it('uses the same interpolation placeholders in en and zh-CN', () => {
+  it('matches leaf value types and string array lengths across en and zh-CN', () => {
+    const issues: string[] = []
+
+    for (const { ns, enGroups, zhGroups } of pairs) {
+      for (const [base, enVariants] of enGroups) {
+        const zhVariants = zhGroups.get(base)
+        if (!zhVariants) continue
+
+        for (const [enKey, zhKey] of variantPairs(enVariants, zhVariants)) {
+          const enVal = enVariants.get(enKey)!
+          const zhVal = zhVariants.get(zhKey)!
+          const enIsArr = Array.isArray(enVal)
+          const zhIsArr = Array.isArray(zhVal)
+          const label = `${ns}:${base} (${formatVariant(enKey)} vs ${formatVariant(zhKey)})`
+
+          if (enIsArr !== zhIsArr) {
+            issues.push(
+              `${label} (type mismatch: en=${enIsArr ? 'string[]' : 'string'}, zh-CN=${zhIsArr ? 'string[]' : 'string'})`,
+            )
+          } else if (enIsArr && zhIsArr && enVal.length !== zhVal.length) {
+            issues.push(
+              `${label} (array length mismatch: en=${enVal.length}, zh-CN=${zhVal.length})`,
+            )
+          }
+        }
+      }
+    }
+
+    expect(issues).toEqual([])
+  })
+
+  it('uses the same interpolation placeholders per variant in en and zh-CN', () => {
     const issues: string[] = []
     const matchedAllowlist = new Set<string>()
 
-    for (const ns of namespaces) {
-      const enGroups = groupByPluralBase(flattenCatalog(readCatalog('en', ns)))
-      const zhGroups = groupByPluralBase(flattenCatalog(readCatalog('zh-CN', ns)))
-
+    for (const { ns, enGroups, zhGroups } of pairs) {
       for (const [base, enVariants] of enGroups) {
         const zhVariants = zhGroups.get(base)
         if (!zhVariants) continue
 
         const fullKey = `${ns}:${base}`
-        const enPlaceholders = extractPlaceholders(enVariants)
-        const zhPlaceholders = extractPlaceholders(zhVariants)
-        const same =
-          enPlaceholders.length === zhPlaceholders.length &&
-          enPlaceholders.every((name, index) => name === zhPlaceholders[index])
-
         const allowed = PLACEHOLDER_MISMATCH_ALLOWLIST[fullKey]
-        if (same) {
+
+        for (const [enKey, zhKey] of variantPairs(enVariants, zhVariants)) {
+          const rawEn = extractPlaceholders(enVariants.get(enKey)!)
+          const zhPh = extractPlaceholders(zhVariants.get(zhKey)!)
+          // English singular `_one` often writes "1 ..." or "a ..." instead of `{{count}}`.
+          const enWithImplicitCount =
+            enKey === 'one' && !rawEn.includes('count') && zhPh.includes('count')
+              ? [...rawEn, 'count'].sort()
+              : null
+
+          if (sameList(rawEn, zhPh) || (enWithImplicitCount && sameList(enWithImplicitCount, zhPh)))
+            continue
+
           if (allowed) {
-            issues.push(`${fullKey} (stale allowlist entry: placeholders now match)`)
+            const allowedEn = [...allowed.en].sort()
+            const allowedZh = [...allowed.zhCN].sort()
+            if (
+              sameList(zhPh, allowedZh) &&
+              (sameList(rawEn, allowedEn) ||
+                (enWithImplicitCount !== null && sameList(enWithImplicitCount, allowedEn)))
+            ) {
+              matchedAllowlist.add(fullKey)
+              continue
+            }
           }
-          continue
-        }
 
-        if (
-          allowed &&
-          JSON.stringify(enPlaceholders) === JSON.stringify([...allowed.en].sort()) &&
-          JSON.stringify(zhPlaceholders) === JSON.stringify([...allowed.zhCN].sort())
-        ) {
-          matchedAllowlist.add(fullKey)
-          continue
+          issues.push(
+            `${fullKey} (${formatVariant(enKey)} vs ${formatVariant(zhKey)}: en=[${rawEn.join(', ')}], zh-CN=[${zhPh.join(', ')}])`,
+          )
         }
-
-        issues.push(
-          `${fullKey} (en=[${enPlaceholders.join(', ')}], zh-CN=[${zhPlaceholders.join(', ')}])`,
-        )
       }
     }
 
     for (const key of Object.keys(PLACEHOLDER_MISMATCH_ALLOWLIST)) {
       if (!matchedAllowlist.has(key)) {
-        issues.push(`${key} (unused allowlist entry)`)
+        issues.push(`${key} (stale or unused allowlist entry)`)
+      }
+    }
+
+    expect(issues).toEqual([])
+  })
+
+  it('uses the same Trans inline tags in en and zh-CN', () => {
+    const issues: string[] = []
+
+    for (const { ns, enGroups, zhGroups } of pairs) {
+      for (const [base, enVariants] of enGroups) {
+        const zhVariants = zhGroups.get(base)
+        if (!zhVariants) continue
+
+        for (const [enKey, zhKey] of variantPairs(enVariants, zhVariants)) {
+          const label = `${ns}:${base} (${formatVariant(enKey)} vs ${formatVariant(zhKey)})`
+          const enTags = extractTransTags(enVariants.get(enKey)!, false)
+          const zhTags = extractTransTags(zhVariants.get(zhKey)!, true)
+
+          if (enTags.unbalanced.length > 0) {
+            issues.push(`${label} (unbalanced en tags: ${enTags.unbalanced.join(', ')})`)
+          }
+          if (zhTags.unbalanced.length > 0) {
+            issues.push(`${label} (unbalanced zh-CN tags: ${zhTags.unbalanced.join(', ')})`)
+          }
+          if (enTags.signature !== zhTags.signature) {
+            issues.push(
+              `${label} (tag mismatch: en=[${enTags.signature}], zh-CN=[${zhTags.signature}])`,
+            )
+          }
+        }
       }
     }
 

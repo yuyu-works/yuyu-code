@@ -1,5 +1,6 @@
 {
   "actions": {
+    "back": "返回",
     "cancel": "取消",
     "clear": "清除",
     "close": "关闭",
@@ -49,7 +50,8 @@
     "viewCrashedTitle": "当前页面出现了异常",
     "viewCrashedBody": "渲染此页面时发生错误，你可以点击重试，或切换到其他页面。",
     "reloadWindow": "重新加载窗口",
-    "newSession": "新建会话"
+    "newSession": "新建会话",
+    "unexpected": "意外错误"
   },
   "planReset": {
     "in": "{{time}}后重置",

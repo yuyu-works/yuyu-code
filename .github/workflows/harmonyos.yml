@@ -18,6 +18,8 @@ on:
       - tools/yuyu/bot-figures/text.mjs
       - src/shared/locales/en/yuyu.json
       - src/shared/locales/zh-CN/yuyu.json
+      - src/shared/locales/en/bots.json
+      - src/shared/locales/zh-CN/bots.json
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs
@@ -36,6 +38,8 @@ on:
       - tools/yuyu/bot-figures/text.mjs
       - src/shared/locales/en/yuyu.json
       - src/shared/locales/zh-CN/yuyu.json
+      - src/shared/locales/en/bots.json
+      - src/shared/locales/zh-CN/bots.json
       - tools/yuyu/check-leaks.mjs
       - tools/yuyu/leak-allowlist.mjs
       - tools/yuyu/rename/harmonyos.mjs

@@ -400,14 +400,30 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   await reader2Ready
   await new Promise((resolve) => setImmediate(resolve))
 
-  const startedAt = Date.now()
-  await store2.close()
-  const elapsedMs = Date.now() - startedAt
-  expect(closeReceived).toEqual(['reader', 'writer'])
-  expect(bothTerminated).toHaveLength(2)
-  expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
-  expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
-  expect(elapsedMs).toBeLessThan(320)
+  let closed = false
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const closing2 = store2.close().then(() => {
+      closed = true
+    })
+    expect(closeReceived).toEqual(['reader', 'writer'])
+    // Neither worker should time out before the single closeTimeoutMs window elapses.
+    await vi.advanceTimersByTimeAsync(179)
+    expect(closed).toBe(false)
+    expect(bothTerminated).toEqual([])
+    // Reaching closeTimeoutMs once must time out and terminate both hung workers together.
+    await vi.advanceTimersByTimeAsync(1)
+    expect(closed).toBe(true)
+    await closing2
+    expect(bothTerminated).toHaveLength(2)
+    expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
+    expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
+  } finally {
+    if (!closed) {
+      await vi.advanceTimersByTimeAsync(1_000).catch(() => {})
+    }
+    vi.useRealTimers()
+  }
 })
 
 describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
