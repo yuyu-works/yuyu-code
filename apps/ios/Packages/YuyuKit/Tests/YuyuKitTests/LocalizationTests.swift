@@ -178,6 +178,17 @@ import Testing
       description: "Asks before it changes a file or runs a command")
     let keepPlanning = PendingPermission.Option(
       id: "reject", name: "Keep planning", kind: .rejectOnce, note: true)
+    let keepPlanningAcp = PendingPermission.Option(
+      id: "keep_planning", name: "Keep planning", kind: .rejectOnce, note: true)
+    let piPlanAuto = PendingPermission.Option(
+      id: "exit-plan-auto", name: "Auto", kind: .allowAlways,
+      description: "Allow routine edits and safe commands; ask before risky or destructive actions")
+    let ompPlanDefault = PendingPermission.Option(
+      id: "exit-plan-default", name: "Default", kind: .allowOnce,
+      description: "Ask before shell commands and destructive file actions")
+    let agyPlanAuto = PendingPermission.Option(
+      id: "exit-plan-auto", name: "Auto", kind: .allowOnce,
+      description: "Agent runs approved steps automatically")
     let dynamicRule = PendingPermission.Option(
       id: "accept_execpolicy_amendment", name: "Always allow `git status`", kind: .allowAlways,
       description: "Custom host description")
@@ -197,13 +208,33 @@ import Testing
       #expect(PermissionOptionCopy.title(optionId: kettuAllowBotMcpOptionId) == "对此 Bot 始终允许")
       #expect(PermissionOptionCopy.title(optionId: kettuAllowSessionOptionId) == "本会话始终允许")
 
+      #expect(PermissionOptionCopy.isClaudeAgent(agentId: "claude-code", agentName: "Claude Code"))
+      #expect(PermissionOptionCopy.isClaudeAgent(agentId: "claude-code~work", agentName: "Work"))
+      #expect(PermissionOptionCopy.isClaudeAgent(agentId: nil, agentName: "Claude Code"))
+      #expect(!PermissionOptionCopy.isClaudeAgent(agentId: "pi", agentName: "Pi"))
+      #expect(!PermissionOptionCopy.isClaudeAgent(agentId: "antigravity", agentName: "Antigravity"))
+      #expect(!PermissionOptionCopy.isClaudeAgent(agentId: "omp", agentName: "OMP"))
+
       #expect(PermissionOptionCopy.title(for: planAuto) == "自动")
-      #expect(PermissionOptionCopy.description(for: planAuto) == "由 Claude 决定是否授权")
+      #expect(PermissionOptionCopy.description(for: planAuto, isClaude: true) == "由 Claude 决定是否授权")
+      #expect(PermissionOptionCopy.description(for: planAuto, isClaude: false) == "由 Claude 决定是否授权")
+      #expect(
+        PermissionOptionCopy.description(for: piPlanAuto, isClaude: false)
+          == "Allow routine edits and safe commands; ask before risky or destructive actions")
+      #expect(
+        PermissionOptionCopy.description(for: ompPlanDefault, isClaude: false)
+          == "Ask before shell commands and destructive file actions")
+      #expect(
+        PermissionOptionCopy.description(for: agyPlanAuto, isClaude: false)
+          == "Agent runs approved steps automatically")
+      #expect(PermissionOptionCopy.description(optionId: "exit-plan-auto", isClaude: false) == nil)
       #expect(PermissionOptionCopy.title(for: planAccept) == "接受编辑")
-      #expect(PermissionOptionCopy.description(for: planAccept) == "可直接修改文件；运行命令前仍会询问")
+      #expect(PermissionOptionCopy.description(for: planAccept, isClaude: true) == "可直接修改文件；运行命令前仍会询问")
       #expect(PermissionOptionCopy.title(for: planDefault) == "编辑前询问")
-      #expect(PermissionOptionCopy.description(for: planDefault) == "修改文件、运行命令前先询问")
+      #expect(PermissionOptionCopy.description(for: planDefault, isClaude: true) == "修改文件、运行命令前先询问")
       #expect(PermissionOptionCopy.title(for: keepPlanning) == "继续规划")
+      #expect(PermissionOptionCopy.title(for: keepPlanningAcp) == "继续规划")
+      #expect(PermissionOptionCopy.title(optionId: "keep_planning") == "继续规划")
 
       #expect(PermissionOptionCopy.title(for: dynamicRule) == "Always allow `git status`")
       #expect(PermissionOptionCopy.description(for: dynamicRule) == "Custom host description")
@@ -229,8 +260,12 @@ import Testing
       #expect(PermissionOptionCopy.title(for: cancel, hasMultipleRejects: true) == "Deny, and say what to do instead")
       #expect(PermissionOptionCopy.title(for: dismiss, hasMultipleRejects: true) == "Dismiss without answering")
       #expect(PermissionOptionCopy.title(for: planAuto) == "Auto")
-      #expect(PermissionOptionCopy.description(for: planAuto) == "Claude handles permission decisions")
+      #expect(PermissionOptionCopy.description(for: planAuto, isClaude: true) == "Claude handles permission decisions")
+      #expect(
+        PermissionOptionCopy.description(for: piPlanAuto, isClaude: false)
+          == "Allow routine edits and safe commands; ask before risky or destructive actions")
       #expect(PermissionOptionCopy.title(for: keepPlanning) == "Keep planning")
+      #expect(PermissionOptionCopy.title(for: keepPlanningAcp) == "Keep planning")
       #expect(PermissionOptionCopy.title(for: dynamicRule) == "Always allow `git status`")
     }
   }

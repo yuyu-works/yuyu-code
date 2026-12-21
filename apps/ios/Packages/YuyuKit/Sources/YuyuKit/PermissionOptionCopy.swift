@@ -31,7 +31,7 @@ public enum PermissionOptionCopy {
       return t("Deny, and say what to do instead")
     case "dismiss":
       return t("Dismiss without answering")
-    case "reject" where note:
+    case "reject" where note, "keep_planning":
       return t("Keep planning")
     case "reject", "reject-once":
       return t("Deny")
@@ -83,9 +83,17 @@ public enum PermissionOptionCopy {
     }
   }
 
-  /// Returns the localized description for a fixed plan option ID, or `nil` for unknown IDs.
-  public static func description(optionId: String?) -> String? {
-    guard let optionId else { return nil }
+  /// True when the session belongs to Claude Code (matching either the agent id or display name).
+  public static func isClaudeAgent(agentId: String? = nil, agentName: String? = nil) -> Bool {
+    if let agentId, agentId.lowercased().hasPrefix("claude") { return true }
+    if let agentName, agentName.lowercased().contains("claude") { return true }
+    return false
+  }
+
+  /// Returns the localized description for a fixed Claude Code plan option ID, or `nil` for
+  /// non-Claude agents and unknown IDs so callers preserve the agent's own policy description.
+  public static func description(optionId: String?, isClaude: Bool = false) -> String? {
+    guard let optionId, isClaude else { return nil }
     switch optionId {
     case "exit-plan-auto":
       return t("Claude handles permission decisions")
@@ -98,8 +106,25 @@ public enum PermissionOptionCopy {
     }
   }
 
-  /// Localized description for an option, falling back to `option.description` for unknown IDs.
-  public static func description(for option: PendingPermission.Option) -> String? {
-    description(optionId: option.id) ?? option.description
+  /// Localized description for an option, falling back to `option.description` for non-Claude
+  /// agents and unknown IDs. Also matches Claude's exact English descriptions when a custom
+  /// Claude account name does not carry "Claude" in its display name.
+  public static func description(
+    for option: PendingPermission.Option,
+    isClaude: Bool = false
+  ) -> String? {
+    if let localized = description(optionId: option.id, isClaude: isClaude) {
+      return localized
+    }
+    switch (option.id, option.description) {
+    case ("exit-plan-auto", "Claude handles permission decisions"):
+      return t("Claude handles permission decisions")
+    case ("exit-plan-accept-edits", "Edits files freely; still asks before commands"):
+      return t("Edits files freely; still asks before commands")
+    case ("exit-plan-default", "Asks before it changes a file or runs a command"):
+      return t("Asks before it changes a file or runs a command")
+    default:
+      return option.description
+    }
   }
 }

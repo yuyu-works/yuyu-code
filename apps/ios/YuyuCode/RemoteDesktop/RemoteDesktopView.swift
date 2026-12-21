@@ -797,7 +797,7 @@ struct RemoteDesktopView: View {
     case .noActiveDisplay:
       return yuyuText("No active display is available on \(host.displayName).")
     case .unknown:
-      return notice.message
+      return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }
 

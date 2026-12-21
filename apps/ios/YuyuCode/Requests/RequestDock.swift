@@ -712,7 +712,11 @@ private struct PlanDock<Pager: View>: View {
             let name = option.map { PermissionOptionCopy.title(for: $0) } ?? ""
             return Text("\(Image(icon: PlanDock.icon(option))) \(name)")
           }
-          if let chosen, let description = PermissionOptionCopy.description(for: chosen) {
+          if let chosen,
+            let description = PermissionOptionCopy.description(
+              for: chosen,
+              isClaude: PermissionOptionCopy.isClaudeAgent(agentName: agentName))
+          {
             Text(verbatim: description).font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
               .padding(.horizontal, 6)
           }

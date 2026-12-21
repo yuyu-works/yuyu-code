@@ -506,6 +506,12 @@ struct PlanApprovalCard: View {
       .accessibilityAction(named: Text("Open the plan")) { full = true }
   }
 
+  private var isClaude: Bool {
+    PermissionOptionCopy.isClaudeAgent(
+      agentId: model.session?.agentId ?? model.agentId,
+      agentName: model.agentName)
+  }
+
   /// A mode to start building in: its radio circle, its name and one line on what it does.
   private func modeRow(_ option: PendingPermission.Option) -> some View {
     let selected = !keepsPlanning && chosen?.id == option.id
@@ -521,7 +527,7 @@ struct PlanApprovalCard: View {
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
           .layoutPriority(1)
-        if let description = PermissionOptionCopy.description(for: option) {
+        if let description = PermissionOptionCopy.description(for: option, isClaude: isClaude) {
           Text(verbatim: description).threadFont(12.5, relativeTo: .footnote).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer(minLength: 0)
