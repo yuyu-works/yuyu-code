@@ -27,6 +27,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { sshSessionStrings } from '../theme/SshSessionStrings';
 import {
   botV2Strings,
   grantLevelShort,
@@ -491,7 +492,7 @@ export struct BotAddResourceSheet {
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.palette.ink);
                           if (srv.tier === 'production') {
-                            Text('PROD')
+                            Text(sshSessionStrings(this.lang).prodBadge)
                               .fontSize(scaledFont(9.5, this.store.textSizeIndex))
                               .fontWeight(FontWeight.Bold)
                               .fontColor(this.palette.dangerStrong)

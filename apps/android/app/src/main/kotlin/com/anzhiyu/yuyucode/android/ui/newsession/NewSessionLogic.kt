@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.newsession
 
 import androidx.compose.ui.text.input.TextFieldValue
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -591,7 +592,7 @@ internal object NewSessionAgentFormat {
         val top = status.limits.maxByOrNull { it.usedPercent ?: -1.0 } ?: return null
         val pct = top.usedPercent ?: return null
         if (pct < 80.0) return null
-        val label = top.label.trim().ifEmpty { top.window }
+        val label = localizedPlanLimitLabel(top).ifBlank { top.window }
         val pctInt = pct.toInt().coerceIn(0, 100)
         return "$label $pctInt%" to (pct >= 95.0)
     }

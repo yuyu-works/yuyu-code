@@ -356,7 +356,10 @@ struct BotAvatarPickerSheet: View {
       .padding(.horizontal, 20)
       .photosPicker(isPresented: $photoPickerPresented, selection: $selectedPhotoItem, matching: .images)
 
-      Text("Photos are cropped to a square and stored on \(host?.displayName ?? "the Bot's computer").")
+      let fallbackComputer = String(
+        localized: "the Bot's computer", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+      Text("Photos are cropped to a square and stored on \(host?.displayName ?? fallbackComputer).")
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink3)
         .multilineTextAlignment(.center)

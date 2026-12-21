@@ -14,8 +14,12 @@ import type { AppStore } from '../state/AppStore';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
-import { desktopStrings, DesktopStrings } from '../theme/RemoteDesktopStrings';
-import { p2pAcrossNetworksText } from '../yuyu/YuyuDesktopText';
+import { desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
+import {
+  p2pAcrossNetworksText,
+  rdApprovalRetryText,
+  rdApprovalTimeoutText,
+} from '../yuyu/YuyuDesktopText';
 
 @Component
 export struct RemoteDesktopPage {
@@ -231,7 +235,9 @@ struct DesktopStage {
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
     if (issue === 'restricted') {
-      return this.info.failure?.relay === 'approval-timeout' ? copy.rdApprovalRetry : copy.help;
+      return this.info.failure?.relay === 'approval-timeout'
+        ? rdApprovalRetryText(this.language)
+        : copy.help;
     }
     return copy.disconnected;
   }
@@ -290,7 +296,7 @@ struct DesktopStage {
       case 'host-policy': return copy.rdHostPolicy;
       case 'unsupported': return copy.rdUpdate;
       case 'declined': return copy.rdDeclined;
-      case 'approval-timeout': return copy.rdApprovalTimeout;
+      case 'approval-timeout': return rdApprovalTimeoutText(this.language);
       case 'no-node': return copy.rdUnavailable;
       case 'node-failed': return copy.rdFailed.replace('%s', () => node);
       case 'failed': return copy.relayFailed;

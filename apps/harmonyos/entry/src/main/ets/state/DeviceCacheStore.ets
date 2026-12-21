@@ -115,6 +115,14 @@ export function linkIconCacheRoot(): string {
   return join(cacheRoot, 'link-icons');
 }
 
+export function accountAvatarCacheRoot(): string {
+  return cacheRoot.length > 0 ? join(cacheRoot, 'account-avatars') : '';
+}
+
+export function botAvatarCacheRoot(): string {
+  return cacheRoot.length > 0 ? join(cacheRoot, 'bot-avatars') : '';
+}
+
 // Measures a folder that may not exist yet.
 export function folderSize(path: string): number {
   return new HarmonyCacheFiles().size(path);

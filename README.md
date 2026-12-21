@@ -29,7 +29,7 @@ brew install --cask yuyu-works/tap/yuyu-code
 
 Installers for macOS, Windows, Linux and Android are on the [download page](https://code.anzhiyu.com/en/download/).
 
-The [HarmonyOS community preview](./apps/harmonyos/README.md) requires HarmonyOS NEXT 6.1.0 (API 23) or later. Use developer mode and sign the HAP for your own device. It is distributed outside AppGallery and does not support Remote Desktop or push notifications.
+The [HarmonyOS community preview](./apps/harmonyos/README.md) requires HarmonyOS NEXT 6.1.0 (API 23) or later. Use developer mode and sign the HAP for your own device. It is distributed outside AppGallery. Remote Desktop is included as a preview while physical-device verification continues; Huawei Push Kit and App Linking are unavailable.
 
 ## Inside the workbench
 
@@ -92,6 +92,8 @@ Create a persistent bot, choose its agent, and describe its responsibilities in 
 ## Supported agents
 
 Yuyu Code works with over 40 coding agents, including **Claude Code, Codex, OpenCode, Gemini CLI, Pi, and Cline**. Pick one when you start a session and follow its installation or sign-in requirements.
+
+To use Doubao, choose **TRAE CLI** — ByteDance’s official coding CLI, which on TRAE CN works with Doubao accounts and Doubao (Seed) models — or select **Volcengine Ark** or **Ark Coding Plan** under **Settings › Model providers** in any compatible agent.
 
 To hand off a session, let the current turn finish. Choose another agent for your next message and carry over the conversation context.
 

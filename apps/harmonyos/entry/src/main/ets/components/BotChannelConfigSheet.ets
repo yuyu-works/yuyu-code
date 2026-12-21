@@ -26,6 +26,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { botChannelDotColor, BotPluginIconTile } from './BotBadges';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct BotChannelConfigSheet {
@@ -633,7 +634,7 @@ export struct BotChannelConfigSheet {
 
               if (this.addingScope) {
                 Row({ space: 8 }) {
-                  TextInput({ placeholder: 'e.g. yuyu-works/yuyu-code', text: this.newScopeText })
+                  TextInput({ placeholder: yuyuUiCopy(this.lang).scopePlaceholder, text: this.newScopeText })
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)

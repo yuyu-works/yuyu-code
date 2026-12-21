@@ -4,7 +4,7 @@ import type { RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopQuali
 import { toolbarCommit, toolbarIsMac, toolbarKey, toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ThemePalette } from '../theme/Palette';
-import { remoteDesktopToolbarCopy, RemoteDesktopToolbarCopy } from '../theme/RemoteDesktopStrings';
+import { remoteDesktopToolbarCopy, RemoteDesktopToolbarCopy } from '../yuyu/RemoteDesktopStrings';
 import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
 

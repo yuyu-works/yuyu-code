@@ -267,9 +267,10 @@ class HostClient(
     }
 
     /** 通知主机本设备当前在前台展示的会话列表（用于清未读、保活空闲 Agent 与在线查看者）。 */
-    suspend fun show(sessionIds: List<String>) {
+    suspend fun show(sessionIds: List<String>, patchResync: Boolean = false) {
         send("sessions.show", buildJsonObject {
             put("sessionIds", JsonArray(sessionIds.map { JsonPrimitive(it) }))
+            if (patchResync) put("patchResync", true)
         })
     }
 

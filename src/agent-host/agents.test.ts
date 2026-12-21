@@ -6389,6 +6389,10 @@ describe('a harness that cannot be looked for', () => {
       expect(states.get('omp')?.state).toBe('available')
       expect(states.get('minimax')).toMatchObject({
         state: 'not-installed',
+        detailTemplate: {
+          key: 'detect_slow',
+          params: { seconds: AGENT_TIMINGS.firstDetectionMs / 1000 },
+        },
         reason: { kind: 'cannot-run' },
       })
 

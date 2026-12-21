@@ -1,4 +1,6 @@
 {
+  "routineAccessRevoked": "Full access was revoked. This run has stopped.",
+  "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
@@ -375,7 +377,13 @@
   },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
-    "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found."
+    "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
+    "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+  },
+  "harnesses": {
+    "about": {
+      "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+    }
   },
   "onboarding": {
     "findTitle": "Find your agents",

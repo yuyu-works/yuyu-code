@@ -21,6 +21,7 @@ import { sessionStrings } from '../theme/SessionStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { RequestAgentHeading, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
+import { marketHoldReasonLabel } from '../yuyu/YuyuServerCopy';
 
 // MARK: Problem Report Card
 
@@ -315,7 +316,9 @@ export struct PublishCard {
     }
     if (out.kind === 'held') {
       const base = s.publishedHeldLine.replace('{handle}', out.handle ?? '').replace('{version}', out.version ?? '');
-      return out.holdReason !== undefined && out.holdReason.length > 0 ? `${base} · ${out.holdReason}` : base;
+      return out.holdReason !== undefined && out.holdReason.length > 0
+        ? `${base} · ${marketHoldReasonLabel(out.holdReason, this.lang)}`
+        : base;
     }
     if (out.kind === 'unlisted') return s.unlistedLine.replace('{name}', this.entry.item.name);
     if (out.kind === 'deleted') return s.publishDeletedLine.replace('{name}', this.entry.item.name);

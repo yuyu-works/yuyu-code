@@ -80,9 +80,18 @@ class RemoteDesktopSessionControllerWatchdogTest {
             runCurrent()
             val state = harness.controller.uiState.value
             assertEquals(
-                RemoteDesktopSessionUiState.Phase.Failed(YuyuStrings.t("No new picture arrived. Try again.")),
+                RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
                 state.phase,
             )
+            val prevLocale = YuyuStrings.currentLocale
+            try {
+                YuyuStrings.currentLocale = "en"
+                assertEquals("No new picture arrived. Try again.", (state.phase as RemoteDesktopSessionUiState.Phase.Failed).message)
+                YuyuStrings.currentLocale = "zh-CN"
+                assertEquals("未能及时收到画面，请重试。", (state.phase as RemoteDesktopSessionUiState.Phase.Failed).message)
+            } finally {
+                YuyuStrings.currentLocale = prevLocale
+            }
             assertNull(state.viewerId)
             assertTrue(port.isClosed)
         }
@@ -256,6 +265,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
                 RemoteDesktopSessionUiState.Phase.Failed("Capture pipeline crashed"),
                 harness.controller.uiState.value.phase,
             )
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
 
             advanceTimeBy(20_000L)
             runCurrent()
@@ -263,6 +273,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
                 RemoteDesktopSessionUiState.Phase.Failed("Capture pipeline crashed"),
                 harness.controller.uiState.value.phase,
             )
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
         }
     }
 
@@ -315,6 +326,108 @@ class RemoteDesktopSessionControllerWatchdogTest {
             assertEquals(2, harness.openedParams.size)
             assertTrue(harness.openedParams[1].bypassP2pBackoff)
             assertFalse(harness.controller.uiState.value.phase is RemoteDesktopSessionUiState.Phase.Failed)
+        }
+    }
+
+    @Test
+    fun `cancels first-frame watchdog on lifecycle pause and restarts fresh window on resume`() = runTest {
+        withBinaryHarness { harness ->
+            harness.controller.start()
+            runCurrent()
+
+            val port = harness.ports.single()
+            port.emit(
+                RemoteDesktopBinaryInbound.PhaseChanged(
+                    phase = RemoteDesktopBinaryInbound.Phase.LIVE,
+                    routeKind = RemoteDesktopRouteKind.LAN_DIRECT,
+                ),
+            )
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
+            assertTrue(harness.controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(500L)
+            runCurrent()
+            harness.controller.setLifecyclePaused(true)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, harness.controller.uiState.value.phase)
+            assertFalse(harness.controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(20_000L)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, harness.controller.uiState.value.phase)
+            assertFalse(port.isClosed)
+            assertEquals(0, port.sent.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe })
+
+            // Resuming before any frame renders starts a fresh 15s watchdog window.
+            harness.controller.setLifecyclePaused(false)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
+            assertTrue(harness.controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(14_999L)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, harness.controller.uiState.value.phase)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(
+                RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout),
+                harness.controller.uiState.value.phase,
+            )
+        }
+    }
+
+    @Test
+    fun `cancels legacy RPC first-frame watchdog on lifecycle pause and restarts on resume`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val hostKey = NoiseKeyPair.generate()
+        val channel = FakeLegacyChannel(viewerId = "v-legacy-pause")
+        val host = HostModel(
+            knownHost = KnownHost(
+                name = "Studio",
+                publicKey = hostKey.publicKey,
+                addresses = listOf(DirectAddress("203.0.113.7", 47821)),
+            ),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = dispatcher,
+        )
+        val controller = RemoteDesktopSessionController(
+            host = host,
+            scope = this,
+            onRemoteCursorUpdate = {},
+            onToast = {},
+            confirmRdRelay = { false },
+            mainExecutor = { it() },
+            elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
+            elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
+        )
+        try {
+            controller.start()
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase)
+            assertTrue(controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(500L)
+            runCurrent()
+            controller.setLifecyclePaused(true)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, controller.uiState.value.phase)
+            assertFalse(controller.isFirstFrameWatchdogActive)
+
+            advanceTimeBy(20_000L)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Paused, controller.uiState.value.phase)
+
+            controller.setLifecyclePaused(false)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, controller.uiState.value.phase)
+            assertTrue(controller.isFirstFrameWatchdogActive)
+        } finally {
+            controller.closeAndRelease()
+            host.stop()
         }
     }
 

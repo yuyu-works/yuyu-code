@@ -1,8 +1,8 @@
 import AVFoundation
-import YuyuKit
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 
 /// The pictures and files that go with a draft, each added on the host as it is picked: a
 /// session's composer holds one, and New session one for the host it starts on.
@@ -18,12 +18,21 @@ final class DraftAttachments {
   @ObservationIgnored var changed: (() -> Void)?
   /// The tiles put back from a saved draft that the host has not said it still holds.
   @ObservationIgnored private var unconfirmed: Set<UUID> = []
+  /// Scaled preview bytes retained only while an image is uploading on an active screen.
+  @ObservationIgnored private let previewMemory = DraftAttachmentPreviewMemory()
+  /// Bumped when `previewMemory` changes so SwiftUI re-evaluates tile preview sources.
+  private var previewRevision = 0
   /// A draft this device keeps on disk, whose attachments the host keeps for it when this goes.
   private let kept: Bool
 
   init(host: HostModel, kept: Bool = false) {
     self.host = host
     self.kept = kept
+    previewMemory.setOnChange { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.previewRevision &+= 1
+      }
+    }
   }
 
   isolated deinit {
@@ -59,8 +68,32 @@ final class DraftAttachments {
 
   /// Empties the draft once its message went, which holds the host's records now.
   func sent() {
+    previewMemory.didSendAll()
     items = []
     surfaces = []
+  }
+
+  /// Scaled in-memory preview bytes currently retained for an in-flight upload.
+  func previewData(for id: UUID) -> Data? {
+    _ = previewRevision
+    return previewMemory.data(for: id)
+  }
+
+  /// Whether scaled in-memory preview bytes are currently retained for `id`.
+  func hasPreviewData(for id: UUID) -> Bool {
+    _ = previewRevision
+    return previewMemory.hasBytes(for: id)
+  }
+
+  /// Re-enables local preview retention while the owning session is shown.
+  func didEnterSession() {
+    previewMemory.didEnterSession()
+  }
+
+  /// Releases in-memory preview bytes when leaving the owning session.
+  func didLeaveSession() {
+    previewMemory.didLeaveSession()
+    previewRevision &+= 1
   }
 
   /// What a message took out of the draft, to put back if it does not go.
@@ -128,6 +161,7 @@ final class DraftAttachments {
     )
     let takenSurfaces = surfaces
     if !takenItems.isEmpty {
+      previewMemory.didTakeForHeldQueue(takenItems.map(\.id))
       items = keptItems
     }
     if !takenSurfaces.isEmpty {
@@ -207,6 +241,7 @@ final class DraftAttachments {
         for id in droppedUnsent { try? await client.removeAttachment(id) }
       }
     }
+    previewMemory.retainOnly(Set(mergedAttachments.items.map(\.id)))
     items = mergedAttachments.items
 
     surfaces = Rewind.reconcilePutBackSurfaces(
@@ -233,6 +268,7 @@ final class DraftAttachments {
   /// Puts back what a saved draft held, each attachment as the host held it then, until
   /// `confirmRestored` asks whether it still does.
   func restore(_ draft: SessionDraft) {
+    previewMemory.didSendAll()
     let tiles = draft.items.map(DraftAttachment.init(saved:))
     unconfirmed = Set(tiles.map(\.id))
     items = tiles
@@ -282,12 +318,7 @@ final class DraftAttachments {
     let tile = DraftAttachment(name: name, kind: .image)
     items.append(tile)
     Task {
-      do {
-        let data = try await load()
-        await addImage(tile.id, data, name: name)
-      } catch {
-        fail(tile.id, error)
-      }
+      await addImage(tile.id, name: name, load: load)
     }
   }
 
@@ -445,6 +476,7 @@ final class DraftAttachments {
   }
 
   func remove(_ id: UUID) {
+    previewMemory.didRemove(id)
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
     let removed = items.remove(at: index)
     // The host keeps a record until it is sent or removed.
@@ -489,9 +521,9 @@ final class DraftAttachments {
     video: Bool,
     cleanupDirectory: URL?
   ) async {
-    do {
-      if picture {
-        let data = try await Task.detached(priority: .userInitiated) {
+    if picture {
+      await addImage(tileId, name: name) {
+        try await Task.detached(priority: .userInitiated) {
           defer {
             if let cleanupDirectory {
               try? FileManager.default.removeItem(at: cleanupDirectory)
@@ -501,9 +533,10 @@ final class DraftAttachments {
           defer { if scoped { url.stopAccessingSecurityScopedResource() } }
           return try Data(contentsOf: url)
         }.value
-        return await addImage(tileId, data, name: name)
       }
-
+      return
+    }
+    do {
       let loaded = try await Task.detached(priority: .userInitiated) {
         defer {
           if let cleanupDirectory {
@@ -545,21 +578,42 @@ final class DraftAttachments {
     return UIImage(cgImage: frame)
   }
 
-  /// Scaled and thumbnailed as the desktop does, then uploaded.
-  private func addImage(_ id: UUID, _ data: Data, name: String) async {
-    do {
-      let prepared = try await Task.detached(priority: .userInitiated) { try AttachmentImage.prepare(data) }.value
-      update(id) { $0.thumb = DraftAttachment.image(dataURL: prepared.thumb) }
-      guard let host else { return }
-      let record = try await host.client.addAttachment(
-        bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
-      added(id, record)
-    } catch {
-      fail(id, error)
-    }
+  private nonisolated struct HostGone: Error {}
+
+  /// Scaled and thumbnailed as the desktop does, then uploaded; retains only scaled bytes in
+  /// `previewMemory` while uploading and drops them once upload completes, fails, or aborts.
+  private func addImage(_ id: UUID, name: String, load: @escaping @Sendable () async throws -> Data) async {
+    await DraftAttachmentImagePipeline.run(
+      id: id,
+      memory: previewMemory,
+      load: load,
+      canContinue: { [weak self] in
+        guard let self else { return false }
+        return self.host != nil && self.items.contains(where: { $0.id == id })
+      },
+      onPrepared: { [weak self] prepared in
+        self?.update(id) {
+          $0.thumb = DraftAttachment.image(dataURL: prepared.thumb)
+          $0.thumbDataURL = prepared.thumb
+        }
+      },
+      upload: { [weak self] prepared in
+        guard let host = self?.host else { throw HostGone() }
+        return try await host.client.addAttachment(
+          bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
+      },
+      onUploaded: { [weak self] record in
+        self?.added(id, record)
+      },
+      onFailed: { [weak self] error in
+        guard !(error is HostGone) else { return }
+        self?.fail(id, error)
+      }
+    )
   }
 
   private func added(_ id: UUID, _ record: Attachment) {
+    previewMemory.didUpload(id)
     // Removed while it was being added: the host's record goes too.
     guard items.contains(where: { $0.id == id }) else {
       if let client = host?.client { Task { try? await client.removeAttachment(record.id) } }
@@ -573,7 +627,10 @@ final class DraftAttachments {
   }
 
   private func fail(_ id: UUID, message: String) {
-    update(id) { $0.status = .failed(message) }
+    previewMemory.didFail(id)
+    update(id) {
+      $0.status = .failed(message)
+    }
   }
 
   private func update(_ id: UUID, _ change: (inout DraftAttachment) -> Void) {
@@ -616,6 +673,8 @@ struct DraftAttachment: Identifiable {
   var name: String
   var kind: Kind
   var thumb: UIImage?
+  /// Thumbnail data URL kept for restored drafts or fallback preview.
+  var thumbDataURL: String?
   var status = Status.adding
   /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
   var mention: String?
@@ -640,6 +699,7 @@ struct DraftAttachment: Identifiable {
   init(record: Attachment) {
     self.init(name: record.name, kind: Kind(record.type, name: record.name, mimeType: record.mimeType))
     thumb = Self.image(dataURL: record.thumb)
+    thumbDataURL = record.thumb
     status = .ready(record)
   }
 
@@ -655,9 +715,7 @@ struct DraftAttachment: Identifiable {
 
   /// A thumbnail's data URL as a picture.
   static func image(dataURL: String?) -> UIImage? {
-    guard let dataURL, let comma = dataURL.firstIndex(of: ","),
-      let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
-    else { return nil }
+    guard let data = DraftAttachmentPreview.decodeDataURL(dataURL) else { return nil }
     return UIImage(data: data)
   }
 

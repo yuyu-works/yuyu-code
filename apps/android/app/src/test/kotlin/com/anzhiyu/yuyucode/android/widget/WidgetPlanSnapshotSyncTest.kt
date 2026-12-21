@@ -200,6 +200,33 @@ class WidgetPlanSnapshotSyncTest {
     }
 
     @Test
+    fun `cold start force plan refresh triggers widget update without overwriting cached plan snapshot`(
+        @TempDir tempDir: Path,
+    ) = runTest {
+        val file = File(tempDir.toFile(), "widget_plan_snapshot.json")
+        val initial = WidgetPlanSnapshot(
+            updatedAt = "2026-12-20T00:00:00Z",
+            accounts = listOf(sampleAccount(hostId = "host-a")),
+            displayMode = PlanLimitDisplayMode.USED.rawValue,
+        )
+        WidgetSnapshotStore.writePlanFile(file, initial)
+
+        var refreshCount = 0
+        val saved = WidgetSnapshotStore.reconcileAndSavePlanToFile(
+            file = file,
+            visibleHostsInitialized = false,
+            hosts = emptyList(),
+            displayMode = PlanLimitDisplayMode.LEFT.rawValue,
+            forcePlanWidgetRefresh = true,
+            onRefreshWidgets = { refreshCount += 1 },
+        )
+
+        assertNull(saved)
+        assertEquals(1, refreshCount)
+        assertEquals(initial, WidgetSnapshotStore.readPlanFile(file))
+    }
+
+    @Test
     fun `transient offline or loading host preserves cached accounts while propagating display mode`(
         @TempDir tempDir: Path,
     ) = runTest {

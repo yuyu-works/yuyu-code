@@ -346,11 +346,80 @@ internal fun HelpSettingsSubScreen(
 // 子页 9：WhatsNew（当前版本原生 Android 端核心更新亮点清单）
 // ============================================================================
 
-private data class WhatsNewHighlight(
+internal data class WhatsNewHighlight(
     val icon: YuyuIcon,
     val title: String,
     val detail: String,
 )
+
+private data class WhatsNewHighlightSpec(
+    val icon: YuyuIcon,
+    val titleEn: String,
+    val titleZh: String,
+    val detailEn: String,
+    val detailZh: String,
+)
+
+private val WHATS_NEW_SPECS = listOf(
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.ShieldCheck,
+        titleEn = "End-to-end Noise encryption",
+        titleZh = "端到端 Noise 加密通道",
+        detailEn = "Noise_IKpsk1 transport backed by AndroidKeyStore keys, switching smoothly across direct LAN, multi-region Yuyu Code relays, and self-hosted relays.",
+        detailZh = "基于 Noise_IKpsk1 协议与 AndroidKeyStore 硬件密钥库，自动在局域网直连、多区域鱼鱼 Code 中继与自建中继间无感切换。",
+    ),
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.Sliders,
+        titleEn = "Desktop-grade Model Picker & context breakdown",
+        titleZh = "桌面同款 Model Picker 与上下文环",
+        detailEn = "Switch agents, models, reasoning effort, and permission modes on the fly with live context pie charts.",
+        detailZh = "随时切换各电脑上的智能体、模型、推理强度与权限模式，实时查看上下文占用饼图与分项拆解。",
+    ),
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.CheckCircle,
+        titleEn = "15 interactive request cards",
+        titleZh = "15 种交互式请求卡片",
+        detailEn = "Approve commands, inspect file diffs, answer questions, review plans, and respond to workflow prompts right from Home or the session dock.",
+        detailZh = "覆盖命令审批、文件改动 Diff、提问表单、计划审阅、Workflow 建议与终端/标签页授权，首页与会话底部均可直接回答。",
+    ),
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.Artifacts,
+        titleEn = "Artifacts, Routines, Usage, Hosts & Marketplace",
+        titleZh = "产物 · 定时任务 · 用量 · 电脑 · 应用市场",
+        detailEn = "Full native management with offline Mermaid/KaTeX/SVG rendering, scheduled routines, plan-limit rings, activity heatmaps, and community plugins.",
+        detailZh = "全套移动端原生管理：离线渲染 Mermaid/KaTeX/SVG、定时任务调度、套餐限额与热力图用量分析、多机管理与社区市场。",
+    ),
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.Fingerprint,
+        titleEn = "Glance widgets, Live Updates & biometric lock",
+        titleZh = "Glance 桌面小组件、Live Updates 与生物识别锁",
+        detailEn = "Home-screen widgets for plan limits and active sessions, ongoing waiting notifications, biometric app lock, background blur, and 5-minute terminal lock.",
+        detailZh = "支持主屏幕套餐限额与会话待办小组件、状态栏常驻待办进度、应用生物识别锁、后台隐私模糊与终端 5 分钟独立解锁。",
+    ),
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.Appearance,
+        titleEn = "Dynamic themes, 7-step text size & instant language switch",
+        titleZh = "动态主题、7 档实时字号与即时语言切换",
+        detailEn = "Sync custom light/dark themes from your computer, scale text across 7 steps, and switch languages without restarting.",
+        detailZh = "同步电脑自定义浅色/深色主题、支持 7 档实时字号缩放，以及无需重启的简体中文 / English 无缝切换。",
+    ),
+    WhatsNewHighlightSpec(
+        icon = YuyuIcon.Server,
+        titleEn = "Model Providers, SSH Servers & owner-editable Remote Access",
+        titleZh = "模型服务商、SSH 服务器与机主远程访问管理",
+        detailEn = "Manage custom AI model providers, inspect and trust SSH host-key fingerprints, and configure remote access directly from your phone.",
+        detailZh = "在手机端直接管理自定义 AI 模型服务商、核验并信任 SSH 主机密钥指纹，以及配置电脑的远程访问选项。",
+    ),
+)
+
+internal fun whatsNewHighlights(isChinese: Boolean): List<WhatsNewHighlight> =
+    WHATS_NEW_SPECS.map { spec ->
+        WhatsNewHighlight(
+            icon = spec.icon,
+            title = if (isChinese) spec.titleZh else spec.titleEn,
+            detail = if (isChinese) spec.detailZh else spec.detailEn,
+        )
+    }
 
 @Composable
 internal fun WhatsNewSettingsSubScreen(
@@ -363,78 +432,7 @@ internal fun WhatsNewSettingsSubScreen(
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
 
     val highlights = remember(langVersion) {
-        if (YuyuStrings.isChinese()) {
-            listOf(
-                WhatsNewHighlight(
-                    icon = YuyuIcon.ShieldCheck,
-                    title = "端到端 Noise 加密通道",
-                    detail = "基于 Noise_IKpsk1 协议与 AndroidKeyStore 硬件密钥库，自动在局域网直连、多区域鱼鱼 Code 中继与自建中继间无感切换。",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Sliders,
-                    title = "桌面同款 Model Picker 与上下文环",
-                    detail = "随时切换各电脑上的智能体、模型、推理强度与权限模式，实时查看上下文占用饼图与分项拆解。",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.CheckCircle,
-                    title = "15 种交互式请求卡片",
-                    detail = "覆盖命令审批、文件改动 Diff、提问表单、计划审阅、Workflow 建议与终端/标签页授权，首页与会话底部均可直接回答。",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Artifacts,
-                    title = "产物 · 定时任务 · 用量 · 电脑 · 应用市场",
-                    detail = "全套移动端原生管理：离线渲染 Mermaid/KaTeX/SVG、定时任务调度、套餐限额与热力图用量分析、多机管理与社区市场。",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Fingerprint,
-                    title = "Glance 桌面小组件、Live Updates 与生物识别锁",
-                    detail = "支持主屏幕套餐限额与会话待办小组件、状态栏常驻待办进度、应用生物识别锁、后台隐私模糊与终端 5 分钟独立解锁。",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Appearance,
-                    title = "7 档实时字号、6 款品牌图标与即时语言切换",
-                    detail = "浅色/深色/跟随系统三态切换、7 档字号实时缩放、6 款桌面图标以及无需重启的简体中文 / English 无缝切换。",
-                ),
-            )
-        } else {
-            listOf(
-                WhatsNewHighlight(
-                    icon = YuyuIcon.ShieldCheck,
-                    title = "End-to-end Noise encryption",
-                    detail = "Noise_IKpsk1 transport backed by AndroidKeyStore keys, switching smoothly across direct LAN, multi-region Yuyu Code relays, and self-hosted relays.",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Sliders,
-                    title = "Desktop-grade Model Picker & context breakdown",
-                    detail = "Switch agents, models, reasoning effort, and permission modes on the fly with live context pie charts.",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.CheckCircle,
-                    title = "15 interactive request cards",
-                    detail = "Approve commands, inspect file diffs, answer questions, review plans, and respond to workflow prompts right from Home or the session dock.",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Artifacts,
-                    title = "Artifacts, Routines, Usage, Hosts & Marketplace",
-                    detail = "Full native management with offline Mermaid/KaTeX/SVG rendering, scheduled routines, plan-limit rings, activity heatmaps, and community plugins.",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Fingerprint,
-                    title = "Glance widgets, Live Updates & biometric lock",
-                    detail = "Home-screen widgets for plan limits and active sessions, ongoing waiting notifications, biometric app lock, background blur, and 5-minute terminal lock.",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Appearance,
-                    title = "Dynamic themes, 7-step text size, 15 app icons & instant language switch",
-                    detail = "Sync custom light/dark themes from your computer, pick Classic or Origami launcher icons, scale text across 7 steps, and switch languages without restarting.",
-                ),
-                WhatsNewHighlight(
-                    icon = YuyuIcon.Server,
-                    title = "Model Providers, SSH Servers & owner-editable Remote Access",
-                    detail = "Manage custom AI model providers, inspect and trust SSH host-key fingerprints, and configure remote access directly from your phone.",
-                ),
-            )
-        }
+        whatsNewHighlights(YuyuStrings.isChinese())
     }
 
     Column(

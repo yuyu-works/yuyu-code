@@ -11,6 +11,8 @@ export function agentMarkMedia(agentId: string, isDark: boolean): Resource | nul
       return isDark ? $r('app.media.agent_codex_dark') : $r('app.media.agent_codex');
     case 'copilot':
       return isDark ? $r('app.media.agent_copilot_dark') : $r('app.media.agent_copilot');
+    case 'deveco':
+      return isDark ? $r('app.media.agent_deveco_dark') : $r('app.media.agent_deveco');
     case 'gemini':
       return isDark ? $r('app.media.agent_gemini_dark') : $r('app.media.agent_gemini');
     case 'opencode':

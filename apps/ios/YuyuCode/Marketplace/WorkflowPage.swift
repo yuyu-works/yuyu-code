@@ -342,7 +342,7 @@ struct WorkflowPage: View {
               .foregroundStyle(Palette.warning)
           }
           if pin != nil {
-            Text(LocalizedStringResource("Pinned step", defaultValue: "Pinned"))
+            Text(LocalizedStringResource("Pinned step", defaultValue: "Pinned").shown)
               .font(Typography.scaled(12, .medium, relativeTo: .caption)).foregroundStyle(Palette.ink3)
           }
         }

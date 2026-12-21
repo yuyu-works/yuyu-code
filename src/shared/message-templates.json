@@ -1,0 +1,246 @@
+{
+  "merge_uncommitted": {
+    "en": "Resolve and commit the merge before retrying.",
+    "zh-CN": "请先解决合并冲突并提交，然后重试。"
+  },
+  "bot_cycle": {
+    "en": "A circular dependency with {{title}} ({{id}}) prevents this work from starting.",
+    "zh-CN": "与「{{title}}」（{{id}}）存在循环依赖，无法开始任务。"
+  },
+  "bot_start_failed": {
+    "en": "{{bot}} could not start the work.",
+    "zh-CN": "{{bot}} 无法开始任务。"
+  },
+  "review_agent": {
+    "en": "Cross-review switched to {{agent}} to avoid reviewing with the same model",
+    "zh-CN": "交叉审查已切换至 {{agent}}，避免使用相同模型审查"
+  },
+  "review_model": {
+    "en": "Cross-review switched to {{agent}} ({{model}}) to avoid reviewing with the same model",
+    "zh-CN": "交叉审查已切换至 {{agent}}（{{model}}），避免使用相同模型审查"
+  },
+  "review_only": {
+    "en": "Only one model is available on this host, so cross-review uses the same model",
+    "zh-CN": "此主机只有一个可用模型，交叉审查将使用相同模型"
+  },
+  "git_status_failed": {
+    "en": "Could not check Git status.",
+    "zh-CN": "无法检查 Git 状态。"
+  },
+  "command_aborted": {
+    "en": "The command was aborted.",
+    "zh-CN": "命令已中止。"
+  },
+  "bot_routine_interrupted": {
+    "en": "Routine interrupted",
+    "zh-CN": "例行任务已中断"
+  },
+  "bot_no_answer": {
+    "en": "No one answered within {{hours}} hours.",
+    "zh-CN": "{{hours}} 小时内无人回应。"
+  },
+  "bot_time_limit": {
+    "en": "Stopped at the {{minutes}}-minute time limit.",
+    "zh-CN": "已达到 {{minutes}} 分钟的时限，任务已停止。"
+  },
+  "bot_dependency": {
+    "en": "The work it waited for (\"{{title}}\") was not done.",
+    "zh-CN": "等待的任务「{{title}}」没有完成。"
+  },
+  "bot_interrupted": {
+    "en": "Task was interrupted before its work session started.",
+    "zh-CN": "工作会话启动前任务已中断。"
+  },
+  "bot_session_gone": {
+    "en": "Work session no longer exists.",
+    "zh-CN": "工作会话已不存在。"
+  },
+  "bot_offline": {
+    "en": "{{host}} did not come back online within {{hours}} hours.",
+    "zh-CN": "{{host}} 在 {{hours}} 小时内未恢复在线。"
+  },
+  "bot_session_failed": {
+    "en": "Session failed.",
+    "zh-CN": "会话失败。"
+  },
+  "bot_closed": {
+    "en": "Work session closed before finishing.",
+    "zh-CN": "工作会话在完成前已关闭。"
+  },
+  "bot_channel_missing": {
+    "en": "Channel plugin is not installed or enabled.",
+    "zh-CN": "渠道插件未安装或未启用。"
+  },
+  "bot_channel_settings": {
+    "en": "Missing required plugin settings: {{settings}}",
+    "zh-CN": "缺少插件必填设置：{{settings}}"
+  },
+  "rd_unavailable": {
+    "en": "Remote desktop is unavailable on this host.",
+    "zh-CN": "此主机无法使用远程桌面。"
+  },
+  "rd_too_many_requests": {
+    "en": "Too many remote desktop requests in flight.",
+    "zh-CN": "正在处理的远程桌面请求过多。"
+  },
+  "rd_local_only": {
+    "en": "Method \"{{method}}\" is only allowed locally on the host computer.",
+    "zh-CN": "只能在主机本地调用「{{method}}」。"
+  },
+  "rd_disabled": {
+    "en": "Enable Remote Desktop locally on this computer first.",
+    "zh-CN": "请先在此电脑上启用远程桌面。"
+  },
+  "rd_not_installed": {
+    "en": "Install the Remote Desktop plugin first.",
+    "zh-CN": "请先安装远程桌面插件。"
+  },
+  "rd_permissions_missing": {
+    "en": "Grant the required Remote Desktop permissions on this computer.",
+    "zh-CN": "请在此电脑上授予远程桌面所需的权限。"
+  },
+  "rd_window_busy": {
+    "en": "A window viewer holds control.",
+    "zh-CN": "窗口查看器正在控制远程桌面。"
+  },
+  "rd_helper_timeout": {
+    "en": "Remote Desktop helper timed out during startup.",
+    "zh-CN": "远程桌面辅助程序启动超时。"
+  },
+  "rd_helper_not_running": {
+    "en": "Remote Desktop helper is not running.",
+    "zh-CN": "远程桌面辅助程序未运行。"
+  },
+  "rd_helper_rpc_timeout": {
+    "en": "The Remote Desktop helper did not respond in time.",
+    "zh-CN": "远程桌面辅助程序未及时响应。"
+  },
+  "rd_helper_stream_timeout": {
+    "en": "The Remote Desktop helper stream timed out.",
+    "zh-CN": "远程桌面辅助程序连接数据流超时。"
+  },
+  "rd_helper_stream_refused": {
+    "en": "The Remote Desktop helper refused the stream.",
+    "zh-CN": "远程桌面辅助程序拒绝了数据流。"
+  },
+  "rd_viewer_not_owned": {
+    "en": "You may only control your own Remote Desktop viewer session.",
+    "zh-CN": "你只能控制自己的远程桌面查看会话。"
+  },
+  "rd_viewer_not_active": {
+    "en": "The Remote Desktop viewer is not active.",
+    "zh-CN": "远程桌面查看器未处于活动状态。"
+  },
+  "rd_viewer_opening": {
+    "en": "Viewer already opening.",
+    "zh-CN": "查看器正在打开。"
+  },
+  "rd_viewer_exists": {
+    "en": "Viewer already exists.",
+    "zh-CN": "查看器已存在。"
+  },
+  "rd_viewer_failed": {
+    "en": "Failed to create viewer.",
+    "zh-CN": "无法创建查看器。"
+  },
+  "rd_host_unsupported": {
+    "en": "Remote Desktop is not supported on this host.",
+    "zh-CN": "此主机不支持远程桌面。"
+  },
+  "rd_bot_forbidden": {
+    "en": "External Bot sessions may not access Remote Desktop.",
+    "zh-CN": "外部 Bot 会话无法访问远程桌面。"
+  },
+  "rd_control_permission_missing": {
+    "en": "The plugin lacks desktop control permission.",
+    "zh-CN": "插件缺少桌面控制权限。"
+  },
+  "rd_restricted": {
+    "en": "Use a direct connection or a supported relay for Remote Desktop.",
+    "zh-CN": "请使用直连或支持远程桌面的中继。"
+  },
+  "idle_timeout": {
+    "en": "Remote Desktop closed after a period of inactivity.",
+    "zh-CN": "远程桌面因长时间未操作而关闭。"
+  },
+  "limit_exceeded": {
+    "en": "At most {{max}} scripts are allowed.",
+    "zh-CN": "最多可添加 {{max}} 个脚本。"
+  },
+  "not_object": {
+    "en": "{{label}} must be an object.",
+    "zh-CN": "{{label}} 必须是对象。"
+  },
+  "not_list": {
+    "en": "Scripts must be a list.",
+    "zh-CN": "脚本必须是列表。"
+  },
+  "id_invalid": {
+    "en": "{{label}}.id must be 1 to {{max}} URL-safe identifier characters.",
+    "zh-CN": "{{label}}.id 必须为 1 到 {{max}} 个 URL 安全标识符字符。"
+  },
+  "id_duplicate": {
+    "en": "{{label}}.id must be unique.",
+    "zh-CN": "{{label}}.id 重复。"
+  },
+  "name_not_string": {
+    "en": "{{label}}.name must be a string.",
+    "zh-CN": "{{label}}.name 必须是字符串。"
+  },
+  "name_empty": {
+    "en": "{{label}}.name cannot be empty.",
+    "zh-CN": "{{label}}.name 不能为空。"
+  },
+  "name_too_long": {
+    "en": "{{label}}.name cannot exceed {{max}} characters.",
+    "zh-CN": "{{label}}.name 不能超过 {{max}} 个字符。"
+  },
+  "name_invalid_chars": {
+    "en": "{{label}}.name must be one line without control or invisible characters.",
+    "zh-CN": "{{label}}.name 必须为单行，且不得包含控制字符或不可见字符。"
+  },
+  "command_not_string": {
+    "en": "{{label}}.command must be a string.",
+    "zh-CN": "{{label}}.command 必须是字符串。"
+  },
+  "command_empty": {
+    "en": "{{label}}.command cannot be empty.",
+    "zh-CN": "{{label}}.command 不能为空。"
+  },
+  "command_too_long": {
+    "en": "{{label}}.command cannot exceed {{max}} characters.",
+    "zh-CN": "{{label}}.command 不能超过 {{max}} 个字符。"
+  },
+  "command_control_chars": {
+    "en": "{{label}}.command contains control characters.",
+    "zh-CN": "{{label}}.command 包含控制字符。"
+  },
+  "command_invisible_chars": {
+    "en": "{{label}}.command contains invisible characters.",
+    "zh-CN": "{{label}}.command 包含不可见字符。"
+  },
+  "icon_invalid": {
+    "en": "{{label}}.icon must be a supported script icon.",
+    "zh-CN": "{{label}}.icon 必须是支持的脚本图标。"
+  },
+  "market_network": {
+    "en": "Could not reach the Marketplace.",
+    "zh-CN": "无法连接到市场。"
+  },
+  "market_unexpected": {
+    "en": "The Marketplace returned an unexpected response.",
+    "zh-CN": "市场返回了无法识别的响应。"
+  },
+  "market_invalid": {
+    "en": "Invalid Marketplace request.",
+    "zh-CN": "市场请求无效。"
+  },
+  "market_failed": {
+    "en": "The Marketplace request failed.",
+    "zh-CN": "市场请求失败。"
+  },
+  "detect_slow": {
+    "en": "Could not look for {{agent}} on this computer: no answer after {{seconds}} s. Detection is still in progress.",
+    "zh-CN": "在此电脑上查找 {{agent}} 时，{{seconds}} 秒内未收到回应。仍在继续查找。"
+  }
+}

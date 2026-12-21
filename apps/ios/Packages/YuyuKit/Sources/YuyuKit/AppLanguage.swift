@@ -11,6 +11,7 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
   public var id: String { rawValue }
 
   static let key = "AppleLanguages"
+  static let sharedKey = "yuyu.appLanguage"
 
   /// The choice stored in `domain` alone, so the phone's own language list reads as following the system.
   public static func stored(in defaults: UserDefaults, domain: String) -> AppLanguage {
@@ -34,6 +35,23 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     }
   }
 
+  /// Stores the app's language choice in the shared App Group defaults so extensions follow it.
+  public func storeShared(in defaults: UserDefaults? = UserDefaults(suiteName: AppGroup.id)) {
+    guard let defaults else { return }
+    switch self {
+    case .system: defaults.removeObject(forKey: Self.sharedKey)
+    case .english, .simplifiedChinese: defaults.set(rawValue, forKey: Self.sharedKey)
+    }
+  }
+
+  /// Reads the language choice shared by the main app through the App Group defaults.
+  public static func storedShared(in defaults: UserDefaults? = UserDefaults(suiteName: AppGroup.id)) -> AppLanguage {
+    guard let raw = defaults?.string(forKey: Self.sharedKey), let choice = AppLanguage(rawValue: raw) else {
+      return .system
+    }
+    return choice
+  }
+
   /// Which of `localizations` the app shows with this choice, given the phone's `systemLanguages`.
   public func localization(from localizations: [String], systemLanguages: [String]) -> String? {
     let preferences = self == .system ? systemLanguages : [rawValue]
@@ -47,6 +65,9 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
 public enum ShownLanguage {
   private struct State {
     var code: String?
+    /// Tracks the resolved localization even when it matches `main`'s launch localization, so
+    /// secondary bundles (such as `YuyuKit`'s `.module`) still pick matching `.lproj` resources.
+    var effectiveCode: String?
     var locale = Locale.current
     var bundles: [String: Bundle] = [:]
   }
@@ -62,31 +83,138 @@ public enum ShownLanguage {
   /// Shows `code`, one of `main`'s localizations.
   public static func show(_ code: String, in main: Bundle = .main) {
     let launched = main.preferredLocalizations.first
+    let resolvedLocale = Self.makeLocale(for: code)
     state.withLock { state in
       state.bundles = [:]
-      guard code != launched else {
+      state.effectiveCode = code
+      if code == launched {
         state.code = nil
-        state.locale = .current
+        let current = Locale.Language(identifier: Locale.current.language.maximalIdentifier)
+        let target = Locale.Language(identifier: Locale.Language(identifier: code).maximalIdentifier)
+        let currentMatches = current.languageCode == target.languageCode && current.script == target.script
+        state.locale = currentMatches ? .current : resolvedLocale
         return
       }
       state.code = code
-      var parts = Locale.Components(locale: .current)
-      var language = Locale.Language.Components(identifier: code)
-      language.region = Locale.current.region
-      parts.languageComponents = language
-      state.locale = Locale(components: parts)
+      state.locale = resolvedLocale
     }
+  }
+
+  private static func makeLocale(for code: String) -> Locale {
+    var parts = Locale.Components(locale: .current)
+    var language = Locale.Language.Components(identifier: code)
+    language.region = Locale.current.region
+    parts.languageComponents = language
+    return Locale(components: parts)
+  }
+
+  /// Syncs `ShownLanguage` from the language stored in the App Group by the main app.
+  /// Returns the resulting `ShownLanguage.locale` for SwiftUI views inside app extensions.
+  @discardableResult
+  public static func syncFromAppGroup(
+    defaults: UserDefaults? = UserDefaults(suiteName: AppGroup.id),
+    systemLanguages: [String] = Locale.preferredLanguages,
+    in bundle: Bundle = .main
+  ) -> Locale {
+    let choice = AppLanguage.storedShared(in: defaults)
+    let supported = [AppLanguage.english.rawValue, AppLanguage.simplifiedChinese.rawValue]
+    let available = bundle.localizations.filter { $0 != "Base" }
+    let localizations = available.isEmpty ? supported : available
+    let resolved =
+      choice.localization(from: localizations, systemLanguages: systemLanguages) ?? AppLanguage.english.rawValue
+    show(resolved, in: bundle)
+    return locale
   }
 
   /// `bundle`'s resources in the shown language, or `bundle` itself while it already shows it.
   public static func resources(of bundle: Bundle) -> Bundle {
     state.withLock { state in
-      guard let code = state.code else { return bundle }
+      guard let target = state.code ?? state.effectiveCode else { return bundle }
+      if state.code == nil && bundle.preferredLocalizations.first == target { return bundle }
       if let found = state.bundles[bundle.bundlePath] { return found }
-      let match = Bundle.preferredLocalizations(from: bundle.localizations, forPreferences: [code]).first
+      let match = Bundle.preferredLocalizations(from: bundle.localizations, forPreferences: [target]).first
       let found = match.flatMap { bundle.path(forResource: $0, ofType: "lproj") }.flatMap(Bundle.init(path:)) ?? bundle
       state.bundles[bundle.bundlePath] = found
       return found
     }
+  }
+
+  /// Resolves a localization value against `bundle` in the shown language.
+  public static func localized(
+    _ keyAndValue: String.LocalizationValue,
+    table: String? = nil,
+    bundle: Bundle = .main,
+    comment: StaticString? = nil
+  ) -> String {
+    String(
+      localized: keyAndValue, table: table, bundle: resources(of: bundle), locale: locale, comment: comment)
+  }
+
+  /// Resolves a keyed localization value with a default value against `bundle` in the shown language.
+  public static func localized(
+    _ key: StaticString,
+    defaultValue: String.LocalizationValue,
+    table: String? = nil,
+    bundle: Bundle = .main,
+    comment: StaticString? = nil
+  ) -> String {
+    String(
+      localized: key, defaultValue: defaultValue, table: table, bundle: resources(of: bundle), locale: locale,
+      comment: comment)
+  }
+
+  /// Resolves a localization value with explicit options against `bundle` in the shown language.
+  public static func localized(
+    _ keyAndValue: String.LocalizationValue,
+    options: String.LocalizationOptions,
+    table: String? = nil,
+    bundle: Bundle = .main,
+    comment: StaticString? = nil
+  ) -> String {
+    String(
+      localized: keyAndValue, options: options, table: table, bundle: resources(of: bundle), locale: locale,
+      comment: comment)
+  }
+
+  /// Resolves a keyed localization value with a default value and options against `bundle` in the shown language.
+  public static func localized(
+    _ key: StaticString,
+    defaultValue: String.LocalizationValue,
+    options: String.LocalizationOptions,
+    table: String? = nil,
+    bundle: Bundle = .main,
+    comment: StaticString? = nil
+  ) -> String {
+    String(
+      localized: key, defaultValue: defaultValue, options: options, table: table, bundle: resources(of: bundle),
+      locale: locale, comment: comment)
+  }
+
+  /// Returns a copy of `resource` bound to the currently shown locale.
+  public static func shown(_ resource: LocalizedStringResource) -> LocalizedStringResource {
+    var copy = resource
+    copy.locale = locale
+    return copy
+  }
+
+  /// Formats a byte count using the shown locale rather than the launch locale.
+  public static func formatByteCount(
+    _ bytes: Int64,
+    style: ByteCountFormatStyle.Style = .file,
+    allowedUnits: ByteCountFormatStyle.Units = .all
+  ) -> String {
+    max(0, bytes).formatted(.byteCount(style: style, allowedUnits: allowedUnits).locale(locale))
+  }
+
+  /// Returns a copy of `base` whose locale matches the shown language (for localized weekday symbols).
+  public static func calendar(_ base: Calendar = .current) -> Calendar {
+    var copy = base
+    copy.locale = locale
+    return copy
+  }
+
+  /// Formats a locale identifier's display name in the shown language.
+  public static func localizedLanguageName(for identifier: String) -> String {
+    locale.localizedString(forIdentifier: identifier) ?? identifier
   }
 }

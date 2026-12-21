@@ -15,8 +15,11 @@ import {
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
 } from '@yuyu/kit';
-import type { AdaptiveWidthTier, ExternalDeepLink } from '@yuyu/kit';
-import { accountSession, initializeAccount, refreshAccount } from '../state/AccountState';
+import type { AccountViewState, AdaptiveWidthTier, ExternalDeepLink } from '@yuyu/kit';
+import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
+import { accountAvatarStore } from '../state/AccountAvatarStore';
+import { accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
+import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
@@ -90,6 +93,11 @@ export default class EntryAbility extends UIAbility {
     }
     registerHarmonyCrypto();
     initializeDeviceCache(this.context.cacheDir);
+    accountAvatarStore.ensureStorageInitialized();
+    botAvatarImageStore.ensureStorageInitialized();
+    observeAccountState((state: AccountViewState): void => {
+      accountAvatarStore.onAccountState(state);
+    });
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
     this.applyAppPreferredLanguage();
@@ -140,6 +148,13 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
     securityLock.onBackground();
     relayRegions.setForeground(false);
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (shouldTrimAvatarMemoryOnLevel(level)) {
+      accountAvatarStore.clearMemory();
+      botAvatarImageStore.clearMemory();
+    }
   }
 
   onDestroy(): void {

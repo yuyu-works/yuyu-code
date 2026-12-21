@@ -331,6 +331,10 @@
       "commands": {
         "name": "Edit and run commands",
         "description": "Also run commands, which can do anything you can."
+      },
+      "full": {
+        "name": "Full access",
+        "description": "Allow edits, commands and reads outside the project without asking where the Bot has Full access."
       }
     },
     "web": {
@@ -352,8 +356,8 @@
     "mode": {
       "name": "Session permission mode",
       "description": "Override the scope above with a fixed session permission tier; defaults to following the scope.",
-      "botLockedDescription": "Assigned to a Bot, so runs stay bounded by the Bot’s permission scope.",
-      "botLockedLabel": "Controlled by Bot scope",
+      "botLimit": "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.",
+      "botWarning": "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.",
       "followScope": "Follow scope above",
       "followScopeDesc": "Default · governed by the 3 levels and web switch",
       "ask": "Ask",

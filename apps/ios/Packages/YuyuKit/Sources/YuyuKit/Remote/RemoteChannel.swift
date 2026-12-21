@@ -118,6 +118,9 @@ public actor RemoteChannel: HostChannel {
 
   public struct Timing: Sendable {
     var attach: Duration = .seconds(15)
+    /// Opening can load imported history from an agent. Refreshing an existing watch only reads state.
+    var sessionOpen: Duration = .seconds(120)
+    var sessionSnapshot: Duration = .seconds(60)
     /// How long one round may take, from trying the addresses to the host's welcome. While
     /// pairing it covers only the handshake, since the host's owner may take a while to answer.
     public var attempt: Duration = .seconds(10)
@@ -548,6 +551,23 @@ public actor RemoteChannel: HostChannel {
     return stream
   }
 
+  /// An open and its watch must both settle for the batch to return, even on a responsive link.
+  private func sessionLimit(_ method: String) -> Duration? {
+    switch method {
+    case "sessions.open": timing.sessionOpen
+    case "sessions.watch", "sessions.unwatch", "sessions.snapshot", "sessions.show": timing.sessionSnapshot
+    default: nil
+    }
+  }
+
+  private func sessionDeadline(_ method: String, id: Int) -> Task<Void, Never>? {
+    guard let limit = sessionLimit(method) else { return nil }
+    return Task {
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      finish(id, .failure(HostRequestError(code: "timeout", message: "The session request timed out.")))
+    }
+  }
+
   public func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     guard !stopped, !ended, state == .connecting || state == .reconnecting || session != nil || quiet || promoting
     else {
@@ -555,7 +575,7 @@ public actor RemoteChannel: HostChannel {
     }
     let id = nextCall
     nextCall += 1
-    var deadline: Task<Void, Never>?
+    var deadline = sessionDeadline(method, id: id)
     if method == "pairing.rollback" {
       guard discardingPairing, canRollBack else { throw CancellationError() }
     }
@@ -606,7 +626,9 @@ public actor RemoteChannel: HostChannel {
   private func held(_ id: Int, _ call: (method: String, params: JSONValue), batch: Int, of count: Int) async throws
     -> JSONValue
   {
-    try await withTaskCancellationHandler {
+    let deadline = sessionDeadline(call.method, id: id)
+    defer { deadline?.cancel() }
+    return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(method: call.method, params: call.params, pending: pending)
         holding[batch, default: 0] += 1
@@ -2609,7 +2631,7 @@ public actor RemoteChannel: HostChannel {
           continuation.yield(.host(host))
         }
       case "resync":
-        continuation.yield(.resync)
+        continuation.yield(.resync(sessionId: value["sessionId"]?.stringValue, seq: value["seq"]?.intValue))
       case "relay.regions":
         if let regions = relay?.regions, session?.features.contains(RelayRegions.channelFeature) == true {
           let hostId = host.id
@@ -3247,7 +3269,9 @@ public actor RemoteChannel: HostChannel {
   /// answered as before, since the host does it either way.
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
-    if call.method == "account.attach" || (!call.uploads.isEmpty && !call.posted) || !call.waiting.isEmpty {
+    if call.method == "account.attach" || sessionLimit(call.method) != nil
+      || (!call.uploads.isEmpty && !call.posted) || !call.waiting.isEmpty
+    {
       return finish(id, .failure(CancellationError()))
     }
     calls[id]?.cancelled = true
@@ -3257,7 +3281,8 @@ public actor RemoteChannel: HostChannel {
   /// in, and its uploads when its request never went out.
   private func finish(_ id: Int, _ result: Result<JSONValue, any Error>, gaveUp: UInt32? = nil) {
     guard let call = calls.removeValue(forKey: id) else { return }
-    if call.method == "account.attach", let wire = call.wire { inFlight[wire] = nil }
+    if let wire = call.wire, inFlight[wire] == id { inFlight[wire] = nil }
+    if call.connection == nil { queued.removeAll { $0 == id } }
     for stream in call.waiting {
       downloads[stream] = nil
       sendJSON(Self.cancelling(stream))
