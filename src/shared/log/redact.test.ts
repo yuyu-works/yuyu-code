@@ -25,6 +25,57 @@ describe('createRedactor', () => {
     )
   })
 
+  it('masks short tokens and numeric API key headers, including in JSON diagnostics', () => {
+    const headers = { authorization: 'bEaReR z9x', 'X-Goog-Api-Key': '31415926' }
+    const masked = JSON.parse(redact(JSON.stringify(headers)))
+    expect(masked.authorization).not.toContain('z9x')
+    expect(masked['X-Goog-Api-Key']).toBe(REDACTED)
+    expect(redact('x-goog-api-key: key&rest')).not.toMatch(/key&|rest/)
+  })
+
+  it('keeps diagnostics parseable when masking non-string authorization headers', () => {
+    const headers = {
+      'Proxy-Authorization': null,
+      'X-Goog-Api-Key': 31415926,
+      authorization: ['private-value ]', { other: 'hidden' }],
+    }
+    const record = { headers, status: 403, details: { Authorization: false } }
+    const lines = [JSON.stringify(record), '{"status":200}'].join('\n')
+    const masked = {
+      headers: {
+        'Proxy-Authorization': REDACTED,
+        'X-Goog-Api-Key': REDACTED,
+        authorization: REDACTED,
+      },
+      status: 403,
+      details: { Authorization: REDACTED },
+    }
+    expect(
+      redact(lines)
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+    ).toEqual([masked, { status: 200 }])
+    expect(JSON.parse(redact(JSON.stringify(record, null, 2)))).toEqual(masked)
+  })
+
+  it('preserves Chinese text immediately after a signed URL', () => {
+    const url = 'https://images.example.test/\u56fe?scope=hidden&sig=private-signature'
+    for (const suffix of ['\u4e0b\u8f7d\u5931\u8d25', '\uff0c\u9519\u8bef 403']) {
+      expect(redact(url + suffix)).toBe(REDACTED + suffix)
+    }
+    expect(redact(url + '&object=private\u56fe/hidden')).toBe(REDACTED)
+  })
+
+  it.each(['sig', 'Signature', 'X-Amz-Signature', 'X-Goog-Signature'])(
+    'removes the entire signed URL for %s from diagnostics',
+    (name) => {
+      const url = `https://images.example.test/private-item?scope=hidden&${name}=private-signature`
+      const out = JSON.parse(redact(JSON.stringify({ error: `download failed for ${url}` })))
+      expect(out.error).toContain('download failed')
+      expect(out.error).not.toMatch(/private-item|hidden|private-signature/)
+    },
+  )
+
   it('masks values of secret-like names but keeps counts', () => {
     expect(redact('OPENAI_API_KEY=abc123xyz')).toBe(`OPENAI_API_KEY=${REDACTED}`)
     expect(redact('{"password":"hunter22"}')).toBe(`{"password":"${REDACTED}"}`)

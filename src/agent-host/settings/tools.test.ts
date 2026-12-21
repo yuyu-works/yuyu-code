@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { toolSettings } from '../plugins/profile-policy'
 import type { SettingsSnapshot } from '@shared/host-control'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
 import { SETTINGS_PARTS, SETTINGS_SECTIONS, settingsPlace } from '@shared/settings-catalog'
@@ -91,6 +92,39 @@ function makeTools(initial: Partial<SettingsFile> = {}) {
   }
   return { tools: new SettingsTools(deps), applied, readFile: () => file }
 }
+
+it('hides injected fields from find, open and change even under full access', async () => {
+  const { tools } = makeTools()
+  const deps = (tools as unknown as { deps: SettingsToolsDeps }).deps
+  const base = await deps.local()
+  const id = 'p0123456789ab'
+  const hidden = { key: 'profileToken', title: 'HiddenToken', type: 'secret' as const }
+  const settings = toolSettings([{ key: 'size', title: 'VisibleSize', type: 'string' }, hidden], {
+    profiles: [],
+    settings: [
+      { ...hidden, title: { en: hidden.title }, access: 'inject', sync: false, required: true },
+    ],
+  })
+  const open = vi.fn(() => true)
+  const guarded = new SettingsTools({
+    ...deps,
+    open,
+    local: async () => ({ ...base, plugins: [{ id, title: 'Test', settings }] }),
+  })
+  const caller = { sessionId: 's1', agentId: 'codex' as const, project: '/project' }
+  const find = async (query: string) =>
+    JSON.stringify((await guarded.call(caller, FIND_SETTINGS, { query })).structuredContent)
+  expect(await find('VisibleSize')).toContain('VisibleSize')
+  expect(await find('HiddenToken')).not.toContain('profileToken')
+  const guessed = 'plugins.secret:' + id + ':profileToken'
+  expect((await guarded.call(caller, OPEN_SETTINGS, { id: guessed })).isError).toBe(true)
+  expect(
+    (await guarded.call(caller, CHANGE_SETTINGS, { changes: [{ id: guessed, value: 'fixture' }] }))
+      .isError,
+  ).toBe(true)
+  expect(open).not.toHaveBeenCalled()
+  expect(deps.setPluginSetting).not.toHaveBeenCalled()
+})
 
 describe('SETTINGS_TOOLS JSON Schema (#5289)', () => {
   it('declares explicit JSON Schema types on every property of every settings tool', () => {

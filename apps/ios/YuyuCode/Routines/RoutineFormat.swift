@@ -89,7 +89,8 @@ enum RoutineFormat {
       if sorted.count == 7 { return String(localized: "Every day at \(clock)") }
       if sorted == [1, 2, 3, 4, 5] { return String(localized: "Weekdays at \(clock)") }
       if sorted.count == 1, let day = sorted.first { return weekly(day, clock) }
-      let names = sorted.map { Calendar.current.shortStandaloneWeekdaySymbols[$0] }
+      let symbols = ShownLanguage.calendar(.current).shortStandaloneWeekdaySymbols
+      let names = sorted.map { symbols[$0] }
       return String(localized: "\(names.formatted(.list(type: .and, width: .short))) at \(clock)")
     case .cron(let expression):
       return String(localized: "Cron \(expression.trimmingCharacters(in: .whitespaces))")

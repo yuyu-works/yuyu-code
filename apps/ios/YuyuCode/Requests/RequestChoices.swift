@@ -38,16 +38,19 @@ extension OpenRequest {
     switch self {
     case .permission(let tool):
       let isDestructive = tool.effectivePermissionRisk == .destructive
+      let isEdit = tool.toolKind == .edit
       let options = tool.permission?.options ?? []
       let requestId = tool.permission?.requestId ?? ""
       let deny = options.first { $0.kind == .rejectOnce } ?? options.first { !$0.kind.allows }
       let once = options.first { $0.kind == .allowOnce }
       let always = isDestructive ? nil : options.first { $0.kind == .allowAlways }
+      let hasMultipleRejects = options.filter { !$0.kind.allows }.count > 1
       let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
       func allowTitle(_ option: PendingPermission.Option, isOnce: Bool) -> Text {
-        if option.id == kettuAllowBotMcpOptionId { return Text("Always allow for this Bot") }
-        if option.id == kettuAllowSessionOptionId { return Text("Always allow in this session") }
-        return isOnce ? Text("Allow once") : Text("Always allow")
+        let fallback = isOnce ? String(localized: "Allow once") : String(localized: "Always allow")
+        return Text(
+          verbatim: PermissionOptionCopy.title(
+            for: option, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects, fallback: fallback))
       }
       func allowIcon(_ option: PendingPermission.Option, defaultIcon: ImageResource) -> ImageResource {
         option.id == kettuAllowBotMcpOptionId ? .bot : defaultIcon
@@ -63,7 +66,12 @@ extension OpenRequest {
             answerer.permission(requestId, first)
           })
       }
-      if let deny { out.append(decline(deny.id, Text("Deny")) { answerer.permission(requestId, deny) }) }
+      if let deny {
+        let denyTitle = Text(
+          verbatim: PermissionOptionCopy.title(
+            for: deny, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects, fallback: String(localized: "Deny")))
+        out.append(decline(deny.id, denyTitle) { answerer.permission(requestId, deny) })
+      }
       if let always, once != nil {
         out.append(
           RequestAnswer(
@@ -76,19 +84,18 @@ extension OpenRequest {
       for option in options where !shown.contains(option.id) {
         if isDestructive && option.kind == .allowAlways { continue }
         let isBotMcp = option.id == kettuAllowBotMcpOptionId
-        let isSessionAllow = option.id == kettuAllowSessionOptionId
-        let title: Text =
-          if isBotMcp {
-            Text("Always allow for this Bot")
-          } else if isSessionAllow {
-            Text("Always allow in this session")
-          } else {
-            Text(verbatim: option.name)
-          }
+        let isSessionAllow =
+          option.id == kettuAllowSessionOptionId
+          || option.id == "allow_for_session"
+          || option.id == "allow_session"
+          || option.id == "allow_permissions_session"
+        let title = Text(
+          verbatim: PermissionOptionCopy.title(
+            for: option, isEdit: isEdit, hasMultipleRejects: hasMultipleRejects))
         let icon: ImageResource =
           if isBotMcp {
             .bot
-          } else if isSessionAllow {
+          } else if isSessionAllow || option.kind == .allowAlways {
             .checkDouble
           } else {
             option.kind.allows ? .check : .close
@@ -96,7 +103,7 @@ extension OpenRequest {
         out.append(
           RequestAnswer(
             id: option.id, title: title, icon: icon,
-            role: .extra, tint: (isBotMcp || isSessionAllow) ? Palette.ok : Palette.ink3
+            role: .extra, tint: (isBotMcp || isSessionAllow || option.kind == .allowAlways) ? Palette.ok : Palette.ink3
           ) { answerer.permission(requestId, option) })
       }
       return out

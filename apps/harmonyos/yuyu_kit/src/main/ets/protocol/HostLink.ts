@@ -3,7 +3,14 @@ import { P2P_DATA_FEATURE, P2P_FEATURE, P2pPunchError, PeerOffer } from '../remo
 import type { P2pMessage, PeerSystem } from '../remote-desktop/P2P';
 import { RdControl, RD_RELAY_FEATURE } from '../remote-desktop/RdRelay';
 import type { RdFailure } from '../remote-desktop/RdRelay';
-import { DATA_LANE_FEATURE } from '../remote-desktop/DataLane';
+import { COMPUTER_LIVE_FEATURE, DATA_LANE_FEATURE } from '../remote-desktop/DataLane';
+import {
+  buildComputerLiveRenew,
+  buildComputerLiveSubscribe,
+  buildComputerLiveUnsubscribe,
+  parseComputerLiveStatus,
+} from '../remote-desktop/ComputerLive';
+import type { ComputerLiveStatus } from '../remote-desktop/ComputerLive';
 import type { DataLaneOptions } from '../remote-desktop/ClientDataLane';
 import type { DesktopControlLink, DesktopEvent } from '../remote-desktop/RemoteDesktopClient';
 import { CancelController } from '../transport/Transport';
@@ -30,12 +37,37 @@ export interface HostLinkCallbacks {
   onState(signal: HostSignal, reason?: string): void;
   onConnected(host: PairedHost, resumed: boolean, deviceId: string): void;
   onReceive(raw: string): void;
+  onComputerLiveReady?(): void;
 }
 
 export interface DesktopConnection {
   readonly link: DesktopControlLink;
   readonly options: DataLaneOptions;
   dispose(): void;
+}
+
+export interface ComputerLiveConnection {
+  readonly features: readonly string[];
+  readonly isOfficialRelay: boolean;
+  readonly options: DataLaneOptions;
+  subscribe(): Promise<void>;
+  renew(viewerId: string): Promise<void>;
+  unsubscribe(viewerId: string): void;
+  dispose(): void;
+}
+
+interface ComputerLiveBinding {
+  connection: HostConnection;
+  requestId: string;
+  sessionId: string;
+  viewerId?: string;
+  retiring?: boolean;
+  rd?: RdControl;
+  cancel: CancelController;
+  relayId?: string;
+  owner?: RelayEndpoint;
+  onStatus(status: ComputerLiveStatus): void;
+  onDisconnect(): void;
 }
 
 interface DesktopCall {
@@ -65,7 +97,10 @@ const LEGACY_DESKTOP_METHODS = [
 ];
 
 function requireOrdinaryMessage(message: DesktopEvent): void {
-  if (typeof message.type === 'string' && message.type.startsWith('rd.')) throw new Error('Reserved desktop control');
+  if (typeof message.type === 'string' &&
+    (message.type.startsWith('rd.') || message.type.startsWith('computer.live.'))) {
+    throw new Error('Reserved desktop control');
+  }
   if (message.type === 'request' && typeof message.method === 'string' && message.method.startsWith('remoteDesktop.')) {
     throw new Error('Desktop requests require an active viewer binding');
   }
@@ -88,6 +123,7 @@ export class HostLink {
   private readonly peerSystem?: PeerSystem;
   private peer: PeerOffer | null = null;
   private desktop?: DesktopBinding;
+  private computerLive?: ComputerLiveBinding;
   // Keep only the wire IDs. The host may finish opening after the viewer has gone away.
   private readonly legacyOpens = new Set<number>();
   private host: PairedHost | null = null;
@@ -129,6 +165,7 @@ export class HostLink {
   private drainingPath: string | undefined;
   private earlyCompareLink: HostConnection | null = null;
   private localDisconnect: HostConnection | null = null;
+  private controlGeneration: number = 0;
   signal: HostSignal = 'connecting';
 
   constructor(dialer: TransportDialer, options: LiveHostOptions, callbacks: HostLinkCallbacks,
@@ -177,6 +214,10 @@ export class HostLink {
 
   get welcomeFeatures(): string[] {
     return this.welcomed && this.connection !== null ? this.connection.welcomeFeatures : [];
+  }
+
+  get connectionGeneration(): number {
+    return this.controlGeneration;
   }
 
   get isOwnRelay(): boolean {
@@ -306,6 +347,120 @@ export class HostLink {
     };
   }
 
+  /** One Computer Live window subscription per authenticated path; retires on lock, background, account, or route loss. */
+  computerLiveConnection(
+    hostId: string,
+    requestId: string,
+    sessionId: string,
+    onStatus: (status: ComputerLiveStatus) => void,
+    onDisconnect: () => void,
+  ): ComputerLiveConnection | undefined {
+    const connection = this.connection;
+    const host = this.host;
+    const key = this.key;
+    if (!host || host.id !== hostId || !key || !connection || connection.failure !== null ||
+      !this.welcomed || this.stopped || this.moving || !this.foreground || this.desktopLocked ||
+      this.belongsElsewhere()) return undefined;
+    if (this.computerLive !== undefined) this.retireComputerLive(false);
+    const features = connection.welcomeFeatures;
+    const snapshot: PairedHost = {
+      id: host.id, hostKey: host.hostKey, name: host.name, platform: host.platform, version: host.version,
+      route: host.route, addresses: parseHostAddresses(host.addresses), relay: parseHostRelay(host.relay) ?? undefined,
+      lastRelay: host.lastRelay, relayPreference: host.relayPreference,
+    };
+    const relayTargets = this.desktopRelays(snapshot);
+    const own = connection.isOwnRelay ? relayTargets.find(ep => ep.origin === connection.origin) : undefined;
+    const isOfficialRelay = !connection.isDirect && own === undefined;
+    const binding: ComputerLiveBinding = {
+      connection, requestId, sessionId, cancel: new CancelController(), onStatus, onDisconnect,
+      relayId: snapshot.relay?.id,
+    };
+    const dialer: TransportDialer = {
+      dialDirect: (address, port, opts) => {
+        if (this.computerLive !== binding) return Promise.reject(new Error('offline'));
+        binding.owner = undefined;
+        return this.dialer.dialDirect(address, port, opts);
+      },
+      dialRelay: (origin, id, token, _drain, pin, opts) => {
+        const target = this.desktopRelays(host).find(ep => ep.origin === origin && ep.pin === (pin ?? null));
+        if (this.computerLive !== binding || token !== null || host.relay?.id !== id || !target) {
+          return Promise.reject(new Error('Desktop relay unavailable'));
+        }
+        binding.owner = target;
+        return this.dialer.dialRelay(origin, id, null, undefined, pin, opts);
+      },
+    };
+    const options: DataLaneOptions = {
+      host: snapshot, deviceKey: key, dialer, compression: this.compression, relayTargets,
+      appVersion: this.options.appVersion, osVersion: this.options.osVersion, cellularOnly: this.cellularOnly,
+      controlFeatures: features, signal: binding.cancel.signal,
+    };
+    const access = this.options.rdAccess;
+    if (access) {
+      const account = connection.helloAccount;
+      const check = (): RdFailure | undefined => {
+        if (this.computerLive !== binding || this.connection !== connection || binding.retiring || connection.failure ||
+          this.stopped || this.moving || !this.foreground || this.desktopLocked) return 'node-failed';
+        const local = this.options.getAccount ? this.options.getAccount() : this.options.account;
+        if (!local || !/^[!-~]{1,64}$/.test(local) || !access.rdAccountCurrent(local)) return 'signed-out';
+        if (!features.includes(DATA_LANE_FEATURE) || !features.includes(RD_RELAY_FEATURE) ||
+          !features.includes(COMPUTER_LIVE_FEATURE)) return 'unsupported';
+        if (!host.account) return 'host-signed-out';
+        if (local !== account || host.account !== local) return 'forbidden';
+        if (!host.relay || host.relay.id !== binding.relayId) return 'no-node';
+        if (!access.allowsRdRelay(hostId, host.relay) || this.options.isOfficialRelayAllowed?.() === false) return 'policy';
+        return undefined;
+      };
+      binding.rd = new RdControl(access, account ?? '', check, raw => connection.send(raw));
+      options.rd = binding.rd;
+      dialer.dialRdRelay = (id, grant, opts) => {
+        if (check() || id !== binding.relayId || !this.dialer.dialRdRelay || !access.isRdGrantCurrent(grant)) {
+          return Promise.reject(new Error('Desktop relay unavailable'));
+        }
+        binding.owner = undefined;
+        return this.dialer.dialRdRelay(id, grant, opts);
+      };
+    }
+    if (this.peerSystem) {
+      options.openPeer = async (signal: CancelSignal, bypass: boolean): Promise<FrameTransport> => {
+        if (this.computerLive !== binding || this.connection !== connection) throw new P2pPunchError('closed');
+        binding.owner = undefined;
+        return this.openPeerData(signal, bypass);
+      };
+    }
+    this.computerLive = binding;
+    const ensureLive = (): HostConnection => {
+      if (this.computerLive !== binding || this.connection !== connection || binding.retiring ||
+        connection.failure !== null || this.stopped || this.moving || !this.foreground || this.desktopLocked) {
+        throw new Error('offline');
+      }
+      return connection;
+    };
+    return {
+      features,
+      isOfficialRelay,
+      options,
+      subscribe: async (): Promise<void> => {
+        const active = ensureLive();
+        await active.send(buildComputerLiveSubscribe(requestId, sessionId));
+      },
+      renew: async (viewerId: string): Promise<void> => {
+        const active = ensureLive();
+        binding.viewerId = viewerId;
+        await active.send(buildComputerLiveRenew(viewerId));
+      },
+      unsubscribe: (viewerId: string): void => {
+        if (binding.viewerId === viewerId) binding.viewerId = undefined;
+        if (connection.failure === null && this.connection === connection) {
+          void connection.send(buildComputerLiveUnsubscribe(viewerId)).catch((): void => {});
+        }
+      },
+      dispose: (): void => {
+        if (this.computerLive === binding) this.retireComputerLive(false);
+      },
+    };
+  }
+
   private desktopRelays(host: PairedHost): RelayEndpoint[] {
     const relay = host.relay;
     if (!relay || (!relay.own && !relay.owns)) return [];
@@ -329,11 +484,20 @@ export class HostLink {
   private checkDesktopRelay(): void {
     if (this.desktop?.rd?.bindingActive && this.desktop.rd.check()) this.retireDesktop();
     const owner = this.desktop?.owner;
-    if (!owner) return;
     const host = this.host;
-    if (!host || host.relay?.id !== this.desktop?.relayId ||
-      !this.desktopRelays(host).some(ep => ep.origin === owner.origin && ep.pin === owner.pin)) {
-      this.retireDesktop();
+    if (owner) {
+      if (!host || host.relay?.id !== this.desktop?.relayId ||
+        !this.desktopRelays(host).some(ep => ep.origin === owner.origin && ep.pin === owner.pin)) {
+        this.retireDesktop();
+      }
+    }
+    if (this.computerLive?.rd?.bindingActive && this.computerLive.rd.check()) this.retireComputerLive();
+    const liveOwner = this.computerLive?.owner;
+    if (liveOwner) {
+      if (!host || host.relay?.id !== this.computerLive?.relayId ||
+        !this.desktopRelays(host).some(ep => ep.origin === liveOwner.origin && ep.pin === liveOwner.pin)) {
+        this.retireComputerLive();
+      }
     }
   }
 
@@ -385,8 +549,10 @@ export class HostLink {
     }
     binding?.rd?.cancel();
     this.desktop = undefined;
-    this.peer?.close();
-    this.peer = null;
+    if (this.computerLive === undefined) {
+      this.peer?.close();
+      this.peer = null;
+    }
     if (!binding) return;
     // The reply may already be decoded while the viewer still awaits its open promise.
     if (binding.legacyViewer) this.closeLegacyViewer(binding.connection, binding.legacyViewer);
@@ -396,6 +562,26 @@ export class HostLink {
       call.reject(new Error('offline'));
     }
     binding.calls.clear();
+  }
+
+  private retireComputerLive(notify: boolean = true): void {
+    const binding = this.computerLive;
+    if (binding?.retiring) return;
+    if (binding && notify) {
+      binding.retiring = true;
+      try { binding.onDisconnect(); } catch { /* Viewer teardown cannot interrupt host recovery. */ }
+    }
+    binding?.rd?.cancel();
+    this.computerLive = undefined;
+    if (this.desktop === undefined) {
+      this.peer?.close();
+      this.peer = null;
+    }
+    if (!binding) return;
+    if (binding.viewerId !== undefined && binding.connection.failure === null && this.connection === binding.connection) {
+      void binding.connection.send(buildComputerLiveUnsubscribe(binding.viewerId)).catch((): void => {});
+    }
+    binding.cancel.abort();
   }
 
   async send(raw: string, upload?: Uint8Array): Promise<void> {
@@ -413,19 +599,43 @@ export class HostLink {
     });
   }
 
+  cancelRequest(id: number): void {
+    const request = this.requests.get(id);
+    if (request === undefined) return;
+    this.requests.delete(id);
+    this.inFlight.delete(request.wire);
+    request.reject(new Error('Request cancelled'));
+    request.sentOn?.cancelDownload(request.wire);
+    this.connection?.setWaiting(this.requests.size > 0);
+  }
+
   setDesktopLocked(locked: boolean): void {
+    const unlocking = this.desktopLocked && !locked;
     this.desktopLocked = locked;
-    if (locked) this.retireDesktop();
+    if (locked) {
+      this.retireDesktop();
+      this.retireComputerLive();
+    } else if (unlocking && this.welcomed && !this.moving && this.foreground && !this.stopped) {
+      this.callbacks.onComputerLiveReady?.();
+    }
   }
 
   setForeground(foreground: boolean): void {
     if (this.foreground === foreground) return;
     this.foreground = foreground;
-    if (!foreground) this.retireDesktop();
+    if (!foreground) {
+      this.retireDesktop();
+      this.retireComputerLive();
+    }
     if (this.welcomed) {
       this.connection?.setForeground(foreground);
       this.standby?.setForeground(foreground);
-      if (foreground) this.compareSoon();
+      if (foreground) {
+        this.compareSoon();
+        if (!this.moving && !this.desktopLocked && !this.stopped) {
+          this.callbacks.onComputerLiveReady?.();
+        }
+      }
     } else if (!foreground) {
       this.cancelDial();
     } else {
@@ -436,9 +646,14 @@ export class HostLink {
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
     this.retireDesktop();
+    this.retireComputerLive();
     if (this.welcomed) {
+      this.controlGeneration++;
       this.connection?.probe();
       this.compareSoon();
+      if (!this.moving && this.foreground && !this.desktopLocked && !this.stopped) {
+        this.callbacks.onComputerLiveReady?.();
+      }
     }
     else {
       this.failures = 0;
@@ -450,6 +665,7 @@ export class HostLink {
   accountChanged(): void {
     if (this.stopped) return;
     this.retireDesktop();
+    this.retireComputerLive();
     if (this.belongsElsewhere()) {
       this.welcomed = false;
       this.cancelDial();
@@ -811,9 +1027,13 @@ export class HostLink {
   }
 
   private makeConnection(): HostConnection {
-    const features = this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : [];
+    const features: string[] = [DATA_LANE_FEATURE, COMPUTER_LIVE_FEATURE];
+    if (this.peerSystem) features.push(P2P_FEATURE, P2P_DATA_FEATURE);
     if (this.options.rdAccess) features.push(RD_RELAY_FEATURE, 'relay-sponsors');
     const link = new HostConnection(this.dialer, this.options, {
+      // Desktop calls share the wire counter. A late open still needs its viewer closed.
+      expectsResponse: (id: number): boolean => this.connection === link &&
+        (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },
@@ -875,6 +1095,7 @@ export class HostLink {
         }
       }
       this.resume = link.resumeCursor;
+      this.controlGeneration++;
       clearTimeout(this.signalTimer);
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
@@ -1197,6 +1418,7 @@ export class HostLink {
     const generation = this.pathGeneration;
     this.moving = true;
     this.retireDesktop();
+    this.retireComputerLive();
     from.hold();
     this.candidates.add(target);
     if (target === this.standby) this.standby = null;
@@ -1239,7 +1461,13 @@ export class HostLink {
         this.moving = false;
         from.release();
         if (from.failure !== null) this.dropped(from, from.failure);
-        else void this.flush();
+        else {
+          this.controlGeneration++;
+          void this.flush();
+          if (this.welcomed && this.foreground && !this.desktopLocked && !this.stopped) {
+            this.callbacks.onComputerLiveReady?.();
+          }
+        }
       }
       return false;
     } finally {
@@ -1362,6 +1590,16 @@ export class HostLink {
     // HostConnection advances the outbox cursor even for unknown or stale signaling.
     if (typeof message.type === 'string' && message.type.startsWith('rd.')) {
       this.desktop?.rd?.receive(message);
+      this.computerLive?.rd?.receive(message);
+      return;
+    }
+    if (message.type === 'computer.live.status') {
+      const status = parseComputerLiveStatus(message);
+      const binding = this.computerLive;
+      if (status !== null && binding !== undefined && status.requestId === binding.requestId) {
+        if (status.viewerId !== undefined) binding.viewerId = status.viewerId;
+        try { binding.onStatus(status); } catch { this.retireComputerLive(); }
+      }
       return;
     }
     if (typeof message.type === 'string' && message.type.startsWith('p2p.')) {
@@ -1521,6 +1759,7 @@ export class HostLink {
   private dropped(link: HostConnection, error: Error): void {
     if (this.connection !== link) return;
     this.retireDesktop();
+    this.retireComputerLive();
     const wasLocalDisconnect = this.localDisconnect === link;
     if (wasLocalDisconnect) {
       this.localDisconnect = null;
@@ -1539,6 +1778,7 @@ export class HostLink {
     const wasOnline = this.welcomed;
     this.connection = null;
     this.welcomed = false;
+    this.controlGeneration++;
     clearTimeout(this.attemptTimer);
     if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession();
     const reason = error instanceof HostClosedError ? error.reason : undefined;
@@ -1606,10 +1846,12 @@ export class HostLink {
     const link = this.connection;
     this.connection = null;
     this.retireDesktop();
+    this.retireComputerLive();
     link?.disconnect();
   }
 
   private endSession(): void {
+    this.controlGeneration++;
     this.legacyOpens.clear();
     clearTimeout(this.resumeTimer);
     this.resumeExpiresAt = 0;

@@ -74,10 +74,10 @@ function format(): ReturnType<typeof makeFormatters> {
 
 /** A schedule in words: "Weekdays at 9:00 AM", "Every 2 hours", "Cron 0 9 * * 1". */
 export function scheduleWords(schedule: Schedule): string {
-  const translate = i18n.t.bind(i18n) as (
-    key: string,
-    params?: Record<string, string | number>,
-  ) => string
+  // Narrow before `.bind()` so TypeScript does not instantiate `OmitThisParameter<typeof i18n.t>` across all namespaces.
+  const translate = (
+    i18n.t as (key: string, params?: Record<string, string | number>) => string
+  ).bind(i18n)
   return sharedScheduleWords(
     schedule,
     (key, params) => translate(`routines:${key}`, params),

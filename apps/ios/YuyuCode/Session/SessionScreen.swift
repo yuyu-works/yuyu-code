@@ -907,6 +907,16 @@ struct SessionScreen: View {
   @ViewBuilder
   private func threadBottomInset(_ thread: ThreadState) -> some View {
     KeyboardSafeBottomBar(observer: keyboard) {
+      if model.retryingSnapshot, model.host.state.isConnected {
+        HStack {
+          Text("This session may be out of date. Retrying…", tableName: "Yuyu")
+            .foregroundStyle(Palette.dangerStrong)
+          Button("Try again") { Task { await model.load() } }
+        }
+        .font(.footnote)
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+      }
       Group {
         // A sub-agent takes no messages; its requests are answered on their cards.
         if thread.session.origin == .subagent {

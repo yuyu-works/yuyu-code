@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHarmonyHello,
+  COMPUTER_LIVE_FEATURE,
   currentCryptoPrimitives,
+  DATA_LANE_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   encodeBase64Url,
   EncryptedChannel,
@@ -137,6 +139,8 @@ test('HostLink advertises device-list-watch in hello.features during handshake',
     RESPONSE_STREAM_FEATURE,
     DEVICE_LIST_WATCH_FEATURE,
     RELAY_REGIONS_FEATURE,
+    DATA_LANE_FEATURE,
+    COMPUTER_LIVE_FEATURE,
   ]);
 });
 

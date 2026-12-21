@@ -299,6 +299,19 @@ export class HostDownloads {
     }
   }
 
+  rejectStream(stream: number): void {
+    if (this.validStreamId(stream) && !this.active.has(stream)) this.cancel(stream);
+  }
+
+  cancelRequest(request: number): void {
+    for (const [stream, item] of this.active) {
+      if (item.request !== request) continue;
+      this.active.delete(stream);
+      this.allocated -= item.expectedSize ?? item.offset;
+      this.cancel(stream);
+    }
+  }
+
   close(): void {
     const keys = Array.from(this.active.keys());
     for (let i = 0; i < keys.length; i++) {

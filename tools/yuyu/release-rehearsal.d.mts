@@ -5,6 +5,7 @@ export const RUN: string
 export function throwawayKeys(): {
   pem: string
   nodePem: string
+  marketKey: string
   keys: Record<'release' | 'sources' | 'harnesses', { current: string; next: string }>
 }
 export function makeBuild(

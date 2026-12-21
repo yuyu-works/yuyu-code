@@ -5,6 +5,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { DEMO_HERO_SESSION_RAW_ID, DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { formatQueueMovedAnnouncement, yuyuQueueStrings } from '../main/ets/yuyu/YuyuQueueText.ts';
@@ -94,6 +96,9 @@ function queueStoreFixture() {
     ...kit,
     HostCallError,
     LiveHost,
+    normalizeLoadedDraft,
+    readDraft: () => ({ text: '', held: [] }),
+    SessionSendCoordinator,
     withSessionChanges,
     withThread,
     showAppToast: (...args) => toasts.push(args),
@@ -187,6 +192,7 @@ test('AppStore.moveQueued optimistically reorders, honors host push, stays silen
   store.connections.set(hostId, link);
   store.clients.set(hostId, {
     wire: live,
+    cancelCalls() {},
     async call(request) {
       if (request.method === 'sessions.moveQueued') {
         moveCalls.push(request);
@@ -405,6 +411,7 @@ test('AppStore.moveQueued serializes back-to-back moves, aborts follow-ups on re
   store.connections.set(hostId, link);
   store.clients.set(hostId, {
     wire: live,
+    cancelCalls() {},
     async call(request) {
       if (request.method === 'sessions.moveQueued') {
         sent.push(request.params);

@@ -2,6 +2,7 @@
 // whose agent refused its source's mode, or a session whose agent would not take its own back.
 
 import type { ConfigOption } from '@shared/thread'
+import { MAX_THREAD_NOTICE_ITEMS, type ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { isValueOf } from './agent-options'
 import { isStandardTier, SERVICE_TIER_ID } from './codex/config'
 import { t } from './i18n'
@@ -135,8 +136,21 @@ export function lostValuesMessage(
 export function lostValuesNotice(
   lost: readonly LostValue[],
   { subject = 'fork', held = false }: { subject?: NoticeSubject; held?: boolean } = {},
-): { severity: 'warning'; title: string; description: string } | null {
-  const lines = lost.map((value) => line(value, subject)).filter((text) => text !== null)
+): {
+  severity: 'warning'
+  title: string
+  description: string
+  noticeCopy?: Extract<ThreadNoticeCopy, { kind: 'lost_values' }>
+} | null {
+  const shown: LostValue[] = []
+  const lines: string[] = []
+  for (const value of lost) {
+    const text = line(value, subject)
+    if (text !== null) {
+      shown.push(value)
+      lines.push(text)
+    }
+  }
   if (lines.length === 0) return null
   return {
     severity: 'warning',
@@ -146,5 +160,15 @@ export function lostValuesNotice(
       t('notice.lostValues.next'),
       ...(held ? [t('notice.lostValues.held')] : []),
     ].join('\n'),
+    ...(shown.length <= MAX_THREAD_NOTICE_ITEMS
+      ? {
+          noticeCopy: {
+            kind: 'lost_values' as const,
+            subject,
+            held,
+            items: shown,
+          },
+        }
+      : {}),
   }
 }

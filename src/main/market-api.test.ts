@@ -191,6 +191,28 @@ describe('MarketApi requests', () => {
     }
   })
 
+  it('treats incomplete review metadata as absent for the legacy marketplace', async () => {
+    for (const pluginReview of [null, { status: 'approved' }]) {
+      const { fetch } = fake(() => json(200, { files: [], pluginReview }))
+      expect(await api(fetch).version('abcdefgh23', '1.0.0')).toEqual({ files: [] })
+    }
+  })
+
+  it('carries the detached review with a plugin version, never a key from the response', async () => {
+    const pluginReview = {
+      indexVersion: 42,
+      current: '1.0.0',
+      status: 'approved',
+      signature: 'sig',
+      packageSha256: 'pkg',
+      manifestSha256: 'manifest',
+    }
+    const { fetch } = fake(() =>
+      json(200, { files: [], pluginReview: { ...pluginReview, publicKey: 'untrusted' } }),
+    )
+    expect(await api(fetch).version('abcdefgh23', '1.0.0')).toEqual({ files: [], pluginReview })
+  })
+
   it('sends the token with every request, a file download included', async () => {
     const { fetch, sent } = fake(({ url }) =>
       url.includes('/files/') ? new Response('old') : json(200, { files: [] }),

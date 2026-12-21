@@ -110,6 +110,9 @@ export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
  */
 export const SESSION_SCOPE_FEATURE = 'session-scope'
 
+/** A host advertising this in welcome.features accepts sessions.moveQueued. */
+export const QUEUE_REORDER_FEATURE = 'queue-reorder'
+
 /**
  * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
  * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
@@ -295,9 +298,10 @@ export interface Pace {
  * From version 2, the host dropped session patches for the device, which fell too far behind: the
  * device fetches the snapshots of the sessions it shows again.
  */
-export interface Resync {
-  type: 'resync'
-}
+export type Resync =
+  | { type: 'resync' }
+  // Only for phones that opt in via sessions.show. A snapshot may already be in flight.
+  | { type: 'resync'; sessionId: string; seq: number }
 
 /**
  * The host moves to another relay, or to none: sent to each welcomed device before it signs out of

@@ -24,6 +24,7 @@ import {
   parseAgentProcessesFile,
   parseSessionsFile,
   returnedFile,
+  sessionsFile,
   writeFileAtomic,
   type AgentProcessesFile,
   type SessionsFile,
@@ -300,6 +301,48 @@ describe('stoppedNotice exit diagnostics', () => {
 })
 
 describe('state-file ENOSPC disk-full notices and deduplication', () => {
+  it('rolls back a queue move when sessions.json cannot be written', async () => {
+    let fail = false
+    const h = createHarness({
+      sessionsWrite: async (file, contents) => {
+        if (fail) throw ENOSPC()
+        await writeFileAtomic(file, contents)
+      },
+    })
+    const id = await h.startRunningTurn()
+    const a = await h.sessions.queue(id, [{ type: 'text', text: 'a' }], 'port-1')
+    const b = await h.sessions.queue(id, [{ type: 'text', text: 'b' }], 'port-1')
+    expect(await h.sessionsJson.flushWritten()).toBe(true)
+    fail = true
+    expect(await h.sessions.moveQueued(id, b.itemId!, a.itemId!)).toEqual({ moved: false })
+    const expected = [a.itemId, b.itemId]
+    expect((await h.sessions.snapshot(id)).session.queue.map((item) => item.id)).toEqual(expected)
+
+    // A pending retry must not put the rejected order back on disk.
+    fail = false
+    expect(await h.sessionsJson.flushWritten()).toBe(true)
+    const saved = await sessionsFile(dir, () => {}).load()
+    expect(saved.sessions[0]?.queue?.map((item) => item.id)).toEqual(expected)
+  })
+
+  it('preserves the Send now selection when an overlapping move fails', async () => {
+    const h = createHarness()
+    const id = await h.startRunningTurn()
+    const a = await h.sessions.queue(id, [{ type: 'text', text: 'a' }], 'port-1')
+    const b = await h.sessions.queue(id, [{ type: 'text', text: 'b' }], 'port-1')
+    const write = Promise.withResolvers<boolean>()
+    const flush = vi.spyOn(h.sessionsJson, 'flushWritten').mockReturnValueOnce(write.promise)
+    const move = h.sessions.moveQueued(id, b.itemId!, a.itemId!)
+    await vi.waitFor(() => expect(flush).toHaveBeenCalled())
+    const sending = h.sessions.sendNow(id, b.itemId!)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    write.resolve(false)
+    expect(await move).toEqual({ moved: false })
+    await sending
+    const { queue } = (await h.sessions.snapshot(id)).session
+    expect(queue.map((item) => item.id)).toEqual([b.itemId, a.itemId])
+  })
+
   it('surfaces notice.diskFull once when sessions.json hits ENOSPC repeatedly, then resets after recovery', async () => {
     let fail = false
     let clock = 1_000

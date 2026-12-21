@@ -186,6 +186,7 @@ import type {
   SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
+import type { PluginProfiles } from './plugin-profiles'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
@@ -252,6 +253,7 @@ export interface IpcDeps {
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
   sharing: Sharing
+  pluginProfiles: PluginProfiles
   marketKeys: MarketKeys
   sshVault: SshVault
   sshAudit: SshAuditLog
@@ -954,6 +956,7 @@ export function registerIpcHandlers({
   siteIcons,
   mediaGrants,
   sharing,
+  pluginProfiles,
   marketKeys,
   sshVault,
   sshAudit,
@@ -1412,6 +1415,31 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  const profileOwner = ({ event, window, deferred }: Caller) => {
+    const active = () =>
+      !deferred &&
+      !!window &&
+      !window.isDestroyed() &&
+      window.isFocused() &&
+      !hasPendingFrame(event.sender) &&
+      isTrusted(event) &&
+      canReloadWindow(event)
+    if (!active()) throw new Error('Profiles unavailable')
+    return active
+  }
+  handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
+    if (typeof id !== 'string' || typeof opened !== 'boolean') throw new Error('Invalid response')
+    profileOwner(caller)
+    pluginProfiles.acknowledge(id, opened)
+  })
+  handle('plugin-profiles:read', 1, (caller, id) => {
+    if (typeof id !== 'string') throw new Error('Invalid plugin')
+    return pluginProfiles.read(id, profileOwner(caller))
+  })
+  handle('plugin-profiles:save', 3, (caller, id, version, change) => {
+    if (typeof id !== 'string' || typeof version !== 'string') throw new Error('Invalid plugin')
+    return pluginProfiles.save(id, version, change, profileOwner(caller))
+  })
   registerNativePluginIpc(handle, nativePlugins)
 
   handle('update:get-status', 0, () => updater.getStatus())
