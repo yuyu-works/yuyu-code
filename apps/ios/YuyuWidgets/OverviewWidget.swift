@@ -11,6 +11,7 @@ struct OverviewWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(kind: "overview", intent: OverviewWidgetIntent.self, provider: OverviewProvider()) { entry in
       OverviewWidgetView(entry: entry)
+        .environment(\.locale, ShownLanguage.syncFromAppGroup())
     }
     .configurationDisplayName("Overview")
     .description("Live sessions and plan limits together on one card.")
@@ -40,10 +41,12 @@ nonisolated struct OverviewEntry: TimelineEntry {
 
 nonisolated struct OverviewProvider: AppIntentTimelineProvider {
   func placeholder(in context: Context) -> OverviewEntry {
-    OverviewEntry(date: .now, sessions: .sample(now: .now), usage: .sample(now: .now))
+    ShownLanguage.syncFromAppGroup()
+    return OverviewEntry(date: .now, sessions: .sample(now: .now), usage: .sample(now: .now))
   }
 
   func snapshot(for configuration: OverviewWidgetIntent, in context: Context) async -> OverviewEntry {
+    ShownLanguage.syncFromAppGroup()
     if context.isPreview {
       return OverviewEntry(
         date: .now, sessions: .sample(now: .now), usage: .sample(now: .now), metric: configuration.metric)
@@ -52,6 +55,7 @@ nonisolated struct OverviewProvider: AppIntentTimelineProvider {
   }
 
   func timeline(for configuration: OverviewWidgetIntent, in context: Context) async -> Timeline<OverviewEntry> {
+    ShownLanguage.syncFromAppGroup()
     let now = Date.now
     let first = read(at: now, configuration: configuration)
     let entries = (0..<60).map { minute in

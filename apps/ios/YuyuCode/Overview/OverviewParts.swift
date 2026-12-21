@@ -19,7 +19,7 @@ enum InboxCopy {
   }
 
   static func messageTagString(_ kind: AgentInboxKind) -> String {
-    String(localized: messageTagLabel(kind))
+    String(shown: messageTagLabel(kind))
   }
 
   /// Localized tag label and tone for a blocking `NeedItem`.
@@ -45,7 +45,7 @@ enum InboxCopy {
     case .decision:
       return (String(localized: "Decision"), .wait)
     case .questions:
-      return (String(localized: LocalizedStringResource("Inbox request kind: Question", defaultValue: "Question")), .wait)
+      return (String(shown: LocalizedStringResource("Inbox request kind: Question", defaultValue: "Question")), .wait)
     case .plan:
       return (String(localized: "Plan"), .wait)
     case .settings:
@@ -471,7 +471,7 @@ struct InboxTaskSummaryCard: View {
           .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
           .foregroundStyle(Palette.ink3)
         Spacer(minLength: 0)
-        Text(status.label)
+        Text(status.label.shown)
           .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
           .foregroundStyle(status.color)
       }

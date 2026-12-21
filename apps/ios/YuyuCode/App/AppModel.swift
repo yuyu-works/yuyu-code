@@ -4,6 +4,7 @@ import Network
 import Observation
 import SwiftUI
 import UIKit
+import WidgetKit
 import os
 
 /// A session on one of the hosts, as the list and the navigation name it.
@@ -59,8 +60,16 @@ final class AppModel {
   }
   /// The language chosen for Kettu, which the whole interface is drawn again in when it changes.
   var language = AppLanguage.stored(in: .standard, domain: Bundle.main.bundleIdentifier ?? "") {
-    didSet { language.store(in: .standard) }
+    didSet {
+      language.store(in: .standard)
+      if !isSample { language.storeShared() }
+    }
   }
+  /// The language currently shown on screen, following the example's choice while Example mode is active.
+  var effectiveLanguage: AppLanguage { sample?.language ?? language }
+  /// Incremented after `ShownLanguage.show(_:)` completes so `AppGroupSync` rewrites pre-rendered
+  /// widget strings in the new language without racing the fade animation.
+  private(set) var languageRevision = 0
   /// The computer the tabs' lists are filtered to; nil, the default, shows every computer. Kept
   /// on this device across launches.
   var hostFilter: String? {
@@ -269,6 +278,7 @@ final class AppModel {
     }
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
+    language.storeShared()
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     startKnownHosts()
@@ -761,6 +771,7 @@ final class AppModel {
     guard sample == nil, offersSample else { return }
     SampleDefaults().keep()
     let sample = AppModel(sample: true)
+    sample.language = language
     sample.leaveSample = { [weak self] in self?.exitSample(to: $0) }
     let refused: @Sendable () async -> Void = { [weak sample] in await sample?.turnDown() }
     sample.allHosts = [
@@ -776,6 +787,39 @@ final class AppModel {
     SiteIcons.shared.paused = true
     Task { [regions = account.regions] in await regions.setForeground(false) }
     self.sample = sample
+  }
+
+  /// Rebuilds the example's hosts so computer names, session titles and entries re-evaluate in
+  /// the newly shown language.
+  func reloadSampleForLanguage() {
+    guard let sample else { return }
+    sample.allHosts.forEach { $0.stop() }
+    let refused: @Sendable () async -> Void = { [weak sample] in await sample?.turnDown() }
+    sample.allHosts = [
+      HostModel(info: Sample.mac, channel: SampleChannel.mac(refused: refused)),
+      HostModel(info: Sample.pc, channel: SampleChannel.pc(refused: refused)),
+    ]
+    sample.allHosts.forEach {
+      $0.app = sample
+      $0.start()
+    }
+  }
+
+  /// Synchronizes notifications, widgets, Control Center controls, Live Activities, or Example
+  /// mode data right after `ShownLanguage.show(_:)` has switched the active locale.
+  func didApplyShownLanguage() {
+    if sample != nil {
+      reloadSampleForLanguage()
+      return
+    }
+    language.storeShared()
+    languageRevision &+= 1
+    NotificationsModel.shared.refreshCategories()
+    WidgetCenter.shared.reloadAllTimelines()
+    if #available(iOS 18.0, *) {
+      ControlCenter.shared.reloadAllControls()
+    }
+    NotificationsModel.shared.syncLiveActivitiesNow(force: true)
   }
 
   /// Closes the example for the welcome page, or for the step of it that does what was asked.

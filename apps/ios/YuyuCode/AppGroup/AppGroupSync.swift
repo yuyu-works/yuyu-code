@@ -78,6 +78,7 @@ extension AppModel {
     var written = await Self.readFile(file)
     let asks = PendingAsks()
     var lastNeedsCount = -1
+    var lastLanguageRevision = languageRevision
     while !Task.isCancelled {
       let initialHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
       let initialNodes = initialHosts.flatMap(\.homeTree)
@@ -198,7 +199,9 @@ extension AppModel {
       // Reuse fetched PendingAsks to update the global Live Activity with zero extra RPCs.
       NotificationsModel.shared.syncLiveActivities(asks: asks)
       lastNeedsCount = needsCount
+      lastLanguageRevision = languageRevision
       await nextChange {
+        _ = languageRevision
         for host in hosts {
           _ = host.summaries
           _ = host.tasks
@@ -210,6 +213,7 @@ extension AppModel {
           _ = host.wasRemoved
         }
       }
+      if languageRevision != lastLanguageRevision { continue }
       let nextHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
       let nextNeedsCount = widgetNeedsCount(
         nodes: nextHosts.flatMap(\.homeTree), botWaiting: waitingBotMainSessions(on: nextHosts))

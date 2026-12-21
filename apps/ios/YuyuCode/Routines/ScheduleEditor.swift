@@ -179,7 +179,7 @@ struct ScheduleEditor: View {
 
   /// A key per weekday (`.wday`), in the locale's order: tinted with a blue ring when chosen.
   private func weekdays(_ days: [Int], _ time: String) -> some View {
-    let calendar = Calendar.current
+    let calendar = ShownLanguage.calendar(.current)
     let order = (0..<7).map { (calendar.firstWeekday - 1 + $0) % 7 }
     return HStack(spacing: 0) {
       ForEach(Array(order.enumerated()), id: \.element) { index, day in

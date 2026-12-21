@@ -35,7 +35,7 @@ struct InboxDetailPage: View {
       let waiting = app.agentInbox.orderedBlocking(app.requests.items(in: app))
       return (
         waiting.map { .blocking(id: $0.id) },
-        String(localized: LocalizedStringResource("Inbox group: Needs you", defaultValue: "Needs you"))
+        String(shown: LocalizedStringResource("Inbox group: Needs you", defaultValue: "Needs you"))
       )
     case .message(let hostId, let itemId):
       if let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId), scoped.item.status == .done {
@@ -59,7 +59,7 @@ struct InboxDetailPage: View {
       case .blocking(let record): .doneBlocking(id: record.id)
       }
     }
-    return (routes, String(localized: LocalizedStringResource("Inbox tab: Done", defaultValue: "Done")))
+    return (routes, String(shown: LocalizedStringResource("Inbox tab: Done", defaultValue: "Done")))
   }
 
   var body: some View {
@@ -686,7 +686,7 @@ struct InboxDetailPage: View {
         }
       ) {
         HStack(spacing: 8) {
-          Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later")) {
+          Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later").shown) {
             app.agentInbox.deferBlocking(item.id)
             advanceAfterAction(from: routes, index: index)
           }
@@ -762,7 +762,7 @@ struct InboxDetailPage: View {
         }
       ) {
         HStack(spacing: 8) {
-          Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later")) {
+          Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later").shown) {
             app.agentInbox.deferBlocking(item.id)
             advanceAfterAction(from: routes, index: index)
           }
@@ -800,7 +800,7 @@ struct InboxDetailPage: View {
 
     default:
       HStack(spacing: 8) {
-        Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later")) {
+        Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later").shown) {
           app.agentInbox.deferBlocking(item.id)
           advanceAfterAction(from: routes, index: index)
         }
@@ -1530,7 +1530,7 @@ struct InboxDetailPage: View {
       }
     ) {
       HStack(spacing: 8) {
-        Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later")) {
+        Button(LocalizedStringResource("Inbox action: Later", defaultValue: "Later").shown) {
           guard let host else { return }
           submitMessageLater(host: host, item: item, routes: routes, index: index)
         }
