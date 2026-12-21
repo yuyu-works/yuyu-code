@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { TestScenario } from '../../../packages/plugin-api/testing'
 import { isPluginViewIcon } from '@shared/plugin-views'
 import { PluginTestHost, type TestFixtures } from '../../plugin-host/testing/host'
+import { pickHookAnswer } from '../plugin-runtime/views'
 import type { PluginManifest } from '../plugins/manifest'
 import { isRecord } from '../plugins/platform-fields'
 import { KitError } from './compiler'
@@ -55,7 +56,9 @@ export async function preview(host: PluginTestHost, script: Script, fixtures: Te
         throw new KitError('view.data: check the declared kind, labels and host limits.')
       })
     if (reply.errors.length) throw new KitError('view.data failed. Check the view handler.')
-    checkAppearance(reply.answers[0])
+    const picked = pickHookAnswer('view.data', reply.answers)
+    if (!picked.ok) throw new KitError('view.data failed. Check the view handler.')
+    checkAppearance(picked.value)
   }
   return { views: views.map(({ id, kind }) => ({ id, kind })), ...host.stats() }
 }
@@ -80,11 +83,13 @@ export async function replay(
         if (step.permission)
           host.answerPermission(step.permission.name, step.permission.allow === true)
         const { answers, errors } = await host.hook(step.event, step.payload)
-        const value = answers[0]
+        const picked = pickHookAnswer(step.event, answers)
+        if (errors.length || !picked.ok) throw new KitError('Unexpected result fields.')
+        const value = picked.value === undefined ? {} : picked.value
         if (
-          errors.length ||
-          answers.length !== 1 ||
           !isRecord(value) ||
+          !Array.isArray(step.keys) ||
+          !isRecord(step.expect) ||
           !isDeepStrictEqual(Object.keys(value).sort(), [...step.keys].sort()) ||
           Object.entries(step.expect).some(
             ([key, expected]) =>

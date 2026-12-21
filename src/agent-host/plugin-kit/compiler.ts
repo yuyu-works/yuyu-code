@@ -58,17 +58,10 @@ export function compile(api: string, name: string, source: string): string {
   }
   const [error] = ts.getPreEmitDiagnostics(program)
   if (error) {
-    const pos = input.getLineAndCharacterOfPosition(error.start ?? 0)
-    throw new KitError(
-      name +
-        ':' +
-        (pos.line + 1) +
-        ':' +
-        (pos.character + 1) +
-        ' TS' +
-        error.code +
-        '. Check the bundled declarations.',
-    )
+    const file = error.file ?? input
+    const pos = file.getLineAndCharacterOfPosition(error.start ?? 0)
+    const message = ts.flattenDiagnosticMessageText(error.messageText, ' ')
+    throw new KitError(`${name}:${pos.line + 1}:${pos.character + 1} TS${error.code}: ${message}`)
   }
   program.emit(input)
   if (!js || Buffer.byteLength(js) > PLUGIN_SCRIPT_LIMIT_BYTES)

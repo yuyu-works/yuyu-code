@@ -3,6 +3,7 @@
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { PluginCallError, type PluginCallErrorCode } from '@shared/plugin-host'
 import { effectiveSetting, PLUGIN_API_VERSIONS } from '@shared/plugins'
+import type { SessionInfo } from '../../../packages/plugin-api/index'
 import type { TestFixtures } from '../../../packages/plugin-api/testing'
 import {
   missingPermission,
@@ -18,6 +19,11 @@ import {
   type HttpTransport,
 } from '../../agent-host/plugin-runtime/network'
 import { ownCalls } from '../../agent-host/plugin-runtime/own-api'
+import {
+  isAnyPluginStartMode,
+  parseSessionStartOptions,
+  validatePluginStartMode,
+} from '../../agent-host/plugin-runtime/session-params'
 import type { PluginStorage } from '../../agent-host/plugin-runtime/storage'
 import { yuyuCalls } from '../../agent-host/plugin-runtime/yuyu-api'
 import type { PluginManifest } from '../../agent-host/plugins/manifest'
@@ -102,28 +108,30 @@ export function fixtureCalls(
     }),
     'sessions.start': {
       permission: 'sessions.start',
-      run: (_, [input]) => {
+      run: (_, [input]): SessionInfo => {
         if (fixtures.agent !== true) throw new PluginCallError('unavailable', 'No fake agent')
-        if (
-          !input ||
-          typeof input !== 'object' ||
-          !('prompt' in input) ||
-          typeof input.prompt !== 'string' ||
-          !input.prompt.trim()
-        ) {
-          throw new PluginCallError('invalid_params', 'Expected a prompt')
+        const parsed = parseSessionStartOptions(input)
+        if (parsed.mode !== undefined) {
+          if (parsed.agent !== undefined) {
+            validatePluginStartMode(parsed.mode, parsed.agent)
+          } else if (!isAnyPluginStartMode(parsed.mode)) {
+            throw new PluginCallError(
+              'invalid_params',
+              `fake-agent has no mode ${parsed.mode} that a plugin can start a session in`,
+            )
+          }
         }
         const now = fixtures.now ?? Date.now()
         return {
           id: 'fixture-' + ++sessions,
-          agent: 'fake-agent',
-          title: null,
-          project: '',
+          agent: parsed.agent ?? 'fake-agent',
+          title: parsed.title ?? null,
+          project: parsed.project ?? '',
           parentId: null,
           createdAt: now,
           updatedAt: now,
           archived: false,
-          state: 'idle',
+          state: 'ready',
           doing: null,
         }
       },

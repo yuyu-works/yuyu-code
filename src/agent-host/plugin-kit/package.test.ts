@@ -121,3 +121,11 @@ it('reports the manifest section without echoing a supplied field name', async (
     'plugin.json: check settings. Use the bundled schema and declarations.',
   )
 })
+
+it('includes the TypeScript diagnostic message on type errors', async () => {
+  const dir = await project()
+  await writeFile(join(dir, 'main.ts'), "const count: number = 'bad'")
+  await expect(prepare(dir, api)).rejects.toThrow(
+    "main.ts:1:7 TS2322: Type 'string' is not assignable to type 'number'.",
+  )
+})

@@ -102,6 +102,49 @@ describe('isolated script testing', () => {
     expect(await sandbox.call('run', fetchArgs)).toBe('network_error')
     expect(await sandbox.call('run', ['sessions.start', { prompt: 'test' }])).toMatchObject({
       agent: 'fake-agent',
+      state: 'ready',
+    })
+  })
+
+  it('validates sessions.start options with host rules and returns a valid session state', async () => {
+    const sandbox = makeSandbox()
+    await sandbox.reload(manifest(['sessions.start']), source, { agent: true })
+    for (const bad of [
+      { prompt: 'test', title: 'a'.repeat(121) },
+      { prompt: 'test', title: '   ' },
+      { prompt: 'test', unknown: true },
+      { prompt: 'test', agent: 'not-an-agent' },
+      { prompt: 'test', mode: 'bypassPermissions' },
+      { prompt: 'test', mode: 'plan' },
+      { prompt: 'test', mode: 'agent-full-access' },
+      { prompt: 'test', mode: 'nonsense' },
+      { prompt: 'test', agent: 'claude-code', mode: 'agent' },
+    ]) {
+      expect(await sandbox.call('run', ['sessions.start', bad]), JSON.stringify(bad)).toBe(
+        'invalid_params',
+      )
+    }
+    const maxTitle = 'a'.repeat(120)
+    expect(
+      await sandbox.call('run', [
+        'sessions.start',
+        { prompt: 'test', title: maxTitle, mode: 'auto' },
+      ]),
+    ).toMatchObject({
+      agent: 'fake-agent',
+      title: maxTitle,
+      state: 'ready',
+      doing: null,
+    })
+    expect(
+      await sandbox.call('run', [
+        'sessions.start',
+        { prompt: 'test', agent: 'claude-code', mode: 'auto' },
+      ]),
+    ).toMatchObject({
+      agent: 'claude-code',
+      state: 'ready',
+      doing: null,
     })
   })
 

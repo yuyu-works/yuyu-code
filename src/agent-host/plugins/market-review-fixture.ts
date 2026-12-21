@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import type { MarketListing } from '@shared/market-publish'
 import type { DownloadedFile } from '../marketplace/community'
 import { parseManifest } from './manifest'
+import { manifestSha256 } from './market-review'
 
 function hash(value: Buffer | string) {
   return createHash('sha256').update(value).digest('hex')
@@ -10,21 +11,12 @@ function hash(value: Buffer | string) {
 
 function normalized(files: DownloadedFile[]) {
   try {
-    const manifest = parseManifest(
-      files.find((file) => file.path === 'plugin.json')!.data.toString('utf8'),
-      '0.3.0',
-      true,
-    )
-    const fields = { ...manifest, warnings: undefined }
-    return hash(
-      JSON.stringify(fields, (_name, value) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-        return Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, value[key]]),
-        )
-      }),
+    return manifestSha256(
+      parseManifest(
+        files.find((file) => file.path === 'plugin.json')!.data.toString('utf8'),
+        '0.3.0',
+        true,
+      ),
     )
   } catch {
     // A newer format may be unreadable on this host.

@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PluginHookReply } from '@shared/plugin-host'
 import { PluginStorage, STORAGE_FILE } from '../../agent-host/plugin-runtime/storage'
 import { parseActionResult, parseViewContent } from '../../agent-host/plugin-runtime/view-data'
+import { pickHookAnswer } from '../../agent-host/plugin-runtime/views'
 import type { PluginManifest } from '../../agent-host/plugins/manifest'
 import { getPlatformIssues } from '../../agent-host/plugins/platform'
 import { loadEngine, type Engine } from '../engine'
@@ -39,10 +40,11 @@ function viewValidator(manifest: PluginManifest, name: string, payload: unknown)
   if (!entry) throw new Error('Undeclared view')
   const check = { views: new Set(views.map((view) => view.id)) }
   return (answers: unknown[]) => {
-    const answer = answers.find((item) => item != null)
+    const picked = pickHookAnswer(name, answers)
+    if (!picked.ok) throw new Error('Invalid view response')
     try {
-      if (name === 'view.data') parseViewContent(entry.kind, answer, check)
-      else parseActionResult(answer, check)
+      if (name === 'view.data') parseViewContent(entry.kind, picked.value, check)
+      else parseActionResult(picked.value, check)
     } catch {
       throw new Error('Invalid view response')
     }
