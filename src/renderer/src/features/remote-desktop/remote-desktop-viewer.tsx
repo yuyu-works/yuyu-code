@@ -1213,7 +1213,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               ) : phase === 'error' ? (
                 <>
                   <h2>{t('viewer.errorTitle')}</h2>
-                  <p>{viewerError?.message}</p>
+                  <p>
+                    {viewerError?.code === 'frame_timeout'
+                      ? t('yuyu:remoteDesktop.frameTimeout')
+                      : viewerError?.message}
+                  </p>
                 </>
               ) : (
                 <>

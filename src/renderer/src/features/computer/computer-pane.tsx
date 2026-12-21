@@ -293,7 +293,7 @@ function RemoteScreenWatch({
   onNudge: () => void
   onOpenFull: () => void
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'yuyu'])
   const sessionKey = remoteDesktopSessionKey(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
 
@@ -767,7 +767,10 @@ function RemoteScreenWatch({
           }
           text={
             phase === 'error' && !session?.viewerError?.officialRelayRestricted
-              ? (session?.viewerError?.message ?? t('computerPane.remoteHint', { host: hostName }))
+              ? session?.viewerError?.code === 'frame_timeout'
+                ? t('yuyu:remoteDesktop.frameTimeout')
+                : (session?.viewerError?.message ??
+                  t('computerPane.remoteHint', { host: hostName }))
               : t('computerPane.remoteHint', { host: hostName })
           }
         >
@@ -840,7 +843,7 @@ function RemoteScreenWatch({
  * a paired remote computer.
  */
 export default function ComputerPane({ panel }: { panel: string }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'yuyu'])
   const sessionId = panelSession(panel)
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const session = useSessionView(sessionId ?? '')
