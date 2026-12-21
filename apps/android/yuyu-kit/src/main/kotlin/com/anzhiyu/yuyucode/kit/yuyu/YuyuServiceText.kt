@@ -14,6 +14,12 @@ object YuyuServiceText {
         "Use a direct connection, P2P, a self-hosted relay or a sponsor marked for Remote Desktop"
     }
 
+    fun p2pAcrossNetworks(chinese: Boolean): String = if (chinese) {
+        "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
+    } else {
+        "P2P across networks isn't available right now, so only devices on the same network can connect directly."
+    }
+
     fun desktopRestriction(chinese: Boolean): String = if (chinese) {
         "请使用同一局域网、VPN、点对点连接、自建中继或标有「远程桌面」的赞助节点。"
     } else {
