@@ -166,6 +166,8 @@ data class RelayStats(
                 P2pFailureReason.TIMEOUT -> day.p2p.failedTimeout = (day.p2p.failedTimeout ?: 0) + 1
                 P2pFailureReason.SYMMETRIC_NAT -> day.p2p.failedSymmetricNat = (day.p2p.failedSymmetricNat ?: 0) + 1
                 P2pFailureReason.UDP_BLOCKED -> day.p2p.failedUdpBlocked = (day.p2p.failedUdpBlocked ?: 0) + 1
+                // Without STUN servers nothing measured the network, so only the attempt counts.
+                P2pFailureReason.NO_STUN,
                 P2pFailureReason.ICE_FAILED,
                 P2pFailureReason.RATE_LIMITED,
                 P2pFailureReason.UNSUPPORTED,

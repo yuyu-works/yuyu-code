@@ -154,6 +154,41 @@ class P2PAndStatsTest {
     }
 
     @Test
+    fun `without STUN servers a failed punch says so instead of blaming the network`() = runBlocking {
+        val hostOnly = listOf("candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host")
+        assertEquals(
+            P2pFailureReason.NO_STUN,
+            P2PValidation.diagnoseNatFromCandidates(hostOnly, hadStunServers = false, fallback = P2pFailureReason.TIMEOUT),
+        )
+        fun reasonOf(offer: PeerOffer): P2pFailureReason =
+            assertThrows(P2pPunchException::class.java) { runBlocking { offer.waitForOpen() } }.reason
+
+        // This device's own timeout and ICE failure.
+        val silent = LoopbackPeerBus(stunList = emptyList()).clientSystem
+        assertEquals(
+            P2pFailureReason.NO_STUN,
+            reasonOf(PeerOffer(system = silent, label = P2pChannelLabel.DATA, timeoutMs = 100L, sendMessage = {})),
+        )
+        val failing = LoopbackPeerBus(stunList = emptyList(), failWithCandidates = hostOnly).clientSystem
+        assertEquals(P2pFailureReason.NO_STUN, reasonOf(PeerOffer(system = failing, label = P2pChannelLabel.DATA, sendMessage = {})))
+
+        // The host's timeout or ICE failure; its other reasons, and any with STUN servers here, stand.
+        suspend fun hostEnds(stun: List<String>, reason: P2pFailureReason): P2pFailureReason {
+            val offered = CompletableDeferred<Unit>()
+            val offer = PeerOffer(system = LoopbackPeerBus(stunList = stun).clientSystem, label = P2pChannelLabel.DATA) {
+                if (it is P2pMessage.Offer) offered.complete(Unit)
+            }
+            withTimeout(2_000L) { offered.await() }
+            offer.signal(P2pMessage.Close(id = offer.id, reason = reason))
+            return reasonOf(offer)
+        }
+        assertEquals(P2pFailureReason.NO_STUN, hostEnds(emptyList(), P2pFailureReason.TIMEOUT))
+        assertEquals(P2pFailureReason.NO_STUN, hostEnds(emptyList(), P2pFailureReason.ICE_FAILED))
+        assertEquals(P2pFailureReason.RATE_LIMITED, hostEnds(emptyList(), P2pFailureReason.RATE_LIMITED))
+        assertEquals(P2pFailureReason.TIMEOUT, hostEnds(listOf("stun1.kettu.sh:3478"), P2pFailureReason.TIMEOUT))
+    }
+
+    @Test
     fun `P2pBackoff escalates 15s to 30s to 60s to 120s and resets cleanly`() {
         var now = 1_000_000L
         val backoff = P2pBackoff(clockMs = { now })
@@ -327,6 +362,7 @@ class P2PAndStatsTest {
         stats.punched(opened = false, reason = P2pFailureReason.SYMMETRIC_NAT, atMs = day1, zone = zone)
         stats.punched(opened = false, reason = P2pFailureReason.UDP_BLOCKED, atMs = day1, zone = zone)
         stats.punched(opened = false, reason = P2pFailureReason.ICE_FAILED, atMs = day1, zone = zone)
+        stats.punched(opened = false, reason = P2pFailureReason.NO_STUN, atMs = day1, zone = zone)
 
         // Emits report on day 2 EVEN with zero regional stats because p2p.attempts > 0.
         val report = stats.due(atMs = day2, app = "android", zone = zone)
@@ -335,7 +371,7 @@ class P2PAndStatsTest {
         assertEquals("android", report.str("app"))
         assertEquals(0, report.arr("regions")!!.size)
         val p2p = report.obj("p2p")!!
-        assertEquals(5, p2p.int("attempts"))
+        assertEquals(6, p2p.int("attempts"))
         assertEquals(1, p2p.int("opened"))
         assertEquals(1, p2p.int("failedTimeout"))
         assertEquals(1, p2p.int("failedSymmetricNat"))
