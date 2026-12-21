@@ -25,7 +25,7 @@ import {
 import { dialRelays, HostClosedError, RelayDialCancelledError } from './RelayDial';
 import type { RelayAttempt, RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
-import { ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
+import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 
@@ -987,7 +987,8 @@ export class HostConnection {
     // iOS-aligned path: async token acquisition before resolving ranked targets.
     if (this.options.prepareRelayToken !== undefined || this.options.resolveRelayTargets !== undefined) {
       const ownOnly = isOwnRelay(relay, RELAY_URL) || (relay.pin !== undefined && owns.length === 0) ||
-        (relay.groups !== undefined && relay.groups.length === 0);
+        (relay.groups !== undefined &&
+          !relay.groups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group)));
       const hasOfficial = !ownOnly &&
         (this.options.isOfficialRelayAllowed !== undefined ? this.options.isOfficialRelayAllowed() : true);
       const ownAvailable = owns.some((ep: OwnRelayEndpoint): boolean => !excluded(ep.url));

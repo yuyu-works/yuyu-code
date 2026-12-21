@@ -18,7 +18,8 @@ import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_
 import type { RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
 import {
-  effectiveHostRelayPreference, ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex, resolveEffectiveRelayPolicy,
+  effectiveHostRelayPreference, isCloudRelayGroupAllowed, ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex,
+  resolveEffectiveRelayPolicy,
 } from './RelayRegions';
 import type { HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, RelayGroup, ResumeRequest } from './ProtocolTypes';
 import { MAX_UPLOAD_BYTES, normalizeHostRelayRoute } from './ProtocolTypes';
@@ -577,7 +578,8 @@ export class HostLink {
     if (host.relay === undefined || isOwnRelay(host.relay, RELAY_URL)) {
       return false;
     }
-    if (host.relay.groups !== undefined && host.relay.groups.length === 0) {
+    if (host.relay.groups !== undefined &&
+      !host.relay.groups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group))) {
       return false;
     }
     if (this.options.isOfficialRelayAllowed !== undefined) {

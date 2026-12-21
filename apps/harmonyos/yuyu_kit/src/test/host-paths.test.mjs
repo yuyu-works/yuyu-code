@@ -163,7 +163,8 @@ async function fixture(t, config = {}) {
   t.after(() => link.close());
   const id = encodeBase64Url(hostKey.publicKey);
   link.start({ id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
-    addresses: f.direct ? [address] : [], relay }, key);
+    addresses: f.direct ? [address] : [], relay,
+    ...(config.relayPreference !== undefined ? { relayPreference: config.relayPreference } : {}) }, key);
   await until(() => f.connected.length === 1);
   return f;
 }
@@ -1642,4 +1643,30 @@ test('welcome timeout during reconnect records failure cooldown and steers next 
   assert.equal(f.link.times.isRepeatedFailureCoolingDown(`relay ${hk}`), true);
   heldWelcome.resolve();
   f.link.close();
+});
+
+test('joinStandby keeps own relay standby eligible on paid-only hostGroups even with legacy official preference', async t => {
+  const ownUrl = 'https://own.example';
+  const f = await fixture(t, {
+    direct: true,
+    handshakeDelay: { [ownUrl]: 100 },
+    relayPreference: 'official',
+    relay: {
+      id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      urls: [RELAY_URL],
+      groups: ['official'],
+      own: { url: ownUrl },
+      owns: [{ url: ownUrl }],
+    },
+    available: [ownUrl],
+    linkOptions: {
+      isOfficialRelayAllowed: () => true,
+      prepareRelayToken: async () => null,
+      resolveRelayTargets: () => [{ origin: ownUrl, pin: null, sendsToken: false, own: true }],
+    },
+  });
+  await until(() => f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
+  assert.equal(f.standby.path, ownUrl);
+  assert.equal(f.standby.hello.standby, 'join');
 });
