@@ -171,6 +171,19 @@ describe('a page a script answers', () => {
     expect(refusal(page([prompt]))).toMatch('maxLength')
   })
 
+  it('refuses marks stacked high enough to draw over the source badge', () => {
+    const tower = 'A' + '\u0301\u0302\u0303'.repeat(16)
+    expect(refusal(page([{ type: 'text', text: tower }]))).toMatch(/body\[0\]\.text .*marks/)
+    expect(
+      refusal(
+        page([{ type: 'dialog', id: 'd', trigger: { label: 'Open' }, title: `Hi ${tower}` }]),
+      ),
+    ).toMatch(/title/)
+    expect(parsePageData(page([{ type: 'text', text: 'Tiê\u0323\u0301ng Việt' }])).data.body).toEqual(
+      [{ type: 'text', text: 'Tiê\u0323\u0301ng Việt' }],
+    )
+  })
+
   it('refuses two fields with one id', () => {
     const field = { type: 'textInput', id: 'name' }
     expect(refusal(page([field, field]))).toMatch('name')
@@ -180,26 +193,31 @@ describe('a page a script answers', () => {
 describe('the values a page sends', () => {
   const { schema } = parsePageData(
     page([
-      { type: 'textInput', id: 'name', maxLength: 10 },
       {
-        type: 'segmented',
-        id: 'count',
-        value: '1',
-        options: [
-          { value: '1', label: '1' },
-          { value: '4', label: '4', disabled: true, reason: 'Too many' },
+        type: 'form',
+        children: [
+          { type: 'textInput', id: 'name', maxLength: 10 },
+          {
+            type: 'segmented',
+            id: 'count',
+            value: '1',
+            options: [
+              { value: '1', label: '1' },
+              { value: '4', label: '4', disabled: true, reason: 'Too many' },
+            ],
+          },
+          {
+            type: 'mediaPicker',
+            id: 'refs',
+            maxItems: 2,
+            items: [
+              { ref: 'pm_aaaaaaaaaaaaaaaa', width: 1, height: 1 },
+              { ref: 'pm_bbbbbbbbbbbbbbbb', width: 1, height: 1 },
+            ],
+          },
         ],
+        submit: { action: 'go', label: 'Go' },
       },
-      {
-        type: 'mediaPicker',
-        id: 'refs',
-        maxItems: 2,
-        items: [
-          { ref: 'pm_aaaaaaaaaaaaaaaa', width: 1, height: 1 },
-          { ref: 'pm_bbbbbbbbbbbbbbbb', width: 1, height: 1 },
-        ],
-      },
-      { type: 'button', action: 'go', label: 'Go' },
       { type: 'button', action: 'pay', label: 'Pay', disabled: true },
     ]),
   )
@@ -209,20 +227,83 @@ describe('the values a page sends', () => {
       parsePageValues(
         { name: 'cat', count: '1', refs: ['pm_bbbbbbbbbbbbbbbb', 'pm_aaaaaaaaaaaaaaaa'] },
         schema,
+        'go',
       ),
     ).toEqual({ name: 'cat', count: '1', refs: ['pm_bbbbbbbbbbbbbbbb', 'pm_aaaaaaaaaaaaaaaa'] })
   })
 
   it('refuses a field the page did not draw, a disabled choice and an image it did not show', () => {
-    expect(() => parsePageValues({ other: 'x' }, schema)).toThrow(PageDataError)
-    expect(() => parsePageValues({ count: '4' }, schema)).toThrow(PageDataError)
-    expect(() => parsePageValues({ refs: ['pm_cccccccccccccccc'] }, schema)).toThrow(PageDataError)
-    expect(() => parsePageValues({ name: 'x'.repeat(11) }, schema)).toThrow(PageDataError)
+    expect(() => parsePageValues({ other: 'x' }, schema, 'go')).toThrow(PageDataError)
+    expect(() => parsePageValues({ count: '4' }, schema, 'go')).toThrow(PageDataError)
+    expect(() => parsePageValues({ refs: ['pm_cccccccccccccccc'] }, schema, 'go')).toThrow(
+      PageDataError,
+    )
+    expect(() => parsePageValues({ name: 'x'.repeat(11) }, schema, 'go')).toThrow(PageDataError)
   })
 
   it('knows only enabled actions', () => {
     expect(schema.actions.has('go')).toBe(true)
     expect(schema.actions.has('pay')).toBe(false)
+  })
+})
+
+describe('the fields an action carries', () => {
+  const refs = [1, 2, 3].map((n) => ({ ref: `pm_${String(n).repeat(16)}`, width: 1, height: 1 }))
+  const { schema } = parsePageData(
+    page([
+      {
+        type: 'tabs',
+        id: 'view',
+        value: 'all',
+        action: 'filter',
+        items: [
+          { value: 'all', label: 'All' },
+          { value: 'liked', label: 'Liked' },
+        ],
+      },
+      {
+        type: 'form',
+        children: [{ type: 'textInput', id: 'name' }],
+        submit: { action: 'save', label: 'Save' },
+      },
+      {
+        type: 'dialog',
+        id: 'connect',
+        trigger: { label: 'Connect' },
+        title: 'Connect a service',
+        children: [{ type: 'textInput', id: 'key', label: 'API key' }],
+        actions: [{ action: 'link', label: 'Link' }],
+      },
+      {
+        type: 'imageComposer',
+        id: 'prompt',
+        media: { id: 'refs', maxItems: 2, items: refs },
+        profile: { id: 'service', items: [{ id: 'a', label: 'A', available: false }] },
+        submit: { action: 'generate', label: 'Generate' },
+      },
+      { type: 'mediaGrid', id: 'library', items: [], open: 'view' },
+      { type: 'button', action: 'download', label: 'Download again' },
+    ]),
+  )
+
+  it('takes only the fields of the form, dialog or composer the action belongs to', () => {
+    expect(parsePageValues({ name: 'cat' }, schema, 'save')).toEqual({ name: 'cat' })
+    expect(parsePageValues({ key: 'typed' }, schema, 'link')).toEqual({ key: 'typed' })
+    expect(parsePageValues({ view: 'liked' }, schema, 'filter')).toEqual({ view: 'liked' })
+    // A dialog the user cancelled is never sent with another action.
+    expect(() => parsePageValues({ name: 'cat', key: 'typed' }, schema, 'save')).toThrow(
+      /not a field of the action/,
+    )
+    expect(() => parsePageValues({ key: 'typed' }, schema, 'filter')).toThrow(PageDataError)
+    expect(() => parsePageValues({ key: 'typed' }, schema, 'download')).toThrow(PageDataError)
+    expect(() => parsePageValues({ name: 'cat' }, schema, 'view')).toThrow(PageDataError)
+  })
+
+  it('leaves too many images and no usable service to the run button of the composer', () => {
+    const composer = { prompt: 'cat', refs: refs.map((item) => item.ref), service: '' }
+    expect(() => parsePageValues(composer, schema, 'generate')).toThrow(PageDataError)
+    expect(parsePageValues({}, schema, 'view')).toEqual({})
+    expect(parsePageValues(undefined, schema, 'download')).toEqual({})
   })
 })
 
