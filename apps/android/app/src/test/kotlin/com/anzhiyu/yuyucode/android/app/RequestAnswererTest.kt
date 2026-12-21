@@ -741,6 +741,9 @@ class RequestAnswererTest {
             AccountServiceException("server_error", "/api/v1/me returned HTTP 500", 500, reason = "http_status") to (
                 "Account service returned an unexpected error. Try again." to "账号服务返回异常，请稍后重试。"
             ),
+            AccountServiceException("server_error", "/api/v1/me returned unreadable data", 200, reason = "invalid_response") to (
+                "Account service returned an unexpected error. Try again." to "账号服务返回异常，请稍后重试。"
+            ),
             PairingException.CodeNotValid() to (
                 "This pairing code expired or was replaced. Show a new code on the computer." to
                     "此配对码已过期或被替换，请在电脑上重新显示配对码。"
@@ -768,6 +771,10 @@ class RequestAnswererTest {
                 assertFalse(cjkRegex.containsMatchIn(actual), "EN leaked Chinese: $actual")
             }
             assertEquals("Cached theme snapshot could not be read.", themeCacheErrorWords(ThemeCacheError.CORRUPT_SNAPSHOT))
+            assertEquals(
+                "Service is under maintenance.",
+                failureWords(AccountServiceException("server_error", "Service is under maintenance.", 503), "Studio"),
+            )
             assertEquals("Custom host refusal", failureWords(HostRpcException("invalid_params", "Custom host refusal"), "Studio"))
 
             YuyuStrings.currentLocale = "zh-CN"
@@ -777,6 +784,10 @@ class RequestAnswererTest {
                 assertTrue(cjkRegex.containsMatchIn(actual), "ZH missing Chinese: $actual")
             }
             assertEquals("无法读取已缓存的主题快照。", themeCacheErrorWords(ThemeCacheError.CORRUPT_SNAPSHOT))
+            assertEquals(
+                "服务维护中，请稍后再试。",
+                failureWords(AccountServiceException("server_error", "服务维护中，请稍后再试。", 503), "Studio"),
+            )
         } finally {
             YuyuStrings.currentLocale = previousLocale
         }

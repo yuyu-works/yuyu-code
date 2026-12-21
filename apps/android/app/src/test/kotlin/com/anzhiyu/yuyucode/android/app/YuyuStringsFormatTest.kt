@@ -133,7 +133,17 @@ class YuyuStringsFormatTest {
         assertEquals("无法准备会话", YuyuStrings.t("Could not prepare session"))
         assertEquals("电脑操控", YuyuStrings.t("Computer use"))
         assertEquals("引擎", YuyuStrings.t("Harness"))
-        assertEquals("点星", YuyuStrings.t("Star"))
+        assertEquals("标星", YuyuStrings.t("Star"))
+        assertEquals("正在标星…", YuyuStrings.t("Starring…"))
+        assertEquals("已标星", YuyuStrings.t("Starred"))
+        assertEquals("作为 yuyu:review", YuyuStrings.tf("As kettu:%@", "review"))
+        assertEquals(
+            "作为 yuyu:review 交给智能体。鱼鱼 Code 保留一份副本，所以文件夹改了要在这个 Skill 的页上点更新。",
+            YuyuStrings.tf(
+                "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+                "review",
+            ),
+        )
         assertEquals("7 天", YuyuStrings.tf("%lldd", 7))
         assertEquals("3 小时", YuyuStrings.tf("%lldh", 3))
         assertEquals("智能体插件", YuyuStrings.t("Agent Plugins"))
@@ -155,6 +165,14 @@ class YuyuStringsFormatTest {
         YuyuStrings.currentLocale = "en"
         assertEquals("Directory", YuyuStrings.t("Directory"))
         assertEquals("System", YuyuStrings.t("System (request part)"))
+        assertEquals("As yuyu:review", YuyuStrings.tf("As kettu:%@", "review"))
+        assertEquals(
+            "As yuyu:review. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
+            YuyuStrings.tf(
+                "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+                "review",
+            ),
+        )
         assertEquals("Official relay", YuyuStrings.t("Official Relay (Pro)"))
         assertFalse(
             YuyuStrings.tf(

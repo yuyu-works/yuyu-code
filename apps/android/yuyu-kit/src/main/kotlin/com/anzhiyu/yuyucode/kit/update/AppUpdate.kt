@@ -202,7 +202,7 @@ object AppUpdateHelper {
             .replace(Regex("[^a-z0-9_]"), "")
             .take(16)
             .ifEmpty { "arm64_v8a" }
-        return "YuyuCode/$cleanVersion (android; $cleanArch)"
+        return "Yuyu-Code/$cleanVersion (android; $cleanArch)"
     }
 
     private const val HEX = "0123456789abcdef"

@@ -1247,7 +1247,7 @@ class AppUpdateForegroundDownloadTest {
         canInstallPackages = canInstallPackages,
         launchInstaller = launchInstaller,
         openPermissionSettingsAction = {},
-        userAgentProvider = { "YuyuCode/$currentVersion (android; arm64_v8a)" },
+        userAgentProvider = { "Yuyu-Code/$currentVersion (android; arm64_v8a)" },
         currentVersionProvider = { currentVersion },
         foregroundHost = foregroundHost,
         isAppInForeground = isAppInForeground,

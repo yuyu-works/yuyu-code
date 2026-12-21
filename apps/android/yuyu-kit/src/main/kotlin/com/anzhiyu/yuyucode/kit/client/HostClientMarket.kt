@@ -430,8 +430,8 @@ private suspend fun HostClient.pluginSend(
         send(method, params)
     } catch (e: HostRpcException) {
         if (e.code == "unknown_method") {
-        throw HostRpcException(e.code, PluginsUnavailable.MESSAGE, reason = PluginsUnavailable.REASON)
-    }
+            throw HostRpcException(e.code, PluginsUnavailable.MESSAGE, reason = PluginsUnavailable.REASON)
+        }
         throw e
     }
 }

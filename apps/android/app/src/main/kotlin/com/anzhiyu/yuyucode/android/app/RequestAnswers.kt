@@ -600,9 +600,11 @@ internal fun failureWords(error: Throwable, computer: String): String {
         return YuyuStrings.t("Sign-in was cancelled.")
     }
     if (error is AccountServiceException) {
-        return when (error.code) {
-            "device_limit" -> YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
-            "server_error" -> YuyuStrings.t("Account service returned an unexpected error. Try again.")
+        return when {
+            error.code == "device_limit" ->
+                YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
+            error.code == "server_error" && (error.reason == "http_status" || error.reason == "invalid_response") ->
+                YuyuStrings.t("Account service returned an unexpected error. Try again.")
             else -> error.message.takeIf { it.isNotBlank() }
                 ?: YuyuStrings.t("Account service returned an unexpected error. Try again.")
         }

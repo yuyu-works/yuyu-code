@@ -242,11 +242,6 @@ function brandTable(source) {
       'There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.',
       '问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。',
     ],
-    // Upstream dropped the translation but still shows the text.
-    [
-      'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
-      '专属中继节点需要 Pro 权限。下方的官方中继可免费使用。',
-    ],
     [
       'Publish folders containing plugin.json, SKILL.md, workflow.yaml, server.json, or theme.json.',
       '支持发布包含 plugin.json、SKILL.md、workflow.yaml、server.json 或 theme.json 的文件夹。',
@@ -498,7 +493,9 @@ function brandTable(source) {
     // Untranslated entries that previously mirrored English.
     ['Computer use', '电脑操控'],
     ['Harness', '引擎'],
-    ['Star', '点星'],
+    ['Star', '标星'],
+    ['Starring…', '正在标星…'],
+    ['Starred', '已标星'],
     ['%lldd', '%lld 天'],
     ['%lldh', '%lld 小时'],
     ['Agent Plugins', '智能体插件'],
@@ -534,6 +531,11 @@ function brandTable(source) {
       '本 %@ 优先使用官方中继，不可用时自动切换至备用路线。',
     ],
     // Cross-platform Chinese wording aligned with ios-strings.json.
+    ['As kettu:%@', '作为 yuyu:%@'],
+    [
+      "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+      '作为 yuyu:%@ 交给智能体。鱼鱼 Code 保留一份副本，所以文件夹改了要在这个 Skill 的页上点更新。',
+    ],
     ['Built into Kettu', '鱼鱼 Code 内置'],
     ['Share what you make with Kettu', '分享你用鱼鱼 Code 做的东西'],
     ['%@ is ready', '%@ 可以用了'],
@@ -611,10 +613,22 @@ function brandTable(source) {
       changed++
     }
   }
+  // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
+  for (const key of [
+    'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
+  ]) {
+    if (chinese.delete(key)) changed++
+    if (english.delete(key)) changed++
+  }
   // Authors have no public page of their own here.
   english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
+    ['As kettu:%@', 'As yuyu:%@'],
+    [
+      "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
+      "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
+    ],
     ['Try again (pairing)', 'Try again'],
     ['Allow (pairing)', 'Allow'],
     ['%lld more (addresses)', '%lld more'],
