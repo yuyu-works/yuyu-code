@@ -30,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
@@ -877,6 +878,8 @@ class HostModel(
     private val gitHubIssueCache = LinkedHashMap<String, IssueLookup>()
     private val sessionModels = LinkedHashMap<String, SessionModel>()
     private val shownSessionIds = LinkedHashSet<String>()
+    private val shownMutex = Mutex()
+    private var shownRetry: Job? = null
     private var lastReportedShownIds: List<String>? = null
     private var isAppForeground = true
     private val refreshMutex = Mutex()
@@ -1270,23 +1273,50 @@ class HostModel(
         fun visible() = isOnline && isAppForeground && sessionId in shownSessionIds &&
             app?.lock?.locked?.value != true && app?.lock?.obscured?.value != true &&
             remote?.computerLiveConnection?.value == generation
-        if (!visible()) return false
-        client.show(shownSessionIds.toList())
-        return visible()
+        return shownMutex.withLock {
+            if (!visible()) return@withLock false
+            reportShownSessions(shownSessionIds.toList())
+            visible()
+        }
     }
 
-    private fun syncShownSessions() {
-        if (!isOnline) return
-        val desired = if (isAppForeground) shownSessionIds.toList() else emptyList()
-        if (desired == lastReportedShownIds) return
-        // 首次上线且当前无在屏会话时主机默认为空集合，无需多发一条空列表 RPC
-        if (lastReportedShownIds == null && desired.isEmpty()) {
-            lastReportedShownIds = emptyList()
-            return
+    private suspend fun reportShownSessions(desired: List<String>, retryMs: Long = 1_000L) {
+        // An interrupted RPC may already have changed the host's view.
+        shownRetry?.cancel()
+        shownRetry = null
+        lastReportedShownIds = null
+        try {
+            withTimeout(60_000L) { client.show(desired, patchResync = true) }
+            lastReportedShownIds = desired
+        } catch (error: Throwable) {
+            // A window's confirmation may be cancelled while its chat still needs the report.
+            // The host owns the retry, which samples the visible set again under shownMutex.
+            if (scope.isActive && isOnline) {
+                shownRetry = scope.launch {
+                    delay(retryMs)
+                    shownRetry = null
+                    syncShownSessions(retryMs = (retryMs * 2).coerceAtMost(30_000L))
+                }
+            }
+            throw error
         }
-        lastReportedShownIds = desired
-        scope.launch { runCatching { client.show(desired) } }
     }
+
+    private fun syncShownSessions(force: Boolean = false, retryMs: Long = 1_000L) {
+        if (!isOnline) return
+        scope.launch {
+            shownMutex.withLock {
+                if (!isOnline) return@withLock
+                val desired = if (isAppForeground) shownSessionIds.toList() else emptyList()
+                if (force || desired != lastReportedShownIds) {
+                    runCatching { reportShownSessions(desired, retryMs) }
+                }
+            }
+        }
+    }
+
+    internal fun canResync(model: SessionModel): Boolean =
+        scope.isActive && isOnline && isAppForeground && sessionModels[model.ref.sessionId] === model
 
     /** 安排一次去重的后台全量刷新（若已有刷新在途则合并为结束后再刷一轮）。 */
     fun scheduleRefresh() {
@@ -1409,8 +1439,8 @@ class HostModel(
                 }
                 resumePendingConflictRetryIfNeeded()
             }
-            if (shownSessionIds.isNotEmpty() || lastReportedShownIds == null) {
-                syncShownSessions()
+            if (!shouldRefreshIfOnline || shownSessionIds.isNotEmpty()) {
+                syncShownSessions(force = true)
             }
             sessionModels.values.toList().forEach { model ->
                 if (shouldRefreshIfOnline) {
@@ -1578,7 +1608,8 @@ class HostModel(
     internal fun handleChannelMessage(msg: ChannelMessage) {
         when (msg) {
             is ChannelMessage.Resumed -> {
-                resuming = true
+                resuming = !isOnline
+                if (isOnline) syncShownSessions(force = true)
             }
             is ChannelMessage.State -> {
                 val shouldRefresh = msg.state is ConnectionState.Online && !resuming
@@ -1640,6 +1671,9 @@ class HostModel(
                     drafts?.remove(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
+            }
+            is ChannelMessage.PatchResync -> {
+                sessionModels[msg.sessionId]?.resync(msg.seq)
             }
             is ChannelMessage.Resync -> {
                 stayedOnlineSinceSync = false

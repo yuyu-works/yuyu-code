@@ -17,7 +17,8 @@ import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
-import type { HostMethod, HostResult } from '@shared/agent-host'
+import { parseShownSessions } from '@shared/front-sessions'
+import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { errorAnswer, messageHeader } from '@shared/artifact-capabilities'
 import { isHtmlPath } from '@shared/artifact-files'
 import { ARTIFACT_ID } from '@shared/artifacts'
@@ -30,6 +31,7 @@ import { forbiddenToDevices } from '@shared/remote/allow-list'
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
+  isMobileApprovalDevice,
   normalizeDeviceName,
   otherAccount,
   type NewDevice,
@@ -1670,7 +1672,12 @@ class DeviceSession {
   /** 已解密、尚待写出回答最后一帧的设备请求，按请求 ID 记录方法名、会话 ID 与解密时刻。 */
   private readonly pendingRequests = new Map<
     number,
-    { method: string; sessionId?: string; decryptedAt: number }
+    {
+      method: string
+      sessionId?: string
+      decryptedAt: number
+      show?: HostParams<'sessions.show'> & { patchResync: boolean; order: number }
+    }
   >()
   private readonly now: () => number
   private port: PortChannel | null
@@ -1699,6 +1706,10 @@ class DeviceSession {
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */
   private shown = new Set<string>()
+  private showOrder = 0
+  private confirmedShow = 0
+  private showBeforeResume = 0
+  private showBeforeFocusChange = 0
   /** The last explicit focus flag reported with `sessions.show`, if any. */
   private shownFocused: boolean | undefined = undefined
   /** Whether a non-empty `sessions.show` list is currently active on the agent host port. */
@@ -1905,6 +1916,9 @@ class DeviceSession {
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
     )
+    // A late reply from the previous route cannot confirm what is on screen now.
+    this.showBeforeResume = this.showOrder
+    this.outbox.showSessions(null)
     if (this.readingPaused) connection.transport.pause()
     this.welcomed()
     return true
@@ -2631,12 +2645,13 @@ class DeviceSession {
    * Keeps the agent host's front-shown state aligned with whether this device is actually
    * connected and in the foreground, without forgetting `this.shown` for Live Activity.
    */
-  private syncHostShown(): void {
+  private syncHostShown(force = false): void {
+    this.showBeforeFocusChange = this.showOrder
     this.devices?.setForeground(this.foreground)
     if (!this.port) return
     if (this.foreground) {
-      if (!this.hostShown && this.shown.size > 0) {
-        this.hostShown = true
+      if (force || (!this.hostShown && this.shown.size > 0)) {
+        this.hostShown = this.shown.size > 0
         void this.ask('sessions.show', {
           sessionIds: [...this.shown],
           ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
@@ -2648,7 +2663,7 @@ class DeviceSession {
       }
       return
     }
-    if (this.hostShown) {
+    if (force || this.hostShown) {
       this.hostShown = false
       void this.ask('sessions.show', { sessionIds: [] }).catch(() => {})
     }
@@ -2662,24 +2677,22 @@ class DeviceSession {
     const { id, method, params } = request as Record<string, unknown>
     this.titles.request(id, method)
     let outgoing: object = request
-    if (method === 'sessions.show') {
-      const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
-      const focused = (params as { focused?: unknown } | null)?.focused
-      const list = Array.isArray(ids)
-        ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
-        : []
-      // The agent host refuses a list that is not one, and the device then shows nothing.
-      this.shown = new Set(list)
-      this.shownFocused = typeof focused === 'boolean' ? focused : undefined
-      if (this.connection) this.server.computerLive.revoke(this.connection, true)
-      this.server.setFocusedSessions(this.device.id, list)
-      if (!this.foreground) {
-        this.hostShown = false
-        if (list.length > 0) outgoing = { ...request, params: { sessionIds: [] } }
-        this.server.options.notifications?.()?.deviceChanged()
-      } else {
-        this.hostShown = list.length > 0
+    if (method === 'sessions.show' && typeof id === 'number') {
+      const shown = parseShownSessions(params)
+      const pending = this.pendingRequests.get(id)
+      if (typeof shown !== 'string' && pending) {
+        pending.show = {
+          ...shown,
+          patchResync: (params as { patchResync?: unknown }).patchResync === true,
+          order: ++this.showOrder,
+        }
+        if (!this.foreground && shown.sessionIds.length > 0) {
+          outgoing = { ...request, params: { sessionIds: [] } }
+        }
       }
+    } else if (method === 'sessions.unwatch') {
+      const sessionId = (params as { sessionId?: unknown } | null)?.sessionId
+      if (typeof sessionId === 'string') this.outbox.unwatch(sessionId)
     } else if (method === 'bots.show') {
       const botParams = params as { botId?: unknown; chatSessionId?: unknown } | null
       const botId =
@@ -3157,6 +3170,23 @@ class DeviceSession {
     if (typeof data !== 'object' || data === null) return
     const { type, id, result } = data as Record<string, unknown>
     this.titles.received(data as Record<string, unknown>)
+    if (type === 'response' && typeof id === 'number') {
+      const show = this.pendingRequests.get(id)?.show
+      if (show && show.order > this.confirmedShow) {
+        this.confirmedShow = show.order
+        this.shown = new Set(show.sessionIds)
+        this.shownFocused = show.focused
+        if (show.order > this.showBeforeResume && isMobileApprovalDevice(this.device)) {
+          this.outbox.showSessions(show.patchResync ? this.shown : null)
+        }
+        if (this.connection) this.server.computerLive.revoke(this.connection, true)
+        this.server.setFocusedSessions(this.device.id, [...this.shown])
+        this.hostShown = this.foreground && this.shown.size > 0
+        // A foreground change may have restored the previous set while this call was pending.
+        if (show.order <= this.showBeforeFocusChange) this.syncHostShown(true)
+        if (!this.foreground) this.server.options.notifications?.()?.deviceChanged()
+      }
+    }
     if (this.noted.size === 0) return
     if ((type !== 'response' && type !== 'error') || typeof id !== 'number') return
     const noted = this.noted.get(id)
@@ -3295,6 +3325,9 @@ class DeviceSession {
     // The welcome is sent directly. Keep the rest of the owner stream private until commit.
     if (!this.live || this.server.options.devices.isProvisional(this.device.id)) return
     const trace = this.traceFor(value)
+    if (trace?.kind === 'live' && trace.eventType === 'session.removed' && trace.sessionId) {
+      this.outbox.unwatch(trace.sessionId)
+    }
     this.outbox.push({ kind: 'json', value }, trace).catch((error: unknown) => {
       if (!this.live) return
       const { type, id } = value as { type?: unknown; id?: unknown }

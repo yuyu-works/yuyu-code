@@ -172,6 +172,7 @@ export interface LiveHostOptions {
 
 export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
+  expectsResponse?: (id: number) => boolean;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
   onRoundTrip?: (ms: number) => void;
@@ -596,6 +597,8 @@ export class HostConnection {
   }
 
   finishDownloads(): void { this.downloads.close(); }
+
+  cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
   keepAsStandby(): void {
     this.aside = true;
@@ -1732,10 +1735,10 @@ export class HostConnection {
       const stream = typeof value.stream === 'number' ? value.stream : -1;
       const size = typeof value.size === 'number' ? value.size : -1;
       const encoding = value.encoding;
-      if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
-        if (Number.isSafeInteger(stream) && stream > 0 && stream % 2 === 0) {
-          void this.control({ type: 'stream.cancel', stream });
-        }
+      if (this.callbacks.expectsResponse?.(value.id) === false) {
+        this.downloads.rejectStream(stream);
+      } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
+        this.downloads.rejectStream(stream);
         this.callbacks.onReceive(JSON.stringify({
           type: 'error',
           id: value.id,
@@ -1745,7 +1748,11 @@ export class HostConnection {
         this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
       }
     } else if (value.type === 'response' && typeof value.id === 'number' && placeholders.length > 0) {
-      this.downloads.beginPlaceholders(value.id, value.result, placeholders);
+      if (this.callbacks.expectsResponse?.(value.id) === false) {
+        for (const placeholder of placeholders) this.downloads.rejectStream(placeholder.stream);
+      } else {
+        this.downloads.beginPlaceholders(value.id, value.result, placeholders);
+      }
     } else if ((value.type === 'stream.end' || value.type === 'stream.cancel') &&
       typeof value.stream === 'number' && value.stream % 2 === 0) {
       const errObj = objectValue(value.error);

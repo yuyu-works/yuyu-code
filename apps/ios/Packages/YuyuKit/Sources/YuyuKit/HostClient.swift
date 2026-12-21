@@ -160,7 +160,7 @@ public struct HostClient: Sendable {
 
   /// The sessions this device shows in front, which count as seen.
   public func show(_ sessionIds: [String]) async throws {
-    try await send("sessions.show", ["sessionIds": .array(sessionIds.map(JSONValue.string))])
+    try await send("sessions.show", ["sessionIds": .array(sessionIds.map(JSONValue.string)), "patchResync": true])
   }
 
   /// Queues a prompt behind the running turn; nil when the host sent it at once. `comments` marks
