@@ -28,6 +28,7 @@ import {
   OwnRelayConfig,
   ownRelayDisplayName,
   parseOwnRelayLink,
+  PRO_RELAY,
   RelayChainEntry,
   RelayDisableTarget,
   RelayDisableWarning,
@@ -171,6 +172,11 @@ export struct RemoteAccessPage {
     if (cfg !== undefined) return cfg.officialRelay;
     const st = this.status()?.officialState ?? 'off';
     return st !== 'off' && st !== 'disabled';
+  }
+
+  private visibleRegions(): RemoteOfficialRegionItem[] {
+    const regions = this.status()?.officialRegions ?? [];
+    return PRO_RELAY ? regions : regions.filter((region: RemoteOfficialRegionItem): boolean => region.group !== 'official');
   }
 
   private isOwnConfigured(): boolean {
@@ -587,7 +593,7 @@ export struct RemoteAccessPage {
 
   private entrySubtitle(entry: RelayChainEntry): string {
     const c = relayComboStrings(this.strings.language);
-    if (entry.kind === 'official') {
+    if (PRO_RELAY && entry.kind === 'official') {
       if (entry.lockedReason === 'pro_required') return c.officialDescFreeLocked;
       if (entry.lockedReason === 'signed_out') return c.officialDescSignedOut;
       if (entry.lockedReason === 'local') return c.officialDescLocal;
@@ -630,7 +636,7 @@ export struct RemoteAccessPage {
 
   private discoverableStatus(): HostDiscoverableStatus {
     const cloudOn = this.isMultiRelayHost()
-      ? (this.multiOfficialEnabled() || this.multiCommunityEnabled())
+      ? ((PRO_RELAY && this.multiOfficialEnabled()) || this.multiCommunityEnabled())
       : this.isOfficialEnabled();
     const ownConfigured = this.isMultiRelayHost()
       ? this.multiOwnRelays().length > 0
@@ -1248,7 +1254,7 @@ export struct RemoteAccessPage {
                     Row({ space: 5 }) {
                       Text(this.regionsExpanded
                         ? this.strings.raRegionsCollapse
-                        : this.strings.raRegionsExpand.replace('%d', String(this.status()?.officialRegions.length ?? 0)))
+                        : this.strings.raRegionsExpand.replace('%d', String(this.visibleRegions().length)))
                         .fontSize(scaledFont(13, this.store.textSizeIndex))
                         .fontColor(this.palette.ink2);
                       YuyuIcon({
@@ -1292,14 +1298,14 @@ export struct RemoteAccessPage {
 
                   if (this.regionsExpanded) {
                     Column({ space: 0 }) {
-                      if ((this.status()?.officialRegions.length ?? 0) === 0) {
+                      if (this.visibleRegions().length === 0) {
                         Text(this.strings.raNoRegions)
                           .fontSize(scaledFont(13, this.store.textSizeIndex))
                           .fontColor(this.palette.ink3)
                           .padding({ left: 34, right: 14, top: 4, bottom: 12 })
                           .width('100%');
                       } else {
-                        ForEach(this.status()?.officialRegions ?? [], (region: RemoteOfficialRegionItem) => {
+                        ForEach(this.visibleRegions(), (region: RemoteOfficialRegionItem) => {
                           Row({ space: 10 }) {
                             Column()
                               .width(6)
@@ -2110,7 +2116,7 @@ export struct RemoteAccessPage {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1);
 
-            if (entry.kind === 'official') {
+            if (PRO_RELAY && entry.kind === 'official') {
               Text(relayComboStrings(this.strings.language).officialBadgePro)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -2126,7 +2132,7 @@ export struct RemoteAccessPage {
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .backgroundColor(this.palette.successTint)
                 .borderRadius(999);
-            } else {
+            } else if (entry.kind === 'own') {
               Text(relayComboStrings(this.strings.language).ownBadge)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)

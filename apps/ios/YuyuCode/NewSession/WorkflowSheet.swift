@@ -25,11 +25,13 @@ struct WorkflowSheet: View {
         } else if let error = library.error, library.entries.isEmpty {
           note(Text("Couldn't read the workflows: \(error)"))
         }
-        ForEach(library.entries) { entry in
+        ForEach(WorkflowMenu.entries(from: library.entries)) { entry in
           let block = entry.block
           row(
             id: entry.id, icon: .flow, name: Text(verbatim: entry.shownName),
-            sub: entry.workflow.map(Self.chain) ?? Text(block?.label ?? ""), block: block)
+            sub: entry.workflow.map(Self.chain) ?? Text(block?.label ?? ""),
+            selectable: entry.usable,
+            block: block)
         }
         HStack(spacing: 14) {
           Text("Pace").font(Typography.body)
@@ -65,25 +67,28 @@ struct WorkflowSheet: View {
     text.font(Typography.facts).foregroundStyle(Palette.ink3).padding(.horizontal, 4).padding(.vertical, 10)
   }
 
-  private func row(id: String?, icon: ImageResource, name: Text, sub: Text, block: WorkflowBlock? = nil)
+  private func row(
+    id: String?, icon: ImageResource, name: Text, sub: Text, selectable: Bool = true, block: WorkflowBlock? = nil
+  )
     -> some View
   {
-    let on = chosen == id
+    let blocked = !selectable || block != nil
+    let on = chosen == id && !blocked
     return Button {
       dismiss()
-      if let id, block != nil { open(id) } else { choose(id) }
+      if let id, blocked { open(id) } else { choose(id) }
     } label: {
       HStack(alignment: .top, spacing: 12) {
         Image(icon: icon).font(Typography.icon(20)).foregroundStyle(Palette.iconInk).padding(.top, 2)
-          .opacity(block == nil ? 1 : 0.45)
+          .opacity(blocked ? 0.45 : 1)
         VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 7) {
             name.font(Typography.body).foregroundStyle(Palette.ink).lineLimit(1)
-              .opacity(block == nil ? 1 : 0.45)
+              .opacity(blocked ? 0.45 : 1)
             if let block { Pill(block.label, tone: .warn) }
           }
           sub.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineSpacing(2)
-            .opacity(block == nil ? 1 : 0.45)
+            .opacity(blocked ? 0.45 : 1)
         }
         Spacer(minLength: 6)
         if on {

@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
@@ -126,7 +127,7 @@ internal fun BotEditorSheet(
     val isEditing = editingBot != null
 
     val appState by app.state.collectAsState()
-    val allHostPairs = appState.hosts.map { it to it.state.collectAsState().value }
+    val allHostPairs = collectKeyedHostStates(appState.hosts)
     val availableHosts = remember(allHostPairs) {
         val online = allHostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
         if (online.isNotEmpty()) online else allHostPairs

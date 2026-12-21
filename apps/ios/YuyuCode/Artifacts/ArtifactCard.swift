@@ -24,7 +24,7 @@ struct ArtifactCard: View {
   /// 当前卡片是否允许在多选模式下勾选（离线主机缓存副本不可勾选）。
   var selectable: Bool = true
 
-  private var agentId: String? { host.summaries[artifact.sessionId]?.agentId }
+  private var agentId: String? { host.summary(artifact.sessionId)?.agentId }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)

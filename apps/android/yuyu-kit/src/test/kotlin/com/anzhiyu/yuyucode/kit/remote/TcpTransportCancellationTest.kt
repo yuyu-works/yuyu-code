@@ -382,10 +382,13 @@ class TcpTransportCancellationTest {
                 relay = hostRelay,
             )
 
-            // 两条路径都能完成 Noise 握手，但主机端故意延迟发送 welcome，
-            // 以便在选出 winner 并送出 hello 后立即 stop() 通道，验证所有已建连接全部关闭。
+            // Both direct and relay paths complete Noise handshakes, while the host withholds
+            // welcome so the test can stop the channel once both transports are registered and the
+            // winner has sent hello, then verify every opened transport is closed.
             val openedClients = Collections.synchronizedList(mutableListOf<MemoryTransport>())
-            val handshaken = CompletableDeferred<Unit>()
+            val handshakesReady = AtomicInteger(0)
+            val bothHandshaking = CompletableDeferred<Unit>()
+            val winnerSentHello = CompletableDeferred<Unit>()
             val hostJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
 
             suspend fun handshakeOnlyHost(hostEnd: MemoryTransport) {
@@ -396,9 +399,22 @@ class TcpTransportCancellationTest {
                         staticKey = hostKey,
                     )
                     hs.readMessage(hostEnd.receive())
+                    // Hold replies until both direct and relay have opened, handed their transports
+                    // to RemoteChannel, and started Noise handshakes simultaneously.
+                    if (handshakesReady.incrementAndGet() >= 2) {
+                        bothHandshaking.complete(Unit)
+                    }
+                    bothHandshaking.await()
                     hostEnd.send(hs.writeMessage())
-                    handshaken.complete(Unit)
-                    // 不回 welcome，挂起等待客户端取消关闭
+                    val ch = NoiseChannel(hs.split())
+                    while (true) {
+                        val msg = ch.open(hostEnd.receive())
+                        if (msg is NoiseChannel.Message.Json && msg.value.str("type") == "hello") {
+                            winnerSentHello.complete(Unit)
+                            break
+                        }
+                    }
+                    // Do not reply with welcome; suspend until the client closes on stop().
                     hostEnd.receive()
                 } catch (_: Throwable) {
                 }
@@ -431,22 +447,28 @@ class TcpTransportCancellationTest {
                 devEnd
             }
 
-            channel.start()
-            // 等待至少一条连接完成握手进入等待 welcome 状态
-            withTimeout(15_000L) {
-                handshaken.await()
-            }
-            delay(50L)
-            channel.stop()
-
-            withTimeout(15_000L) {
-                while (openedClients.any { !it.isClosed }) {
-                    delay(10L)
+            try {
+                channel.start()
+                withTimeout(15_000L) {
+                    bothHandshaking.await()
+                    winnerSentHello.await()
                 }
+                channel.stop()
+
+                withTimeout(15_000L) {
+                    while (openedClients.any { !it.isClosed }) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(2, openedClients.size, "Both direct and relay transports should have opened")
+                assertTrue(
+                    openedClients.all { it.isClosed },
+                    "All winner and loser transports must be closed after stop(), unclosed=${openedClients.count { !it.isClosed }}",
+                )
+            } finally {
+                channel.stop()
+                for (j in hostJobs) j.cancel()
             }
-            assertTrue(openedClients.isNotEmpty(), "应至少打开过一条传输连接")
-            assertTrue(openedClients.all { it.isClosed }, "通道停止后所有胜者与败者传输均应关闭，未关闭数=${openedClients.count { !it.isClosed }}")
-            for (j in hostJobs) j.cancel()
         } finally {
             dir.deleteRecursively()
         }

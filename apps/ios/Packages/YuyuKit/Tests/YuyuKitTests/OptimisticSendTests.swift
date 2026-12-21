@@ -155,4 +155,51 @@ private func batch(_ seq: Int, _ patches: [Patch]) -> PatchBatch {
     let draft = try JSONDecoder().decode(SessionDraft.self, from: Data(saved.utf8))
     #expect(draft.held == [SessionDraft.Held(text: "b")])
   }
+
+  @Test func optimisticQueuePlaceholderSuppressesDuplicateHeldCardUntilRolledBack() throws {
+    let state = try thread([message("e:1", "Hi", at: 1)])
+    var queue = OptimisticQueue()
+
+    // Running-turn queued send: shown in ComposerQueue, never duplicated in HeldMessages even after 400ms.
+    let pending = queue.enqueue(content: [.text("Queued while busy")], in: state)
+    var runningSend = HeldMessageDeliveryState()
+    runningSend.beginSending(pendingQueueId: pending.localId, wasAlreadyHeld: false)
+    #expect(queue.merged(with: []).map(\.id) == [pending.localId])
+    #expect(!runningSend.showsInHeldCards)
+
+    runningSend.isLate = true
+    #expect(!runningSend.showsInHeldCards)
+
+    // Draining a second held message after reconnect marks it late immediately, yet it stays out of
+    // HeldMessages while represented by an optimistic queue card.
+    let drainedPending = queue.enqueue(content: [.text("Second offline message")], in: state)
+    var drainedSend = HeldMessageDeliveryState()
+    #expect(drainedSend.showsInHeldCards)
+    drainedSend.beginSending(pendingQueueId: drainedPending.localId, wasAlreadyHeld: true)
+    #expect(drainedSend.isLate)
+    #expect(drainedSend.isSending)
+    #expect(!drainedSend.showsInHeldCards)
+
+    // Transient offline/host_restarted failure rolls back the optimistic queue card and returns the
+    // message to HeldMessages without losing its waiting state.
+    queue.rollback(localId: drainedPending.localId)
+    drainedSend.returnToWaiting()
+    #expect(!queue.merged(with: []).contains { $0.id == drainedPending.localId })
+    #expect(drainedSend.pendingQueueId == nil)
+    #expect(drainedSend.bubble == nil)
+    #expect(drainedSend.isWaiting)
+    #expect(drainedSend.showsInHeldCards)
+
+    // A handover without a thread bubble or queue card still shows in HeldMessages once late.
+    var handover = HeldMessageDeliveryState()
+    handover.beginSending(bubble: nil, pendingQueueId: nil, wasAlreadyHeld: false)
+    #expect(!handover.showsInHeldCards)
+    handover.isLate = true
+    #expect(handover.showsInHeldCards)
+
+    // A message with a thread bubble never duplicates into HeldMessages even when draining.
+    var bubbled = HeldMessageDeliveryState()
+    bubbled.beginSending(bubble: "optimistic:1", pendingQueueId: nil, wasAlreadyHeld: true)
+    #expect(!bubbled.showsInHeldCards)
+  }
 }

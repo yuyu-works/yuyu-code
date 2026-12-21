@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -32,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
+import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.NoiseKeyPair
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
@@ -186,8 +188,10 @@ class RemoteDesktopSessionControllerWatchdogTest {
             onRemoteCursorUpdate = {},
             onToast = {},
             confirmRdRelay = { false },
-            postMain = { it() },
+            mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
+            elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
         )
         try {
             controller.start()
@@ -339,21 +343,29 @@ class RemoteDesktopSessionControllerWatchdogTest {
         )
         val ports = mutableListOf<FakeBinaryPort>()
         val openedParams = mutableListOf<RemoteDesktopBinaryOpenParams>()
+        val transport = object : RemoteDesktopRemoteTransport {
+            override val reachState: Flow<HostReach?> = MutableStateFlow(null)
+            override fun isOnBlockedRdRelay(): Boolean = false
+            override fun closeP2pConnections() = Unit
+            override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle {
+                openedParams += params
+                return FakeBinaryPort(
+                    viewerId = "v-bin-${ports.size + 1}",
+                    routeKind = routeKind,
+                ).also { ports += it }
+            }
+        }
         val controller = RemoteDesktopSessionController(
             host = host,
             scope = this,
             onRemoteCursorUpdate = {},
             onToast = {},
             confirmRdRelay = { false },
-            postMain = { it() },
+            remoteTransport = transport,
+            mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
-            openBinarySession = { _, params ->
-                openedParams += params
-                FakeBinaryPort(
-                    viewerId = "v-bin-${ports.size + 1}",
-                    routeKind = routeKind,
-                ).also { ports += it }
-            },
+            elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
         )
         try {
             block(BinaryHarness(controller, ports, openedParams))
@@ -373,7 +385,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
     private class FakeBinaryPort(
         override val viewerId: String,
         override val routeKind: RemoteDesktopRouteKind?,
-    ) : RemoteDesktopBinaryPort {
+    ) : RemoteDesktopBinarySessionHandle {
         private val channel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
         private var closedFlag = false
         val sent = mutableListOf<RemoteDesktopViewerToHostControl>()
@@ -419,5 +431,19 @@ class RemoteDesktopSessionControllerWatchdogTest {
         fun push(event: HostEvent) {
             eventFlow.tryEmit(event)
         }
+    }
+
+    private class InlineDecoderExecutor : DecoderExecutor {
+        override val isCurrentThread: Boolean get() = true
+        override fun post(task: Runnable): Boolean {
+            task.run()
+            return true
+        }
+        override fun postAtFrontOfQueue(task: Runnable): Boolean {
+            task.run()
+            return true
+        }
+        override fun removeCallbacks(task: Runnable) = Unit
+        override fun quitSafely() = Unit
     }
 }

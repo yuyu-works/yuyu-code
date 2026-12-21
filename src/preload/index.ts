@@ -580,6 +580,7 @@ const api: YuyuApi = {
   },
   settings: {
     get: () => invoke('settings:get'),
+    testProxy: (url) => invoke('settings:test-proxy', url),
     update: (patch) => invoke('settings:update', patch),
     onChanged: onSettingsChanged,
     addAgent: (harnessId, name, folder, options) =>
