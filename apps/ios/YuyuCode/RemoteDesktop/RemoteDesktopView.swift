@@ -883,6 +883,11 @@ struct ViewerRouteDiagnostics {
       )
     case .udpBlocked:
       return String(localized: "P2P received no STUN responses. This network may block UDP.", table: "Yuyu")
+    case .noStun:
+      return String(
+        localized:
+          "P2P across networks isn't available right now, so only devices on the same network can connect directly.",
+        table: "Yuyu")
     case .timeout:
       return String(localized: "Direct P2P connection timed out before both sides could reach each other.")
     case .iceFailed:
