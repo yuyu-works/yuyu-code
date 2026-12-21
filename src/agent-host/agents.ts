@@ -364,7 +364,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks, type Served } from './hosted-run'
-import { t, tYuyu } from './i18n'
+import { t, tYuyu, type HostKey, type YuyuKey } from './i18n'
 import {
   installOffer,
   installsOnStart,
@@ -13295,7 +13295,11 @@ export class AgentManager {
         : {}),
       reason:
         unavailable(slot.state) && detection?.state !== 'available' ? detection?.reason : null,
-      installNotice: slot.def.install.notice ? t(slot.def.install.notice) : null,
+      installNotice: slot.def.install.notice
+        ? slot.def.install.notice.startsWith('yuyu:')
+          ? tYuyu(slot.def.install.notice.slice('yuyu:'.length) as YuyuKey)
+          : t(slot.def.install.notice as HostKey)
+        : null,
       installUrl: unavailable(slot.state) ? slot.def.install.url : null,
       progress:
         slot.state === 'starting' || slot.state === 'installing' ? slot.progress.lastLines(5) : [],
