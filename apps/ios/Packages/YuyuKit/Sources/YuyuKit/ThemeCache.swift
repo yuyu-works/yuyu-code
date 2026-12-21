@@ -114,7 +114,7 @@ public struct YuyuThemeCache: Sendable {
         {
           activeSnapshot = decoded
         } else {
-          cacheError = "Cached theme snapshot could not be read."
+          cacheError = t("Cached theme snapshot could not be read.")
         }
       }
     }

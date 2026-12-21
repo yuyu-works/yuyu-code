@@ -186,7 +186,7 @@ private struct SmallSessions: View {
                   .font(.system(size: 11, weight: .semibold))
                   .foregroundStyle(accented ? Palette.ink : Palette.att)
               } else if let done = first.planDone, let total = first.planTotal, total > 0 {
-                Text(verbatim: "Plan \(min(done + 1, total))/\(total)")
+                Text("Plan \(min(done + 1, total))/\(total)")
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
                   .foregroundStyle(accented ? Palette.ink : Palette.control)
                 Spacer(minLength: 2)
