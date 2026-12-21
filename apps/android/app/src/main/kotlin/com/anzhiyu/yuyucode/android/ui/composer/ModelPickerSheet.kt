@@ -109,6 +109,7 @@ import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.ConcentricLimitRings
@@ -481,6 +482,7 @@ fun ModelPickerSheet(
                 else -> null
             }
     }
+    val langVersion = LocalLanguageVersion.current
     val groupedSections = remember(
         useGroupedMenu,
         officialDisabled,
@@ -499,6 +501,7 @@ fun ModelPickerSheet(
         isOnline,
         running,
         modelOption?.idleOnly,
+        langVersion,
     ) {
         if (!useGroupedMenu) {
             emptyList()
@@ -1839,9 +1842,9 @@ fun ModelPickerSheet(
                                         item.signIn == "required" && !itemHasBoundProviders && !itemOfficialDisabled ->
                                             YuyuStrings.t("Sign in") to false
                                         tightest != null && (tightest.reached || tightest.percent >= 100) ->
-                                            YuyuStrings.tf("%@ used up", tightest.limit.label) to true
+                                            YuyuStrings.tf("%@ used up", localizedPlanLimitLabel(tightest.limit)) to true
                                         tightest != null && tightest.percent >= 90 ->
-                                            "${tightest.limit.label} ${tightest.percent}%" to false
+                                            "${localizedPlanLimitLabel(tightest.limit)} ${tightest.percent}%" to false
                                         else -> null
                                     }
                                     val agentInteraction = remember { MutableInteractionSource() }
@@ -3756,6 +3759,51 @@ internal sealed interface SessionPlanLimitsPresentation {
  * Formats a concise localized period label for a window inside a titled model group section in
  * [SessionInfoSheet] (e.g. "7-day" or "5-hour").
  */
+/**
+ * Localizes host-reported plan limit window labels such as "5-hour", "Weekly", "Session",
+ * "Extra usage", or scoped forms like "Weekly · Sonnet", while preserving unknown labels.
+ */
+internal fun localizedPlanLimitLabel(rawLabel: String, window: String = ""): String {
+    val trimmed = rawLabel.trim()
+    if (trimmed.isEmpty()) return localizedPlanLimitSegment(window.trim())
+    val sep = " · "
+    if (sep in trimmed) {
+        val head = trimmed.substringBefore(sep).trim()
+        val tail = trimmed.substringAfter(sep).trim()
+        return "${localizedPlanLimitSegment(head)}$sep${localizedPlanLimitSegment(tail)}"
+    }
+    return localizedPlanLimitSegment(trimmed)
+}
+
+internal fun localizedPlanLimitLabel(limit: PlanLimit): String =
+    localizedPlanLimitLabel(limit.label, limit.window)
+
+private fun localizedPlanLimitSegment(raw: String): String {
+    if (raw.isEmpty()) return raw
+    return when (raw.lowercase(Locale.US)) {
+        "5-hour", "five_hour", "rolling" -> YuyuStrings.t("5-hour")
+        "7-day", "seven_day" -> YuyuStrings.t("7-day")
+        "weekly" -> YuyuStrings.t("Weekly")
+        "daily", "1_day" -> YuyuStrings.t("Daily")
+        "monthly" -> YuyuStrings.t("Monthly")
+        "annual" -> YuyuStrings.t("Annual")
+        "session" -> YuyuStrings.t("Session")
+        "extra usage", "overage" -> {
+            val translated = YuyuStrings.t("Extra usage")
+            if (YuyuStrings.isChinese() && translated == "Extra usage") "额外用量" else translated
+        }
+        "5-hour limit" -> YuyuStrings.t("5-hour limit")
+        "weekly limit" -> YuyuStrings.t("Weekly limit")
+        "monthly limit" -> YuyuStrings.t("Monthly limit")
+        "5h" -> YuyuStrings.t("5h")
+        "7d" -> YuyuStrings.t("7d")
+        "30d" -> if (YuyuStrings.isChinese()) "30天" else "30d"
+        "1y" -> if (YuyuStrings.isChinese()) "1年" else "1y"
+        "all models" -> YuyuStrings.t("All models")
+        else -> raw
+    }
+}
+
 internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
     limit.window == "five_hour" || limit.window == "rolling" || limit.window.startsWith("five_hour_") ->
         YuyuStrings.t("5-hour")
@@ -3767,7 +3815,7 @@ internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
         YuyuStrings.t("Monthly")
     limit.window == "annual" ->
         YuyuStrings.t("Annual")
-    else -> limit.label.substringBefore(" · ").ifBlank { limit.window }
+    else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
 }
 
 /**
@@ -3790,7 +3838,7 @@ internal fun buildSessionPlanLimitsPresentation(
             rows = windows.map { window ->
                 SessionPlanLimitRow(
                     window = window,
-                    label = window.limit.label.ifBlank { sessionPlanWindowPeriodLabel(window.limit) },
+                    label = localizedPlanLimitLabel(window.limit).ifBlank { sessionPlanWindowPeriodLabel(window.limit) },
                 )
             },
         )
@@ -3807,7 +3855,7 @@ internal fun buildSessionPlanLimitsPresentation(
             val label = if (title != null) {
                 sessionPlanWindowPeriodLabel(window.limit)
             } else {
-                window.limit.label.ifBlank { sessionPlanWindowPeriodLabel(window.limit) }
+                localizedPlanLimitLabel(window.limit).ifBlank { sessionPlanWindowPeriodLabel(window.limit) }
             }
             SessionPlanLimitRow(window = window, label = label)
         }

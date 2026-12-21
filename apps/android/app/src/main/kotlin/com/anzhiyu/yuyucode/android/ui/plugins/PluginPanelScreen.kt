@@ -56,11 +56,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
@@ -129,10 +131,11 @@ fun PluginPanelScreen(
     onRemovedFromWorkbench: (() -> Unit)? = null,
     embedded: Boolean = false,
 ) {
+    val langVersion = LocalLanguageVersion.current
     val colors = Palette.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val locale = remember { Locale.getDefault().toLanguageTag() }
+    val locale = remember(langVersion) { YuyuStrings.activeLocale().toLanguageTag() }
 
     val viewStack = remember(host.id, panelId) {
         mutableStateListOf(PluginViewFrame(panelId = panelId))
