@@ -1649,6 +1649,7 @@ test('joinStandby keeps own relay standby eligible on paid-only hostGroups even 
   const ownUrl = 'https://own.example';
   const f = await fixture(t, {
     direct: true,
+    handshakeDelay: { [ownUrl]: 100 },
     relayPreference: 'official',
     relay: {
       id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -1665,6 +1666,7 @@ test('joinStandby keeps own relay standby eligible on paid-only hostGroups even 
     },
   });
   await until(() => f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
   assert.equal(f.standby.path, ownUrl);
   assert.equal(f.standby.hello.standby, 'join');
 });
