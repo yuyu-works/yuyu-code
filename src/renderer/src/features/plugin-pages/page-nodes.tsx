@@ -59,6 +59,7 @@ import { IdeaCards } from './idea-cards'
 import { ImageComposer } from './image-composer'
 import { MediaGrid } from './media-grid'
 import { MediaStrip } from './media-picker'
+import { overBy } from './media-picker-model'
 import { MediaViewer } from './media-viewer'
 import { OptionsButton } from './options-popover'
 import { PluginOriginPill } from './origin-badge'
@@ -427,21 +428,53 @@ function PageDialogView({ node }: { node: PageDialog }) {
   )
 }
 
+function hasOverLimitPicker(nodes: readonly PageNode[], values: Record<string, unknown>): boolean {
+  for (const node of nodes) {
+    if (node.type === 'mediaPicker' && overBy(node, values[node.id]) > 0) return true
+    if (
+      (node.type === 'section' ||
+        node.type === 'stack' ||
+        node.type === 'toolbar' ||
+        node.type === 'form') &&
+      hasOverLimitPicker(node.children, values)
+    ) {
+      return true
+    }
+    if (node.type === 'fieldRow' && node.children && hasOverLimitPicker(node.children, values)) {
+      return true
+    }
+  }
+  return false
+}
+
 function PageFormView({ node }: { node: Extract<PageNode, { type: 'form' }> }) {
   const page = usePage()
+  const overLimit = hasOverLimitPicker(node.children, page.values)
+  const submitNode = node.submit
+    ? overLimit
+      ? { ...node.submit, disabled: true }
+      : node.submit
+    : null
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!node.submit || node.submit.disabled || page.frozen || page.busy !== null) return
-    page.run(node.submit.action)
+    if (!submitNode || submitNode.disabled || page.frozen || page.busy !== null) return
+    page.run(submitNode.action)
   }
   return (
     <form className="kpp-form" onSubmit={submit}>
       <div className="kpp-card">
-        <PageNodes nodes={node.children} />
+        {node.children.map((child, index) => (
+          <div
+            key={'id' in child ? `${child.type}:${child.id}` : `${child.type}:${index}`}
+            className="kpp-card__row"
+          >
+            <PageNodeView node={child} />
+          </div>
+        ))}
       </div>
-      {node.submit && (
+      {submitNode && (
         <div className="kpp-form__foot">
-          <PageActionButton node={node.submit} type="submit" />
+          <PageActionButton node={submitNode} type="submit" />
         </div>
       )}
     </form>

@@ -212,7 +212,7 @@
   display: flex;
   flex-direction: column;
   gap: calc(20px * var(--spacing-scale));
-  max-width: 1120px;
+  max-width: 960px;
   margin: 0 auto;
   padding: calc(20px * var(--spacing-scale)) calc(24px * var(--spacing-scale))
     calc(32px * var(--spacing-scale));
@@ -413,8 +413,25 @@
   overflow: hidden;
 }
 
+.kpp-card__row {
+  display: flex;
+  flex-direction: column;
+  padding: calc(10px * var(--spacing-scale)) calc(12px * var(--spacing-scale));
+  min-width: 0;
+}
+
+.kpp-card__row + .kpp-card__row,
 .kpp-card > .kpp-field + .kpp-field {
   border-top: var(--hairline) solid var(--border-subtle);
+}
+
+.kpp-card__row > .kpp-field {
+  padding: 0;
+}
+
+.kpp-card__row > .kpp-service,
+.kpp-card__row > .kpp-chip {
+  align-self: flex-start;
 }
 
 .kpp-field {
@@ -489,6 +506,13 @@
 
 .kpp-option-wrap {
   display: inline-flex;
+}
+
+.kpp-segments [aria-pressed='true'] {
+  background: var(--segment-thumb);
+  color: var(--segment-text-active);
+  box-shadow: var(--segment-thumb-shadow);
+  font-weight: 500;
 }
 
 .kpp-form__foot {
@@ -1130,7 +1154,7 @@
 
 .kpp-ideas__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
   gap: calc(10px * var(--spacing-scale));
 }
 

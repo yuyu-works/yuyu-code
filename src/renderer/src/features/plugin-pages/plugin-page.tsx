@@ -61,7 +61,7 @@ export interface PluginPageProps {
 
 function trimHistory(
   entry: PluginPageReturn | undefined,
-  depth = PLUGIN_PAGE_LIMITS.history,
+  depth: number = PLUGIN_PAGE_LIMITS.history,
 ): PluginPageReturn | undefined {
   if (!entry || depth <= 0) return undefined
   if (entry.kind !== 'page') return entry
