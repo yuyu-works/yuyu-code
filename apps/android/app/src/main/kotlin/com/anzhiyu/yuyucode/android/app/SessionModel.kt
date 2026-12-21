@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import com.anzhiyu.yuyucode.android.system.Traces
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
@@ -478,6 +479,8 @@ class SessionModel(
         internal const val ATTACH_EARLY_THROTTLE_MS = 60_000L
         /** Maximum live patch batches buffered while a snapshot is in flight before forcing a resync. */
         internal const val MAX_EARLY_PATCHES = 256
+        private const val SNAPSHOT_TIMEOUT_MS = 60_000L
+        private const val OPEN_TIMEOUT_MS = 120_000L
         /** How long a message may be on its way before the composer says so. */
         private const val LATE_MS = 400L
     }
@@ -504,8 +507,10 @@ class SessionModel(
     private var openOnScreen = false
     /** True once the current thread state came from a live host snapshot (not stale disk cache). */
     private var hasLiveThread = false
-    /** True once the held thread originated from a live host snapshot, even across close/reopen. */
-    private var threadFromHost = false
+    /** A skipped patch can change earlier rows or their positions without changing the overlap. */
+    private var canKeepHistory = false
+    private var reusedHistory = false
+    private var olderPageJob: Job? = null
     /** True while a snapshot load (`watchAndOpen` or `snapshot`) is in flight; incoming patches buffer in [earlyPatches]. */
     private var awaitingSnapshot = false
     /** Monotonic generation counter to discard superseded snapshot, cache, or older-page completions. */
@@ -661,7 +666,7 @@ class SessionModel(
         if (openOnScreen || watchSent || watching || awaitingSnapshot || holdsUnsentWork || _state.value.thread == null) {
             return false
         }
-        snapshotGeneration += 1L
+        advanceSnapshotGeneration()
         snapshotJob?.cancel()
         snapshotJob = null
         cacheJob?.cancel()
@@ -673,7 +678,7 @@ class SessionModel(
         mutatedSuggestionRevisionById.clear()
         removedTaskIds.clear()
         hasLiveThread = false
-        threadFromHost = false
+        canKeepHistory = false
         clearEarlyPatches()
         discardPendingPatches()
         _state.update { it.withThread(null).copy(contextBreakdown = null, suggestions = emptyList()) }
@@ -720,7 +725,7 @@ class SessionModel(
         retryJob = null
         retryDelayMs = 1_000L
         resyncThrough = null
-        snapshotGeneration += 1L
+        advanceSnapshotGeneration()
         snapshotJob?.cancel()
         snapshotJob = null
         cacheJob?.cancel()
@@ -777,7 +782,11 @@ class SessionModel(
     /** A snapshot already in flight may cover this gap. Check after replaying its buffered patches. */
     fun resync(seq: Int? = null) {
         if (!openOnScreen && !watching) return
-        if (seq != null && hasLiveThread && !awaitingSnapshot && (_state.value.thread?.seq ?: -1) >= seq) return
+        // The last page may already cover the target while a retained prefix still predates it.
+        if (seq != null && hasLiveThread && !awaitingSnapshot && !reusedHistory &&
+            (_state.value.thread?.seq ?: -1) >= seq
+        ) return
+        canKeepHistory = false
         resyncThrough = maxOf(resyncThrough ?: 0, seq ?: 0)
         hasLiveThread = false
         if (seq != null && awaitingSnapshot) return
@@ -800,6 +809,13 @@ class SessionModel(
         }
     }
 
+    private fun advanceSnapshotGeneration() {
+        snapshotGeneration += 1L
+        olderPageJob?.cancel()
+        olderPageJob = null
+        if (_state.value.loadingOlder) _state.update { it.copy(loadingOlder = false) }
+    }
+
     /** Reads the page before the first entry: the job ends once it landed or failed; null when none is asked for. */
     fun loadOlderPage(): Job? {
         if (!hasLiveThread || awaitingSnapshot) return null
@@ -810,30 +826,24 @@ class SessionModel(
         // Set before the job starts, so a second ask right after this one finds it loading.
         _state.update { it.copy(loadingOlder = true) }
         return scope.launch {
-            runCatching {
+            try {
                 val page = host.client.page(ref.sessionId, before = before)
-                if (generation != snapshotGeneration || !hasLiveThread) {
-                    _state.update { it.copy(loadingOlder = false) }
-                    return@runCatching
-                }
+                if (generation != snapshotGeneration || !hasLiveThread) return@launch
                 flushPendingPatches()
-                if (generation != snapshotGeneration || !hasLiveThread) {
-                    _state.update { it.copy(loadingOlder = false) }
-                    return@runCatching
-                }
-                val cur = _state.value.thread
-                if (cur == null || cur.older != before) {
-                    _state.update { it.copy(loadingOlder = false) }
-                    return@runCatching
-                }
+                if (generation != snapshotGeneration || !hasLiveThread) return@launch
+                val cur = _state.value.thread ?: return@launch
+                if (cur.older != before) return@launch
                 cur.applyPage(page)
                 _state.update { syncWorkflowSuggestions(it.withThread(cur).copy(loadingOlder = false)) }
                 host.cacheThread(cur)
-            }.onFailure { err ->
-                _state.update { it.copy(loadingOlder = false) }
-                if (err is CancellationException) throw err
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // Keep the cursor available for a manual retry.
+            } finally {
+                if (generation == snapshotGeneration) _state.update { it.copy(loadingOlder = false) }
             }
-        }
+        }.also { olderPageJob = it }
     }
 
     /** 处理来自主机的会话级增量事件。 */
@@ -959,6 +969,7 @@ class SessionModel(
                 host.cacheThread(cur)
             }.onFailure {
                 // Sequence gap or patch mismatch: invalidate live state and fetch a fresh snapshot.
+                canKeepHistory = false
                 hasLiveThread = false
                 if (triggerReloadOnFailure && (openOnScreen || watching)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
@@ -1004,9 +1015,12 @@ class SessionModel(
         preserveHistory: Boolean = true,
         refreshSuggestions: Boolean = runPostOpenTasks,
     ) {
-        snapshotGeneration += 1L
+        advanceSnapshotGeneration()
         val generation = snapshotGeneration
-        if (invalidateLiveOnFailure && resyncThrough == null) resyncThrough = 0
+        if (invalidateLiveOnFailure) {
+            canKeepHistory = false
+            if (resyncThrough == null) resyncThrough = 0
+        }
         val requestedSeq = resyncThrough
         retryJob?.cancel()
         retryJob = null
@@ -1067,16 +1081,16 @@ class SessionModel(
             try {
                 val trace = if (traceOpen) Traces.begin(Traces.OPEN_SESSION) else null
                 val snapshot = try {
-                    if (watchAndOpen) {
-                        val s = host.client.watchAndOpen(ref.sessionId)
-                        watching = watchSent
-                        s
-                    } else {
-                        host.client.snapshot(ref.sessionId)
+                    // A targeted resync can arrive while a regular open is already waiting.
+                    withTimeout(if (watchAndOpen) OPEN_TIMEOUT_MS else SNAPSHOT_TIMEOUT_MS) {
+                        if (watchAndOpen) host.client.watchAndOpen(ref.sessionId)
+                        else host.client.snapshot(ref.sessionId)
                     }
                 } finally {
                     if (trace != null) Traces.end(Traces.OPEN_SESSION, trace)
                 }
+                if (generation != snapshotGeneration) return@launch
+                if (watchAndOpen) watching = watchSent
                 val thread = runOffMain(Dispatchers.Default) { ThreadState.fromSnapshot(snapshot) }
                 if (generation != snapshotGeneration) return@launch
 
@@ -1085,9 +1099,8 @@ class SessionModel(
                 discardPendingPatches()
 
                 val previousThread = _state.value.thread
-                if (preserveHistory && threadFromHost && previousThread != null) {
+                reusedHistory = preserveHistory && canKeepHistory && previousThread != null &&
                     thread.preserveOlderPrefixFrom(previousThread)
-                }
 
                 // Replay any live patches buffered while the snapshot was transferring or decoding.
                 var needsResync = earlyPatchesOverflowed
@@ -1112,7 +1125,7 @@ class SessionModel(
                     resyncThrough = null
                     retryDelayMs = 1_000L
                 }
-                threadFromHost = true
+                canKeepHistory = hasLiveThread
 
                 val settled = optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
@@ -2265,9 +2278,7 @@ class SessionModel(
                     if (!canAdoptSnapshot) {
                         _state.update { cur -> cur.copy(pendingConfigPicks = prunePending(cur.pendingConfigPicks)) }
                     } else {
-                        if (threadFromHost && curThread != null) {
-                            next.preserveOlderPrefixFrom(curThread)
-                        }
+                        reusedHistory = canKeepHistory && curThread != null && next.preserveOlderPrefixFrom(curThread)
                         val queued = pendingPatches.toList()
                         discardPendingPatches()
                         var needsResync = false
@@ -2283,9 +2294,9 @@ class SessionModel(
                                 needsResync = true
                             }
                         }
-                        snapshotGeneration += 1L
+                        advanceSnapshotGeneration()
                         hasLiveThread = true
-                        threadFromHost = true
+                        canKeepHistory = true
                         optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                         toolTimes.observe(next, nowMs())
                         _state.update { cur ->

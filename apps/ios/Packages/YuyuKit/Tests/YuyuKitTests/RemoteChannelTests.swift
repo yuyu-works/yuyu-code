@@ -930,7 +930,70 @@ struct Setup {
   }
 }
 
+private var shortSessionTiming: RemoteChannel.Timing {
+  var timing = fastTiming
+  timing.waitingQuiet = .milliseconds(30)
+  timing.sessionOpen = .milliseconds(400)
+  timing.sessionSnapshot = .milliseconds(300)
+  return timing
+}
+
 @Suite struct RemoteChannels {
+  @Test func expiresAnUnansweredOpenWhileTheConnectionAndResyncStayLive() async throws {
+    let setup = await Setup()
+    await setup.host.speak(3)
+    let channel = setup.channel(timing: shortSessionTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let client = HostClient(channel: channel)
+    let completion = Mutex<String?>(nil)
+    let opening = Task {
+      do {
+        _ = try await client.watchAndOpen("s-1")
+        completion.withLock { $0 = "stale" }
+      } catch {
+        completion.withLock { $0 = (error as? HostRequestError)?.code ?? "other" }
+      }
+    }
+    try await waitFor { await setup.host.requests.count == 2 }
+    try await setup.host.send(["type": "response", "id": 1, "result": .null])
+    try await setup.host.send(["type": "resync", "sessionId": "s-1", "seq": 2])
+    try await recorder.until { $0.resyncTargets["s-1"] == 2 }
+    #expect(try await channel.request("echo", "live") == "live")
+    try await waitFor { completion.withLock { $0 != nil } }
+    #expect(completion.withLock { $0 } == "timeout")
+
+    let retry = Task { try await client.snapshot("s-1") }
+    try await waitFor { await setup.host.requests.count == 4 }
+    try await setup.host.send(["type": "response", "id": 2, "result": ["session": [:], "entries": [], "seq": 1]])
+    try await setup.host.send(["type": "response", "id": 4, "result": ["session": [:], "entries": [], "seq": 2]])
+    await opening.value
+    #expect(try await retry.value.seq == 2)
+    #expect(completion.withLock { $0 } == "timeout")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func expiresAStalledSnapshotStreamAndCancelsItsDownload() async throws {
+    let setup = await Setup()
+    let channel = setup.channel(timing: shortSessionTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let pending = Task { try await channel.request("sessions.snapshot", ["sessionId": "s-1"]) }
+    try await waitFor { await setup.host.requests.count == 1 }
+    try await setup.host.send(["type": "response.stream", "id": 1, "stream": 2, "size": 1024])
+    try await waitFor { await setup.host.cancelled.contains(2) }
+    try await setup.host.send(["type": "stream.end", "stream": 2])
+    do {
+      _ = try await pending.value
+      Issue.record("Accepted an incomplete snapshot")
+    } catch {
+      #expect((error as? HostRequestError)?.code == "timeout")
+    }
+    #expect(try await channel.request("echo", "live") == "live")
+    await channel.stop()
+  }
+
   @Test func keepsTheTargetSequenceAndLegacyResync() async throws {
     let setup = await Setup()
     let channel = setup.channel()

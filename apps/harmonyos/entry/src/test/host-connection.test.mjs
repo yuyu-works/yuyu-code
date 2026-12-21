@@ -337,25 +337,140 @@ function sessionFixture() {
   store.hosts = [host];
   store.activeSessionId = store.readySession = 'host/s1';
   store.activeHost = host;
-  store.scheduleHeld = store.scheduleNotificationSync = store.refreshPendingAsks = () => {};
+  store.scheduleHeld = store.scheduleNotificationSync = store.refreshPendingAsks = store.countSessionOpen = () => {};
+  store.refreshWorkflowSuggestions = store.refreshBrowserTabs = async () => {};
+  store.loadDraft = () => ({ text: '', held: [] });
   const calls = [];
+  const cancelled = [];
   const client = new HostSessions(host.id, host.name, async raw => { calls.push(JSON.parse(raw)); },
-    update => store.receiveUpdate(host.id, update));
+    update => store.receiveUpdate(host.id, update), id => cancelled.push(id));
   store.clients.set(host.id, client);
   const send = message => link.callbacks.onReceive(JSON.stringify(message));
-  const snapshots = () => calls.filter(req => req.method === 'sessions.snapshot');
+  const requests = method => calls.filter(req => req.method === method);
+  const snapshots = () => requests('sessions.snapshot');
+  const shows = () => requests('sessions.show');
+  const answer = (request, error) => send(error
+    ? { type: 'error', id: request.id, error: { code: error, message: 'try again' } }
+    : { type: 'response', id: request.id, result: null });
   const resync = seq => send({ type: 'resync', sessionId: 's1', seq });
-  async function reply(seq, markdown) {
-    const id = snapshots().at(-1).id;
+  async function reply(seq, markdown, request = snapshots().at(-1)) {
+    const id = request.id;
     if (seq === null) send({ type: 'error', id, error: { code: 'unavailable', message: 'try again' } });
     else send({ type: 'response', id, result: {
-      session: { id: 's1', agentId: 'claude', status: 'ready', projectPath: '/repo' }, seq,
+      session: { id: request.params.sessionId, agentId: 'claude', status: 'ready', projectPath: '/repo' }, seq,
       entries: [{ kind: 'agent', id: 'entry', at: 1000, markdown }],
     } });
     await new Promise(resolve => setImmediate(resolve));
   }
-  return { store, host, calls, send, snapshots, resync, reply };
+  return { store, host, link, client, calls, cancelled, requests, send, answer, snapshots, shows, resync, reply };
 }
+
+test('session visibility retries a busy show after the previous empty set was accepted', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.store.closeSession();
+  f.answer(f.shows()[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  const opening = f.store.openSession('host/s2');
+  f.answer(f.requests('sessions.watch')[0]);
+  await f.reply(1, 'ready', f.requests('sessions.open')[0]);
+  await opening;
+  assert.equal(f.store.readySession, 'host/s2');
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], ['s2']]);
+  f.answer(f.shows()[1], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(999);
+  assert.equal(f.shows().length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.shows()[2]?.params, { sessionIds: ['s2'], patchResync: true });
+  f.answer(f.shows()[2]);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(120000);
+  assert.equal(f.shows().length, 3);
+});
+
+test('session visibility serializes updates and never retries a screen after leaving it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  const opening = f.store.openSession('host/s2');
+  f.answer(f.requests('sessions.watch')[0]);
+  await f.reply(1, 'ready', f.requests('sessions.open')[0]);
+  await opening;
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[]]);
+  f.answer(f.shows()[0], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], ['s2']]);
+  f.answer(f.shows()[1], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  f.store.closeSession();
+  f.answer(f.shows()[2]);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(120000);
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], ['s2'], []]);
+});
+
+test('session visibility retries an unanswered show and cancels the retry on disconnect', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.store.closeSession();
+  t.mock.timers.tick(60000);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1000);
+  assert.deepEqual(f.shows().map(r => r.params.sessionIds), [[], []]);
+  f.answer(f.shows()[1], 'busy');
+  await new Promise(resolve => setImmediate(resolve));
+  f.link.callbacks.onState('reconnecting');
+  t.mock.timers.tick(60000);
+  assert.equal(f.shows().length, 2);
+});
+
+test('session resync expires an unanswered snapshot and ignores the late reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.resync(2);
+  const expired = f.snapshots()[0];
+  t.mock.timers.tick(60000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.threadError, 'host/s1');
+  assert.equal(f.store.sessionSyncPending, true);
+  assert.equal(f.store.readySession, null);
+  assert.equal(f.client.calls.size, 0);
+  assert.equal(f.client.wire.pending.size, 0);
+  assert.deepEqual(f.cancelled, [expired.id]);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(2, 'current');
+  await f.reply(3, 'late', expired);
+  assert.equal(f.store.activeThread.entries[0].text, 'current');
+  assert.equal(f.store.readySession, 'host/s1');
+  assert.equal(f.store.sessionSyncPending, false);
+});
+
+test('session resync during a stalled open keeps the gap until a fresh read succeeds', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  const opening = f.store.openSession('host/s2');
+  f.answer(f.shows()[0]);
+  f.answer(f.requests('sessions.watch')[0]);
+  const expired = f.requests('sessions.open')[0];
+  f.send({ type: 'resync', sessionId: 's2', seq: 4 });
+  t.mock.timers.tick(119999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.threadError, null);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.threadError, 'host/s2');
+  assert.equal(f.store.sessionSyncPending, true);
+  await opening;
+  t.mock.timers.tick(1000);
+  assert.equal(f.requests('sessions.open').length, 2);
+  f.answer(f.requests('sessions.watch')[1]);
+  await f.reply(4, 'current', f.requests('sessions.open')[1]);
+  await f.reply(5, 'late', expired);
+  assert.equal(f.store.activeThread.entries[0].text, 'current');
+  assert.equal(f.store.readySession, 'host/s2');
+  assert.equal(f.store.sessionSyncPending, false);
+});
 
 test('session resync retains the highest sequence while a snapshot is in flight', async () => {
   const f = sessionFixture();
@@ -424,7 +539,7 @@ test('session resync stops backing off when the watch closes', async t => {
   assert.equal(f.snapshots().length, 2);
 });
 
-test('session resync opts in again when resuming a ready session', () => {
+test('session resync opts in again when resuming a ready session', async () => {
   const f = sessionFixture();
   for (const method of ['refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
     'refreshArtifacts', 'refreshDevices', 'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows',
@@ -440,6 +555,9 @@ test('session resync opts in again when resuming a ready session', () => {
   f.calls.length = 0;
   f.store.connected(f.host, true, 'phone');
   assert.deepEqual(f.calls.find(r => r.method === 'sessions.show')?.params, { sessionIds: [], patchResync: true });
+  f.answer(f.shows()[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  f.client.close();
 });
 
 function daemonFixture() {

@@ -227,6 +227,25 @@ private final class ScreenTestChannel: HostChannel, Sendable {
 
 @MainActor
 @Suite struct SessionScreensTests {
+  @Test func offlineEmptyShowWaitsForResumeInsteadOfRetrying() async throws {
+    let channel = ScreenTestChannel()
+    let screens = SessionScreens(client: HostClient(channel: channel))
+    let screen = UUID()
+    screens.appear(screen, sessionId: "s-1")
+    try await screens.confirmShowing("s-1")
+    let before = channel.requests.count
+    channel.setError(HostRequestError(code: "offline", message: "offline"), for: "sessions.show")
+    screens.disappear(screen)
+    try await waitFor { channel.requests.count > before }
+    // Allow the first retry interval to expire while the host is still offline.
+    try await Task.sleep(for: .milliseconds(1200))
+    #expect(channel.requests.count == before + 1)
+    channel.setError(nil, for: "sessions.show")
+    screens.resumed()
+    try await waitFor { channel.requests.count >= before + 2 }
+    #expect(channel.requests.last?.params["sessionIds"] == .array([]))
+  }
+
   @Test func resumeReportsTheEntireVisibleSetWithoutRewatching() async throws {
     let channel = ScreenTestChannel()
     let screens = SessionScreens(client: HostClient(channel: channel))

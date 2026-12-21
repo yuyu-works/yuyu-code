@@ -25,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
@@ -1187,12 +1188,26 @@ class HostModel(
         }
     }
 
-    private suspend fun reportShownSessions(desired: List<String>) {
+    private suspend fun reportShownSessions(desired: List<String>, retryMs: Long = 1_000L) {
         // An interrupted RPC may already have changed the host's view.
         shownRetry?.cancel()
+        shownRetry = null
         lastReportedShownIds = null
-        client.show(desired, patchResync = true)
-        lastReportedShownIds = desired
+        try {
+            withTimeout(60_000L) { client.show(desired, patchResync = true) }
+            lastReportedShownIds = desired
+        } catch (error: Throwable) {
+            // A window's confirmation may be cancelled while its chat still needs the report.
+            // The host owns the retry, which samples the visible set again under shownMutex.
+            if (scope.isActive && isOnline) {
+                shownRetry = scope.launch {
+                    delay(retryMs)
+                    shownRetry = null
+                    syncShownSessions(retryMs = (retryMs * 2).coerceAtMost(30_000L))
+                }
+            }
+            throw error
+        }
     }
 
     private fun syncShownSessions(force: Boolean = false, retryMs: Long = 1_000L) {
@@ -1202,15 +1217,7 @@ class HostModel(
                 if (!isOnline) return@withLock
                 val desired = if (isAppForeground) shownSessionIds.toList() else emptyList()
                 if (force || desired != lastReportedShownIds) {
-                    runCatching { reportShownSessions(desired) }.onFailure {
-                        if (isActive && isOnline) {
-                            shownRetry = scope.launch {
-                                delay(retryMs)
-                                shownRetry = null
-                                syncShownSessions(retryMs = (retryMs * 2).coerceAtMost(30_000L))
-                            }
-                        }
-                    }
+                    runCatching { reportShownSessions(desired, retryMs) }
                 }
             }
         }

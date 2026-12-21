@@ -1,12 +1,20 @@
 package com.anzhiyu.yuyucode.android.app
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -31,7 +39,9 @@ import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateBackend
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateStore
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.HostEventMessage
 import com.anzhiyu.yuyucode.kit.model.Pace
+import com.anzhiyu.yuyucode.kit.model.PatchBatch
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
@@ -56,14 +66,17 @@ class SessionWorkflowStateSyncTest {
         YuyuStrings.currentLocale = prevLocale
     }
 
-    private fun testHost(channel: FixtureChannel): HostModel = HostModel(
+    private fun testHost(
+        channel: FixtureChannel,
+        dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    ): HostModel = HostModel(
         knownHost = KnownHost(
             name = "Desktop",
             publicKey = ByteArray(32) { 7 },
         ),
         channel = channel,
         deviceCache = null,
-        dispatcher = Dispatchers.Unconfined,
+        dispatcher = dispatcher,
     )
 
     private fun sessionSnapshotJson(
@@ -439,6 +452,208 @@ class SessionWorkflowStateSyncTest {
             host.onSessionShown("sess-1")
             assertEquals(JsonArray(listOf(JsonPrimitive("sess-1"))), withTimeout(5_000) { reported.await() })
         } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a failed window confirmation keeps the chat visibility retry`() = runBlocking {
+        val clock = TestCoroutineScheduler()
+        var reports = 0
+        val channel = baseChannel().handle("sessions.show") {
+            if (++reports < 3) error("Busy")
+            JsonNull
+        }
+        val host = testHost(channel, UnconfinedTestDispatcher(clock))
+        try {
+            host.onSessionShown("sess-1")
+            assertTrue(runCatching { host.confirmShowing("sess-1") }.isFailure)
+            assertEquals(2, reports)
+            clock.advanceTimeBy(1_700)
+            assertEquals(3, reports)
+            val latest = channel.recorded.last { it.method == "sessions.show" }
+            assertEquals(JsonArray(listOf(JsonPrimitive("sess-1"))), latest.params["sessionIds"])
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a cancelled window confirmation keeps the chat visibility retry`() = runBlocking {
+        val clock = TestCoroutineScheduler()
+        var reports = 0
+        val channel = baseChannel().handle("sessions.show") {
+            when (++reports) {
+                1 -> error("Busy")
+                2 -> awaitCancellation()
+            }
+            JsonNull
+        }
+        val host = testHost(channel, UnconfinedTestDispatcher(clock))
+        try {
+            host.onSessionShown("sess-1")
+            val window = launch(start = CoroutineStart.UNDISPATCHED) { host.confirmShowing("sess-1") }
+            assertEquals(2, reports)
+            window.cancelAndJoin()
+            clock.advanceTimeBy(1_700)
+            assertEquals(3, reports)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a stalled visibility report releases the lock and retries the current set`() = runBlocking {
+        val clock = TestCoroutineScheduler()
+        var reports = 0
+        val channel = baseChannel().handle("sessions.show") {
+            if (++reports == 1) awaitCancellation()
+            JsonNull
+        }
+        val host = testHost(channel, UnconfinedTestDispatcher(clock))
+        try {
+            host.onSessionShown("sess-1")
+            clock.advanceTimeBy(60_001)
+            assertEquals(1, reports)
+            clock.advanceTimeBy(1_000)
+            assertEquals(2, reports)
+            assertTrue(host.confirmShowing("sess-1"))
+        } finally {
+            host.stop()
+        }
+    }
+
+    private fun pagedSnapshot(seq: Int, older: Int) =
+        JsonObject(sessionSnapshotJson(seq = seq) + ("older" to JsonPrimitive(older)))
+
+    private fun historyPage(id: String) = buildJsonObject {
+        put("entries", buildJsonArray {
+            add(buildJsonObject {
+                put("kind", "user")
+                put("id", id)
+                put("at", 500)
+                put("content", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", id) }) })
+            })
+        })
+        put("older", 10)
+    }
+
+    @Test
+    fun `a targeted resync discards loaded history and uses the new page cursor`() = checkHistoryReset {
+        it.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 3))
+    }
+
+    @Test
+    fun `a global resync invalidates loaded history`() = checkHistoryReset {
+        it.handleChannelMessage(ChannelMessage.Resync)
+    }
+
+    @Test
+    fun `a sequence gap invalidates loaded history`() = checkHistoryReset {
+        it.sessionModel("sess-1").handleHostEvent(HostEventMessage.SessionPatches(PatchBatch("sess-1", 3)))
+    }
+
+    private fun checkHistoryReset(trigger: (HostModel) -> Unit) = runBlocking {
+        val channel = baseChannel(snapshotProvider = { pagedSnapshot(seq = 1, older = 20) })
+            .handle("sessions.page") { historyPage(if (it["before"] == JsonPrimitive(20)) "old" else "new") }
+            .handle("sessions.snapshot") { pagedSnapshot(seq = 3, older = 21) }
+        val host = testHost(channel)
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            session.loadOlderPage()?.join()
+            assertEquals(listOf("old", "u1", "t1"), session.state.value.entries.map { it.id })
+            trigger(host)
+            assertEquals(listOf("u1", "t1"), session.state.value.entries.map { it.id })
+            assertEquals(21, session.state.value.olderCursor)
+            session.loadOlderPage()?.join()
+            assertEquals(JsonPrimitive(21), channel.recorded.last { it.method == "sessions.page" }.params["before"])
+            assertEquals(listOf("new", "u1", "t1"), session.state.value.entries.map { it.id })
+        } finally {
+            session.close()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a page in flight before a targeted resync cannot block or overwrite new history`() = runBlocking {
+        val old = CompletableDeferred<JsonObject>()
+        val fresh = CompletableDeferred<JsonObject>()
+        val channel = baseChannel(snapshotProvider = { pagedSnapshot(seq = 1, older = 20) })
+            .handle("sessions.page") { if (it["before"] == JsonPrimitive(20)) old.await() else fresh.await() }
+            .handle("sessions.snapshot") { pagedSnapshot(seq = 2, older = 21) }
+        val host = testHost(channel)
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            val previous = session.loadOlderPage()
+            assertTrue(session.state.value.loadingOlder)
+            host.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 2))
+            assertFalse(session.state.value.loadingOlder)
+            val next = session.loadOlderPage()
+            old.complete(historyPage("old"))
+            previous?.join()
+            assertTrue(session.state.value.loadingOlder)
+            fresh.complete(historyPage("new"))
+            next?.join()
+            assertEquals(listOf("new", "u1", "t1"), session.state.value.entries.map { it.id })
+        } finally {
+            old.cancel()
+            fresh.cancel()
+            session.close()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a stalled snapshot times out and recovers the final gap`() = stalledRead("sessions.snapshot")
+
+    @Test
+    fun `a resync during a stalled open survives its deadline`() = stalledRead("sessions.open")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun stalledRead(method: String) = runBlocking {
+        val clock = TestCoroutineScheduler()
+        val late = CompletableDeferred<JsonObject>()
+        var released = false
+        var reads = 0
+        val channel = baseChannel().handle(method) {
+            if (++reads == 1) {
+                try {
+                    late.await()
+                } finally {
+                    released = true
+                }
+            } else {
+                sessionSnapshotJson(seq = 2)
+            }
+        }
+        val host = testHost(channel, UnconfinedTestDispatcher(clock))
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            if (method == "sessions.snapshot") {
+                withTimeout(10_000) { session.state.first { it.thread?.seq == 1 } }
+            }
+            host.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 2))
+            assertEquals(1, reads)
+            clock.advanceTimeBy(if (method == "sessions.open") 120_001L else 60_001L)
+            assertTrue(released, "The expired RPC must release its waiter")
+            assertNotNull(session.state.value.error)
+            assertEquals(1, reads)
+            clock.advanceTimeBy(1_000)
+            assertEquals(2, reads)
+            val recovered = withTimeout(10_000) { session.state.first { it.thread?.seq == 2 } }
+            assertNull(recovered.error)
+            late.complete(sessionSnapshotJson(seq = 1))
+            clock.advanceTimeBy(61_000)
+            assertEquals(2, session.state.value.thread?.seq)
+            assertEquals(2, reads)
+        } finally {
+            session.close()
             host.stop()
         }
     }

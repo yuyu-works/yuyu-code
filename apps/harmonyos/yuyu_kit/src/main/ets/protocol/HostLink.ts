@@ -408,6 +408,16 @@ export class HostLink {
     });
   }
 
+  cancelRequest(id: number): void {
+    const request = this.requests.get(id);
+    if (request === undefined) return;
+    this.requests.delete(id);
+    this.inFlight.delete(request.wire);
+    request.reject(new Error('Request cancelled'));
+    request.sentOn?.cancelDownload(request.wire);
+    this.connection?.setWaiting(this.requests.size > 0);
+  }
+
   setDesktopLocked(locked: boolean): void {
     this.desktopLocked = locked;
     if (locked) this.retireDesktop();
@@ -808,6 +818,9 @@ export class HostLink {
     const features = this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : [];
     if (this.options.rdAccess) features.push(RD_RELAY_FEATURE, 'relay-sponsors');
     const link = new HostConnection(this.dialer, this.options, {
+      // Desktop calls share the wire counter. A late open still needs its viewer closed.
+      expectsResponse: (id: number): boolean => this.connection === link &&
+        (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },

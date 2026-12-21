@@ -720,6 +720,19 @@ interface LiveSessionTarget {
   id: string;
 }
 
+interface PendingSessionShow {
+  client: HostSessions;
+  sessionId: string | null;
+  request?: LiveSessionRequest;
+  timer: number;
+  delay: number;
+}
+
+interface SessionRead {
+  client: HostSessions;
+  requests: LiveSessionRequest[];
+}
+
 interface DeferredConfig {
   value: string | boolean;
 }
@@ -1125,7 +1138,8 @@ export class AppStore {
   private preferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
   private openGeneration: number = 0;
-  private loadingSession: boolean = false;
+  private sessionRead: SessionRead | null = null;
+  private sessionShows: Map<string, PendingSessionShow> = new Map();
   // Only the active session is watched. A null target means there is no outstanding gap.
   private resyncSeq: number | null = null;
   private resyncAgain: boolean = false;
@@ -6728,8 +6742,7 @@ export class AppStore {
     this.clearAllPairingRequests();
     this.closeSession();
     this.deviceCache?.flush();
-    for (const client of this.clients.values()) { client.close(); }
-    this.clients.clear();
+    for (const id of this.clients.keys()) this.closeClient(id);
     this.artifactRequests.clear();
     this.artifactLoading = [];
     this.artifactFailures = [];
@@ -7214,9 +7227,74 @@ export class AppStore {
     }, this.foreground, this.activeSessionId);
   }
 
+  private closeClient(hostId: string): void {
+    this.cancelSessionShow(hostId);
+    this.clients.get(hostId)?.close();
+    this.clients.delete(hostId);
+  }
+
+  private cancelSessionShow(hostId: string): void {
+    const pending = this.sessionShows.get(hostId);
+    if (pending === undefined) return;
+    this.sessionShows.delete(hostId);
+    clearTimeout(pending.timer);
+    if (pending.request !== undefined) pending.client.cancelRequest(pending.request.id);
+  }
+
+  private reportSession(hostId: string, sessionId: string | null): void {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    let pending = this.sessionShows.get(hostId);
+    if (pending === undefined) {
+      pending = { client, sessionId, timer: -1, delay: 1000 };
+      this.sessionShows.set(hostId, pending);
+    } else {
+      if (pending.sessionId === sessionId) return;
+      pending.sessionId = sessionId;
+      pending.delay = 1000;
+      clearTimeout(pending.timer);
+      if (pending.request !== undefined) return;
+    }
+    void this.sendSessionShow(hostId, pending);
+  }
+
+  private async sendSessionShow(hostId: string, pending: PendingSessionShow): Promise<void> {
+    const sessionId = pending.sessionId;
+    const client = pending.client;
+    pending.request = client.wire.show(sessionId === null ? [] : [sessionId]);
+    let retry = false;
+    try {
+      await client.call(pending.request);
+    } catch (error) {
+      retry = !this.isMethodUnavailable(error as Error);
+    }
+    if (this.sessionShows.get(hostId) !== pending) return;
+    pending.request = undefined;
+    // Never replay a failed report after a newer screen has replaced it.
+    if (pending.sessionId !== sessionId) {
+      void this.sendSessionShow(hostId, pending);
+    } else if (retry && this.hostOnline(hostId)) {
+      pending.timer = setTimeout((): void => {
+        if (this.sessionShows.get(hostId) === pending && this.hostOnline(hostId)) {
+          void this.sendSessionShow(hostId, pending);
+        }
+      }, pending.delay);
+      pending.delay = Math.min(30000, pending.delay * 2);
+    } else {
+      this.sessionShows.delete(hostId);
+    }
+  }
+
+  private clearSessionRead(): void {
+    const read = this.sessionRead;
+    this.sessionRead = null;
+    if (read === null) return;
+    for (const request of read.requests) read.client.cancelRequest(request.id);
+  }
+
   closeSession(): void {
     this.openGeneration++;
-    this.loadingSession = false;
+    this.clearSessionRead();
     this.clearResync();
     const id = this.activeSessionId;
     this.activeSessionId = null;
@@ -7240,7 +7318,7 @@ export class AppStore {
     const client = this.clients.get(hostId);
     if (client) {
       void client.call(client.wire.unwatchSession(id.substring(hostId.length + 1))).catch(() => {});
-      void client.call(client.wire.show([])).catch(() => {});
+      this.reportSession(hostId, null);
     }
     this.scheduleNotificationSync();
   }
@@ -7299,7 +7377,7 @@ export class AppStore {
   }
 
   private async loadSession(id: string, snapshotOnly: boolean = false): Promise<void> {
-    if (this.activeSessionId !== id || this.loadingSession) return;
+    if (this.activeSessionId !== id || this.sessionRead !== null) return;
     clearTimeout(this.resyncTimer);
     this.resyncTimer = -1;
     if (this.resyncSeq === null) this.threadError = null;
@@ -7311,17 +7389,17 @@ export class AppStore {
     }
     const generation = this.openGeneration;
     const client = target.client;
-    this.loadingSession = true;
     try {
       while (true) {
         const requestedSeq = this.resyncSeq;
         this.resyncAgain = false;
         const requests = snapshotOnly ? [client.wire.snapshotSession(target.id)] : client.wire.openSession(target.id);
+        this.sessionRead = { client, requests };
         await Promise.all(requests.map((request) => client.call(request)));
         if (generation !== this.openGeneration || this.activeSessionId !== id) return;
         if (!snapshotOnly) {
           snapshotOnly = true;
-          void client.call(client.wire.show([target.id])).catch((): void => {});
+          this.reportSession(id.split('/')[0], target.id);
           void this.refreshWorkflowSuggestions(id);
           void this.refreshBrowserTabs(id);
         }
@@ -7354,7 +7432,7 @@ export class AppStore {
       }, this.resyncDelay);
       this.resyncDelay = Math.min(this.resyncDelay * 2, 30000);
     } finally {
-      if (generation === this.openGeneration) this.loadingSession = false;
+      if (generation === this.openGeneration) this.clearSessionRead();
     }
   }
 
@@ -8145,8 +8223,7 @@ export class AppStore {
     const existing = this.connections.get(host.id);
     this.connections.delete(host.id);
     existing?.disconnect();
-    this.clients.get(host.id)?.close();
-    this.clients.delete(host.id);
+    this.closeClient(host.id);
     this.deviceListWatchersByHost.get(host.id)?.disconnected();
     this.savedHosts.set(host.id, host);
     this.showHost(host, 'connecting');
@@ -8706,8 +8783,7 @@ export class AppStore {
         this.connections.delete(id);
         this.preferSent.delete(id);
         this.clearLegacyBotAvatarHost(id);
-        this.clients.get(id)?.close();
-        this.clients.delete(id);
+        this.closeClient(id);
         this.sessionViewers = recordDropPrefix(this.sessionViewers, id + '/');
         this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, id);
         this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, id + '\n');
@@ -8725,6 +8801,7 @@ export class AppStore {
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
         this.deviceListWatchersByHost.get(id)?.disconnected();
         this.clearHostPairingRequests(id);
@@ -8819,14 +8896,14 @@ export class AppStore {
       if (box.hostId === host.id) void box.confirm().catch((): void => { this.issue(draftId, 'draft'); });
     });
     const active = this.activeSessionId;
+    this.cancelSessionShow(host.id);
     if (resumed) {
-      const shown = active?.startsWith(host.id + '/') ? [active.substring(host.id.length + 1)] : [];
-      void client.call(client.wire.show(shown)).catch((): void => {});
+      this.reportSession(host.id, active?.startsWith(host.id + '/') ? active.substring(host.id.length + 1) : null);
     }
     if (active?.startsWith(host.id + '/')) {
-      if (!resumed || (!this.loadingSession && this.readySession !== active)) {
+      if (!resumed || (this.sessionRead === null && this.readySession !== active)) {
         this.openGeneration++;
-        this.loadingSession = false;
+        this.clearSessionRead();
         // A restarted host can begin a new sequence for this session.
         if (!resumed && this.resyncSeq !== null) this.resyncSeq = 0;
         void this.loadSession(active);
@@ -8974,14 +9051,14 @@ export class AppStore {
     this.sshLeasesLoadedHosts.delete(id);
     this.sshLeasesInFlight.delete(id);
     this.clients.set(id, new HostSessions(id, host.name, (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
-      (update: LiveSessionUpdate): void => this.receiveUpdate(id, update)));
+      (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
+      (requestId: number): void => link.cancelRequest(requestId)));
     try {
       await link.connect(host);
     } catch {
       if (this.connections.get(id) === link) {
         this.connections.delete(id);
-        this.clients.get(id)?.close();
-        this.clients.delete(id);
+        this.closeClient(id);
         link.disconnect();
         this.clearHostPairingRequests(id);
         this.showHost(host, 'unreachable');
@@ -9118,8 +9195,7 @@ export class AppStore {
       const existing = this.connections.get(host.id);
       this.connections.delete(host.id);
       existing?.disconnect();
-      this.clients.get(host.id)?.close();
-      this.clients.delete(host.id);
+      this.closeClient(host.id);
       this.deviceListWatchersByHost.get(host.id)?.disconnected();
       this.savedHosts.set(host.id, host);
       this.showHost(host, 'connecting');
@@ -9207,8 +9283,7 @@ export class AppStore {
     relayRegions.setHostRoutePreference(hostId, 'auto');
     const link = this.connections.get(hostId);
     this.connections.delete(hostId);
-    this.clients.get(hostId)?.close();
-    this.clients.delete(hostId);
+    this.closeClient(hostId);
     link?.disconnect();
     this.clearHostPairingRequests(hostId);
     const retained: Record<string, SessionThread> = {};
@@ -9438,8 +9513,7 @@ export class AppStore {
   /** Debug-only reset to inspect onboarding flows on an emulator even after demo hosts loaded. */
   resetForDemoOnboarding(): void {
     for (const id of Array.from(this.demoHosts)) {
-      this.clients.get(id)?.close();
-      this.clients.delete(id);
+      this.closeClient(id);
       this.savedHosts.delete(id);
       this.demoResponders.delete(id);
       this.deviceListWatchersByHost.delete(id);

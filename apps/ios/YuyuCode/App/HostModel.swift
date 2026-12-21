@@ -803,6 +803,7 @@ final class HostModel: Identifiable {
   func stop() {
     task?.cancel()
     task = nil
+    screens.disconnected()
     reloadGeneration += 1
     reloadTask?.cancel()
     reloadTask = nil
@@ -1815,6 +1816,7 @@ final class HostModel: Identifiable {
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
+        screens.disconnected()
         botScreens.disconnected()
         deviceListWatcher.disconnected()
         daemonBackfillTask?.cancel()

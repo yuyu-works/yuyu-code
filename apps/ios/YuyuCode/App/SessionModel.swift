@@ -638,8 +638,9 @@ final class SessionModel {
       guard self.gap.pending, !self.awaitingSnapshot, self.opening == nil, self.host.screens.isOnScreen(self.id),
         self.host.state.isConnected
       else { return }
-      if self.host.screens.isWatched(self.id) {
-        await self.open()
+      if self.host.screens.isWatched(self.id), self.thread != nil {
+        // Refresh an already open thread without asking the agent to load its history again.
+        await self.read { model in try await model.host.client.snapshot(model.id) }
       } else {
         await self.load()
       }
@@ -853,7 +854,9 @@ final class SessionModel {
       gap.require(through: missing.seq)
     } catch {
       guard !Task.isCancelled, readGeneration == generation else { return false }
-      if thread != nil, !gap.pending { gap.require(through: nil) }
+      if !gap.pending, thread != nil || (error as? HostRequestError)?.code == "timeout" {
+        gap.require(through: nil)
+      }
       if needsRead { early = [] }
       if let words = host.words(for: error) { failure = words }
     }

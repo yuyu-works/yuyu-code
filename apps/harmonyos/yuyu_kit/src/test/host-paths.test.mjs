@@ -168,6 +168,50 @@ async function fixture(t, config = {}) {
   return f;
 }
 
+test('session resync releases an abandoned stream and ignores its late answer', async t => {
+  const f = await fixture(t);
+  const pending = f.request(41, 'sessions.snapshot');
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'response.stream', id: 1, stream: 2, size: 1024 });
+  await until(() => f.link.connection.downloads.allocated === 1024);
+  const cancelled = assert.rejects(pending, /cancelled/);
+  f.link.cancelRequest(41);
+  await cancelled;
+  await until(() => f.current.messages.some(m => m.type === 'stream.cancel' && m.stream === 2));
+  assert.equal(f.link.connection.downloads.allocated, 0);
+  assert.equal(f.link.requests.size, 0);
+  assert.equal(f.link.inFlight.size, 0);
+  const next = f.request(42, 'sessions.snapshot');
+  await until(() => f.read.length === 2);
+  await f.publish({ type: 'response', id: 1, result: 'late' });
+  await f.publish({ type: 'response', id: 2, result: 'new' });
+  await next;
+  assert.deepEqual(f.received, [{ type: 'response', id: 42, result: 'new' }]);
+});
+
+test('session resync rejects streams announced after cancellation but still accepts desktop replies', async t => {
+  const f = await fixture(t);
+  const first = f.request(41, 'sessions.snapshot');
+  const second = f.request(42, 'sessions.open');
+  await until(() => f.read.length === 2);
+  const cancelled = Promise.all([assert.rejects(first, /cancelled/), assert.rejects(second, /cancelled/)]);
+  f.link.cancelRequest(41);
+  f.link.cancelRequest(42);
+  await cancelled;
+  await f.publish({ type: 'response.stream', id: 1, stream: 2, size: 1024 });
+  await f.publish({ type: 'response', id: 2, result: { blob: { $stream: 4, size: 2048 } } });
+  const desktop = f.link.desktopConnection(f.connected[0].host.id, () => {}, () => {});
+  const status = assert.rejects(desktop.link.request('remoteDesktop.status', {}), /stopped by host/);
+  await until(() => f.read.length === 3);
+  await f.publish({ type: 'response.stream', id: 3, stream: 6, size: 128 });
+  await f.publish({ type: 'stream.cancel', stream: 6, error: { code: 'aborted', message: 'stopped by host' } });
+  await status;
+  assert.equal(f.link.connection.downloads.allocated, 0);
+  await until(() => f.current.messages.some(m => m.type === 'ack' && m.received === 4));
+  assert.deepEqual(f.current.messages.filter(m => m.type === 'stream.cancel').map(m => m.stream), [2, 4]);
+  assert.deepEqual(f.received, []);
+});
+
 test('manual relay changes hold new requests and replay each late event once', async t => {
   const f = await fixture(t);
   const old = f.current;
