@@ -166,6 +166,10 @@ class HeadlessDecoder {
     }
   }
 
+  async start(): Promise<void> {
+    await this.ensureStarted()
+  }
+
   private async ensureStarted(): Promise<void> {
     if (
       this.child &&
@@ -176,105 +180,139 @@ class HeadlessDecoder {
       return
     }
     await this.stop()
-    const userDataDir = await mkdtemp(join(tmpdir(), 'yuyu-plugin-image-'))
-    this.userDataDir = userDataDir
-    const child = spawn(
-      this.executable,
-      [
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        '--disable-extensions',
-        '--disable-background-networking',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--remote-debugging-port=0',
-        `--user-data-dir=${userDataDir}`,
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'] },
-    )
-    this.child = child
+    try {
+      const userDataDir = await mkdtemp(join(tmpdir(), 'yuyu-plugin-image-'))
+      this.userDataDir = userDataDir
+      const child = spawn(
+        this.executable,
+        [
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-dev-shm-usage',
+          '--disable-extensions',
+          '--disable-background-networking',
+          '--disable-component-update',
+          '--disable-default-apps',
+          '--disable-sync',
+          '--disable-crash-reporter',
+          '--mute-audio',
+          '--password-store=basic',
+          '--use-mock-keychain',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--remote-debugging-port=0',
+          `--user-data-dir=${userDataDir}`,
+          'about:blank',
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'] },
+      )
+      this.child = child
 
-    const wsUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
-      let stderr = ''
-      let settled = false
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        rejectUrl(new Error(`Timed out starting headless Chromium: ${stderr.slice(-400)}`))
-      }, 20_000)
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8')
-        const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)
-        if (match && !settled) {
+      const wsUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
+        let stderr = ''
+        let settled = false
+        const finish = (cb: () => void): void => {
+          if (settled) return
           settled = true
           clearTimeout(timer)
-          resolveUrl(match[1]!)
+          child.stderr?.off('data', onStderr)
+          child.stderr?.resume()
+          child.off('error', onError)
+          child.off('exit', onExit)
+          cb()
         }
+        const timer = setTimeout(() => {
+          finish(() => {
+            rejectUrl(new Error(`Timed out starting headless Chromium: ${stderr.slice(-400)}`))
+          })
+        }, 45_000)
+        const onStderr = (chunk: Buffer): void => {
+          stderr = (stderr + chunk.toString('utf8')).slice(-4096)
+          const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)
+          if (match) {
+            finish(() => resolveUrl(match[1]!))
+          }
+        }
+        const onError = (error: Error): void => {
+          finish(() => rejectUrl(error))
+        }
+        const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+          finish(() => {
+            rejectUrl(new Error(`Headless Chromium exited early (${code ?? signal}): ${stderr}`))
+          })
+        }
+        child.stderr?.on('data', onStderr)
+        child.once('error', onError)
+        child.once('exit', onExit)
       })
-      child.once('error', (error) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        rejectUrl(error)
-      })
-      child.once('exit', (code, signal) => {
-        if (!settled) {
+
+      const socket = new WebSocket(wsUrl)
+      this.socket = socket
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        let settled = false
+        const finish = (cb: () => void): void => {
+          if (settled) return
           settled = true
           clearTimeout(timer)
-          rejectUrl(new Error(`Headless Chromium exited early (${code ?? signal}): ${stderr}`))
+          child.off('exit', onExit)
+          cb()
         }
+        const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+          finish(() =>
+            rejectOpen(
+              new Error(`Headless Chromium exited before CDP socket opened (${code ?? signal})`),
+            ),
+          )
+        }
+        const timer = setTimeout(() => {
+          finish(() => rejectOpen(new Error('Timed out opening CDP socket')))
+        }, 15_000)
+        child.once('exit', onExit)
+        socket.addEventListener(
+          'open',
+          () => {
+            finish(resolveOpen)
+          },
+          { once: true },
+        )
+        socket.addEventListener(
+          'error',
+          () => {
+            finish(() => rejectOpen(new Error('Failed to open CDP socket')))
+          },
+          { once: true },
+        )
       })
-    })
 
-    const socket = new WebSocket(wsUrl)
-    this.socket = socket
-    await new Promise<void>((resolveOpen, rejectOpen) => {
-      const timer = setTimeout(() => rejectOpen(new Error('Timed out opening CDP socket')), 10_000)
-      socket.addEventListener(
-        'open',
-        () => {
-          clearTimeout(timer)
-          resolveOpen()
-        },
-        { once: true },
-      )
-      socket.addEventListener(
-        'error',
-        () => {
-          clearTimeout(timer)
-          rejectOpen(new Error('Failed to open CDP socket'))
-        },
-        { once: true },
-      )
-    })
+      socket.addEventListener('message', (event) => {
+        const payload = JSON.parse(String(event.data)) as {
+          id?: number
+          method?: string
+          params?: { targetId?: string }
+          result?: unknown
+          error?: { message?: string }
+        }
+        if (payload.method === 'Target.targetCrashed' && payload.params?.targetId) {
+          this.crashWaiters.get(payload.params.targetId)?.()
+          return
+        }
+        if (typeof payload.id !== 'number') return
+        const entry = this.pending.get(payload.id)
+        if (!entry) return
+        this.pending.delete(payload.id)
+        if (payload.error) entry.reject(new Error(payload.error.message ?? 'CDP error'))
+        else entry.resolve(payload.result)
+      })
+      socket.addEventListener('close', () => this.failPending('Decoder browser disconnected'))
+      socket.addEventListener('error', () => this.failPending('Decoder browser socket error'))
+      child.once('exit', () => this.failPending('Decoder browser exited'))
 
-    socket.addEventListener('message', (event) => {
-      const payload = JSON.parse(String(event.data)) as {
-        id?: number
-        method?: string
-        params?: { targetId?: string }
-        result?: unknown
-        error?: { message?: string }
-      }
-      if (payload.method === 'Target.targetCrashed' && payload.params?.targetId) {
-        this.crashWaiters.get(payload.params.targetId)?.()
-        return
-      }
-      if (typeof payload.id !== 'number') return
-      const entry = this.pending.get(payload.id)
-      if (!entry) return
-      this.pending.delete(payload.id)
-      if (payload.error) entry.reject(new Error(payload.error.message ?? 'CDP error'))
-      else entry.resolve(payload.result)
-    })
-    socket.addEventListener('close', () => this.failPending('Decoder browser disconnected'))
-    socket.addEventListener('error', () => this.failPending('Decoder browser socket error'))
-    child.once('exit', () => this.failPending('Decoder browser exited'))
-
-    await this.cdp('Target.setDiscoverTargets', { discover: true })
+      await this.cdp('Target.setDiscoverTargets', { discover: true })
+    } catch (error) {
+      await this.stop()
+      throw error
+    }
   }
 
   private cdp<T = Record<string, unknown>>(
@@ -490,11 +528,12 @@ describe('plugin image decoding', () => {
     }
     const bundle = await bundlePluginImage()
     decoder = new HeadlessDecoder(executable, bundle)
-  }, 60_000)
+    await decoder.start()
+  }, 90_000)
 
   afterAll(async () => {
     await decoder?.stop()
-  })
+  }, 15_000)
 
   it('decodes PNG fixtures, strips tEXt/iTXt/eXIf/GPS metadata and produces a WebP thumbnail', async () => {
     const input = await readFixture('sample-meta.png')
@@ -632,5 +671,5 @@ describe('plugin image decoding', () => {
       width: 448,
       height: 224,
     })
-  }, 45_000)
+  }, 60_000)
 })
