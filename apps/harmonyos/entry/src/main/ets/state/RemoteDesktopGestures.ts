@@ -117,21 +117,18 @@ export class RemoteDesktopGestures {
     this.sink.input({ kind: 'mouseMove', x: p.x, y: p.y });
   }
 
-  private button(button: RemoteDesktopMouseButton, action: RemoteDesktopMouseAction, absolute: boolean): void {
+  private button(button: RemoteDesktopMouseButton, action: RemoteDesktopMouseAction): void {
     if (action === 'down') this.buttons.add(button);
     if (action === 'up' && !this.buttons.delete(button)) return;
-    if (absolute) {
-      this.sink.input({ kind: 'mouseButton', button, action, x: this.viewport.cursorX, y: this.viewport.cursorY });
-    } else {
-      this.sink.input({ kind: 'mouseButton', button, action });
-    }
+    // Without a target the host can act on a different display under its system cursor.
+    this.sink.input({ kind: 'mouseButton', button, action, x: this.viewport.cursorX, y: this.viewport.cursorY });
     this.sink.changed();
   }
 
   mouse(point: TrackpadPoint, button?: RemoteDesktopMouseButton, down?: boolean): void {
     if (!this.control || (!this.inside(point) && !this.dragging)) return;
     this.absolute(point);
-    if (button) this.button(button, down ? 'down' : 'up', true);
+    if (button) this.button(button, down ? 'down' : 'up');
   }
 
   wheel(point: TrackpadPoint, deltaX: number, deltaY: number): void {
@@ -162,7 +159,7 @@ export class RemoteDesktopGestures {
     this.clearClick();
     this.fingers = 0;
     this.keys.clear();
-    for (const button of Array.from(this.buttons)) this.button(button, 'up', false);
+    for (const button of Array.from(this.buttons)) this.button(button, 'up');
     if (this.control) this.sink.release();
   }
 
@@ -184,7 +181,7 @@ export class RemoteDesktopGestures {
 
   private click(action: 'click' | 'doubleClick', right = false): void {
     if (!this.pad) this.absolute(this.origin);
-    this.button(right ? 'right' : 'left', action, !this.pad);
+    this.button(right ? 'right' : 'left', action);
   }
 
   private begin(point: TrackpadPoint): void {
@@ -202,7 +199,7 @@ export class RemoteDesktopGestures {
       this.holdTimer = setTimeout((): void => {
         this.holdTimer = -1;
         this.held = true;
-        if (this.pad) this.button('left', 'down', false);
+        if (this.pad) this.button('left', 'down');
         else this.click('click', true);
       }, this.pad ? 220 : 420);
     }
@@ -217,9 +214,9 @@ export class RemoteDesktopGestures {
       if (this.control && !this.held) {
         if (!this.pad && this.inside(this.origin)) {
           this.absolute(this.origin);
-          this.button('left', 'down', true);
+          this.button('left', 'down');
         } else if (this.pad && this.second) {
-          this.button('left', 'down', false);
+          this.button('left', 'down');
         }
       }
     }
@@ -248,7 +245,7 @@ export class RemoteDesktopGestures {
     if (points.length > this.fingers) {
       this.clearHold();
       this.clearClick();
-      if (this.dragging) this.button('left', 'up', !this.pad);
+      if (this.dragging) this.button('left', 'up');
       this.fingers = points.length;
       this.started = Date.now();
       this.previous = this.origin = center;
@@ -271,7 +268,8 @@ export class RemoteDesktopGestures {
     } else if (!this.control || (!this.pad && this.viewport.zoom > 1)) {
       this.update(this.viewport.applyDirectPan(dx / this.videoWidth, dy / this.videoHeight));
     } else if (dx || dy) {
-      this.sink.input({ kind: 'wheel', deltaX: dx * 1.35, deltaY: dy * 1.35 });
+      const target = this.pad ? { x: this.viewport.cursorX, y: this.viewport.cursorY } : this.target(center);
+      this.sink.input({ kind: 'wheel', deltaX: dx * 1.35, deltaY: dy * 1.35, x: target.x, y: target.y });
     }
     this.previous = center;
     this.span = span;
@@ -282,7 +280,7 @@ export class RemoteDesktopGestures {
     const count = this.fingers;
     this.fingers = 0;
     if (this.dragging) {
-      this.button('left', 'up', !this.pad);
+      this.button('left', 'up');
     } else if (!this.moved && !this.held) {
       if (count === 3 && Date.now() - this.started < TAP_WINDOW) {
         this.sink.toggleChrome();

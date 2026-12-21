@@ -266,6 +266,84 @@ test('desktop RPCs share ordered wire IDs but never replay or deliver events to 
   await assert.rejects(next.link.request('remoteDesktop.status', {}), /offline/);
 });
 
+for (const cause of ['lock', 'background', 'account change', 'dispose', 'resume']) {
+  test('a late legacy open after ' + cause + ' only closes the abandoned viewer', async t => {
+    let account = 'first';
+    const f = await fixture(t, n => n > 1 ? { resumed: { request: 1 } } : {}, { getAccount: () => account });
+    const events = [];
+    const bind = () => f.link.desktopConnection(f.host.id, e => events.push(e), () => {});
+    const binding = bind();
+    const opening = assert.rejects(new RemoteDesktopClient(binding.link).openLegacy({ mode: 'control' }), /offline/);
+    const first = f.rounds[0];
+    await until(() => first.requests.length === 1);
+    const [open] = first.requests;
+    assert.equal(open.method, 'remoteDesktop.open');
+    if (cause === 'lock') f.link.setDesktopLocked(true);
+    if (cause === 'background') f.link.setForeground(false);
+    if (cause === 'account change') { account = 'second'; f.link.accountChanged(); }
+    if (cause === 'dispose') binding.dispose();
+    if (cause === 'resume') first.drop();
+    await opening;
+    assert.ok(binding.options.signal.aborted);
+    if (cause === 'resume') await until(() => f.connections.length === 2);
+    const active = f.rounds.at(-1);
+    const reply = { type: 'response', id: open.id, result: { viewerId: 'abandoned' } };
+    await active.send(reply);
+    await active.send(reply);
+    await active.send({ type: 'event', event: { type: 'remoteDesktop.frame', viewerId: 'abandoned' } });
+    await active.send({ type: 'event', event: { type: 'session.summary' } });
+    await until(() => f.received.length > 0);
+    assert.deepEqual(events, []);
+    assert.deepEqual(f.received, [{ type: 'event', event: { type: 'session.summary' } }]);
+    await f.link.sendControl(JSON.stringify({ type: 'ping' }));
+    assert.deepEqual(f.rounds.flatMap(round => round.requests).slice(1), [
+      { type: 'request', id: 2, method: 'remoteDesktop.close', params: { viewerId: 'abandoned' } },
+    ]);
+    assert.equal(active.closed, false);
+    f.link.setDesktopLocked(false);
+    f.link.setForeground(true);
+    bind().dispose();
+  });
+}
+
+test('a fresh session can reuse an abandoned legacy open ID without closing another viewer', async t => {
+  const f = await fixture(t);
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const opening = assert.rejects(binding.link.request('remoteDesktop.open', {}), /offline/);
+  await until(() => f.rounds[0].requests.length === 1);
+  f.rounds[0].drop();
+  await opening;
+  await until(() => f.connections.length === 2);
+  const fresh = f.rounds[1];
+  const sent = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sessions.list', params: {} }));
+  await until(() => fresh.requests.length === 1);
+  assert.equal(fresh.requests[0].id, 1);
+  await fresh.send({ type: 'response', id: 1, result: { viewerId: 'unrelated' } });
+  await until(() => f.received.length > 0 || fresh.requests.length > 1);
+  assert.equal(fresh.requests.length, 1);
+  await sent;
+  assert.equal(f.received[0].id, 42);
+});
+
+for (const explicit of [false, true]) {
+  test('an acknowledged legacy open closes exactly once ' + (explicit ? 'with' : 'without') + ' viewer cleanup', async t => {
+    const f = await fixture(t);
+    const binding = f.link.desktopConnection(f.host.id, () => {}, () => {
+      if (explicit) void binding.link.request('remoteDesktop.close', { viewerId: 'known' }).catch(() => {});
+    });
+    const opening = binding.link.request('remoteDesktop.open', { mode: 'view' });
+    const round = f.rounds[0];
+    await until(() => round.requests.length === 1);
+    await round.send({ type: 'response', id: 1, result: { viewerId: 'known' } });
+    await opening;
+    f.link.setDesktopLocked(true);
+    await f.link.sendControl(JSON.stringify({ type: 'ping' }));
+    assert.deepEqual(round.requests.slice(1), [
+      { type: 'request', id: 2, method: 'remoteDesktop.close', params: { viewerId: 'known' } },
+    ]);
+  });
+}
+
 test('desktop teardown only lets the original legacy viewer release input and close before backgrounding', async t => {
   const f = await fixture(t);
   const sent = [];

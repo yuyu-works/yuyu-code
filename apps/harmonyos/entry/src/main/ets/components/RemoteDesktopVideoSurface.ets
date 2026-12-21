@@ -21,6 +21,7 @@ export class RemoteDesktopVideoController extends XComponentController {
   onVideoSizeChanged?: (width: number, height: number) => void;
 
   private present?: PresentVideo;
+  private firstFrame?: () => void;
   private surfaceId: string = '';
   private decoder?: VideoDecoder;
   private config?: RemoteDesktopVideoPacket;
@@ -70,9 +71,25 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (!this.closed) this.onDecoderDrained?.();
   }
 
+  resetDisplay(presented: () => void): void {
+    if (this.closed) return;
+    this.stopDecoder();
+    this.config = undefined;
+    this.clearJpeg();
+    this.jpegSizeFailures = 0;
+    this.firstFrame = presented;
+  }
+
+  private didPresent(): void {
+    const callback = this.firstFrame;
+    this.firstFrame = undefined;
+    callback?.();
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.firstFrame = undefined;
     this.config = undefined;
     this.onSurfaceDestroyed(this.surfaceId);
     this.present = undefined;
@@ -168,6 +185,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (validSize(status.width, status.height) && (status.width !== this.width || status.height !== this.height)) {
       this.show(status.width, status.height);
     }
+    if (status.rendered > 0 && this.firstFrame) this.didPresent();
     if (status.needsKeyframe || this.needsKeyframe) {
       this.needsKeyframe = false;
       this.onDecodeFailed?.();
@@ -244,6 +262,7 @@ export class RemoteDesktopVideoController extends XComponentController {
         this.oversized = false;
         this.jpegSizeFailures = 0;
         this.show(info.size.width, info.size.height, pixels);
+        this.didPresent();
       }
       else releasePixels(pixels);
     } catch {

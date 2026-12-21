@@ -23,6 +23,7 @@ function fixture(t, route = 'direct', version = '1.1.1') {
     update(state) { f.state = state; f.states.push(state); },
     cursor(...args) { f.cursors.push(args); },
     video(packet) { f.packets.push(packet); },
+    resetDisplay(visible) { f.presented = visible; },
     depth: () => f.depth,
     nowMs: () => f.now,
   }, version);
@@ -393,4 +394,59 @@ test('a missing binary ready event cannot grow the early frame queue indefinitel
   assert.equal(f.laneClosed, 1);
   assert.equal(f.disposed, 1);
   assert.deepEqual(f.packets, []);
+});
+
+test('legacy selection blocks input before acknowledgement and until the new display is presented', async t => {
+  const f = fixture(t);
+  const reply = Promise.withResolvers();
+  f.answers.selectDisplay = () => reply.promise;
+  await f.start();
+  f.frame(1);
+  f.viewer.selectDisplay(1);
+  f.viewer.input(move);
+  f.frame(2);
+  f.viewer.input(move);
+  assert.equal(f.sent('input').length, 0);
+  assert.equal(f.state.phase, 'opening');
+  reply.resolve({ activeDisplayIndex: 1 });
+  await setImmediate();
+  f.frame(3);
+  f.frame(4, 1);
+  f.viewer.input(move);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 4]);
+  assert.equal(f.sent('input').length, 0);
+  f.presented();
+  f.viewer.input(move);
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.sent('input').length, 1);
+});
+
+test('binary selection and host display changes require a fresh presentation on the active display', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.viewer.selectDisplay(1);
+  f.viewer.input(move);
+  f.video(2);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.video(3, 1);
+  f.viewer.input(move);
+  await setImmediate();
+  assert.equal(f.messages.filter(m => m.type === 'input').length, 0);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+  const previous = f.presented;
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  previous();
+  f.viewer.input(move);
+  f.video(4, 1);
+  f.video(5);
+  f.viewer.input(move);
+  await setImmediate();
+  assert.equal(f.messages.filter(m => m.type === 'input').length, 0);
+  assert.equal(f.state.phase, 'opening');
+  f.presented();
+  f.viewer.input(move);
+  await setImmediate();
+  assert.equal(f.messages.filter(m => m.type === 'input').length, 1);
+  assert.equal(f.state.phase, 'live');
 });

@@ -74,6 +74,58 @@ test('trackpad accelerates, follows edges, and a rapid second tap drags without 
   assert.ok(g.cursor().x <= 400);
 });
 
+test('trackpad clicks use the selected display cursor even when zoomed or after a display reset', t => {
+  const { g, events, tap, wait } = setup(t);
+  g.pinch(center, 2);
+  g.remote(0.8, 0.25);
+  tap(center);
+  wait(330);
+  tap(center);
+  tap(center);
+  g.touch(fingers(50), true);
+  g.touch([], false);
+  assert.deepEqual(events, [
+    { kind: 'mouseButton', button: 'left', action: 'click', x: 0.8, y: 0.25 },
+    { kind: 'mouseButton', button: 'left', action: 'doubleClick', x: 0.8, y: 0.25 },
+    { kind: 'mouseButton', button: 'right', action: 'click', x: 0.8, y: 0.25 },
+  ]);
+  g.reset();
+  tap(point(30, 130));
+  wait(330);
+  assert.deepEqual(events.at(-1), { kind: 'mouseButton', button: 'left', action: 'click', x: 0.5, y: 0.5 });
+});
+
+test('trackpad drag presses and releases target the cursor, including cancellation at a screen edge', t => {
+  const { g, events, tap, wait } = setup(t);
+  g.remote(0.75, 0.2);
+  tap(center);
+  g.touch([center], true);
+  wait(230);
+  g.touch([point(380, 200)], false);
+  g.cancel();
+  assert.deepEqual(events.filter(e => e.kind === 'mouseButton'), [
+    { kind: 'mouseButton', button: 'left', action: 'down', x: 0.75, y: 0.2 },
+    { kind: 'mouseButton', button: 'left', action: 'up', x: 1, y: 0.2 },
+  ]);
+  assert.equal(events.at(-1), 'release');
+});
+
+test('two-finger scroll targets the selected display cursor or the direct touch midpoint', t => {
+  const { g, events } = setup(t);
+  const scroll = () => {
+    g.touch(fingers(30, 160), true);
+    g.touch(fingers(30, 200), false);
+    g.touch([], false);
+  };
+  g.remote(0.125, 0.75);
+  scroll();
+  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: 54, x: 0.125, y: 0.75 }]);
+  g.mode(false, true, false);
+  events.length = 0;
+  scroll();
+  assert.deepEqual(events, [{ kind: 'wheel', deltaX: 0, deltaY: 54, x: 0.5, y: 0.5 }]);
+});
+
 test('two fingers distinguish right-click, wheel and gradual pinch, without clicks on lift', t => {
   const { g, events, wait } = setup(t);
   g.touch(fingers(50), true);

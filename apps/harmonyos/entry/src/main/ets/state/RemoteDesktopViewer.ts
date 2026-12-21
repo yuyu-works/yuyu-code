@@ -39,6 +39,7 @@ export interface DesktopOutput {
   update(state: DesktopViewState): void;
   cursor(x: number, y: number, visible: boolean): void;
   video(packet: RemoteDesktopVideoPacket): void;
+  resetDisplay(presented: () => void): void;
   depth(): number;
   nowMs(): number;
 }
@@ -101,6 +102,8 @@ export class RemoteDesktopViewer {
   private closed = false;
   private revision = 0;
   private displayRevision = 0;
+  private selecting?: number;
+  private presentation?: () => void;
   private early: DesktopEvent[] = [];
   private earlyVideo: RemoteDesktopVideoPacket[] = [];
   private earlyBytes = 0;
@@ -271,7 +274,6 @@ export class RemoteDesktopViewer {
     const type = e.type;
     if (type === 'session.closed') { this.close('disconnected'); return; }
     if (type === 'session.ready' || type === 'displays.changed') {
-      this.displayRevision++;
       if (!display(e.activeDisplayIndex)) { this.close('disconnected'); return; }
       const screens: number[] = [];
       if (Array.isArray(e.displays)) {
@@ -282,8 +284,18 @@ export class RemoteDesktopViewer {
       }
       if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);
       this.state.screens = screens;
-      this.state.screen = e.activeDisplayIndex;
-      if (type === 'session.ready') {
+      if (type === 'displays.changed') {
+        if (this.selecting !== undefined && e.activeDisplayIndex !== this.selecting && screens.includes(this.selecting)) {
+          this.publish();
+          return;
+        }
+        this.displayRevision++;
+        if (this.selecting !== undefined || this.state.screen !== e.activeDisplayIndex) {
+          if (this.selecting === undefined) this.release();
+          this.changeDisplay(e.activeDisplayIndex);
+        }
+      } else {
+        this.state.screen = e.activeDisplayIndex;
         this.id = String(e.viewerId);
         this.ready = true;
         const pending = this.earlyVideo;
@@ -334,7 +346,7 @@ export class RemoteDesktopViewer {
       else this.earlyVideo.push(packet);
       return;
     }
-    if (packet.displayIndex !== this.state.screen) return;
+    if (this.selecting !== undefined || packet.displayIndex !== this.state.screen) return;
     this.output.video(packet);
     if (this.closed || packet.kind === 'config') return;
     const codec = packet.kind === 'jpeg' ? 'JPEG' : 'H.264';
@@ -342,6 +354,7 @@ export class RemoteDesktopViewer {
     this.state.codec = codec;
     this.state.cursorIncluded = packet.cursorIncluded;
     this.frames++;
+    if (this.presentation) return;
     if (this.state.phase !== 'live') {
       this.live();
       return;
@@ -423,15 +436,35 @@ export class RemoteDesktopViewer {
     else if (this.legacy) this.send(this.client!.setQuality(this.id, quality));
   }
 
+  // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
+  private changeDisplay(index: number): void {
+    this.selecting = undefined;
+    this.state.screen = index;
+    this.state.phase = 'opening';
+    this.deadline(15000);
+    const presented = (): void => {
+      if (this.closed || this.presentation !== presented) return;
+      this.presentation = undefined;
+      this.live();
+    };
+    this.presentation = presented;
+    this.output.resetDisplay(presented);
+  }
+
   selectDisplay(index: number): void {
-    if (this.closed || !this.ready || !this.state.screens.includes(index)) return;
+    if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
+        !this.state.screens.includes(index)) return;
+    this.selecting = index;
+    this.state.phase = 'opening';
+    this.deadline(15000);
+    this.publish();
     if (this.binary) this.send(this.binary.selectDisplay(index));
     else if (this.legacy) {
       this.release();
       const revision = ++this.displayRevision;
       this.send(this.client!.selectDisplay(this.id, index).then(value => {
         if (this.closed || revision !== this.displayRevision || record(value)?.activeDisplayIndex !== index) return;
-        this.state.screen = index;
+        this.changeDisplay(index);
         this.publish();
       }));
     }

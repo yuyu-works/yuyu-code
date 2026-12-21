@@ -49,6 +49,7 @@ interface DesktopBinding {
   rd?: RdControl;
   cancel: CancelController;
   legacy: boolean;
+  legacyViewer?: string;
   relayId?: string;
   owner?: RelayEndpoint;
   calls: Map<number, DesktopCall>;
@@ -86,6 +87,8 @@ export class HostLink {
   private readonly peerSystem?: PeerSystem;
   private peer: PeerOffer | null = null;
   private desktop?: DesktopBinding;
+  // Keep only the wire IDs. The host may finish opening after the viewer has gone away.
+  private readonly legacyOpens = new Set<number>();
   private host: PairedHost | null = null;
   private key: X25519KeyPair | null = null;
   private connection: HostConnection | null = null;
@@ -339,9 +342,14 @@ export class HostLink {
     if (method !== 'remoteDesktop.status' && (!binding.legacy || !LEGACY_DESKTOP_METHODS.includes(method))) {
       throw new Error('Desktop operation unavailable on this route');
     }
-    if (binding.calls.size >= 256) throw new Error('Too many pending desktop requests');
+    const opening = method === 'remoteDesktop.open';
+    if (binding.calls.size >= 256 || (opening && this.legacyOpens.size >= 256)) {
+      throw new Error('Too many pending desktop requests');
+    }
     const id = this.nextWire++;
     const raw = JSON.stringify({ type: 'request', id, method, params });
+    if (opening) this.legacyOpens.add(id);
+    if (method === 'remoteDesktop.close' && binding.legacyViewer === params.viewerId) binding.legacyViewer = undefined;
     return new Promise<DesktopEvent>((resolve, reject): void => {
       const fail = (error: Error): void => {
         const call = binding.calls.get(id);
@@ -354,6 +362,12 @@ export class HostLink {
       binding.calls.set(id, { timer, resolve, reject });
       void binding.connection.send(raw).catch(fail);
     });
+  }
+
+  private closeLegacyViewer(link: HostConnection, viewerId: string): void {
+    if (link.failure !== null || (!link.isDirect && !link.isOwnRelay)) return;
+    const close = { type: 'request', id: this.nextWire++, method: 'remoteDesktop.close', params: { viewerId } };
+    void link.send(JSON.stringify(close)).catch((error: Error) => link.disconnect(error));
   }
 
   private retireDesktop(notify: boolean = true): void {
@@ -369,6 +383,8 @@ export class HostLink {
     this.peer?.close();
     this.peer = null;
     if (!binding) return;
+    // The reply may already be decoded while the viewer still awaits its open promise.
+    if (binding.legacyViewer) this.closeLegacyViewer(binding.connection, binding.legacyViewer);
     binding.cancel.abort();
     for (const call of binding.calls.values()) {
       clearTimeout(call.timer);
@@ -843,9 +859,11 @@ export class HostLink {
       this.refusedAccount = undefined;
       const read = link.resumedRequest;
       if (read === undefined) {
+        this.legacyOpens.clear();
         this.failRequests('host_restarted', true);
         this.nextWire = 1;
       } else {
+        for (const id of this.legacyOpens) if (id > read) this.legacyOpens.delete(id);
         for (const request of this.requests.values()) {
           if (request.sentOn !== null) request.sentOn = request.wire <= read ? link : null;
         }
@@ -1355,7 +1373,17 @@ export class HostLink {
     }
     if ((message.type === 'response' || message.type === 'error') && typeof message.id === 'number') {
       const wireId = message.id;
-      const desktopCall = this.desktop?.calls.get(wireId);
+      const binding = this.desktop;
+      const desktopCall = binding?.calls.get(wireId);
+      if (this.legacyOpens.delete(wireId)) {
+        // A resumed session keeps the host's desktop port. Never replay open or revive its binding.
+        const viewerId = (message.result as DesktopEvent | undefined)?.viewerId;
+        if (message.type === 'response' && typeof viewerId === 'string' && viewerId) {
+          if (binding && desktopCall) binding.legacyViewer = viewerId;
+          else if (this.connection) this.closeLegacyViewer(this.connection, viewerId);
+        }
+        if (!desktopCall) return;
+      }
       if (desktopCall) {
         this.desktop?.calls.delete(wireId);
         clearTimeout(desktopCall.timer);
@@ -1576,6 +1604,7 @@ export class HostLink {
   }
 
   private endSession(): void {
+    this.legacyOpens.clear();
     clearTimeout(this.resumeTimer);
     this.resumeExpiresAt = 0;
     this.resume = undefined;
