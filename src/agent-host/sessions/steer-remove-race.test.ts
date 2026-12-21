@@ -45,7 +45,7 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-async function createRaceHarness(options?: { deferSteer?: boolean }) {
+async function createRaceHarness(options?: { deferSteer?: boolean; steering?: boolean }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-steer-remove-race-'))
   tempDirs.push(dir)
   const repoDir = path.join(dir, 'repo')
@@ -109,7 +109,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
   const runtime = {
     init: {
       capabilities: {
-        steering: true,
+        steering: options?.steering ?? true,
         resumeSession: true,
         closeSession: true,
         prompt: { image: false, audio: false, embeddedContext: false },
@@ -143,7 +143,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
       restoreConfig: (_agentId: string, config: unknown[]) => config,
       status: () => ({
         capabilities: {
-          steering: true,
+          steering: options?.steering ?? true,
           prompt: { image: false, audio: false, embeddedContext: false },
         },
         signIn: 'signed-in',
@@ -213,6 +213,35 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
     },
   }
 }
+
+describe('moveQueued during dispatch', () => {
+  it.each([true, false])('protects the sendNow selection (steering: %s)', async (steering) => {
+    const h = await createRaceHarness({ deferSteer: true, steering })
+    const { sessions, sessionId } = h
+    const enqueue = async (text: string) => {
+      const result = await sessions.queue(sessionId, [{ type: 'text', text }], 'win-1')
+      return result.itemId!
+    }
+    const other = steering ? await enqueue('other') : null
+    const selected = await enqueue('selected')
+    const a = await enqueue('a')
+    const b = await enqueue('b')
+    const sending = sessions.sendNow(sessionId, selected)
+    await vi.waitFor(() => expect(steering ? h.steers : h.cancels).toHaveLength(1))
+
+    expect(await sessions.moveQueued(sessionId, selected, null)).toEqual({ moved: false })
+    expect(await sessions.moveQueued(sessionId, b, selected)).toEqual({ moved: false })
+    expect(await sessions.moveQueued(sessionId, b, a)).toEqual({ moved: true })
+    if (steering) h.steers[0]!.done!.resolve('injected')
+    else h.finishOpening('cancelled')
+    await sending
+    await vi.waitFor(() => {
+      expect(steering ? h.steers[0]?.text : h.prompts[1]?.text).toBe('selected')
+    })
+    const { queue } = (await sessions.snapshot(sessionId)).session
+    expect(queue.map((item) => item.id)).toEqual(other ? [other, b, a] : [b, a])
+  })
+})
 
 describe('SessionManager queued steer vs removal commit point (#5963)', () => {
   it('aborts steering when the queued item is removed with holdForUndo while attachments are resolving', async () => {

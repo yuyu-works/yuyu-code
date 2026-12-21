@@ -29879,6 +29879,41 @@ export class SessionManager {
     meta?.onDropped?.()
   }
 
+  async moveQueued(
+    sessionId: string,
+    itemId: string,
+    beforeItemId: string | null,
+  ): Promise<{ moved: boolean }> {
+    const live = await this.revive(sessionId)
+    if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
+
+    // drainQueue removes its prompt synchronously. Read and replace the queue in the same tick.
+    const { queue } = live.thread.session
+    const from = queue.findIndex((item) => item.id === itemId)
+    const before =
+      beforeItemId === null ? queue.length : queue.findIndex((item) => item.id === beforeItemId)
+    if (from < 0 || before < 0 || before === from || before === from + 1) return { moved: false }
+
+    // Send now reserves the head until cancellation or compaction finishes. A steer can
+    // also be delivering a non-head prompt. Neither may be displaced by another move.
+    const to = before > from ? before - 1 : before
+    const start = Math.min(from, to)
+    if (start === 0 && (live.sendNext || live.turn?.autoCompact?.chosen)) return { moved: false }
+    const steering = this.steeringInFlightOf(live)
+    for (let i = start; i <= Math.max(from, to); i++) {
+      if (steering.has(queue[i]!.id)) return { moved: false }
+    }
+
+    const next = [...queue]
+    next.splice(from, 1)
+    next.splice(to, 0, queue[from]!)
+    this.update(live, { queue: next })
+    this.persist(live)
+    this.touch(live.id)
+    await this.deps.file.flush()
+    return { moved: true }
+  }
+
   private armHeldUnqueuedTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
     if (held.timer) clearTimeout(held.timer)
     const timer = setTimeout(

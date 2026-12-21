@@ -4998,6 +4998,13 @@ export function createValidators(platform: Platform): Validators {
         ...(o.holdForUndo === true ? { holdForUndo: true } : {}),
       }
     },
+    'sessions.moveQueued': (params) => {
+      const o = fields(params)
+      return {
+        ...queueItem(o),
+        beforeItemId: o.beforeItemId === null ? null : string(o, 'beforeItemId', ID_CHARS),
+      }
+    },
     'sessions.restoreUnqueued': queueItem,
     'sessions.discardUnqueued': queueItem,
     'sessions.steer': queueItem,
