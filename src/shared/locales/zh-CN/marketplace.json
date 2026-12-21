@@ -2721,7 +2721,12 @@
         "sessionThree": "发布检查单",
         "userMsg": "运行主题包校验的单元测试。",
         "assistantMsg": "所有主题包校验均已通过，无错误。",
-        "askPlaceholder": "输入你的问题…"
+        "askPlaceholder": "输入你的问题…",
+        "syntaxComment": "// 实时语法高亮",
+        "reset": "重置",
+        "statusDone": "已完成",
+        "statusStopped": "已停止",
+        "statusFailed": "失败"
       }
     },
     "mix": {
