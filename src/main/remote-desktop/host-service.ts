@@ -1,6 +1,7 @@
 // Host-side security gate, single-controller mutex, Computer Use coordinator, and dual-path
 // transport (RPC + raw binary Data Lane) for Yuyu Code Remote Desktop (`sh.kettu.remote-desktop`).
 
+import { desktopReason } from '@shared/message-templates'
 import { randomUUID } from 'node:crypto'
 import {
   ComputerScreenCallError,
@@ -1406,6 +1407,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Method "${method}" is only allowed locally on the host computer`,
+        data: { ...desktopReason('rd_local_only'), params: { method } },
       })
     }
 
@@ -1707,7 +1709,10 @@ export class RemoteDesktopHostService {
           request.viaMainRelay === true ||
           request.viaOfficialRelay === true
     if (blockedRdRelay) {
-      request.reject(portError('restricted', 'remoteDesktop.officialRelayRestricted'))
+      request.reject({
+        ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+        data: desktopReason('rd_restricted'),
+      })
       return
     }
     const caller: RemoteDesktopCaller = {
@@ -1830,7 +1835,7 @@ export class RemoteDesktopHostService {
         throw new PortRequestError({
           code: 'forbidden',
           message: 'Viewer belongs to another device or connection',
-          data: { errorReason: 'viewer_not_owned' },
+          data: desktopReason('rd_viewer_not_owned', 'viewer_not_owned'),
         })
       }
     } else {
@@ -1850,7 +1855,11 @@ export class RemoteDesktopHostService {
       }
       // Plugin startup can yield. Reserve the id across all paths until the viewer exists.
       if (requestedViewerId && this.openingViewerIds.has(requestedViewerId)) {
-        throw new PortRequestError({ code: 'conflict', message: 'Viewer already opening' })
+        throw new PortRequestError({
+          code: 'conflict',
+          message: 'Viewer already opening',
+          data: desktopReason('rd_viewer_opening'),
+        })
       }
       if (requestedViewerId) this.openingViewerIds.add(requestedViewerId)
       try {
@@ -1865,7 +1874,11 @@ export class RemoteDesktopHostService {
         if (requestedViewerId) this.openingViewerIds.delete(requestedViewerId)
       }
       if (!viewer) {
-        throw new PortRequestError({ code: 'internal', message: 'Failed to create viewer' })
+        throw new PortRequestError({
+          code: 'internal',
+          message: 'Failed to create viewer',
+          data: desktopReason('rd_viewer_failed'),
+        })
       }
     }
 
@@ -2056,7 +2069,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unsupported',
         message: 'Remote Desktop is not supported on this host',
-        data: { errorReason: 'host_unsupported' },
+        data: desktopReason('rd_host_unsupported', 'host_unsupported'),
       })
     }
     const plugin = this.deps.getInstalledBinary()
@@ -2064,7 +2077,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Install the Remote Desktop plugin first',
-        data: { errorReason: 'plugin_not_installed' },
+        data: desktopReason('rd_not_installed', 'plugin_not_installed'),
       })
     }
     await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
@@ -2093,7 +2106,7 @@ export class RemoteDesktopHostService {
         code: 'forbidden',
         message:
           'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
-        data: { errorReason: 'permissions_missing' },
+        data: desktopReason('rd_permissions_missing', 'permissions_missing'),
       })
     }
 
@@ -2107,7 +2120,7 @@ export class RemoteDesktopHostService {
           code: 'forbidden',
           message:
             'Remote Desktop permissions (Screen Recording and Accessibility) are not granted on this computer',
-          data: { errorReason: 'permissions_missing' },
+          data: desktopReason('rd_permissions_missing', 'permissions_missing'),
         })
       }
     }
@@ -2149,7 +2162,11 @@ export class RemoteDesktopHostService {
 
     const viewerId = forcedViewerId ?? `rd_${randomUUID().replaceAll('-', '').slice(0, 16)}`
     if (this.viewers.has(viewerId)) {
-      throw new PortRequestError({ code: 'conflict', message: `Viewer ${viewerId} already exists` })
+      throw new PortRequestError({
+        code: 'conflict',
+        message: `Viewer ${viewerId} already exists`,
+        data: desktopReason('rd_viewer_exists'),
+      })
     }
 
     const pluginStreams = await this.bridge.openViewerStreams({
@@ -2271,7 +2288,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'busy',
         message: 'A window viewer holds control.',
-        data: { errorReason: 'window_viewer_busy' },
+        data: desktopReason('rd_window_busy', 'window_viewer_busy'),
       })
     }
     const previousId = this.activeControllerId
@@ -2800,7 +2817,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
-        data: { errorReason: 'control_permission_missing' },
+        data: desktopReason('rd_control_permission_missing', 'control_permission_missing'),
       })
     }
   }
@@ -2810,7 +2827,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'External bot sessions may not access Remote Desktop',
-        data: { errorReason: 'bot_forbidden' },
+        data: desktopReason('rd_bot_forbidden', 'bot_forbidden'),
       })
     }
   }
@@ -2825,7 +2842,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop is not supported on this host',
-        data: { errorReason: 'host_unsupported' },
+        data: desktopReason('rd_host_unsupported', 'host_unsupported'),
       })
     }
     const plugin = this.deps.getInstalledBinary()
@@ -2833,14 +2850,14 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'unavailable',
         message: 'Remote Desktop plugin is not installed on this computer',
-        data: { errorReason: 'plugin_not_installed' },
+        data: desktopReason('rd_not_installed', 'plugin_not_installed'),
       })
     }
     if (!plugin.enabled || !this.deps.getSettings().enabled) {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'Remote Desktop is disabled on this computer; enable it locally first',
-        data: { errorReason: 'host_disabled' },
+        data: desktopReason('rd_disabled', 'host_disabled'),
       })
     }
     return plugin
@@ -2852,7 +2869,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'not_found',
         message: `Remote Desktop viewer "${viewerId}" is not active`,
-        data: { errorReason: 'viewer_not_active' },
+        data: desktopReason('rd_viewer_not_active', 'viewer_not_active'),
       })
     }
     if (
@@ -2863,7 +2880,7 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'You may only control your own Remote Desktop viewer session',
-        data: { errorReason: 'viewer_not_owned' },
+        data: desktopReason('rd_viewer_not_owned', 'viewer_not_owned'),
       })
     }
     return viewer

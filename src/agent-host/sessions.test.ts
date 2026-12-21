@@ -53,6 +53,7 @@ import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings } from './project-settings'
+import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -32948,6 +32949,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     let registeredTarget: SessionTarget | null = null
     let nextError = 'temporary upstream 503'
     let emitBeforeFail = false
+    const batches: PatchBatch[] = []
 
     const connection = {
       isClosed: false,
@@ -32996,6 +32998,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const { sessions } = manager(
       {},
       {
+        events: { patches: (batch) => batches.push(batch) },
         agents: {
           name: () => 'Claude Code',
           has: () => true,
@@ -33045,7 +33048,21 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     expect(afterSameRetry).toHaveLength(1)
     expect(afterSameRetry[0]!.id).toBe(firstNoticeId)
 
-    // 2. Manual retry failing with a different ordinary error and no output updates the same notice in place.
+    // A card from the provider may be reused for an unclassified failure.
+    const { kind, ...failure } = providerFailureNotice('HTTP 503', {
+      name: 'Relay',
+      model: 'example',
+    })!
+    expect(kind).toBe('server')
+    registeredTarget!.apply({
+      patches: [{ op: 'entry.update', id: firstNoticeId, changes: failure }],
+      effects: [],
+    })
+    expect((await sessions.snapshot(created.id)).entries).toContainEqual(
+      expect.objectContaining({ id: firstNoticeId, failureKind: 'server', detail: 'HTTP 503' }),
+    )
+    sessions.watch(created.id, 'paired-phone')
+    batches.length = 0
     nextError = 'gateway timeout 504'
     await sessions.retry(created.id)
     await vi.waitFor(() => {
@@ -33062,6 +33079,25 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       severity: 'error',
       cause: 'turn_failed',
       description: 'gateway timeout 504',
+    })
+    const replacement = {
+      titleTemplate: { key: 'notice.turnFailed' },
+      descriptionTemplate: null,
+      failureKind: null,
+      routeTemplate: null,
+      link: null,
+      detail: null,
+    }
+    expect(afterChangedRetry[0]).toMatchObject(replacement)
+    await vi.waitFor(() => {
+      const patches = batches.flatMap((batch) => batch.patches)
+      expect(JSON.parse(JSON.stringify(patches))).toContainEqual(
+        expect.objectContaining({
+          op: 'entry.update',
+          id: firstNoticeId,
+          changes: expect.objectContaining(replacement),
+        }),
+      )
     })
 
     // 3. Manual retry that emits new assistant output before failing appends a fresh turn_failed notice.

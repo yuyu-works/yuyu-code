@@ -88,6 +88,7 @@ const job: PushJob = {
   },
   title: 'Fix the login form',
   body: 'Wants to run pnpm test',
+  bodyTemplate: { key: 'attention.wantsToRun', params: { command: 'pnpm test' } },
 }
 
 async function opened(t: Awaited<ReturnType<typeof setup>>, body: string): Promise<PushContent> {
@@ -123,6 +124,7 @@ describe('sending a push', () => {
       tag,
       title: 'Fix the login form',
       body: 'Wants to run pnpm test',
+      bodyTemplate: { key: 'attention.wantsToRun', params: { command: 'pnpm test' } },
       kind: 'permission',
       sessionId: 's1',
       requestId: 'r1',
@@ -137,8 +139,24 @@ describe('sending a push', () => {
     const content = await opened(t, t.requests[0]!.body)
     expect(content).not.toHaveProperty('title')
     expect(content).not.toHaveProperty('body')
+    expect(content).not.toHaveProperty('bodyTemplate')
     expect(content).not.toHaveProperty('actions')
     expect(content).toMatchObject({ kind: 'permission', sessionId: 's1', requestId: 'r1' })
+  })
+
+  it('retains the legacy text and actions when templates would exceed the envelope', async () => {
+    const t = await setup([200])
+    t.sender.send({
+      ...job,
+      bodyTemplate: { key: 'attention.asks', params: { question: 'x'.repeat(4000) } },
+    })
+    await t.finished
+    const openedJob = await opened(t, t.requests[0]!.body)
+    expect(openedJob).not.toHaveProperty('bodyTemplate')
+    expect(openedJob).toMatchObject({
+      body: job.body,
+      actions: { allow: { optionId: 'allow', label: 'Allow' } },
+    })
   })
 
   it('tries again after the gateway or the network fails, and logs nothing of the push', async () => {

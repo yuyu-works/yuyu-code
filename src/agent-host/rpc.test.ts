@@ -8,6 +8,7 @@ import {
   DEVICE_RUNNING,
   DEVICE_WAITING,
   PortHub,
+  marketRequestLocale,
   type Handlers,
   type Validators,
 } from './rpc'
@@ -88,6 +89,31 @@ describe('a method that managed harness plugins', () => {
 })
 
 describe("a paired device's requests", () => {
+  it('isolates optional market languages and strips them before validation', async () => {
+    const port = new FakePort()
+    const handlers = {
+      'market.account': async () => {
+        await settle()
+        return marketRequestLocale() ?? 'host'
+      },
+    } as unknown as Handlers
+    const validators = {
+      'market.account': (params: unknown) => {
+        if (params && Object.keys(params).length) throw new Error('unexpected parameter')
+      },
+    } as Validators
+    new PortHub({ handlers, validators, closed: () => {}, log: () => {} }).add(port, DEVICE)
+    port.request(1, 'market.account', { locale: 'zh-CN' })
+    port.request(2, 'market.account', { locale: 'en' })
+    port.request(3, 'market.account', undefined)
+    port.request(4, 'market.account', { locale: 'invalid' })
+    await settle()
+    await settle()
+    expect([1, 2, 3].map((id) => port.answer(id)?.result)).toEqual(['zh-CN', 'en', 'host'])
+    expect(port.answer(4)?.error?.code).toBe('invalid_params')
+    expect(marketRequestLocale()).toBeUndefined()
+  })
+
   it('share one answer while the same read with the same params is in flight', async () => {
     const { hub: h, calls, release } = hub()
     const port = new FakePort()
