@@ -93,6 +93,7 @@ my-plugin/
 | `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                                           |
 | `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                                       |
 | `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                                              |
+| `quotaSource`   | Yes               | None              | Read-only plan quota cards supplied by the `quota.read` hook                                                                                               |
 | `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                                       |
 
 ### `extensions["com.anzhiyu.yuyucode"]`
@@ -230,6 +231,7 @@ first-use approval for optional access.
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                            |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                                         |
 | `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                                      |
+| `providers.read`                    | normal  | `providers.list` returns read-only provider summaries without API keys, key suffixes or custom headers                                                                                                                              |
 | `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                            |
 
 ### Update Approval Gate
@@ -274,7 +276,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Lifecycle and Lazy Activation
 
-Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
+Scripts are **never** loaded at startup; they wake lazily when a declared trigger occurs (`events`, `views`, `actions`, `mentions`, `links`, `tools`, `channels`, `botChannels`, `syncBackend`, `memoryBackend`, `quotaSource`, or `remote.stream`). Once loaded, the sandbox stays alive until the plugin is disabled, removed, updated, rolled back, reloaded, tripped by the crash breaker, or the host restarts. Persist durable state in `storage.*` rather than relying on in-memory variables or timers across reloads.
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 
@@ -425,16 +427,7 @@ Declare one or more chat integrations under `botChannels` with capabilities (`di
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
 
-## 9. Tier 3 Native Plugins
-
-Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for example, hardware-accelerated screen capture/input or macOS notch overlays). Because native binaries run outside the WASM sandbox, **Tier 3 native plugins are currently distributed exclusively through Kettu's official signed release channel** rather than arbitrary third-party installs:
-
-- Release channel manifests are verified with Kettu's Ed25519 release signing keys, and every downloaded binary is verified by SHA-256 before activation.
-- Helper processes spawn with a minimal sanitized environment (no user shell env, agent credentials, or cloud tokens), communicate control frames over bounded `<= 1 MiB` stdio JSON lines, and use per-launch `0600` Unix domain sockets / Windows named pipes authenticated by a 32-byte one-time token for binary streaming.
-- Native capabilities such as `desktop.control` are enforced at runtime by the host before granting control mode or forwarding input events.
-- Native helpers share a 3-crashes-per-minute circuit breaker so a helper crash never destabilizes Kettu.
-
-## 10. External Quota Sources (`quotaSource`)
+### External Quota Sources (`quotaSource`)
 
 A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota**, the sidebar plan ring, and Model Provider session composer limit notices by declaring `extensions["sh.kettu"].quotaSource` in `plugin.json`:
 
@@ -459,13 +452,22 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 }
 ```
 
-- **Hook**: Register `kettu.on('quota.read', async ({ reason, locale }) => ({ version: 1, cards: [...] }))`. The host activates the script on demand (10 s deadline) and validates/clamps every card.
-- **Invalidation**: Call `kettu.call('quota.invalidate')` to ask Kettu to refresh your source immediately (throttled to once every 5 s per plugin).
-- **Provider matching**: Requesting `"providers.read"` grants `kettu.call('providers.list')`, which returns sanitized provider summaries (`id`, `name`, `kind`, `presetId`, `isLocal`, `endpoints`, `models`) without API keys or custom headers. Populate `card.route = { providerId, active }` so Kettu can surface quota notices when a session routes through that Model Provider.
-- **Zero-PII deduplication**: For single-account cards (not `pooled`), set `accountIdentityHash` to the lowercase hex SHA-256 digest of `"kettu:quota-account:v1\0" + canonicalBrand + "\0" + email.trim().toLowerCase()` (using `kettu.call('crypto.sha256', ...)`). Kettu merges matching accounts across native subscriptions and all external sources automatically, displaying the newest reading without duplicating cards.
-- **Boundary**: External quota sources are strictly read-only plan limits/balances and never write to Kettu's Usage statistics database. Model Providers that expose the same v1 JSON payload directly over HTTP `GET /v1/kettu/quotas` can also be configured in **Settings › Model APIs** without a plugin.
+- Handle `quota.read` with `kettu.on('quota.read', async ({ reason, force, now }) => ({ version: 1, cards: [] }))`. Return your cards within 10 seconds. The host activates the script on demand and validates each card.
+- Only plugins that declare `quotaSource` can request a refresh with `kettu.call('quota.invalidate')`. The call returns `{ accepted: boolean }`. The host accepts at most one request per plugin every five seconds.
+- With `providers.read`, call `kettu.call('providers.list')` to get provider summaries (`id`, `name`, `kind`, `presetId`, `isLocal`, `endpoints`, `models`). Set `card.route = { providerId, active }` so Yuyu Code can show quota notices for sessions using that provider.
+- For a single account, set `accountIdentityHash` to the lowercase hex SHA-256 digest of `"kettu:quota-account:v1\0" + canonicalBrand + "\0" + email.trim().toLowerCase()` using `kettu.call('crypto.sha256', ...)`. Yuyu Code keeps the newest reading for matching accounts across subscriptions and external sources. Omit the hash for pooled accounts.
+- These cards show plan limits and balances without changing the usage statistics database. For providers that serve the same v1 payload at `GET /v1/kettu/quotas`, configure the source directly in **Settings › Model APIs**.
 
-## 11. Local Development and Verification
+## 9. Tier 3 Native Plugins
+
+Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for example, hardware-accelerated screen capture/input or macOS notch overlays). Because native binaries run outside the WASM sandbox, **Tier 3 native plugins are currently distributed exclusively through Kettu's official signed release channel** rather than arbitrary third-party installs:
+
+- Release channel manifests are verified with Kettu's Ed25519 release signing keys, and every downloaded binary is verified by SHA-256 before activation.
+- Helper processes spawn with a minimal sanitized environment (no user shell env, agent credentials, or cloud tokens), communicate control frames over bounded `<= 1 MiB` stdio JSON lines, and use per-launch `0600` Unix domain sockets / Windows named pipes authenticated by a 32-byte one-time token for binary streaming.
+- Native capabilities such as `desktop.control` are enforced at runtime by the host before granting control mode or forwarding input events.
+- Native helpers share a 3-crashes-per-minute circuit breaker so a helper crash never destabilizes Kettu.
+
+## 10. Local Development and Verification
 
 1. Create a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
 2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) into your project or reference it via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
@@ -501,12 +503,14 @@ A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota*
 | `botChannel.start`            | `botChannels`   | `bots.bridge`      | A Bot channel should connect                            | Stable    |
 | `botChannel.stop`             | `botChannels`   | `bots.bridge`      | A Bot channel should disconnect                         | Stable    |
 | `botChannel.reply`            | `botChannels`   | `bots.bridge`      | A Bot's reply should be delivered                       | Stable    |
+| `botChannel.send`             | `botChannels`   | `bots.bridge`      | The host sends a message to a paired target             | Trial     |
 | `botChannel.test`             | `botChannels`   | `bots.bridge`      | The user checks a connection; returns `{ ok }`          | Stable    |
 | `network.ws.open`             | —               | `network:<host>`   | A WebSocket opened                                      | Stable    |
 | `network.ws.message`          | —               | `network:<host>`   | A WebSocket got a frame                                 | Stable    |
 | `network.ws.close`            | —               | `network:<host>`   | A WebSocket closed                                      | Stable    |
 | `network.ws.error`            | —               | `network:<host>`   | A WebSocket failed                                      | Stable    |
 | `remote.message`              | `remote.stream` | `remote.stream`    | The same plugin on a paired host sent a message         | Trial     |
+| `quota.read`                  | `quotaSource`   | —                  | The host requests plan quota cards                      | Trial     |
 | `sync.getStatus`              | `syncBackend`   | —                  | Returns the vault's state                               | Stable    |
 | `sync.listItems`              | `syncBackend`   | —                  | Returns the items changed since a revision              | Stable    |
 | `sync.getItem`                | `syncBackend`   | —                  | Returns one item                                        | Stable    |
@@ -537,7 +541,7 @@ risk, type or default must stay compatible.
 | Stable    | Within API version 1 it is never removed, and an installed plugin keeps getting the same result from it |
 | Trial     | It may change. A change is announced at least one release ahead                                         |
 
-- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`; the calls `yuyu.api.info`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
+- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `providers.read`, `projects.add`; the calls `yuyu.api.info`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `providers.list`, `quota.invalidate`, `projects.add`; the manifest fields `memoryBackend`, `quotaSource`, `native` and `app`; and the events marked so above.
 - **Limits** of stable parts may only loosen.
 - **Two exceptions**: a security problem may be closed at once, and a service of someone else's may end.
 - **A new API version** is opened only for what cannot be added under a new name. The version before it keeps working for at least 12 months, and for as long as a maintained plugin of the Marketplace uses it.
