@@ -438,7 +438,7 @@ export struct BotFigureCanvas {
     const gen = this.motionGen;
     if (next === 'float') {
       // Avatars side by side would otherwise float in step.
-      this.startFloat(Math.floor(Math.random() * 1200));
+      this.startFloat(gen, Math.floor(Math.random() * 1200));
     } else if (next === 'sway') {
       this.startSway(gen);
     } else if (next === 'hop') {
@@ -452,15 +452,31 @@ export struct BotFigureCanvas {
     return this.alive && gen === this.motionGen;
   }
 
+  /**
+   * An endless loop that ends while it is still the motion was cut short by the system, as where
+   * animations are turned off: that jumps it to its far end, so the figure settles upright instead
+   * of resting tilted or lifted. A change of motion bumps the generation before it stops the loop.
+   */
+  private settleWhenEnded(gen: number): () => void {
+    return (): void => {
+      if (!this.moving(gen)) return;
+      this.getUIContext().animateTo({ duration: 0 }, (): void => {
+        this.lift = 0;
+        this.tilt = 0;
+      });
+    };
+  }
+
   // Float and sway loop in ArkUI itself. A loop that restarts from onFinish would spin with no
   // pause where animations are turned off, since each step then ends, and calls back, at once.
-  private startFloat(delay: number): void {
+  private startFloat(gen: number, delay: number): void {
     this.getUIContext().animateTo({
       duration: 1800,
       delay: delay,
       curve: Curve.EaseInOut,
       iterations: -1,
       playMode: PlayMode.Alternate,
+      onFinish: this.settleWhenEnded(gen),
     }, (): void => {
       this.lift = 0.014;
     });
@@ -478,6 +494,7 @@ export struct BotFigureCanvas {
           curve: Curve.EaseInOut,
           iterations: -1,
           playMode: PlayMode.Alternate,
+          onFinish: this.settleWhenEnded(gen),
         }, (): void => {
           this.tilt = -2.5;
         });
