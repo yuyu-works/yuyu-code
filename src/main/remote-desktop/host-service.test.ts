@@ -3096,6 +3096,11 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await new Promise((r) => setTimeout(r, 15))
 
     expect(legacyHandle.sentControls.some((c) => c.type === 'input.releaseAll')).toBe(false)
+    expect(
+      legacyHandle.sentControls.flatMap((m) =>
+        m.type === 'input' && m.event.kind === 'key' ? [m.event.action] : [],
+      ),
+    ).toEqual(['down', 'down', 'up', 'up'])
     const releaseUps = legacyHandle.sentControls.filter(
       (c) => c.type === 'input' && c.event.kind === 'key' && c.event.action === 'up',
     )
@@ -3133,6 +3138,78 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     unregisterLegacy()
     await legacyService.dispose()
   })
+
+  it('drops a key-down still waiting for a handoff when the viewer releases its keys', async () => {
+    const { bridge, service, setComputerHold } = createAgentHarness({ platform: 'darwin' })
+    bridge.state.version = '1.1.2'
+    const port = createMemoryPortPair()
+    service.connectLocalPort(port.host)
+    try {
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      const handle = bridge.viewerHandles.get(viewerId)!
+      setComputerHold({ ...pausedWindow, control: 'agent' })
+      const down = port.rpc('remoteDesktop.input', {
+        viewerId,
+        event: { kind: 'key', code: 'MetaLeft', action: 'down', modifiers: ['meta'] },
+      })
+      await port.rpc('remoteDesktop.releaseAll', { viewerId })
+      await down
+      expect(handle.sentControls).toContainEqual({ type: 'input.releaseAll' })
+      expect(handle.sentControls.some((message) => message.type === 'input')).toBe(false)
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it.each(['releaseAll', 'pause', 'demote', 'close'])(
+    'releases held keys on macOS before %s with plugin 1.1.2',
+    async (boundary) => {
+      const { bridge, service } = createAgentHarness({ platform: 'darwin' })
+      bridge.state.version = '1.1.2'
+      const port = createMemoryPortPair()
+      service.connectLocalPort(port.host)
+      try {
+        const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+          viewerId: string
+        }
+        const handle = bridge.viewerHandles.get(viewerId)!
+        const close = vi.spyOn(handle, 'close')
+        const send = vi.spyOn(handle, 'sendControl')
+        for (const code of ['MetaLeft', 'KeyB', 'KeyA', 'KeyA']) {
+          await port.rpc('remoteDesktop.input', {
+            viewerId,
+            event: { kind: 'key', code, action: 'down', modifiers: ['meta'] },
+          })
+        }
+        await port.rpc('remoteDesktop.input', {
+          viewerId,
+          event: { kind: 'key', code: 'KeyB', action: 'up', modifiers: ['meta'] },
+        })
+        send.mockClear()
+        if (boundary === 'demote') {
+          await service.demoteActiveControllerToReadOnly()
+        } else if (boundary === 'pause') {
+          await port.rpc('remoteDesktop.pause', { viewerId, paused: true })
+        } else {
+          await port.rpc(`remoteDesktop.${boundary}`, { viewerId })
+        }
+
+        expect(send.mock.calls.slice(0, 2).map(([message]) => message)).toEqual([
+          { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'up', modifiers: [] } },
+          { type: 'input', event: { kind: 'key', code: 'MetaLeft', action: 'up', modifiers: [] } },
+        ])
+        if (boundary === 'close') {
+          expect(send.mock.invocationCallOrder[1]).toBeLessThan(close.mock.invocationCallOrder[0]!)
+        }
+        await service.disconnectAll()
+        expect(send.mock.calls.filter(([m]) => m.type === 'input')).toHaveLength(2)
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
 
   it('auto-releases idle Agent vision sessions without locking the screen (#5904)', async () => {
     vi.useFakeTimers()

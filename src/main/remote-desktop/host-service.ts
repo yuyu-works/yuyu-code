@@ -214,8 +214,9 @@ interface ViewerRecord {
   lastDeliveredWasConfig: boolean
   /** Start after the RPC reply or the standalone video lane acknowledgement. */
   pendingStart: Extract<RemoteDesktopHostToPluginControl, { type: 'session.start' }> | null
-  /** Key codes currently pressed down by this viewer (fallback release for plugins <= 1.1.0). */
+  /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
+  inputGeneration: number
   closing: boolean
 }
 
@@ -1313,7 +1314,7 @@ export class RemoteDesktopHostService {
       if (agentSession) {
         this.agentControls.takeOver(agentSession.key)
       }
-      await this.releaseLegacyTrackedKeys(controller)
+      await this.releaseTrackedKeys(controller)
       await controller.pluginStreams
         .sendControl({ type: 'session.setMode', mode: 'view' })
         .catch(() => {})
@@ -1350,7 +1351,7 @@ export class RemoteDesktopHostService {
 
     for (const viewer of active) {
       viewer.closing = true
-      await this.releaseLegacyTrackedKeys(viewer)
+      await this.releaseTrackedKeys(viewer)
       this.emitToViewer(viewer, {
         type: 'remoteDesktop.closed',
         viewerId: viewer.viewerId,
@@ -1526,7 +1527,7 @@ export class RemoteDesktopHostService {
         viewer.paused = record.paused
         this.syncDisplaySleepBlocker()
         if (record.paused && viewer.mode === 'control') {
-          await this.releaseLegacyTrackedKeys(viewer)
+          await this.releaseTrackedKeys(viewer)
         } else if (
           wasPaused &&
           !record.paused &&
@@ -1622,11 +1623,7 @@ export class RemoteDesktopHostService {
           return { ok: true }
         }
         this.assertDesktopControlPermission()
-        this.trackViewerInput(viewer, sanitized)
-        await this.pauseAgentComputerUseIfNeeded()
-        if (this.activeControllerId !== viewer.viewerId || this.windowController)
-          return { ok: true }
-        await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
+        await this.forwardViewerInput(viewer, sanitized)
         return { ok: true }
       }
 
@@ -1955,12 +1952,7 @@ export class RemoteDesktopHostService {
     switch (parsed.type) {
       case 'input': {
         if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
-        this.trackViewerInput(viewer, parsed.event)
-        await this.pauseAgentComputerUseIfNeeded()
-        if (this.activeControllerId !== viewer.viewerId || this.windowController) return
-        await viewer.pluginStreams
-          .sendControl({ type: 'input', event: parsed.event })
-          .catch(() => {})
+        await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
         break
       }
       case 'input.releaseAll': {
@@ -1982,7 +1974,7 @@ export class RemoteDesktopHostService {
         viewer.paused = parsed.paused
         this.syncDisplaySleepBlocker()
         if (parsed.paused && viewer.mode === 'control') {
-          await this.releaseLegacyTrackedKeys(viewer)
+          await this.releaseTrackedKeys(viewer)
         } else if (
           wasPaused &&
           !parsed.paused &&
@@ -2220,6 +2212,7 @@ export class RemoteDesktopHostService {
       lastDeliveredWasConfig: false,
       pendingStart: null,
       pressedKeys: new Set(),
+      inputGeneration: 0,
       closing: false,
     }
 
@@ -2233,7 +2226,7 @@ export class RemoteDesktopHostService {
       if (demotedAgent) {
         this.agentControls.takeOver(demotedAgent.key)
       }
-      await this.releaseLegacyTrackedKeys(demotedPrevious)
+      await this.releaseTrackedKeys(demotedPrevious)
       await demotedPrevious.pluginStreams
         .sendControl({ type: 'session.setMode', mode: 'view' })
         .catch(() => {})
@@ -2304,7 +2297,7 @@ export class RemoteDesktopHostService {
         if (previousAgent) {
           this.agentControls.takeOver(previousAgent.key)
         }
-        await this.releaseLegacyTrackedKeys(previous)
+        await this.releaseTrackedKeys(previous)
         await previous.pluginStreams
           .sendControl({ type: 'session.setMode', mode: 'view' })
           .catch(() => {})
@@ -2347,7 +2340,7 @@ export class RemoteDesktopHostService {
       }
       if (viewer.mode !== 'view') {
         viewer.mode = 'view'
-        await this.releaseLegacyTrackedKeys(viewer)
+        await this.releaseTrackedKeys(viewer)
         await viewer.pluginStreams
           .sendControl({ type: 'session.setMode', mode: 'view' })
           .catch(() => {})
@@ -2781,7 +2774,7 @@ export class RemoteDesktopHostService {
 
     viewer.dataLaneVideo?.close()
     viewer.dataLaneControl?.close()
-    await this.releaseLegacyTrackedKeys(viewer)
+    await this.releaseTrackedKeys(viewer)
     await viewer.pluginStreams.close().catch(() => {})
 
     if (this.viewers.size === 0) {
@@ -3047,6 +3040,7 @@ export class RemoteDesktopHostService {
       lastDeliveredWasConfig: false,
       pendingStart: null,
       pressedKeys: new Set(),
+      inputGeneration: 0,
       closing: false,
     }
 
@@ -3227,14 +3221,18 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private async pauseAgentComputerUseIfNeeded(): Promise<void> {
+  private pauseAgentComputerUseIfNeeded(): Promise<void> | undefined {
     const hold = this.deps.getComputerHold?.() ?? null
     if (!hold || hold.targetHostName || hold.control !== 'agent') return
+    return this.pauseAgentComputerUse(hold.sessionId)
+  }
+
+  private async pauseAgentComputerUse(sessionId: string): Promise<void> {
     try {
-      await this.deps.pauseComputerUse?.(hold.sessionId)
+      await this.deps.pauseComputerUse?.(sessionId)
     } catch (error) {
       this.log.warn(
-        `Failed to pause Computer Use session ${hold.sessionId} for remote desktop controller: ${
+        `Failed to pause Computer Use session ${sessionId} for remote desktop controller: ${
           error instanceof Error ? error.message : String(error)
         }`,
       )
@@ -3270,38 +3268,45 @@ export class RemoteDesktopHostService {
     return null
   }
 
-  private trackViewerInput(viewer: ViewerRecord, event: RemoteDesktopInputEvent): void {
-    if (event.kind !== 'key') return
-    if (event.action === 'down') {
-      viewer.pressedKeys.add(event.code)
-    } else if (event.action === 'up') {
-      viewer.pressedKeys.delete(event.code)
+  private async forwardViewerInput(
+    viewer: ViewerRecord,
+    event: RemoteDesktopInputEvent,
+  ): Promise<void> {
+    // A release can arrive in the same control packet. Only yield for a real handoff.
+    const generation = viewer.inputGeneration
+    const pause = this.pauseAgentComputerUseIfNeeded()
+    if (pause) await pause
+    if (
+      generation !== viewer.inputGeneration ||
+      this.activeControllerId !== viewer.viewerId ||
+      this.windowController
+    ) {
+      return
     }
+    if (event.kind === 'key') {
+      if (event.action === 'down') viewer.pressedKeys.add(event.code)
+      else if (event.action === 'up') viewer.pressedKeys.delete(event.code)
+    }
+    await viewer.pluginStreams.sendControl({ type: 'input', event })
   }
 
   private async releaseViewerInputs(viewer: ViewerRecord): Promise<void> {
-    const tracked = [...viewer.pressedKeys].reverse()
-    viewer.pressedKeys.clear()
+    await this.releaseTrackedKeys(viewer)
     if (pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)) {
       await viewer.pluginStreams.sendControl({ type: 'input.releaseAll' }).catch(() => {})
-      return
-    }
-    for (const code of tracked) {
-      await viewer.pluginStreams
-        .sendControl({
-          type: 'input',
-          event: { kind: 'key', code, action: 'up', modifiers: [] },
-        })
-        .catch(() => {})
     }
   }
 
-  private async releaseLegacyTrackedKeys(viewer: ViewerRecord): Promise<void> {
+  private async releaseTrackedKeys(viewer: ViewerRecord): Promise<void> {
+    viewer.inputGeneration++
     if (viewer.pressedKeys.size === 0) return
     const tracked = [...viewer.pressedKeys].reverse()
     viewer.pressedKeys.clear()
-    // Newer plugins (> 1.1.0) release tracked inputs automatically on mode change, pause, and close.
-    if (pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)) {
+    // The macOS backend accepts input.releaseAll but does not synthesize key-ups.
+    if (
+      this.platform !== 'darwin' &&
+      pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)
+    ) {
       return
     }
     for (const code of tracked) {
