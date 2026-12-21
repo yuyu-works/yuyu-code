@@ -507,6 +507,7 @@ export struct ThreadSessionMessageCard {
   @Prop isDark: boolean = false;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenLocalLink?: (rawTarget: string) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   private zh(): boolean {
     return this.language === 'zh-CN';
@@ -601,6 +602,7 @@ export struct ThreadSessionMessageCard {
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           onOpenLocalLink: this.onOpenLocalLink,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       }
       .width('100%')
@@ -645,6 +647,7 @@ export struct ThreadSessionMessageCard {
             textSizeIndex: this.textSizeIndex,
             isDark: this.isDark,
             onOpenLocalLink: this.onOpenLocalLink,
+            onOpenArtifactLink: this.onOpenArtifactLink,
           });
         }
         .width('100%')

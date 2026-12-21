@@ -1,6 +1,7 @@
 // Pure external navigation stack planner & waiting-elsewhere count helper,
 // ported 1:1 from Kettu for iOS ExternalNavigationPlan.swift.
 
+import { formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
@@ -375,6 +376,7 @@ export type NotificationActionKind = 'open' | 'allow' | 'deny' | 'reply' | 'mute
 export type ExternalDeepLinkKind =
   | 'pairing_link'
   | 'pairing_requests'
+  | 'artifact'
   | 'session'
   | 'task'
   | 'bot'
@@ -388,6 +390,8 @@ export interface ExternalDeepLink {
   kind: ExternalDeepLinkKind;
   rawUri?: string;
   hostId?: string;
+  artifactId?: string;
+  artifactPlace?: string;
   sessionId?: string;
   entryId?: string;
   taskId?: string;
@@ -503,6 +507,17 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
   const uri = (rawUri ?? '').trim();
   if (uri.includes('/pair#')) {
     return { kind: 'pairing_link', rawUri: uri };
+  }
+  const artifact = parseArtifactLink(uri);
+  if (artifact !== null) {
+    const link: ExternalDeepLink = {
+      kind: 'artifact',
+      rawUri: uri,
+      artifactId: artifact.artifactId,
+    };
+    const placePath = formatArtifactPlace(artifact.place);
+    if (placePath.length > 0) link.artifactPlace = placePath;
+    return link;
   }
 
   let routeHost = '';

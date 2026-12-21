@@ -36,6 +36,7 @@ export struct PlanApprovalCard {
   @State submitting: boolean = false;
   @State expandedSettled: boolean = false;
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
     this.selectedOptionId = preferredPlanOptionId(this.request.options);
@@ -218,6 +219,7 @@ export struct PlanApprovalCard {
               palette: this.palette,
               language: this.strings.language,
               textSizeIndex: this.textSizeIndex,
+              onOpenArtifactLink: this.onOpenArtifactLink,
             });
           }
         }
@@ -263,6 +265,7 @@ export struct PlanApprovalCard {
               palette: this.palette,
               language: this.strings.language,
               textSizeIndex: this.textSizeIndex,
+              onOpenArtifactLink: this.onOpenArtifactLink,
             });
           }
           .width('100%')
@@ -342,6 +345,7 @@ export struct PlanApprovalCard {
                 palette: this.palette,
                 language: this.strings.language,
                 textSizeIndex: this.textSizeIndex,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
           }

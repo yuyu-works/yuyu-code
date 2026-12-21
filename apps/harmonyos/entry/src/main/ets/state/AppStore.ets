@@ -32,8 +32,12 @@ import {
   AgentCapabilities,
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
+  ArtifactLinkHostHandle,
+  ArtifactLinkHostProbeResult,
+  ArtifactLinkResolution,
   ArtifactSummary,
   AutoCompactSettings,
+  resolveArtifactLinkOnHosts,
   BoundModelProvider,
   boundProvidersFor,
   classifyProviderSwitch,
@@ -1032,6 +1036,65 @@ export class AppStore {
     const client = this.artifactClient(art);
     await client.call(client.wire.changeArtifact(art.id, method, title));
     await this.refreshArtifacts(art.hostId);
+  }
+
+  private async probeArtifactOnHost(hostId: string, artifactId: string): Promise<ArtifactLinkHostProbeResult> {
+    const cachedLive = this.artifacts.find((a: ArtifactSummary): boolean =>
+      a.hostId === hostId && a.id === artifactId);
+    if (cachedLive !== undefined) {
+      return { status: 'found', artifact: cachedLive, inTrash: false };
+    }
+    const cachedDeleted = this.deletedArtifacts.find((a: ArtifactSummary): boolean =>
+      a.hostId === hostId && a.id === artifactId);
+    if (cachedDeleted !== undefined) {
+      return { status: 'found', artifact: cachedDeleted, inTrash: true };
+    }
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) {
+      return { status: 'error' };
+    }
+    try {
+      const live = await client.call(client.wire.listArtifacts(false));
+      if (live.artifacts === undefined) return { status: 'error' };
+      this.artifacts = this.artifacts.filter((a: ArtifactSummary): boolean => a.hostId !== hostId).concat(live.artifacts);
+      this.artifactsRevision++;
+      const foundLive = live.artifacts.find((a: ArtifactSummary): boolean => a.id === artifactId);
+      if (foundLive !== undefined) {
+        return { status: 'found', artifact: foundLive, inTrash: false };
+      }
+      const deleted = await client.call(client.wire.listArtifacts(true));
+      if (deleted.artifacts === undefined) return { status: 'error' };
+      this.deletedArtifacts = this.deletedArtifacts
+        .filter((a: ArtifactSummary): boolean => a.hostId !== hostId)
+        .concat(deleted.artifacts);
+      const foundDeleted = deleted.artifacts.find((a: ArtifactSummary): boolean => a.id === artifactId);
+      if (foundDeleted !== undefined) {
+        return { status: 'found', artifact: foundDeleted, inTrash: true };
+      }
+      return { status: 'missing' };
+    } catch {
+      return { status: 'error' };
+    }
+  }
+
+  async resolveArtifactLink(
+    rawUrl: string,
+    preferredHostId: string | null = null,
+  ): Promise<ArtifactLinkResolution> {
+    const handles: ArtifactLinkHostHandle[] = [];
+    for (let i = 0; i < this.hosts.length; i++) {
+      const host = this.hosts[i];
+      const hostId = host.id;
+      const hostName = host.name;
+      handles.push({
+        id: hostId,
+        name: hostName,
+        isOnline: this.hostOnline(hostId),
+        findArtifact: (artifactId: string): Promise<ArtifactLinkHostProbeResult> =>
+          this.probeArtifactOnHost(hostId, artifactId),
+      });
+    }
+    return resolveArtifactLinkOnHosts(rawUrl, handles, preferredHostId, this.selectedHostId);
   }
 
   selectedHostId: string | null = null;

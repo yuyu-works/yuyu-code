@@ -89,6 +89,7 @@ export * from './model/SiteIcon';
 export * from './model/LocalFileLink';
 export * from './model/MediaReferences';
 export * from './model/GitFilesModels';
+export * from './model/ArtifactLink';
 export * from './model/ArtifactModels';
 export * from './model/TerminalModels';
 export * from './model/MobileDeviceModels';

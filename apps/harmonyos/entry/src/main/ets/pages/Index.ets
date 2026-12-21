@@ -11,6 +11,7 @@ import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
   initialAccountState,
+  parseArtifactLink,
   planExternalSession,
   resolveAdaptiveLayout,
   resolvedColorModeIsDark,
@@ -124,6 +125,7 @@ import { TabTopBar } from '../components/TabTopBar';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
+import { artifactLinkNoticeText, artifactLinkSwitchedHostText } from '../yuyu/YuyuArtifactLinkText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
@@ -259,6 +261,8 @@ interface NavRoute {
   artifact?: ArtifactSummary;
   artifactInitialSheet?: string;
   artifactInTrash?: boolean;
+  artifactInitialPlace?: string;
+  artifactOpenLatest?: boolean;
   sessionId?: string;
   entryId?: string;
   botId?: string;
@@ -885,7 +889,13 @@ struct Index {
     this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId });
   }
 
-  private openArtifactViewer(art: ArtifactSummary, initialSheet?: string, inTrash: boolean = false): void {
+  private openArtifactViewer(
+    art: ArtifactSummary,
+    initialSheet?: string,
+    inTrash: boolean = false,
+    initialPlace: string = '',
+    openLatest: boolean = false,
+  ): void {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'artifact_viewer',
@@ -893,7 +903,30 @@ struct Index {
       artifact: art,
       artifactInitialSheet: initialSheet ?? '',
       artifactInTrash: inTrash,
+      artifactInitialPlace: initialPlace,
+      artifactOpenLatest: openLatest,
     });
+  }
+
+  private async openArtifactLink(rawUrl: string, hostId?: string): Promise<void> {
+    const preferredHost = hostId !== undefined && hostId.length > 0 ? hostId : null;
+    const res = await this.store.resolveArtifactLink(rawUrl, preferredHost);
+    if (res.kind === 'open' && res.artifact !== undefined) {
+      if (res.switchedHost === true && res.hostName !== undefined && res.hostName.length > 0) {
+        this.store.showToast(artifactLinkSwitchedHostText(res.hostName, this.strings().language));
+      }
+      this.openArtifactViewer(res.artifact, '', res.inTrash === true, res.placePath ?? '', true);
+      return;
+    }
+    this.store.showToast(artifactLinkNoticeText(res.noticeCode, res.hostName ?? '', this.strings().language));
+  }
+
+  private handleLinkOrArtifact(url: string, hostId?: string): void {
+    if (parseArtifactLink(url) !== null) {
+      void this.openArtifactLink(url, hostId);
+      return;
+    }
+    askLinkConfirmation(url);
   }
 
   private openWorktreeSettingsRoute(hostId: string, projectPath: string, projectName: string): void {
@@ -1673,6 +1706,10 @@ struct Index {
       this.openNewSession(link.hostId);
       return;
     }
+    if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
+      void this.openArtifactLink(link.rawUri);
+      return;
+    }
     if (link.kind === 'pairing_requests') {
       if (this.store.frontPairingRequest !== null) {
         this.store.reopenPairingRequestSheet();
@@ -1875,10 +1912,15 @@ struct Index {
         language: this.strings().language,
         isDark: this.isDark(),
         initialSheet: route.artifactInitialSheet ?? '',
+        initialPlace: route.artifactInitialPlace ?? '',
+        openLatest: route.artifactOpenLatest === true,
         onClose: (): void => { this.popRoute(); },
         onOpenSession: (sid: string): void => {
           this.popRoute();
           this.openSessionWithExternalPlan(sid);
+        },
+        onOpenArtifactLink: (rawUrl: string): void => {
+          void this.openArtifactLink(rawUrl, route.artifact?.hostId ?? route.hostId);
         },
       });
     } else if (route.kind === 'archived') {
@@ -2281,6 +2323,7 @@ struct Index {
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+        onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
         onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
           this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
         onOpenDetail: (rowId: string, hId: string): void => {
@@ -2298,7 +2341,7 @@ struct Index {
         },
         onOpenUpdates: (): void => this.openSettings('about'),
         onNewSession: (): void => this.openNewSession(),
-        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+        onOpenLink: (url: string): void => { this.handleLinkOrArtifact(url); },
       });
     } else if (route.kind === 'overview_detail') {
       OverviewDetailPage({
@@ -2318,7 +2361,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
           this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
-        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+        onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
+        onOpenLink: (url: string): void => { this.handleLinkOrArtifact(url, route.hostId); },
       });
     } else if (route.kind === 'bots_list') {
       Column() {
@@ -2418,7 +2462,7 @@ struct Index {
         onOpenSession: (sid: string): void => this.openSessionInStack(sid),
         onOpenDocument: (hId: string, tId: string, artId: string, ver: number, title: string, revId: string): void =>
           this.openTaskDocument(hId, tId, artId, ver, title, revId),
-        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+        onOpenLink: (url: string): void => { this.handleLinkOrArtifact(url, route.hostId); },
       });
     } else if (route.kind === 'task_document') {
       TaskDocumentScreen({
@@ -2436,6 +2480,7 @@ struct Index {
         lang: this.strings().language,
         isDark: this.isDark(),
         onBack: (): void => { this.popRoute(); },
+        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, route.hostId); },
       });
     } else if (route.kind === 'workflow_library') {
       WorkflowLibraryPage({
@@ -2496,6 +2541,7 @@ struct Index {
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
         onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
         onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+        onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
       });
     } else if (route.kind === 'bot_chat' && route.botId !== undefined && route.botId.length > 0) {
       BotChatPage({
@@ -2537,6 +2583,7 @@ struct Index {
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
         onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
         onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+        onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
       });
     } else if (route.kind === 'bot_work_record' && route.botId !== undefined && route.botId.length > 0) {
       BotWorkRecordPage({
@@ -2549,6 +2596,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (fid: string): void => this.openSessionInStack(fid),
+        onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
       });
     } else if (route.kind === 'bot_settings' && route.botId !== undefined && route.botId.length > 0) {
       BotSettingsPage({
@@ -2812,6 +2860,7 @@ struct Index {
             onDismiss: (): void => { this.store.closeRequestSheet(); },
             onOpenItem: (item: NeedItem): void => this.openNeedItem(item),
             onOpenSession: (fullSessionId: string): void => this.openSessionWithExternalPlan(fullSessionId),
+            onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
           });
         }
 
@@ -3468,6 +3517,7 @@ struct Index {
           onOpenSession: (fid: string): void => this.openSessionInStack(fid),
           onOpenChat: (hId: string, bId: string, cId: string): void => this.openBotChat(hId, bId, cId),
           onOpenWorkRecord: (hId: string, bId: string): void => this.openBotWorkRecord(hId, bId),
+          onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, this.activeBotHostId); },
         });
       } else if (this.botColumnTab === 'memory') {
         BotMemoryView({
@@ -3480,6 +3530,7 @@ struct Index {
           onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
           onOpenPlugin: (hId: string, pId: string): void => this.openPluginHome(hId, pId),
           onBrowseMemoryPlugins: (hId: string): void => this.openMemoryPluginsMarketplace(hId),
+          onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, this.activeBotHostId); },
         });
       } else {
         BotSpaceView({
@@ -3489,6 +3540,7 @@ struct Index {
           palette: this.palette(),
           lang: this.strings().language,
           isDark: this.isDark(),
+          onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl, this.activeBotHostId); },
         });
       }
     }
@@ -3517,7 +3569,8 @@ struct Index {
         onOpenBot: (hId: string, bId: string): void => this.openBot(hId, bId),
         onOpenDocument: (hId: string, artId: string, title: string, ver?: number): void =>
           this.openTaskDocument(hId, '', artId, ver ?? 1, title, ''),
-        onOpenLink: (url: string): void => { askLinkConfirmation(url); },
+        onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
+        onOpenLink: (url: string): void => { this.handleLinkOrArtifact(url, this.overviewDetailHostId); },
       });
     }
   }

@@ -123,6 +123,7 @@ export struct RequestDock {
   onReplyInstead: () => void = () => {};
   onAnswered: () => void = () => {};
   onOpenDecisionCompare: (entry: DecisionEntry, selectedOptionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
     this.syncActiveRequestState();
@@ -1070,6 +1071,7 @@ export struct RequestDock {
             palette: this.palette,
             language: this.lang,
             textSizeIndex: this.textSizeIndex,
+            onOpenArtifactLink: this.onOpenArtifactLink,
           });
         }
         .width('100%')
