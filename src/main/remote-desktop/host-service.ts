@@ -217,6 +217,10 @@ interface ViewerRecord {
   /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
   inputGeneration: number
+  /** Active FIFO barrier while a control write waits on an async precondition (wake / handoff). */
+  controlWriteBarrier: Promise<void> | null
+  /** In-flight plugin control writes awaited before closing the plugin stream. */
+  readonly pendingControlWrites: Set<Promise<void>>
   closing: boolean
 }
 
@@ -260,6 +264,19 @@ const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
 const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500, 600, 700]
 const DISPLAY_ASLEEP_NOTICE_MESSAGE = 'Host display is asleep and could not be woken.'
 const NO_ACTIVE_DISPLAY_NOTICE_MESSAGE = 'No active display is available on the host computer.'
+/** Modifier key codes released after regular keys during synthetic key-up flushes. */
+const MODIFIER_KEY_CODES = new Set([
+  'ShiftLeft',
+  'ShiftRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+  'OSLeft',
+  'OSRight',
+])
 
 interface MacDisplayWakeResult {
   displays: RemoteDesktopDisplay[]
@@ -659,12 +676,10 @@ export class RemoteDesktopHostService {
     for (const viewer of this.viewers.values()) {
       if (viewer.mapPrimaryModifier !== next.smartModifierMap) {
         viewer.mapPrimaryModifier = next.smartModifierMap
-        void viewer.pluginStreams
-          .sendControl({
-            type: 'session.setModifierMap',
-            mapPrimaryModifier: next.smartModifierMap,
-          })
-          .catch(() => {})
+        void this.sendPluginControl(viewer, {
+          type: 'session.setModifierMap',
+          mapPrimaryModifier: next.smartModifierMap,
+        }).catch(() => {})
       }
     }
     this.broadcastStatus()
@@ -1044,7 +1059,7 @@ export class RemoteDesktopHostService {
       for (const event of parsed.events) {
         if (this.activeControllerId !== viewer.viewerId || this.userHoldsWindow())
           return agentFailure('busy', 'Desktop control changed.')
-        await viewer.pluginStreams.sendControl({ type: 'input', event })
+        await this.sendPluginControl(viewer, { type: 'input', event })
       }
 
       const content: RemoteComputerCallResult['content'] = [
@@ -1314,16 +1329,21 @@ export class RemoteDesktopHostService {
       if (agentSession) {
         this.agentControls.takeOver(agentSession.key)
       }
-      await this.releaseTrackedKeys(controller)
-      await controller.pluginStreams
-        .sendControl({ type: 'session.setMode', mode: 'view' })
-        .catch(() => {})
+      const release = this.releaseTrackedKeys(controller)
+      const modeWrite = this.sendPluginControl(controller, {
+        type: 'session.setMode',
+        mode: 'view',
+      }).catch(() => {})
       this.emitToViewer(controller, {
         type: 'remoteDesktop.modeChanged',
         viewerId: controller.viewerId,
         mode: 'view',
         activeController: null,
       })
+      this.syncIndicator()
+      this.broadcastStatus()
+      await (release ? Promise.all([release, modeWrite]) : modeWrite)
+      return
     }
     this.syncIndicator()
     this.broadcastStatus()
@@ -1351,7 +1371,8 @@ export class RemoteDesktopHostService {
 
     for (const viewer of active) {
       viewer.closing = true
-      await this.releaseTrackedKeys(viewer)
+      this.releaseTrackedKeys(viewer)
+      await this.drainPluginControls(viewer)
       this.emitToViewer(viewer, {
         type: 'remoteDesktop.closed',
         viewerId: viewer.viewerId,
@@ -1505,7 +1526,7 @@ export class RemoteDesktopHostService {
         }
         const viewer = this.requireOwnedViewer(caller, viewerId)
         viewer.quality = record.quality
-        await viewer.pluginStreams.sendControl({
+        await this.sendPluginControl(viewer, {
           type: 'session.setQuality',
           quality: record.quality,
         })
@@ -1526,20 +1547,27 @@ export class RemoteDesktopHostService {
         const hadOtherUnpaused = this.hasActiveUnpausedViewer(viewer.viewerId)
         viewer.paused = record.paused
         this.syncDisplaySleepBlocker()
+        let wake: Promise<MacDisplayWakeResult> | undefined
+        let release: Promise<void> | undefined
         if (record.paused && viewer.mode === 'control') {
-          await this.releaseTrackedKeys(viewer)
+          release = this.releaseTrackedKeys(viewer)
         } else if (
           wasPaused &&
           !record.paused &&
           this.platform === 'darwin' &&
           (!hadOtherUnpaused || this.pluginState.displays.length === 0)
         ) {
-          await this.ensureMacDisplaysAwake({ forceProbe: true })
+          wake = this.ensureMacDisplaysAwake({ forceProbe: true })
         }
-        await viewer.pluginStreams.sendControl({
-          type: 'video.pause',
-          paused: record.paused,
-        })
+        const pauseWrite = this.sendPluginControl(
+          viewer,
+          {
+            type: 'video.pause',
+            paused: record.paused,
+          },
+          wake,
+        )
+        await (release ? Promise.all([release, pauseWrite]) : pauseWrite)
         return { paused: viewer.paused }
       }
 
@@ -1554,7 +1582,7 @@ export class RemoteDesktopHostService {
         if (!viewer.dataLaneVideo && viewer.lastConfigPacket !== null) {
           this.deliverRpcVideoPacket(viewer, viewer.lastConfigPacket)
         }
-        await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+        await this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
         return { ok: true }
       }
 
@@ -1817,7 +1845,7 @@ export class RemoteDesktopHostService {
         if (viewer.lastConfigPacket !== null) {
           void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
         }
-        void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+        void this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
       }
     }
 
@@ -1973,19 +2001,24 @@ export class RemoteDesktopHostService {
         const hadOtherUnpaused = this.hasActiveUnpausedViewer(viewer.viewerId)
         viewer.paused = parsed.paused
         this.syncDisplaySleepBlocker()
+        let wake: Promise<MacDisplayWakeResult> | undefined
+        let release: Promise<void> | undefined
         if (parsed.paused && viewer.mode === 'control') {
-          await this.releaseTrackedKeys(viewer)
+          release = this.releaseTrackedKeys(viewer)
         } else if (
           wasPaused &&
           !parsed.paused &&
           this.platform === 'darwin' &&
           (!hadOtherUnpaused || this.pluginState.displays.length === 0)
         ) {
-          await this.ensureMacDisplaysAwake({ forceProbe: true })
+          wake = this.ensureMacDisplaysAwake({ forceProbe: true })
         }
-        await viewer.pluginStreams
-          .sendControl({ type: 'video.pause', paused: parsed.paused })
-          .catch(() => {})
+        const pauseWrite = this.sendPluginControl(
+          viewer,
+          { type: 'video.pause', paused: parsed.paused },
+          wake,
+        ).catch(() => {})
+        await (release ? Promise.all([release, pauseWrite]) : pauseWrite)
         break
       }
       case 'video.requestKeyframe': {
@@ -1996,14 +2029,15 @@ export class RemoteDesktopHostService {
             .write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket))
             .catch(() => {})
         }
-        await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+        await this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
         break
       }
       case 'session.setQuality': {
         viewer.quality = parsed.quality
-        await viewer.pluginStreams
-          .sendControl({ type: 'session.setQuality', quality: parsed.quality })
-          .catch(() => {})
+        await this.sendPluginControl(viewer, {
+          type: 'session.setQuality',
+          quality: parsed.quality,
+        }).catch(() => {})
         break
       }
       case 'session.selectDisplay': {
@@ -2016,9 +2050,10 @@ export class RemoteDesktopHostService {
       }
       case 'session.setLocalCursor': {
         if (viewer.pendingStart) viewer.pendingStart.localCursor = parsed.localCursor
-        await viewer.pluginStreams
-          .sendControl({ type: 'session.setLocalCursor', localCursor: parsed.localCursor })
-          .catch(() => {})
+        await this.sendPluginControl(viewer, {
+          type: 'session.setLocalCursor',
+          localCursor: parsed.localCursor,
+        }).catch(() => {})
         break
       }
       case 'session.takeOver': {
@@ -2213,6 +2248,8 @@ export class RemoteDesktopHostService {
       pendingStart: null,
       pressedKeys: new Set(),
       inputGeneration: 0,
+      controlWriteBarrier: null,
+      pendingControlWrites: new Set(),
       closing: false,
     }
 
@@ -2226,16 +2263,18 @@ export class RemoteDesktopHostService {
       if (demotedAgent) {
         this.agentControls.takeOver(demotedAgent.key)
       }
-      await this.releaseTrackedKeys(demotedPrevious)
-      await demotedPrevious.pluginStreams
-        .sendControl({ type: 'session.setMode', mode: 'view' })
-        .catch(() => {})
+      const release = this.releaseTrackedKeys(demotedPrevious)
+      const modeWrite = this.sendPluginControl(demotedPrevious, {
+        type: 'session.setMode',
+        mode: 'view',
+      }).catch(() => {})
       this.emitToViewer(demotedPrevious, {
         type: 'remoteDesktop.modeChanged',
         viewerId: demotedPrevious.viewerId,
         mode: 'view',
         activeController: this.activeControllerInfo(),
       })
+      await (release ? Promise.all([release, modeWrite]) : modeWrite)
     }
 
     if (grantedMode === 'control') {
@@ -2291,16 +2330,19 @@ export class RemoteDesktopHostService {
       viewer.mode = 'control'
 
       const nextController = this.activeControllerInfo()!
+      let previousWrite: Promise<void> | undefined
       if (previous) {
         previous.mode = 'view'
         const previousAgent = this.agentByViewerId.get(previous.viewerId)
         if (previousAgent) {
           this.agentControls.takeOver(previousAgent.key)
         }
-        await this.releaseTrackedKeys(previous)
-        await previous.pluginStreams
-          .sendControl({ type: 'session.setMode', mode: 'view' })
-          .catch(() => {})
+        const prevRelease = this.releaseTrackedKeys(previous)
+        const prevMode = this.sendPluginControl(previous, {
+          type: 'session.setMode',
+          mode: 'view',
+        }).catch(() => {})
+        previousWrite = prevRelease ? Promise.all([prevRelease, prevMode]).then(() => {}) : prevMode
         this.emitToViewer(previous, {
           type: 'remoteDesktop.modeChanged',
           viewerId: previous.viewerId,
@@ -2309,9 +2351,11 @@ export class RemoteDesktopHostService {
         })
       }
 
-      await viewer.pluginStreams
-        .sendControl({ type: 'session.setMode', mode: 'control' })
-        .catch(() => {})
+      const controlWrite = this.sendPluginControl(
+        viewer,
+        { type: 'session.setMode', mode: 'control' },
+        previousWrite,
+      ).catch(() => {})
       this.emitToViewer(viewer, {
         type: 'remoteDesktop.modeChanged',
         viewerId: viewer.viewerId,
@@ -2319,6 +2363,8 @@ export class RemoteDesktopHostService {
         activeController: nextController,
       })
 
+      if (previousWrite) await previousWrite
+      await controlWrite
       await this.pauseAgentComputerUseIfNeeded()
       this.syncIndicator()
       this.broadcastStatus()
@@ -2340,10 +2386,11 @@ export class RemoteDesktopHostService {
       }
       if (viewer.mode !== 'view') {
         viewer.mode = 'view'
-        await this.releaseTrackedKeys(viewer)
-        await viewer.pluginStreams
-          .sendControl({ type: 'session.setMode', mode: 'view' })
-          .catch(() => {})
+        const release = this.releaseTrackedKeys(viewer)
+        const modeWrite = this.sendPluginControl(viewer, {
+          type: 'session.setMode',
+          mode: 'view',
+        }).catch(() => {})
         this.emitToViewer(viewer, {
           type: 'remoteDesktop.modeChanged',
           viewerId: viewer.viewerId,
@@ -2352,6 +2399,7 @@ export class RemoteDesktopHostService {
         })
         this.syncIndicator()
         this.broadcastStatus()
+        await (release ? Promise.all([release, modeWrite]) : modeWrite)
       }
       return { mode: 'view', activeController: this.activeControllerInfo() }
     }
@@ -2388,7 +2436,7 @@ export class RemoteDesktopHostService {
     viewer.displayIndex = display.index
     viewer.width = display.width
     viewer.height = display.height
-    await viewer.pluginStreams.sendControl({
+    await this.sendPluginControl(viewer, {
       type: 'session.selectDisplay',
       displayIndex: display.index,
     })
@@ -2396,15 +2444,13 @@ export class RemoteDesktopHostService {
   }
 
   private handleAck(viewer: ViewerRecord, seq: number, metrics: VideoAckMetrics = {}): void {
-    void viewer.pluginStreams
-      .sendControl({
-        type: 'video.ack',
-        seq,
-        ...(metrics.recvAtUs !== undefined ? { recvAtUs: metrics.recvAtUs } : {}),
-        ...(metrics.bytes !== undefined ? { bytes: metrics.bytes } : {}),
-        ...(metrics.decodeMs !== undefined ? { decodeMs: metrics.decodeMs } : {}),
-      })
-      .catch(() => {})
+    void this.sendPluginControl(viewer, {
+      type: 'video.ack',
+      seq,
+      ...(metrics.recvAtUs !== undefined ? { recvAtUs: metrics.recvAtUs } : {}),
+      ...(metrics.bytes !== undefined ? { bytes: metrics.bytes } : {}),
+      ...(metrics.decodeMs !== undefined ? { decodeMs: metrics.decodeMs } : {}),
+    }).catch(() => {})
 
     // Release acknowledged frames (cumulative up to `seq`).
     viewer.inFlightSeqs = viewer.inFlightSeqs.filter((s) => s > seq)
@@ -2626,7 +2672,7 @@ export class RemoteDesktopHostService {
           flushForward(offset)
           viewer.dataLaneWaitingForKeyframe = true
           skip = true
-          void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+          void this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
         }
       }
 
@@ -2680,7 +2726,7 @@ export class RemoteDesktopHostService {
     ) {
       viewer.waitingForKeyframe = true
       viewer.needsConfigReplay = true
-      void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
+      void this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
       return
     }
     this.deliverRpcVideoPacket(viewer, packet)
@@ -2731,13 +2777,13 @@ export class RemoteDesktopHostService {
     startMsg.quality = viewer.quality
     startMsg.displayIndex = viewer.displayIndex
     startMsg.mapPrimaryModifier = viewer.mapPrimaryModifier
-    void viewer.pluginStreams.sendControl(startMsg).catch(() => {
+    void this.sendPluginControl(viewer, startMsg).catch(() => {
       if (!viewer.closing) {
         void this.closeViewer(viewer, 'plugin_stopped', true)
       }
     })
     if (viewer.paused) {
-      void viewer.pluginStreams.sendControl({ type: 'video.pause', paused: true }).catch(() => {})
+      void this.sendPluginControl(viewer, { type: 'video.pause', paused: true }).catch(() => {})
     }
   }
 
@@ -2774,7 +2820,8 @@ export class RemoteDesktopHostService {
 
     viewer.dataLaneVideo?.close()
     viewer.dataLaneControl?.close()
-    await this.releaseTrackedKeys(viewer)
+    this.releaseTrackedKeys(viewer)
+    await this.drainPluginControls(viewer)
     await viewer.pluginStreams.close().catch(() => {})
 
     if (this.viewers.size === 0) {
@@ -3041,6 +3088,8 @@ export class RemoteDesktopHostService {
       pendingStart: null,
       pressedKeys: new Set(),
       inputGeneration: 0,
+      controlWriteBarrier: null,
+      pendingControlWrites: new Set(),
       closing: false,
     }
 
@@ -3068,7 +3117,7 @@ export class RemoteDesktopHostService {
     this.agentByViewerId.set(viewerId, session)
     this.wirePluginStreams(viewer)
 
-    await viewer.pluginStreams.sendControl({
+    await this.sendPluginControl(viewer, {
       type: 'session.start',
       viewerId,
       mode: initialMode,
@@ -3080,7 +3129,7 @@ export class RemoteDesktopHostService {
       transportHint: 'direct',
     })
     // Stay paused between on-demand snapshots so capture consumes zero idle CPU/bandwidth.
-    await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: true }).catch(() => {})
+    await this.sendPluginControl(viewer, { type: 'video.pause', paused: true }).catch(() => {})
 
     this.syncIndicator()
     this.broadcastStatus()
@@ -3123,9 +3172,9 @@ export class RemoteDesktopHostService {
     viewer.paused = false
     this.syncDisplaySleepBlocker()
     try {
-      await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: false })
+      await this.sendPluginControl(viewer, { type: 'video.pause', paused: false })
       if (this.userHoldsWindow()) return null
-      await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' })
+      await this.sendPluginControl(viewer, { type: 'video.requestKeyframe' })
       const packet = await frame.promise
       if (packet instanceof Error) throw packet
       if (packet.payload.byteLength > MAX_AGENT_SNAPSHOT_BYTES) {
@@ -3141,9 +3190,7 @@ export class RemoteDesktopHostService {
       viewer.paused = true
       this.syncDisplaySleepBlocker()
       if (!viewer.closing) {
-        await viewer.pluginStreams
-          .sendControl({ type: 'video.pause', paused: true })
-          .catch(() => {})
+        await this.sendPluginControl(viewer, { type: 'video.pause', paused: true }).catch(() => {})
       }
     }
   }
@@ -3154,9 +3201,9 @@ export class RemoteDesktopHostService {
     }
     if (viewer.mode !== 'view') {
       viewer.mode = 'view'
-      await viewer.pluginStreams
-        .sendControl({ type: 'session.setMode', mode: 'view' })
-        .catch(() => {})
+      await this.sendPluginControl(viewer, { type: 'session.setMode', mode: 'view' }).catch(
+        () => {},
+      )
     }
     this.syncIndicator()
     this.broadcastStatus()
@@ -3168,9 +3215,10 @@ export class RemoteDesktopHostService {
       this.activeControllerId = viewer.viewerId
       if (viewer.mode !== 'control') {
         viewer.mode = 'control'
-        await viewer.pluginStreams
-          .sendControl({ type: 'session.setMode', mode: 'control' })
-          .catch(() => {})
+        await this.sendPluginControl(viewer, {
+          type: 'session.setMode',
+          mode: 'control',
+        }).catch(() => {})
       }
       this.syncIndicator()
       this.broadcastStatus()
@@ -3268,6 +3316,58 @@ export class RemoteDesktopHostService {
     return null
   }
 
+  private sendPluginControl(
+    viewer: ViewerRecord,
+    message: RemoteDesktopHostToPluginControl,
+    after?: Promise<unknown>,
+  ): Promise<void> {
+    const run = (): Promise<void> => {
+      try {
+        return Promise.resolve(viewer.pluginStreams.sendControl(message))
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const barrier = viewer.controlWriteBarrier
+    let next: Promise<void>
+    if (barrier || after) {
+      const wait = barrier && after ? Promise.allSettled([barrier, after]) : (barrier ?? after!)
+      next = wait.then(run, run)
+      const settled = next.then(
+        () => {
+          if (viewer.controlWriteBarrier === settled) viewer.controlWriteBarrier = null
+        },
+        () => {
+          if (viewer.controlWriteBarrier === settled) viewer.controlWriteBarrier = null
+        },
+      )
+      viewer.controlWriteBarrier = settled
+    } else {
+      next = run()
+    }
+    const tracked = next.then(
+      () => {
+        viewer.pendingControlWrites.delete(tracked)
+      },
+      () => {
+        viewer.pendingControlWrites.delete(tracked)
+      },
+    )
+    viewer.pendingControlWrites.add(tracked)
+    return next
+  }
+
+  private async drainPluginControls(viewer: ViewerRecord): Promise<void> {
+    while (viewer.controlWriteBarrier || viewer.pendingControlWrites.size > 0) {
+      if (viewer.controlWriteBarrier) {
+        await viewer.controlWriteBarrier
+      }
+      if (viewer.pendingControlWrites.size > 0) {
+        await Promise.all([...viewer.pendingControlWrites])
+      }
+    }
+  }
+
   private async forwardViewerInput(
     viewer: ViewerRecord,
     event: RemoteDesktopInputEvent,
@@ -3287,36 +3387,49 @@ export class RemoteDesktopHostService {
       if (event.action === 'down') viewer.pressedKeys.add(event.code)
       else if (event.action === 'up') viewer.pressedKeys.delete(event.code)
     }
-    await viewer.pluginStreams.sendControl({ type: 'input', event })
+    await this.sendPluginControl(viewer, { type: 'input', event })
   }
 
   private async releaseViewerInputs(viewer: ViewerRecord): Promise<void> {
-    await this.releaseTrackedKeys(viewer)
-    if (pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)) {
-      await viewer.pluginStreams.sendControl({ type: 'input.releaseAll' }).catch(() => {})
+    const release = this.releaseTrackedKeys(viewer)
+    const releaseAll = pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)
+      ? this.sendPluginControl(viewer, { type: 'input.releaseAll' }).catch(() => {})
+      : undefined
+    if (release && releaseAll) {
+      await Promise.all([release, releaseAll])
+    } else {
+      await (releaseAll ?? release)
     }
   }
 
-  private async releaseTrackedKeys(viewer: ViewerRecord): Promise<void> {
+  private releaseTrackedKeys(viewer: ViewerRecord): Promise<void> | undefined {
     viewer.inputGeneration++
-    if (viewer.pressedKeys.size === 0) return
-    const tracked = [...viewer.pressedKeys].reverse()
+    if (viewer.pressedKeys.size === 0) return undefined
+    const reversed = [...viewer.pressedKeys].reverse()
     viewer.pressedKeys.clear()
     // The macOS backend accepts input.releaseAll but does not synthesize key-ups.
     if (
       this.platform !== 'darwin' &&
       pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)
     ) {
-      return
+      return undefined
     }
-    for (const code of tracked) {
-      await viewer.pluginStreams
-        .sendControl({
+    const nonModifiers: string[] = []
+    const modifiers: string[] = []
+    for (const code of reversed) {
+      if (MODIFIER_KEY_CODES.has(code)) modifiers.push(code)
+      else nonModifiers.push(code)
+    }
+    const writes: Promise<void>[] = []
+    for (const code of [...nonModifiers, ...modifiers]) {
+      writes.push(
+        this.sendPluginControl(viewer, {
           type: 'input',
           event: { kind: 'key', code, action: 'up', modifiers: [] },
-        })
-        .catch(() => {})
+        }).catch(() => {}),
+      )
     }
+    return writes.length > 0 ? Promise.all(writes).then(() => {}) : undefined
   }
 
   private hasActiveUnpausedViewer(excludeViewerId?: string): boolean {
