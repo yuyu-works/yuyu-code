@@ -169,7 +169,11 @@ internal class RdRelayTransport(
                 }
             }
         }
-        throw HostRpcException("forbidden", "Stream is outside this viewer's dedicated connection")
+        throw HostRpcException(
+            "forbidden",
+            "Stream is outside this viewer's dedicated connection",
+            reason = HostRpcException.REASON_DATA_LANE_FORBIDDEN,
+        )
     }
 
     @Synchronized

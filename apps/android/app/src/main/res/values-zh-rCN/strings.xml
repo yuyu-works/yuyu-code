@@ -6,6 +6,9 @@
     <string name="widget_plan_limits_desc">各账号当前最紧的套餐限额窗口</string>
     <string name="widget_sessions">会话</string>
     <string name="widget_sessions_desc">等待你处理的请求与正在运行的会话</string>
+    <string name="widget_overview">总览</string>
+    <string name="widget_overview_desc">待处理请求与套餐限额概览</string>
+    <!-- Retained from upstream syncs; Kotlin UI strings are served by YuyuStrings.kt. -->
     <string name="genui_interactive_ui">交互界面</string>
     <string name="genui_waiting">等待中</string>
     <string name="genui_submitted">已提交</string>

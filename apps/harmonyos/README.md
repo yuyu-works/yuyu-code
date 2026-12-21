@@ -20,7 +20,8 @@
 > [!NOTE]
 > Yuyu Code for HarmonyOS is a **community preview** for HarmonyOS NEXT 6.1.0 (API 23) or later.
 > It is distributed outside AppGallery. Use developer mode and sign for your own device.
-> Remote Desktop, Huawei Push Kit and App Linking are unavailable. For pairing, scan or paste the link inside the app.
+> Remote Desktop is included as a preview, though hardware decoding, input and clipboard are not yet verified on physical devices.
+> Huawei Push Kit and App Linking are unavailable; for pairing, scan or paste the link inside the app.
 > You can also use the web client without installing a HAP.
 
 ## Install on a device

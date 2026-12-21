@@ -131,7 +131,11 @@ suspend fun HostClient.exportBot(botId: String): BotExportResult {
     val fileName = result?.str("fileName")
     val data = result.bytes("bytes")
     if (fileName == null || data == null) {
-        throw HostRpcException("internal", "The host sent a malformed answer.")
+        throw HostRpcException(
+            "internal",
+            "The host sent a malformed answer.",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     }
     return BotExportResult(fileName = fileName, bytes = data)
 }

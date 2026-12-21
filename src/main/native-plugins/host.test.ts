@@ -12,6 +12,7 @@ import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   REMOTE_DESKTOP_PLUGIN_ID,
   type NativePluginManifestEntry,
+  type NativePluginRunState,
 } from '@shared/native-plugins'
 import { IslandBridge, type HelperProcess } from '../island/bridge'
 import { ISLAND_PROTOCOL, type MainToIsland } from '../island/protocol'
@@ -26,6 +27,7 @@ import {
   spawnManagedNativeProcess,
   type ManagedNativeProcess,
 } from './host'
+import { setLocale } from '../i18n'
 import { nativePluginEnabledArg, nativePluginIdArg } from './ipc'
 import {
   channelManifestSigningBytes,
@@ -42,6 +44,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  setLocale('en')
   vi.useRealTimers()
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
@@ -1520,5 +1523,197 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
     expect(persisted.plugins[pluginId]?.previousVersion).toBe('1.1.0')
 
     await host.dispose()
+  })
+})
+
+describe('localized IPC, host lifecycle, and cached error state', () => {
+  it('returns English and Chinese messages for IPC argument and host lifecycle errors', async () => {
+    const baseDir = await makeTempDir()
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+    })
+    await host.init()
+
+    setLocale('en')
+    expect(() => nativePluginIdArg('../evil')).toThrow('Invalid native plugin ID')
+    expect(() => nativePluginEnabledArg('yes')).toThrow('Enabled state must be a boolean')
+    await expect(host.setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, true)).rejects.toThrow(
+      `Native plugin ${DYNAMIC_ISLAND_PLUGIN_ID} is not installed and cannot be enabled`,
+    )
+    await expect(host.restart(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow(
+      `Native plugin ${DYNAMIC_ISLAND_PLUGIN_ID} is not installed and cannot be restarted`,
+    )
+    await expect(host.rollback(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow(
+      `Native plugin ${DYNAMIC_ISLAND_PLUGIN_ID} has no previous version to roll back to`,
+    )
+    await expect(host.install('com.example.missing')).rejects.toThrow(
+      'Native plugin not found: com.example.missing',
+    )
+
+    setLocale('zh-CN')
+    expect(() => nativePluginIdArg('../evil')).toThrow('无效的原生插件 ID')
+    expect(() => nativePluginEnabledArg('yes')).toThrow('启用状态必须是布尔值')
+    await expect(host.setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, true)).rejects.toThrow(
+      `原生插件 ${DYNAMIC_ISLAND_PLUGIN_ID} 尚未安装，无法启用`,
+    )
+    await expect(host.restart(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow(
+      `原生插件 ${DYNAMIC_ISLAND_PLUGIN_ID} 尚未安装，无法重启`,
+    )
+    await expect(host.rollback(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow(
+      `原生插件 ${DYNAMIC_ISLAND_PLUGIN_ID} 没有可回滚的历史版本`,
+    )
+    await expect(host.install('com.example.missing')).rejects.toThrow(
+      '未找到原生插件：com.example.missing',
+    )
+
+    await host.dispose()
+  })
+
+  it('re-localizes cached installError and crashed runDetail after localeChanged()', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const goodBytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const badBytes = Buffer.from('#!/bin/sh\necho NO\n', 'utf8')
+    const failEntry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: 'com.example.fail-install',
+      name: 'Fail Install',
+      binaryName: 'fail-install',
+      sizeBytes: goodBytes.byteLength,
+      sha256: sha256Hex(goodBytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/fail-install' },
+    }
+    const crashEntry: NativePluginManifestEntry = {
+      ...failEntry,
+      id: 'com.example.crash-loop',
+      name: 'Crash Loop',
+      binaryName: 'crash-loop',
+      urls: { github: 'https://example.invalid/crash-loop' },
+    }
+    const spawned: FakeManagedProcess[] = []
+    const snapshots: { id: string; installError: string | null; runDetail: string | null }[][] = []
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [failEntry, crashEntry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async (url) =>
+        makeBinaryResponse(url.includes('fail-install') ? badBytes : goodBytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      onChanged: (snap) => {
+        snapshots.push(
+          snap.plugins.map((p) => ({
+            id: p.id,
+            installError: p.installError,
+            runDetail: p.runDetail,
+          })),
+        )
+      },
+    })
+    await host.init()
+
+    setLocale('en')
+    await expect(host.install(failEntry.id)).rejects.toThrow(
+      'File SHA-256 verification failed; installation rejected',
+    )
+    expect(host.get(failEntry.id)?.installError).toBe(
+      'File SHA-256 verification failed; installation rejected',
+    )
+
+    await host.install(crashEntry.id)
+    for (let i = 0; i < 3; i++) {
+      spawned.at(-1)!.crash(137)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(host.get(crashEntry.id)?.runDetail).toBe(
+      'Disabled automatically after crashing 3 times within 1 minute (exit code 137)',
+    )
+
+    // Switching language and calling localeChanged() updates cached banner strings immediately.
+    setLocale('zh-CN')
+    host.localeChanged()
+    expect(host.get(failEntry.id)?.installError).toBe('文件 SHA-256 校验失败，已拒绝安装')
+    expect(host.get(crashEntry.id)?.runDetail).toBe('1 分钟内连续崩溃 3 次已自动停用（退出码 137）')
+    expect(snapshots.at(-1)).toContainEqual({
+      id: failEntry.id,
+      installError: '文件 SHA-256 校验失败，已拒绝安装',
+      runDetail: null,
+    })
+    expect(snapshots.at(-1)).toContainEqual({
+      id: crashEntry.id,
+      installError: null,
+      runDetail: '1 分钟内连续崩溃 3 次已自动停用（退出码 137）',
+    })
+
+    await host.dispose()
+  })
+
+  it('clears cached failedCrashDetail when NativeProcessGuard enters a non-crashed failed state', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const spawned: FakeManagedProcess[] = []
+    const guard = new NativeProcessGuard({
+      id: 'com.example.crash-clear',
+      platform: 'darwin',
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      now: () => Date.now(),
+      restartDelayMs: 100,
+    })
+
+    setLocale('en')
+    await guard.start('/fake/bin')
+    for (let i = 0; i < 3; i++) {
+      spawned.at(-1)!.crash(137)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(guard.getState()).toEqual({
+      state: 'failed',
+      reason: 'crashed',
+      detail: 'Disabled automatically after crashing 3 times within 1 minute (exit code 137)',
+    })
+
+    const setGuardState = (
+      guard as unknown as { setState: (next: NativePluginRunState) => void }
+    ).setState.bind(guard)
+    setGuardState({ state: 'failed', reason: 'missing', detail: 'Binary removed' })
+
+    setLocale('zh-CN')
+    expect(guard.getState()).toEqual({
+      state: 'failed',
+      reason: 'missing',
+      detail: 'Binary removed',
+    })
+
+    // Confirm failedCrashDetail itself was cleared and does not leak into a later crashed state.
+    setGuardState({ state: 'failed', reason: 'crashed', detail: 'Fresh failure' })
+    expect(guard.getState()).toEqual({
+      state: 'failed',
+      reason: 'crashed',
+      detail: 'Fresh failure',
+    })
+
+    await guard.stop()
   })
 })

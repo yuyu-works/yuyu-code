@@ -32,6 +32,7 @@ import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { formatShortcut } from '@renderer/lib/platform'
+import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import type { MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
 
@@ -320,17 +321,18 @@ export function HomeAgentMessageBody({
   onLater,
   onEnlarge,
 }: HomeAgentMessageBodyProps) {
-  const { t } = useTranslation('overview')
-  const hasVisualPreviews = Boolean(item.options?.some((o) => Boolean(o.preview)))
-  const mode = homeMessageViewModeOf(item)
+  const { t, i18n } = useTranslation(['overview', 'yuyu'])
+  const displayItem = localizeAutoFailedInboxItem(item, i18n.language)
+  const hasVisualPreviews = Boolean(displayItem.options?.some((o) => Boolean(o.preview)))
+  const mode = homeMessageViewModeOf(displayItem)
   const isQuestion = mode === 'question'
-  const isPick = mode === 'pick' && Boolean(item.options?.length)
-  const isDecision = mode === 'decision' && Boolean(item.options?.length)
+  const isPick = mode === 'pick' && Boolean(displayItem.options?.length)
+  const isDecision = mode === 'decision' && Boolean(displayItem.options?.length)
   const isApproval = mode === 'approval'
   const isReport = mode === 'report'
   const shortcut = formatShortcut('Mod+Enter')
 
-  const primary = resolveHomeMessagePrimary(item, draft)
+  const primary = resolveHomeMessagePrimary(displayItem, draft)
   const primaryLabel =
     primary.action === 'archive'
       ? t('home.actions.archive')
@@ -377,10 +379,10 @@ export function HomeAgentMessageBody({
             </a>
           )}
 
-          {isPick && item.options && hasVisualPreviews && (
+          {isPick && displayItem.options && hasVisualPreviews && (
             <MessageVisualVariants
-              sessionId={item.sessionId}
-              options={item.options}
+              sessionId={displayItem.sessionId}
+              options={displayItem.options}
               value={draft.option}
               recommendedLabel={t('home.recommended')}
               onPick={(id) => onDraftChange({ option: id })}
@@ -388,25 +390,27 @@ export function HomeAgentMessageBody({
             />
           )}
 
-          {isPick && item.options && !hasVisualPreviews && (
+          {isPick && displayItem.options && !hasVisualPreviews && (
             <MessageOptions
-              options={item.options}
+              options={displayItem.options}
               value={draft.option}
               recommendedLabel={t('home.recommended')}
               onPick={(id) => onDraftChange({ option: id })}
             />
           )}
 
-          {isDecision && item.options && (
+          {isDecision && displayItem.options && (
             <MessageOptions
-              options={item.options}
+              options={displayItem.options}
               value={draft.option}
               recommendedLabel={t('home.recommended')}
               onPick={(id) => onDraftChange({ option: id })}
             />
           )}
 
-          {item.facts && item.facts.length > 0 && <HomeFacts facts={item.facts} />}
+          {displayItem.facts && displayItem.facts.length > 0 && (
+            <HomeFacts facts={displayItem.facts} />
+          )}
 
           {isQuestion && (
             <div className="k-ov-free">
@@ -601,14 +605,15 @@ export function HomeEnlargedPick({
   onSend: () => void
   onClose: () => void
 }) {
-  const { t } = useTranslation('overview')
-  const options = item.options ?? []
+  const { t, i18n } = useTranslation(['overview', 'yuyu'])
+  const displayItem = localizeAutoFailedInboxItem(item, i18n.language)
+  const options = displayItem.options ?? []
   return (
     <div className="k-ov-enlarged">
       <header className="k-ov-enlarged__head">
         <div className="k-ov-enlarged__title">
-          <h2 dir="auto">{item.title}</h2>
-          {item.context && <p dir="auto">{item.context}</p>}
+          <h2 dir="auto">{displayItem.title}</h2>
+          {displayItem.context && <p dir="auto">{displayItem.context}</p>}
         </div>
         <div className="k-ov-enlarged__actions">
           <Button

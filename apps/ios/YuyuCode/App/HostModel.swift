@@ -161,8 +161,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
-  /// Monotonic counter invalidating stale reload tasks across rapid relay hops and reconnects.
-  @ObservationIgnored private var reloadGeneration = 0
+  /// Coordinates displayed connection state, monotonic reload generations, and retry recovery.
+  @ObservationIgnored private var connectionRecovery = HostConnectionRecovery()
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
   @ObservationIgnored private var pendingReleaseThreads = false
   /// Background sign-in for a previously paired computer.
@@ -508,8 +508,12 @@ final class HostModel: Identifiable {
     drafts?.draft(sessionId, on: id)
   }
 
-  func keepDraft(_ draft: SessionDraft, for sessionId: String) {
-    drafts?.save(draft, for: sessionId, on: id)
+  func keepDraft(_ draft: SessionDraft, for sessionId: String, immediate: Bool = false) {
+    drafts?.save(draft, for: sessionId, on: id, immediate: immediate)
+  }
+
+  func saveAndFlushDraft(_ draft: SessionDraft, for sessionId: String) async {
+    await drafts?.saveAndFlush(draft, for: sessionId, on: id)
   }
 
   /// Removes the records of a message that will not go, now or once the host is back.
@@ -772,13 +776,29 @@ final class HostModel: Identifiable {
 
   /// Tries to connect at once instead of at the end of the wait.
   func retry() {
-    guard let remote else { return }
     nextTry = nil
-    Task { await remote.retry() }
+    switch connectionRecovery.retry(hasRemote: remote != nil, forceReconnect: isRestartingForUpdate) {
+    case .none:
+      return
+    case .retryTransport:
+      guard let remote else { return }
+      Task { await remote.retry() }
+    case .reconnectTransport:
+      guard let remote else { return }
+      Task { await remote.reconnect() }
+    case .reloadInPlace(let generation):
+      state = connectionRecovery.displayedState
+      startReload(generation: generation)
+    }
   }
 
   func setForeground(_ foreground: Bool) {
-    if foreground { followers.values.forEach { $0.yield(.foreground) } }
+    if foreground {
+      if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
+        sessionModels.values.forEach { $0.bumpMediaGeneration() }
+      }
+      followers.values.forEach { $0.yield(.foreground) }
+    }
     references.setForeground(foreground)
     guard let remote else { return }
     Task { await remote.setForeground(foreground) }
@@ -803,7 +823,7 @@ final class HostModel: Identifiable {
   func stop() {
     task?.cancel()
     task = nil
-    reloadGeneration += 1
+    connectionRecovery.stop()
     reloadTask?.cancel()
     reloadTask = nil
     sessionModels.values.forEach { $0.cancelOpening() }
@@ -1140,10 +1160,11 @@ final class HostModel: Identifiable {
   }
 
   func refreshBots() async {
+    let startedAtEpoch = cache.botMutationEpoch
     async let listTask = try? client.bots()
     async let targetsTask = try? client.botTargets()
     if let list = await listTask {
-      cache.load(bots: list)
+      cache.load(bots: list, startedAtEpoch: startedAtEpoch)
       saveLists()
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
@@ -1245,9 +1266,10 @@ final class HostModel: Identifiable {
 
   /// 刷新单个 Bot 最新视图。
   func refreshBot(_ botId: String) async {
+    let startedAtEpoch = cache.botMutationEpoch
     guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
     if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
-    cache.apply(.botChanged(fresh))
+    cache.applyBotSnapshot(fresh, startedAtEpoch: startedAtEpoch)
     saveLists()
   }
 
@@ -1295,7 +1317,7 @@ final class HostModel: Identifiable {
   /// 在主对话之外开启一条并行对话（或复用已有的空对话）。
   func newBotChat(_ botId: String) async throws -> BotNewChatResult {
     let result = try await client.newBotChat(botId)
-    cache.apply(.botChanged(result.bot))
+    cache.applyNewBotChat(result)
     saveLists()
     return result
   }
@@ -1306,7 +1328,7 @@ final class HostModel: Identifiable {
   ) async throws -> BotSendMainResult {
     let result = try await client.sendBotChat(
       botId: botId, chatId: chatId, text: text, content: content, start: start)
-    cache.apply(.botChanged(result.bot))
+    cache.applyBotMutation(result.bot)
     saveLists()
     return result
   }
@@ -1316,16 +1338,16 @@ final class HostModel: Identifiable {
     let previous = cache.bots[botId]
     let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: true) }
     if let optimistic {
-      cache.apply(.botChanged(optimistic))
+      cache.applyBotMutation(optimistic)
     }
     do {
       let updated = try await client.archiveBotChat(botId: botId, chatId: chatId)
-      cache.apply(.botChanged(updated))
+      cache.applyBotMutation(updated)
       saveLists()
       return updated
     } catch {
       if let previous, let optimistic, cache.bots[botId] == optimistic {
-        cache.apply(.botChanged(previous))
+        cache.applyBotMutation(previous)
       }
       throw error
     }
@@ -1336,16 +1358,16 @@ final class HostModel: Identifiable {
     let previous = cache.bots[botId]
     let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: false) }
     if let optimistic {
-      cache.apply(.botChanged(optimistic))
+      cache.applyBotMutation(optimistic)
     }
     do {
       let updated = try await client.restoreBotChat(botId: botId, chatId: chatId)
-      cache.apply(.botChanged(updated))
+      cache.applyBotMutation(updated)
       saveLists()
       return updated
     } catch {
       if let previous, let optimistic, cache.bots[botId] == optimistic {
-        cache.apply(.botChanged(previous))
+        cache.applyBotMutation(previous)
       }
       throw error
     }
@@ -1384,7 +1406,7 @@ final class HostModel: Identifiable {
   /// 永久删除一条 Bot 对话及其底层会话。
   func deleteBotChat(botId: String, chatId: String) async throws -> BotView {
     let updated = try await client.deleteBotChat(botId: botId, chatId: chatId)
-    cache.apply(.botChanged(updated))
+    cache.applyBotMutation(updated)
     saveLists()
     return updated
   }
@@ -1392,7 +1414,7 @@ final class HostModel: Identifiable {
   /// 重命名指定 Bot 对话。
   func renameBotChat(botId: String, chatId: String, title: String) async throws -> BotView {
     let updated = try await client.renameBotChat(botId: botId, chatId: chatId, title: title)
-    cache.apply(.botChanged(updated))
+    cache.applyBotMutation(updated)
     saveLists()
     return updated
   }
@@ -1400,7 +1422,7 @@ final class HostModel: Identifiable {
   /// 将指定个人对话设为当前默认对话。
   func setBotDefaultChat(botId: String, chatId: String) async throws -> BotView {
     let updated = try await client.setBotDefaultChat(botId: botId, chatId: chatId)
-    cache.apply(.botChanged(updated))
+    cache.applyBotMutation(updated)
     saveLists()
     return updated
   }
@@ -1408,7 +1430,7 @@ final class HostModel: Identifiable {
   /// 单独设置某条对话的权限级别。
   func setBotChatLevel(botId: String, chatId: String, level: BotGrantLevel) async throws -> BotView {
     let updated = try await client.setBotChatLevel(botId: botId, chatId: chatId, level: level)
-    cache.apply(.botChanged(updated))
+    cache.applyBotMutation(updated)
     saveLists()
     return updated
   }
@@ -1581,7 +1603,7 @@ final class HostModel: Identifiable {
   /// 重置 Bot 的主对话线程并同步新状态。
   func resetBotMain(_ botId: String) async throws -> BotView {
     let updated = try await client.resetBotMain(botId)
-    cache.apply(.botChanged(updated))
+    cache.applyBotMutation(updated)
     saveLists()
     return updated
   }
@@ -1656,7 +1678,7 @@ final class HostModel: Identifiable {
     let result = try await client.sendBotMain(
       botId: botId, text: text, content: content,
       sourceSessionId: sourceSessionId, sourceHostId: sourceHostId, start: start)
-    cache.apply(.botChanged(result.bot))
+    cache.applyBotMutation(result.bot)
     saveLists()
     return result
   }
@@ -1819,8 +1841,8 @@ final class HostModel: Identifiable {
         app?.pairingRequests.dropped(id)
         clearMarketAccount()
       }
+      let reloadGeneration = connectionRecovery.channelStateChanged(state, resuming: resuming)
       if state != .connected {
-        reloadGeneration += 1
         reloadTask?.cancel()
         reloadTask = nil
         viewers = [:]
@@ -1831,7 +1853,7 @@ final class HostModel: Identifiable {
         daemonBackfillTask?.cancel()
         daemonBackfillTask = nil
       }
-      self.state = state
+      self.state = connectionRecovery.displayedState
       createdAdmin?.connectionChanged(connected: state == .connected)
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
@@ -1848,11 +1870,15 @@ final class HostModel: Identifiable {
           browserTabs.clear()
           clearSshLeases()
           client.invalidateArtifactLists()
+          MediaLoading.invalidateHost(hostId: id)
+          sessionModels.values.forEach { $0.bumpMediaGeneration() }
           botScreens.reconnected()
           deviceListWatcher.reconnected()
           clearUnreadForVisibleBots()
-          startReload()
         } else {
+          if MediaLoading.invalidateHost(hostId: id, minInterval: .seconds(5)) {
+            sessionModels.values.forEach { $0.bumpMediaGeneration() }
+          }
           botScreens.resumed()
           deviceListWatcher.resumed()
           clearUnreadForVisibleBots()
@@ -1865,6 +1891,9 @@ final class HostModel: Identifiable {
               }
             }
           }
+        }
+        if let reloadGeneration {
+          startReload(generation: reloadGeneration)
         }
         maybeBackfillDaemonAccount()
         resuming = false
@@ -1999,6 +2028,7 @@ final class HostModel: Identifiable {
         case .sessionRemoved(let sessionId, _):
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
+          MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
         default: break
@@ -2149,15 +2179,13 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Starts a full reload for the latest connection, cancelling any superseded reload first.
-  private func startReload() {
-    reloadGeneration += 1
-    let generation = reloadGeneration
+  /// Starts a full reload for `generation`, cancelling any superseded reload first.
+  private func startReload(generation: Int) {
     reloadTask?.cancel()
     reloadTask = Task { [weak self] in
       guard let self else { return }
       await self.reload(generation: generation)
-      if self.reloadGeneration == generation { self.reloadTask = nil }
+      if self.connectionRecovery.reloadGeneration == generation { self.reloadTask = nil }
     }
   }
 
@@ -2175,7 +2203,7 @@ final class HostModel: Identifiable {
       async let agents = client.agents()
       async let options = client.agentOptions()
       let lists = try await (sessions, projects, agents, options)
-      guard !Task.isCancelled, reloadGeneration == generation, state == .connected else {
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
         await screensBack
         return
       }
@@ -2192,6 +2220,7 @@ final class HostModel: Identifiable {
         reportsRunState = false
       }
       // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
+      let botsStartedAtEpoch = cache.botMutationEpoch
       async let tasksList = try? client.tasks()
       async let botsList = try? client.bots()
       async let targetsList = try? client.botTargets()
@@ -2205,13 +2234,13 @@ final class HostModel: Identifiable {
         tasksList, botsList, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap,
         rdStatusTask
       )
-      guard !Task.isCancelled, reloadGeneration == generation, state == .connected else {
+      guard !Task.isCancelled, connectionRecovery.reloadSucceeded(generation: generation) else {
         await screensBack
         return
       }
       if let tasks { cache.load(tasks: tasks) }
       if let bots {
-        cache.load(bots: bots)
+        cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
         clearUnreadForVisibleBots()
       }
       if let targets { botTargets = targets }
@@ -2224,11 +2253,11 @@ final class HostModel: Identifiable {
       listsDropped = false
       saveLists()
     } catch {
-      guard !Task.isCancelled, reloadGeneration == generation, state == .connected else {
+      guard !Task.isCancelled, connectionRecovery.reloadFailed(generation: generation) else {
         await screensBack
         return
       }
-      state = .unreachable
+      state = connectionRecovery.displayedState
     }
     await screensBack
   }
@@ -2236,7 +2265,7 @@ final class HostModel: Identifiable {
   /// Each session on screen is watched and read again, all in one round trip, the host hears which
   /// are in front, and each catches up on what it missed meanwhile.
   private func reopenScreens(generation: Int) async {
-    guard !Task.isCancelled, reloadGeneration == generation, state == .connected else { return }
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
     let visible = screens.sessionIds
     for (id, model) in sessionModels where !visible.contains(id) {
       model.unwatched()
@@ -2244,7 +2273,7 @@ final class HostModel: Identifiable {
     let reopening = visible.compactMap { sessionModels[$0] }
     for model in reopening { model.reconnecting() }
     let snapshots = await screens.reconnected()
-    guard !Task.isCancelled, reloadGeneration == generation, state == .connected else { return }
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
     let tasks = reopening.map { model in
       let snapshot = snapshots[model.id]
       return Task { await model.reopened(snapshot) }

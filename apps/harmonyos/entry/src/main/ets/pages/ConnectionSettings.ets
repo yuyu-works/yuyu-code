@@ -15,7 +15,7 @@ import {
   officialPreferenceSummary,
   officialRegionsForPicker,
   OwnRelayEndpoint,
-  regionGroupOf,
+  PRO_RELAY,
   RELAY_URL,
   resolveGlobalOfficialPreference,
   safeOfficialRegionName,
@@ -61,7 +61,7 @@ export struct ConnectionSettings {
   }
 
   private effectiveOfficialPreference(): string {
-    return resolveGlobalOfficialPreference(this.regions.preference);
+    return resolveGlobalOfficialPreference(this.regions.preference, this.regions.rows);
   }
 
   private officialRegionRows(): RelayRegionRow[] {
@@ -115,7 +115,6 @@ export struct ConnectionSettings {
   }
 
   private reachLabel(host: HostSummary): string {
-    const combo = relayComboStrings(this.strings.language);
     if (host.connection === 'direct') {
       return this.strings.connLan;
     }
@@ -148,10 +147,7 @@ export struct ConnectionSettings {
         }
         for (const row of this.regions.rows) {
           if (row.state !== 'own' && row.origin === origin) {
-            const tmpl = row.group === 'community'
-              ? combo.routeBadgeCommunityRegion
-              : this.strings.hostsRouteOfficialRegionBadge;
-            return tmpl.replace('%s', this.regionName(row));
+            return this.strings.hostsRouteOfficialRegionBadge.replace('%s', this.regionName(row));
           }
         }
       }
@@ -572,8 +568,7 @@ export struct ConnectionSettings {
           }
           .groupCard();
 
-          // Official Relay (Pro) group
-          if (this.groupedPickerRows().official.length > 0) {
+          if (PRO_RELAY && this.groupedPickerRows().official.length > 0) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
                 Text(relayComboStrings(this.strings.language).pickerOfficialSection)
@@ -608,7 +603,7 @@ export struct ConnectionSettings {
             .width('100%');
           }
 
-          // Community Sponsored Pool group (+ main fallback)
+          // The free official relay includes the main fallback.
           if (this.groupedPickerRows().community.length > 0) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {

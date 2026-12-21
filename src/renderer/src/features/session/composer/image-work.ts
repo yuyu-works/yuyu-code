@@ -1,5 +1,16 @@
-import { i18n } from '@renderer/lib/i18n'
 import ImageWorker from './image-worker?worker'
+
+export type PrepareImageErrorCode = 'imageTooLarge' | 'cannotRead'
+
+export class PrepareImageError extends Error {
+  constructor(
+    readonly code: PrepareImageErrorCode,
+    detail: string,
+  ) {
+    super(detail || code)
+    this.name = 'PrepareImageError'
+  }
+}
 
 export interface ImageJob {
   id: number
@@ -41,8 +52,9 @@ export function prepareImage(blob: Blob): Promise<PreparedImage> {
     pending.set(id, (result) => {
       if (!('error' in result)) return resolve(result)
       console.warn(`Could not prepare an image: ${result.detail}`)
-      const key = result.error === 'too-large' ? 'imageTooLarge' : 'cannotRead'
-      reject(new Error(i18n.t(`composer:attachments.${key}`)))
+      const code: PrepareImageErrorCode =
+        result.error === 'too-large' ? 'imageTooLarge' : 'cannotRead'
+      reject(new PrepareImageError(code, result.detail))
     })
     const job: ImageJob = { id, blob }
     worker!.postMessage(job)

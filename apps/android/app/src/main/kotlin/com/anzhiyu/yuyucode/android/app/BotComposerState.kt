@@ -266,8 +266,7 @@ class BotComposerController(
 ) {
     private data class PendingFirstSend(
         val chatId: String?,
-        val bot: BotView?,
-        val agentOptions: List<AgentOptions>,
+        val startPlan: BotChatStartPlan,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + host.dispatcher)
@@ -587,17 +586,14 @@ class BotComposerController(
         )
     }
 
-    /** Retries a failed pre-session opening message via its original `bots.sendMain` / `bots.sendChat` route. */
+    /** Retries a failed pre-session opening message via its original `bots.sendMain` / `bots.sendChat` route and start plan. */
     fun retryUnsent(
         id: String,
-        bot: BotView? = null,
-        agentOptions: List<AgentOptions>? = null,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
         var target: UnsentMessage? = null
         var pending: PendingFirstSend? = null
-        var snapshot: BotPreSessionState? = null
         var offline = false
         synchronized(uploadHandoffLock) {
             val cur = _state.value
@@ -611,7 +607,6 @@ class BotComposerController(
                 pending = request
                 pendingUnsent.remove(id)
                 _state.update { latest ->
-                    snapshot = latest
                     latest.copy(
                         unsent = latest.unsent.filterNot { it.id == id },
                         sending = true,
@@ -625,19 +620,13 @@ class BotComposerController(
         }
         val message = target ?: return
         val request = pending ?: return
-        val stateSnapshot = snapshot ?: return
-        val effectiveBot = bot ?: host.state.value.bots.firstOrNull { it.id == botId } ?: request.bot
-        val effectiveAgentOptions = agentOptions?.takeIf { it.isNotEmpty() }
-            ?: host.state.value.agentOptions.takeIf { it.isNotEmpty() }
-            ?: request.agentOptions
-        val startPlan = resolveStartPlan(stateSnapshot, effectiveBot, effectiveAgentOptions)
         executeFirstSend(
             chatId = request.chatId,
             text = message.text,
             content = message.content,
-            startPlan = startPlan,
+            startPlan = request.startPlan,
             unsentMessage = message,
-            pendingRequest = request.copy(bot = effectiveBot, agentOptions = effectiveAgentOptions),
+            pendingRequest = request,
             restoreDraftIfEmpty = null,
             restoreAttachmentsIfEmpty = emptyList(),
             onSuccess = onSuccess,
@@ -647,8 +636,6 @@ class BotComposerController(
 
     /** Retries the oldest pre-session unsent message (used by the strip's Send now action). */
     fun retryNextUnsent(
-        bot: BotView? = null,
-        agentOptions: List<AgentOptions>? = null,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
@@ -657,8 +644,6 @@ class BotComposerController(
             ?: return
         retryUnsent(
             id = next.id,
-            bot = bot,
-            agentOptions = agentOptions,
             onSuccess = onSuccess,
             onFailure = onFailure,
         )
@@ -780,8 +765,7 @@ class BotComposerController(
             unsentMessage = unsentMessage,
             pendingRequest = PendingFirstSend(
                 chatId = chatId,
-                bot = bot,
-                agentOptions = agentOptions,
+                startPlan = startPlan,
             ),
             restoreDraftIfEmpty = savedDraft,
             restoreAttachmentsIfEmpty = savedAttachments,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
@@ -6,6 +7,7 @@ import {
   encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import { RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { rdApprovalRetryText, rdApprovalTimeoutText } from '../main/ets/yuyu/YuyuDesktopText.ts';
 
 const ready = { supported: true, installed: true, enabled: true, permissionsReady: true };
 const viewerId = 'test-viewer';
@@ -295,6 +297,30 @@ async function binary(t) {
   return f;
 }
 
+test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(f.messages, [{ type: 'video.pause', paused: false }]);
+  t.mock.timers.tick(13001);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.messages.filter(m => m.type === 'video.pause').length, 1);
+});
+
+test('a presented picture or closed viewer cancels startup recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const closed = await binary(t);
+  closed.viewer.close('paused');
+  t.mock.timers.tick(2000);
+  assert.equal(f.messages.some(m => m.type === 'video.pause'), false);
+  assert.equal(closed.messages.some(m => m.type === 'video.pause'), false);
+});
+
 test('an early binary frame for another display cannot mark the active screen live or enable input', async t => {
   const f = await binary(t);
   f.video(1, 1);
@@ -514,4 +540,19 @@ test('binary selection and host display changes require a fresh presentation on 
   await setImmediate();
   assert.equal(f.messages.filter(m => m.type === 'input').length, 1);
   assert.equal(f.state.phase, 'live');
+});
+
+test('approval timeout copy stays outside upstream string tables and covers both languages', () => {
+  assert.equal(rdApprovalTimeoutText('en'), 'Approval timed out.');
+  assert.equal(rdApprovalTimeoutText('zh-CN'), '批准已超时。');
+  assert.match(rdApprovalRetryText('en'), /Retry/);
+  assert.match(rdApprovalRetryText('zh-CN'), /重试/);
+  const page = readFileSync(new URL('../main/ets/pages/RemoteDesktopPage.ets', import.meta.url), 'utf8');
+  assert.match(page, /case 'approval-timeout':\s*return rdApprovalTimeoutText\(this\.language\);/);
+  assert.match(page, /relay === 'approval-timeout'[\s\S]*rdApprovalRetryText\(this\.language\)/);
+  const upstreamTable = readFileSync(
+    new URL('../main/ets/theme/RemoteDesktopStrings.ets', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(upstreamTable, /\brdApprovalTimeout\b|\brdApprovalRetry\b/);
 });

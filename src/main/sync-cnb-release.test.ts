@@ -2,8 +2,13 @@ import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { syncReleaseToCnb } from '../../tools/workflow/sync-cnb-release.mjs'
 
+let earlyTimeouts: string[] = []
+
 afterEach(() => {
   vi.useRealTimers()
+  const unexpected = earlyTimeouts
+  earlyTimeouts = []
+  expect(unexpected).toEqual([])
 })
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -26,12 +31,31 @@ function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
   })
 }
 
-function stallUntilTimeout(timeoutMs: number, signal?: AbortSignal | null): Promise<Response> {
-  // Advance only the fake timeout clock once the stalled request is in flight so real disk I/O
-  // on healthy attempts never races against a wall-clock timeout.
+function advanceToTimeout(timeoutMs: number, signal?: AbortSignal | null): void {
+  if (signal?.aborted) {
+    earlyTimeouts.push(`aborted before advancing ${timeoutMs}ms timer`)
+    return
+  }
+  // Advance to timeoutMs - 1 first so an early timeout is caught, then advance the final 1 ms
+  // to trigger the timeout without letting real disk I/O race against a wall-clock timer.
   setImmediate(() => {
-    if (!signal?.aborted) vi.advanceTimersByTime(timeoutMs)
+    if (signal?.aborted) {
+      earlyTimeouts.push(`aborted before advancing ${timeoutMs}ms timer`)
+      return
+    }
+    if (timeoutMs > 1) {
+      vi.advanceTimersByTime(timeoutMs - 1)
+      if (signal?.aborted) {
+        earlyTimeouts.push(`aborted early at ${timeoutMs - 1}ms (expected ${timeoutMs}ms)`)
+        return
+      }
+    }
+    vi.advanceTimersByTime(1)
   })
+}
+
+function stallUntilTimeout(timeoutMs: number, signal?: AbortSignal | null): Promise<Response> {
+  advanceToTimeout(timeoutMs, signal)
   return stalledRequest(signal)
 }
 
@@ -223,9 +247,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       if (url.startsWith('https://cos.cnb.test/upload/') && method === 'PUT') {
         putAttempts++
         // Intentionally never resolves even if a transport ignores AbortSignal.
-        setImmediate(() => {
-          vi.advanceTimersByTime(25)
-        })
+        advanceToTimeout(25, init?.signal)
         return new Promise<Response>(() => {})
       }
       if (method === 'PATCH') {

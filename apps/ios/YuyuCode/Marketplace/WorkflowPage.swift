@@ -84,7 +84,7 @@ struct WorkflowPage: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let entry, entry.awaitsApproval, entry.workflow != nil {
         approvalBar(entry)
-      } else if let entry, !entry.awaitsApproval, entry.workflow != nil, entry.problems.isEmpty {
+      } else if let entry, entry.usable {
         startTaskBar(entry)
       }
     }

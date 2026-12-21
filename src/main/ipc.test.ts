@@ -13,6 +13,12 @@ import { describe, expect, it, vi } from 'vitest'
 const windows = vi.hoisted(() => new WeakMap<object, object>())
 const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
 const ipcListeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
+const showOpenDialogMock = vi.hoisted(() =>
+  vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })),
+)
+const showSaveDialogMock = vi.hoisted(() =>
+  vi.fn(async () => ({ canceled: true, filePath: undefined as string | undefined })),
+)
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/unused' },
@@ -27,7 +33,10 @@ vi.mock('electron', () => ({
   clipboard: {
     read: vi.fn(async () => []),
   },
-  dialog: {},
+  dialog: {
+    showOpenDialog: showOpenDialogMock,
+    showSaveDialog: showSaveDialogMock,
+  },
   ipcMain: {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
       ipcHandlers.set(channel, handler)
@@ -39,6 +48,7 @@ vi.mock('electron', () => ({
   Menu: {
     buildFromTemplate: vi.fn(() => ({ popup: vi.fn() })),
   },
+  nativeImage: {},
   nativeTheme: {},
   Notification: class {},
   screen: {},
@@ -67,6 +77,9 @@ const {
   unsavedGuardNames,
   whenSettled,
 } = await import('./ipc')
+const { setLocale } = await import('./i18n')
+const { pickAndCopyFile } = await import('./file-access')
+const { exportThemePackage, installThemeFile } = await import('./theme-dialogs')
 const { isRevoked, watchSubframes } = await import('./subframes')
 const { createDevToolsWindow, markOverlay, markPanel, reloadMainWindow } = await import('./window')
 
@@ -800,6 +813,7 @@ describe('isTrusted for the page overlay', () => {
     watch(moved)
     markOverlay(moved as unknown as WebContents)
     expect(isTrusted(eventFrom(moved))).toBe(false)
+    expect(mayUse(eventFrom(moved), 'settings:test-proxy')).toBe(false)
   })
 })
 
@@ -807,6 +821,7 @@ describe('mayUse', () => {
   it("takes every channel from the window's page and only its own from the panel's", () => {
     const contents = new FakeContents()
     expect(mayUse(eventFrom(contents), 'settings:update')).toBe(true)
+    expect(mayUse(eventFrom(contents), 'settings:test-proxy')).toBe(true)
     contents.mainFrame.url = 'http://localhost:5173/tray.html'
     for (const channel of [
       'settings:get',
@@ -823,6 +838,7 @@ describe('mayUse', () => {
     }
     for (const channel of [
       'settings:update',
+      'settings:test-proxy',
       'shell:open-file',
       'editors:open-default',
       'terminal-host:connect',
@@ -844,6 +860,7 @@ describe('mayUse', () => {
     contents.mainFrame.url = 'http://localhost:5173/computer-overlay.html#label'
     for (const channel of [
       'settings:get',
+      'settings:test-proxy',
       'agent-host:connect',
       'tray:open',
       'tray:host-agents',
@@ -864,6 +881,7 @@ describe('mayUse', () => {
     expect(mayUse(eventFrom(contents), 'host-sessions:connect')).toBe(false)
     expect(mayUse(eventFrom(contents), 'hosts:status')).toBe(false)
     expect(mayUse(eventFrom(contents), 'settings:update')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'settings:test-proxy')).toBe(false)
   })
 })
 
@@ -1382,6 +1400,117 @@ describe('openSshConfigFile', () => {
       expect(showItemInFolder).not.toHaveBeenCalled()
     } finally {
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('localized native file dialog filter names and file-access fallback', () => {
+  it('localizes dialog filter names for IPC and theme dialogs in en and zh-CN', async () => {
+    const contents = new FakeContents()
+    windows.set(contents, { isDestroyed: () => false })
+    watch(contents)
+    registerIpcHandlers({
+      settings: { get: () => ({ cloud: { enabled: true } }) },
+      remoteHost: { startFileTransfer: vi.fn(() => true) },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const event = eventFrom(contents)
+    const themeStore = {
+      add: vi.fn(),
+      buildMergedPackage: vi.fn(async () => ({
+        ok: true as const,
+        pkg: { theme: { name: 'Ocean' }, files: [{ path: 'theme.json', data: Buffer.from('{}') }] },
+      })),
+    }
+
+    const extractFilterName = (mock: ReturnType<typeof vi.fn>): string | undefined => {
+      const lastCall = mock.mock.calls.at(-1)
+      const opts = (lastCall?.[1] ?? lastCall?.[0]) as { filters?: { name: string }[] } | undefined
+      return opts?.filters?.[0]?.name
+    }
+
+    try {
+      for (const [lng, expected] of [
+        [
+          'en',
+          {
+            mcpb: 'MCP Bundle',
+            extension: 'Extensions (.zip, .json, .yaml, .mcpb)',
+            publishZip: 'Archive (.zip)',
+            zipArchive: 'ZIP Archive',
+            theme: 'Theme',
+            themePkg: 'Theme Package (.zip)',
+          },
+        ],
+        [
+          'zh-CN',
+          {
+            mcpb: 'MCP 包',
+            extension: '扩展文件（.zip / .json / .yaml / .mcpb）',
+            publishZip: '压缩包（.zip）',
+            zipArchive: 'ZIP 压缩包',
+            theme: '主题',
+            themePkg: '主题包（.zip）',
+          },
+        ],
+      ] as const) {
+        setLocale(lng)
+        showOpenDialogMock.mockClear()
+        showSaveDialogMock.mockClear()
+
+        await ipcHandlers.get('dialog:choose-mcpb-file')!(event)
+        expect(extractFilterName(showOpenDialogMock)).toBe(expected.mcpb)
+
+        await ipcHandlers.get('dialog:choose-extension-file')!(event)
+        expect(extractFilterName(showOpenDialogMock)).toBe(expected.extension)
+
+        await ipcHandlers.get('dialog:choose-publish-zip')!(event)
+        expect(extractFilterName(showOpenDialogMock)).toBe(expected.publishZip)
+
+        await ipcHandlers.get('remote:download-archive')!(event, {
+          hostId: 'h-1',
+          paths: ['/tmp/dir'],
+        })
+        expect(extractFilterName(showSaveDialogMock)).toBe(expected.zipArchive)
+
+        await installThemeFile(themeStore as never, null)
+        expect(extractFilterName(showOpenDialogMock)).toBe(expected.theme)
+
+        await exportThemePackage(themeStore as never, null, {
+          id: 'ocean',
+          format: 'zip',
+          metadata: { name: 'Ocean' },
+        })
+        expect(extractFilterName(showSaveDialogMock)).toBe(expected.themePkg)
+      }
+    } finally {
+      setLocale('en')
+    }
+  })
+
+  it('localizes pickAndCopyFile non-macOS error in en and zh-CN', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      setLocale('en')
+      expect(
+        await pickAndCopyFile({
+          sessionId: 's-1',
+          defaultPath: '/tmp/a.txt',
+          userDataPath: '/tmp',
+        }),
+      ).toEqual({ error: 'Only available on macOS.' })
+
+      setLocale('zh-CN')
+      expect(
+        await pickAndCopyFile({
+          sessionId: 's-1',
+          defaultPath: '/tmp/a.txt',
+          userDataPath: '/tmp',
+        }),
+      ).toEqual({ error: '仅在 macOS 上可用。' })
+    } finally {
+      setLocale('en')
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
     }
   })
 })

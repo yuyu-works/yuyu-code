@@ -846,18 +846,49 @@ extension [ConfigOption] {
   }
 }
 
+/// Whether a slash entry is an exclusive leading command or a stackable skill.
+public enum SlashCommandKind: String, Codable, Hashable, Sendable {
+  case command
+  case skill
+}
+
 public struct SlashCommand: Codable, Hashable, Sendable {
   public var name: String
   public var description: String
   public var inputHint: String?
+  /// Defaults to `.command` when omitted by older hosts or unannotated agents.
+  public var kind: SlashCommandKind?
   /// Set on Kettu's own commands; an agent's carry none. Hosts before them send none.
   public var source: CommandSource?
 
-  public init(name: String, description: String, inputHint: String? = nil, source: CommandSource? = nil) {
+  /// Whether this entry is explicitly marked as a stackable skill.
+  public var isSkill: Bool { kind == .skill }
+
+  public init(
+    name: String,
+    description: String,
+    inputHint: String? = nil,
+    kind: SlashCommandKind? = nil,
+    source: CommandSource? = nil
+  ) {
     self.name = name
     self.description = description
     self.inputHint = inputHint
+    self.kind = kind
     self.source = source
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case name, description, inputHint, kind, source
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    name = try container.decode(String.self, forKey: .name)
+    description = try container.decode(String.self, forKey: .description)
+    inputHint = try container.decodeIfPresent(String.self, forKey: .inputHint)
+    kind = try? container.decodeIfPresent(SlashCommandKind.self, forKey: .kind)
+    source = try container.decodeIfPresent(CommandSource.self, forKey: .source)
   }
 }
 

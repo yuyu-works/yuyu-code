@@ -33,7 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.ListingChange
-import com.anzhiyu.yuyucode.kit.model.ListingVisibility
+import com.anzhiyu.yuyucode.kit.model.PublishVisibility
 import com.anzhiyu.yuyucode.kit.model.LocalSkillPreview
 import com.anzhiyu.yuyucode.kit.model.MarketAccount
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
@@ -74,9 +74,10 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 // （1:1 对照 HostClient+Marketplace.swift / HostClient+Plugins.swift）
 // ============================================================================
 
-/** 旧版本主机不支持插件方法时返回的可操作提示文案。 */
+/** Error metadata returned when an older host does not support plugin RPCs. */
 object PluginsUnavailable {
-    const val MESSAGE = "当前电脑上的鱼鱼 Code 版本不支持插件功能，请先更新主机端鱼鱼 Code 后重试。"
+    const val REASON = HostRpcException.REASON_PLUGINS_UNAVAILABLE
+    const val MESSAGE = "Yuyu Code on this computer does not support plugins yet. Update Yuyu Code on the host and try again."
 }
 
 // ----------------------------------------------------------------------------
@@ -107,7 +108,11 @@ suspend fun HostClient.skillRepository(id: String, refresh: Boolean = false): Ma
 suspend fun HostClient.marketplace(): MarketSettings {
     val settings = channel.request("settings.get") as? JsonObject
     val el = settings?.get("marketplace")
-        ?: throw HostRpcException("internal", "主机 settings.get 缺少 marketplace 字段")
+        ?: throw HostRpcException(
+            "internal",
+            "Host settings.get response is missing marketplace",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(el)
 }
 
@@ -119,7 +124,11 @@ private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSet
         },
     ) as? JsonObject
     val el = answer?.get("marketplace")
-        ?: throw HostRpcException("internal", "主机 settings.update 缺少 marketplace 字段")
+        ?: throw HostRpcException(
+            "internal",
+            "Host settings.update response is missing marketplace",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(el)
 }
 
@@ -374,7 +383,7 @@ suspend fun HostClient.checkFolder(path: String, draftId: String? = null): Publi
 suspend fun HostClient.publishFolder(
     path: String,
     draftId: String? = null,
-    visibility: ListingVisibility? = null,
+    visibility: PublishVisibility? = null,
     notes: String? = null,
     handle: String? = null,
 ): PublishResult = call("market.publishFolder", buildJsonObject {
@@ -407,7 +416,9 @@ private suspend inline fun <reified T> HostClient.pluginCall(
 ): T = try {
     call(method, params)
 } catch (e: HostRpcException) {
-    if (e.code == "unknown_method") throw HostRpcException(e.code, PluginsUnavailable.MESSAGE)
+    if (e.code == "unknown_method") {
+        throw HostRpcException(e.code, PluginsUnavailable.MESSAGE, reason = PluginsUnavailable.REASON)
+    }
     throw e
 }
 
@@ -418,7 +429,9 @@ private suspend fun HostClient.pluginSend(
     try {
         send(method, params)
     } catch (e: HostRpcException) {
-        if (e.code == "unknown_method") throw HostRpcException(e.code, PluginsUnavailable.MESSAGE)
+        if (e.code == "unknown_method") {
+            throw HostRpcException(e.code, PluginsUnavailable.MESSAGE, reason = PluginsUnavailable.REASON)
+        }
         throw e
     }
 }

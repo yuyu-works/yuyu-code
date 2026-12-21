@@ -147,7 +147,11 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  for (const mgr of managers.splice(0)) mgr.shutdown()
+  const created = managers.splice(0)
+  for (const mgr of created) mgr.shutdown()
+  // Drain microtasks from turns resolved at the end of a test before flushing persisted state.
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  for (const mgr of created) await mgr.flush()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -909,8 +913,8 @@ describe('read-only pendingInterSession exposure & live sync (#5015)', () => {
     expect((await first.sessions.open(childId)).session.pendingInterSession).toHaveLength(1)
 
     await first.sessions.close(childId)
-    await first.file.flush()
     first.sessions.shutdown()
+    await first.sessions.flush()
 
     const second = setup(false)
     await second.sessions.load()

@@ -19,6 +19,7 @@ import {
 import type { DeviceEvent } from '@shared/device-host'
 import {
   encodeRemoteDesktopControlMessage,
+  isRemoteDesktopErrorReason,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -820,6 +821,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     settings: {
       get: () => settings.get(),
+      testProxy: () => unsupported('test a desktop proxy'),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
       addAgent: (harnessId, name, folder, options) =>
@@ -1467,6 +1469,7 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
     return {
       code: error.code,
       message: error.message,
+      ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
       ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
       ...(typeof data?.retryAfterMs === 'number' && data.retryAfterMs > 0
@@ -1474,9 +1477,11 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
         : {}),
     }
   }
+  const message = error instanceof Error && error.message ? error.message : ''
   return {
     code: 'unavailable',
-    message: error instanceof Error && error.message ? error.message : 'Remote Desktop failed',
+    message,
+    ...(message === '' ? { errorReason: 'failed' } : {}),
   }
 }
 

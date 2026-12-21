@@ -49,15 +49,67 @@ import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.publishFolder
 import com.anzhiyu.yuyucode.kit.model.ListingVisibility
+import com.anzhiyu.yuyucode.kit.model.MarketAccount
+import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.PluginSource
 import com.anzhiyu.yuyucode.kit.model.PublishPlan
 import com.anzhiyu.yuyucode.kit.model.PublishResult
+import com.anzhiyu.yuyucode.kit.model.PublishVisibility
 
 // ============================================================================
 // MarketPublishWizardSheet: 3-step Publish bottom sheet (1 Choose > 2 Check > 3 Done)
 // ============================================================================
 
 private enum class PublishStep { Choose, Check, Done }
+
+/**
+ * Visibility options offered by the publish-folder wizard, aligned with desktop
+ * `market.publishFolder` (`public` and `private` only; `unlisted` is reserved for
+ * post-publish updates via `market.updateListing`).
+ */
+internal val PUBLISH_FOLDER_VISIBILITY_OPTIONS: List<PublishVisibility> = listOf(
+    PublishVisibility.EVERYONE,
+    PublishVisibility.ONLY_ME,
+)
+
+internal fun publishFolderVisibilityTitle(visibility: PublishVisibility): String = when (visibility) {
+    PublishVisibility.EVERYONE -> YuyuStrings.t("Everyone")
+    PublishVisibility.ONLY_ME -> YuyuStrings.t("Only you")
+}
+
+internal fun publishFolderVisibilitySubtitle(visibility: PublishVisibility): String = when (visibility) {
+    PublishVisibility.EVERYONE -> YuyuStrings.t("Listed in Discover after a quick review")
+    PublishVisibility.ONLY_ME -> YuyuStrings.t("Not listed; syncs to your other computers")
+}
+
+internal fun isFirstPublish(ask: MarketPublishEntry?): Boolean =
+    ask != null && ask.listingId.isNullOrBlank()
+
+internal fun initialPublishFolderVisibility(ask: MarketPublishEntry?): PublishVisibility =
+    PublishVisibility.fromListingVisibility(ask?.visibility)
+
+internal fun shouldShowPublishVisibilityPicker(ask: MarketPublishEntry?): Boolean =
+    isFirstPublish(ask)
+
+/**
+ * Returns the `visibility` param submitted to desktop `market.publishFolder`:
+ * - First publish (`ask.listingId == null`): submits the chosen [PublishVisibility] (`public` / `private`).
+ * - New version (`ask.listingId != null`): omits `visibility` (`null`), matching desktop so existing
+ *   listings (including `unlisted` ones) keep their visibility without failing parameter validation.
+ */
+internal fun publishFolderSubmitVisibility(
+    ask: MarketPublishEntry?,
+    selected: PublishVisibility,
+): PublishVisibility? = if (isFirstPublish(ask)) selected else null
+
+internal fun shouldShowPublishReviewNotice(
+    ask: MarketPublishEntry?,
+    selected: PublishVisibility,
+): Boolean = when {
+    ask == null -> false
+    isFirstPublish(ask) -> selected == PublishVisibility.EVERYONE
+    else -> ask.visibility == ListingVisibility.EVERYONE
+}
 
 private data class LocalPublishCandidate(
     val title: String,
@@ -87,7 +139,7 @@ internal fun MarketPublishWizardSheet(
     // Keep the absolute path paired with its check. ask.folder is display-only.
     var checkedFolder by remember { mutableStateOf<Pair<String, PublishPlan>?>(null) }
     val plan = checkedFolder?.second
-    var visibility by remember { mutableStateOf(ListingVisibility.EVERYONE) }
+    var visibility by remember { mutableStateOf(PublishVisibility.EVERYONE) }
     var notesDraft by remember { mutableStateOf("") }
     var handleDraft by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<PublishResult?>(null) }
@@ -105,7 +157,7 @@ internal fun MarketPublishWizardSheet(
             val checked = host.client.checkFolder(trimmed, draftId)
             checkedFolder = trimmed to checked
             checked.ask?.let { ask ->
-                visibility = ask.visibility
+                visibility = initialPublishFolderVisibility(ask)
                 notesDraft = ask.notes.orEmpty()
             }
             step = PublishStep.Check
@@ -354,23 +406,22 @@ internal fun MarketPublishWizardSheet(
                                 }
                             }
 
-                            // Existing listings keep their visibility when uploading a new version.
-                            if (ask.isNewListing) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MarketSectionHeader(title = YuyuStrings.t("Who can find it"))
-                                MarketGroupedCard {
-                                    MarketRadioRow(
-                                        selected = visibility == ListingVisibility.EVERYONE,
-                                        title = YuyuStrings.t("Everyone"),
-                                        subtitle = YuyuStrings.t("Listed in Discover after a quick review"),
-                                        onClick = { visibility = ListingVisibility.EVERYONE },
-                                    )
-                                    MarketCardDivider()
-                                    MarketRadioRow(
-                                        selected = visibility == ListingVisibility.ONLY_ME,
-                                        title = YuyuStrings.t("Only you"),
-                                        subtitle = YuyuStrings.t("Not listed; syncs to your other computers"),
-                                        onClick = { visibility = ListingVisibility.ONLY_ME },
-                                    )
+                            // Who can find it (RadioButton leading) — first publish only; desktop
+                            // market.publishFolder accepts only public/private.
+                            if (shouldShowPublishVisibilityPicker(ask)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    MarketSectionHeader(title = YuyuStrings.t("Who can find it"))
+                                    MarketGroupedCard {
+                                        PUBLISH_FOLDER_VISIBILITY_OPTIONS.forEachIndexed { idx, option ->
+                                            if (idx > 0) MarketCardDivider()
+                                            MarketRadioRow(
+                                                selected = visibility == option,
+                                                title = publishFolderVisibilityTitle(option),
+                                                subtitle = publishFolderVisibilitySubtitle(option),
+                                                onClick = { visibility = option },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -409,7 +460,7 @@ internal fun MarketPublishWizardSheet(
                             }
                         }
 
-                        if (visibility == ListingVisibility.EVERYONE) {
+                        if (shouldShowPublishReviewNotice(ask, visibility)) {
                             Text(
                                 text = YuyuStrings.t("Usually reviewed within a day. You'll see the result on your page."),
                                 style = YuyuType.facts,
@@ -511,7 +562,7 @@ internal fun MarketPublishWizardSheet(
                                         val publishedRes = host.client.publishFolder(
                                             path = checkedPath,
                                             draftId = draftId,
-                                            visibility = visibility.takeIf { ask?.isNewListing == true },
+                                            visibility = publishFolderSubmitVisibility(currentPlan?.ask, visibility),
                                             notes = notesDraft.trim().ifBlank { null },
                                             handle = handleDraft.trim().takeIf { needsHandle },
                                         )

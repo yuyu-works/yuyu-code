@@ -3717,13 +3717,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fox"
+            "value": "Tangerine"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "狐狸橙"
+            "value": "柑橘橙"
           }
         }
       }
@@ -3826,6 +3826,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "青蓝"
+          }
+        }
+      }
+    },
+    "Opens the picture": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens the picture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开图片"
           }
         }
       }

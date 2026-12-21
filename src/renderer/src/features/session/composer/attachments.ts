@@ -34,10 +34,13 @@ import { hostPlatform } from '@renderer/lib/platform'
 import {
   draftAttachments,
   findAttachmentDraft,
+  nextGeneratedAttachmentNumber,
   patchDraftAttachment,
+  resolveAttachmentName,
   setDraftAttachments,
   useAttachmentsStore,
   type DraftAttachment,
+  type DraftAttachmentError,
 } from '@renderer/stores/attachments'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -49,7 +52,7 @@ import {
   writeDraftAttachments,
   type SavedAttachment,
 } from './drafts'
-import { prepareImage } from './image-work'
+import { PrepareImageError, prepareImage } from './image-work'
 import { contentMentions, restoreDraftMentions, setDraftMentions } from './plugin-mentions'
 
 let nextKey = 1
@@ -82,6 +85,11 @@ export function pastedImages(data: DataTransfer, plainText?: string): File[] {
   return /[\t\n]/.test(text) ? [] : images
 }
 
+function errorOf(error: unknown): DraftAttachmentError {
+  if (error instanceof PrepareImageError) return { code: error.code }
+  return { code: 'raw', message: errorMessage(error) }
+}
+
 /**
  * Adds pasted images to a composer, as "Image 1", "Image 2", in the order pasted, on the host
  * `hostId` names, null being this computer. Returns how many did not fit under the limit.
@@ -90,10 +98,11 @@ export function attachImages(draft: string, files: readonly File[], hostId: stri
   const items = draftAttachments(draft)
   const room = Math.max(0, ATTACHMENT_LIMIT - items.length)
   const taken = files.slice(0, room)
-  let number = nextNumber(items, 'composer:attachments.imageName')
+  let number = nextGeneratedAttachmentNumber(items, 'image')
   const added: DraftAttachment[] = taken.map((file) => ({
     key: `a${nextKey++}`,
-    name: i18n.t('composer:attachments.imageName', { number: number++ }),
+    name: '',
+    generatedName: { kind: 'image', number: number++ },
     kind: 'image',
     status: 'adding',
     attachment: null,
@@ -126,7 +135,7 @@ export async function attachBrowserPage(
   if (!bytes) throw new Error(i18n.t('composer:attachments.screenshotFailed'))
   const name = screenshotName(
     url,
-    draftAttachments(draft).map((item) => item.name),
+    draftAttachments(draft).map((item) => resolveAttachmentName(item)),
   )
   // A File takes bytes on an ArrayBuffer of their own.
   const file = new File([new Uint8Array(bytes)], name, { type: 'image/png' })
@@ -143,22 +152,6 @@ export function screenshotName(url: string | null, taken: readonly string[] = []
   let name = `${base}.png`
   for (let number = 2; taken.includes(name); number++) name = `${base}-${number}.png`
   return name
-}
-
-/** The next number of a numbered name in a draft: one past the highest it holds. */
-function nextNumber(
-  items: readonly DraftAttachment[],
-  key: 'composer:attachments.imageName' | 'composer:attachments.pastedTextName',
-): number {
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const [before = '', after = ''] = i18n.t(key, { number: '\u0000' }).split('\u0000')
-  const pattern = new RegExp(`^${escape(before)}(\\d+)${escape(after)}$`)
-  let highest = 0
-  for (const item of items) {
-    const match = pattern.exec(item.name)
-    if (match) highest = Math.max(highest, Number(match[1]))
-  }
-  return highest + 1
 }
 
 async function addImage(
@@ -178,7 +171,7 @@ async function addImage(
       scaled: image.scaled,
     })
     const attachment = await on(hostId, 'attachments.add', {
-      source: { bytes: image.bytes, mimeType: image.mimeType, name: item.name },
+      source: { bytes: image.bytes, mimeType: image.mimeType, name: resolveAttachmentName(item) },
       thumb: image.thumb,
     })
     // Removed while it was being added: the host's record goes too.
@@ -189,10 +182,10 @@ async function addImage(
     }
     patchDraftAttachment(latestDraft, item.key, { status: 'ready', attachment })
   } catch (error) {
-    console.warn(`Could not attach ${item.name}`, error)
+    console.warn(`Could not attach ${resolveAttachmentName(item)}`, error)
     const latestDraft = resolveAttachmentDraft(draft, item.key)
     if (latestDraft) {
-      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorMessage(error) })
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorOf(error) })
     }
   }
 }
@@ -213,9 +206,11 @@ export function attachPastedText(draft: string, text: string, hostId: string | n
   const bytes = new TextEncoder().encode(text)
   const item: DraftAttachment = {
     key: `a${nextKey++}`,
-    name: i18n.t('composer:attachments.pastedTextName', {
-      number: nextNumber(items, 'composer:attachments.pastedTextName'),
-    }),
+    name: '',
+    generatedName: {
+      kind: 'pastedText',
+      number: nextGeneratedAttachmentNumber(items, 'pastedText'),
+    },
     kind: 'text',
     status: 'adding',
     attachment: null,
@@ -260,7 +255,7 @@ async function addBytes(
 ): Promise<void> {
   try {
     const attachment = await on(hostId, 'attachments.add', {
-      source: { bytes: await bytes, mimeType, name: item.name },
+      source: { bytes: await bytes, mimeType, name: resolveAttachmentName(item) },
       thumb: null,
     })
     // Removed while it was being added: the host's record goes too.
@@ -278,10 +273,10 @@ async function addBytes(
       attachment,
     })
   } catch (error) {
-    console.warn(`Could not attach ${item.name}`, error)
+    console.warn(`Could not attach ${resolveAttachmentName(item)}`, error)
     const latestDraft = resolveAttachmentDraft(draft, item.key)
     if (latestDraft) {
-      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorMessage(error) })
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorOf(error) })
     }
   }
 }
@@ -399,7 +394,7 @@ export async function attachFiles(
       if (latestDraft) {
         patchDraftAttachment(latestDraft, item.key, {
           status: 'failed',
-          error: errorMessage(error),
+          error: errorOf(error),
         })
       }
     }
@@ -411,8 +406,11 @@ export async function attachFiles(
     const grant = granted[i]
     const file = taken[i]!
     if (hostId !== null && grant?.kind === 'folder') {
-      const error = i18n.t('composer:attachments.folderOtherHost')
-      patchDraftAttachment(latestDraft, item.key, { kind: 'folder', status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, {
+        kind: 'folder',
+        status: 'failed',
+        error: { code: 'folderOtherHost' },
+      })
     } else if (grant && hostId === null) {
       void addGranted(latestDraft, item, grant, file)
     } else if (file.type.startsWith('image/')) {
@@ -420,16 +418,21 @@ export async function attachFiles(
       patchDraftAttachment(latestDraft, item.key, { kind: 'image' })
       void addImage(latestDraft, item, file, hostId)
     } else if (hostId !== null && file.size > ATTACHMENT_BYTES) {
-      const error = i18n.t('composer:attachments.tooLargeOtherHost', {
-        limit: `${ATTACHMENT_BYTES / 1024 / 1024} MB`,
+      patchDraftAttachment(latestDraft, item.key, {
+        status: 'failed',
+        error: {
+          code: 'tooLargeOtherHost',
+          limit: `${ATTACHMENT_BYTES / 1024 / 1024} MB`,
+        },
       })
-      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
     } else if (onWeb() || hostId !== null) {
       const type = file.type || 'application/octet-stream'
       void addBytes(latestDraft, item, file.arrayBuffer(), type, hostId)
     } else {
-      const error = i18n.t('composer:attachments.notOnDisk')
-      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, {
+        status: 'failed',
+        error: { code: 'notOnDisk' },
+      })
     }
   })
   return files.length - taken.length
@@ -498,7 +501,7 @@ export function attachHostFiles(
         item: {
           ...item,
           status: 'failed',
-          error: i18n.t('composer:attachments.fileOtherHost'),
+          error: { code: 'fileOtherHost' },
         },
         resolvedPath: null,
       })
@@ -658,28 +661,28 @@ async function addFromHost(
       size: attachment.size,
     })
   } catch (error) {
-    console.warn(`Could not attach ${item.name}`, error)
+    console.warn(`Could not attach ${resolveAttachmentName(item)}`, error)
     const latestDraft = resolveAttachmentDraft(draft, item.key)
     if (attachment && !latestDraft) {
       void requestHost('attachments.remove', { id: attachment.id }).catch(() => {})
     }
     // Its record, when the host made one, goes when the tile is removed.
     if (latestDraft) {
-      let message = errorMessage(error)
+      let draftError = errorOf(error)
       if (
         'filePath' in source &&
         errorCode(error) === 'invalid_params' &&
-        LEGACY_PATH_SOURCE_ERROR.test(message)
+        LEGACY_PATH_SOURCE_ERROR.test(errorMessage(error))
       ) {
         const label = options?.hostName?.trim()
-        message = label
-          ? i18n.t('composer:attachments.remoteFilesUnsupported', { host: label })
-          : i18n.t('composer:attachments.remoteFilesUnsupportedUnnamed')
+        draftError = label
+          ? { code: 'remoteFilesUnsupported', host: label }
+          : { code: 'remoteFilesUnsupported' }
       }
       patchDraftAttachment(latestDraft, item.key, {
         status: 'failed',
         attachment,
-        error: message,
+        error: draftError,
       })
     }
   }
@@ -1302,7 +1305,7 @@ async function checkHeld(hostId: string | null, ids: string[]): Promise<void> {
         status: 'failed',
         attachment: null,
         gone: true,
-        error: i18n.t('composer:attachments.unavailableLong'),
+        error: { code: 'unavailableLong' },
       })
     }
   }
