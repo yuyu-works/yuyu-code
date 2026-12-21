@@ -467,7 +467,8 @@ export struct BotChatPage {
     this.sendError = '';
     const prevDraft = this.firstDraft;
     this.firstDraft = '';
-    const taken: DraftTile[] = this.firstBox !== null ? this.firstBox.take() : [];
+    const box = this.firstBox;
+    const taken: DraftTile[] = box !== null ? box.take() : [];
     const records: AttachmentRecord[] = [];
     for (let i = 0; i < taken.length; i++) {
       if (taken[i].record !== undefined) {
@@ -494,6 +495,7 @@ export struct BotChatPage {
           start,
         );
       this.activeSessionId = res.sessionId;
+      box?.releaseTiles(taken);
       if (this.screenId.length > 0 && res.sessionId !== this.lastTrackedSessionId) {
         this.store.botAppear(this.hostId, this.screenId, bot.id, res.sessionId);
         this.lastTrackedSessionId = res.sessionId;
@@ -501,8 +503,9 @@ export struct BotChatPage {
       void this.store.openSession(`${this.hostId}/${res.sessionId}`);
     } catch (error) {
       this.firstDraft = prevDraft.length > 0 ? prevDraft : text;
-      if (taken.length > 0 && this.firstBox !== null) {
-        this.firstBox.putBack(taken);
+      if (taken.length > 0 && box !== null) {
+        if (this.firstBox === box) box.putBack(taken);
+        else box.releaseTiles(taken);
       }
       this.sendError = (error as Error).message;
     } finally {
@@ -764,6 +767,9 @@ export struct BotChatPage {
             status: this.totalWaitingCount(bot) > 0 ? 'needs_you' : bot.status,
             fallbackName: bot.name,
             ground: this.palette.app,
+            botHostId: this.hostId,
+            botId: bot.id,
+            botUpdatedAt: bot.updatedAt,
             customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
             palette: this.palette,
             isDark: this.isDark,
@@ -875,6 +881,9 @@ export struct BotChatPage {
               status: this.totalWaitingCount(bot) > 0 ? 'needs_you' : bot.status,
               fallbackName: bot.name,
               ground: this.palette.app,
+              botHostId: this.hostId,
+              botId: bot.id,
+              botUpdatedAt: bot.updatedAt,
               customImageUrl: this.store.botAvatars[`${this.hostId}/${bot.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,

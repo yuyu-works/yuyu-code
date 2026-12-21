@@ -1,6 +1,7 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
+import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import {
@@ -1343,6 +1344,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
     ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }
@@ -1363,6 +1365,23 @@ function parseRequest(raw: unknown): BotRequest | null {
     status: o.status as BotRequest['status'],
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,
+    ...(typeof o.error === 'string' &&
+    typeof o.errorCode === 'string' &&
+    ((o.errorCode.startsWith('bot_') && Object.hasOwn(messages, o.errorCode)) ||
+      o.errorCode === 'bot.work.queueExpiredError')
+      ? {
+          errorCode: o.errorCode as BotRequest['errorCode'],
+          ...(o.errorParams && typeof o.errorParams === 'object' && !Array.isArray(o.errorParams)
+            ? {
+                errorParams: Object.fromEntries(
+                  Object.entries(o.errorParams).filter(
+                    ([, v]) => typeof v === 'string' || typeof v === 'number',
+                  ),
+                ),
+              }
+            : {}),
+        }
+      : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,

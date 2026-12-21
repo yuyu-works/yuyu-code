@@ -54,8 +54,10 @@ import type {
   GeoEyeSpec,
   YuyuPathSegment,
 } from '@yuyu/kit';
+import { BOT_AVATAR_REV_KEY, botAvatarImageStore } from '../state/BotAvatarImageStore';
+import type { BotAvatarDisplay } from '../state/BotAvatarImageStore';
 import type { ThemePalette } from '../theme/Palette';
-import { FeltImageCache, FeltImageErrorStage, FeltImagePair } from './BotAvatarFeltCache';
+import { FeltImageCache, FeltImageErrorStage, FeltImagePair, shouldPaintFigureLayers } from './BotAvatarFeltCache';
 
 export const BOT_AVATAR_ACTIVE_TAB_KEY = 'yuyu_bot_avatar_active_tab';
 
@@ -1199,11 +1201,13 @@ export struct BotFigureCanvas {
         });
       }
     }
+    const canPaintFigure = figure !== null && shouldPaintFigureLayers(figure.felt, felt !== undefined);
+    const drawnFigure = canPaintFigure ? figure : null;
     const paint = library === null ? null : new FigurePaint(library, this.paletteKey, this.mutedInkColor, felt);
-    if (this.bodyReady) this.paintLayers(this.bodyCtx, paint, figure, animal, true);
+    if (this.bodyReady) this.paintLayers(this.bodyCtx, paint, drawnFigure, animal, true);
     // A palette change cannot add marks or layers to a character that has none.
-    if (this.besideReady && (!paletteOnly || this.marksShown() || (figure !== null && figure.beside.length > 0))) {
-      this.paintLayers(this.besideCtx, paint, figure, animal, false);
+    if (this.besideReady && (!paletteOnly || this.marksShown() || (drawnFigure !== null && drawnFigure.beside.length > 0))) {
+      this.paintLayers(this.besideCtx, paint, drawnFigure, animal, false);
     }
   }
 
@@ -1260,12 +1264,16 @@ export struct BotFigureCanvas {
 
 @Component
 export struct BotAvatarView {
+  @StorageProp(BOT_AVATAR_REV_KEY) private botAvatarRev: number = 0;
   @Prop avatar: BotAvatar;
   @Prop avatarSize: number = 44;
   @Prop status: BotStatus | '' = '';
   @Prop fallbackName: string = '';
   @Prop ground: string = '#FFFFFF';
   @Prop showReadyDot: boolean = false;
+  @Prop botHostId: string = '';
+  @Prop botId: string = '';
+  @Prop botUpdatedAt: number = 0;
   @Prop customImageUrl: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
@@ -1337,6 +1345,32 @@ export struct BotAvatarView {
     return this.avatar.kind === 'preset';
   }
 
+  private resolvedCustomDisplay(): BotAvatarDisplay<image.PixelMap> {
+    if (this.botAvatarRev < 0) {
+      const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
+      return fb;
+    }
+    if (this.botHostId.trim().length > 0 && this.botId.trim().length > 0) {
+      return botAvatarImageStore.resolve(this.botHostId, this.botId, this.avatar.file ?? '', this.botUpdatedAt);
+    }
+    if (this.customImageUrl.trim().length > 0) {
+      return botAvatarImageStore.resolveInlineDataUrl(this.customImageUrl);
+    }
+    const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
+    return fb;
+  }
+
+  private readyCustomImage(): image.PixelMap | undefined {
+    if (this.avatar.kind !== 'image') return undefined;
+    const display = this.resolvedCustomDisplay();
+    return display.kind === 'ready' ? display.image : undefined;
+  }
+
+  private showCustomFallback(): boolean {
+    if (this.avatar.kind !== 'image') return false;
+    return this.resolvedCustomDisplay().kind === 'fallback';
+  }
+
   private usesCornerMark(): boolean {
     return this.isPreset() && !this.quiet && this.avatarSize >= 28;
   }
@@ -1364,24 +1398,33 @@ export struct BotAvatarView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (this.avatar.kind === 'image' && this.customImageUrl.length > 0) {
-          Image(this.customImageUrl)
-            .width(this.avatarSize)
-            .height(this.avatarSize)
-            .objectFit(ImageFit.Cover)
-            .scale({
-              x: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
-              y: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
-            })
-            .offset({
-              x: (this.avatar.crop?.x ?? 0) * this.avatarSize,
-              y: (this.avatar.crop?.y ?? 0) * this.avatarSize,
-            });
-        } else if (this.avatar.kind === 'monogram' || this.avatar.kind === 'image') {
+        if (this.avatar.kind === 'image') {
+          if (this.readyCustomImage() !== undefined) {
+            Image(this.readyCustomImage()!)
+              .syncLoad(true)
+              .width(this.avatarSize)
+              .height(this.avatarSize)
+              .objectFit(ImageFit.Cover)
+              .scale({
+                x: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
+                y: Math.max(1.0, Math.min(4.0, this.avatar.crop?.scale ?? 1.0)),
+              })
+              .offset({
+                x: (this.avatar.crop?.x ?? 0) * this.avatarSize,
+                y: (this.avatar.crop?.y ?? 0) * this.avatarSize,
+              });
+          } else if (this.showCustomFallback()) {
+            Text(this.initials())
+              .fontSize(this.avatarSize * (this.initials().length > 1 ? 0.36 : 0.44))
+              .fontWeight(FontWeight.Bold)
+              .fontColor(botAvatarTileFg('slate', this.isDark))
+              .maxLines(1);
+          }
+        } else if (this.avatar.kind === 'monogram') {
           Text(this.initials())
             .fontSize(this.avatarSize * (this.initials().length > 1 ? 0.36 : 0.44))
             .fontWeight(FontWeight.Bold)
-            .fontColor(botAvatarTileFg(this.avatar.kind === 'image' ? 'slate' : this.paletteKey(), this.isDark))
+            .fontColor(botAvatarTileFg(this.paletteKey(), this.isDark))
             .maxLines(1);
         } else {
           BotFigureCanvas({

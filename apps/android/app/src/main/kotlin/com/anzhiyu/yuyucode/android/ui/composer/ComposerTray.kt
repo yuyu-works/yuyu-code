@@ -139,7 +139,10 @@ import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
+import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
+import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
 import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
@@ -498,6 +501,30 @@ fun ComposerTray(
     }
 
     var previewingPaste by remember { mutableStateOf<PastedText?>(null) }
+    var previewingImages by remember(sessionState.ref.sessionId) {
+        mutableStateOf<ComposerViewerState?>(null)
+    }
+
+    LaunchedEffect(
+        sessionState.attachments,
+        sessionState.uploadingAttachments,
+        sessionState.attachmentPreviewUris,
+        previewingImages,
+    ) {
+        val open = previewingImages ?: return@LaunchedEffect
+        val next = reconcileComposerViewerState(
+            current = open,
+            attachments = sessionState.attachments,
+            uploading = sessionState.uploadingAttachments,
+            localPreviewUris = sessionState.attachmentPreviewUris,
+            resolveCompletedAttachment = { localId ->
+                sessionModel.completedAttachmentForUpload(localId)
+            },
+        )
+        if (next != open) {
+            previewingImages = next
+        }
+    }
 
     // 弹窗与菜单开关状态
     var showModelPicker by remember { mutableStateOf(false) }
@@ -536,13 +563,9 @@ fun ComposerTray(
     fun uploadPickedUris(uris: List<Uri>, mode: AttachmentPickMode) {
         if (uris.isEmpty()) return
         val appContext = context.applicationContext
-        val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
-            suspend {
-                withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
-            }
-        }
-        sessionModel.attachBatch(
-            loads = loads,
+        val requests = buildPickedUriUploadRequests(appContext, uris, mode)
+        sessionModel.attachPicked(
+            requests = requests,
             onAdded = { haptics.contextClick() },
         )
     }
@@ -555,16 +578,8 @@ fun ComposerTray(
     val cameraPicker = rememberCameraAttachmentPicker(
         onPhotoCaptured = { uri, cleanup ->
             val appContext = context.applicationContext
-            sessionModel.attachBatch(
-                loads = listOf(
-                    suspend {
-                        try {
-                            withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, AttachmentPickMode.IMAGE) }
-                        } finally {
-                            cleanup()
-                        }
-                    },
-                ),
+            sessionModel.attachPicked(
+                requests = listOf(buildCameraUploadRequest(appContext, uri, cleanup)),
                 onAdded = { haptics.contextClick() },
             )
         },
@@ -1252,6 +1267,25 @@ fun ComposerTray(
                 errors = sessionState.attachmentErrors,
                 onRemoveAttachment = { sessionModel.removeAttachment(it) },
                 onDismissErrors = { sessionModel.dismissAttachmentErrors() },
+                uploadingAttachments = sessionState.uploadingAttachments,
+                localPreviewUris = sessionState.attachmentPreviewUris,
+                onOpenImage = { selection ->
+                    val appContext = context.applicationContext
+                    previewingImages = buildComposerViewerState(
+                        selection = selection,
+                        readUriBytes = { uri -> withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) } },
+                        readAttachmentBytes = { att ->
+                            loadHostComposerAttachmentBytes(
+                                host = host,
+                                attachment = att,
+                                sessionId = sessionState.ref.sessionId,
+                            )
+                        },
+                        resolveCompletedAttachment = { localId ->
+                            sessionModel.completedAttachmentForUpload(localId)
+                        },
+                    )
+                },
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
@@ -1778,6 +1812,23 @@ fun ComposerTray(
                 previewingPaste = null
             },
             onDismiss = { previewingPaste = null },
+        )
+    }
+
+    previewingImages?.let { viewer ->
+        ImageViewerDialog(
+            images = viewer.images,
+            startIndex = viewer.startIndex,
+            title = YuyuStrings.t("Image"),
+            onShare = { bytes, mimeType ->
+                scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onCurrentImageChange = { imageId ->
+                if (imageId != null && previewingImages?.activeImageId != imageId) {
+                    previewingImages = previewingImages?.copy(activeImageId = imageId)
+                }
+            },
+            onDismiss = { previewingImages = null },
         )
     }
 }
