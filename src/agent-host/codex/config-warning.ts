@@ -326,5 +326,6 @@ export function buildCodexConfigWarningNotice(
     titleTemplate: { key: 'codex.notice.configWarning' },
     description,
     configWarning: detail,
+    noticeCopy: { kind: 'codex_config_warning' },
   }
 }

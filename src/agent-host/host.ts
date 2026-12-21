@@ -336,6 +336,7 @@ import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
 import { CommandsService } from './commands/service'
 import { RolesService } from './roles/service'
+import type { PluginAppVersion } from './plugins/manifest'
 import { PluginsService } from './plugins/service'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
@@ -405,6 +406,8 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
+import { ProfileRequests } from './plugin-runtime/profile-requests'
+import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
@@ -1091,6 +1094,7 @@ export class AgentHost {
   /** The Kettu Marketplace's listings and the downloads of their files. */
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
+  private readonly pluginVersion: PluginAppVersion
   private readonly plugins: PluginsService
   /** Kettu's own slash commands: the plugins' and the user's own. */
   private readonly commands: CommandsService
@@ -1211,6 +1215,7 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  readonly profileRequests = new ProfileRequests((message) => this.options.send(message))
   readonly mediaParser = new MediaParser((message) => this.options.send(message))
   /** Private host adapter for trusted page actions. No general-purpose port or script method. */
   readonly pluginMedia = new PluginMedia({
@@ -1256,10 +1261,16 @@ export class AgentHost {
     send: (ports, event) => this.hub.send(ports, event),
   })
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
+      profiles: {
+        available: () => this.options.isDesktopApp === true,
+        platform: (id) =>
+          this.pluginScripts.syncing ? undefined : this.plugins.profilePlatform(id),
+        request: (id, query) => this.profileRequests.request(id, query),
+      },
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
       sessions: {
@@ -2495,12 +2506,16 @@ export class AgentHost {
       changed: () => options.send({ type: 'host:plugin-themes' }),
       log: (level, message) => writeLog(level, 'plugins', message),
     })
+    this.pluginVersion = {
+      kettu: KETTU_VERSION,
+      app: options.appVersion,
+      profiles: options.isDesktopApp === true,
+    }
     this.plugins = new PluginsService({
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      // yuyu: plugins name Kettu's versions, and may name ours beside them
-      appVersion: { kettu: KETTU_VERSION, app: options.appVersion },
+      appVersion: this.pluginVersion,
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -4413,10 +4428,10 @@ export class AgentHost {
           }
           return out
         },
-        clear: async (pluginId, fields) => {
+        clear: async (pluginId, fields, source) => {
           for (const field of fields) {
             if (field.type !== 'secret' || !this.pluginSecrets[pluginId]?.[field.key]) continue
-            await this.askPluginSecret(pluginId, field.key, null)
+            await this.askPluginSecret(pluginId, field.key, null, source)
           }
         },
       },
@@ -5038,6 +5053,7 @@ export class AgentHost {
     void host.marketSkills.sync()
     host.plugins.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
+    host.pushProfileOwners()
     await host.pluginScripts.sync(host.plugins.scripts())
     host.enabledPluginIds = new Set(
       Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
@@ -6642,11 +6658,12 @@ export class AgentHost {
     const plugins: CatalogPlugin[] = []
     for (const plugin of await this.plugins.list()) {
       const { contents } = plugin
-      if (contents.settings.length === 0) continue
+      const visible = toolSettings(contents.settings, contents.platform)
+      if (visible.length === 0) continue
       plugins.push({
         id: plugin.id,
         title: pluginText(contents.titles, contents.title, this.settings.locale),
-        settings: contents.settings.map((setting) => ({
+        settings: visible.map((setting) => ({
           key: setting.key,
           type: setting.type,
           title: setting.title,
@@ -6654,7 +6671,7 @@ export class AgentHost {
           ...(setting.options ? { options: setting.options } : {}),
         })),
       })
-      for (const setting of contents.settings) {
+      for (const setting of visible) {
         const row = `${plugin.id}:${setting.key}`
         // A secret only as whether it is set.
         if (setting.type === 'secret') {
@@ -7813,11 +7830,19 @@ export class AgentHost {
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }
 
+  // Publish revocations before registering replacement scripts. These control messages
+  // and subsequent script requests share the same ordered parent channel.
+  private pushProfileOwners(): void {
+    if (this.options.isDesktopApp)
+      this.options.send({ type: 'host:profile-owners', owners: this.plugins.profileOwners() })
+  }
+
   /**
    * Syncs plugin scripts first, then broadcasts `plugins.changed` and notifies live MCP sessions
    * when plugin tools changed so clients never hit an unload/register race window.
    */
   private syncPluginsChanged(): void {
+    this.pushProfileOwners()
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
@@ -7865,7 +7890,7 @@ export class AgentHost {
     const before = this.pluginSecrets[pluginId]?.[key] ?? null
     this.pendingPluginSecrets.set(pluginId, (this.pendingPluginSecrets.get(pluginId) ?? 0) + 1)
     try {
-      await this.askPluginSecret(pluginId, key, value)
+      await this.askPluginSecret(pluginId, key, value, 'user')
     } finally {
       const left = (this.pendingPluginSecrets.get(pluginId) ?? 1) - 1
       if (left <= 0) this.pendingPluginSecrets.delete(pluginId)
@@ -7935,7 +7960,7 @@ export class AgentHost {
         ),
       )
     if (this.pluginSecrets[pluginId] === undefined) return
-    this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
+    this.askPluginSecret(pluginId, null, null, 'cleanup').catch((error: unknown) =>
       writeLog(
         'warn',
         'plugins',
@@ -7948,11 +7973,12 @@ export class AgentHost {
     pluginId: string,
     key: string | null,
     value: string | null,
+    source: 'user' | 'cleanup',
   ): Promise<void> {
     const callId = this.nextPluginSecretCall++
     const error = await new Promise<string | null>((resolve) => {
       this.pluginSecretCalls.set(callId, resolve)
-      this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value })
+      this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value, source })
     })
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
   }
@@ -10213,10 +10239,11 @@ export class AgentHost {
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
       'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, KETTU_VERSION)
+        const { result } = await inspectGithubRepo(url, this.pluginVersion)
         return result
       },
-      'market.inspectLocal': ({ path: targetPath }) => inspectLocalPath(targetPath, KETTU_VERSION), // yuyu: plugins name Kettu's versions
+      'market.inspectLocal': ({ path: targetPath }) =>
+        inspectLocalPath(targetPath, this.pluginVersion),
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.themeCall({
@@ -11007,6 +11034,10 @@ export class AgentHost {
       'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.unqueue(sessionId, itemId, holdForUndo === true)
+      },
+      'sessions.moveQueued': ({ sessionId, itemId, beforeItemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.moveQueued(sessionId, itemId, beforeItemId)
       },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)

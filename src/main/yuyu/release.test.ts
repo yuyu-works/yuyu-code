@@ -18,6 +18,11 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { KETTU_KEYS } from '../../../tools/yuyu/kettu-keys.mjs'
+import {
+  checkMarketKey,
+  MARKET_KEY_FILE,
+  MARKET_KEY_MODULE,
+} from '../../../tools/yuyu/market-key.mjs'
 import { checkAssets, checkRelease, draftRelease } from '../../../tools/yuyu/release-draft.mjs'
 import {
   artifactName,
@@ -216,6 +221,91 @@ describe('the update key', () => {
   })
 })
 
+describe('the Marketplace plugin public key release guard', () => {
+  const makeCheckout = (
+    keyJson: unknown,
+    moduleSource = readFileSync(path.join(ROOT, MARKET_KEY_MODULE), 'utf8'),
+  ): string => {
+    const dir = tempDir()
+    const keyFile = path.join(dir, MARKET_KEY_FILE)
+    const modFile = path.join(dir, MARKET_KEY_MODULE)
+    const fixtureFile = path.join(dir, 'src/agent-host/plugins/fixtures/plugin-review-v1.json')
+    mkdirSync(path.dirname(keyFile), { recursive: true })
+    mkdirSync(path.dirname(fixtureFile), { recursive: true })
+    writeFileSync(keyFile, JSON.stringify(keyJson))
+    writeFileSync(modFile, moduleSource)
+    writeFileSync(
+      fixtureFile,
+      readFileSync(path.join(ROOT, 'src/agent-host/plugins/fixtures/plugin-review-v1.json')),
+    )
+    return dir
+  }
+
+  it('refuses an unkeyed release by default and requires explicit opt-in for legacy builds', () => {
+    const dir = makeCheckout({ publicKey: null })
+    expect(() => checkMarketKey({ root: dir })).toThrow(/no Marketplace plugin public key pinned/i)
+    expect(checkMarketKey({ root: dir, allowLegacyUnkeyed: true })).toBeNull()
+  })
+
+  it('accepts a valid Ed25519 public key and rejects malformed, fixture, Kettu, or disconnected keys', () => {
+    const { marketKey } = throwawayKeys()
+    const validDir = makeCheckout({ publicKey: marketKey })
+    expect(checkMarketKey({ root: validDir })).toBe(marketKey)
+
+    const fixture = JSON.parse(
+      readFileSync(
+        path.join(ROOT, 'src/agent-host/plugins/fixtures/plugin-review-v1.json'),
+        'utf8',
+      ),
+    ) as { publicKey: string }
+    const fixtureDir = makeCheckout({ publicKey: fixture.publicKey })
+    expect(() => checkMarketKey({ root: fixtureDir, allowLegacyUnkeyed: true })).toThrow(
+      /test fixture public key/i,
+    )
+
+    const kettuDir = makeCheckout({ publicKey: KETTU_KEYS[0]! })
+    expect(() => checkMarketKey({ root: kettuDir, allowLegacyUnkeyed: true })).toThrow(
+      /Kettu's public keys/i,
+    )
+
+    const badDir = makeCheckout({ publicKey: 'not-a-key' })
+    expect(() => checkMarketKey({ root: badDir, allowLegacyUnkeyed: true })).toThrow(
+      /32-byte standard Base64/i,
+    )
+
+    const unhookedDir = makeCheckout(
+      { publicKey: marketKey },
+      'export const MARKET_PUBLIC_KEY = undefined\n',
+    )
+    expect(() => checkMarketKey({ root: unhookedDir, allowLegacyUnkeyed: true })).toThrow(
+      /must load MARKET_PUBLIC_KEY/i,
+    )
+  })
+
+  it('enforces the Marketplace key guard by default in release and sign-release workflows', () => {
+    const releaseText = readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8')
+    const releaseWorkflow = parse(releaseText) as {
+      on: { workflow_dispatch: { inputs: Record<string, { default?: unknown }> } }
+      jobs: { version: { steps: { name?: string; run?: string }[] } }
+    }
+    expect(releaseWorkflow.on.workflow_dispatch.inputs.allow_legacy_unkeyed_market?.default).toBe(
+      false,
+    )
+    const checkStep = releaseWorkflow.jobs.version.steps.find(
+      (step) => step.name === 'Check the Marketplace plugin key',
+    )
+    expect(checkStep?.run).toContain('node tools/yuyu/market-key.mjs')
+
+    const signText = readFileSync(path.join(ROOT, '.github/workflows/sign-release.yml'), 'utf8')
+    const signWorkflow = parse(signText) as {
+      on: { workflow_dispatch: { inputs: Record<string, { default?: unknown }> } }
+    }
+    expect(signWorkflow.on.workflow_dispatch.inputs.allow_legacy_unkeyed_market?.default).toBe(
+      false,
+    )
+  })
+})
+
 describe('what holds the update key', () => {
   it('loads nothing but Node.js and files of this repository', () => {
     const seen = new Set<string>()
@@ -232,6 +322,7 @@ describe('what holds the update key', () => {
     for (const name of ['yuyu/release-sign', 'yuyu/release-draft', 'workflow/sign-update-files'])
       visit(path.join(ROOT, `tools/${name}.mjs`))
     expect([...seen].map((file) => path.basename(file))).toContain('node-key.mjs')
+    expect([...seen].map((file) => path.basename(file))).toContain('market-key.mjs')
   })
 
   it('writes an update file that reads back, and refuses fields it does not know', () => {

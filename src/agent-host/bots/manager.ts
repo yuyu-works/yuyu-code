@@ -20,6 +20,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
+import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { keepOwnAgent, keepOwnAvatar } from '@shared/left-out-values'
 import type {
   HostSyncBotPersonaItem,
@@ -748,6 +749,7 @@ export interface BotSessionBridge {
       title: string
       description?: string
       cause?: 'reports_paused'
+      noticeCopy?: ThreadNoticeCopy
     },
   ): void | Promise<void>
   /** Adds Kettu's line for something the user did to the Bot, such as pausing it, to a chat. */
@@ -19083,6 +19085,11 @@ export class BotManager {
               count: bot.limits.maxUnattendedRounds,
             }),
             cause: 'reports_paused',
+            noticeCopy: {
+              kind: 'reports_paused',
+              scope: 'bot',
+              count: bot.limits.maxUnattendedRounds,
+            },
           })
         } catch (error: unknown) {
           this.deps.log(

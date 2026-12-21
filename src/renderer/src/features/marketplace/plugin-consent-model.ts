@@ -1,4 +1,5 @@
 import {
+  describePermission,
   isPluginPermission,
   networkDomain,
   YUYU_PLUGIN_NAMESPACE,
@@ -22,9 +23,21 @@ export function pluginSourceLabel(source: PluginSource): string {
 }
 
 /** Describe the full request, including optional access that has not been granted. */
-export function pluginAccess({ platform, permissions, tools }: Review) {
+export function pluginAccess(
+  { platform, permissions, tools }: Review,
+  promptPermissions?: string[],
+) {
   const required = [...new Set([...permissions, ...(platform?.permissions ?? [])])]
   const optional = platform?.optionalPermissions ?? []
+  const deferred: string[] = []
+  const unavailable: string[] = []
+  for (const name of optional) {
+    const supported = promptPermissions
+      ? promptPermissions.includes(name)
+      : isPluginPermission(name)
+    if (supported && describePermission(name)) deferred.push(name)
+    else unavailable.push(name)
+  }
   const requested = [...new Set([...required, ...optional])]
   const domains = requested.flatMap((name) => networkDomain(name) ?? [])
   const custom = requested.includes('network.custom')
@@ -44,8 +57,8 @@ export function pluginAccess({ platform, permissions, tools }: Review) {
       : 'noHistory'
   return {
     required,
-    deferred: optional.filter(isPluginPermission),
-    unavailable: optional.filter((name) => !isPluginPermission(name)),
+    deferred,
+    unavailable,
     tools: [...tools, ...(platform?.tools ?? [])],
     domains,
     custom,

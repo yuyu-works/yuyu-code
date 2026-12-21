@@ -63,6 +63,8 @@ import type {
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { formatReportSubmitError } from '../yuyu/YuyuReportText';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings, grantLevelTitle } from '../theme/BotV2Strings';
@@ -123,6 +125,7 @@ export struct RequestDock {
   onReplyInstead: () => void = () => {};
   onAnswered: () => void = () => {};
   onOpenDecisionCompare: (entry: DecisionEntry, selectedOptionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
     this.syncActiveRequestState();
@@ -811,7 +814,7 @@ export struct RequestDock {
       }
       this.onAnswered();
     } catch (err) {
-      this.dockError = (err as Error).message;
+      this.dockError = formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed);
     } finally {
       this.busy = false;
     }
@@ -1070,6 +1073,7 @@ export struct RequestDock {
             palette: this.palette,
             language: this.lang,
             textSizeIndex: this.textSizeIndex,
+            onOpenArtifactLink: this.onOpenArtifactLink,
           });
         }
         .width('100%')

@@ -72,6 +72,7 @@ import {
   signingConfig,
   takeApp,
 } from './mac-sign.mjs'
+import { checkMarketKey } from './market-key.mjs'
 import { INSTALL_NODE, scriptKey, signSums } from './node-key.mjs'
 import { checkAssets, checkRelease, draftRelease, findRelease } from './release-draft.mjs'
 import { checkNotes } from './release-notes.mjs'
@@ -600,16 +601,20 @@ export async function checkSigned({ run: id, folder }, outside) {
 
 /**
  * Everything up to the draft Release.
- * @param {{ run: string, folder: string, pem: string, notes: string, identity: Identity, nodePem?: string }} request
+ * @param {{ run: string, folder: string, pem: string, notes: string, identity: Identity, nodePem?: string, allowLegacyUnkeyedMarket?: boolean }} request
  * @param {Outside} outside
  */
-export async function makeRelease({ run: id, folder, pem, notes, identity, nodePem }, outside) {
+export async function makeRelease(
+  { run: id, folder, pem, notes, identity, nodePem, allowLegacyUnkeyedMarket },
+  outside,
+) {
   // What would fail at the end fails here, before anything is downloaded or signed.
   if (nodePem) {
     signSums(Buffer.from('rehearsal'), nodePem)
   } else if (scriptKey(await readFile(INSTALL_NODE, 'utf8'))) {
     throw new Error('services/relay/install-node.sh checks a signature: give its key, --node-key')
   }
+  checkMarketKey({ root: ROOT, allowLegacyUnkeyed: Boolean(allowLegacyUnkeyedMarket) })
   const publicKey = checkKeys(pem, await readJson(KEYS))
   if (!notes.trim()) throw new Error('the release needs its notes')
   const changes = ['status', '--porcelain']
@@ -806,7 +811,12 @@ async function appleIdentity() {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { key: { type: 'string' }, notes: { type: 'string' }, 'node-key': { type: 'string' } },
+    options: {
+      key: { type: 'string' },
+      notes: { type: 'string' },
+      'node-key': { type: 'string' },
+      'allow-legacy-unkeyed-market': { type: 'boolean', default: false },
+    },
   })
   if (positionals.length === 3 && /^\d+$/.test(positionals[1])) {
     const request = { run: positionals[1], folder: path.resolve(positionals[2]) }
@@ -827,7 +837,18 @@ async function main() {
   const pem = await readFile(path.resolve(values.key), 'utf8')
   const nodeKey = values['node-key']
   const nodePem = nodeKey ? await readFile(path.resolve(nodeKey), 'utf8') : undefined
-  await makeRelease({ run: first, folder, pem, notes, identity, nodePem }, outsideWorld())
+  await makeRelease(
+    {
+      run: first,
+      folder,
+      pem,
+      notes,
+      identity,
+      nodePem,
+      allowLegacyUnkeyedMarket: values['allow-legacy-unkeyed-market'],
+    },
+    outsideWorld(),
+  )
 }
 
 // Before Node.js 22.18 and 24.2, the entry point is identified by its real path.

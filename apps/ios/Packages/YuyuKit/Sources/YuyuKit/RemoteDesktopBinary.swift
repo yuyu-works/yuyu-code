@@ -745,10 +745,20 @@ public final class RemoteDesktopBinarySession: Sendable {
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil
   ) -> RemoteDesktopBinarySession {
+    open(via: remote, params: params, approvalTimeout: RDViewerBinding.approvalTimeout, approveNode: approveNode)
+  }
+
+  static func open(
+    via remote: RemoteChannel,
+    params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
+    approvalTimeout: Duration,
+    approveNode: (@Sendable (RDNode) async -> Bool)? = nil
+  ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(viewerId: generateViewerId())
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      await session.runDial(remote: remote, params: params, approveNode: approveNode)
+      await session.runDial(
+        remote: remote, params: params, approvalTimeout: approvalTimeout, approveNode: approveNode)
     }
     session.registerTask(task)
     return session
@@ -805,7 +815,9 @@ public final class RemoteDesktopBinarySession: Sendable {
   // MARK: - Internal lifecycle
 
   private func runDial(
-    remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams, approveNode: (@Sendable (RDNode) async -> Bool)?
+    remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams,
+    approvalTimeout: Duration = RDViewerBinding.approvalTimeout,
+    approveNode: (@Sendable (RDNode) async -> Bool)?
   ) async {
     let ctx = await remote.dataLaneContext()
     guard !isClosed else { return }
@@ -855,6 +867,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         do {
           let (dedicated, name) = try await ClientDataLane.dialViewer(
             via: remote, context: ctx, viewerId: viewerId, original: error, approve: approveNode,
+            approvalTimeout: approvalTimeout,
             onAttempt: { [weak self] in
               self?.state.withLock { if $0.dialStages.last != .dialingRelay { $0.dialStages.append(.dialingRelay) } }
               self?.emit(.phase(.connecting, routeKind: nil))

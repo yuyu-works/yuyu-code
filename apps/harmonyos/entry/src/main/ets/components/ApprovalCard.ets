@@ -53,6 +53,7 @@ export struct ApprovalCard {
   @State fullDiffOpen: boolean = false;
   @State expandedSettled: boolean = false;
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   private kindIcon(): string {
     switch (this.request.toolKind) {
@@ -297,6 +298,7 @@ export struct ApprovalCard {
                 palette: this.palette,
                 language: this.strings.language,
                 textSizeIndex: this.textSizeIndex,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
           }

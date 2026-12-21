@@ -1,4 +1,15 @@
+import type { ProfileChange, ProfilePrompt, ProfileView } from './plugin-profiles'
 import type { AccountStatus } from './account'
+import type {
+  InstancesSnapshot,
+  InviteClaimResult,
+  InviteDeclineResult,
+  InvitePreviewResult,
+  ServerProbeResult,
+  SwitchInstanceResult,
+  TrustServerInput,
+  TrustServerResult,
+} from './instances'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
 import type {
@@ -298,6 +309,8 @@ export type AppCommand =
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
   | { kind: 'open-artifacts' }
+  | { kind: 'open-team-server-add'; initialUrl?: string }
+  | { kind: 'open-team-invite'; initialLink?: string }
   | { kind: 'open-marketplace' }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
@@ -412,6 +425,12 @@ export type ProxyTestResult =
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
+  'plugin-profiles:acknowledge': { args: [requestId: string, opened: boolean]; result: void }
+  'plugin-profiles:read': { args: [pluginId: string]; result: ProfileView }
+  'plugin-profiles:save': {
+    args: [pluginId: string, version: string, change: ProfileChange]
+    result: ProfileView
+  }
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
@@ -672,6 +691,21 @@ export interface IpcInvokeContract {
   'account:sign-in': { args: []; result: AccountStatus }
   'account:cancel-sign-in': { args: []; result: AccountStatus }
   'account:sign-out': { args: []; result: AccountStatus }
+  'instances:snapshot': { args: []; result: InstancesSnapshot }
+  'instances:probe': { args: [rawInput: string]; result: ServerProbeResult }
+  'instances:trust-and-add': { args: [input: TrustServerInput]; result: TrustServerResult }
+  'instances:switch': { args: [targetId: string]; result: SwitchInstanceResult }
+  'instances:remove': {
+    args: [instanceId: string]
+    result: { ok: boolean; snapshot: InstancesSnapshot }
+  }
+  'instances:sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
+  'instances:cancel-sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
+  'instances:sign-out': { args: [instanceId: string]; result: InstancesSnapshot }
+  'instances:check-session': { args: [instanceId: string]; result: InstancesSnapshot }
+  'instances:invite-preview': { args: [rawLink: string]; result: InvitePreviewResult }
+  'instances:invite-claim': { args: [rawLink: string]; result: InviteClaimResult }
+  'instances:invite-decline': { args: [rawLink: string]; result: InviteDeclineResult }
   'sharing:status': { args: []; result: SharingStatus }
   'sharing:refresh': { args: []; result: SharingStatus }
   // `accountId`: the account the user chose, or null to use the one the token reaches.
@@ -1132,6 +1166,7 @@ export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['
 
 /** Events main sends to the renderer, keyed by channel name. */
 export interface IpcEventContract {
+  'plugin-profiles:manage': ProfilePrompt
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
@@ -1213,6 +1248,8 @@ export interface IpcEventContract {
   'shortcuts:global-status-changed': ToggleWindowShortcutStatus
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
+  /** Server instances, per-instance account sessions, or effective policy changed. */
+  'instances:changed': InstancesSnapshot
 }
 
 export type IpcEventChannel = keyof IpcEventContract
@@ -1296,6 +1333,11 @@ export interface PreloadEventContract {
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
 export interface YuyuApi {
+  pluginProfiles: {
+    read(pluginId: string): Promise<ProfileView>
+    save(pluginId: string, version: string, change: ProfileChange): Promise<ProfileView>
+    onManage(listener: (event: ProfilePrompt) => boolean): () => void
+  }
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */
@@ -2127,4 +2169,20 @@ export interface YuyuApi {
   }
   /** Local Remote Desktop host controls and permission probes (`sh.kettu.remote-desktop`). */
   remoteDesktop: RemoteDesktopApi
+  /** Server instances, certificate trust verification, per-instance OIDC, and team invitations. */
+  instances?: {
+    snapshot(): Promise<InstancesSnapshot>
+    probe(rawInput: string): Promise<ServerProbeResult>
+    trustAndAdd(input: TrustServerInput): Promise<TrustServerResult>
+    switchInstance(targetId: string): Promise<SwitchInstanceResult>
+    removeInstance(instanceId: string): Promise<{ ok: boolean; snapshot: InstancesSnapshot }>
+    signIn(instanceId: string): Promise<InstancesSnapshot>
+    cancelSignIn(instanceId: string): Promise<InstancesSnapshot>
+    signOut(instanceId: string): Promise<InstancesSnapshot>
+    checkSession(instanceId: string): Promise<InstancesSnapshot>
+    previewInvite(rawLink: string): Promise<InvitePreviewResult>
+    claimInvite(rawLink: string): Promise<InviteClaimResult>
+    declineInvite(rawLink: string): Promise<InviteDeclineResult>
+    onChanged(listener: (snapshot: InstancesSnapshot) => void): () => void
+  }
 }

@@ -8,6 +8,7 @@
 // - Recovers cleanly to the built-in Kettu palette with a visible notice if a chosen theme breaks.
 
 import { UIContext } from '@kit.ArkUI';
+import { i18n } from '@kit.LocalizationKit';
 import type {
   FailedPluginTheme,
   FailedThemeEntry,
@@ -51,9 +52,15 @@ import {
   APPEARANCE_KEY_THEME_OPTIONS,
   APPEARANCE_KEY_THEME_OVERRIDES,
   APPEARANCE_KEY_THEME_SOURCE_HOST,
+  loadAppearancePrefs,
   loadStoredStringPref,
   writeAppearancePref,
 } from './AppearancePrefs';
+import {
+  appStoreFallbackError,
+  builtinThemeDisplayName,
+  effectiveAppLanguageTag,
+} from './LanguagePreferenceSync';
 import { themeCacheStore } from './ThemeCacheStore';
 import {
   addCustomThemeJson,
@@ -109,6 +116,7 @@ export class ThemeStore {
   optionValuesByTheme: Record<string, ThemeOptionValues> = {};
 
   private initialized: boolean = false;
+  private language: string = 'en';
   private revision: number = 0;
   private assetsRevision: number = 0;
   private assetSyncSeq: number = 0;
@@ -125,6 +133,7 @@ export class ThemeStore {
     }
     if (this.initialized) return;
     this.initialized = true;
+    this.language = this.resolveCurrentLanguage();
 
     const savedFont = loadStoredStringPref(APPEARANCE_KEY_READING_FONT, 'system');
     setActiveReadingFont(normalizeReadingFontChoice(savedFont));
@@ -440,10 +449,33 @@ export class ThemeStore {
     }
   }
 
+  /** Updates localized built-in theme display name when the active app language changes. */
+  refreshLanguage(language: string): void {
+    const next = effectiveAppLanguageTag(language, language);
+    this.language = next;
+    if (this.activeInstalledTheme() === null) {
+      const displayName = builtinThemeDisplayName(next);
+      if (this.selectedName !== displayName) {
+        this.selectedName = displayName;
+        this.publishState();
+      }
+    }
+  }
+
+  private resolveCurrentLanguage(): string {
+    let sysLang = 'en';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'en';
+    }
+    return effectiveAppLanguageTag(loadAppearancePrefs().language, sysLang);
+  }
+
   resetToDefault(): void {
     this.initialize();
     this.selectedId = KETTU_THEME_BUILTIN_ID;
-    this.selectedName = 'Yuyu Code';
+    this.selectedName = builtinThemeDisplayName(this.language);
     this.activeSnapshot = null;
     this.brokenActiveTheme = null;
     this.pinnedMode = null;
@@ -466,7 +498,7 @@ export class ThemeStore {
     this.initialize();
     const host = this.pickConnectedHost(store, hostId.length > 0 ? hostId : this.sourceHostId);
     if (host === undefined) {
-      return { ok: false, status: 'failed', error: 'No connected computer.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('no_connected_computer', this.language) };
     }
     const res = await installMarketplaceTheme(this.makeRpc(store, host.id), listingId, update, use);
     if (res.ok && res.status === 'installed') {
@@ -489,14 +521,14 @@ export class ThemeStore {
     this.initialize();
     const trimmed = jsonText.trim();
     if (trimmed.length === 0) {
-      return { ok: false, status: 'failed', error: 'Theme JSON is empty.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('theme_json_empty', this.language) };
     }
     if (trimmed.length > KETTU_THEME_MAX_BYTES) {
-      return { ok: false, status: 'failed', error: 'Theme JSON exceeds the 256 KB limit.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('theme_json_too_large', this.language) };
     }
     const host = this.pickConnectedHost(store, hostId ?? this.sourceHostId);
     if (host === undefined) {
-      return { ok: false, status: 'failed', error: 'No connected computer.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('no_connected_computer', this.language) };
     }
     const cleanFile = fileName.trim().length > 0 ? fileName.trim() : 'theme.json';
     const res = await addCustomThemeJson(this.makeRpc(store, host.id), cleanFile, trimmed);
@@ -519,15 +551,15 @@ export class ThemeStore {
   ): Promise<ThemeInstallResponse> {
     this.initialize();
     if (zipBase64.length === 0) {
-      return { ok: false, status: 'failed', error: 'Theme zip archive is empty.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('theme_zip_empty', this.language) };
     }
     const estimated = Math.floor((zipBase64.length * 3) / 4);
     if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
-      return { ok: false, status: 'failed', error: 'Theme zip exceeds the 25 MB limit.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('theme_zip_too_large', this.language) };
     }
     const host = this.pickConnectedHost(store, hostId ?? this.sourceHostId);
     if (host === undefined) {
-      return { ok: false, status: 'failed', error: 'No connected computer.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('no_connected_computer', this.language) };
     }
     const cleanFile = fileName.trim().length > 0 ? fileName.trim() : 'theme.zip';
     const res = await addCustomThemeZip(this.makeRpc(store, host.id), cleanFile, zipBase64);
@@ -550,7 +582,7 @@ export class ThemeStore {
     this.initialize();
     const host = this.pickConnectedHost(store, hostId ?? this.sourceHostId);
     if (host === undefined) {
-      return { ok: false, status: 'failed', error: 'No connected computer.' };
+      return { ok: false, status: 'failed', error: appStoreFallbackError('no_connected_computer', this.language) };
     }
     const res = await replaceConflictTheme(this.makeRpc(store, host.id), token);
     if (res.ok) {
@@ -652,7 +684,7 @@ export class ThemeStore {
   private applyCurrentSelection(): void {
     const active = this.activeInstalledTheme();
     if (active === null) {
-      this.selectedName = 'Yuyu Code';
+      this.selectedName = builtinThemeDisplayName(this.language);
       this.pinnedMode = null;
       this.cachedAssets = {};
       clearPaletteThemeOverrides();

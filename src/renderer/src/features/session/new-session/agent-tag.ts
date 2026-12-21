@@ -125,15 +125,14 @@ export function agentTag(
   },
 ): AgentTag | null {
   const { now, view, model, officialDisabled = false, hasBoundProvider = false } = options
-  const t = i18n.t.bind(i18n)
   const need = agentNeed(status)
   // An outdated program is told to update before its version is called unsupported.
   const warning = need === 'update' ? null : status.versionWarning
   if (warning) {
     return tag(
-      t('session:newSession.picker.tag.unsupported'),
+      i18n.t('session:newSession.picker.tag.unsupported'),
       'attention',
-      t(
+      i18n.t(
         warning.broken || !warning.supported
           ? 'session:newSession.picker.versionBroken'
           : 'session:newSession.picker.versionUnsupported',
@@ -144,44 +143,47 @@ export function agentTag(
   if (need === 'update') {
     const task = status.task?.kind === 'update' ? status.task : null
     if (task?.state === 'running')
-      return tag(t('session:newSession.picker.tag.updating'), 'muted', null)
+      return tag(i18n.t('session:newSession.picker.tag.updating'), 'muted', null)
     const failed = task?.state === 'failed' && task.error ? task.error : null
     return tag(
-      t('session:newSession.picker.tag.update'),
+      i18n.t('session:newSession.picker.tag.update'),
       failed ? 'danger' : 'attention',
-      failed ?? t('session:newSession.picker.needsUpdate', { problem: t('agents:problem.tooOld') }),
+      failed ??
+        i18n.t('session:newSession.picker.needsUpdate', {
+          problem: i18n.t('agents:problem.tooOld'),
+        }),
     )
   }
   if (need === 'blocked') {
     const problem = harnessProblem(status)
     return tag(
-      t('session:newSession.picker.tag.fix'),
+      i18n.t('session:newSession.picker.tag.fix'),
       'danger',
-      t('session:newSession.picker.needsFix', { problem: problem?.text ?? '' }),
+      i18n.t('session:newSession.picker.needsFix', { problem: problem?.text ?? '' }),
     )
   }
   if (need === 'failed') {
     return tag(
-      t('session:newSession.picker.tag.failed'),
+      i18n.t('session:newSession.picker.tag.failed'),
       'danger',
-      t('session:newSession.picker.failed'),
+      i18n.t('session:newSession.picker.failed'),
     )
   }
   if (need === 'installing')
-    return tag(t('session:newSession.picker.tag.installing'), 'muted', null)
+    return tag(i18n.t('session:newSession.picker.tag.installing'), 'muted', null)
   if (need === 'setup') {
     return tag(
-      t('session:newSession.picker.tag.setsUp'),
+      i18n.t('session:newSession.picker.tag.setsUp'),
       'muted',
-      t('session:newSession.agentMenu.setsUp'),
+      i18n.t('session:newSession.agentMenu.setsUp'),
     )
   }
   if (officialDisabled) {
     if (!hasBoundProvider) {
       return tag(
-        t('session:newSession.picker.tag.noModelSources'),
+        i18n.t('session:newSession.picker.tag.noModelSources'),
         'attention',
-        t('session:newSession.picker.noModelSources'),
+        i18n.t('session:newSession.picker.noModelSources'),
       )
     }
     return null
@@ -190,13 +192,13 @@ export function agentTag(
     if (hasBoundProvider) return null
     const modelProviders = usesModelProviders(status)
     return tag(
-      t(
+      i18n.t(
         modelProviders
           ? 'session:newSession.picker.tag.addProvider'
           : 'session:newSession.picker.tag.signIn',
       ),
       'attention',
-      t(
+      i18n.t(
         modelProviders
           ? 'session:newSession.picker.noProvider'
           : 'session:newSession.picker.signedOut',
@@ -205,9 +207,9 @@ export function agentTag(
   }
   if (balanceUsedUp(status, model)) {
     return tag(
-      t('session:newSession.picker.tag.noBalance'),
+      i18n.t('session:newSession.picker.tag.noBalance'),
       'danger',
-      t('session:newSession.picker.balanceUsedUp'),
+      i18n.t('session:newSession.picker.balanceUsedUp'),
     )
   }
   const held = holdingLimit(limitsOf(status, options.limits, model), model, now)
@@ -217,11 +219,11 @@ export function agentTag(
   const scope = limitShortScope(limit)
   const phrase = limitPhrase(limit)
   if (held.reached && limit.extraUsage) {
-    const label = t('session:newSession.picker.tag.extraUsage')
+    const label = i18n.t('session:newSession.picker.tag.extraUsage')
     return {
       text: label,
       tone: 'attention',
-      title: t('session:newSession.picker.limitExtraUsage', { limit: phrase }),
+      title: i18n.t('session:newSession.picker.limitExtraUsage', { limit: phrase }),
       scope: null,
       compact: label,
     }
@@ -231,32 +233,32 @@ export function agentTag(
     const time = at === null ? null : resetDay(at, now)
     const text =
       time === null
-        ? t('session:newSession.picker.tag.usedUp', { window })
-        : t('session:newSession.picker.tag.resets', { window, time })
+        ? i18n.t('session:newSession.picker.tag.usedUp', { window })
+        : i18n.t('session:newSession.picker.tag.resets', { window, time })
     return {
       text,
       tone: 'danger',
       title:
         at === null
-          ? t('session:newSession.picker.limitUsedUp', { limit: phrase })
-          : t('session:newSession.picker.limitReachedResets', {
+          ? i18n.t('session:newSession.picker.limitUsedUp', { limit: phrase })
+          : i18n.t('session:newSession.picker.limitReachedResets', {
               limit: phrase,
               time: resetTime(at, now),
             }),
       scope: splitScope(text, window, scope),
-      compact: t('session:newSession.picker.tag.compactUsedUp'),
+      compact: i18n.t('session:newSession.picker.tag.compactUsedUp'),
     }
   }
   const percent = limitPercent(limit, view)
   const key = view === 'left' ? 'left' : 'used'
   const compactKey = view === 'left' ? 'compactLeft' : 'compactUsed'
-  const text = t(`session:newSession.picker.tag.${key}`, { window, percent })
+  const text = i18n.t(`session:newSession.picker.tag.${key}`, { window, percent })
   return {
     text,
     tone: 'attention',
-    title: t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
+    title: i18n.t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
     scope: splitScope(text, window, scope),
-    compact: t(`session:newSession.picker.tag.${compactKey}`, { percent }),
+    compact: i18n.t(`session:newSession.picker.tag.${compactKey}`, { percent }),
   }
 }
 
