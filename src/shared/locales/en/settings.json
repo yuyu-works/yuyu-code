@@ -4158,7 +4158,7 @@
     "noMatches": "No matching harnesses",
     "keywords": "install update program binary cli node npm",
     "about": {
-      "trae": "ByteDance’s official coding CLI under the Doubao brand."
+      "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
     },
     "methods": {
       "archive": "Download",

@@ -4106,7 +4106,7 @@
     "noMatches": "没有匹配的 Harness",
     "keywords": "安装 更新 程序 可执行文件 cli node npm",
     "about": {
-      "trae": "字节跳动官方的编程命令行，豆包旗下。"
+      "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
     },
     "methods": {
       "archive": "下载",

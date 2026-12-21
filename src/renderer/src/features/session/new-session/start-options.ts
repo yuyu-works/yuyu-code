@@ -19,6 +19,7 @@ import { harnessReason, programHere, sharedReason } from '@renderer/features/age
 import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agents/readiness'
 import {
   modelLists,
+  modelSearchAliases,
   moreInOrder,
   resolveProviderModelName,
   type KeptModels,
@@ -661,8 +662,9 @@ export function menuGroups(
         if (byName) return true
         const decoded = decodeProviderModelChoice(c.value)
         const searchableId = decoded ? decoded.modelId : c.value
+        const aliases = modelSearchAliases(c.modelId ?? searchableId)
         return contains(
-          `${c.name} ${searchableId} ${c.modelId ?? ''} ${c.description ?? ''} ${c.group ?? ''}`,
+          `${c.name} ${searchableId} ${c.modelId ?? ''} ${c.description ?? ''} ${c.group ?? ''} ${aliases}`,
           q,
         )
       })

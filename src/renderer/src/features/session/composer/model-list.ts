@@ -1,3 +1,4 @@
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { ConfigOption } from '@shared/thread'
 import { splitName } from './levels'
 
@@ -376,12 +377,19 @@ export function moreInOrder(more: readonly ModelRead[]): ModelRead[] {
   return familyGroups(more).flatMap((group) => group.items.flatMap((row) => row.models))
 }
 
+/** Extra search aliases for models whose IDs omit a commonly searched brand name. */
+export function modelSearchAliases(modelId: string): string {
+  const id = modelId.toLowerCase()
+  return id.includes('doubao') || id.startsWith('ark-code') ? '豆包 doubao' : ''
+}
+
 /** What a search of the models looks in: the provider, the name and the id. */
 export function modelHaystack(read: ModelRead): string {
   const { choice } = read
+  const decoded = decodeProviderModelChoice(choice.value)
+  const aliases = modelSearchAliases(choice.modelId ?? decoded?.modelId ?? choice.value)
   const parts = [read.provider, choice.name, choice.value, choice.modelId ?? '']
-  const id = (choice.modelId ?? choice.value).toLowerCase()
-  if (id.includes('doubao') || id.startsWith('ark-code')) parts.push('豆包 doubao')
+  if (aliases) parts.push(aliases)
   return parts.join(' ')
 }
 
