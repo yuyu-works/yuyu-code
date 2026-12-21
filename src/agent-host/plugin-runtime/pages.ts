@@ -18,7 +18,7 @@ import {
   type PluginPageReply,
 } from '@shared/plugin-pages'
 import { PluginCallError, PluginRequestError, type PluginHookReply } from '@shared/plugin-host'
-import { PLUGIN_VIEW_ID } from '@shared/plugin-views'
+import { PLUGIN_VIEW_ID, type PluginViewError } from '@shared/plugin-views'
 import {
   PageDataError,
   parsePageActionResult,
@@ -70,6 +70,13 @@ type Asked = { ok: true; reply: PluginHookReply } | { ok: false; error: PluginPa
 
 function gone(): { ok: false; error: PluginPageError } {
   return { ok: false, error: { code: 'gone' } }
+}
+
+function pageError(error: PluginViewError): PluginPageError {
+  return {
+    code: error.code === 'request_failed' ? 'failed' : error.code,
+    ...(error.detail === undefined ? {} : { detail: error.detail }),
+  }
 }
 
 export class PluginPages {
@@ -162,7 +169,7 @@ export class PluginPages {
     if (!asked.ok) return { ...reply, result: asked }
     const answer = asked.reply.answers.find((item) => item !== null && item !== undefined)
     if (answer === undefined)
-      return { ...reply, result: { ok: false, error: silence(asked.reply, NO_PAGE) } }
+      return { ...reply, result: { ok: false, error: pageError(silence(asked.reply, NO_PAGE)) } }
     try {
       const { data, schema } = parsePageData(answer)
       entry.drawn = { revision, schema }
@@ -225,7 +232,7 @@ export class PluginPages {
     if (this.instances.get(entry.instance) !== entry) return { result: gone() }
     if (!asked.ok) return { result: asked }
     if (asked.reply.answers.length === 0 && asked.reply.errors.length > 0)
-      return { result: { ok: false, error: silence(asked.reply, NO_ACTION) } }
+      return { result: { ok: false, error: pageError(silence(asked.reply, NO_ACTION)) } }
     try {
       const pages = new Set(this.deps.pages(entry.pluginId)?.pages.map((page) => page.id) ?? [])
       const answer = asked.reply.answers.find((item) => item !== null && item !== undefined)
@@ -338,7 +345,7 @@ export class PluginPages {
         return { ok: true, reply: await client.hookReply(pluginId, event, payload, deadline) }
       }
     } catch (error) {
-      const out = failure(error)
+      const out = pageError(failure(error))
       this.deps.log('warn', `${pluginId} did not answer ${event} for ${trigger}: ${out.code}`)
       return { ok: false, error: out }
     }

@@ -1248,7 +1248,7 @@ export class AgentHost {
     send: (ports, event) => this.hub.send(ports, event),
   })
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
@@ -1432,7 +1432,7 @@ export class AgentHost {
       })[kind],
   })
   /** The pages of plugins that this host's windows hold open, each bound to its window. */
-  private readonly pluginPages = new PluginPages({
+  private readonly pluginPages: PluginPages = new PluginPages({
     client: this.readyPluginHost,
     pages: (pluginId) => this.plugins.pages(pluginId),
     locale: () => this.settings.locale,
