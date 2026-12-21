@@ -309,6 +309,21 @@ import Testing
     #expect(try look(#"{"kind":"monogram","text":"PR","palette":"indigo"}"#) == (.geo, .none))
   }
 
+  private struct StringCatalog: Decodable {
+    struct Entry: Decodable {
+      struct Localization: Decodable {
+        struct Unit: Decodable { let value: String }
+        let stringUnit: Unit?
+      }
+      let localizations: [String: Localization]?
+    }
+    let strings: [String: Entry]
+
+    func value(for key: String, lang: String) -> String? {
+      strings[key]?.localizations?[lang]?.stringUnit?.value
+    }
+  }
+
   @Test func avatarPickerLabelsMatchDesktopCatalogInBothLanguages() throws {
     // Packages/YuyuKit/Tests/YuyuKitTests/BotTypesTests.swift -> apps/ios and repo root.
     let iosRoot = URL(fileURLWithPath: #filePath)
@@ -319,16 +334,6 @@ import Testing
       .deletingLastPathComponent()
     let repoRoot = iosRoot.deletingLastPathComponent().deletingLastPathComponent()
 
-    struct StringCatalog: Decodable {
-      struct Entry: Decodable {
-        struct Localization: Decodable {
-          struct Unit: Decodable { let value: String }
-          let stringUnit: Unit
-        }
-        let localizations: [String: Localization]
-      }
-      let strings: [String: Entry]
-    }
     struct BotsLocale: Decodable {
       struct Avatar: Decodable {
         let paletteLabel: String
@@ -369,7 +374,7 @@ import Testing
     ).avatar
 
     func value(_ key: String, lang: String) throws -> String {
-      try #require(catalog.strings[key]?.localizations[lang]?.stringUnit.value, "Missing \(lang) label for \(key)")
+      try #require(catalog.value(for: key, lang: lang), "Missing \(lang) label for \(key)")
     }
 
     #expect(try value(BotAvatarPalette.groupLabelKey, lang: "en") == enBots.paletteLabel)
@@ -410,6 +415,45 @@ import Testing
       #expect(try value(preset.labelKey(in: .blob), lang: "en") == enYuyu.plush[preset.rawValue])
       #expect(try value(preset.labelKey(in: .blob), lang: "zh-Hans") == zhYuyu.plush[preset.rawValue])
     }
+  }
+
+  @Test func stringCatalogDecodesEntriesWithVariationsOrWithoutLocalizations() throws {
+    let json = #"""
+      {
+        "sourceLanguage": "en",
+        "strings": {
+          "bot.avatar.palettes.fox": {
+            "extractionState": "manual",
+            "localizations": {
+              "en": { "stringUnit": { "state": "translated", "value": "Fox" } },
+              "zh-Hans": { "stringUnit": { "state": "translated", "value": "狐狸橙" } }
+            }
+          },
+          "untranslated.key": {
+            "extractionState": "manual"
+          },
+          "plural.chats": {
+            "extractionState": "manual",
+            "localizations": {
+              "en": {
+                "variations": {
+                  "plural": {
+                    "one": { "stringUnit": { "state": "translated", "value": "%lld chat" } },
+                    "other": { "stringUnit": { "state": "translated", "value": "%lld chats" } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "version": "1.0"
+      }
+      """#
+    let catalog = try JSONDecoder().decode(StringCatalog.self, from: Data(json.utf8))
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "en") == "Fox")
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "zh-Hans") == "狐狸橙")
+    #expect(catalog.value(for: "untranslated.key", lang: "en") == nil)
+    #expect(catalog.value(for: "plural.chats", lang: "en") == nil)
   }
 
   @Test func requestSourceBadgeFallsBackToChannelTitle() {
