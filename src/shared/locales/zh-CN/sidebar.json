@@ -165,7 +165,7 @@
       "archive": "归档项目…",
       "remove": "移除项目…"
     },
-    "archivedFinished": "已归档 {{count}} 个已完成会话",
+    "archivedFinished_other": "已归档 {{count}} 个已完成会话",
     "archivedFinishedUndo": "撤销",
     "edit": {
       "title": "编辑项目",
