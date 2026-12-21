@@ -139,7 +139,44 @@ export interface SwitchAgentStageExecution {
   agentId: string;
 }
 
-export type SwitchAgentExecution = SwitchAgentRetryExecution | SwitchAgentStageExecution;
+export interface SwitchAgentBlockedExecution {
+  kind: 'blocked_legacy_paused_queue';
+  agentId: string;
+}
+
+export type SwitchAgentExecution =
+  | SwitchAgentRetryExecution
+  | SwitchAgentStageExecution
+  | SwitchAgentBlockedExecution;
+
+export interface ResolvePlainRetryExecutionInput {
+  queuePaused?: boolean;
+  queuedCount: number;
+  hostVersion?: string;
+}
+
+export interface PlainRetryExecution {
+  kind: 'retry' | 'blocked_legacy_paused_queue';
+}
+
+export interface ResolveBackupRetryExecutionInput {
+  backup: BotWorkBackup | null;
+  language: string;
+  queuePaused?: boolean;
+  queuedCount: number;
+  hostVersion?: string;
+}
+
+export interface BackupRetryRunExecution {
+  kind: 'retry';
+  target: RetrySwitchAgentParams;
+}
+
+export interface BackupRetryBlockedExecution {
+  kind: 'blocked_legacy_paused_queue';
+}
+
+export type BackupRetryExecution = BackupRetryRunExecution | BackupRetryBlockedExecution;
 
 export interface ResolveSwitchAgentExecutionInput {
   source: 'notice_card' | 'limit_card' | 'startup_card';
@@ -153,6 +190,74 @@ export interface ResolveSwitchAgentExecutionInput {
   activeAgentId?: string;
   heldOutside?: boolean;
   online: boolean;
+  queuePaused?: boolean;
+  queuedCount?: number;
+  hostVersion?: string;
+}
+
+/** First desktop/host release guaranteed to keep paused user queues intact across `sessions.retry`. */
+export const MIN_HOST_VERSION_PAUSED_QUEUE_RETRY: string = '0.2.5';
+
+/**
+ * Returns true only when the host version is confirmed to preserve paused queues on `sessions.retry`
+ * (v0.2.5+, which introduced `resumeBackgroundQueue`). Older releases (e.g. v0.2.0-v0.2.4),
+ * pre-0.2.5 prereleases, unversioned dev builds (0.0.0), or missing versions return false.
+ */
+export function hostPreservesPausedQueueOnRetry(hostVersion: string | undefined): boolean {
+  const trimmed = (hostVersion ?? '').trim().replace(/^[vV]/, '');
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const prerelease = match[4];
+  if (major > 0) return true;
+  if (minor > 2) return true;
+  if (minor === 2 && patch > 5) return true;
+  return minor === 2 && patch === 5 && prerelease === undefined;
+}
+
+/** True when the thread has queued messages waiting in a paused queue. */
+export function hasPausedQueuedMessages(queuePaused: boolean | undefined, queuedCount: number): boolean {
+  return queuePaused === true && queuedCount > 0;
+}
+
+/**
+ * True when sending `sessions.retry` right now would risk an older or unconfirmed host clearing
+ * `queuePaused` and auto-dispatching queued messages without the user tapping Resume.
+ */
+export function isRetryBlockedByLegacyPausedQueue(
+  queuePaused: boolean | undefined,
+  queuedCount: number,
+  hostVersion: string | undefined,
+): boolean {
+  return hasPausedQueuedMessages(queuePaused, queuedCount) &&
+    !hostPreservesPausedQueueOnRetry(hostVersion);
+}
+
+/** Resolves plain Retry (from NoticeCard or session menu), blocking only when an older host would drain a paused queue. */
+export function resolvePlainRetryExecution(input: ResolvePlainRetryExecutionInput): PlainRetryExecution {
+  if (isRetryBlockedByLegacyPausedQueue(input.queuePaused, input.queuedCount, input.hostVersion)) {
+    return { kind: 'blocked_legacy_paused_queue' };
+  }
+  return { kind: 'retry' };
+}
+
+/** Resolves quick Retry-with-backup, blocking only when an older host would drain a paused queue. */
+export function resolveBackupRetryExecution(
+  input: ResolveBackupRetryExecutionInput,
+): BackupRetryExecution | null {
+  if (input.backup === null) return null;
+  if (isRetryBlockedByLegacyPausedQueue(input.queuePaused, input.queuedCount, input.hostVersion)) {
+    return { kind: 'blocked_legacy_paused_queue' };
+  }
+  const target: RetrySwitchAgentParams = {
+    agentId: input.backup.agentId,
+    options: input.backup.options,
+    provider: null,
+  };
+  if (input.language.length > 0) target.language = input.language;
+  return { kind: 'retry', target };
 }
 
 const QUOTA_REACHED_RE =
@@ -693,20 +798,22 @@ export function resolveSwitchAgentExecution(
     }
   }
   if (chosen === undefined) return null;
-  if (input.source === 'notice_card' || input.source === 'startup_card') {
-    return { kind: 'retry', target: chosen.retryParams };
-  }
-  const canRetryNow = hasRetryableFailureForSwitch(
-    input.entries,
-    input.hasOlder,
-    input.status,
-    input.origin,
-    input.summary,
-    input.activeAgentId,
-    input.heldOutside === true,
-    input.online,
-  );
-  if (canRetryNow) {
+  const wouldRetry = input.source === 'notice_card' ||
+    input.source === 'startup_card' ||
+    hasRetryableFailureForSwitch(
+      input.entries,
+      input.hasOlder,
+      input.status,
+      input.origin,
+      input.summary,
+      input.activeAgentId,
+      input.heldOutside === true,
+      input.online,
+    );
+  if (wouldRetry) {
+    if (isRetryBlockedByLegacyPausedQueue(input.queuePaused, input.queuedCount ?? 0, input.hostVersion)) {
+      return { kind: 'blocked_legacy_paused_queue', agentId: chosen.agentId };
+    }
     return { kind: 'retry', target: chosen.retryParams };
   }
   return { kind: 'stage', agentId: chosen.agentId };

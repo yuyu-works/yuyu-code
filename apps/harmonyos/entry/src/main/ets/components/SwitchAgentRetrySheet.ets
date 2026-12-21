@@ -6,6 +6,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import {
+  switchAgentLegacyQueueFootText,
   switchAgentNextMessageFootText,
   switchAgentNoAlternativeText,
   switchAgentRetryFootText,
@@ -20,6 +21,7 @@ export struct SwitchAgentRetrySheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @Prop targets: SwitchAgentTarget[] = [];
   @Prop retriesImmediately: boolean = true;
+  @Prop blockedByLegacyPausedQueue: boolean = false;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -128,11 +130,13 @@ export struct SwitchAgentRetrySheet {
         .height(0.5)
         .backgroundColor(this.palette.line);
 
-      Text(this.retriesImmediately
-        ? switchAgentRetryFootText(this.lang)
-        : switchAgentNextMessageFootText(this.lang))
+      Text(this.blockedByLegacyPausedQueue
+        ? switchAgentLegacyQueueFootText(this.lang)
+        : (this.retriesImmediately
+          ? switchAgentRetryFootText(this.lang)
+          : switchAgentNextMessageFootText(this.lang)))
         .fontSize(scaledFont(12.5, this.textSizeIndex))
-        .fontColor(this.palette.ink3)
+        .fontColor(this.blockedByLegacyPausedQueue ? this.palette.warning : this.palette.ink3)
         .padding({ left: 18, right: 18, top: 10, bottom: 14 + this.bottomInset })
         .width('100%');
     }

@@ -4,15 +4,21 @@ import {
   canRetrySession,
   ConversationRows,
   formatNoticeCopyText,
+  hasPausedQueuedMessages,
+  hostPreservesPausedQueueOnRetry,
   isQuotaTurnLimit,
+  isRetryBlockedByLegacyPausedQueue,
   isShortRateLimitFailure,
   isTransientRateLimitText,
   isWorktreeGone,
   isWorktreeUnreadable,
+  MIN_HOST_VERSION_PAUSED_QUEUE_RETRY,
   NOTICE_CAUSES,
+  resolveBackupRetryExecution,
   resolveBotWorkFailure,
   resolveNoticeCardActionsMap,
   resolveNoticePresentation,
+  resolvePlainRetryExecution,
   resolveSwitchAgentExecution,
   resolveSwitchAgentTargets,
   resolveWorktreeGoneBarState,
@@ -25,9 +31,11 @@ import {
 } from '../main/ets/state/SessionLimitRecovery.ts';
 import { UsageLimitsFeed } from '../main/ets/state/UsageLimitsFeed.ts';
 import {
+  legacyPausedQueueRetryBlockedText,
   noticeContinuePromptText,
   noticeRetryWithBackupText,
   rateLimitWindowNameText,
+  switchAgentLegacyQueueFootText,
   worktreeGoneCannotContinueText,
   worktreeGoneCanRetryText,
 } from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
@@ -209,6 +217,9 @@ test('#399: quota pool exhaustion without live reading or reset time shows quota
     activeAgentId: 'antigravity',
     heldOutside: thread.heldOutside === true,
     online: true,
+    queuePaused: thread.queuePaused,
+    queuedCount: thread.queuedMessages.length,
+    hostVersion: '0.2.5',
   });
   assert.equal(execution?.kind, 'retry');
   const retryReq = wire.retrySession(summary.id, execution.target);
@@ -347,6 +358,9 @@ test('#399: account or model failure notice offers Switch agent on the marked no
     activeAgentId: 'antigravity',
     heldOutside: false,
     online: true,
+    queuePaused: thread.queuePaused,
+    queuedCount: thread.queuedMessages.length,
+    hostVersion: '0.2.5',
   });
   assert.equal(execution?.kind, 'retry');
   const req = wire.retrySession(summary.id, execution.target);
@@ -1319,4 +1333,322 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
     ),
     null,
   );
+});
+
+test('#399: older or unconfirmed hosts with a paused non-empty queue block immediate retries across all entry points while 0.2.5+ preserves the queue and empty queues stay unchanged', () => {
+  // Version gate checks: only confirmed v0.2.5+ stable (or > 0.2.5) guarantees paused queue preservation.
+  assert.equal(MIN_HOST_VERSION_PAUSED_QUEUE_RETRY, '0.2.5');
+  for (const legacyVer of [undefined, '', '   ', 'dev', '0.0.0', '0.0.0-test', '0.1.85', '0.2.0', 'v0.2.0', '0.2.4', '0.2.5-beta.1']) {
+    assert.equal(hostPreservesPausedQueueOnRetry(legacyVer), false, `expected unsupported: ${String(legacyVer)}`);
+  }
+  for (const modernVer of ['0.2.5', 'v0.2.5', '0.2.5+build.1', '0.2.6', '0.2.6-rc.1', '0.3.0', '1.0.0', '1.0.0-test']) {
+    assert.equal(hostPreservesPausedQueueOnRetry(modernVer), true, `expected supported: ${modernVer}`);
+  }
+  assert.equal(hasPausedQueuedMessages(true, 1), true);
+  assert.equal(hasPausedQueuedMessages(true, 0), false);
+  assert.equal(hasPausedQueuedMessages(false, 2), false);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '0.2.0'), true);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 1, '0.2.5'), false);
+  assert.equal(isRetryBlockedByLegacyPausedQueue(true, 0, '0.2.0'), false);
+
+  function runQuotaHostScenario({ hostVersion, queuePaused, queueItems, preservesPausedQueueOnRetry }) {
+    const wire = makeWire();
+    const agentsUpdate = listAgentsFromWire(wire, [
+      { id: 'antigravity', name: 'Antigravity', state: 'ready', registered: true, package: { installed: true } },
+      { id: 'codex', name: 'Codex', state: 'ready', registered: true, package: { installed: true } },
+    ]);
+    const { summary, thread } = openSessionFromWire(wire, {
+      summary: {
+        id: 's-quota-compat',
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        status: 'ready',
+        origin: 'user',
+        attention: 'error',
+        updatedAt: NOW,
+        botWorkBackup: { agentId: 'codex', name: 'Codex Backup', options: { model: 'gpt-5.4' } },
+        lastTurn: {
+          reason: 'limit',
+          endedAt: NOW - 10_000,
+          error: 'Quota pool exhausted.',
+          limit: { window: 'quota', label: 'Quota', account: 'Google Antigravity', resetsAt: null },
+        },
+      },
+      session: {
+        queuePaused,
+        queue: queueItems,
+      },
+      entries: [
+        { id: 'u-1', kind: 'user', createdAt: NOW - 20_000, content: [{ type: 'text', text: 'Run checks' }] },
+        {
+          id: 'n-1',
+          kind: 'notice',
+          createdAt: NOW - 10_000,
+          severity: 'error',
+          cause: 'turn_failed',
+          title: 'This turn failed',
+          description: 'Quota pool exhausted.',
+        },
+      ],
+    });
+    const choices = resolveSwitchAgentTargets({
+      summary,
+      currentAgentId: 'antigravity',
+      allAgents: agentsUpdate.allAgents ?? [],
+      liveAgents: agentsUpdate.agents ?? [],
+      agentOptions: [],
+      providers: [],
+      agentProviders: {},
+      language: 'en',
+    });
+
+    const hostState = {
+      seq: 1,
+      sentMethods: [],
+      dispatchedTurns: 0,
+      agentId: summary.agentId,
+      queuePaused: thread.queuePaused === true,
+      queue: queueItems.slice(),
+    };
+    let latestThread = thread;
+
+    const pushHostPatch = () => {
+      hostState.seq += 1;
+      const upd = wire.receive({
+        type: 'event',
+        event: {
+          type: 'session.patches',
+          batch: {
+            sessionId: summary.id,
+            seq: hostState.seq,
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  agentId: hostState.agentId,
+                  status: 'ready',
+                  queuePaused: hostState.queuePaused,
+                  queue: hostState.queue,
+                },
+              },
+            ],
+          },
+        },
+      });
+      if (upd?.thread) latestThread = upd.thread;
+    };
+
+    const dispatchRetry = (target) => {
+      const req = wire.retrySession(summary.id, target);
+      hostState.sentMethods.push(req.method);
+      sendAndReceive(wire, req, null);
+      if (target?.agentId) hostState.agentId = target.agentId;
+      hostState.dispatchedTurns += 1;
+      if (!preservesPausedQueueOnRetry) {
+        // Mirrors v0.2.0 (54770763e) sessions.ts: retryInternal clears queuePaused and drains queue on turn end.
+        hostState.queuePaused = false;
+      }
+      if (!hostState.queuePaused && hostState.queue.length > 0) {
+        hostState.dispatchedTurns += hostState.queue.length;
+        hostState.queue = [];
+      }
+      pushHostPatch();
+    };
+
+    const dispatchResumeQueue = () => {
+      const req = wire.sessionAction('resumeQueue', summary.id);
+      hostState.sentMethods.push(req.method);
+      sendAndReceive(wire, req, null);
+      hostState.queuePaused = false;
+      if (hostState.queue.length > 0) {
+        hostState.dispatchedTurns += hostState.queue.length;
+        hostState.queue = [];
+      }
+      pushHostPatch();
+    };
+
+    const limitSwitch = resolveSwitchAgentExecution({
+      source: 'limit_card',
+      selectedAgentId: 'codex',
+      choices,
+      entries: thread.entries,
+      hasOlder: false,
+      status: thread.status,
+      origin: summary.origin,
+      summary,
+      activeAgentId: 'antigravity',
+      heldOutside: false,
+      online: true,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion,
+    });
+    const noticeSwitch = resolveSwitchAgentExecution({
+      source: 'notice_card',
+      selectedAgentId: 'codex',
+      choices,
+      entries: thread.entries,
+      hasOlder: false,
+      status: thread.status,
+      origin: summary.origin,
+      summary,
+      activeAgentId: 'antigravity',
+      heldOutside: false,
+      online: true,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion,
+    });
+    const plainRetry = resolvePlainRetryExecution({
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion,
+    });
+    const backupRetry = resolveBackupRetryExecution({
+      backup: choices.backup,
+      language: 'en',
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion,
+    });
+
+    if (limitSwitch?.kind === 'retry') {
+      dispatchRetry(limitSwitch.target);
+    }
+
+    return {
+      limitSwitch,
+      noticeSwitch,
+      plainRetry,
+      backupRetry,
+      hostState,
+      getThread: () => latestThread,
+      dispatchResumeQueue,
+    };
+  }
+
+  const queuedMsg = [{ id: 'q-hold', content: [{ type: 'text', text: 'Do not deploy until I confirm' }] }];
+
+  // 1. Old (v0.2.0 / v0.2.4) and unconfirmed ('', undefined, '0.0.0', '0.2.5-beta.1') hosts with paused non-empty queue:
+  //    block ALL immediate retry entry points so the host cannot auto-drain queued messages.
+  for (const legacyVer of ['0.2.0', '0.2.4', '0.2.5-beta.1', '0.0.0', '', undefined]) {
+    const res = runQuotaHostScenario({
+      hostVersion: legacyVer,
+      queuePaused: true,
+      queueItems: queuedMsg,
+      preservesPausedQueueOnRetry: false,
+    });
+    assert.deepEqual(res.limitSwitch, { kind: 'blocked_legacy_paused_queue', agentId: 'codex' });
+    assert.deepEqual(res.noticeSwitch, { kind: 'blocked_legacy_paused_queue', agentId: 'codex' });
+    assert.deepEqual(res.plainRetry, { kind: 'blocked_legacy_paused_queue' });
+    assert.deepEqual(res.backupRetry, { kind: 'blocked_legacy_paused_queue' });
+    assert.deepEqual(res.hostState.sentMethods, []);
+    assert.equal(res.hostState.dispatchedTurns, 0);
+    assert.equal(res.getThread().queuePaused, true);
+    assert.equal(res.getThread().queuedMessages.length, 1);
+  }
+
+  // 2. Current host (0.2.5+) with the exact same paused non-empty queue:
+  //    all retry entry points work, retry runs exactly once, and the paused queue stays intact until Resume.
+  const modern = runQuotaHostScenario({
+    hostVersion: '0.2.5',
+    queuePaused: true,
+    queueItems: queuedMsg,
+    preservesPausedQueueOnRetry: true,
+  });
+  assert.equal(modern.limitSwitch?.kind, 'retry');
+  assert.equal(modern.noticeSwitch?.kind, 'retry');
+  assert.equal(modern.plainRetry.kind, 'retry');
+  assert.equal(modern.backupRetry?.kind, 'retry');
+  assert.deepEqual(modern.hostState.sentMethods, ['sessions.retry']);
+  assert.equal(modern.hostState.dispatchedTurns, 1);
+  assert.equal(modern.getThread().agentId, 'codex');
+  assert.equal(modern.getThread().queuePaused, true);
+  assert.equal(modern.getThread().queuedMessages.length, 1);
+  modern.dispatchResumeQueue();
+  assert.deepEqual(modern.hostState.sentMethods, ['sessions.retry', 'sessions.resumeQueue']);
+  assert.equal(modern.hostState.dispatchedTurns, 2);
+  assert.equal(modern.getThread().queuePaused, false);
+  assert.equal(modern.getThread().queuedMessages.length, 0);
+
+  // 3. Old host (v0.2.0) with EMPTY queue (even when queuePaused=true) or unpaused queue: behavior unchanged.
+  const legacyEmpty = runQuotaHostScenario({
+    hostVersion: '0.2.0',
+    queuePaused: true,
+    queueItems: [],
+    preservesPausedQueueOnRetry: false,
+  });
+  assert.equal(legacyEmpty.limitSwitch?.kind, 'retry');
+  assert.equal(legacyEmpty.noticeSwitch?.kind, 'retry');
+  assert.equal(legacyEmpty.plainRetry.kind, 'retry');
+  assert.equal(legacyEmpty.backupRetry?.kind, 'retry');
+  assert.equal(legacyEmpty.hostState.dispatchedTurns, 1);
+
+  const legacyUnpaused = runQuotaHostScenario({
+    hostVersion: '0.2.0',
+    queuePaused: false,
+    queueItems: queuedMsg,
+    preservesPausedQueueOnRetry: false,
+  });
+  assert.equal(legacyUnpaused.limitSwitch?.kind, 'retry');
+  assert.equal(legacyUnpaused.plainRetry.kind, 'retry');
+  assert.equal(legacyUnpaused.backupRetry?.kind, 'retry');
+
+  // 4. Old host (v0.2.0) on an idle completed turn with live limit and paused queue still stages switch for next message.
+  const idleWire = makeWire();
+  const idleAgents = listAgentsFromWire(idleWire, [
+    { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, package: { installed: true } },
+    { id: 'codex', name: 'Codex', state: 'ready', registered: true, package: { installed: true } },
+  ]);
+  const idleOpen = openSessionFromWire(idleWire, {
+    summary: {
+      id: 's-idle-legacy',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      updatedAt: NOW,
+      lastTurn: { reason: 'end_turn', endedAt: NOW - 60_000 },
+    },
+    session: { queuePaused: true, queue: queuedMsg },
+    entries: [
+      { id: 'u-1', kind: 'user', createdAt: NOW - 70_000, content: [{ type: 'text', text: 'Done' }] },
+      { id: 't-1', kind: 'turn_end', createdAt: NOW - 60_000, stopReason: 'end_turn', durationMs: 1000 },
+    ],
+  });
+  const idleChoices = resolveSwitchAgentTargets({
+    summary: idleOpen.summary,
+    currentAgentId: 'claude-code',
+    allAgents: idleAgents.allAgents ?? [],
+    liveAgents: idleAgents.agents ?? [],
+    agentOptions: [],
+    providers: [],
+    agentProviders: {},
+    language: 'en',
+  });
+  assert.deepEqual(
+    resolveSwitchAgentExecution({
+      source: 'limit_card',
+      selectedAgentId: 'codex',
+      choices: idleChoices,
+      entries: idleOpen.thread.entries,
+      hasOlder: false,
+      status: 'ready',
+      origin: 'user',
+      summary: idleOpen.summary,
+      activeAgentId: 'claude-code',
+      heldOutside: false,
+      online: true,
+      queuePaused: idleOpen.thread.queuePaused,
+      queuedCount: idleOpen.thread.queuedMessages.length,
+      hostVersion: '0.2.0',
+    }),
+    { kind: 'stage', agentId: 'codex' },
+  );
+
+  // 5. Bilingual warning copy explains handling the queue or updating the host.
+  assert.ok(legacyPausedQueueRetryBlockedText('en').includes('update Yuyu Code'));
+  assert.ok(legacyPausedQueueRetryBlockedText('zh-CN').includes('升级'));
+  assert.ok(switchAgentLegacyQueueFootText('en').includes('paused queued messages'));
+  assert.ok(switchAgentLegacyQueueFootText('zh-CN').includes('已暂停的排队消息'));
 });

@@ -17,7 +17,6 @@ import type {
   OutlineEntry,
   QuestionAnswer,
   QueuedMessage,
-  RetrySwitchAgentParams,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -48,14 +47,17 @@ import {
   hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
+  isRetryBlockedByLegacyPausedQueue,
   isWorktreeGone,
   mediaBlobSourceKey,
   mediaCarriedSourceKey,
   mediaFileSourceKey,
   needsRewindConfirmation,
   rawSessionIdOf,
+  resolveBackupRetryExecution,
   resolveBotWorkFailure,
   resolveNoticeCardActionsMap,
+  resolvePlainRetryExecution,
   resolveSessionProviderModelLabel,
   resolveSwitchAgentExecution,
   resolveSwitchAgentTargets,
@@ -80,6 +82,7 @@ import type { LiveAgent, LiveAgentStatus } from '../state/LiveSessions';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import {
   botWorkStartFailedTitleText,
+  legacyPausedQueueRetryBlockedText,
   noticeContinuePromptText,
   noticeRetryWithBackupText,
   noticeSwitchAgentText,
@@ -716,8 +719,41 @@ export struct SessionDetailPage {
     this.openSheet('switchAgent');
   }
 
+  private activeHostVersion(): string | undefined {
+    return this.store.activeHost?.version;
+  }
+
+  private isLegacyPausedQueueBlocked(): boolean {
+    const thread = this.store.activeThread;
+    return isRetryBlockedByLegacyPausedQueue(
+      thread.queuePaused,
+      thread.queuedMessages.length,
+      this.activeHostVersion(),
+    );
+  }
+
+  private notifyLegacyPausedQueueBlocked(): void {
+    this.store.showToast(
+      legacyPausedQueueRetryBlockedText(this.strings.language),
+      '',
+      undefined,
+      'alert-circle',
+      4.5,
+    );
+  }
+
   private async handleRetryNotice(): Promise<void> {
     if (this.noticeActionBusy) return;
+    const thread = this.store.activeThread;
+    const decision = resolvePlainRetryExecution({
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: this.activeHostVersion(),
+    });
+    if (decision.kind === 'blocked_legacy_paused_queue') {
+      this.notifyLegacyPausedQueueBlocked();
+      return;
+    }
     this.noticeActionBusy = true;
     try {
       await this.store.retrySessionTurn(this.sessionId);
@@ -738,17 +774,22 @@ export struct SessionDetailPage {
 
   private async handleRetryWithBackup(): Promise<void> {
     if (this.noticeActionBusy) return;
-    const backup = this.switchAgentChoices().backup;
-    if (backup === null) return;
+    const thread = this.store.activeThread;
+    const decision = resolveBackupRetryExecution({
+      backup: this.switchAgentChoices().backup,
+      language: this.strings.language,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: this.activeHostVersion(),
+    });
+    if (decision === null) return;
+    if (decision.kind === 'blocked_legacy_paused_queue') {
+      this.notifyLegacyPausedQueueBlocked();
+      return;
+    }
     this.noticeActionBusy = true;
     try {
-      const target: RetrySwitchAgentParams = {
-        agentId: backup.agentId,
-        options: backup.options,
-        provider: null,
-        language: this.strings.language,
-      };
-      await this.store.retrySessionTurn(this.sessionId, target);
+      await this.store.retrySessionTurn(this.sessionId, decision.target);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -770,10 +811,17 @@ export struct SessionDetailPage {
       activeAgentId: this.resolvedAgentId(),
       heldOutside: thread.heldOutside === true,
       online: this.store.isLive(this.sessionId),
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: this.activeHostVersion(),
     });
     this.sheetOpen = false;
     this.activeSheetKind = 'none';
     if (execution === null) return;
+    if (execution.kind === 'blocked_legacy_paused_queue') {
+      this.notifyLegacyPausedQueueBlocked();
+      return;
+    }
     if (execution.kind === 'retry') {
       if (this.noticeActionBusy) return;
       this.noticeActionBusy = true;
@@ -3008,6 +3056,7 @@ export struct SessionDetailPage {
       SwitchAgentRetrySheet({
         targets: this.switchAgentChoices().targets,
         retriesImmediately: this.switchSheetRetriesImmediately(),
+        blockedByLegacyPausedQueue: this.switchSheetRetriesImmediately() && this.isLegacyPausedQueueBlocked(),
         busy: this.noticeActionBusy,
         palette: this.palette,
         lang: this.strings.language,

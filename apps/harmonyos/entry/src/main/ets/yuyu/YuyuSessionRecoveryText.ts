@@ -77,6 +77,18 @@ export function switchAgentNextMessageFootText(language: string): string {
     : 'Takes over from your next message';
 }
 
+export function switchAgentLegacyQueueFootText(language: string): string {
+  return isZh(language)
+    ? '请先处理或清空已暂停的排队消息，或升级这台电脑上的鱼鱼 Code 后再重试。'
+    : 'Handle or clear paused queued messages first, or update Yuyu Code on this computer before retrying.';
+}
+
+export function legacyPausedQueueRetryBlockedText(language: string): string {
+  return isZh(language)
+    ? '这台电脑上的鱼鱼 Code 重试后可能会自动发出已暂停的排队消息。请先处理或清空排队消息，或升级该电脑上的鱼鱼 Code。'
+    : "This computer's Yuyu Code may send paused queued messages after a retry. Clear or handle the paused queue first, or update Yuyu Code on that computer.";
+}
+
 export function switchAgentNoAlternativeText(language: string): string {
   return isZh(language)
     ? '这台电脑上没有其他可用的智能体。'

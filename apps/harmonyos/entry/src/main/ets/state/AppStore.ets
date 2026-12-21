@@ -206,6 +206,7 @@ import {
   PairingRequestQueue,
   ParentSubSessionStats,
   RetrySwitchAgentParams,
+  isRetryBlockedByLegacyPausedQueue,
   parseHomeProjectLayout,
   parseHomeProjectSort,
   parseHomeProjectStyle,
@@ -6748,8 +6749,23 @@ export class AppStore {
     }
   }
 
+  private isRetryBlockedForLegacyPausedQueue(id: string): boolean {
+    const thread: SessionThread | undefined = this.threads[id] ??
+      (id === this.activeSessionId ? this.activeThread : undefined);
+    if (thread === undefined) return false;
+    const summary = this.findSession(id);
+    const hostId = summary?.hostId ?? (id.indexOf('/') > 0 ? id.substring(0, id.indexOf('/')) : '');
+    const host = hostId.length > 0 ? this.hostById(hostId) : this.activeHost;
+    return isRetryBlockedByLegacyPausedQueue(
+      thread.queuePaused,
+      thread.queuedMessages.length,
+      host?.version,
+    );
+  }
+
   async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<void> {
     if (!this.isLive(id)) return;
+    if (action === 'retry' && this.isRetryBlockedForLegacyPausedQueue(id)) return;
     const target = this.target(id);
     if (target !== undefined) await this.call(id, target, target.client.wire.sessionAction(action, target.id));
   }
@@ -6760,6 +6776,7 @@ export class AppStore {
    */
   async retrySessionTurn(id: string, switchAgent?: RetrySwitchAgentParams): Promise<boolean> {
     if (!this.isLive(id)) return false;
+    if (this.isRetryBlockedForLegacyPausedQueue(id)) return false;
     this.clearIssue(id);
     const target = this.target(id);
     if (target === undefined) return false;
