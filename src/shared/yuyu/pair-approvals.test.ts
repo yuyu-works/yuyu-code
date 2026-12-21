@@ -314,6 +314,19 @@ it('asks twice for a short code, and shows neither it nor the link', async () =>
   expectAnswers(true)
 })
 
+it.each(['ssh_failed', 'wsl_failed'] as const)(
+  'maps %s to a link connection failure',
+  async (reason) => {
+    const entry = byLink(LINK)
+    await until(() => entry.heard.length === 1)
+    entry.agree()
+    await until(() => main.begun.length === 1)
+    main.tell(1, { state: 'failed', reason })
+    await until(() => entry.heard.at(-1) === 'failed')
+    expect(entry.steps.at(-1)).toMatchObject({ kind: 'failed', reason: 'unreachable' })
+  },
+)
+
 it('redeems the short code and asks both questions again after a connection failure', async () => {
   const first = byLink(CODE)
   await until(() => first.heard.length === 1)

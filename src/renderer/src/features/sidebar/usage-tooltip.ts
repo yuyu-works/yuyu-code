@@ -27,7 +27,7 @@ export function useUsageTooltipText(): string | null {
   const shownAgents = useShownHostAgents()
   const readings = usePlanReadings()
   const today = useUsageStore((s) => (mode === 'today' ? s.today : 0))
-  const cost = useUsageStore((s) => (mode === 'cost' ? s.todayCost : null))
+  const costs = useUsageStore((s) => (mode === 'cost' ? s.todayCosts : null))
   const now = useNow()
   const day = dayOf(now)
 
@@ -41,7 +41,7 @@ export function useUsageTooltipText(): string | null {
     return t('sidebar:activityBar.signals.usageToday', { value: tokens(today, tokenUnit) })
   }
   if (mode === 'cost') {
-    const formatted = costText(cost)
+    const formatted = costText(costs ?? [])
     if (!formatted) return null
     return t('sidebar:activityBar.signals.usageToday', { value: formatted })
   }

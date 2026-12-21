@@ -152,8 +152,6 @@ interface UsageStore {
   today: number | null
   /** Today's estimated cost, an amount per currency; none until read, or without a price. */
   todayCosts: readonly Amount[]
-  /** Today's estimated cost in dollars; null until read, or while no model had a price. */
-  todayCost: number | null
   /** Active view on the Usage page, remembered across visits. */
   view: UsageViewMode
   /** Active account badge when filtering usage from a plan-quota card. */
@@ -187,7 +185,6 @@ export const useUsageStore = create<UsageStore>()(() => ({
   status: null,
   today: null,
   todayCosts: [],
-  todayCost: null,
   view: readUsageView(),
   accountChip: null,
   tile: null,

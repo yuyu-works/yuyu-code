@@ -31,6 +31,7 @@ import {
 } from '@shared/sidebar-activity-signals'
 import { newSession } from '@renderer/app/actions'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -346,7 +347,6 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
   const self = useThisComputerName()
   const cloudOff = useCloudOff()
   const [open, setOpen] = useState(false)
-  const [avatarFailed, setAvatarFailed] = useState<string | null>(null)
   const close = useCallback(() => setOpen(false), [])
 
   const plain = isWeb && !isHosted
@@ -363,7 +363,6 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
             ? MASK
             : identity.name
   const generic = plain || cloudOff || signingIn || !identity.name || hidden
-  const showAvatar = !generic && Boolean(identity.avatar) && avatarFailed !== identity.avatar
 
   let avatarNode: ReactNode
   if (signingIn) {
@@ -372,20 +371,12 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
         <span className="ui-as-user__spin" aria-hidden="true" />
       </span>
     )
-  } else if (showAvatar && identity.avatar) {
-    avatarNode = (
-      <img
-        src={identity.avatar}
-        alt=""
-        width={24}
-        height={24}
-        draggable={false}
-        onError={() => setAvatarFailed(identity.avatar ?? null)}
-        className="kettu-ab-avatar-img"
-      />
-    )
   } else if (!generic && identity.initial) {
-    avatarNode = <span className="kettu-ab-avatar">{identity.initial}</span>
+    avatarNode = (
+      <AccountPicture account={identity.account} className="kettu-ab-avatar-img">
+        <span className="kettu-ab-avatar">{identity.initial}</span>
+      </AccountPicture>
+    )
   } else {
     avatarNode = (
       <span className="kettu-ab-avatar kettu-ab-avatar--muted">

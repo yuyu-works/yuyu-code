@@ -14,6 +14,11 @@ import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 
 const noopLog: LogFn = () => {}
 
+/** Without a relay grant the client propagates the original data lane failure. */
+const noRelay: HostClient['openRdRelay'] = async (_hostId, _meta, fallback) => {
+  throw fallback
+}
+
 function makePort(): {
   port: PortChannel<RemoteDesktopViewerInbound>
   sent: RemoteDesktopViewerInbound[]
@@ -145,6 +150,7 @@ describe('attachRemoteDesktopViewerPort', () => {
       throw unavailableError
     })
     const client = {
+      openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() =>
         makeRouteInfo({
           online: true,
@@ -194,6 +200,7 @@ describe('attachRemoteDesktopViewerPort', () => {
     ]
     let index = 0
     const client = {
+      openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() => infoCalls[Math.min(index++, infoCalls.length - 1)]!),
       openDataStreamWithLane: vi.fn(async () => {
         throw new PortRequestError({
@@ -311,6 +318,7 @@ describe('attachRemoteDesktopViewerPort', () => {
 
   it('stays fail-closed without RPC fallback when a legacy host is on a blocked relay', async () => {
     const client = {
+      openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() =>
         makeRouteInfo({
           online: true,
@@ -354,6 +362,7 @@ describe('attachRemoteDesktopViewerPort', () => {
     ]
     let index = 0
     const client = {
+      openRdRelay: noRelay,
       hostRouteInfo: vi.fn(() => infoCalls[Math.min(index++, infoCalls.length - 1)]!),
       openDataStreamWithLane: vi.fn(async () => {
         throw new PortRequestError({

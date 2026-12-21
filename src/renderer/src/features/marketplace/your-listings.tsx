@@ -20,6 +20,7 @@ import {
   isPublishedReadyForAccount,
   marketAccountIdentity,
   reviewVersions,
+  sameMarketAccount,
   type MarketAccount,
   type MineListing,
   type MineVersion,
@@ -29,6 +30,7 @@ import {
 import { displayTitle } from '@shared/marketplace'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { identityOf, type Identity } from '@renderer/features/account/model'
@@ -67,8 +69,14 @@ function monthYear(at: string): string {
 function useIdentity(account: MarketAccount | null | undefined): Identity {
   const { hostId } = useHostScope()
   const local = useAccountStore((s) => s.status)
-  if (hostId === null && local?.state === 'signed-in') return identityOf(local)
-  return marketAccountIdentity(account)
+  if (
+    hostId === null &&
+    local?.state === 'signed-in' &&
+    sameMarketAccount(local.account, account)
+  ) {
+    return identityOf(local)
+  }
+  return { ...marketAccountIdentity(account), account: null }
 }
 
 /** The last seven days of installs, summed over the listings, oldest first. */
@@ -670,11 +678,9 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
           />
           <div className="mk4-prof">
             <span className="mk4-prof__av" aria-hidden="true">
-              {identity.avatar ? (
-                <img src={identity.avatar} alt="" draggable={false} />
-              ) : (
-                identity.initial || publisher?.handle.charAt(0).toUpperCase() || '?'
-              )}
+              <AccountPicture account={identity.account}>
+                {identity.initial || publisher?.handle.charAt(0).toUpperCase() || '?'}
+              </AccountPicture>
             </span>
             <span>
               {[
@@ -782,11 +788,9 @@ function Listings({ published, error }: { published: ReadyMarketPublished; error
                   <>
                     <span className="pf-yl__who">
                       <span className="mx-av" data-size="sm" aria-hidden="true">
-                        {identity.avatar ? (
-                          <img src={identity.avatar} alt="" draggable={false} />
-                        ) : (
-                          identity.initial || publisher.handle.charAt(0).toUpperCase()
-                        )}
+                        <AccountPicture account={identity.account}>
+                          {identity.initial || publisher.handle.charAt(0).toUpperCase()}
+                        </AccountPicture>
                       </span>
                       <b>@{publisher.handle}</b>
                     </span>

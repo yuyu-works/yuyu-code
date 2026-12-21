@@ -609,9 +609,6 @@ export function OwnFailureText({ reason }: { reason: OwnFailure }) {
   )
 }
 
-/** A link's other failures, worded by upstream. */
-type LinkFailure = Exclude<HostPairingFailure, OwnFailure | `ssh_${string}`>
-
 /** Failures the same link may get past, rather than a new one. */
 const AGAIN: ReadonlySet<HostPairingFailure> = new Set(['unreachable', 'device_limit'])
 
@@ -713,7 +710,7 @@ export function LinkAddingStep({
             <span role="alert">
               {reason === 'unreachable' || isOwnFailure(reason)
                 ? t(`yuyu:pair.failed.${reason}`)
-                : t(`hosts.add.${reason as LinkFailure}`, { name: name ?? '' })}
+                : t(`hosts.add.${reason}`, { name: name ?? '' })}
             </span>
           }
           actions={
