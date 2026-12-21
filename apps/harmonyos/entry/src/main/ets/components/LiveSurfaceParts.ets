@@ -291,6 +291,8 @@ export struct SurfaceOperatorCard {
   @Prop doneLabel: string = 'Done';
   @Prop showStop: boolean = true;
   @Prop showTakeOver: boolean = true;
+  @Prop takeOverEnabled: boolean = true;
+  @Prop showTakeOverWhilePaused: boolean = false;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
@@ -355,9 +357,10 @@ export struct SurfaceOperatorCard {
               .height(34)
               .fontSize(12.5)
               .fontWeight(600)
-              .fontColor(this.palette.onFill)
-              .backgroundColor(this.palette.control)
+              .fontColor(this.takeOverEnabled ? this.palette.onFill : this.palette.ink3)
+              .backgroundColor(this.takeOverEnabled ? this.palette.control : this.palette.subtle)
               .borderRadius(999)
+              .enabled(this.takeOverEnabled)
               .onClick((): void => { this.onTakeOver?.(); });
           }
         }
@@ -385,15 +388,28 @@ export struct SurfaceOperatorCard {
           }
         }
       } else {
-        if (this.onHandBack !== undefined) {
-          Button(this.handBackLabel)
-            .height(34)
-            .fontSize(12.5)
-            .fontWeight(600)
-            .fontColor(this.palette.onFill)
-            .backgroundColor(this.palette.control)
-            .borderRadius(999)
-            .onClick((): void => { this.onHandBack?.(); });
+        Row({ space: 6 }) {
+          if (this.showTakeOverWhilePaused && this.onTakeOver !== undefined) {
+            Button(this.takeOverLabel)
+              .height(34)
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(this.takeOverEnabled ? this.palette.ink : this.palette.ink3)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(999)
+              .enabled(this.takeOverEnabled)
+              .onClick((): void => { this.onTakeOver?.(); });
+          }
+          if (this.onHandBack !== undefined) {
+            Button(this.handBackLabel)
+              .height(34)
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(this.palette.onFill)
+              .backgroundColor(this.palette.control)
+              .borderRadius(999)
+              .onClick((): void => { this.onHandBack?.(); });
+          }
         }
       }
     }

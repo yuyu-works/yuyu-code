@@ -498,6 +498,7 @@ export struct ThreadGitLine {
 export struct ThreadSessionMessageCard {
   @Prop entry: ThreadEntry;
   @Prop markdown: MarkdownBlock[] = [];
+  @Prop botPromptTitle: string = '';
   @Prop isSubagentSession: boolean = false;
   @Prop parentAgentName: string = '';
   @Prop hostId: string = '';
@@ -520,6 +521,7 @@ export struct ThreadSessionMessageCard {
   }
 
   private headerTitle(): string {
+    if (this.botPromptTitle.length > 0) return this.botPromptTitle;
     if (this.isSubagentSession) {
       return this.zh()
         ? `来自 ${this.parentAgentName || '父会话'} 的指令`
@@ -616,7 +618,9 @@ export struct ThreadSessionMessageCard {
         Column({ space: 6 }) {
           Row({ space: 6 }) {
             YuyuIcon({
-              icon: this.entry.kettu === true ? 'sparkles' : 'reply',
+              icon: this.botPromptTitle.length > 0 || this.entry.fromBot !== undefined
+                ? 'bot'
+                : (this.entry.kettu === true ? 'sparkles' : 'reply'),
               iconSize: 13,
               tint: this.palette.ink3,
             });

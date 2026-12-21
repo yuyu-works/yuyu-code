@@ -2,6 +2,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // Hand-written guards for every request on the agent host port. A validator returns a fresh
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
+import { parseShownSessions, SESSION_ID_CHARS } from '@shared/front-sessions'
 import { START_MODE_CHARS } from '@shared/agents'
 import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
 import {
@@ -352,8 +353,6 @@ const PROMPT_ITEMS = 1_000
 const KEPT_SESSIONS = 10_000
 // Sessions one archive or delete may take at once, as a selection in the sidebar can.
 const STAKED_SESSIONS = 10_000
-// The panes a split view shows at most, which a window reports as in front.
-const SHOWN_SESSIONS = 9
 // The Marketplace's search, which the registry matches against server names.
 const MARKET_QUERY_MIN = 3
 const MARKET_QUERY_MAX = 100
@@ -2044,7 +2043,7 @@ function botChanges(value: unknown): BotChanges {
 }
 
 function sessionId(o: Fields): string {
-  return string(o, 'sessionId', ID_CHARS)
+  return string(o, 'sessionId', SESSION_ID_CHARS)
 }
 
 function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
@@ -4460,18 +4459,9 @@ export function createValidators(platform: Platform): Validators {
     'sessions.watch': session,
     'sessions.unwatch': session,
     'sessions.show': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.sessionIds)) throw invalidParams('sessionIds must be a list')
-      if (o.sessionIds.length > SHOWN_SESSIONS) {
-        throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
-      }
-      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
-        throw invalidParams('focused must be a boolean')
-      }
-      return {
-        sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
-        ...(o.focused !== undefined ? { focused: o.focused } : {}),
-      }
+      const shown = parseShownSessions(params)
+      if (typeof shown === 'string') throw invalidParams(shown)
+      return shown
     },
     'sessions.prompt': (params) => {
       const o = fields(params)
@@ -5002,6 +4992,13 @@ export function createValidators(platform: Platform): Validators {
         sessionId: sessionId(o),
         itemId: string(o, 'itemId', ID_CHARS),
         ...(o.holdForUndo === true ? { holdForUndo: true } : {}),
+      }
+    },
+    'sessions.moveQueued': (params) => {
+      const o = fields(params)
+      return {
+        ...queueItem(o),
+        beforeItemId: o.beforeItemId === null ? null : string(o, 'beforeItemId', ID_CHARS),
       }
     },
     'sessions.restoreUnqueued': queueItem,

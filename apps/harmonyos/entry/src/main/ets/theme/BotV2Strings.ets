@@ -1930,7 +1930,7 @@ const ZH_BOT_V2: BotV2Strings = {
 
   identity: '身份',
   botNamePlaceholder: 'Bot 名称',
-  handlePlaceholder: '标识名',
+  handlePlaceholder: '代号',
   oneLineSummary: '一句话简介',
   saveIdentity: '保存身份',
   roleMd: 'ROLE.md',

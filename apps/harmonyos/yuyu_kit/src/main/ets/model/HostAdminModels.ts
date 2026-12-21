@@ -863,9 +863,19 @@ export interface AgentProviderInfo {
   note?: string;
 }
 
+export interface AgentAuthMethod {
+  id: string;
+  type: string;
+  delegated: boolean;
+  name?: string;
+  description?: string;
+  command?: string;
+}
+
 export interface RichAgentStatus {
   id: string;
   name: string;
+  harnessId?: string;
   harnessName?: string;
   kind: string;
   available: boolean;
@@ -881,6 +891,10 @@ export interface RichAgentStatus {
   pkg?: AgentPackageInfo;
   apiKey?: AgentApiKeyInfo;
   account?: AgentAccountInfo;
+  signIn?: 'unknown' | 'signed-in' | 'required' | 'expired';
+  credentialExpired?: boolean;
+  officialDisabled?: boolean;
+  authMethods?: AgentAuthMethod[];
   providers: AgentProviderInfo[];
   installMethods: AgentInstallMethod[];
   task?: AgentTaskInfo;

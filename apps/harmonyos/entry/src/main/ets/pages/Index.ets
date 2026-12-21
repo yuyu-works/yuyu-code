@@ -36,6 +36,7 @@ import type {
   RoutineExample,
   SessionSummary,
   SwarmPendingApproval,
+  TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
@@ -184,6 +185,7 @@ import { SettingsPage, YouSubPage } from './SettingsPage';
 import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
 import { TaskScreen } from './TaskScreen';
+import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
 import { SearchMarketplace } from './SearchMarketplace';
@@ -311,7 +313,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
-  @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
+  @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
   @StorageLink(THEME_PINNED_MODE_KEY) @Watch('syncStatusBar') themePinnedMode: string = '';
   @StorageLink(TOP_INSET_KEY) topInset: number = 0;
@@ -356,6 +358,7 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
+  @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
@@ -676,18 +679,33 @@ struct Index {
   }
 
   // Light status-bar glyphs over dark grounds, dark ones over light grounds.
+  private statusBarWindow?: window.Window;
+  private statusBarDark?: boolean;
+  private statusBarRevision: number = 0;
+
   syncStatusBar(): void {
     const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
     if (win === undefined) return;
     const dark = this.isDark();
+    // The store watcher also fires for unrelated host traffic. Avoid redundant window IPC.
+    if (this.statusBarWindow === win && this.statusBarDark === dark) return;
+    this.statusBarWindow = win;
+    this.statusBarDark = dark;
+    const revision = ++this.statusBarRevision;
     void win.setWindowSystemBarProperties({
       statusBarContentColor: dark ? '#FFFFFF' : '#000000',
       navigationBarContentColor: dark ? '#FFFFFF' : '#000000',
-    }).catch(() => {});
+    }).catch(() => {
+      if (this.statusBarRevision === revision) this.statusBarWindow = undefined;
+    });
   }
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (this.teamUnsupportedTarget !== null) {
+      this.teamUnsupportedTarget = null;
+      return true;
+    }
     if (this.showingShortcuts) {
       this.showingShortcuts = false;
       return true;
@@ -1441,6 +1459,10 @@ struct Index {
     this.store.accountChanged();
   }
 
+  syncSystemLanguage(): void {
+    this.store.onSystemLanguageChanged();
+  }
+
   onSecurityChange(): void {
     this.store.setDesktopLocked(this.security.locked);
     this.syncActiveMainTab();
@@ -1613,6 +1635,10 @@ struct Index {
       this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       return;
     }
+    if (route === 'team_unsupported') {
+      this.teamUnsupportedTarget = 'team';
+      return;
+    }
   }
 
   consumePairingLink(): void {
@@ -1661,6 +1687,10 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (link.kind === 'team_unsupported') {
+      this.teamUnsupportedTarget = link.teamTarget ?? 'team';
+      return;
+    }
     if (link.kind === 'session') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
       if (fullId.length > 0) {
@@ -2947,6 +2977,21 @@ struct Index {
 
       if (this.store.frontPairingRequest !== null && !this.store.pairingRequestDismissed && !this.security.locked) {
         this.PairingRequestOverlay(this.store.frontPairingRequest);
+      }
+
+      if (this.teamUnsupportedTarget !== null) {
+        TeamUnsupportedPage({
+          target: this.teamUnsupportedTarget,
+          palette: this.store.showsOnboarding ? this.protectedPalette() : this.palette(),
+          isDark: this.isDark(),
+          language: this.strings().language,
+          textScaleIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          onDismiss: (): void => {
+            this.teamUnsupportedTarget = null;
+          },
+        });
       }
 
       // Multitasking privacy blur veil while inactive/backgrounded (protected surface)

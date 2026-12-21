@@ -1171,7 +1171,9 @@ struct BotTaskDetailView: View {
   private func whereDescription(_ req: BotRequest) -> String {
     let computer = req.targetHostName.isEmpty ? host.displayName : req.targetHostName
     if req.workspace == true {
-      return "\(bot.name)’s workspace · \(computer)"
+      return String(
+        localized: "\(bot.name)’s workspace · \(computer)", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
     }
     let project = req.projectName.isEmpty ? SessionLocationInfo.lastPathComponent(req.projectPath) : req.projectName
     return project.isEmpty ? computer : "\(project) · \(computer)"
@@ -1179,7 +1181,11 @@ struct BotTaskDetailView: View {
 
   private func worktreeDescription(_ req: BotRequest) -> String {
     if let branch = req.branch, !branch.isEmpty {
-      return req.worktree ? branch : "\(branch) (in place)"
+      return req.worktree
+        ? branch
+        : String(
+          localized: "\(branch) (in place)", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
     }
     return req.worktree ? String(localized: "Isolated worktree") : String(localized: "In place")
   }
@@ -1544,9 +1550,12 @@ struct BotDeliveryDetailBlock: View {
             .disabled(busy || disabled)
         }
       } else if let choice = delivery.choice {
+        let fallbackBase = String(
+          localized: "base branch", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
         Text(
           choice == .merge
-            ? String(localized: "Merged into \(delivery.base ?? "base branch")")
+            ? String(localized: "Merged into \(delivery.base ?? fallbackBase)")
             : choice == .pushPr
               ? String(localized: "Pushed branch for pull request")
               : String(localized: "Changes discarded")

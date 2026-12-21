@@ -5,6 +5,10 @@ import WidgetKit
 
 @main
 struct YuyuWidgets: WidgetBundle {
+  init() {
+    ShownLanguage.syncFromAppGroup()
+  }
+
   var body: some Widget {
     PlanLimitsWidget()
     SessionsWidget()
@@ -72,6 +76,7 @@ struct PlanLimitsWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(kind: "plan-limits", intent: PlanLimitsIntent.self, provider: UsageProvider()) { entry in
       PlanLimitsView(entry: entry)
+        .environment(\.locale, ShownLanguage.syncFromAppGroup())
     }
     .configurationDisplayName("Plan limits")
     .description("How much of each agent's plan limit is used, and when it resets.")
@@ -110,6 +115,7 @@ struct LimitWindowChoice: AppEntity {
   }
 
   static func displayName(for selection: WidgetWindowSelection) -> String {
+    ShownLanguage.syncFromAppGroup()
     let modeLabel: String =
       switch selection.kind {
       case .dual: String(localized: "Dual rings (7d + 5h)")
@@ -206,10 +212,12 @@ nonisolated struct UsageEntry: TimelineEntry {
 /// the old number. The app asks for a new timeline whenever it writes one.
 nonisolated struct UsageProvider: AppIntentTimelineProvider {
   func placeholder(in context: Context) -> UsageEntry {
-    UsageEntry(date: .now, snapshot: .sample(now: .now))
+    ShownLanguage.syncFromAppGroup()
+    return UsageEntry(date: .now, snapshot: .sample(now: .now))
   }
 
   func snapshot(for configuration: PlanLimitsIntent, in context: Context) async -> UsageEntry {
+    ShownLanguage.syncFromAppGroup()
     let snapshot = context.isPreview ? .sample(now: .now) : read()
     let selection = configuration.window.flatMap { WidgetWindowSelection(id: $0.id) }
     return UsageEntry(
@@ -218,6 +226,7 @@ nonisolated struct UsageProvider: AppIntentTimelineProvider {
   }
 
   func timeline(for configuration: PlanLimitsIntent, in context: Context) async -> Timeline<UsageEntry> {
+    ShownLanguage.syncFromAppGroup()
     let now = Date.now
     let snapshot = read()
     let account = configuration.account?.id

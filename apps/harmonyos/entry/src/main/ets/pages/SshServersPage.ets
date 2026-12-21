@@ -12,6 +12,7 @@ import type {
   SshCredentialMeta,
   SshPortForward,
   SshProbeResult,
+  SshProbeStatus,
   SshServerTier,
   SshTrustHostKeyEntry,
   SshVaultFullSnapshot,
@@ -22,6 +23,7 @@ import {
   activeSshVaultServers,
   canTrustSshProbes,
   sshServerEndpoint,
+  trustableSshHostKeyEntries,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
@@ -45,6 +47,14 @@ import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import {
+  sshProbeErrorBadgeText,
+  sshProbeFailedDetailText,
+  sshProbeGitOnlyBadgeText,
+  sshProbeGitOnlyDetailText,
+  sshProbeStatusIcon,
+  sshProbeUnreachableBadgeText,
+} from '../yuyu/YuyuSshText';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
@@ -271,20 +281,11 @@ export struct SshServersPage {
   }
 
   private async commitTrustKeys(): Promise<void> {
-    if (this.trustingKeys || !canTrustSshProbes(this.probeResults, this.confirmedMismatchIds)) return;
-    const entries: SshTrustHostKeyEntry[] = [];
-    for (let i = 0; i < this.probeResults.length; i++) {
-      const p = this.probeResults[i];
-      if ((p.status === 'unverified' || p.status === 'mismatch')
-        && p.receivedFingerprint !== undefined && p.receivedFingerprint.length > 0) {
-        entries.push({
-          serverId: p.serverId,
-          algorithm: p.receivedAlgorithm ?? 'ssh-ed25519',
-          fingerprint: p.receivedFingerprint,
-          replaceExisting: p.status === 'mismatch',
-        });
-      }
-    }
+    if (this.trustingKeys) return;
+    const entries: SshTrustHostKeyEntry[] = trustableSshHostKeyEntries(
+      this.probeResults,
+      this.confirmedMismatchIds,
+    );
     if (entries.length === 0) return;
     this.trustingKeys = true;
     try {
@@ -402,6 +403,33 @@ export struct SshServersPage {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  private probeStatusBadge(status: SshProbeStatus): string {
+    if (status === 'matched') return providersThemesStrings(this.lang).sshVerifiedBadge;
+    if (status === 'mismatch') return providersThemesStrings(this.lang).sshMismatchBadge;
+    if (status === 'unverified') return providersThemesStrings(this.lang).sshUnverifiedBadge;
+    if (status === 'git_only') return sshProbeGitOnlyBadgeText(this.lang);
+    if (status === 'unreachable') return sshProbeUnreachableBadgeText(this.lang);
+    return sshProbeErrorBadgeText(this.lang);
+  }
+
+  private probeStatusColor(status: SshProbeStatus): string {
+    if (status === 'matched') return this.palette.success;
+    if (status === 'mismatch' || status === 'unreachable' || status === 'error') {
+      return this.palette.danger;
+    }
+    if (status === 'git_only') return this.palette.info;
+    return this.palette.warning;
+  }
+
+  private probeStatusTint(status: SshProbeStatus): string {
+    if (status === 'matched') return this.palette.successTint;
+    if (status === 'mismatch' || status === 'unreachable' || status === 'error') {
+      return this.palette.dangerTint;
+    }
+    if (status === 'git_only') return this.palette.infoTint;
+    return this.palette.warningTint;
+  }
+
   @Builder
   private VerifyHostKeysSheet() {
     Column({ space: 14 }) {
@@ -421,27 +449,20 @@ export struct SshServersPage {
                   .fontWeight(600)
                   .fontColor(this.palette.ink)
                   .layoutWeight(1)
-                Text(pr.status === 'matched'
-                  ? providersThemesStrings(this.lang).sshVerifiedBadge
-                  : pr.status === 'mismatch'
-                    ? providersThemesStrings(this.lang).sshMismatchBadge
-                    : pr.status === 'unverified'
-                      ? providersThemesStrings(this.lang).sshUnverifiedBadge
-                      : pr.status)
-                  .fontSize(scaledFont(11.5, this.textScaleIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(pr.status === 'matched'
-                    ? this.palette.success
-                    : pr.status === 'mismatch'
-                      ? this.palette.danger
-                      : this.palette.warning)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(999)
-                  .backgroundColor(pr.status === 'matched'
-                    ? this.palette.successTint
-                    : pr.status === 'mismatch'
-                      ? this.palette.dangerTint
-                      : this.palette.warningTint)
+                Row({ space: 4 }) {
+                  YuyuIcon({
+                    icon: sshProbeStatusIcon(pr.status),
+                    iconSize: 12,
+                    tint: this.probeStatusColor(pr.status),
+                  })
+                  Text(this.probeStatusBadge(pr.status))
+                    .fontSize(scaledFont(11.5, this.textScaleIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.probeStatusColor(pr.status))
+                }
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(999)
+                .backgroundColor(this.probeStatusTint(pr.status))
               }
               .width('100%')
 
@@ -452,7 +473,23 @@ export struct SshServersPage {
                   .width('100%')
               }
 
-              if (pr.expectedFingerprint !== undefined) {
+              if (pr.status === 'git_only') {
+                Row({ space: 6 }) {
+                  YuyuIcon({
+                    icon: sshProbeStatusIcon(pr.status),
+                    iconSize: 15,
+                    tint: this.palette.info,
+                  })
+                  Text(pr.error !== undefined ? pr.error : sshProbeGitOnlyDetailText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textScaleIndex))
+                    .fontColor(this.palette.ink2)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+              }
+
+              if (pr.status !== 'git_only' && pr.expectedFingerprint !== undefined) {
                 Column({ space: 3 }) {
                   Text(providersThemesStrings(this.lang).sshVerifyExpected)
                     .fontSize(scaledFont(11.5, this.textScaleIndex))
@@ -470,7 +507,7 @@ export struct SshServersPage {
                 .alignItems(HorizontalAlign.Start)
               }
 
-              if (pr.receivedFingerprint !== undefined) {
+              if (pr.status !== 'git_only' && pr.receivedFingerprint !== undefined) {
                 Column({ space: 3 }) {
                   Text(providersThemesStrings(this.lang).sshVerifyReceived)
                     .fontSize(scaledFont(11.5, this.textScaleIndex))
@@ -516,7 +553,12 @@ export struct SshServersPage {
                 .border({ width: 0.5, color: this.palette.dangerBorder })
               }
 
-              if (pr.error !== undefined) {
+              if (pr.status === 'unreachable' || pr.status === 'error') {
+                Text(pr.error !== undefined ? pr.error : sshProbeFailedDetailText(this.lang))
+                  .fontSize(scaledFont(12.5, this.textScaleIndex))
+                  .fontColor(this.palette.danger)
+                  .width('100%')
+              } else if (pr.status !== 'git_only' && pr.error !== undefined) {
                 Text(pr.error)
                   .fontSize(scaledFont(12.5, this.textScaleIndex))
                   .fontColor(this.palette.danger)

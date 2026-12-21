@@ -1,5 +1,6 @@
 // Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
 
+import type { SessionComputerUseState } from './ComputerUseState';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
 import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
@@ -74,6 +75,7 @@ export interface HostSummary {
   terminalAllowed?: boolean;
   pushSupported?: boolean;
   loadSupported?: boolean;
+  queueReorderSupported?: boolean;
   cloudEnabled?: boolean;
   pairedAt: number;
 }
@@ -391,6 +393,7 @@ export interface SessionSummary {
   mcpChanged?: string[];
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
+  computer?: SessionComputerUseState | null;
 }
 
 export type DiffLineKind = 'context' | 'add' | 'remove' | 'hunk';
@@ -646,6 +649,11 @@ export interface FromSessionEnd {
   stopReason?: string;
 }
 
+export interface FromBotInfo {
+  id: string;
+  name: string;
+}
+
 export type ThreadEntryKind = 'user' | 'assistant' | 'thought' | 'tool' | 'permission' | 'question' | 'elicitation' | 'plan' |
   'notice' | 'compaction' | 'turn_end' | 'subagent' | 'memory' | 'device_access' | 'project_mcp' | 'project_hooks' |
   'mcp_change' | 'host_request' | 'control_ask' | 'control_note' | 'settings_change' | 'surface_access' |
@@ -691,6 +699,8 @@ export interface ThreadEntry {
   fromSessionTitle?: string;
   fromSessionReport?: boolean;
   fromSessionEnded?: FromSessionEnd;
+  fromBot?: FromBotInfo;
+  singleTextPart?: boolean;
   approval?: boolean;
   kettu?: boolean;
   kettuEvent?: FromYuyuEvent;
@@ -967,6 +977,7 @@ export interface SessionThread {
   rewound?: SessionRewound;
   heldOutside?: boolean;
   origin?: SessionOrigin;
+  bot?: BotSessionRef;
   parentId?: string;
   subagentCanCancel?: boolean;
   subagentDescription?: string;
@@ -988,6 +999,7 @@ export interface SessionThread {
   error?: string;
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
+  computer?: SessionComputerUseState | null;
 }
 
 export interface UsagePlanLimit {

@@ -218,3 +218,14 @@ test('felt cache deduplicates concurrent loads, logs release errors, and allows 
   assert.equal(cache.get('owl')?.dye.tag, 'bot-felt/owl-dye.png');
   assert.equal(cache.get('owl')?.shade.tag, 'bot-felt/owl-shade.png');
 });
+
+test('BotStatusCapsuleButton sizes to its content instead of expanding to 100% width in the chat nav bar', () => {
+  const avComponents = readFileSync(new URL('../main/ets/components/BotAVComponents.ets', import.meta.url), 'utf8');
+  const start = avComponents.indexOf('export struct BotStatusCapsuleButton');
+  assert.notEqual(start, -1, 'missing BotStatusCapsuleButton');
+  const end = avComponents.indexOf('\n@Component', start + 1);
+  const body = avComponents.slice(start, end === -1 ? avComponents.length : end);
+  assert.doesNotMatch(body, /\.width\(\s*['"]100%['"]\s*\)/, 'must not use width(100%) inside an auto-sized header button');
+  assert.match(body, /\.constraintSize\(\{\s*minWidth:\s*36\s*\}\)/);
+  assert.match(body, /\.backgroundBlurStyle\(/);
+});
