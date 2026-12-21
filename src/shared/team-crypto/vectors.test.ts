@@ -22,7 +22,14 @@ import {
   verifyReceipt,
   keyCheck,
 } from './suite'
-import { effective, type Verified, confirmPreview, checkVersion, mergeWithdrawals } from './local'
+import {
+  requiredVersions,
+  effective,
+  type Verified,
+  confirmPreview,
+  checkVersion,
+  mergeWithdrawals,
+} from './local'
 import { parseCommit } from './commit'
 import { type State, initial, receive, checkEnvelopes, checkAnchors } from './chain'
 import {
@@ -56,7 +63,7 @@ const vectors: Vector[] = JSON.parse(source.toString('utf8'))
 const byName = new Map(vectors.map((v) => [v.name, v]))
 it('matches cloud suite 1 byte for byte', () => {
   expect(hex(sha256(source))).toBe(
-    'b3efa5e0487d65bba0a1a5fdb826d64ba5e8a3945de79629a8fc82e5d9649ddc',
+    '01502d9849aa9984aacb35871b01003ed2b81581d30639ee4ca1d292ec491131',
   )
   expect(byName.size).toBe(vectors.length)
 })
@@ -119,6 +126,66 @@ function offlineShare(s: string, id: string) {
       equalBytes(b.slice(38), digest('recovery-share', b.slice(0, 38)).slice(0, 2)),
   )
   return b.slice(5, 38)
+}
+// Replay both chains from genesis, independent of the snapshot cache.
+// Project-first fetches the referenced team prefix before each project row.
+function histories(input: Data, projectFirst = false) {
+  const project: Verified[] = [],
+    team: Verified[] = []
+  const teamNames = input.teamHistory.split(',')
+  const teams: State[] = []
+  let state: State | undefined
+  function read(name: string, prev?: State, ref?: State) {
+    const i = byName.get(name)!.input
+    const signed = parseSigned(raw(i.signed))
+    const commit = parseCommit(signed.body)
+    const before =
+      prev ??
+      initial(
+        {
+          instance: raw(i.instance),
+          team: raw(i.group),
+          project: i.project ? raw(i.project) : undefined,
+        },
+        i.mode === '1' ? 1 : 2,
+      )
+    const after = receive(before, signed, raw(i.receipt), [raw(i.server)], ref)
+    const author = ref?.devices.get(hex(commit.signer))
+    const row: Verified = {
+      commit,
+      hash: after.head![1],
+      account: author?.account ? raw(author.account) : undefined,
+    }
+    return { after, row }
+  }
+  function syncTeam(length: number) {
+    while (teams.length < length) {
+      const { after, row } = read(teamNames[teams.length], teams.at(-1))
+      teams.push(after)
+      team.push(row)
+    }
+  }
+  if (!projectFirst) syncTeam(teamNames.length)
+  for (const name of input.history.split(',')) {
+    const i = byName.get(name)!.input
+    const ref = teamNames.indexOf(i.team)
+    check(ref >= 0, 'sync_required')
+    syncTeam(ref + 1)
+    const { after, row } = read(name, state, teams[ref])
+    state = after
+    project.push(row)
+    if (
+      projectFirst ||
+      team.every(({ commit }) =>
+        commit.anchors.every(
+          (a) => !equalBytes(a.project, row.commit.project!) || a.head[0] < project.length,
+        ),
+      )
+    )
+      effective(project, team)
+  }
+  syncTeam(teamNames.length)
+  return { project, team }
 }
 async function run({ name, kind, input: i, output: o = {} }: Vector) {
   const read = (k: string) => raw(i[k])
@@ -224,11 +291,17 @@ async function run({ name, kind, input: i, output: o = {} }: Vector) {
       const n = snapshot(name)
       expect(n.head).toEqual([Number(o.seq), raw(o.hash)])
       expect(n.epoch).toBe(Number(o.epoch))
+      expect(String(n.recovering)).toBe(o.recovering)
+      expect(n.members.size).toBe(Number(o.members))
       expect(hex(encode(n.recipients))).toBe(o.recipients)
       break
     }
     case 'anchors': {
       const commit = parseCommit(parseSigned(raw(byName.get(i.record)!.input.signed)).body)
+      if (i.projectHead) {
+        const state = snapshot(i.projectHead)
+        checkAnchors(commit.anchors, new Map([[hex(state.project!), state.head!]]))
+      }
       checkAnchors(
         commit.anchors,
         new Map(
@@ -255,45 +328,39 @@ async function run({ name, kind, input: i, output: o = {} }: Vector) {
       )
       break
     case 'union': {
+      const { project, team } = histories(byName.get(i.source)!.input)
+      const selected = effective(project, team).versions.get(
+        '5-' + hex(project[0].commit.project!),
+      )!
       const rows = new Map(list(decode(read('rows'))).map((row, index) => [index + 1, list(row)]))
-      const selected = Array.from(
-        { length: Number(i.end) - Number(i.start) + 1 },
-        (_, k) => k + Number(i.start),
-      )
+      if (i.missing) rows.delete(Number(i.missing))
       const merged = mergeWithdrawals(selected, rows)
-      expect(merged).toHaveLength(1)
-      expect(merged[0][4]).toBe(Number(o.action))
+      expect(merged).toHaveLength(Number(o.count))
+      expect(merged.find((row) => hex(bytes(row[0])) === i.resource)?.[4]).toBe(Number(o.action))
       break
     }
     case 'effective': {
-      const history = (name: string): Verified => {
-        const input = byName.get(name)!.input
-        const commit = parseCommit(parseSigned(raw(input.signed)).body)
-        const author = input.team ? snapshot(input.team).devices.get(hex(commit.signer)) : undefined
-        return {
-          commit,
-          hash: snapshot(name).head![1],
-          account: author?.account ? raw(author.account) : undefined,
-        }
-      }
-      const project = i.history.split(',').map(history)
-      const revoke = history(i.revocation)
-      const expected = { marked: o.marked, paused: o.paused, versions: o.versions }
-      for (const early of [true, false]) {
-        if (early) effective(project, [])
-        else if (revoke.commit.anchors.length)
-          effective(project.slice(0, revoke.commit.anchors[0].head[0] + 1), [revoke])
-        const n = effective(project, [revoke])
-        const key = '1-' + hex(project[0].commit.project!)
-        expect({
+      for (const projectFirst of [true, false]) {
+        const { project, team } = histories(i, projectFirst)
+        const last = project.at(-1)!
+        const teamEnd = team.at(-1)!
+        const n = effective(project, team)
+        const output: Data = {
+          teamHash: hex(teamEnd.hash),
+          projectHash: hex(last.hash),
           marked: [...n.marked].join(','),
           paused: String(n.pauseWrites),
-          versions: (n.versions.get(key) ?? []).join(','),
-        }).toEqual(expected)
+        }
+        for (const [key, latest] of n.latest) {
+          const type = key.split('-')[0]
+          const selected = n.versions.get(key) ?? []
+          output['selected' + type] = selected.join(',')
+          output['required' + type] = requiredVersions(selected, latest).join(',')
+        }
+        expect(output).toEqual(o)
       }
       break
     }
-
     case 'receipt': {
       const v = byName.get(i.record)!.input
       receive(snapshot(v.prev), parseSigned(raw(v.signed)), read('proof'), [read('key')])
@@ -306,6 +373,24 @@ async function run({ name, kind, input: i, output: o = {} }: Vector) {
           .map(([k, n]) => [k, new Uint8Array(Number(n))]),
       )
       checkEnvelopes(snapshot(i.prev), sizes)
+      break
+    }
+    case 'resume': {
+      let state = snapshot(i.prev)
+      for (const name of [i.first, i.next, i.done]) {
+        const row = byName.get(name)!.input
+        state = receive(
+          state,
+          parseSigned(raw(row.signed)),
+          raw(row.receipt),
+          [raw(row.server)],
+          snapshot(row.team),
+        )
+        expect(state).toEqual(snapshot(name))
+        expect(state.recovering).toBe(name !== i.done)
+        state = structuredClone(state)
+      }
+      expect(hex(state.head![1])).toBe(o.hash)
       break
     }
     case 'replay': {

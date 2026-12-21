@@ -7,6 +7,7 @@ export type Reason =
   | 'invalid_signature'
   | 'invalid_commit'
   | 'chain_conflict'
+  | 'sync_required'
   | 'commit_forbidden'
   | 'invalid_recipients'
   | 'stale_epoch'

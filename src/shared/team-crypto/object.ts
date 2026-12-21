@@ -153,6 +153,7 @@ export function payload(type: number, raw: Uint8Array) {
 }
 
 function author(state: State, team: State | undefined, record: Signed, rewrap: boolean) {
+  check(!state.recovering, 'commit_forbidden')
   const m = map(
     decode(record.body),
     [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12, ...(rewrap ? [] : [13])],

@@ -12,11 +12,19 @@ export function effective(project: Verified[], team: Verified[]) {
   const id = project[0]?.commit.project
   check(id, 'chain_conflict')
   const revoked = new Map<string, { seq: number; limit: number }[]>()
-  for (const { commit: r } of team) {
+  for (const [index, { commit: r }] of team.entries()) {
+    check(
+      r.seq === index &&
+        !r.project &&
+        equalBytes(r.team, project[0].commit.team) &&
+        equalBytes(r.instance, project[0].commit.instance),
+      'chain_conflict',
+    )
     const anchor = r.anchors.find((a) => equalBytes(a.project, id))
     if (anchor) {
       const row = project[anchor.head[0]]
-      check(row && equalBytes(anchor.head[1], row.hash), 'chain_conflict')
+      check(row, 'sync_required')
+      check(equalBytes(anchor.head[1], row.hash), 'chain_conflict')
     }
     for (const op of r.ops) {
       if (op.code !== 3 && op.code !== 7) continue
@@ -36,6 +44,9 @@ export function effective(project: Verified[], team: Verified[]) {
   for (const [i, { commit: c, account }] of project.entries()) {
     check(c.seq === i && c.project && equalBytes(c.project, id) && c.teamHead, 'chain_conflict')
     const ref = c.teamHead[0]
+    const refRow = team[ref]
+    check(refRow, 'sync_required')
+    check(equalBytes(refRow.hash, c.teamHead[1]), 'chain_conflict')
     const affected = (key: string) => revoked.get(key)?.some((r) => r.seq > ref && c.seq > r.limit)
     const bad =
       affected('7-' + hex(c.signer)) ||
@@ -71,7 +82,17 @@ export function effective(project: Verified[], team: Verified[]) {
       }
     }
   }
-  return { marked, unconfirmed, blocked, review, versions, latest, pauseWrites: blocked.size > 0 }
+  // In a verified history only an intermediate recovery batch ends in op 23.
+  const recovering = project.at(-1)?.commit.ops.at(-1)?.code === 23
+  return {
+    marked,
+    unconfirmed,
+    blocked,
+    review,
+    versions,
+    latest,
+    pauseWrites: blocked.size > 0 || recovering,
+  }
 }
 
 // The caller must fetch and verify the latest version even when excluded.

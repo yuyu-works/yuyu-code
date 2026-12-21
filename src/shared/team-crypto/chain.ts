@@ -38,6 +38,7 @@ export type State = Scope & {
   teamHead?: Head
   members: Map<string, Member>
   devices: Map<string, Device>
+  recovering: boolean
   epoch: number
   check?: Uint8Array
   recipients: Uint8Array[]
@@ -51,6 +52,7 @@ export function initial(scope: Scope, mode: 1 | 2): State {
     owner: '',
     members: new Map(),
     devices: new Map(),
+    recovering: false,
     epoch: 0,
     recipients: [],
     publications: new Map(),
@@ -202,21 +204,35 @@ function special(b: State, t: State, c: Commit, d: Device, empty: boolean) {
     return
   }
   check(d.kind !== 3, 'commit_forbidden')
-  if (d.kind === 4) {
-    if (empty && t.recovery === 1) {
-      check(
-        c.ops.length >= 3 &&
-          c.ops.slice(0, -3).every((o) => o.code === 23) &&
-          c.ops.at(-3)?.code === 22 &&
-          c.ops.at(-2)?.code === 25 &&
-          c.ops.at(-1)?.code === 27,
-        'invalid_commit',
-      )
-    } else
-      check(lead(b, t, d.account) && (pattern(c, 27) || pattern(c, 25, 24, 27)), 'commit_forbidden')
+  if (d.kind === 4 && !empty)
+    check(lead(b, t, d.account) && (pattern(c, 27) || pattern(c, 25, 24, 27)), 'commit_forbidden')
+}
+
+// Only a cleanup-only batch may postpone the rotation and the checks
+// for departed members. The final batch uses the normal transition.
+function emptyRecovery(b: State, n: State, t: State, c: Commit, d: Device, empty: boolean) {
+  check(empty && d.kind === (t.recovery === 1 ? 4 : 5) && !c.events.length, 'commit_forbidden')
+  const hasBackup = !!recovery(b, 4)
+  const tail = hasBackup ? 3 : 2
+  if (c.ops.at(-1)?.code === 23) {
+    check(b.members.size + tail > 64, 'invalid_commit')
+    for (const op of c.ops) {
+      check(op.code === 23 && n.members.delete(hex(op.target)), 'invalid_commit')
+    }
+    n.recovering = true
+    return true
   }
-  if (d.kind === 5 && empty)
-    check(c.ops.filter((o) => o.code === 22).length === 1, 'invalid_commit')
+  check(!c.ops.some((o) => o.code === 24), 'commit_forbidden')
+  check(
+    c.ops.length === b.members.size + tail &&
+      c.ops.slice(0, -tail).every((o) => o.code === 23) &&
+      c.ops.at(-tail)?.code === 22 &&
+      (!hasBackup || c.ops.at(-2)?.code === 25) &&
+      c.ops.at(-1)?.code === 27,
+    'invalid_commit',
+  )
+  n.recovering = false
+  return false
 }
 
 export function apply(b: State, record: Signed, team?: State): State {
@@ -288,6 +304,15 @@ export function apply(b: State, record: Signed, team?: State): State {
       n.recovery = g.recovery
     }
   } else if (project && c.seq === 1) check(pattern(c, 28) && c.ops[0].type === 1, 'invalid_commit')
+  if (
+    project &&
+    c.seq > 1 &&
+    (b.recovering || (empty && (d.kind === 4 || d.kind === 5))) &&
+    emptyRecovery(b, n, t, c, d, empty)
+  ) {
+    n.head = [c.seq, digest('commit-hash', record.body)]
+    return n
+  }
   special(b, t, c, d, empty)
   for (const [i, o] of c.ops.entries()) {
     if (auto) check([3, 7, 8, 23, 25, 27].includes(o.code), 'invalid_commit')
@@ -453,7 +478,7 @@ export function apply(b: State, record: Signed, team?: State): State {
       case 28: {
         check(c.seq && (project ? isLead : admin), 'commit_forbidden')
         check(
-          (!project || c.ops.at(-1)?.code !== 27) && validObjectID(n, o.type, o.target),
+          c.ops.at(-1)?.code !== (project ? 27 : 8) && validObjectID(n, o.type, o.target),
           'invalid_commit',
         )
         const key = objectKey(o.type, o.target)
