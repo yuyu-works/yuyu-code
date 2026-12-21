@@ -141,12 +141,31 @@ function validatePolicy(raw: unknown): TeamPolicyLimits | null {
     }
     allowedApiOrigins.push(item)
   }
+  let allowedApiCidrs: string[] | undefined
+  if (o.allowedApiCidrs !== undefined) {
+    if (!Array.isArray(o.allowedApiCidrs) || o.allowedApiCidrs.length > MAX_ORIGINS) {
+      throw invalidParams('teamPolicy.allowedApiCidrs must be an array')
+    }
+    allowedApiCidrs = []
+    for (const item of o.allowedApiCidrs) {
+      if (
+        typeof item !== 'string' ||
+        item.length === 0 ||
+        item.length > 64 ||
+        item.includes('\0')
+      ) {
+        throw invalidParams('teamPolicy.allowedApiCidrs contains invalid entry')
+      }
+      allowedApiCidrs.push(item)
+    }
+  }
   return {
     policyVersion: reqString(o, 'policyVersion', MAX_ID),
     expiresAt,
     maxLevel: reqLevel(o, 'maxLevel'),
     allowedHarnesses,
     allowedApiOrigins,
+    ...(allowedApiCidrs !== undefined ? { allowedApiCidrs } : {}),
     allowNetworkEgress: reqBool(o, 'allowNetworkEgress'),
     allowWorktreeWrite: reqBool(o, 'allowWorktreeWrite'),
     allowShellCommands: reqBool(o, 'allowShellCommands'),

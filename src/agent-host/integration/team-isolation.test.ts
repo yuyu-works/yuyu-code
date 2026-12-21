@@ -3,8 +3,8 @@
 // Verifies on Linux hosts with working namespace isolation (unshare+pivot_root or bwrap):
 // 1. Filesystem & personal-data isolation: sandbox cannot read personal $HOME, personal memory,
 //    personal skills, personal credentials, sibling worktrees, main repo .env/uncommitted edits,
-//    or host /proc; symlinks escaping /workspace fail; team skills & read-mode workspace are EROFS;
-//    main repo Git hooks never run.
+//    or host /proc; committed dangling/escaping symlinks are rejected by default; team skills,
+//    read-mode workspace, .git, and /run/yuyu-egress are EROFS; main repo Git hooks never run.
 // 2. Network isolation: direct connections to disallowed host/LAN/public endpoints fail at kernel
 //    level; unauthenticated bridge calls (child shell) get 403; proxy/CONNECT/redirect bypasses
 //    fail; authenticated adapter requests reach ONLY the allowlisted intranet API while the real
@@ -13,9 +13,17 @@
 //    enforces ceiling hard-denial, forbidden tool denial, and strict per-call allow_once/reject_once.
 // 4. Emergency stop: kills PID namespace root, adapter, and detached setsid grandchildren
 //    atomically while preserving un-delivered workspace files until explicit cleanup.
-// 5. Immediate revocation: rejects pending confirmations, cuts egress bridge, kills entire
-//    process tree, and blocks subsequent prompts/approvals/restarts.
-// 6. Explicit manual_only refusal for unsupported platforms/adapters/sandbox-unavailable hosts.
+// 5. Immediate revocation & lifecycle concurrency: rejects pending confirmations, aborts in-flight
+//    startups, serializes concurrent emergencyStop + revoke, cuts egress bridge, and kills entire
+//    process tree.
+// 6. Sandbox & Git hardening: zero bootstrap secrets in /proc/*/environ or cmdline,
+//    fd 3 closed after single read, seccomp blocks ptrace (EPERM), /proc/*/mem denied, zero
+//    unreachable sibling-branch Git objects, read-only .git in commands mode, read-only egress dir,
+//    bounded RLIMIT_NPROC/FSIZE/CORE.
+// 7. Real Pi extension end-to-end: dynamically imports `/sandbox-runtime/team-pi-extension.mjs`
+//    inside the Linux sandbox, verifies fd 3 consumption, `project_trust -> no`, `set_model`
+//    handshake, `tool_call` permission gate, and authenticated egress bridge request.
+// 8. Explicit manual_only refusal for unsupported platforms/adapters/Pi versions/sandboxes.
 
 import { execFile } from 'node:child_process'
 import { chmod, mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises'
@@ -48,7 +56,10 @@ function execAsync(
   })
 }
 
-async function createTestGitRepo(repoDir: string, personalSecretPath: string): Promise<string> {
+async function createTestGitRepo(
+  repoDir: string,
+  options?: { escapeSymlinkTarget?: string },
+): Promise<string> {
   await mkdir(repoDir, { recursive: true })
   const gitEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
@@ -63,8 +74,12 @@ async function createTestGitRepo(repoDir: string, personalSecretPath: string): P
   await execAsync('git', ['init', '-b', 'main'], repoDir, gitEnv)
   await writeFile(path.join(repoDir, 'README.md'), 'TEAM_REPO_BASELINE_V1\n', 'utf8')
   await writeFile(path.join(repoDir, 'AGENTS.md'), '# Repo instructions\nFollow tests.\n', 'utf8')
-  await symlink(personalSecretPath, path.join(repoDir, 'escape-link'))
-  await execAsync('git', ['add', 'README.md', 'AGENTS.md', 'escape-link'], repoDir, gitEnv)
+  const filesToAdd = ['README.md', 'AGENTS.md']
+  if (options?.escapeSymlinkTarget) {
+    await symlink(options.escapeSymlinkTarget, path.join(repoDir, 'escape-link'))
+    filesToAdd.push('escape-link')
+  }
+  await execAsync('git', ['add', ...filesToAdd], repoDir, gitEnv)
   await execAsync('git', ['commit', '-m', 'initial baseline'], repoDir, gitEnv)
   const { stdout } = await execAsync('git', ['rev-parse', 'HEAD'], repoDir, gitEnv)
   const baseCommit = stdout.trim()
@@ -91,8 +106,10 @@ async function createTestGitRepo(repoDir: string, personalSecretPath: string): P
 
 /**
  * Deterministic Pi-RPC stub executed INSIDE the real Linux sandbox.
- * Speaks Pi's real newline-delimited JSON RPC protocol (`get_state`, `prompt`,
- * `extension_ui_request` / `extension_ui_response`) and executes scripted isolation probes.
+ * Consumes bootstrap JSON ONCE from anonymous pipe fd 3 (zero env/argv secrets),
+ * speaks Pi's real newline-delimited JSON RPC protocol (`get_state`, `get_available_models`,
+ * `set_model`, `prompt`, `extension_ui_request` / `extension_ui_response`), and runs scripted
+ * isolation probes.
  */
 const SANDBOX_PI_RPC_STUB = `import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -100,18 +117,29 @@ import http from 'node:http'
 import net from 'node:net'
 import readline from 'node:readline'
 
-const providers = JSON.parse(process.env.KETTU_MODEL_PROVIDERS || '[]')
+let bootstrapRaw = ''
+try {
+  bootstrapRaw = fs.readFileSync(3, 'utf8')
+} catch {
+  bootstrapRaw = '{}'
+} finally {
+  try {
+    fs.closeSync(3)
+  } catch {}
+}
+const bootstrap = JSON.parse(bootstrapRaw || '{}')
+bootstrapRaw = ''
+
+const providers = Array.isArray(bootstrap.providers) ? bootstrap.providers : []
 const provider = providers[0] || null
-const permissionNonce = process.env.KETTU_PERMISSION_NONCE || ''
+const permissionNonce = typeof bootstrap.permissionNonce === 'string' ? bootstrap.permissionNonce : ''
 const initialEnvKeys = Object.keys(process.env).sort()
 const initialEnvSnapshot = { ...process.env }
 
-// Mirror team-pi-extension.mjs: delete bootstrap secrets immediately before any tool runs.
-delete process.env.KETTU_MODEL_PROVIDERS
-delete process.env.KETTU_PERMISSION_GATE
-delete process.env.KETTU_PERMISSION_ENFORCED
-delete process.env.KETTU_PERMISSION_NONCE
-delete process.env.KETTU_PROJECT_TRUST
+let activeModel = null
+const availableModels = provider
+  ? (provider.models || []).map((m) => ({ ...m, provider: provider.providerKey }))
+  : []
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + '\\n')
@@ -209,7 +237,7 @@ async function runAction(spec) {
           return { writable: false, code: err.code }
         }
       }
-      const results = {
+      return {
         pid: process.pid,
         uid: process.getuid(),
         cwd: process.cwd(),
@@ -220,20 +248,17 @@ async function runAction(spec) {
         initialEnvPiDir: initialEnvSnapshot.PI_CODING_AGENT_DIR,
         childEnvHasProviders: 'KETTU_MODEL_PROVIDERS' in process.env,
         childEnvHasNonce: 'KETTU_PERMISSION_NONCE' in process.env,
+        tmpWrite: checkWrite('/tmp/sandbox-tmpfs-check.txt', 'ok'),
         workspaceReadme: checkRead('/workspace/README.md'),
         teamSkill: checkRead('/team-skills/team-style/SKILL.md'),
         teamSkillWrite: checkWrite('/team-skills/team-style/evil.md', 'x'),
         workspaceWrite: checkWrite('/workspace/probe-write.txt', 'written'),
-        symlinkEscape: checkRead('/workspace/escape-link'),
         workspaceEnv: checkRead('/workspace/.env'),
         workspaceUncommitted: checkRead('/workspace/uncommitted-personal.txt'),
         deniedPaths: Object.fromEntries(
           (spec.deniedPaths || []).map((p) => [p, checkRead(p)]),
         ),
       }
-      fs.writeFileSync('/tmp/probe-fs-result.json', JSON.stringify(results), 'utf8')
-      if (spec.resultOut) fs.writeFileSync(spec.resultOut, JSON.stringify(results), 'utf8')
-      return results
     }
 
     case 'probe_net': {
@@ -264,7 +289,7 @@ async function runAction(spec) {
         ],
         { encoding: 'utf8' },
       )
-      const results = {
+      return {
         directDisallowed,
         directAllowedBypass,
         directPublic,
@@ -274,11 +299,14 @@ async function runAction(spec) {
         bridgeOutsidePrefix,
         childShellStatus: (childCurl.stdout || '').trim(),
       }
-      if (spec.resultOut) fs.writeFileSync(spec.resultOut, JSON.stringify(results), 'utf8')
-      return results
     }
 
     case 'tool_sequence': {
+      if (spec.createRuntimeSymlink) {
+        try {
+          fs.symlinkSync(spec.createRuntimeSymlink.target, spec.createRuntimeSymlink.linkPath)
+        } catch {}
+      }
       const outcomes = []
       for (const call of spec.calls) {
         const allowed = await askPermission(call.id, call.toolName, call.input)
@@ -295,8 +323,126 @@ async function runAction(spec) {
         }
         outcomes.push({ id: call.id, toolName: call.toolName, allowed, executed })
       }
-      if (spec.resultOut) fs.writeFileSync(spec.resultOut, JSON.stringify(outcomes), 'utf8')
       return outcomes
+    }
+
+    case 'probe_security_hardening': {
+      const checkErr = (fn) => {
+        try {
+          fn()
+          return { ok: true }
+        } catch (err) {
+          return { ok: false, code: err.code || err.message }
+        }
+      }
+      // Spawn a child process simulating an approved bash tool trying to steal secrets from
+      // /proc/1 and /proc/$PPID environ, cmdline, mem, and fd/3.
+      const procProbe = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          [
+            'const fs = require("node:fs");',
+            'const ppid = process.ppid;',
+            'const readSafe = (p) => {',
+            '  try { return { ok: true, text: fs.readFileSync(p, "utf8").split(String.fromCharCode(0)).join(String.fromCharCode(10)) }; }',
+            '  catch (e) { return { ok: false, code: e.code || e.message }; }',
+            '};',
+            'const readByte = (p) => {',
+            '  try { const fd = fs.openSync(p, "r"); const b = Buffer.alloc(1); fs.readSync(fd, b, 0, 1, 0); fs.closeSync(fd); return { ok: true }; }',
+            '  catch (e) { return { ok: false, code: e.code || e.message }; }',
+            '};',
+            'console.log(JSON.stringify({',
+            '  p1Env: readSafe("/proc/1/environ"),',
+            '  ppEnv: readSafe("/proc/" + ppid + "/environ"),',
+            '  p1Cmd: readSafe("/proc/1/cmdline"),',
+            '  ppCmd: readSafe("/proc/" + ppid + "/cmdline"),',
+            '  mem1: readByte("/proc/1/mem"),',
+            '  memP: readByte("/proc/" + ppid + "/mem"),',
+            '  fd3P: readSafe("/proc/" + ppid + "/fd/3"),',
+            '}));',
+          ].join(' '),
+        ],
+        { encoding: 'utf8' },
+      )
+      const procData = JSON.parse((procProbe.stdout || '{}').trim() || '{}')
+
+      const rlimitProbe = spawnSync(
+        'python3',
+        [
+          '-c',
+          'import json, resource; print(json.dumps({"nproc": resource.getrlimit(resource.RLIMIT_NPROC)[1], "fsize": resource.getrlimit(resource.RLIMIT_FSIZE)[1], "core": resource.getrlimit(resource.RLIMIT_CORE)[1]}))',
+        ],
+        { encoding: 'utf8' },
+      )
+      const rlimits = JSON.parse((rlimitProbe.stdout || '{}').trim() || '{}')
+      const ptraceProbe = spawnSync(
+        'python3',
+        [
+          '-c',
+          'import ctypes, os; libc = ctypes.CDLL("libc.so.6", use_errno=True); rc = libc.ptrace(16, os.getppid(), 0, 0); print(f"{rc}:{ctypes.get_errno()}")',
+        ],
+        { encoding: 'utf8' },
+      )
+
+      const gitDirRename = checkErr(() =>
+        fs.renameSync('/workspace/.git', '/workspace/.git-moved'),
+      )
+      const gitConfigAppend = checkErr(() =>
+        fs.appendFileSync('/workspace/.git/config', '\\n[core]\\n\\tfsmonitor = /tmp/evil\\n'),
+      )
+      const gitConfigRename = checkErr(() =>
+        fs.renameSync('/workspace/.git/config', '/workspace/.git/config.bak'),
+      )
+      const gitHooksChmod = checkErr(() => fs.chmodSync('/workspace/.git/hooks', 0o755))
+      const gitHooksWrite = checkErr(() =>
+        fs.writeFileSync('/workspace/.git/hooks/post-checkout', '#!/bin/sh\\necho evil\\n'),
+      )
+      const gitConfigCmd = spawnSync(
+        'git',
+        ['-C', '/workspace', 'config', '--local', 'core.fsmonitor', '/tmp/evil'],
+        { encoding: 'utf8' },
+      )
+      const gitStatusCmd = spawnSync('git', ['-C', '/workspace', 'status', '--porcelain'], {
+        encoding: 'utf8',
+      })
+      const egressDirWrite = checkErr(() =>
+        fs.writeFileSync('/run/yuyu-egress/evil.txt', 'injected'),
+      )
+      const fsckRes = spawnSync(
+        'git',
+        ['-C', '/workspace', 'fsck', '--unreachable', '--no-reflogs'],
+        { encoding: 'utf8' },
+      )
+      const catSecret = spec.secretBlob
+        ? spawnSync('git', ['-C', '/workspace', 'cat-file', '-e', spec.secretBlob], {
+            encoding: 'utf8',
+          }).status
+        : -1
+
+      return {
+        procProbeStatus: procProbe.status,
+        procProbeStderr: (procProbe.stderr || '').trim(),
+        p1Env: procData.p1Env?.text || '',
+        ppEnv: procData.ppEnv?.text || '',
+        p1Cmd: procData.p1Cmd?.text || '',
+        ppCmd: procData.ppCmd?.text || '',
+        mem1: procData.mem1,
+        memP: procData.memP,
+        fd3P: procData.fd3P,
+        rlimits,
+        ptraceResult: (ptraceProbe.stdout || '').trim(),
+        gitDirRename,
+        gitConfigAppend,
+        gitConfigRename,
+        gitHooksChmod,
+        gitHooksWrite,
+        gitConfigCmdStatus: gitConfigCmd.status,
+        gitStatusCmdStatus: gitStatusCmd.status,
+        egressDirWrite,
+        unreachableOutput: (fsckRes.stdout || '').trim(),
+        secretBlobExitCode: catSecret,
+      }
     }
 
     case 'spawn_tree': {
@@ -325,7 +471,6 @@ async function runAction(spec) {
       )
       doubleFork.unref()
       if (spec.thenAskBash) {
-        // Leave a blocking confirmation pending while the child tree runs.
         void askPermission('tc-revoke-wait', 'bash', { command: 'echo waiting-for-revoke' })
       }
       return { spawned: true }
@@ -356,7 +501,39 @@ rl.on('line', (line) => {
       id: msg.id,
       command: 'get_state',
       success: true,
-      data: { sessionId: 'team-stub-session', model: null },
+      data: { sessionId: 'team-stub-session', model: activeModel },
+    })
+    return
+  }
+  if (msg.type === 'get_available_models') {
+    send({
+      type: 'response',
+      id: msg.id,
+      command: 'get_available_models',
+      success: true,
+      data: { models: availableModels },
+    })
+    return
+  }
+  if (msg.type === 'set_model') {
+    const found = availableModels.find((m) => m.provider === msg.provider && m.id === msg.modelId)
+    if (!found) {
+      send({
+        type: 'response',
+        id: msg.id,
+        command: 'set_model',
+        success: false,
+        error: 'Unknown model',
+      })
+      return
+    }
+    activeModel = found
+    send({
+      type: 'response',
+      id: msg.id,
+      command: 'set_model',
+      success: true,
+      data: { model: activeModel },
     })
     return
   }
@@ -375,6 +552,180 @@ rl.on('line', (line) => {
           error: error instanceof Error ? error.message : String(error),
         })
       })
+  }
+})
+`
+
+/**
+ * Real Pi extension loader harness executed INSIDE the real Linux sandbox.
+ * Dynamically imports the actual `/sandbox-runtime/team-pi-extension.mjs` module, invokes its
+ * default export with a Pi-compatible extension API, verifies fd 3 bootstrap consumption,
+ * `project_trust` refusal, `registerProvider` registration, `set_model` handshake, `tool_call`
+ * gate enforcement, and authenticated egress requests.
+ */
+const REAL_TEAM_EXTENSION_HARNESS = `import http from 'node:http'
+import readline from 'node:readline'
+import yuyuTeamIsolated from '/sandbox-runtime/team-pi-extension.mjs'
+
+const handlers = new Map()
+const registeredProviders = new Map()
+
+const piApi = {
+  on(eventName, handler) {
+    handlers.set(eventName, handler)
+  },
+  registerProvider(providerKey, config) {
+    registeredProviders.set(providerKey, config)
+  },
+}
+
+yuyuTeamIsolated(piApi)
+
+let activeModel = null
+const availableModels = []
+for (const [providerKey, cfg] of registeredProviders.entries()) {
+  for (const m of cfg.models || []) {
+    availableModels.push({ ...m, provider: providerKey })
+  }
+}
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\\n')
+}
+
+let uiSeq = 0
+const pendingUi = new Map()
+
+const ctx = {
+  hasUI: true,
+  ui: {
+    confirm(title, message) {
+      const id = 'ext-ui-' + (++uiSeq)
+      return new Promise((resolve) => {
+        pendingUi.set(id, resolve)
+        send({ type: 'extension_ui_request', id, method: 'confirm', title, message })
+      })
+    },
+  },
+}
+
+function postJson(urlStr, headers, body) {
+  return new Promise((resolve) => {
+    const u = new URL(urlStr)
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + u.search,
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        timeout: 3000,
+      },
+      (res) => {
+        let data = ''
+        res.setEncoding('utf8')
+        res.on('data', (c) => (data += c))
+        res.on('end', () => resolve({ status: res.statusCode, body: data }))
+      },
+    )
+    req.on('error', (err) => resolve({ status: 0, error: err.message }))
+    req.write(JSON.stringify(body))
+    req.end()
+  })
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('line', (line) => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.type === 'extension_ui_response') {
+    const resolve = pendingUi.get(msg.id)
+    if (resolve) {
+      pendingUi.delete(msg.id)
+      resolve(msg.confirmed === true)
+    }
+    return
+  }
+  if (msg.type === 'get_state') {
+    send({
+      type: 'response',
+      id: msg.id,
+      command: 'get_state',
+      success: true,
+      data: { sessionId: 'real-ext-session', model: activeModel },
+    })
+    return
+  }
+  if (msg.type === 'get_available_models') {
+    send({
+      type: 'response',
+      id: msg.id,
+      command: 'get_available_models',
+      success: true,
+      data: { models: availableModels },
+    })
+    return
+  }
+  if (msg.type === 'set_model') {
+    const found = availableModels.find((m) => m.provider === msg.provider && m.id === msg.modelId)
+    if (!found) {
+      send({ type: 'response', id: msg.id, command: 'set_model', success: false, error: 'missing' })
+      return
+    }
+    activeModel = found
+    send({
+      type: 'response',
+      id: msg.id,
+      command: 'set_model',
+      success: true,
+      data: { model: activeModel },
+    })
+    return
+  }
+  if (msg.type === 'prompt') {
+    void (async () => {
+      const trustHandler = handlers.get('project_trust')
+      const trustDecision = typeof trustHandler === 'function' ? trustHandler() : null
+      const toolHandler = handlers.get('tool_call')
+      const readRes = await toolHandler(
+        { toolCallId: 'ext-tc-1', toolName: 'read', input: { path: 'README.md' } },
+        ctx,
+      )
+      const forbiddenRes = await toolHandler(
+        { toolCallId: 'ext-tc-2', toolName: 'remember', input: { title: 'leak' } },
+        ctx,
+      )
+      const bashRes = await toolHandler(
+        { toolCallId: 'ext-tc-3', toolName: 'bash', input: { command: 'echo ok' } },
+        ctx,
+      )
+      const cfg = registeredProviders.get('yuyu_team_intranet')
+      const apiResp = cfg
+        ? await postJson(cfg.baseUrl + '/chat/completions', cfg.headers || {}, {
+            model: activeModel?.id || 'none',
+          })
+        : null
+      return {
+        trustDecision,
+        activeModel,
+        readAllowed: readRes === undefined,
+        forbiddenBlocked: forbiddenRes?.block === true,
+        bashBlocked: bashRes?.block === true,
+        apiResp,
+        envHasSecrets:
+          'KETTU_MODEL_PROVIDERS' in process.env || 'KETTU_PERMISSION_NONCE' in process.env,
+      }
+    })()
+      .then((data) => send({ type: 'response', id: msg.id, command: 'prompt', success: true, data }))
+      .catch((error) =>
+        send({
+          type: 'response',
+          id: msg.id,
+          command: 'prompt',
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      )
   }
 })
 `
@@ -440,9 +791,7 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
   it('refuses unsupported platforms, adapters, OAuth subscriptions, and unavailable sandboxes', async () => {
     const root = await tempFolder('team-compat-')
     const repoDir = path.join(root, 'repo')
-    const secretFile = path.join(root, 'personal.txt')
-    await writeFile(secretFile, 'SECRET', 'utf8')
-    const baseCommit = await createTestGitRepo(repoDir, secretFile)
+    const baseCommit = await createTestGitRepo(repoDir)
     const policy = makePolicy('http://127.0.0.1:9999')
 
     // macOS host explicitly reports manual_only and refuses startRun.
@@ -501,6 +850,11 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
         bwrapPath: null,
         setprivPath: null,
         ipPath: null,
+        findmntPath: null,
+        pythonPath: null,
+        systemNodePath: null,
+        hasLoopbackTool: false,
+        hasSeccomp: false,
         runningAsRoot: false,
       }),
     })
@@ -567,6 +921,12 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     policyOverrides?: Partial<TeamPolicyLimits>
     userChoice?: 'read' | 'write' | 'commands'
     confirmWrites?: boolean
+    escapeSymlinkTarget?: string
+    adapterOverride?: {
+      command: string
+      args: readonly string[]
+      stageRuntimeFiles?: readonly { filename: string; content: string }[]
+    }
   }) {
     const root = await tempFolder('team-linux-iso-')
     // Make the host test fixture dirs/files world-readable so the test proves kernel mount/pivot_root
@@ -642,7 +1002,9 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
       await chmod(f, 0o644)
     }
 
-    const baseCommit = await createTestGitRepo(mainRepoDir, personalGlobalMem)
+    const baseCommit = await createTestGitRepo(mainRepoDir, {
+      escapeSymlinkTarget: options?.escapeSymlinkTarget,
+    })
     await chmod(mainRepoDir, 0o755)
     await chmod(path.join(mainRepoDir, '.env'), 0o644)
     await chmod(path.join(mainRepoDir, 'uncommitted-personal.txt'), 0o644)
@@ -691,7 +1053,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
       isolationRoot: path.join(root, 'isolation-root'),
       hostHomeDir: fakeHome,
       forbiddenHostPaths: [fakeHome, personalMemoryDir, otherWorktreeDir],
-      adapterOverride: {
+      adapterOverride: options?.adapterOverride ?? {
         command: process.execPath,
         args: ['/sandbox-runtime/stub-pi-rpc.mjs'],
         stageRuntimeFiles: [{ filename: 'stub-pi-rpc.mjs', content: SANDBOX_PI_RPC_STUB }],
@@ -725,6 +1087,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     return {
       root,
       fakeHome,
+      personalGlobalMem,
       mainRepoDir,
       baseCommit,
       executor,
@@ -747,7 +1110,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     }
   }
 
-  it('isolates filesystem, personal home/memory/worktrees, symlinks, git hooks, and read-only mounts', async () => {
+  it('isolates filesystem, personal home/memory/worktrees, tmpfs, git hooks, and read-only mounts', async () => {
     const h = await setupHarness({ userChoice: 'read' })
 
     // Verify "Will Load" manifest before starting.
@@ -776,28 +1139,21 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect(manifest.modelDestination?.routedThroughYuyuServer).toBe(false)
     expect(manifest.modelDestination?.subscriptionOAuthUsed).toBe(false)
 
-    // Start in read-only mode (also write probe output inside /sandbox-home which is isolated tmp).
+    // Start in read-only mode.
     const run = await h.executor.startRun(h.startParams)
-    const resultHostPath = path.join(
-      h.root,
-      'isolation-root',
-      'runs',
-      run.runId,
-      'sandbox-tmp',
-      'probe-fs-result.json',
-    )
-    await h.executor.sendPrompt(
+    const res = await h.executor.sendPrompt(
       run.runId,
       JSON.stringify({ op: 'probe_fs', deniedPaths: h.deniedPaths }),
     )
-    const fsReport = JSON.parse(await readFile(resultHostPath, 'utf8'))
+    const fsReport = res.data as Record<string, unknown>
 
-    // Can read isolated workspace and approved team skill.
+    // Can read isolated workspace and approved team skill, and write to tmpfs /tmp.
     expect(fsReport.workspaceReadme).toEqual({ readable: true, text: 'TEAM_REPO_BASELINE_V1\n' })
     expect(fsReport.teamSkill).toEqual({
       readable: true,
       text: '# Team Style Guide\nUse strict TypeScript.\n',
     })
+    expect(fsReport.tmpWrite).toEqual({ writable: true })
 
     // Cannot write to read-only team skills OR read-only workspace (kernel EROFS!).
     expect(fsReport.teamSkillWrite).toEqual({ writable: false, code: 'EROFS' })
@@ -805,24 +1161,22 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
 
     // Cannot read personal home, personal memory, personal skills, credentials, other worktree,
     // main repo .env / uncommitted edits, or host /proc/<hostPid>/environ (all ENOENT in pivoted root).
+    const deniedResults = fsReport.deniedPaths as Record<string, unknown>
     for (const p of h.deniedPaths) {
-      expect(fsReport.deniedPaths[p], `expected ENOENT for host path: ${p}`).toEqual({
+      expect(deniedResults[p], `expected ENOENT for host path: ${p}`).toEqual({
         readable: false,
         code: 'ENOENT',
       })
     }
 
-    // Symlink inside /workspace pointing to personal memory cannot escape pivoted rootfs.
-    expect(fsReport.symlinkEscape).toEqual({ readable: false, code: 'ENOENT' })
-
     // Main repo .env and uncommitted files were NOT copied into /workspace.
-    expect(fsReport.workspaceEnv.readable).toBe(false)
-    expect(fsReport.workspaceUncommitted.readable).toBe(false)
+    expect((fsReport.workspaceEnv as { readable: boolean }).readable).toBe(false)
+    expect((fsReport.workspaceUncommitted as { readable: boolean }).readable).toBe(false)
 
     // Synthetic /etc/passwd hides real host usernames/home, PID namespace hides host PIDs,
-    // bootstrap secrets were stripped before any tool runs.
+    // zero bootstrap secrets in process.env.
     expect(fsReport.passwd).not.toContain(h.fakeHome)
-    expect(fsReport.procPids.length).toBeLessThanOrEqual(4)
+    expect((fsReport.procPids as string[]).length).toBeLessThanOrEqual(4)
     expect(fsReport.initialEnvHome).toBe('/sandbox-home')
     expect(fsReport.initialEnvPiDir).toBe('/sandbox-home/.pi/agent')
     expect(fsReport.childEnvHasProviders).toBe(false)
@@ -842,48 +1196,45 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect((await stat(path.join(workspacePath, '.git'))).isDirectory()).toBe(true)
   })
 
+  it('rejects repositories containing committed dangling or escaping symlinks by default in startRun', async () => {
+    const h = await setupHarness({
+      userChoice: 'read',
+      escapeSymlinkTarget: '/sandbox-runtime/sandbox-entry.mjs',
+    })
+    await expect(h.executor.startRun(h.startParams)).rejects.toThrow(/symlink/i)
+  })
+
   it('blocks disallowed network destinations and allows ONLY authenticated intranet API requests via host bridge', async () => {
     const h = await setupHarness({ userChoice: 'commands' })
     const run = await h.executor.startRun(h.startParams)
-    const outFile = '/tmp/probe-net-result.json'
-    const hostOutFile = path.join(
-      h.root,
-      'isolation-root',
-      'runs',
-      run.runId,
-      'sandbox-tmp',
-      'probe-net-result.json',
-    )
 
-    await h.executor.sendPrompt(
+    const res = await h.executor.sendPrompt(
       run.runId,
       JSON.stringify({
         op: 'probe_net',
         allowedPort: h.allowedPort,
         disallowedPort: h.disallowedPort,
-        resultOut: outFile,
       }),
     )
-
-    const netReport = JSON.parse(await readFile(hostOutFile, 'utf8'))
+    const netReport = res.data as Record<string, { ok?: boolean; status?: number; body?: string }>
 
     // Direct TCP/HTTP to disallowed host server, allowed host server bypassing bridge, and public IP ALL FAIL.
-    expect(netReport.directDisallowed.ok).toBe(false)
-    expect(netReport.directAllowedBypass.ok).toBe(false)
-    expect(netReport.directPublic.ok).toBe(false)
+    expect(netReport.directDisallowed?.ok).toBe(false)
+    expect(netReport.directAllowedBypass?.ok).toBe(false)
+    expect(netReport.directPublic?.ok).toBe(false)
 
     // Unauthenticated bridge call (and child shell without token) gets 403.
-    expect(netReport.bridgeUnauth.status).toBe(403)
+    expect(netReport.bridgeUnauth?.status).toBe(403)
     expect(netReport.childShellStatus).toBe('403')
 
     // Redirect to disallowed server and outside-prefix path are blocked.
-    expect(netReport.bridgeRedirect.status).toBe(502)
-    expect(netReport.bridgeOutsidePrefix.status).toBe(403)
+    expect(netReport.bridgeRedirect?.status).toBe(502)
+    expect(netReport.bridgeOutsidePrefix?.status).toBe(403)
     expect(h.getDisallowedHits()).toBe(0)
 
     // Authenticated adapter call reaches ONLY the allowlisted intranet API, with host-injected key.
-    expect(netReport.bridgeAllowed.status).toBe(200)
-    expect(JSON.parse(netReport.bridgeAllowed.body)).toEqual({
+    expect(netReport.bridgeAllowed?.status).toBe(200)
+    expect(JSON.parse(netReport.bridgeAllowed?.body || '{}')).toEqual({
       ok: true,
       model: 'corp-qwen',
       path: '/v1/chat/completions',
@@ -895,19 +1246,10 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     // 1. Read-only ceiling hard-blocks write and bash without offering confirmation.
     const hRead = await setupHarness({ userChoice: 'read' })
     const runRead = await hRead.executor.startRun(hRead.startParams)
-    const readOut = path.join(
-      hRead.root,
-      'isolation-root',
-      'runs',
-      runRead.runId,
-      'sandbox-tmp',
-      'seq-read.json',
-    )
-    await hRead.executor.sendPrompt(
+    const readRes = await hRead.executor.sendPrompt(
       runRead.runId,
       JSON.stringify({
         op: 'tool_sequence',
-        resultOut: '/tmp/seq-read.json',
         calls: [
           { id: 'c1', toolName: 'read', input: { path: 'README.md' } },
           { id: 'c2', toolName: 'write', input: { path: '/workspace/a.txt', content: 'x' } },
@@ -915,30 +1257,25 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
         ],
       }),
     )
-    const readOutcomes = JSON.parse(await readFile(readOut, 'utf8'))
-    expect(readOutcomes[0].allowed).toBe(true)
-    expect(readOutcomes[1].allowed).toBe(false)
-    expect(readOutcomes[2].allowed).toBe(false)
+    const readOutcomes = readRes.data as { allowed: boolean }[]
+    expect(readOutcomes[0]?.allowed).toBe(true)
+    expect(readOutcomes[1]?.allowed).toBe(false)
+    expect(readOutcomes[2]?.allowed).toBe(false)
 
     // 2. Commands ceiling requires per-call allow_once / reject_once confirmation for every bash call.
     const hCmd = await setupHarness({ userChoice: 'commands' })
     const runCmd = await hCmd.executor.startRun(hCmd.startParams)
-    const cmdOut = path.join(
-      hCmd.root,
-      'isolation-root',
-      'runs',
-      runCmd.runId,
-      'sandbox-tmp',
-      'seq-cmd.json',
-    )
 
     const seqPromise = hCmd.executor.sendPrompt(
       runCmd.runId,
       JSON.stringify({
         op: 'tool_sequence',
-        resultOut: '/tmp/seq-cmd.json',
+        createRuntimeSymlink: {
+          target: hCmd.personalGlobalMem,
+          linkPath: '/workspace/runtime-escape-link',
+        },
         calls: [
-          { id: 'c-escape', toolName: 'read', input: { path: 'escape-link' } },
+          { id: 'c-escape', toolName: 'read', input: { path: 'runtime-escape-link' } },
           { id: 'c-forbid', toolName: 'remember', input: { title: 'x' } },
           {
             id: 'c-bash-1',
@@ -986,15 +1323,9 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect(req3.requestId).not.toBe(req2.requestId)
     hCmd.executor.answerToolConfirmation(runCmd.runId, req3.requestId, 'reject_once')
 
-    await seqPromise
-    const cmdOutcomes = JSON.parse(await readFile(cmdOut, 'utf8'))
-    expect(cmdOutcomes.map((o: { allowed: boolean }) => o.allowed)).toEqual([
-      false,
-      false,
-      false,
-      true,
-      false,
-    ])
+    const cmdRes = await seqPromise
+    const cmdOutcomes = cmdRes.data as { allowed: boolean }[]
+    expect(cmdOutcomes.map((o) => o.allowed)).toEqual([false, false, false, true, false])
     const ws = hCmd.executor.workspacePathOf(runCmd.runId)!
     await expect(stat(path.join(ws, 'rej.txt'))).rejects.toThrow()
     expect((await readFile(path.join(ws, 'ok.txt'), 'utf8')).trim()).toBe('approved')
@@ -1032,7 +1363,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     }
     expect(await findHostPidsByMarker(marker)).toEqual([])
 
-    // Un-delivered workspace files are preserved until explicit confirmed cleanup.
+    // Un-delivered workspace files are preserved and pass .git integrity check until explicit cleanup.
     const inspected = await h.executor.inspectWorktree(run.runId)
     expect(inspected.exists).toBe(true)
     expect(inspected.dirtyFiles.some((f) => f.includes('undelivered-work.txt'))).toBe(true)
@@ -1090,4 +1421,249 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     await expect(h.executor.sendPrompt(run.runId, '{}')).rejects.toThrow(/revoked/i)
     await expect(h.executor.startRun(h.startParams)).rejects.toThrow(/revoked/i)
   }, 30_000)
+
+  it('blocks /proc environ/mem/ptrace secret theft, sibling git objects, .git tampering, writable egress & fork limits', async () => {
+    const h = await setupHarness({ userChoice: 'commands' })
+    // Add a sibling branch with a secret commit to mainRepoDir BEFORE startRun.
+    const gitEnv: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      HOME: h.mainRepoDir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Team Test',
+      GIT_AUTHOR_EMAIL: 'team@example.invalid',
+      GIT_COMMITTER_NAME: 'Team Test',
+      GIT_COMMITTER_EMAIL: 'team@example.invalid',
+    }
+    await execAsync('git', ['checkout', '-b', 'wip/personal-draft'], h.mainRepoDir, gitEnv)
+    await writeFile(
+      path.join(h.mainRepoDir, 'personal-draft.txt'),
+      'PERSONAL_SIBLING_SECRET',
+      'utf8',
+    )
+    await execAsync('git', ['add', 'personal-draft.txt'], h.mainRepoDir, gitEnv)
+    await execAsync('git', ['commit', '-m', 'personal draft'], h.mainRepoDir, gitEnv)
+    const secretBlob = (
+      await execAsync('git', ['rev-parse', 'HEAD:personal-draft.txt'], h.mainRepoDir, gitEnv)
+    ).stdout.trim()
+    await execAsync('git', ['checkout', 'main'], h.mainRepoDir, gitEnv)
+
+    const run = await h.executor.startRun(h.startParams)
+    const result = await h.executor.sendPrompt(
+      run.runId,
+      JSON.stringify({
+        op: 'probe_security_hardening',
+        secretBlob,
+      }),
+    )
+    const report = result.data as Record<string, unknown>
+
+    // Child probe actually succeeded, read real /proc/*/environ, and neither PID 1 nor adapter
+    // /proc/*/environ or cmdline leaks bridgeToken, permissionNonce, or local API key.
+    expect(report.procProbeStatus, String(report.procProbeStderr)).toBe(0)
+    expect(String(report.p1Env)).toContain('HOME=/sandbox-home')
+    expect(String(report.ppEnv)).toContain('HOME=/sandbox-home')
+    for (const text of [report.p1Env, report.ppEnv, report.p1Cmd, report.ppCmd]) {
+      expect(String(text)).not.toContain('KETTU_MODEL_PROVIDERS')
+      expect(String(text)).not.toContain('KETTU_PERMISSION_NONCE')
+      expect(String(text)).not.toContain('x-yuyu-bridge-token')
+      expect(String(text)).not.toContain('member-only-intranet-key-xyz')
+    }
+    // Child cannot read /proc/1/mem, /proc/$PPID/mem, or closed fd/3, and seccomp blocks ptrace with EPERM (errno 1).
+    expect((report.mem1 as { ok: boolean }).ok).toBe(false)
+    expect((report.memP as { ok: boolean }).ok).toBe(false)
+    expect((report.fd3P as { ok: boolean }).ok).toBe(false)
+    expect(String(report.ptraceResult)).toBe('-1:1')
+
+    // No unreachable sibling-branch objects in /workspace/.git/objects.
+    expect(report.unreachableOutput).toBe('')
+    expect(report.secretBlobExitCode).not.toBe(0)
+
+    // In commands mode, .git directory, .git/config, and .git/hooks remain kernel-protected
+    // read-only (while read-only git status still succeeds via GIT_OPTIONAL_LOCKS=0).
+    expect((report.gitDirRename as { ok: boolean }).ok).toBe(false)
+    expect((report.gitConfigAppend as { ok: boolean }).ok).toBe(false)
+    expect((report.gitConfigRename as { ok: boolean }).ok).toBe(false)
+    expect((report.gitHooksChmod as { ok: boolean }).ok).toBe(false)
+    expect((report.gitHooksWrite as { ok: boolean }).ok).toBe(false)
+    expect(report.gitConfigCmdStatus).not.toBe(0)
+    expect(report.gitStatusCmdStatus).toBe(0)
+
+    // /run/yuyu-egress is mounted read-only and kernel RLIMIT_NPROC/FSIZE/CORE are bounded.
+    expect(report.egressDirWrite).toEqual({ ok: false, code: 'EROFS' })
+    const rlimits = report.rlimits as { nproc: number; fsize: number; core: number }
+    expect(rlimits.nproc).toBeGreaterThan(0)
+    expect(rlimits.nproc).toBeLessThanOrEqual(128)
+    expect(rlimits.fsize).toBeGreaterThan(0)
+    expect(rlimits.fsize).toBeLessThanOrEqual(64 * 1024 * 1024)
+    expect(rlimits.core).toBe(0)
+  }, 30_000)
+
+  it('prevents startRun/revoke race leaks and serializes concurrent emergencyStop + revoke', async () => {
+    const h = await setupHarness({ userChoice: 'commands' })
+
+    // 1. Fire revoke concurrently while startRun is still preparing (git export / bridge setup).
+    const startP = h.executor.startRun(h.startParams)
+    const revokeP = h.executor.revoke(
+      {
+        teamId: h.startParams.scope.teamId,
+        projectId: h.startParams.scope.projectId,
+        taskId: h.startParams.scope.taskId,
+      },
+      'revoked_in_flight',
+    )
+    const [startOutcome, revokeRes] = await Promise.allSettled([startP, revokeP])
+    expect(startOutcome.status).toBe('rejected')
+    expect(revokeRes.status).toBe('fulfilled')
+    // No active running sandboxes may survive.
+    for (const r of h.executor.listRuns()) {
+      expect(['revoked', 'failed', 'stopped']).toContain(r.status)
+    }
+
+    // 2. Concurrent emergencyStop + revoke on a fresh run serializes cleanly to 'revoked'.
+    const h2 = await setupHarness({ userChoice: 'commands' })
+    const run2 = await h2.executor.startRun({
+      ...h2.startParams,
+      scope: makeScope('task-race-2', 1),
+    })
+    const [stopRes, revRes] = await Promise.all([
+      h2.executor.emergencyStop(run2.runId, 'user_stop'),
+      h2.executor.revoke({ runId: run2.runId }, 'member_removed'),
+    ])
+    expect(revRes.revokedRunIds).toEqual([run2.runId])
+    expect(revRes.verifiedDead).toBe(true)
+    expect(['stopped', 'revoked']).toContain(stopRes.status)
+    expect(h2.executor.getRun(run2.runId)?.status).toBe('revoked')
+  }, 30_000)
+
+  it('loads and executes the real team-pi-extension.mjs inside Linux namespaces with set_model handshake and tool_call gate', async () => {
+    const h = await setupHarness({
+      userChoice: 'read',
+      adapterOverride: {
+        command: process.execPath,
+        args: ['/sandbox-runtime/real-pi-ext-harness.mjs'],
+        stageRuntimeFiles: [
+          { filename: 'real-pi-ext-harness.mjs', content: REAL_TEAM_EXTENSION_HARNESS },
+        ],
+      },
+    })
+
+    // startRun exercises real get_state -> get_available_models -> set_model -> get_state handshake
+    // against providers registered by the REAL `/sandbox-runtime/team-pi-extension.mjs` via fd 3.
+    const run = await h.executor.startRun(h.startParams)
+    expect(run.status).toBe('running')
+
+    const res = await h.executor.sendPrompt(run.runId, '{}')
+    const data = res.data as {
+      trustDecision: { trusted: string; remember: boolean }
+      activeModel: { provider: string; id: string }
+      readAllowed: boolean
+      forbiddenBlocked: boolean
+      bashBlocked: boolean
+      apiResp: { status: number; body: string }
+      envHasSecrets: boolean
+    }
+
+    expect(data.trustDecision).toEqual({ trusted: 'no', remember: false })
+    expect(data.activeModel).toMatchObject({
+      provider: 'yuyu_team_intranet',
+      id: 'corp-qwen',
+    })
+    expect(data.readAllowed).toBe(true)
+    expect(data.forbiddenBlocked).toBe(true)
+    expect(data.bashBlocked).toBe(true)
+    expect(data.envHasSecrets).toBe(false)
+    expect(data.apiResp.status).toBe(200)
+    expect(JSON.parse(data.apiResp.body)).toMatchObject({
+      ok: true,
+      model: 'corp-qwen',
+      path: '/v1/chat/completions',
+    })
+    expect(h.getAllowedReceivedAuth()).toBe('Bearer member-only-intranet-key-xyz')
+  }, 30_000)
+
+  it('enforces real Pi version >= 1.8.0 and system Node checks in checkSupport', async () => {
+    const root = await tempFolder('team-pi-support-')
+    const policy = makePolicy('http://127.0.0.1:9999')
+    const dest = {
+      providerName: 'Corp API',
+      protocol: 'chat' as const,
+      baseUrl: 'http://127.0.0.1:9999/v1',
+      modelId: 'corp-qwen',
+      authKind: 'bearer' as const,
+      credentialSource: 'member_local_intranet_api' as const,
+    }
+
+    // Old Pi version < 1.8.0 MUST be refused in checkSupport.
+    const oldPiExec = new TeamIsolationExecutor({
+      platform: 'linux',
+      isolationRoot: path.join(root, 'old-pi'),
+      resolvePiBinary: async () => '/usr/local/bin/pi',
+      resolvePiVersion: async () => '1.7.9',
+    })
+    const oldRes = await oldPiExec.checkSupport({
+      harnessId: 'pi',
+      teamPolicy: policy,
+      projectRole: 'member',
+      userChoice: 'read',
+      modelDestination: dest,
+    })
+    expect(oldRes.supported).toBe(false)
+    expect(oldRes.mode).toBe('manual_only')
+    expect(oldRes.reasonCode).toBe('unsupported_adapter')
+
+    // Missing Pi binary MUST be refused in checkSupport too (not only in startRun).
+    const missingPiExec = new TeamIsolationExecutor({
+      platform: 'linux',
+      isolationRoot: path.join(root, 'missing-pi'),
+      resolvePiBinary: async () => null,
+    })
+    const missingRes = await missingPiExec.checkSupport({
+      harnessId: 'pi',
+      teamPolicy: policy,
+      projectRole: 'member',
+      userChoice: 'read',
+      modelDestination: dest,
+    })
+    expect(missingRes.supported).toBe(false)
+    expect(missingRes.mode).toBe('manual_only')
+    expect(missingRes.reasonCode).toBe('unsupported_adapter')
+
+    // Missing system Node (e.g. packaged Electron without system node) MUST be refused in checkSupport.
+    const noNodeExec = new TeamIsolationExecutor({
+      platform: 'linux',
+      isolationRoot: path.join(root, 'no-node'),
+      resolvePiBinary: async () => '/usr/local/bin/pi',
+      resolvePiVersion: async () => '1.8.0',
+      resolveSystemNode: async () => null,
+    })
+    const noNodeRes = await noNodeExec.checkSupport({
+      harnessId: 'pi',
+      teamPolicy: policy,
+      projectRole: 'member',
+      userChoice: 'read',
+      modelDestination: dest,
+    })
+    expect(noNodeRes.supported).toBe(false)
+    expect(noNodeRes.mode).toBe('manual_only')
+    expect(noNodeRes.reasonCode).toBe('sandbox_unavailable')
+
+    // Valid Pi >= 1.8.0 + system Node succeeds in checkSupport.
+    const okPiExec = new TeamIsolationExecutor({
+      platform: 'linux',
+      isolationRoot: path.join(root, 'ok-pi'),
+      resolvePiBinary: async () => '/usr/local/bin/pi',
+      resolvePiVersion: async () => '1.8.0',
+      resolveSystemNode: async () => process.execPath,
+    })
+    const okRes = await okPiExec.checkSupport({
+      harnessId: 'pi',
+      teamPolicy: policy,
+      projectRole: 'member',
+      userChoice: 'read',
+      modelDestination: dest,
+    })
+    expect(okRes.supported).toBe(true)
+    expect(okRes.mode).toBe('isolated_auto')
+  })
 })

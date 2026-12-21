@@ -1,6 +1,7 @@
 // Strict allowlist environment sanitizer for isolated team executions.
 // Drops every host personal variable, credential, agent socket, and dynamic loader override,
-// and re-verifies the final merged environment before spawn.
+// forbids bootstrap secrets from entering process.env, and re-verifies the final merged
+// environment before spawn.
 
 export const SANDBOX_HOME_DIR = '/sandbox-home'
 export const SANDBOX_TMP_DIR = '/tmp'
@@ -11,7 +12,11 @@ export const SANDBOX_EGRESS_SOCK = `${SANDBOX_EGRESS_DIR}/api.sock`
 export const SANDBOX_PI_AGENT_DIR = `${SANDBOX_HOME_DIR}/.pi/agent`
 export const SANDBOX_RUNTIME_DIR = '/sandbox-runtime'
 
-/** Controlled variables permitted inside an isolated team sandbox process. */
+/**
+ * Controlled non-secret variables permitted inside an isolated team sandbox process.
+ * Bootstrap credentials (`bridgeToken`, `permissionNonce`) are NEVER passed via environment
+ * variables or argv; they travel exclusively over a one-shot anonymous pipe on fd 3.
+ */
 const ALLOWED_TEAM_ENV_KEYS: ReadonlySet<string> = new Set([
   'PATH',
   'HOME',
@@ -36,13 +41,11 @@ const ALLOWED_TEAM_ENV_KEYS: ReadonlySet<string> = new Set([
   'GIT_SSH_COMMAND',
   'GIT_ASKPASS',
   'GIT_PAGER',
+  'GIT_OPTIONAL_LOCKS',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_KEY_0',
+  'GIT_CONFIG_VALUE_0',
   'YUYU_TEAM_ISOLATED',
-  // Consumed and immediately deleted by the in-sandbox team Pi extension before any tool runs.
-  'KETTU_MODEL_PROVIDERS',
-  'KETTU_PERMISSION_GATE',
-  'KETTU_PERMISSION_ENFORCED',
-  'KETTU_PERMISSION_NONCE',
-  'KETTU_PROJECT_TRUST',
   'YUYU_TEAM_EGRESS_SOCK',
 ])
 
@@ -81,6 +84,11 @@ const FORBIDDEN_ENV_EXACT: ReadonlySet<string> = new Set([
   'NODE_EXTRA_CA_CERTS',
   'NPM_TOKEN',
   'KETTU_MCP_SERVERS',
+  'KETTU_MODEL_PROVIDERS',
+  'KETTU_PERMISSION_NONCE',
+  'KETTU_PERMISSION_GATE',
+  'KETTU_PERMISSION_ENFORCED',
+  'KETTU_PROJECT_TRUST',
   'KETTU_USER_DATA',
   'YUYU_ISOLATED_USER_DATA',
 ])
@@ -88,7 +96,7 @@ const FORBIDDEN_ENV_EXACT: ReadonlySet<string> = new Set([
 export interface SanitizedTeamEnvOptions {
   /** Additional PATH entries inside the pivoted sandbox (e.g. `/usr/local/bin`). */
   extraPathEntries?: readonly string[]
-  /** Controlled bootstrap variables handed to the in-sandbox adapter extension. */
+  /** Controlled non-secret variables for sandbox bootstrap. */
   bootstrapEnv?: Readonly<Record<string, string>>
   /** Optional timezone string copied if safe (e.g. `UTC`). */
   tz?: string
@@ -96,7 +104,7 @@ export interface SanitizedTeamEnvOptions {
 
 /**
  * Constructs a completely clean, allowlisted environment for the sandboxed team adapter.
- * No host `process.env` variables are inherited.
+ * No host `process.env` variables or bootstrap secrets are inherited.
  */
 export function buildSanitizedTeamEnv(
   options: SanitizedTeamEnvOptions = {},
@@ -132,6 +140,10 @@ export function buildSanitizedTeamEnv(
     GIT_SSH_COMMAND: '/bin/false',
     GIT_ASKPASS: '/bin/false',
     GIT_PAGER: 'cat',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'safe.directory',
+    GIT_CONFIG_VALUE_0: SANDBOX_WORKSPACE_DIR,
     YUYU_TEAM_ISOLATED: '1',
   }
 
@@ -153,7 +165,7 @@ export interface VerifyTeamEnvContext {
   hostHomeDir?: string | null
   /** Sensitive host paths (e.g. personal memory dir, host data dir) that must not leak. */
   forbiddenPathSubstrings?: readonly string[]
-  /** Secret values (e.g. member's real local API key) that must never appear in sandbox env. */
+  /** Secret values (e.g. local API key, bridgeToken, permissionNonce) that must never appear in env. */
   forbiddenSecrets?: readonly string[]
 }
 
@@ -176,6 +188,15 @@ export function assertSanitizedTeamEnv(
   }
   if (finalEnv.GIT_CONFIG_NOSYSTEM !== '1' || finalEnv.GIT_CONFIG_GLOBAL !== '/dev/null') {
     throw new Error('Team sandbox Git isolation env vars must disable global and system configs.')
+  }
+  if (
+    finalEnv.GIT_CONFIG_COUNT !== '1' ||
+    finalEnv.GIT_CONFIG_KEY_0 !== 'safe.directory' ||
+    finalEnv.GIT_CONFIG_VALUE_0 !== SANDBOX_WORKSPACE_DIR
+  ) {
+    throw new Error(
+      'Team sandbox Git inline config may only trust the isolated /workspace directory.',
+    )
   }
 
   const forbiddenPaths = [

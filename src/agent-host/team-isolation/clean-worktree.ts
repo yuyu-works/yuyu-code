@@ -1,11 +1,30 @@
 // Trusted host-side preparation of an isolated team repository checkout and read-only
-// plain-text team skills. Never shares the main repository's `.git` directory, never copies
-// personal `.env` or `.worktreeinclude` files, never runs Git hooks or project setup commands,
-// and never deletes un-delivered changes automatically on stop or revocation.
+// plain-text team skills.
+//
+// Security invariants:
+// - Transfers ONLY Git objects reachable from the verified `baseCommit` via `pack-objects --revs`
+//   and `unpack-objects`, so objects from sibling branches, tags, and stashes never enter
+//   `/workspace/.git/objects`.
+// - Never shares the main repository's `.git` directory or object hardlinks, never copies `.env`
+//   or `.worktreeinclude` files, never runs Git hooks or project setup commands.
+// - Rejects escaping and dangling symlinks by default (`readlink` + `realpath`).
+// - Locks `.git/config` to a deterministic minimal allowlisted config and verifies `.git`
+//   integrity before host-side Git inspection or handoff.
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, lstat, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import {
   teamAttemptBranchName,
@@ -53,7 +72,28 @@ const HARDENED_GIT_FLAGS: readonly string[] = [
   'core.attributesfile=/dev/null',
   '-c',
   'credential.helper=',
+  '-c',
+  'uploadpack.packObjectsHook=',
 ]
+
+/** Deterministic minimal `.git/config` written to every isolated team repository. */
+export const ISOLATED_GIT_CONFIG_CONTENT = [
+  '[core]',
+  '\trepositoryformatversion = 0',
+  '\tfilemode = true',
+  '\tbare = false',
+  '\tlogallrefupdates = false',
+  '\thooksPath = /dev/null',
+  '\tfsmonitor = false',
+  '\tattributesfile = /dev/null',
+  '[submodule]',
+  '\trecurse = false',
+  '[protocol "ext"]',
+  '\tallow = never',
+  '[credential]',
+  '\thelper =',
+  '',
+].join('\n')
 
 interface GitExecResult {
   code: number
@@ -102,9 +142,98 @@ function runGit(args: readonly string[], cwd?: string): Promise<GitExecResult> {
   })
 }
 
+/**
+ * Streams ONLY the Git objects reachable from `baseCommit` out of `sourceRepoRoot` into
+ * `workspacePath` via `pack-objects --revs --stdout` -> `unpack-objects`, leaving `sourceRepoRoot`
+ * untouched and preventing any sibling branch, tag, or stash objects from entering the checkout.
+ */
+function copyReachableCommitObjects(
+  sourceRepoRoot: string,
+  workspacePath: string,
+  baseCommit: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const env = hardenedGitEnv()
+    const pack = spawn(
+      'git',
+      [...HARDENED_GIT_FLAGS, '-C', sourceRepoRoot, 'pack-objects', '--revs', '--stdout', '-q'],
+      { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    )
+    const unpack = spawn(
+      'git',
+      [...HARDENED_GIT_FLAGS, '-C', workspacePath, 'unpack-objects', '-q'],
+      { env, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true },
+    )
+
+    let packErr = ''
+    let unpackErr = ''
+    pack.stderr.setEncoding('utf8').on('data', (c: string) => {
+      packErr += c
+    })
+    unpack.stderr.setEncoding('utf8').on('data', (c: string) => {
+      unpackErr += c
+    })
+
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      pack.kill('SIGKILL')
+      unpack.kill('SIGKILL')
+      reject(new Error(`Isolated object export timed out after ${GIT_CMD_TIMEOUT_MS}ms`))
+    }, GIT_CMD_TIMEOUT_MS)
+
+    const fail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      pack.kill('SIGKILL')
+      unpack.kill('SIGKILL')
+      reject(err)
+    }
+
+    pack.on('error', fail)
+    unpack.on('error', fail)
+    unpack.stdin.on('error', () => {
+      // Handled by exit code checks below.
+    })
+
+    pack.stdout.pipe(unpack.stdin)
+    pack.stdin.end(`${baseCommit}\n`)
+
+    let packCode: number | null = null
+    let unpackCode: number | null = null
+    const maybeDone = (): void => {
+      if (packCode === null || unpackCode === null || settled) return
+      settled = true
+      clearTimeout(timer)
+      if (packCode !== 0 || unpackCode !== 0) {
+        reject(
+          new Error(
+            `Failed to export baseline commit objects (pack=${packCode} ${packErr.trim()}, unpack=${unpackCode} ${unpackErr.trim()})`,
+          ),
+        )
+        return
+      }
+      resolve()
+    }
+
+    pack.once('close', (code) => {
+      packCode = code ?? 1
+      maybeDone()
+    })
+    unpack.once('close', (code) => {
+      unpackCode = code ?? 1
+      maybeDone()
+    })
+  })
+}
+
 export function sha256Hex(content: string | Buffer): string {
   return createHash('sha256').update(content).digest('hex')
 }
+
+export const ISOLATED_GIT_CONFIG_SHA256 = sha256Hex(ISOLATED_GIT_CONFIG_CONTENT)
 
 /**
  * Strips embedded credentials, query strings, fragments, and trailing `.git` from a Git remote
@@ -352,11 +481,15 @@ export interface PreparedIsolatedWorktree {
   workspacePath: string
   branch: string
   baseCommit: string
+  gitConfigSha256: string
 }
 
 /**
- * Verifies no checked-out symlink inside `workspacePath` escapes `workspacePath`.
- * Symlinks pointing outside are rejected so they cannot bridge out of the workspace.
+ * Verifies every symlink inside `workspacePath` stays strictly inside `workspacePath`:
+ * - Rejects ALL absolute symlink targets (catches dangling links targeting sandbox paths such as
+ *   `/sandbox-runtime/...`, `/proc/1/environ`, or `/run/yuyu-egress/api.sock`).
+ * - Rejects relative symlink targets that lexically escape `workspacePath`.
+ * - Rejects dangling or cyclic symlinks (`realpath` failure) and any target resolving outside root.
  */
 async function assertNoEscapingSymlinks(workspacePath: string): Promise<void> {
   const rootReal = await realpath(workspacePath)
@@ -369,12 +502,26 @@ async function assertNoEscapingSymlinks(workspacePath: string): Promise<void> {
       const full = path.join(dir, entry.name)
       const info = await lstat(full)
       if (info.isSymbolicLink()) {
+        const rawTarget = await readlink(full)
+        if (!rawTarget || rawTarget.includes('\0') || path.isAbsolute(rawTarget)) {
+          throw new Error(
+            `Checked-out symlink uses prohibited absolute or invalid target: ${entry.name}`,
+          )
+        }
+        const lexicalResolved = path.resolve(path.dirname(full), rawTarget)
+        const lexicalRel = path.relative(rootReal, lexicalResolved)
+        if (lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) {
+          throw new Error(`Checked-out symlink lexically escapes isolated workspace: ${entry.name}`)
+        }
         const resolved = await realpath(full).catch(() => null)
-        if (resolved !== null) {
-          const rel = path.relative(rootReal, resolved)
-          if (rel.startsWith('..') || path.isAbsolute(rel)) {
-            throw new Error(`Checked-out symlink escapes isolated workspace: ${entry.name}`)
-          }
+        if (resolved === null) {
+          throw new Error(
+            `Checked-out dangling or cyclic symlink is prohibited in isolated workspace: ${entry.name}`,
+          )
+        }
+        const rel = path.relative(rootReal, resolved)
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+          throw new Error(`Checked-out symlink escapes isolated workspace: ${entry.name}`)
         }
       } else if (info.isDirectory()) {
         queue.push(full)
@@ -388,10 +535,11 @@ async function assertNoEscapingSymlinks(workspacePath: string): Promise<void> {
  * a unique attempt branch (`team/<task>/attempt-<attempt>`).
  *
  * Security invariants:
- * - Never shares the source repository's `.git` directory or object hardlinks (`--no-local --no-hardlinks`).
- * - Strips all remotes and unrelated refs so credentials and sibling branches never enter the sandbox.
- * - Disables Git hooks, external filters, fsmonitor, and recursive submodules.
+ * - Exports ONLY objects reachable from `baseCommit` via `pack-objects --revs` + `unpack-objects`,
+ *   excluding all sibling branch, tag, and stash objects from `/workspace/.git/objects`.
+ * - Writes a locked minimal `.git/config` and empty `.git/hooks` (mounted read-only in sandbox).
  * - Never copies `.env` or `.worktreeinclude` files and never runs project setup scripts.
+ * - Rejects escaping and dangling symlinks by default (`rejectEscapingSymlinks !== false`).
  * - Refuses to overwrite an existing `workspacePath`.
  */
 export async function createIsolatedTeamWorktree(input: {
@@ -400,7 +548,7 @@ export async function createIsolatedTeamWorktree(input: {
   workspacePath: string
   taskId: string
   attempt: number
-  /** Rejects symlinks pointing outside workspace when true (default false for testing symlink-escape blocking in sandbox). */
+  /** Rejects escaping, absolute, and dangling symlinks (default true). */
   rejectEscapingSymlinks?: boolean
 }): Promise<PreparedIsolatedWorktree> {
   const existing = await stat(input.workspacePath).catch(() => null)
@@ -409,29 +557,40 @@ export async function createIsolatedTeamWorktree(input: {
   }
 
   const branch = teamAttemptBranchName(input.taskId, input.attempt)
-  await mkdir(path.dirname(input.workspacePath), { recursive: true, mode: 0o700 })
-
-  // Clone with --no-local --no-hardlinks --no-checkout so objects are copied independently
-  // without hardlinks, alternates, or executing any checkout hooks/filters.
-  const cloneRes = await runGit([
-    'clone',
-    '--quiet',
-    '--no-local',
-    '--no-hardlinks',
-    '--no-checkout',
-    '--no-tags',
-    '--',
-    input.sourceRepoRoot,
-    input.workspacePath,
-  ])
-  if (cloneRes.code !== 0) {
-    await rm(input.workspacePath, { recursive: true, force: true }).catch(() => {})
-    throw new Error(`Failed to create isolated repository clone: ${cloneRes.stderr.trim()}`)
-  }
+  await mkdir(input.workspacePath, { recursive: true, mode: 0o755 })
 
   try {
-    // Verify the exact commit exists in the standalone clone, remove origin and every unrelated
-    // ref, clear sample hooks, and lock local Git config before checking out files.
+    const initRes = await runGit([
+      'init',
+      '--quiet',
+      '--initial-branch',
+      branch,
+      input.workspacePath,
+    ])
+    if (initRes.code !== 0) {
+      throw new Error(`Failed to initialize isolated repository: ${initRes.stderr.trim()}`)
+    }
+
+    // Remove all default sample hooks and lock .git/config & .git/info before unpacking objects.
+    const dotGit = path.join(input.workspacePath, '.git')
+    const hooksDir = path.join(dotGit, 'hooks')
+    const infoDir = path.join(dotGit, 'info')
+    const configPath = path.join(dotGit, 'config')
+
+    await rm(hooksDir, { recursive: true, force: true })
+    await mkdir(hooksDir, { recursive: true, mode: 0o555 })
+    await chmod(hooksDir, 0o555)
+
+    await mkdir(infoDir, { recursive: true, mode: 0o755 })
+    await rm(path.join(infoDir, 'attributes'), { force: true })
+    await chmod(infoDir, 0o555)
+
+    await writeFile(configPath, ISOLATED_GIT_CONFIG_CONTENT, { encoding: 'utf8', mode: 0o444 })
+    await chmod(configPath, 0o444)
+
+    // Transfer ONLY objects reachable from baseCommit (no sibling branches, tags, or stashes).
+    await copyReachableCommitObjects(input.sourceRepoRoot, input.workspacePath, input.baseCommit)
+
     const commitCheck = await runGit([
       '-C',
       input.workspacePath,
@@ -441,42 +600,43 @@ export async function createIsolatedTeamWorktree(input: {
       `${input.baseCommit}^{commit}`,
     ])
     if (commitCheck.code !== 0) {
-      throw new Error(`Baseline commit ${input.baseCommit} was not reachable in isolated clone.`)
+      throw new Error(`Baseline commit ${input.baseCommit} missing after isolated object export.`)
     }
 
-    await runGit(['-C', input.workspacePath, 'remote', 'remove', 'origin'])
+    const refRes = await runGit([
+      '-C',
+      input.workspacePath,
+      'update-ref',
+      `refs/heads/${branch}`,
+      input.baseCommit,
+    ])
+    if (refRes.code !== 0) {
+      throw new Error(`Failed to create isolated attempt ref: ${refRes.stderr.trim()}`)
+    }
+    const symRes = await runGit([
+      '-C',
+      input.workspacePath,
+      'symbolic-ref',
+      'HEAD',
+      `refs/heads/${branch}`,
+    ])
+    if (symRes.code !== 0) {
+      throw new Error(`Failed to set isolated HEAD: ${symRes.stderr.trim()}`)
+    }
 
-    // Remove all sample/copied hooks inside the standalone repo and pin core.hooksPath=/dev/null.
-    const hooksDir = path.join(input.workspacePath, '.git', 'hooks')
-    await rm(hooksDir, { recursive: true, force: true })
-    await mkdir(hooksDir, { recursive: true, mode: 0o555 })
-    await runGit(['-C', input.workspacePath, 'config', 'core.hooksPath', '/dev/null'])
-    await runGit(['-C', input.workspacePath, 'config', 'core.fsmonitor', 'false'])
-    await runGit(['-C', input.workspacePath, 'config', 'submodule.recurse', 'false'])
-    await runGit(['-C', input.workspacePath, 'config', 'protocol.ext.allow', 'never'])
-
-    // Delete all refs other than our new attempt branch so sibling branches never leak in.
-    const refsRes = await runGit(['-C', input.workspacePath, 'for-each-ref', '--format=%(refname)'])
     const checkoutRes = await runGit([
       '-C',
       input.workspacePath,
       'checkout',
+      '--force',
       '--quiet',
-      '-B',
       branch,
-      input.baseCommit,
     ])
     if (checkoutRes.code !== 0) {
       throw new Error(`Failed to checkout baseline commit: ${checkoutRes.stderr.trim()}`)
     }
-    const keepRef = `refs/heads/${branch}`
-    for (const ref of refsRes.stdout.split(/\r?\n/)) {
-      const trimmed = ref.trim()
-      if (!trimmed || trimmed === keepRef || trimmed === 'HEAD') continue
-      await runGit(['-C', input.workspacePath, 'update-ref', '-d', trimmed])
-    }
 
-    if (input.rejectEscapingSymlinks) {
+    if (input.rejectEscapingSymlinks !== false) {
       await assertNoEscapingSymlinks(input.workspacePath)
     }
 
@@ -484,10 +644,62 @@ export async function createIsolatedTeamWorktree(input: {
       workspacePath: input.workspacePath,
       branch,
       baseCommit: input.baseCommit,
+      gitConfigSha256: ISOLATED_GIT_CONFIG_SHA256,
     }
   } catch (error) {
     await rm(input.workspacePath, { recursive: true, force: true }).catch(() => {})
     throw error
+  }
+}
+
+/**
+ * Verifies that an isolated worktree's `.git` metadata has not been tampered with before running
+ * any host-side Git inspection or handoff commands. Fails closed on any deviation.
+ */
+export async function verifyIsolatedWorktreeGitIntegrity(
+  workspacePath: string,
+  expectedConfigSha256 = ISOLATED_GIT_CONFIG_SHA256,
+): Promise<void> {
+  const dotGit = path.join(workspacePath, '.git')
+  const gitInfo = await lstat(dotGit).catch(() => null)
+  if (!gitInfo || gitInfo.isSymbolicLink() || !gitInfo.isDirectory()) {
+    throw new Error('Isolated worktree .git integrity check failed: .git is not a real directory.')
+  }
+
+  const configPath = path.join(dotGit, 'config')
+  const configInfo = await lstat(configPath).catch(() => null)
+  if (!configInfo || configInfo.isSymbolicLink() || !configInfo.isFile()) {
+    throw new Error(
+      'Isolated worktree .git integrity check failed: .git/config is missing or replaced.',
+    )
+  }
+  const configBytes = await readFile(configPath)
+  const actualSha = sha256Hex(configBytes)
+  if (actualSha !== expectedConfigSha256) {
+    throw new Error(
+      'Isolated worktree .git integrity check failed: .git/config digest does not match expected locked config.',
+    )
+  }
+
+  const hooksDir = path.join(dotGit, 'hooks')
+  const hooksInfo = await lstat(hooksDir).catch(() => null)
+  if (!hooksInfo || hooksInfo.isSymbolicLink() || !hooksInfo.isDirectory()) {
+    throw new Error(
+      'Isolated worktree .git integrity check failed: .git/hooks is missing or replaced.',
+    )
+  }
+  const hookEntries = await readdir(hooksDir)
+  if (hookEntries.length > 0) {
+    throw new Error(
+      `Isolated worktree .git integrity check failed: unexpected files found in .git/hooks (${hookEntries.join(', ')}).`,
+    )
+  }
+
+  const infoAttr = await lstat(path.join(dotGit, 'info', 'attributes')).catch(() => null)
+  if (infoAttr !== null) {
+    throw new Error(
+      'Isolated worktree .git integrity check failed: unexpected .git/info/attributes file present.',
+    )
   }
 }
 
@@ -497,6 +709,7 @@ export async function inspectIsolatedWorktree(input: {
   workspacePath: string
   branch: string
   baseCommit: string
+  expectedConfigSha256?: string
 }): Promise<TeamWorktreeInspection> {
   const exists = (await stat(input.workspacePath).catch(() => null))?.isDirectory() ?? false
   if (!exists) {
@@ -509,6 +722,10 @@ export async function inspectIsolatedWorktree(input: {
       aheadCommits: 0,
     }
   }
+
+  // Always verify .git integrity before executing any Git command on the host.
+  await verifyIsolatedWorktreeGitIntegrity(input.workspacePath, input.expectedConfigSha256)
+
   const canonicalWorkspace = await realpath(input.workspacePath).catch(() => input.workspacePath)
   const safeDirArgs = ['-c', `safe.directory=${canonicalWorkspace}`]
   const statusRes = await runGit([

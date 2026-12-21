@@ -28,6 +28,10 @@ function udsRequest(
         res.on('data', (chunk) => {
           body += chunk
         })
+        res.on('error', reject)
+        res.on('close', () => {
+          if (!res.complete) reject(new Error('Response aborted before completion'))
+        })
         res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
       },
     )
@@ -176,6 +180,101 @@ describe('team egress bridge', () => {
     await expect(
       udsRequest(sockPath, {
         path: '/v1/models',
+        headers: { [BRIDGE_TOKEN_HEADER]: token },
+      }),
+    ).rejects.toThrow()
+  })
+
+  it('blocks DNS rebinding to metadata, link-local, non-explicit loopback, IPv4-mapped IPv6, and multi-record poisoning', async () => {
+    const dir = await tempFolder('team-egress-rebind-')
+    let upstreamHits = 0
+    let receivedCookie: string | undefined
+    let receivedForwarded: string | undefined
+
+    const upstream = http.createServer((req, res) => {
+      upstreamHits++
+      receivedCookie = req.headers.cookie
+      receivedForwarded = req.headers['x-forwarded-for'] as string | undefined
+      if (req.url === '/v1/huge') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        const chunk = Buffer.alloc(1024 * 1024, 'A')
+        for (let i = 0; i < 40; i++) res.write(chunk)
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>((resolve) => upstream.close(() => resolve())))
+    const port = (upstream.address() as net.AddressInfo).port
+    const token = 'bridge-token-rebind-0123456789abcdef'
+
+    // Hostname target (non-literal loopback): DNS returning loopback / IPv4-mapped loopback /
+    // metadata / link-local / poisoned multi-record list MUST all be rejected with 403.
+    const poisonedCases: { label: string; ips: string[] }[] = [
+      { label: 'cloud-metadata', ips: ['169.254.169.254'] },
+      { label: 'ipv6-link-local', ips: ['fe80::1'] },
+      { label: 'loopback-v4', ips: ['127.0.0.1'] },
+      { label: 'loopback-v6', ips: ['::1'] },
+      { label: 'ipv4-mapped-loopback', ips: ['::ffff:127.0.0.1'] },
+      { label: 'ipv4-mapped-metadata', ips: ['::ffff:169.254.169.254'] },
+      { label: 'multi-record-second-poisoned', ips: ['10.0.1.50', '169.254.169.254'] },
+    ]
+
+    for (const tc of poisonedCases) {
+      const sock = path.join(dir, `${tc.label}.sock`)
+      const bridge = await startTeamEgressBridge({
+        socketPath: sock,
+        targetBaseUrl: `http://llm.corp.internal:${port}/v1`,
+        bridgeToken: token,
+        authKind: 'bearer',
+        localApiKey: 'secret-never-sent-to-rebound-ip',
+        resolveHostAll: async () => tc.ips,
+      } as never)
+      cleanups.push(() => bridge.close())
+
+      const resp = await udsRequest(sock, {
+        path: '/v1/chat/completions',
+        headers: { [BRIDGE_TOKEN_HEADER]: token },
+      })
+      expect(resp.status, `expected 403 for ${tc.label}`).toBe(403)
+    }
+    expect(upstreamHits).toBe(0)
+
+    // Explicit loopback literal: strips cookie / x-forwarded-for, rejects dot-segment prefix bypass,
+    // and enforces response body size limit.
+    const okSock = path.join(dir, 'ok-loopback.sock')
+    const okBridge = await startTeamEgressBridge({
+      socketPath: okSock,
+      targetBaseUrl: `http://127.0.0.1:${port}/v1`,
+      bridgeToken: token,
+      authKind: 'none',
+    })
+    cleanups.push(() => okBridge.close())
+
+    const dotBypass = await udsRequest(okSock, {
+      path: '/./v1/models',
+      headers: { [BRIDGE_TOKEN_HEADER]: token },
+    })
+    expect(dotBypass.status).toBe(403)
+
+    const ok = await udsRequest(okSock, {
+      path: '/v1/models',
+      headers: {
+        [BRIDGE_TOKEN_HEADER]: token,
+        cookie: 'session=personal',
+        'x-forwarded-for': '1.2.3.4',
+      },
+    })
+    expect(ok.status).toBe(200)
+    expect(receivedCookie).toBeUndefined()
+    expect(receivedForwarded).toBeUndefined()
+
+    // Oversized upstream response is aborted rather than buffering/streaming unboundedly.
+    await expect(
+      udsRequest(okSock, {
+        path: '/v1/huge',
         headers: { [BRIDGE_TOKEN_HEADER]: token },
       }),
     ).rejects.toThrow()

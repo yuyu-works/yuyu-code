@@ -298,7 +298,8 @@ import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
-import { TeamIsolationExecutor } from './team-isolation/executor'
+import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
+import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
@@ -1764,6 +1765,9 @@ export class AgentHost {
         }
         return found
       },
+      resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
+      resolveSystemNode: () =>
+        options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
       onRunChanged: (run) => this.hub.send(localWindows(), { type: 'teamIsolation.changed', run }),
       onConfirmationAsked: (request) =>
         this.hub.send(localWindows(), { type: 'teamIsolation.confirmationAsked', request }),
@@ -12417,14 +12421,15 @@ export class AgentHost {
         }
         return this.teamIsolation.startRun(params)
       },
-      'teamIsolation.sendPrompt': ({ runId, text }, { device }) => {
+      'teamIsolation.sendPrompt': async ({ runId, text }, { device }) => {
         if (device) {
           throw new HostError(
             'forbidden',
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
-        return this.teamIsolation.sendPrompt(runId, text)
+        await this.teamIsolation.sendPrompt(runId, text)
+        return { ok: true }
       },
       'teamIsolation.getRun': ({ runId }, { device }) => {
         if (device) {

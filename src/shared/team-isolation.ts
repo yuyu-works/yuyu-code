@@ -101,6 +101,8 @@ export interface TeamPolicyLimits {
   allowedHarnesses: readonly HarnessId[]
   /** Allowed model API origins (`scheme://host[:port]`). Empty blocks all network egress. */
   allowedApiOrigins: readonly string[]
+  /** Optional IP/CIDR allowlist applied to every DNS-resolved address for allowed API origins. */
+  allowedApiCidrs?: readonly string[]
   allowNetworkEgress: boolean
   allowWorktreeWrite: boolean
   allowShellCommands: boolean

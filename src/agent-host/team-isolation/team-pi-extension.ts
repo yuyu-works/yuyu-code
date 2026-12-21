@@ -1,63 +1,59 @@
 // Minimal isolated Pi extension for team task runs.
 //
-// Compared to the personal Pi extension, this team-only extension:
-// - Registers ONLY the single policy-allowlisted intranet provider from `KETTU_MODEL_PROVIDERS`.
-// - Immediately deletes every Kettu/Yuyu bootstrap env var so child shell tools never inherit
-//   the per-run bridge token or permission nonce.
+// Security properties:
+// - Reads bootstrap credentials (`providers` with per-run bridge token, `permissionNonce`)
+//   EXCLUSIVELY once from anonymous pipe fd 3 and immediately closes fd 3; never reads or leaves
+//   secrets in `process.env` (`/proc/<pid>/environ`), `argv`, or `globalThis`.
+// - Keeps `permissionNonce` strictly inside a private module closure.
 // - Forces `project_trust` to untrusted so repository-local `.pi/extensions` never load.
 // - Loads ZERO MCP servers, ZERO personal skills, and ZERO personal memory.
-// - Intercepts EVERY tool_call with zero auto-allow bypasses, failing closed if the host gate
+// - Intercepts EVERY `tool_call` with zero auto-allow bypasses, failing closed if the host gate
 //   is unavailable, rejects, or throws.
 
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import {
-  PERMISSION_ENFORCED_VARIABLE,
-  PERMISSION_GATE_SYMBOL_KEY,
-  PERMISSION_GATE_VARIABLE,
-  PERMISSION_NONCE_VARIABLE,
-  PERMISSION_TITLE,
-  PROJECT_TRUST_VARIABLE,
-  PROVIDERS_VARIABLE,
-} from '../pi/extension'
+import { PERMISSION_GATE_SYMBOL_KEY, PERMISSION_TITLE } from '../pi/extension'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 export const TEAM_PI_EXTENSION_FILENAME = 'team-pi-extension.mjs'
+export const TEAM_BOOTSTRAP_FD = 3
 
 export const TEAM_PI_EXTENSION_SOURCE = `// Written by ${PRODUCT_NAME}: isolated team execution gate for Pi.
-const HELD = Symbol.for('yuyu.team.session')
+import fs from 'node:fs'
+
 const GATE_STATE = Symbol.for(${JSON.stringify(PERMISSION_GATE_SYMBOL_KEY)})
 
-function parseProviders(text) {
+let bootstrapConsumed = false
+let privateState = null
+
+function readBootstrapOnce() {
+  if (bootstrapConsumed) return privateState
+  bootstrapConsumed = true
   try {
-    const list = JSON.parse(text || '[]')
-    return Array.isArray(list) ? list : []
+    const raw = fs.readFileSync(${TEAM_BOOTSTRAP_FD}, 'utf8')
+    try {
+      fs.closeSync(${TEAM_BOOTSTRAP_FD})
+    } catch {}
+    const parsed = JSON.parse(raw || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      privateState = {
+        providers: Array.isArray(parsed.providers) ? parsed.providers : [],
+        permissionGate: parsed.permissionGate === true,
+        permissionNonce:
+          typeof parsed.permissionNonce === 'string' ? parsed.permissionNonce : '',
+      }
+    }
   } catch {
-    return []
+    try {
+      fs.closeSync(${TEAM_BOOTSTRAP_FD})
+    } catch {}
+    privateState = null
   }
+  return privateState
 }
 
 export default function yuyuTeamIsolated(pi) {
-  const env = process.env
-  const held = globalThis[HELD] ?? {
-    providers: parseProviders(env.${PROVIDERS_VARIABLE}),
-    permissionGate: env.${PERMISSION_GATE_VARIABLE} === '1',
-    permissionNonce:
-      typeof env.${PERMISSION_NONCE_VARIABLE} === 'string'
-        ? env.${PERMISSION_NONCE_VARIABLE}
-        : '',
-  }
-  globalThis[HELD] = held
-
-  // Erase bootstrap secrets from process.env before any provider request or tool subprocess runs.
-  delete env.${PROVIDERS_VARIABLE}
-  delete env.${PERMISSION_GATE_VARIABLE}
-  delete env.${PERMISSION_ENFORCED_VARIABLE}
-  delete env.${PERMISSION_NONCE_VARIABLE}
-  delete env.${PROJECT_TRUST_VARIABLE}
-  delete env.YUYU_TEAM_BRIDGE_TOKEN
-  delete env.YUYU_TEAM_PROVIDER_BASE_URL
-  delete env.YUYU_TEAM_EGRESS_SOCK
+  const held = readBootstrapOnce()
 
   globalThis[GATE_STATE] = Object.freeze({
     active: true,
@@ -71,7 +67,7 @@ export default function yuyuTeamIsolated(pi) {
     pi.on('project_trust', () => ({ trusted: 'no', remember: false }))
   }
 
-  if (Array.isArray(held.providers) && typeof pi.registerProvider === 'function') {
+  if (held && Array.isArray(held.providers) && typeof pi.registerProvider === 'function') {
     for (const provider of held.providers) {
       if (!provider || typeof provider.providerKey !== 'string') continue
       try {
@@ -99,6 +95,7 @@ export default function yuyuTeamIsolated(pi) {
           ? event.parentToolCallId
           : null
       if (
+        !held ||
         !held.permissionGate ||
         !held.permissionNonce ||
         !ctx?.hasUI ||

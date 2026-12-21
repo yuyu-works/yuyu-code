@@ -178,6 +178,17 @@ describe('TeamPermissionGate', () => {
     })
     expect(unterminated.action).toBe('deny')
     if (unterminated.action === 'deny') expect(unterminated.code).toBe('unclassifiable_command')
+
+    // `move` carrying an out-of-workspace `source` / `from` path must be checked and denied.
+    const moveEscape = await gate.evaluatePayload({
+      nonce: NONCE,
+      toolCallId: 'tc-move-escape',
+      toolName: 'move',
+      input: { source: '/etc/passwd', destination: '/workspace/stolen.txt' },
+      parentToolCallId: null,
+    })
+    expect(moveEscape.action).toBe('deny')
+    if (moveEscape.action === 'deny') expect(moveEscape.code).toBe('outside_workspace')
   })
 
   it('requires per-call one-time confirmation without sticky grants, rejects on timeout and close', async () => {

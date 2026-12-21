@@ -67,6 +67,8 @@ const FORBIDDEN_TOOL_PREFIXES: readonly string[] = [
   'workflow',
 ]
 
+// Early UX/audit rejection for `git push`; the hard push boundary is kernel `--net` isolation plus
+// stripping all Git remotes in the isolated checkout.
 const GIT_PUSH_RE =
   /(?:^|[\s;|&`(])git(?:\s+(?:-[A-Za-z](?:\s+\S+)?|--[a-z-]+(?:=\S+)?))*\s+push(?:\s|$|[;|&)])/i
 
@@ -186,8 +188,20 @@ function extractRawToolPaths(
     if (!paths.includes(input[key])) paths.push(input[key])
     return true
   }
-  if (!take('path') || !take('file_path') || !take('target') || !take('destination')) {
-    return null
+  const pathKeys = [
+    'path',
+    'file_path',
+    'target',
+    'destination',
+    'dest',
+    'source',
+    'from',
+    'src',
+    'old_path',
+    'new_path',
+  ]
+  for (const key of pathKeys) {
+    if (!take(key)) return null
   }
   if (paths.length === 0) {
     if (toolName === 'grep' || toolName === 'find' || toolName === 'ls') {
@@ -564,6 +578,8 @@ export class TeamPermissionGate {
           reason: 'Shell command is empty or could not be parsed reliably; refusing to execute.',
         }
       }
+      // Early UX denial for git push; the authoritative anti-push boundary is the isolated `--net`
+      // namespace combined with zero configured Git remotes in the standalone checkout.
       if (GIT_PUSH_RE.test(parsed.raw)) {
         return {
           action: 'deny',
