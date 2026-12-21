@@ -18,7 +18,7 @@ import {
   type ReportRequest,
 } from '../report'
 import type { SettingsFile } from '../settings'
-import { VERBOSE_PREFIX } from './process-log'
+import { redactLogText, VERBOSE_PREFIX } from './process-log'
 
 export type ReportContent = string | Uint8Array
 
@@ -392,8 +392,8 @@ export interface ShelvedReport {
   file: string
   files: ReportFileInfo[]
   size: number
-  /** What it was built from; null for one another host built. */
-  request: ReportRequest | null
+  /** The separate upload field. Null for a bundle built by another host. */
+  request: Pick<ReportRequest, 'description'> | null
   at: number
 }
 
@@ -422,7 +422,9 @@ export class ReportShelf {
     }
     while (this.kept.size >= SHELVED) this.drop(this.kept.keys().next().value!)
     const id = randomUUID()
-    this.kept.set(id, { ...entry, at: now })
+    // Submission sends the description outside the zip. Keep only its masked copy.
+    const request = entry.request && { description: redactLogText(entry.request.description) }
+    this.kept.set(id, { ...entry, request, at: now })
     return id
   }
 

@@ -1,27 +1,23 @@
 // Shared visual building blocks for in-session request cards and settled lines,
 // ported from Kettu for iOS CardParts.swift.
 
-import { formatCountdown, isPermissionCancelled, isSessionApproval, KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@yuyu/kit';
+import { formatCountdown } from '@yuyu/kit';
 import type { PermissionOption } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { scaledFont } from '../theme/Typography';
+import { resolvePermissionOptionLabel, resolvePlanOptionLabel } from '../yuyu/YuyuServerCopy';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
-  const s = requestStrings(lang);
-  if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return s.alwaysAllowForBot;
-  if (isSessionApproval(opt.optionId, opt.kind)) return s.allowForSession;
-  if (isPermissionCancelled(opt.optionId, opt.kind)) {
-    return opt.label.trim().length > 0 && opt.label !== opt.optionId ? opt.label : s.cancel;
-  }
-  if (opt.kind === 'allow_once') return s.allowOnce;
-  if (opt.kind === 'allow_always') return s.alwaysAllow;
-  if (opt.kind === 'reject_once') return s.deny;
-  return opt.label;
+  return resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
+}
+
+export function planOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
+  return resolvePlanOptionLabel(opt.optionId, opt.label, lang);
 }
 
 @Component

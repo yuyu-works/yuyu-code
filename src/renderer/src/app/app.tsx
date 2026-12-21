@@ -63,6 +63,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
+import { openPluginProfiles, usePluginProfiles } from '@renderer/stores/plugin-profiles'
 import { useReportStore } from '@renderer/stores/report'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
@@ -190,6 +191,7 @@ const PluginPermissionDialog = lazy(() =>
     default: m.PluginPermissionDialog,
   })),
 )
+const PluginProfilesDialog = lazy(() => import('@renderer/features/marketplace/plugin-profiles'))
 
 /** Latches true once active so lazy dialogs stay mounted through their close transitions. */
 function useMountedOnce(active: boolean): boolean {
@@ -262,6 +264,10 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   const pluginPermissionPending = usePluginPermissions((s) => s.pending.length > 0)
+  const profilePrompt = usePluginProfiles((s) => s.prompt)
+  useEffect(() => {
+    if (!isWeb) return window.kettu.pluginProfiles?.onManage(openPluginProfiles)
+  }, [])
   useEffect(loadSiteIcons, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
@@ -373,6 +379,14 @@ export function App() {
         {!isWeb && pluginPermissionPending && (
           <Suspense fallback={null}>
             <PluginPermissionDialog />
+          </Suspense>
+        )}
+        {!isWeb && profilePrompt && (
+          <Suspense fallback={null}>
+            <PluginProfilesDialog
+              {...profilePrompt}
+              onClose={() => usePluginProfiles.setState({ prompt: null })}
+            />
           </Suspense>
         )}
         {pluginProjectAddMounted && (

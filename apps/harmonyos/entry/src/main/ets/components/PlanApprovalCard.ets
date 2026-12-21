@@ -20,7 +20,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { showAppToast } from './ToastOverlay';
-import { RequestChoiceMark, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
+import { planOptionLabel, RequestChoiceMark, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
@@ -394,7 +394,7 @@ export struct PlanApprovalCard {
                   palette: this.palette,
                 });
                 Column({ space: 2 }) {
-                  Text(opt.label)
+                  Text(planOptionLabel(opt, this.strings.language))
                     .fontSize(scaledFont(14, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);

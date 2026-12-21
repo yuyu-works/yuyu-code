@@ -696,6 +696,8 @@ test('uploads use the welcome bytes feature and leave the hello download feature
       'tool-output-append',
       'response-stream',
       'device-list-watch',
+      'data-lane',
+      'computer-live-v1',
     ]);
     if (!f.link.carriesBytes) {
       await assert.rejects(f.link.send(attachment(10), new Uint8Array(1)), /does not support byte uploads/);

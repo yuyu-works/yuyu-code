@@ -454,6 +454,11 @@ export class SessionMapper {
             severity: 'warning',
             title: t('opencode.notice.retry', { attempt: attempt ?? 1 }),
             ...(error?.message ? { description: error.message } : {}),
+            noticeCopy: {
+              kind: 'model_retry',
+              style: 'attempt_only',
+              attempt: attempt ?? 1,
+            },
           })
         }
         const cleaned = error?.message ? sanitizeModelRetryError(error.message) : ''

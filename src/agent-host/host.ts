@@ -1,3 +1,4 @@
+import { template } from '@shared/message-templates'
 import { randomUUID as mcpId } from 'node:crypto'
 import { githubReferenceOf } from '@shared/git'
 import type {
@@ -327,6 +328,7 @@ import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
 import { CommandsService } from './commands/service'
 import { RolesService } from './roles/service'
+import type { PluginAppVersion } from './plugins/manifest'
 import { PluginsService } from './plugins/service'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
@@ -396,6 +398,8 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
+import { ProfileRequests } from './plugin-runtime/profile-requests'
+import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
 import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
@@ -456,7 +460,7 @@ import { LoadMonitor } from './load/monitor'
 import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
-import { PortHub, type Handlers, type RequestContext } from './rpc'
+import { marketRequestLocale, PortHub, type Handlers, type RequestContext } from './rpc'
 import { Attachments, toArrayBuffer } from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
@@ -485,7 +489,7 @@ import {
   type FinalStepOutcome,
 } from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
-import type { RoutineSessionHooksRef } from './routines/hooks'
+import { routineAccessRevokedNotice, type RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
 import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
@@ -1082,6 +1086,7 @@ export class AgentHost {
   /** The Kettu Marketplace's listings and the downloads of their files. */
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
+  private readonly pluginVersion: PluginAppVersion
   private readonly plugins: PluginsService
   /** Kettu's own slash commands: the plugins' and the user's own. */
   private readonly commands: CommandsService
@@ -1202,6 +1207,7 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  readonly profileRequests = new ProfileRequests((message) => this.options.send(message))
   readonly mediaParser = new MediaParser((message) => this.options.send(message))
   /** Private host adapter for trusted page actions. No general-purpose port or script method. */
   readonly pluginMedia = new PluginMedia({
@@ -1247,10 +1253,16 @@ export class AgentHost {
     send: (ports, event) => this.hub.send(ports, event),
   })
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
-  private readonly pluginHost = new PluginHostClient({
+  private readonly pluginHost: PluginHostClient = new PluginHostClient({
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
+      profiles: {
+        available: () => this.options.isDesktopApp === true,
+        platform: (id) =>
+          this.pluginScripts.syncing ? undefined : this.plugins.profilePlatform(id),
+        request: (id, query) => this.profileRequests.request(id, query),
+      },
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
       sessions: {
@@ -2486,12 +2498,16 @@ export class AgentHost {
       changed: () => options.send({ type: 'host:plugin-themes' }),
       log: (level, message) => writeLog(level, 'plugins', message),
     })
+    this.pluginVersion = {
+      kettu: KETTU_VERSION,
+      app: options.appVersion,
+      profiles: options.isDesktopApp === true,
+    }
     this.plugins = new PluginsService({
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      // yuyu: plugins name Kettu's versions, and may name ours beside them
-      appVersion: { kettu: KETTU_VERSION, app: options.appVersion },
+      appVersion: this.pluginVersion,
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -3967,6 +3983,8 @@ export class AgentHost {
               sessionId,
               kind,
               ...(agentId ? { agentId } : {}),
+              ...(meta?.titleTemplate ? { titleTemplate: meta.titleTemplate } : {}),
+              ...(meta?.bodyTemplate ? { bodyTemplate: meta.bodyTemplate } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               title,
@@ -4010,7 +4028,11 @@ export class AgentHost {
           if (params.worktree || params.bot) await this.env.ready()
           return this.sessions.createRun(params)
         },
-        cancel: (sessionId) => this.sessions.cancel(sessionId),
+        cancel: async (sessionId, routineAccessRevoked) => {
+          if (!routineAccessRevoked) return this.sessions.cancel(sessionId)
+          await this.sessions.stopFromTool(sessionId).catch(() => this.sessions.cancel(sessionId))
+        },
+        addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
         delete: (sessionId) => this.sessions.delete(sessionId),
         has: (sessionId) => this.sessions.has(sessionId),
         summary: (sessionId) =>
@@ -4027,6 +4049,7 @@ export class AgentHost {
       bots: {
         resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
         prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
+        stopRevokedWork: (id, skip) => this.bots.stopRevokedRoutineWork(id, skip),
         recordRun: (params) => this.bots.recordRoutineRun(params),
         notifyRunEnded: (botId, routine, run) =>
           this.bots.notifyRoutineRunEnded(botId, routine, run),
@@ -4042,21 +4065,33 @@ export class AgentHost {
         removed: (routineId) => this.broadcast({ type: 'routine.removed', routineId }),
         run: (run) => this.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
-        attention: (kind, sessionId, title, body) =>
+        attention: (kind, sessionId, title, body, templates) =>
           this.attend({
             type: 'host:attention',
             sessionId,
             kind,
             title,
             body,
+            ...templates,
             front: this.front(sessionId),
           }),
-        paused: (agentId, title, body) =>
-          this.attend({ type: 'host:attention', kind: 'routine-paused', agentId, title, body }),
+        paused: (agentId, title, body, templates) =>
+          this.attend({
+            type: 'host:attention',
+            kind: 'routine-paused',
+            agentId,
+            title,
+            body,
+            ...templates,
+          }),
       },
     })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      allowsFullRoutineDispatch: (sessionId, botId) =>
+        this.routines.allowsFullBotDispatch(sessionId, botId),
+      allowsFullRoutineWork: (routineId, botId, child) =>
+        this.routines.allowsFullBotWork(routineId, botId, child),
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       hostName: () => this.localHostName(),
@@ -4334,10 +4369,10 @@ export class AgentHost {
           }
           return out
         },
-        clear: async (pluginId, fields) => {
+        clear: async (pluginId, fields, source) => {
           for (const field of fields) {
             if (field.type !== 'secret' || !this.pluginSecrets[pluginId]?.[field.key]) continue
-            await this.askPluginSecret(pluginId, field.key, null)
+            await this.askPluginSecret(pluginId, field.key, null, source)
           }
         },
       },
@@ -4959,6 +4994,7 @@ export class AgentHost {
     void host.marketSkills.sync()
     host.plugins.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
+    host.pushProfileOwners()
     await host.pluginScripts.sync(host.plugins.scripts())
     host.enabledPluginIds = new Set(
       Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
@@ -5209,20 +5245,27 @@ export class AgentHost {
     const steps = [...task.steps].reverse()
     const step = steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
-    const title =
+    const titleKey =
       kind === 'needs-you'
-        ? t('tasks.needsYou', { title: task.title })
+        ? 'tasks.needsYou'
         : task.status === 'cancelled'
-          ? t('tasks.cancelled', { title: task.title })
+          ? 'tasks.cancelled'
           : task.end === 'done'
-            ? t('tasks.done', { title: task.title })
-            : t('tasks.dropped', { title: task.title })
-    const body =
-      kind === 'needs-you'
-        ? t('tasks.needsYouBody', { step: step?.name ?? '', workflow: task.workflowName })
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+            ? 'tasks.done'
+            : 'tasks.dropped'
+    const titleParams = { title: task.title }
+    const bodyKey = kind === 'needs-you' ? 'tasks.needsYouBody' : 'tasks.endedBody'
+    const bodyParams = {
+      step: step?.name ?? '',
+      workflow: task.workflowName,
+      steps: task.steps.length,
+    }
+    const title = t(titleKey, titleParams)
+    const body = t(bodyKey, bodyParams)
     this.attend({
       type: 'host:attention',
+      titleTemplate: template(titleKey, titleParams),
+      bodyTemplate: template(bodyKey, bodyParams),
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
       taskId: task.id,
       title,
@@ -5952,7 +5995,12 @@ export class AgentHost {
     const callId = this.nextMarketCall++
     return new Promise<MarketCallAnswer>((resolve) => {
       this.marketCalls.set(callId, resolve)
-      this.options.send({ type: 'host:market-call', callId, call })
+      const locale = marketRequestLocale()
+      this.options.send({
+        type: 'host:market-call',
+        callId,
+        call: locale ? { ...call, locale } : call,
+      })
     }).then((answer) => {
       if ('error' in answer) throw new MarketCallError(answer.error)
       return answer.result as MarketResults[K]
@@ -6541,11 +6589,12 @@ export class AgentHost {
     const plugins: CatalogPlugin[] = []
     for (const plugin of await this.plugins.list()) {
       const { contents } = plugin
-      if (contents.settings.length === 0) continue
+      const visible = toolSettings(contents.settings, contents.platform)
+      if (visible.length === 0) continue
       plugins.push({
         id: plugin.id,
         title: pluginText(contents.titles, contents.title, this.settings.locale),
-        settings: contents.settings.map((setting) => ({
+        settings: visible.map((setting) => ({
           key: setting.key,
           type: setting.type,
           title: setting.title,
@@ -6553,7 +6602,7 @@ export class AgentHost {
           ...(setting.options ? { options: setting.options } : {}),
         })),
       })
-      for (const setting of contents.settings) {
+      for (const setting of visible) {
         const row = `${plugin.id}:${setting.key}`
         // A secret only as whether it is set.
         if (setting.type === 'secret') {
@@ -7712,11 +7761,19 @@ export class AgentHost {
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }
 
+  // Publish revocations before registering replacement scripts. These control messages
+  // and subsequent script requests share the same ordered parent channel.
+  private pushProfileOwners(): void {
+    if (this.options.isDesktopApp)
+      this.options.send({ type: 'host:profile-owners', owners: this.plugins.profileOwners() })
+  }
+
   /**
    * Syncs plugin scripts first, then broadcasts `plugins.changed` and notifies live MCP sessions
    * when plugin tools changed so clients never hit an unload/register race window.
    */
   private syncPluginsChanged(): void {
+    this.pushProfileOwners()
     // 若有插件被禁用或卸载，立即通知远端宿主清理其归属的活跃端口隧道
     const currentEnabled = new Set(Object.keys(this.plugins.pluginPermissionSnapshot().permissions))
     for (const prevId of this.enabledPluginIds) {
@@ -7764,7 +7821,7 @@ export class AgentHost {
     const before = this.pluginSecrets[pluginId]?.[key] ?? null
     this.pendingPluginSecrets.set(pluginId, (this.pendingPluginSecrets.get(pluginId) ?? 0) + 1)
     try {
-      await this.askPluginSecret(pluginId, key, value)
+      await this.askPluginSecret(pluginId, key, value, 'user')
     } finally {
       const left = (this.pendingPluginSecrets.get(pluginId) ?? 1) - 1
       if (left <= 0) this.pendingPluginSecrets.delete(pluginId)
@@ -7834,7 +7891,7 @@ export class AgentHost {
         ),
       )
     if (this.pluginSecrets[pluginId] === undefined) return
-    this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
+    this.askPluginSecret(pluginId, null, null, 'cleanup').catch((error: unknown) =>
       writeLog(
         'warn',
         'plugins',
@@ -7847,11 +7904,12 @@ export class AgentHost {
     pluginId: string,
     key: string | null,
     value: string | null,
+    source: 'user' | 'cleanup',
   ): Promise<void> {
     const callId = this.nextPluginSecretCall++
     const error = await new Promise<string | null>((resolve) => {
       this.pluginSecretCalls.set(callId, resolve)
-      this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value })
+      this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value, source })
     })
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
   }
@@ -10112,10 +10170,11 @@ export class AgentHost {
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
       'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, KETTU_VERSION)
+        const { result } = await inspectGithubRepo(url, this.pluginVersion)
         return result
       },
-      'market.inspectLocal': ({ path: targetPath }) => inspectLocalPath(targetPath, KETTU_VERSION), // yuyu: plugins name Kettu's versions
+      'market.inspectLocal': ({ path: targetPath }) =>
+        inspectLocalPath(targetPath, this.pluginVersion),
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.themeCall({
@@ -10823,7 +10882,7 @@ export class AgentHost {
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },
-      'sessions.toolStop': async ({ sessionId, cascade }) => {
+      'sessions.toolStop': async ({ sessionId, cascade, routineAccessRevoked }) => {
         const effectiveCascade = cascade !== false
         const stopId = this.bots.beginSessionStop({
           callerSessionId: '',
@@ -10845,6 +10904,10 @@ export class AgentHost {
           sessionIds: [sessionId, ...outcome.stoppedSessions.map((item) => item.id)],
           cascade: effectiveCascade,
         })
+        if (routineAccessRevoked && sessions.botRefOf(sessionId)?.sourceKind === 'routine') {
+          sessions.dismissInterrupted(sessionId)
+          await sessions.addBotNotice(sessionId, routineAccessRevokedNotice())
+        }
         return outcome
       },
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
@@ -10902,6 +10965,10 @@ export class AgentHost {
       'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.unqueue(sessionId, itemId, holdForUndo === true)
+      },
+      'sessions.moveQueued': ({ sessionId, itemId, beforeItemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.moveQueued(sessionId, itemId, beforeItemId)
       },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)

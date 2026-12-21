@@ -24,6 +24,7 @@ import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -809,17 +810,22 @@ export struct GenUiCard {
     void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
   }
 
+  private displayTitle(): string {
+    return this.entry.title.length > 0 ? this.entry.title : yuyuUiCopy(this.lang).genUiFallbackTitle;
+  }
+
   private settledLineText(): string {
     const s = requestStrings(this.lang);
-    if (this.entry.status === 'dismissed') return `${this.entry.title} · ${s.genUiDismissed}`;
-    if (this.entry.status === 'expired') return `${this.entry.title} · ${s.genUiExpired}`;
+    const title = this.displayTitle();
+    if (this.entry.status === 'dismissed') return `${title} · ${s.genUiDismissed}`;
+    if (this.entry.status === 'expired') return `${title} · ${s.genUiExpired}`;
     if (this.entry.status === 'error') {
       return this.entry.error !== undefined && this.entry.error.length > 0
-        ? `${this.entry.title} · ${this.entry.error}`
-        : `${this.entry.title} · ${s.genUiError}`;
+        ? `${title} · ${this.entry.error}`
+        : `${title} · ${s.genUiError}`;
     }
     const summary = this.entry.submission?.summary ?? this.entry.submission?.label ?? '';
-    return summary.length > 0 ? `${this.entry.title} · ${summary}` : `${this.entry.title} · ${s.genUiSubmitted}`;
+    return summary.length > 0 ? `${title} · ${summary}` : `${title} · ${s.genUiSubmitted}`;
   }
 
   private htmlHeight(): number {
@@ -1538,7 +1544,7 @@ export struct GenUiCard {
           Row({ space: 8 }) {
             RequestAgentHeading({
               icon: 'sliders',
-              title: this.entry.title,
+              title: this.displayTitle(),
               badgeText: this.entry.status === 'waiting' && this.entry.interaction === 'blocking'
                 ? requestStrings(this.lang).genUiWaitingForInput
                 : '',

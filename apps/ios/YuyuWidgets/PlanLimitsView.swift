@@ -330,8 +330,12 @@ struct LimitCardModel: Identifiable {
     if apart < 3 * 3600 {
       let hours = Int(apart / 3600)
       let mins = Int((apart.truncatingRemainder(dividingBy: 3600)) / 60)
-      if hours > 0 { return mins > 0 ? "\(hours)h \(mins)m" : "\(hours)h" }
-      return "\(max(1, mins))m"
+      if hours > 0 {
+        return mins > 0
+          ? String(localized: "\(hours)h \(mins)m")
+          : String(localized: "\(hours)h")
+      }
+      return String(localized: "\(max(1, mins))m")
     }
     if apart < 86_400 {
       return date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute())
@@ -349,15 +353,15 @@ struct LimitCardModel: Identifiable {
     let apart = date.timeIntervalSince(now)
     if apart <= 0 { return String(localized: "Reset") }
     if apart < 3600 {
-      return "\(max(1, Int(apart / 60)))m"
+      return String(localized: "\(max(1, Int(apart / 60)))m")
     }
     if apart < 86_400 {
-      return "\(max(1, Int((apart / 3600).rounded())))h"
+      return String(localized: "\(max(1, Int((apart / 3600).rounded())))h (compact)")
     }
     if apart < 7 * 86_400 {
       return date.formatted(.dateTime.weekday(.abbreviated))
     }
-    return date.formatted(.dateTime.month(.abbreviated).day())
+    return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
   }
 
   /// "resets 11:20" / "resets Thu"，用于锁屏矩形和单行微件。
@@ -747,19 +751,24 @@ struct CompactAccountBarRow: View {
             }
           }
         }
+        .frame(minWidth: 32, maxWidth: .infinity)
         .frame(height: 5)
         .widgetAccentable()
 
         Text(verbatim: card.primaryPercentText(metric: metric))
           .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
           .foregroundStyle(accented ? Palette.ink : card.primaryTextColor)
-          .frame(width: 34, alignment: .trailing)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+          .frame(minWidth: 36, alignment: .trailing)
 
         Text(verbatim: resetText)
           .font(.system(size: 10).monospacedDigit())
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
-          .frame(width: 48, alignment: .trailing)
+          .minimumScaleFactor(0.8)
+          .frame(minWidth: 54, alignment: .trailing)
+          .layoutPriority(1)
       }
       .accessibilityElement(children: .combine)
     }
@@ -1076,7 +1085,7 @@ private struct WindowMetricRow: View {
           .font(.system(size: fontSize - 0.5).monospacedDigit())
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
-          .minimumScaleFactor(0.8)
+          .minimumScaleFactor(0.7)
       }
     }
     .font(.system(size: fontSize).monospacedDigit())
@@ -1246,8 +1255,9 @@ private struct LockWindowBarRow: View {
         Text(verbatim: reset)
           .font(.system(size: 9.5).monospacedDigit())
           .foregroundStyle(.secondary)
-          .frame(minWidth: 22, alignment: .trailing)
           .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .frame(minWidth: 22, alignment: .trailing)
       }
     }
   }

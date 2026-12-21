@@ -63,6 +63,8 @@ import type {
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { formatReportSubmitError } from '../yuyu/YuyuReportText';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings, grantLevelTitle } from '../theme/BotV2Strings';
@@ -79,7 +81,7 @@ import { RoutineChangeDock } from './RoutineChangeCards';
 import { SshAccessDock, SshExecDock, SshRolloutDock } from './SshSessionCards';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
-import { permissionOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
+import { permissionOptionLabel, planOptionLabel, RequestCountdown, RequestReasonBar } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
@@ -168,7 +170,9 @@ export struct RequestDock {
       {
         groupKey: `dock:${reqId}`,
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = !timedOut && actionId.startsWith('report:')
+            ? formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed)
+            : pendingErrorMessage(err, timedOut, this.lang);
           this.dockError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -1160,7 +1164,7 @@ export struct RequestDock {
             if (planBuildOptions(this.current()!.entry!.permission!.options).length > 1) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(planBuildOptions(this.current()!.entry!.permission!.options), (opt: PermissionOption) => {
-                  Text(opt.label)
+                  Text(planOptionLabel(opt, this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(this.planOptionId === opt.optionId ? FontWeight.Medium : FontWeight.Normal)
                     .fontColor(this.planOptionId === opt.optionId ? this.palette.control : this.palette.ink2)

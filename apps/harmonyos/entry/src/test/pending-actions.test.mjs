@@ -265,6 +265,7 @@ test('HostSessions triggers slow-line banner callback on stalled user RPCs and c
     'Mac Studio',
     async (raw) => { sent.push(JSON.parse(raw)); },
     () => {},
+    undefined,
     (slow) => { slowEvents.push(slow); },
   );
   t.after(() => client.close());

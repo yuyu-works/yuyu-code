@@ -14,6 +14,7 @@ import type {
   AgentProviderInfo,
   AutoCompactSettings,
   ClaudeSettings,
+  HostSignal,
   RichAgentStatus,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -23,11 +24,13 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentKeySheet, HarnessLogSheet } from '../components/AgentKeySheet';
+import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 
 @Component
 export struct HostAgentDetailPage {
@@ -53,6 +56,7 @@ export struct HostAgentDetailPage {
   @State keyTargetTitle: string = '';
   @State keyTargetEnv: string = '';
   @State showLogSheet: boolean = false;
+  @State showCodexSignInSheet: boolean = false;
   @State confirmRemove: boolean = false;
   @State claudeSettings: ClaudeSettings | null = null;
   @State autoCompact: AutoCompactSettings | null = null;
@@ -74,9 +78,12 @@ export struct HostAgentDetailPage {
     }
   }
 
+  private hostSignal(): HostSignal {
+    return this.store.hostSignal(this.store.hostById(this.hostId));
+  }
+
   private online(): boolean {
-    const h = this.store.hostById(this.hostId);
-    return h !== undefined && this.store.hostSignal(h) === 'connected';
+    return this.hostSignal() === 'connected';
   }
 
   private syncFromAgent(forceName: boolean): void {
@@ -140,6 +147,31 @@ export struct HostAgentDetailPage {
       }).catch((): void => {});
     } catch {
     }
+  }
+
+  private hostName(): string {
+    return this.store.hostById(this.hostId)?.name ?? this.hostId;
+  }
+
+  private offersCodexDeviceSignIn(): boolean {
+    const _provRev = this.store.providersRevision;
+    void _provRev;
+    return this.store.offersCodexDeviceSignInFor(this.hostId, this.agent());
+  }
+
+  private isSignInExpired(agent: RichAgentStatus): boolean {
+    return agent.account?.needsLogin === true ||
+      agent.signIn === 'expired' ||
+      agent.credentialExpired === true ||
+      (agent.account !== undefined && agent.signIn === 'required');
+  }
+
+  private shouldShowAccountSection(agent: RichAgentStatus): boolean {
+    return agent.account !== undefined ||
+      agent.supportsLogout ||
+      this.offersCodexDeviceSignIn() ||
+      agent.signIn === 'required' ||
+      agent.signIn === 'expired';
   }
 
   private agent(): RichAgentStatus | undefined {
@@ -233,6 +265,27 @@ export struct HostAgentDetailPage {
   }
 
   @Builder
+  private CodexSignInSheetModal() {
+    CodexDeviceSignInSheet({
+      store: this.store,
+      hostId: this.hostId,
+      hostName: this.hostName(),
+      agentId: this.agentId,
+      agentName: this.agent()?.name ?? this.agentId,
+      signal: this.hostSignal(),
+      palette: this.palette,
+      language: this.strings.language,
+      textSizeIndex: this.store.textSizeIndex,
+      onSignedIn: (): void => {
+        void this.store.refreshHostAgents(this.hostId).finally((): void => {
+          this.syncFromAgent(false);
+        });
+      },
+      onClose: (): void => { this.showCodexSignInSheet = false; },
+    });
+  }
+
+  @Builder
   private LogSheetModal() {
     if (this.agent()?.task !== undefined) {
       HarnessLogSheet({
@@ -285,7 +338,7 @@ export struct HostAgentDetailPage {
             .alignItems(HorizontalAlign.Start);
           } else {
             // Expired sign-in warning banner
-            if (this.agent()!.account?.needsLogin === true) {
+            if (this.isSignInExpired(this.agent()!)) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.warning });
                 Text(providersThemesStrings(this.strings.language).agentExpiredBanner)
@@ -429,7 +482,7 @@ export struct HostAgentDetailPage {
             .border({ width: 0.5, color: this.palette.line }).width('100%');
 
             // Account section
-            if (this.agent()!.account !== undefined || this.agent()!.supportsLogout) {
+            if (this.shouldShowAccountSection(this.agent()!)) {
               Column({ space: 10 }) {
                 Text(hostAdminStrings(this.strings.language).agentAccountSection)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
@@ -437,7 +490,7 @@ export struct HostAgentDetailPage {
                 Column({ space: 10 }) {
                   Row() {
                     Column({ space: 2 }) {
-                      Text(this.agent()!.account?.signedIn
+                      Text(this.agent()!.account?.signedIn && this.agent()!.signIn !== 'required' && this.agent()!.signIn !== 'expired'
                         ? (this.agent()!.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
                         : hostAdminStrings(this.strings.language).agentNotSignedIn)
                         .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
@@ -450,6 +503,7 @@ export struct HostAgentDetailPage {
                       .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                      .enabled(this.online() && !this.busy)
                       .onClick((): void => { void this.store.refreshHostAgentAccount(this.hostId, this.agentId); });
                   }.width('100%');
 
@@ -486,6 +540,21 @@ export struct HostAgentDetailPage {
                     .onClick((): void => {
                       this.copyAccountEmail(this.accountEmail());
                     });
+                  }
+
+                  if (this.offersCodexDeviceSignIn()) {
+                    Divider().color(this.palette.lineSubtle);
+                    Button(codexSignInText(this.strings.language).buttonLabel)
+                      .width('100%').height(40).borderRadius(10)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                      .fontColor(this.online() && !this.busy ? '#FFFFFF' : this.palette.ink3)
+                      .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
+                      .enabled(this.online() && !this.busy)
+                      .onClick((): void => { this.showCodexSignInSheet = true; });
+                    Text(codexSignInText(this.strings.language).securityNote)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3)
+                      .width('100%');
                   }
 
                   if (this.agent()!.account?.signedIn && this.agent()!.supportsLogout) {
@@ -719,6 +788,13 @@ export struct HostAgentDetailPage {
         height: SheetSize.LARGE,
         dragBar: true,
         backgroundColor: this.palette.desk,
+      });
+      Column().width(0).height(0).bindSheet($$this.showCodexSignInSheet, this.CodexSignInSheetModal, {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        dragBar: true,
+        showClose: false,
+        backgroundColor: this.palette.desk,
+        onDisappear: (): void => { this.showCodexSignInSheet = false; },
       });
     }
     .width('100%')

@@ -35,6 +35,7 @@ import type {
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { mcpStrings } from '../theme/McpStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -148,7 +149,7 @@ export struct ProjectMcpCard {
             isDark: this.isDark,
           });
           Text(projectMcpIsWhole(this.entry)
-            ? requestStrings(this.lang).projectSettingsBody.replace('{agent}', this.agentName || 'Agent')
+            ? requestStrings(this.lang).projectSettingsBody.replace('{agent}', this.agentName || yuyuUiCopy(this.lang).agentFallback)
             : requestStrings(this.lang).projectMcpBody)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2)

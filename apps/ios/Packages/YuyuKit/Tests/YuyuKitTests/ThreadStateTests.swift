@@ -24,6 +24,35 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
 }
 
 @Suite struct ApplyPatches {
+  @Test func laterResyncOutlivesAnOlderSnapshotAndARequestFailure() {
+    var gap = SessionPatchGap()
+    gap.require(through: 1)
+    let start = gap.generation
+    gap.require(through: 2)
+    gap.require(through: 1)
+    let stale = gap.covered(through: 1, startedAt: start)
+    #expect(!stale)
+    #expect(gap.pending)
+
+    let first = gap.retryDelay()
+    let second = gap.retryDelay()
+    #expect(first == .seconds(1) && second == .seconds(2))
+    #expect(gap.pending)
+    let recovered = gap.covered(through: 2, startedAt: gap.generation)
+    #expect(recovered && !gap.pending)
+  }
+
+  @Test func unsequencedResyncRequiresAReadAfterTheNotification() {
+    var gap = SessionPatchGap()
+    gap.require(through: nil)
+    let start = gap.generation
+    gap.require(through: nil)
+    let stale = gap.covered(through: 12, startedAt: start)
+    #expect(!stale)
+    let refreshed = gap.covered(through: 12, startedAt: gap.generation)
+    #expect(refreshed)
+  }
+
   @Test func appendsTextAndLeavesTheOtherEntries() throws {
     var thread = try state()
     try thread.apply([.entryAppendText(id: "m:1", text: "lo")])

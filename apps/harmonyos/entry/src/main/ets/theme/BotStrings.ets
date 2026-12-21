@@ -803,7 +803,7 @@ const ZH_BOT_STRINGS: BotStrings = {
   updateAction: '更新',
   deleteAction: '删除',
   saveRoleAction: '保存角色',
-  agentLabel: 'Agent',
+  agentLabel: '智能体',
   aboutLabel: '简介',
   limitsLabel: '限额',
   sessionsLabel: '会话',

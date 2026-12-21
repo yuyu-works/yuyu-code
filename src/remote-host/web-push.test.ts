@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
-import { pushTag } from '@shared/remote/push'
+import { MAX_PUSH_BODY_TEXT, pushTag } from '@shared/remote/push'
 import {
   decodeRelayBytes,
   encodeRelayBytes,
@@ -351,6 +351,45 @@ describe("a browser's notifications", () => {
     expect(request!.headers.Topic).toBe(tag)
     t.notifications.stop()
   })
+
+  it.each(['visible', 'private', 'clipped', 'oversized'])(
+    'keeps Web Push templates consistent with %s content',
+    async (mode) => {
+      const t = await setup()
+      const { subscription: given, ua } = await subscription()
+      await t.notifications.update(t.browser.id, {
+        web: given,
+        choices: { turnEnded: true, details: mode !== 'private' },
+      })
+      const titleTemplate = {
+        key: 'attention.done',
+        params: { title: 'Fix the login form' },
+      } as const
+      const bodyTemplate = {
+        key: 'attention.asks',
+        params: { question: mode === 'oversized' ? 'x'.repeat(4000) : 'Test?' },
+      } as const
+      const body = mode === 'clipped' ? 'q'.repeat(MAX_PUSH_BODY_TEXT + 1) : 'Test?'
+      const sent = t.request()
+      t.notifications.attention({ ...attention('s1'), body, titleTemplate, bodyTemplate })
+      await sent
+      const payload = await decryptAsBrowser(t.requests[0]!.body, ua, bytes(given.auth))
+      const content = await openWebPush(payload, ua.publicKey, () => t.key.publicKey)
+      expect(content?.kind).toBe('turn-ended')
+      expect(content?.titleTemplate).toEqual(
+        mode === 'visible' || mode === 'clipped' ? titleTemplate : undefined,
+      )
+      expect(content?.bodyTemplate).toEqual(mode === 'visible' ? bodyTemplate : undefined)
+      if (mode === 'private') {
+        expect(content?.title).toBeUndefined()
+        expect(content?.body).toBeUndefined()
+      } else {
+        expect(content?.title).toBe('Fix the login form')
+        if (mode === 'clipped') expect(content?.body).toHaveLength(MAX_PUSH_BODY_TEXT)
+        else expect(content?.body).toBe(body)
+      }
+    },
+  )
 
   it('push nothing while the page is in view, which shows its own', async () => {
     const t = await setup()

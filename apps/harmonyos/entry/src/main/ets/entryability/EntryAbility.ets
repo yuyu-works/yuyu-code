@@ -15,11 +15,15 @@ import {
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
 } from '@yuyu/kit';
-import type { AdaptiveWidthTier, ExternalDeepLink } from '@yuyu/kit';
-import { accountSession, initializeAccount, refreshAccount } from '../state/AccountState';
+import type { AccountViewState, AdaptiveWidthTier, ExternalDeepLink } from '@yuyu/kit';
+import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
+import { accountAvatarStore } from '../state/AccountAvatarStore';
+import { accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
+import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
-import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
+import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
@@ -72,6 +76,7 @@ export default class EntryAbility extends UIAbility {
   private deepLinkSeq: number = 0;
   private demoSeq: number = 0;
   private foldListenerRegistered: boolean = false;
+  private isForeground: boolean = false;
   private readonly onFoldStatusChange = (status: display.FoldStatus): void => {
     this.publishFoldStatus(status);
     if (this.mainWindow !== undefined) {
@@ -89,8 +94,14 @@ export default class EntryAbility extends UIAbility {
     }
     registerHarmonyCrypto();
     initializeDeviceCache(this.context.cacheDir);
+    accountAvatarStore.ensureStorageInitialized();
+    botAvatarImageStore.ensureStorageInitialized();
+    observeAccountState((state: AccountViewState): void => {
+      accountAvatarStore.onAccountState(state);
+    });
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
+    this.applyAppPreferredLanguage();
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
     initializeOwnRelayDiscovery(this.context);
@@ -123,6 +134,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    this.isForeground = true;
     this.syncNetwork();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     inlineMathStore.retryRetainedFailures();
@@ -134,10 +146,18 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    this.isForeground = false;
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, false);
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
     securityLock.onBackground();
     relayRegions.setForeground(false);
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (shouldTrimAvatarMemoryOnLevel(level, this.isForeground)) {
+      accountAvatarStore.clearMemory();
+      botAvatarImageStore.clearMemory();
+    }
   }
 
   onDestroy(): void {
@@ -314,12 +334,25 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<AdaptiveWidthTier>(WINDOW_BREAKPOINT_KEY, layout.tier);
   }
 
-  private syncLanguage(): void {
+  private applyAppPreferredLanguage(): void {
     try {
-      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, i18n.System.getSystemLanguage());
+      const pref = loadAppearancePrefs().language;
+      i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref));
     } catch {
-      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, 'zh-Hans');
+      // Ignore on runtimes where setAppPreferredLanguage is unsupported.
     }
+  }
+
+  private syncLanguage(): void {
+    let sysLang = 'zh-Hans';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'zh-Hans';
+    }
+    AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, sysLang);
+    const pref = loadAppearancePrefs().language;
+    themeStore.refreshLanguage(effectiveAppLanguageTag(pref, sysLang));
   }
 
   private syncColorMode(config: Configuration): void {

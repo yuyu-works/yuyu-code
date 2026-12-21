@@ -14,7 +14,7 @@ import type { AppStore } from '../state/AppStore';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
-import { desktopStrings, DesktopStrings } from '../theme/RemoteDesktopStrings';
+import { desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
 import {
   p2pAcrossNetworksText,
   rdApprovalRetryText,
@@ -68,7 +68,7 @@ struct DesktopMetric {
 struct DesktopStage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
-  @Prop language: string;
+  @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean;
   retry: boolean = false;
@@ -96,10 +96,17 @@ struct DesktopStage {
   @State private cursorVisible: boolean = true;
   private sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
+  private desktopOutput?: DesktopOutput;
   private viewer?: RemoteDesktopViewer;
   private visible: boolean = false;
 
   private copy(): DesktopStrings { return desktopStrings(this.language); }
+
+  private onLanguageChanged(): void {
+    if (this.desktopOutput !== undefined) {
+      this.desktopOutput.language = this.language;
+    }
+  }
 
   aboutToAppear(): void {
     this.visible = true;
@@ -129,6 +136,7 @@ struct DesktopStage {
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
+    this.desktopOutput = output;
     const plugin = this.store.hostPlugins(this.hostId).find((p: InstalledYuyuPlugin): boolean =>
       p.id === REMOTE_DESKTOP_PLUGIN_ID);
     const viewer = new RemoteDesktopViewer(output, plugin?.contents.version);

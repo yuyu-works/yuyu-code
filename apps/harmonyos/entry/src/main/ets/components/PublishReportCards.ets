@@ -19,12 +19,15 @@ import type { AppLanguage } from '../theme/Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { formatReportSubmitError } from '../yuyu/YuyuReportText';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { YuyuIcon } from './YuyuIcon';
 import { RequestAgentHeading, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { marketHoldReasonLabel } from '../yuyu/YuyuServerCopy';
 
 // MARK: Problem Report Card
 
@@ -81,7 +84,8 @@ export struct ProblemReportCard {
       {
         groupKey: 'report',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = timedOut ? pendingErrorMessage(err, true, this.lang)
+            : formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed);
           this.errorText = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -392,7 +396,9 @@ export struct PublishCard {
     }
     if (out.kind === 'held') {
       const base = s.publishedHeldLine.replace('{handle}', out.handle ?? '').replace('{version}', out.version ?? '');
-      return out.holdReason !== undefined && out.holdReason.length > 0 ? `${base} · ${out.holdReason}` : base;
+      return out.holdReason !== undefined && out.holdReason.length > 0
+        ? `${base} · ${marketHoldReasonLabel(out.holdReason, this.lang)}`
+        : base;
     }
     if (out.kind === 'unlisted') return s.unlistedLine.replace('{name}', this.entry.item.name);
     if (out.kind === 'deleted') return s.publishDeletedLine.replace('{name}', this.entry.item.name);

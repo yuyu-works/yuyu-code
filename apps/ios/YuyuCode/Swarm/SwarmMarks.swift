@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Swarm palette tokens matching desktop `--swarm-member-*` and lanes/board light & dark tones.
 enum SwarmPalette {
@@ -102,39 +102,36 @@ struct SwarmMemberMark: View {
 struct SwarmYouMark: View {
   var size: CGFloat = 16
   @Environment(AppModel.self) private var app
+  @Environment(\.displayScale) private var displayScale
 
   var body: some View {
     let profile = app.account.account?.profile
+    let key = profile.flatMap { current in
+      current.avatarURL.map { AvatarKey.account(id: current.id, url: $0) }
+    }
     let initial = (profile?.name ?? profile?.email)?
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .first
       .map { String($0).uppercased() }
+    let maxPixelSize = AvatarImageDecoder.targetPixelSize(displayPoints: size, displayScale: displayScale)
 
-    Circle()
-      .fill(Palette.control)
-      .overlay {
-        if let initial {
-          Text(verbatim: initial)
-            .font(.system(size: max(8, size * 0.56), weight: .semibold))
-            .foregroundStyle(.white)
-        } else {
-          Image(icon: .user)
-            .font(.system(size: max(8, size * 0.58), weight: .medium))
-            .foregroundStyle(.white)
-        }
-      }
-      .overlay {
-        if let url = profile?.avatarURL {
-          AsyncImage(url: url) { image in
-            image.resizable().scaledToFill()
-          } placeholder: {
-            Color.clear
+    AvatarPicture(key: key, maxPixelSize: maxPixelSize, shape: Circle()) {
+      Circle()
+        .fill(Palette.control)
+        .overlay {
+          if let initial {
+            Text(verbatim: initial)
+              .font(.system(size: max(8, size * 0.56), weight: .semibold))
+              .foregroundStyle(.white)
+          } else {
+            Image(icon: .user)
+              .font(.system(size: max(8, size * 0.58), weight: .medium))
+              .foregroundStyle(.white)
           }
-          .clipShape(Circle())
         }
-      }
-      .frame(width: size, height: size)
-      .accessibilityHidden(true)
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
 }
 

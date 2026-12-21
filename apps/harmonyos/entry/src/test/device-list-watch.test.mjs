@@ -6,6 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
@@ -19,7 +21,7 @@ function createAppStoreClass() {
     'HostCallError', 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation',
     'writeAppearancePref', 'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft',
+    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator',
     'accountSession', 'relayRegions',
     source + '\nreturn AppStore;',
   );
@@ -29,6 +31,7 @@ function createAppStoreClass() {
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true,
     () => {}, 'hostFilter', 'homeBotOrder',
     { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {},
+    normalizeLoadedDraft, SessionSendCoordinator,
     { state: { status: 'signedOut' } }, { officialPinOf: () => null },
   );
 }
@@ -86,6 +89,7 @@ test('AppStore coordinates ref-counted device list watch across devices.restarte
   store.clients.set('h1', {
     wire,
     close() { wire.reset(); },
+    cancelCalls() {},
     async call(req) {
       if (req.method === 'devices.watchList' || req.method === 'devices.unwatchList') {
         calls.push({ method: req.method, params: req.params });
@@ -148,6 +152,7 @@ test('AppStore silently ignores unknown_method and method_not_found from older h
     store.clients.set('h1', {
       wire,
       close() { wire.reset(); },
+      cancelCalls() {},
       async call(req) {
         calls.push(req.method);
         throw new HostCallError(errorCode, `Unknown method: ${req.method}`);
@@ -176,6 +181,7 @@ test('AppStore silently ignores unknown_method and method_not_found from older h
   retryStore.clients.set('h1', {
     wire: retryWire,
     close() { retryWire.reset(); },
+    cancelCalls() {},
     async call(req) {
       if (req.method === 'devices.watchList') {
         watchAttempts += 1;

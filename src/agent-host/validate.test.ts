@@ -1878,6 +1878,17 @@ describe('routine requests', () => {
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
   })
 
+  it('validates the explicit Bot Full access choice on create and update', () => {
+    const routineId = 'r-0123456789ab'
+    expect(
+      posix['routines.create']({ ...draft, botId: 'bot-1', botFullAccess: true }),
+    ).toHaveProperty('botFullAccess', true)
+    const changes = { botFullAccess: false }
+    expect(posix['routines.update']({ routineId, changes })).toEqual({ routineId, changes })
+    rejects(() => posix['routines.create']({ ...draft, botFullAccess: 'true' }))
+    rejects(() => posix['routines.update']({ routineId, changes: { botFullAccess: 1 } }))
+  })
+
   it('validates botId on routine create and update', () => {
     const routineId = 'r-0123456789ab'
     expect(posix['routines.create'](draft)).not.toHaveProperty('botId')
@@ -3408,6 +3419,21 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: '' }))
     rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
+  })
+
+  it('validates sessions.moveQueued and requires an explicit destination or null', () => {
+    const move = posix['sessions.moveQueued']
+    const item = { sessionId: 's', itemId: 'first' }
+    for (const beforeItemId of ['second', null]) {
+      const params = { ...item, beforeItemId }
+      expect(move(params)).toEqual(params)
+    }
+    rejects(() => move(item))
+    for (const beforeItemId of ['', 'x'.repeat(257), 0, false, {}]) {
+      rejects(() => move({ ...item, beforeItemId }))
+    }
+    rejects(() => move({ ...item, sessionId: '', beforeItemId: null }))
+    rejects(() => move({ ...item, itemId: null, beforeItemId: null }))
   })
 
   it("runs only a reply's code block that shows all it runs", () => {

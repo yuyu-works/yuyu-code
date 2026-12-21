@@ -1,9 +1,11 @@
 // Extracting a readable, redacted diagnostic summary when an agent process exits mid-turn.
 
 import { redactLogText } from '@shared/log/process-log'
+import type { ThreadNoticeExitDetail } from '@shared/yuyu/thread-notices'
 import type { ExitInfo } from './agent-process'
 import { isDiskFullText } from './disk-full'
-import { t } from './i18n'
+import { template, type MessageTemplate } from '@shared/message-templates'
+import { translate } from './i18n'
 
 /** Max stderr lines inspected from the tail of the agent's stderr stream. */
 const TAIL_LINES = 60
@@ -160,6 +162,17 @@ export function formatExitReason(
   detail: AgentExitDetail,
   options: StderrSummaryOptions = {},
 ): string | undefined {
+  return exitReason(detail, options).text
+}
+
+/**
+ * Extracts the localized diagnostic text, wire template, and structured exit metadata for a turn
+ * interrupted by an unexpected agent exit.
+ */
+export function exitReason(
+  detail: AgentExitDetail,
+  options: StderrSummaryOptions = {},
+): { text?: string; descriptionTemplate?: MessageTemplate; exit?: ThreadNoticeExitDetail } {
   const redact = options.redact ?? redactLogText
   const maxChars = options.maxChars ?? MAX_SUMMARY_CHARS
   const stderrInfo = detail.stderr ? extractStderrSummary(detail.stderr, options) : null
@@ -182,27 +195,81 @@ export function formatExitReason(
   )
 
   const info = detail.info ?? null
-  let exitLine = ''
+  let line
+  let exit: ThreadNoticeExitDetail | undefined
   if (info?.signal) {
-    exitLine = detailText
-      ? t('notice.stopped.signalWithDetail', { signal: info.signal, detail: detailText })
-      : t('notice.stopped.signal', { signal: info.signal })
+    line = detailText
+      ? template('notice.stopped.signalWithDetail', { signal: info.signal, detail: detailText })
+      : template('notice.stopped.signal', { signal: info.signal })
+    exit = {
+      kind: 'signal',
+      signal: info.signal,
+      ...(detailText ? { detail: detailText } : {}),
+      ...(diskFull ? { diskFull: true } : {}),
+    }
   } else if (info && info.code !== null) {
-    exitLine = detailText
-      ? t('notice.stopped.codeWithDetail', { code: String(info.code), detail: detailText })
-      : t('notice.stopped.code', { code: String(info.code) })
+    line = detailText
+      ? template('notice.stopped.codeWithDetail', { code: String(info.code), detail: detailText })
+      : template('notice.stopped.code', { code: String(info.code) })
+    exit = {
+      kind: 'code',
+      code: info.code,
+      ...(detailText ? { detail: detailText } : {}),
+      ...(diskFull ? { diskFull: true } : {}),
+    }
   } else if (info?.closed) {
-    exitLine = detailText
-      ? t('notice.stopped.closedWithDetail', { detail: detailText })
-      : t('notice.stopped.closed')
+    line = detailText
+      ? template('notice.stopped.closedWithDetail', { detail: detailText })
+      : template('notice.stopped.closed')
+    exit = {
+      kind: 'closed',
+      ...(detailText ? { detail: detailText } : {}),
+      ...(diskFull ? { diskFull: true } : {}),
+    }
   } else if (detailText) {
-    exitLine = detailText
+    exit = {
+      kind: 'detail',
+      detail: detailText,
+      ...(diskFull ? { diskFull: true } : {}),
+    }
+  } else if (diskFull) {
+    exit = { kind: 'disk_full' }
   }
 
+  const text = line ? translate(line) : detailText
   if (diskFull) {
-    return exitLine
-      ? t('notice.stopped.diskFullWithDetail', { detail: exitLine })
-      : t('notice.stopped.diskFull')
+    line = text
+      ? template('notice.stopped.diskFullWithDetail', { detail: text })
+      : template('notice.stopped.diskFull')
+    return {
+      text: translate(line),
+      descriptionTemplate: line,
+      ...(exit ? { exit } : {}),
+    }
   }
-  return exitLine || undefined
+  return {
+    text: text || undefined,
+    descriptionTemplate: line,
+    ...(exit ? { exit } : {}),
+  }
+}
+
+/**
+ * Extracts both the localized diagnostic description and structured exit metadata for a turn
+ * interrupted by an unexpected agent exit.
+ */
+export function describeExitReason(
+  detail: AgentExitDetail,
+  options: StderrSummaryOptions = {},
+): {
+  description?: string
+  descriptionTemplate?: MessageTemplate
+  exit?: ThreadNoticeExitDetail
+} {
+  const reason = exitReason(detail, options)
+  return {
+    ...(reason.text ? { description: reason.text } : {}),
+    ...(reason.descriptionTemplate ? { descriptionTemplate: reason.descriptionTemplate } : {}),
+    ...(reason.exit ? { exit: reason.exit } : {}),
+  }
 }

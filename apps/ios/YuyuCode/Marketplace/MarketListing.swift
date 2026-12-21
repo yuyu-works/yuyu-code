@@ -708,7 +708,7 @@ struct SkillFilesViewerPage: View {
                 .font(Typography.mono(13, relativeTo: .footnote))
                 .foregroundStyle(Palette.ink)
               Spacer(minLength: 8)
-              Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))
+              Text(verbatim: Int64(entry.size).formatted(.byteCount(style: .file)))
                 .font(Typography.facts)
                 .foregroundStyle(Palette.ink3)
                 .monospacedDigit()

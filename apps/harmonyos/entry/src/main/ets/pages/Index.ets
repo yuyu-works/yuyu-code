@@ -35,6 +35,7 @@ import type {
   RoutineExample,
   SessionSummary,
   SwarmPendingApproval,
+  TeamUnsupportedTarget,
   ThemeMode,
 } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
@@ -67,6 +68,7 @@ import {
 } from '../state/DemoHostResponder';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
+import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { resolveNotificationPermission } from '../state/NotificationActions';
@@ -181,6 +183,7 @@ import { SettingsPage, YouSubPage } from './SettingsPage';
 import { SshServersPage } from './SshServersPage';
 import { TaskDocumentScreen } from './TaskDocumentScreen';
 import { TaskScreen } from './TaskScreen';
+import { TeamUnsupportedPage } from './TeamUnsupportedPage';
 import { UsageTabView } from './UsageTabView';
 import { GlobalSearchPage } from './GlobalSearchPage';
 import { SearchMarketplace } from './SearchMarketplace';
@@ -306,7 +309,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
-  @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
+  @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
   @StorageLink(THEME_PINNED_MODE_KEY) @Watch('syncStatusBar') themePinnedMode: string = '';
   @StorageLink(TOP_INSET_KEY) topInset: number = 0;
@@ -351,6 +354,7 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
+  @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
@@ -671,18 +675,33 @@ struct Index {
   }
 
   // Light status-bar glyphs over dark grounds, dark ones over light grounds.
+  private statusBarWindow?: window.Window;
+  private statusBarDark?: boolean;
+  private statusBarRevision: number = 0;
+
   syncStatusBar(): void {
     const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
     if (win === undefined) return;
     const dark = this.isDark();
+    // The store watcher also fires for unrelated host traffic. Avoid redundant window IPC.
+    if (this.statusBarWindow === win && this.statusBarDark === dark) return;
+    this.statusBarWindow = win;
+    this.statusBarDark = dark;
+    const revision = ++this.statusBarRevision;
     void win.setWindowSystemBarProperties({
       statusBarContentColor: dark ? '#FFFFFF' : '#000000',
       navigationBarContentColor: dark ? '#FFFFFF' : '#000000',
-    }).catch(() => {});
+    }).catch(() => {
+      if (this.statusBarRevision === revision) this.statusBarWindow = undefined;
+    });
   }
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (this.teamUnsupportedTarget !== null) {
+      this.teamUnsupportedTarget = null;
+      return true;
+    }
     if (this.showingShortcuts) {
       this.showingShortcuts = false;
       return true;
@@ -1289,6 +1308,10 @@ struct Index {
     return 90 + this.bottomInset;
   }
 
+  private accountId(): string {
+    return this.account.status === 'signedIn' ? (this.account.reading?.account.id ?? '') : '';
+  }
+
   private accountInitial(): string {
     const profile = this.account.reading?.account;
     return (profile?.name || profile?.email || '').trim().slice(0, 1).toUpperCase();
@@ -1310,6 +1333,7 @@ struct Index {
     themeStore.attachUIContext(this.getUIContext());
     themeStore.initialize();
     this.store.deviceCache = deviceCache() ?? null;
+    this.store.attachBotAvatarImages(botAvatarImageStore);
     this.store.onHostConnected = (hostId: string): void => {
       void themeStore.refresh(this.store, hostId);
     };
@@ -1400,6 +1424,10 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+  }
+
+  syncSystemLanguage(): void {
+    this.store.onSystemLanguageChanged();
   }
 
   onSecurityChange(): void {
@@ -1574,6 +1602,10 @@ struct Index {
       this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       return;
     }
+    if (route === 'team_unsupported') {
+      this.teamUnsupportedTarget = 'team';
+      return;
+    }
   }
 
   consumePairingLink(): void {
@@ -1622,6 +1654,10 @@ struct Index {
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
+    if (link.kind === 'team_unsupported') {
+      this.teamUnsupportedTarget = link.teamTarget ?? 'team';
+      return;
+    }
     if (link.kind === 'session') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
       if (fullId.length > 0) {
@@ -2902,6 +2938,21 @@ struct Index {
         this.PairingRequestOverlay(this.store.frontPairingRequest);
       }
 
+      if (this.teamUnsupportedTarget !== null) {
+        TeamUnsupportedPage({
+          target: this.teamUnsupportedTarget,
+          palette: this.store.showsOnboarding ? this.protectedPalette() : this.palette(),
+          isDark: this.isDark(),
+          language: this.strings().language,
+          textScaleIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          onDismiss: (): void => {
+            this.teamUnsupportedTarget = null;
+          },
+        });
+      }
+
       // Multitasking privacy blur veil while inactive/backgrounded (protected surface)
       PrivacyBlurVeil({
         palette: this.protectedPalette(),
@@ -3071,6 +3122,7 @@ struct Index {
           store: this.store,
           currentTab: 0,
           scrolled: this.tabScrolled,
+          accountId: this.accountId(),
           accountInitial: this.accountInitial(),
           accountAvatarUrl: this.accountAvatarUrl(),
           overviewCount: this.store.globalNeedItems().length,
@@ -3272,6 +3324,7 @@ struct Index {
         store: this.store,
         currentTab: 0,
         scrolled: this.tabScrolled,
+        accountId: this.accountId(),
         accountInitial: this.accountInitial(),
         accountAvatarUrl: this.accountAvatarUrl(),
         overviewCount: this.store.globalNeedItems().length,
@@ -3755,6 +3808,7 @@ struct Index {
           store: this.store,
           currentTab: this.currentTab,
           scrolled: this.tabScrolled,
+          accountId: this.accountId(),
           accountInitial: this.accountInitial(),
           accountAvatarUrl: this.accountAvatarUrl(),
           overviewCount: this.store.globalNeedItems().length,
