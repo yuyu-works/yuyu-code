@@ -12,6 +12,8 @@ export const YUYU_HOST: string = 'code.anzhiyu.com';
 export const YUYU_SITE: string = `https://${YUYU_HOST}`;
 export const YUYU_APP_HOST: string = 'yuyu-code-app.anzhiyu.com';
 export const YUYU_RELAY: string = 'https://yuyu-code-relay.anzhiyu.com';
+// The free official relay uses the community slot on the wire.
+export const PRO_RELAY: boolean = false;
 export const YUYU_PUSH: string = 'https://yuyu-code-push.anzhiyu.com';
 export const YUYU_DOWNLOADS_HOST: string = 'yuyu-code-download.anzhiyu.com';
 export const YUYU_PAIRING_URL: string = `${YUYU_SITE}/pair`;

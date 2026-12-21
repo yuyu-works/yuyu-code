@@ -33,6 +33,7 @@ import {
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
   isRemoteDesktopRelayAllowed,
+  isDualRelayHost,
   MAX_LISTED_REGIONS,
   moveRelaySlotByDelta,
   MULTI_RELAY_PAIRING_VERSION,
@@ -669,7 +670,7 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
     cloudOff: false,
     signedIn: true,
     accountRelayGroups: ['official', 'community'],
-  });
+  }, true);
   assert.deepEqual(proEntries.map((e) => [e.slot, e.rank, e.supportsRemoteDesktop]), [
     ['own:nas', 1, true],
     ['official', 2, false],
@@ -687,7 +688,7 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
     cloudOff: false,
     signedIn: true,
     accountRelayGroups: ['community'],
-  });
+  }, true);
   assert.equal(freeEntries[0].lockedReason, 'pro_required');
   assert.equal(freeEntries[0].enabled, false);
   assert.equal(freeEntries[1].rank, 1);
@@ -699,7 +700,7 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
   assert.equal(preview.skippedCommunityForRd, true);
 
   // Reorder & offline warning
-  assert.deepEqual(moveRelaySlotByDelta(['own:nas', 'official', 'community'], 'official', -1), ['official', 'own:nas', 'community']);
+  assert.deepEqual(moveRelaySlotByDelta(['own:nas', 'official', 'community'], 'official', -1, true), ['official', 'own:nas', 'community']);
   const warn = evaluateMultiRelayDisableWarning({
     targetSlot: 'own:nas',
     action: 'disable',
@@ -745,13 +746,12 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
   const chain = buildHostRelayChain(hostSummary, hostRelay, cloudRows, ownRows);
   assert.deepEqual(chain.map((i) => [i.slot, i.rank, i.active]), [
     ['own:https://nas.example:7443', 1, false],
-    ['official', 2, false],
-    ['community', 3, true],
+    ['community', 2, true],
   ]);
   const activeRoute = classifyHostActiveRoute(hostSummary, hostRelay, cloudRows, ownRows);
   assert.equal(activeRoute.kind, 'community');
   assert.equal(activeRoute.isFailover, true);
-  assert.equal(activeRoute.activeRank, 3);
+  assert.equal(activeRoute.activeRank, 2);
   assert.equal(activeRoute.primarySlot.slot, 'own:https://nas.example:7443');
 
   const rdPath = hostRemoteDesktopPath(hostSummary, hostRelay, cloudRows, ownRows);
@@ -771,6 +771,51 @@ test('ConnectionUiModel builds relay chain, route previews, failover classificat
   assert.equal(grouped.community.length, 1);
 });
 
+test('relay choices keep the free slot and own relays without a paid tier', () => {
+  const own = { id: 'nas', url: 'https://nas.example:7443', enabled: true };
+  const order = ['own:nas', 'official', 'community'];
+  const entries = buildRelayChainEntries({
+    relayOrder: order, relayMode: 'priority', officialRelay: true, communityRelay: true,
+    ownRelays: [own], status: null, cloudOff: false, signedIn: true,
+    accountRelayGroups: ['official', 'community'],
+  });
+  assert.deepEqual(entries.map(e => [e.slot, e.rank]), [['own:nas', 1], ['community', 2]]);
+  const locked = buildRelayChainEntries({
+    relayOrder: order, relayMode: 'priority', officialRelay: false, communityRelay: true,
+    ownRelays: [], status: null, cloudOff: false, signedIn: true, accountRelayGroups: ['community'],
+  });
+  assert.deepEqual(locked.map(e => [e.slot, e.lockedReason]), [['community', null]]);
+  assert.equal(isDualRelayHost({ groups: ['official', 'community'], hasOfficial: true, hasOwn: false }), false);
+  assert.equal(isDualRelayHost({ groups: ['community'], hasOfficial: true, hasOwn: true }), true);
+  const preview = buildRoutePreview(entries, 'priority');
+  assert.deepEqual(preview.normal.map(s => s.slot), ['own:nas', 'community']);
+  assert.deepEqual(preview.remoteDesktop.map(s => s.slot), ['own:nas']);
+  const host = { connection: 'relay', relayOrigin: RELAY_URL, relayIsOwn: false };
+  const relay = {
+    urls: [RELAY_URL], groups: ['official', 'community'], owns: [own],
+    policy: { mode: 'priority', order: ['official', 'community', 'own:' + own.url] },
+  };
+  const chain = buildHostRelayChain(host, relay, [], []);
+  assert.deepEqual(chain.map(i => [i.slot, i.rank]), [['community', 1], ['own:' + own.url, 2]]);
+  assert.equal(classifyHostActiveRoute(host, relay, [], []).isFailover, false);
+  assert.deepEqual(parseHostRelayRouteUi('prefer:official', chain), { mode: 'follow', preferredSlot: null });
+});
+
+test('moving a visible relay skips the hidden slot and preserves it in the host order', () => {
+  const order = ['own:nas', 'official', 'community'];
+  assert.deepEqual(moveRelaySlotByDelta(order, 'community', -1), ['community', 'official', 'own:nas']);
+  assert.deepEqual(moveRelaySlotByDelta(order, 'own:nas', 1), ['community', 'official', 'own:nas']);
+  assert.equal(moveRelaySlotByDelta(['official', 'community'], 'community', -1), null);
+});
+
+test('a hidden paid host override follows the host policy in both routing and settings', () => {
+  const relay = { urls: [RELAY_URL], policy: { mode: 'priority', order: ['community', 'official'] } };
+  const selected = parseHostRelayRouteUi('prefer:official', []);
+  assert.equal(selected.mode, 'follow');
+  assert.deepEqual(resolveEffectiveRelayPolicy(relay, 'prefer:official'), resolveEffectiveRelayPolicy(relay, selected.mode));
+  assert.equal(resolveEffectiveRelayPolicy(undefined, 'prefer:official').mode, 'auto');
+});
+
 test('resolveEffectiveRelayPolicy honors per-host overrides and rankedEndpoints respects priority slot ordering', () => {
   const relay = {
     id: TEST_RELAY_ID,
@@ -781,7 +826,7 @@ test('resolveEffectiveRelayPolicy honors per-host overrides and rankedEndpoints 
   };
   assert.equal(resolveEffectiveRelayPolicy(relay, 'follow').mode, 'priority');
   assert.equal(resolveEffectiveRelayPolicy(relay, 'auto').mode, 'auto');
-  assert.equal(resolveEffectiveRelayPolicy(relay, 'prefer:official').order[0], 'official');
+  assert.deepEqual(resolveEffectiveRelayPolicy(relay, 'prefer:official'), resolveEffectiveRelayPolicy(relay, 'follow'));
   assert.equal(resolveEffectiveRelayPolicy(relay, 'prefer:community').order[0], 'community');
 
   // Even when community node is faster than official node, priority mode puts own -> official -> community

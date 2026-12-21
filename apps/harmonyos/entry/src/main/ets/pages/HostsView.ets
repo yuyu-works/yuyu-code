@@ -25,6 +25,7 @@ import {
   normalizedDeviceName,
   ownRelayDisplayName,
   parseHostRelayRouteUi,
+  PRO_RELAY,
   RELAY_URL,
   safeOfficialRegionName,
   sanitizeOfficialRegionLabel,
@@ -693,10 +694,11 @@ export struct HostsView {
 
   private channelsLabel(hostId: string): string {
     const caps = this.store.hostRelayCapabilities(hostId);
-    if (caps.hasOfficial && caps.hasOwn) {
+    const hasCloud = PRO_RELAY ? caps.hasOfficial : (caps.hasCommunity ?? caps.hasOfficial);
+    if (hasCloud && caps.hasOwn) {
       return caps.ownPinned ? this.strings.hostChannelsDualPinned : this.strings.hostChannelsDual;
     }
-    if (caps.hasOfficial) {
+    if (hasCloud) {
       return this.strings.hostChannelsOfficial;
     }
     if (caps.hasOwn) {
@@ -742,7 +744,7 @@ export struct HostsView {
   }
 
   private hostRouteUiFor(host: HostSummary): HostRelayPreferenceUi {
-    return parseHostRelayRouteUi(effectiveHostRelayPreference(host.relayPreference), this.hostRelayChainFor(host));
+    return parseHostRelayRouteUi(host.relayPreference, this.hostRelayChainFor(host));
   }
 
   private chainItemShortLabel(item: HostRelayChainItem): string {
@@ -763,7 +765,7 @@ export struct HostsView {
     if (chain.length > 0) {
       return hostRelayRouteFromSlot(chain[0].slot);
     }
-    return 'prefer:official';
+    return 'follow';
   }
 
   private rdPathSummaryText(host: HostSummary): string {
@@ -999,7 +1001,7 @@ export struct HostsView {
 
                 // 3-way route override segmented control (Follow host / Auto / Prefer)
                 if (this.hostRelayChainFor(this.inspectedHost()!).length >= 2 ||
-                  isDualRelayHost(this.store.hostRelayCapabilities(this.inspectedHost()!.id))) {
+                  (PRO_RELAY && isDualRelayHost(this.store.hostRelayCapabilities(this.inspectedHost()!.id)))) {
                   Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
 
                   Text(relayComboStrings(this.strings.language).routeOverrideLabel)
