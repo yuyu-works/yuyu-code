@@ -1,0 +1,180 @@
+package com.anzhiyu.yuyucode.android.app
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
+import com.anzhiyu.yuyucode.android.share.PendingBotShare
+import com.anzhiyu.yuyucode.android.share.PendingBotShareDeliveryResult
+import com.anzhiyu.yuyucode.android.share.PendingBotShareDispatcher
+import com.anzhiyu.yuyucode.android.share.PendingBotShareState
+import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
+import com.anzhiyu.yuyucode.android.share.PendingBotShareStorage
+import com.anzhiyu.yuyucode.android.share.SubmitBotShareOutcome
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
+import com.anzhiyu.yuyucode.kit.model.BotView
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+
+class PersonalBotOrderingAndPendingShareTest {
+
+    private class MemoryStorage(initial: List<PendingBotShare> = emptyList()) : PendingBotShareStorage {
+        private var data: List<PendingBotShare> = initial
+        override fun read(): List<PendingBotShare> = data
+        override fun write(items: List<PendingBotShare>) {
+            data = items
+        }
+    }
+
+    @Test
+    fun `places personal agent ahead of pinned and recently active bots`() {
+        val assistant = BotView(id = "bot-assist1", name = "My Assistant", createdAt = 100.0)
+        val quotes = BotView(id = "bot-quote1", name = "Quotes", createdAt = 200.0)
+        val oncall = BotView(id = "bot-oncall1", name = "On-Call", createdAt = 300.0)
+
+        val entries = listOf(
+            BotSortEntry("h1", quotes, lastConversationAt = 9_000.0, payload = "quotes", isPersonalAgent = false),
+            BotSortEntry("h1", oncall, lastConversationAt = 8_000.0, payload = "oncall", isPersonalAgent = false),
+            BotSortEntry("h1", assistant, lastConversationAt = 1_000.0, payload = "assistant", isPersonalAgent = true),
+        )
+        val pinned = setOf(botPinKey("h1", "bot-quote1"))
+        val ordered = orderBots(entries, pinnedBotKeys = pinned, sortMode = BotSortMode.LastConversation)
+        assertEquals(listOf("assistant", "quotes", "oncall"), ordered.map { it.payload })
+
+        // Without personal-agent-v1 support, isPersonalAgent is false and legacy ordering holds.
+        val legacyOrdered = orderBots(
+            entries.map { it.copy(isPersonalAgent = false) },
+            pinnedBotKeys = pinned,
+            sortMode = BotSortMode.LastConversation,
+        )
+        assertEquals(listOf("quotes", "oncall", "assistant"), legacyOrdered.map { it.payload })
+    }
+
+    @Test
+    fun `places personal agent first in HomeBotOrder even when user saved a custom order`() {
+        data class Tile(val key: String, val createdAt: Double, val personal: Boolean)
+        val items = listOf(
+            Tile("h1/bot-quote1", 10.0, personal = false),
+            Tile("h1/bot-weekly1", 20.0, personal = false),
+            Tile("h1/bot-assist1", 30.0, personal = true),
+        )
+        val savedOrder = listOf("h1/bot-weekly1", "h1/bot-quote1", "h1/bot-assist1")
+        val ordered = HomeBotOrder.ordered(
+            items = items,
+            savedOrder = savedOrder,
+            keyOf = { it.key },
+            createdAtOf = { it.createdAt },
+            isPersonalOf = { it.personal },
+        )
+        assertEquals(
+            listOf("h1/bot-assist1", "h1/bot-weekly1", "h1/bot-quote1"),
+            ordered.map { it.key },
+        )
+    }
+
+    @Test
+    fun `persists pending bot shares atomically and recovers stuck SENDING rows on reload`() {
+        val dir = Files.createTempDirectory("yuyu-pending-shares").toFile()
+        try {
+            val file = File(dir, "pending_bot_shares.json")
+            val storage = FilePendingBotShareStorage(file)
+            val store1 = PendingBotShareStore(storage)
+            val queued = store1.enqueue(
+                PendingBotShare(
+                    id = "s-1",
+                    hostId = "h1",
+                    hostName = "MacBook",
+                    botId = "bot-assist1",
+                    botName = "My Assistant",
+                    text = "Quote for 200 units",
+                    sharedFiles = listOf(SharedFile("/tmp/a.png", "a.png", "image/png")),
+                    createdAtMs = 1_000L,
+                ),
+            )
+            store1.markSending(queued.id)
+            assertEquals(PendingBotShareState.SENDING, store1.snapshot().first().state)
+
+            // Simulate process restart: SENDING row recovers back to QUEUED so it will flush on reconnect.
+            val store2 = PendingBotShareStore(FilePendingBotShareStorage(file))
+            assertEquals(1, store2.snapshot().size)
+            assertEquals(PendingBotShareState.QUEUED, store2.snapshot().first().state)
+            assertEquals("Quote for 200 units", store2.snapshot().first().text)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `queues offline shares, flushes once on reconnect without duplicates, and handles failures`() = runTest {
+        var online = false
+        val discarded = mutableListOf<SharedFile>()
+        val deliveredIds = mutableListOf<String>()
+        val sendAttempts = AtomicInteger(0)
+        val store = PendingBotShareStore(MemoryStorage())
+        val dispatcher = PendingBotShareDispatcher(
+            store = store,
+            isHostOnline = { online },
+            deliver = { item ->
+                sendAttempts.incrementAndGet()
+                delay(20)
+                if (item.text.contains("forbidden")) {
+                    PendingBotShareDeliveryResult.PermanentFailure("Bot not found")
+                } else {
+                    PendingBotShareDeliveryResult.Sent("sess-main-1")
+                }
+            },
+            discardFiles = { discarded += it },
+            onDelivered = { item, _ -> deliveredIds += item.id },
+            nowMs = { 5_000L },
+        )
+
+        val sharedFile = SharedFile("/cache/shot.png", "shot.png", "image/png")
+        val offlineOutcome = dispatcher.submit(
+            hostId = "h1",
+            hostName = "MacBook",
+            botId = "bot-assist1",
+            botName = "My Assistant",
+            text = "Please make quote",
+            sharedFiles = listOf(sharedFile),
+        )
+        assertTrue(offlineOutcome is SubmitBotShareOutcome.QueuedOffline)
+        assertEquals(1, store.snapshot().size)
+        assertEquals(0, sendAttempts.get())
+
+        // Reconnect triggers two concurrent flushes; per-host mutex guarantees exactly one send.
+        online = true
+        val f1 = async { dispatcher.flushHost("h1") }
+        val f2 = async { dispatcher.flushHost("h1") }
+        assertEquals(1, f1.await() + f2.await())
+        assertEquals(1, sendAttempts.get())
+        assertTrue(store.snapshot().isEmpty())
+        assertEquals(listOf(sharedFile), discarded)
+        assertEquals(1, deliveredIds.size)
+
+        // Permanent failure stays visible for user retry/cancel and does not delete cached files yet.
+        val failFile = SharedFile("/cache/spec.pdf", "spec.pdf", "application/pdf")
+        val failOutcome = dispatcher.submit(
+            hostId = "h1",
+            hostName = "MacBook",
+            botId = "bot-deleted",
+            botName = "Old Bot",
+            text = "forbidden payload",
+            sharedFiles = listOf(failFile),
+        )
+        assertTrue(failOutcome is SubmitBotShareOutcome.Failed)
+        val failedItem = store.snapshot().single()
+        assertEquals(PendingBotShareState.FAILED, failedItem.state)
+        assertEquals("Bot not found", failedItem.lastError)
+        assertFalse(failFile in discarded)
+
+        // Canceling removes item and cleans up cached file.
+        assertTrue(dispatcher.cancel(failedItem.id))
+        assertTrue(store.snapshot().isEmpty())
+        assertTrue(failFile in discarded)
+    }
+}

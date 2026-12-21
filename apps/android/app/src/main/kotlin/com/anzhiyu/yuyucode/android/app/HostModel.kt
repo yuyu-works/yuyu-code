@@ -93,7 +93,9 @@ import com.anzhiyu.yuyucode.kit.client.moveBotHome
 import com.anzhiyu.yuyucode.kit.client.moveBotRequest
 import com.anzhiyu.yuyucode.kit.client.moveBotRequestToFront
 import com.anzhiyu.yuyucode.kit.client.newBotChat
+import com.anzhiyu.yuyucode.kit.client.reassignBotWork
 import com.anzhiyu.yuyucode.kit.client.removeBotChannelGroup
+import com.anzhiyu.yuyucode.kit.client.setPersonalBot
 import com.anzhiyu.yuyucode.kit.client.removeBotWebhook
 import com.anzhiyu.yuyucode.kit.client.renameBotChat
 import com.anzhiyu.yuyucode.kit.client.resetBotMain
@@ -176,6 +178,11 @@ import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotPersonalState
+import com.anzhiyu.yuyucode.kit.model.BotReassignParams
+import com.anzhiyu.yuyucode.kit.model.BotReassignResult
+import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
+import com.anzhiyu.yuyucode.kit.model.PERSONAL_AGENT_V1_FEATURE
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
@@ -330,6 +337,9 @@ data class HostUiState(
     val botRequests: List<BotRequest> = emptyList(),
     val botChannels: List<BotChannelView> = emptyList(),
     val botTargets: List<BotHostTarget> = emptyList(),
+    val supportsPersonalAgent: Boolean = false,
+    val personalBotId: String? = null,
+    val botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO,
     val sshServers: List<ManagedSshServer> = emptyList(),
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
@@ -428,6 +438,21 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    /** Configured Personal Agent Bot ID when this host supports `personal-agent-v1`, else null. */
+    val effectivePersonalBotId: String?
+        get() = if (supportsPersonalAgent) {
+            personalBotId?.takeIf { id -> bots.any { it.id == id } }
+        } else {
+            null
+        }
+
+    /** Configured Personal Agent Bot when supported and present on this host. */
+    val personalBot: BotView?
+        get() = effectivePersonalBotId?.let(::bot)
+
+    /** True when [botId] is this host's Personal Agent and `personal-agent-v1` is advertised. */
+    fun isPersonalBot(botId: String): Boolean = effectivePersonalBotId == botId
 
     fun agentProviderConfig(agentId: String): AgentProvidersConfig =
         agentProviders[agentId] ?: AgentProvidersConfig()
@@ -1165,6 +1190,8 @@ class HostModel(
         if (remote != null) {
             observeRemote(remote)
         } else {
+            hostCache.updatePersonalAgentSupport(channel.hasFeature(PERSONAL_AGENT_V1_FEATURE))
+            publishCache()
             botScreens.reconnected()
             deviceListWatcher.reconnected()
             sessionWatches.reconnected()
@@ -1172,6 +1199,7 @@ class HostModel(
             scheduleUpdateAdminRefresh()
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
+            app?.onHostConnectedForPendingShares(this)
         }
     }
 
@@ -1453,6 +1481,7 @@ class HostModel(
             preloadNotificationChoicesIfNeeded()
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
+            app?.onHostConnectedForPendingShares(this)
         } else {
             cancelConflictRetryJob()
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
@@ -1622,6 +1651,12 @@ class HostModel(
                 if (SESSION_LIST_DELTA_FEATURE !in msg.features) {
                     sessionsRevision = null
                 }
+                val supportsPersonal = PERSONAL_AGENT_V1_FEATURE in msg.features
+                if (hostCache.supportsPersonalAgent != supportsPersonal) {
+                    hostCache.updatePersonalAgentSupport(supportsPersonal)
+                    publishCache()
+                    persistLists()
+                }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
             is ChannelMessage.TerminalsRestarted -> {
@@ -1713,6 +1748,7 @@ class HostModel(
                     -> listOf(ListDomain.TASKS)
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
+                    is HostEventMessage.BotPersonalChanged,
                     is HostEventMessage.BotRequestUpdated,
                     is HostEventMessage.BotChannelsChanged,
                     -> listOf(ListDomain.BOTS)
@@ -2654,6 +2690,9 @@ class HostModel(
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
                 botMemoryProposals = hostCache.botMemoryProposals,
+                supportsPersonalAgent = hostCache.supportsPersonalAgent,
+                personalBotId = if (hostCache.supportsPersonalAgent) hostCache.personalBotId else null,
+                botRoutingMode = hostCache.botRoutingMode,
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
@@ -3851,6 +3890,31 @@ class HostModel(
                 persistLists()
             }.onFailure { reportActionError(it.message) }
         }
+    }
+
+    /** Sets or clears the default Personal Agent Bot and optional routing mode (`bots.setPersonal`). */
+    suspend fun setPersonalBot(
+        botId: String?,
+        routingMode: BotRoutingMode? = null,
+    ): Result<BotPersonalState> = runCatching {
+        val state = client.setPersonalBot(botId, routingMode)
+        hostCache.updatePersonalBot(state.personalBotId, state.routingMode)
+        publishCache()
+        persistLists()
+        state
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+    }
+
+    /** Reassigns a Bot work request or handoff to another Bot or self work (`bots.reassign`). */
+    suspend fun reassignBotWork(params: BotReassignParams): Result<BotReassignResult> = runCatching {
+        val result = client.reassignBotWork(params)
+        result.request?.let { hostCache.apply(HostEventMessage.BotRequestUpdated(it)) }
+        publishCache()
+        runCatching { refreshBots() }
+        result
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
     }
 
     /** Detaches a Bot work session into a regular user project session (D9). */

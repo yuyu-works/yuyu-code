@@ -214,6 +214,20 @@ class MainActivity : AppCompatActivity() {
                 appModel.openDiscoveryRequest(notice.host)
                 return
             }
+            if (notice?.kind == PushNotice.Kind.TURN_ENDED &&
+                (notice.botId != null || notice.requestId != null || notice.primaryDeliverable != null)
+            ) {
+                appModel.openExternalBotDelivery(
+                    hostId = notice.host,
+                    botId = notice.botId,
+                    sessionId = notice.sessionId,
+                    requestId = notice.requestId,
+                    artifactId = notice.primaryDeliverable?.artifactId,
+                    deliverableHostId = notice.primaryDeliverable?.hostId,
+                    openArtifactDirectly = false,
+                )
+                return
+            }
         }
         if (intent.getBooleanExtra(AppShortcutsController.EXTRA_OPEN_SEARCH, false)) {
             appModel.openExternalShortcut(ExternalShortcutDestination.Search())
@@ -254,6 +268,25 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val sessionId = intent.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID)
+        val botId = intent.getStringExtra(YuyuNotificationManager.EXTRA_BOT_ID)
+        val requestId = intent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID)
+        val deliverableArtifactId = intent.getStringExtra(YuyuNotificationManager.EXTRA_DELIVERABLE_ARTIFACT_ID)
+        val deliverableHostId = intent.getStringExtra(YuyuNotificationManager.EXTRA_DELIVERABLE_HOST_ID)
+        val openArtifactDirectly = intent.getBooleanExtra(YuyuNotificationManager.EXTRA_OPEN_DELIVERABLE_ARTIFACT, false)
+        if (!hostId.isNullOrBlank() &&
+            (!botId.isNullOrBlank() || !requestId.isNullOrBlank() || openArtifactDirectly)
+        ) {
+            appModel.openExternalBotDelivery(
+                hostId = hostId,
+                botId = botId,
+                sessionId = sessionId,
+                requestId = requestId,
+                artifactId = deliverableArtifactId,
+                deliverableHostId = deliverableHostId,
+                openArtifactDirectly = openArtifactDirectly,
+            )
+            return
+        }
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
             appModel.openExternalSession(hostId, sessionId)
         }

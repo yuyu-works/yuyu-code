@@ -392,6 +392,7 @@ fun BotPageScreen(
                         online = isOnline,
                         waitingCount = waitingTasksCount,
                         activeCount = runningTasksCount + taskSections.queued.size,
+                        isPersonalAgent = hostState.isPersonalBot(bot.id),
                     )
                 }
 

@@ -549,4 +549,22 @@ class ArtifactExportTest {
         assertEquals("Quarterly-Report", sanitizePrintJobName("Quarterly/Report"))
         assertEquals("artifact", sanitizePrintJobName("   "))
     }
+
+    @Test
+    fun forwardFormatsCoverAllArtifactKindsIncludingTypedPdf() {
+        assertEquals(
+            listOf(ArtifactExportFormat.WORD, ArtifactExportFormat.PDF, ArtifactExportFormat.MARKDOWN),
+            forwardFormatsForKind(ArtifactKind.DOCUMENT),
+        )
+        assertEquals(
+            listOf(ArtifactExportFormat.POWERPOINT, ArtifactExportFormat.PDF),
+            forwardFormatsForKind(ArtifactKind.SLIDES),
+        )
+        assertEquals(
+            listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.PDF, ArtifactExportFormat.CSV),
+            forwardFormatsForKind(ArtifactKind.SHEET),
+        )
+        assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.WEB))
+        assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.CANVAS))
+    }
 }

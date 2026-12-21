@@ -1,0 +1,444 @@
+package com.anzhiyu.yuyucode.kit.model
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.artifactFile
+import com.anzhiyu.yuyucode.kit.client.artifactVersions
+import com.anzhiyu.yuyucode.kit.client.bots
+import com.anzhiyu.yuyucode.kit.client.exportArtifact
+import com.anzhiyu.yuyucode.kit.client.printArtifactPdf
+import com.anzhiyu.yuyucode.kit.client.readArtifact
+import com.anzhiyu.yuyucode.kit.client.reassignBotWork
+import com.anzhiyu.yuyucode.kit.client.setPersonalBot
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.bool
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.PushContent
+import com.anzhiyu.yuyucode.kit.push.PushCrypto
+import com.anzhiyu.yuyucode.kit.push.PushNotice
+import com.anzhiyu.yuyucode.kit.push.PushOpener
+import com.anzhiyu.yuyucode.kit.push.PushPresentation
+import com.anzhiyu.yuyucode.kit.remote.Base64Url
+import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.NoiseKeyPair
+import com.anzhiyu.yuyucode.kit.remote.Relay
+import java.util.Base64
+
+class PersonalAgentProtocolTest {
+
+    private fun parseObj(raw: String): JsonObject =
+        YuyuJson.parseToJsonElement(raw) as JsonObject
+
+    @Test
+    fun `decodes BotList personal agent metadata and degrades cleanly on legacy hosts`() = runTest {
+        val modernChannel = FixtureChannel(features = setOf(PERSONAL_AGENT_V1_FEATURE))
+        modernChannel.respondJson(
+            "bots.list",
+            """
+            {
+              "bots": [
+                {
+                  "id": "bot-assist1",
+                  "name": "My Assistant",
+                  "handle": "me",
+                  "routing": {
+                    "acceptAutoRoute": true,
+                    "specialties": ["quotes", "reports"],
+                    "examples": ["Make a monthly quote"],
+                    "defaultTarget": { "hostId": null, "projectPath": "/work/quotes" }
+                  }
+                }
+              ],
+              "requests": [],
+              "channels": [],
+              "personalBotId": "bot-assist1",
+              "routingMode": "confirm"
+            }
+            """.trimIndent(),
+        )
+        val modernList = HostClient(modernChannel).bots()
+        assertEquals("bot-assist1", modernList.personalBotId)
+        assertEquals(BotRoutingMode.CONFIRM, modernList.routingMode)
+        val routing = requireNotNull(modernList.bots.first().routing)
+        assertTrue(routing.acceptAutoRoute)
+        assertEquals(listOf("quotes", "reports"), routing.specialties)
+        assertEquals(listOf("Make a monthly quote"), routing.examples)
+        assertNull(routing.defaultTarget?.hostId)
+        assertEquals("/work/quotes", routing.defaultTarget?.projectPath)
+
+        val legacyChannel = FixtureChannel(features = emptySet())
+        legacyChannel.respondJson(
+            "bots.list",
+            """
+            {
+              "bots": [{ "id": "bot-old123", "name": "Legacy Bot" }],
+              "requests": [],
+              "channels": []
+            }
+            """.trimIndent(),
+        )
+        val legacyList = HostClient(legacyChannel).bots()
+        assertNull(legacyList.personalBotId)
+        assertNull(legacyList.routingMode)
+        assertNull(legacyList.bots.first().routing)
+        assertFalse(legacyChannel.hasFeature(PERSONAL_AGENT_V1_FEATURE))
+    }
+
+    @Test
+    fun `serializes bots setPersonal and bots reassign matching PR 600 contract`() = runTest {
+        assertThrows(IllegalArgumentException::class.java) {
+            BotReassignParams(
+                requestId = "req-1",
+                handoffId = "ho-1",
+                target = BotReassignTarget.Bot("bot-target1"),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BotReassignParams(
+                target = BotReassignTarget.Bot("bot-target1"),
+            )
+        }
+
+        val channel = FixtureChannel(features = setOf(PERSONAL_AGENT_V1_FEATURE))
+        channel.respondJson(
+            "bots.setPersonal",
+            """{ "personalBotId": "bot-assist1", "routingMode": "auto" }""",
+        )
+        channel.respondJson(
+            "bots.reassign",
+            """
+            {
+              "previousRequestId": "req-old",
+              "handoff": {
+                "id": "ho-new",
+                "fromBotId": "bot-assist1",
+                "toBotId": "bot-oncall1",
+                "title": "Fix export 500",
+                "status": "running",
+                "reassignedFrom": {
+                  "kind": "self",
+                  "botId": "bot-assist1",
+                  "botName": "My Assistant",
+                  "requestId": "req-old",
+                  "at": 1766300000000
+                }
+              },
+              "rememberedMemoryId": "mem-42"
+            }
+            """.trimIndent(),
+        )
+        val client = HostClient(channel)
+
+        val personal = client.setPersonalBot("bot-assist1", BotRoutingMode.AUTO)
+        assertEquals("bot-assist1", personal.personalBotId)
+        assertEquals(BotRoutingMode.AUTO, personal.routingMode)
+        val setReq = channel.recorded[0]
+        assertEquals("bots.setPersonal", setReq.method)
+        assertEquals("bot-assist1", setReq.params.str("botId"))
+        assertEquals("auto", setReq.params.str("routingMode"))
+
+        val clearedChannel = FixtureChannel(features = setOf(PERSONAL_AGENT_V1_FEATURE))
+        clearedChannel.respondJson(
+            "bots.setPersonal",
+            """{ "personalBotId": null, "routingMode": "auto" }""",
+        )
+        HostClient(clearedChannel).setPersonalBot(null)
+        assertEquals(JsonNull, clearedChannel.lastRequest!!.params["botId"])
+        assertFalse("routingMode" in clearedChannel.lastRequest!!.params)
+
+        val reassignResult = client.reassignBotWork(
+            BotReassignParams(
+                requestId = "req-old",
+                target = BotReassignTarget.Bot("bot-oncall1"),
+                rememberRule = true,
+                ruleNote = "Route shop-admin errors to On-Call",
+            ),
+        )
+        assertEquals("req-old", reassignResult.previousRequestId)
+        assertEquals("ho-new", reassignResult.handoff?.id)
+        assertEquals("bot-assist1", reassignResult.handoff?.reassignedFrom?.botId)
+        assertTrue(reassignResult.handoff?.reassignedFrom?.isSelf == true)
+        assertEquals("mem-42", reassignResult.rememberedMemoryId)
+
+        val reassignReq = channel.recorded[1]
+        assertEquals("bots.reassign", reassignReq.method)
+        assertEquals("req-old", reassignReq.params.str("requestId"))
+        assertFalse("handoffId" in reassignReq.params)
+        assertEquals("bot", reassignReq.params.obj("target")?.str("kind"))
+        assertEquals("bot-oncall1", reassignReq.params.obj("target")?.str("botId"))
+        assertEquals(true, reassignReq.params.bool("rememberRule"))
+        assertEquals("Route shop-admin errors to On-Call", reassignReq.params.str("ruleNote"))
+
+        val selfTargetJson = BotReassignParams(
+            handoffId = "ho-1",
+            target = BotReassignTarget.Self(
+                hostId = null,
+                projectPath = "/repo",
+                includeHostId = true,
+            ),
+            rememberRule = false,
+            ruleNote = "   ",
+        ).toJsonObject()
+        assertEquals("ho-1", selfTargetJson.str("handoffId"))
+        assertFalse("requestId" in selfTargetJson)
+        assertFalse("ruleNote" in selfTargetJson)
+        assertEquals("self", selfTargetJson.obj("target")?.str("kind"))
+        assertEquals(JsonNull, selfTargetJson.obj("target")?.get("hostId"))
+        assertEquals("/repo", selfTargetJson.obj("target")?.str("projectPath"))
+    }
+
+    @Test
+    fun `decodes deliverables tolerantly and supports artifact-only bot_delivery entries`() {
+        val rawDelivery = parseObj(
+            """
+            {
+              "kind": "bot_delivery",
+              "id": "entry-del-1",
+              "botId": "bot-assist1",
+              "requestId": "req-quote-1",
+              "title": "January Quote",
+              "fromBotId": "bot-quote1",
+              "fromBotName": "Quotes",
+              "workedMs": 360000,
+              "replyTo": "Manager Wang",
+              "replyDraft": "Here is the January quote for 200 units.",
+              "deliverables": [
+                {
+                  "kind": "artifact",
+                  "artifactId": "art-1",
+                  "version": 2,
+                  "title": "January Quote.xlsx",
+                  "artifactType": "sheet",
+                  "hostId": "host-office",
+                  "projectPath": "/work/quotes"
+                },
+                {
+                  "kind": "file",
+                  "name": "January Quote.pdf",
+                  "relativePath": "notes/deliveries/req-quote-1/quote.pdf",
+                  "bytes": 114688,
+                  "mimeType": "application/pdf",
+                  "hostId": null
+                },
+                {
+                  "kind": "code_change",
+                  "requestId": "req-quote-1"
+                },
+                {
+                  "kind": "future_unknown_kind",
+                  "foo": "bar"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val parsed = ThreadEntry.fromJson(rawDelivery) as ThreadEntry.BotDelivery
+        val entry = parsed.entry
+        assertEquals("bot-quote1", entry.fromBotId)
+        assertEquals("Quotes", entry.fromBotName)
+        assertEquals(360000.0, entry.workedMs)
+        assertEquals("Manager Wang", entry.replyTo)
+        assertEquals("Here is the January quote for 200 units.", entry.replyDraft)
+
+        val deliverables = requireNotNull(entry.deliverables)
+        assertEquals(3, deliverables.size)
+        val art = deliverables[0] as BotDeliverable.Artifact
+        assertEquals("art-1", art.artifactId)
+        assertEquals(2, art.version)
+        assertEquals("sheet", art.artifactType)
+        assertEquals("host-office", art.hostId)
+
+        val file = deliverables[1] as BotDeliverable.File
+        assertEquals("January Quote.pdf", file.name)
+        assertEquals("notes/deliveries/req-quote-1/quote.pdf", file.relativePath)
+        assertEquals(114688L, file.bytes)
+        assertEquals("application/pdf", file.mimeType)
+        assertNull(file.hostId)
+
+        val code = deliverables[2] as BotDeliverable.CodeChange
+        assertEquals("req-quote-1", code.requestId)
+    }
+
+    @Test
+    fun `updates HostCache on bot personalChanged and clears personalBotId when bot is removed`() {
+        val cache = HostCache()
+        cache.loadBots(
+            BotList(
+                bots = listOf(
+                    BotView(id = "bot-assist1", name = "Assistant"),
+                    BotView(id = "bot-quote1", name = "Quotes"),
+                ),
+                personalBotId = "bot-assist1",
+                routingMode = BotRoutingMode.AUTO,
+            ),
+        )
+        assertEquals("bot-assist1", cache.personalBotId)
+        assertEquals(BotRoutingMode.AUTO, cache.botRoutingMode)
+
+        val ev = HostEventMessage.fromJson(
+            parseObj("""{"type":"bot.personalChanged","personalBotId":"bot-quote1","routingMode":"confirm"}"""),
+        )
+        assertTrue(ev is HostEventMessage.BotPersonalChanged)
+        cache.apply(ev)
+        assertEquals("bot-quote1", cache.personalBotId)
+        assertEquals(BotRoutingMode.CONFIRM, cache.botRoutingMode)
+
+        cache.apply(HostEventMessage.BotRemoved("bot-quote1"))
+        assertNull(cache.personalBotId)
+    }
+
+    @Test
+    fun `decodes delivery completion push payload and HostAttention with legacy fallback`() {
+        val hostSeed = CryptoPrimitives.randomBytes(32)
+        val hostPublicKey = CryptoPrimitives.ed25519PublicKey(hostSeed)
+        val hostId = Relay.hostId(hostPublicKey)
+        val device = NoiseKeyPair.generate()
+        val opener = PushOpener(device, mapOf(hostId to hostPublicKey))
+
+        val payload = jsonObj(
+            "v" to 1,
+            "host" to hostId,
+            "hostName" to "Studio",
+            "at" to 1766300000000L,
+            "tag" to "bot-del-1",
+            "title" to "Quotes delivered",
+            "body" to "January Quote is ready",
+            "kind" to "turn-ended",
+            "sessionId" to "sess-bot-main",
+            "botId" to "bot-assist1",
+            "botName" to "Quotes",
+            "requestId" to "req-quote-1",
+            "deliverableCount" to 2,
+            "primaryDeliverable" to jsonObj(
+                "kind" to "artifact",
+                "title" to "January Quote.xlsx",
+                "artifactId" to "art-1",
+                "hostId" to "host-office",
+            ),
+        )
+        val sealed = Base64Url.encode(
+            PushCrypto.seal(
+                YuyuJson.encodeToString(JsonObject.serializer(), payload).toByteArray(Charsets.UTF_8),
+                device.publicKey,
+                hostSeed,
+            ),
+        )
+        val content = requireNotNull(opener.open(sealed))
+        val kind = content.kind as PushContent.Kind.TurnEnded
+        assertEquals("sess-bot-main", kind.sessionId)
+        assertEquals("bot-assist1", kind.botId)
+        assertEquals("Quotes", kind.botName)
+        assertEquals("req-quote-1", kind.requestId)
+        assertEquals(2, kind.deliverableCount)
+        assertEquals("art-1", kind.primaryDeliverable?.artifactId)
+        assertEquals("host-office", kind.primaryDeliverable?.hostId)
+
+        val notice = requireNotNull(PushPresentation.from(content)).notice
+        assertEquals("bot-assist1", notice.botId)
+        assertEquals("req-quote-1", notice.requestId)
+        assertEquals(2, notice.deliverableCount)
+        assertEquals("art-1", notice.primaryDeliverable?.artifactId)
+        assertEquals(notice, PushNotice.fromUserInfo(notice.toUserInfo()))
+
+        val attention = requireNotNull(
+            HostAttention.fromEvent(
+                parseObj(
+                    """
+                    {
+                      "type": "attention",
+                      "attention": {
+                        "kind": "turn-ended",
+                        "sessionId": "sess-bot-main",
+                        "title": "Quotes delivered",
+                        "body": "January Quote is ready",
+                        "botId": "bot-assist1",
+                        "botName": "Quotes",
+                        "requestId": "req-quote-1",
+                        "deliverableCount": 2,
+                        "primaryDeliverable": {
+                          "kind": "artifact",
+                          "title": "January Quote.xlsx",
+                          "artifactId": "art-1"
+                        }
+                      }
+                    }
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        assertEquals("bot-assist1", attention.botId)
+        assertEquals("Quotes", attention.botName)
+        assertEquals("req-quote-1", attention.requestId)
+        assertEquals(2, attention.deliverableCount)
+        assertEquals("art-1", attention.primaryDeliverable?.artifactId)
+
+        val legacyAttention = requireNotNull(
+            HostAttention.fromEvent(
+                parseObj(
+                    """{"type":"attention","attention":{"kind":"turn-ended","sessionId":"s1","title":"Done","body":"Finished"}}""",
+                ),
+            ),
+        )
+        assertNull(legacyAttention.botId)
+        assertNull(legacyAttention.requestId)
+        assertNull(legacyAttention.deliverableCount)
+        assertNull(legacyAttention.primaryDeliverable)
+    }
+
+    @Test
+    fun `forwards optional hostId on artifact proxy RPCs and omits it when null`() = runTest {
+        val channel = FixtureChannel(features = setOf(PERSONAL_AGENT_V1_FEATURE))
+        channel.respondJson(
+            "artifacts.read",
+            """{"id":"art-1","title":"Quote","version":1,"html":"<p>ok</p>","files":[]}""",
+        )
+        channel.respondJson(
+            "artifacts.file",
+            """{"bytes":"${Base64.getEncoder().encodeToString("abc".toByteArray())}"}""",
+        )
+        channel.respondJson(
+            "artifacts.versions",
+            """[{"version":1,"at":1766300000000,"note":"Initial"}]""",
+        )
+        channel.respondJson(
+            "artifacts.printPdf",
+            """"${Base64.getEncoder().encodeToString("pdf".toByteArray())}"""",
+        )
+        channel.respondJson(
+            "artifacts.export",
+            """{"title":"Quote","files":[{"path":"Quote.xlsx","bytes":"${Base64.getEncoder().encodeToString("xlsx".toByteArray())}"}]}""",
+        )
+        val client = HostClient(channel)
+
+        client.readArtifact("art-1", version = 1, hostId = null)
+        assertFalse("hostId" in channel.lastRequest!!.params)
+
+        client.readArtifact("art-1", version = 1, hostId = "host-office")
+        assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+
+        client.artifactFile("art-1", version = 1, path = "index.html", hostId = "host-office")
+        assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+
+        client.artifactVersions("art-1", hostId = "host-office")
+        assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+
+        client.printArtifactPdf("art-1", version = 1, hostId = "host-office")
+        assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+
+        client.exportArtifact("art-1", version = 1, format = "xlsx", hostId = "host-office")
+        assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+    }
+}

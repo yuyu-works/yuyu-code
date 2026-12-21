@@ -37,7 +37,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -95,14 +97,15 @@ internal data class ScopedBotItem(
     val channels: List<BotChannelView>,
     val lastConversationAt: Double? = null,
     val isPinned: Boolean = false,
+    val isPersonalAgent: Boolean = false,
 ) {
     val stableKey: String get() = botPinKey(host.id, bot.id)
     val displayTimestamp: Double get() = lastConversationAt ?: bot.sortTimestamp
 }
 
 /**
- * Collects Bots across scoped hosts and sorts them with pinned Bots fixed at the top,
- * using resolved main/work session and dispatch timestamps for deterministic ordering.
+ * Collects Bots across scoped hosts and sorts them with the Personal Agent and pinned Bots
+ * fixed at the top, using resolved main/work session and dispatch timestamps for deterministic ordering.
  */
 internal fun buildOrderedScopedBots(
     scopedHostPairs: List<Pair<HostModel, HostUiState>>,
@@ -117,10 +120,12 @@ internal fun buildOrderedScopedBots(
                 requests = st.botRequests,
             )
             val pinned = isBotPinned(pinnedBots, host.id, bot.id)
+            val isPersonal = st.isPersonalBot(bot.id)
             BotSortEntry(
                 hostId = host.id,
                 bot = bot,
                 lastConversationAt = lastConversationAt,
+                isPersonalAgent = isPersonal,
                 payload = ScopedBotItem(
                     host = host,
                     hostState = st,
@@ -128,6 +133,7 @@ internal fun buildOrderedScopedBots(
                     channels = st.botChannels,
                     lastConversationAt = lastConversationAt,
                     isPinned = pinned,
+                    isPersonalAgent = isPersonal,
                 ),
             )
         }
@@ -152,6 +158,7 @@ fun BotsListScreen(
     val appState by app.state.collectAsState()
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     val allHostPairs = collectKeyedHostStates(appState.hosts)
     val scopedHostPairs = remember(allHostPairs, appState.hostFilter, isTabRoot) {
@@ -386,6 +393,28 @@ fun BotsListScreen(
             item = liveItem,
             onDismiss = { actionSheetTarget = null },
             onTogglePin = { app.togglePinBot(liveItem.host.id, liveItem.bot.id) },
+            onTogglePersonalAgent = if (liveItem.hostState.supportsPersonalAgent) {
+                {
+                    val makePersonal = !liveItem.isPersonalAgent
+                    scope.launch {
+                        liveItem.host.setPersonalBot(if (makePersonal) liveItem.bot.id else null)
+                            .onSuccess {
+                                app.showToast(
+                                    if (makePersonal) {
+                                        YuyuStrings.t("Set as your Personal Agent")
+                                    } else {
+                                        YuyuStrings.t("Removed Personal Agent role")
+                                    },
+                                )
+                            }
+                            .onFailure { err ->
+                                app.showToast(err.message ?: YuyuStrings.t("Action failed"))
+                            }
+                    }
+                }
+            } else {
+                null
+            },
             onOpenChat = { onNavigate(AppRoute.BotPage(liveItem.host.id, liveItem.bot.id)) },
             onOpenChannels = {
                 onNavigate(AppRoute.BotSettings(liveItem.host.id, liveItem.bot.id, BotSettingsTab.Triggers))
@@ -495,6 +524,9 @@ private fun BotDirectoryCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (item.isPersonalAgent) {
+                        PersonalAgentBadgePill()
+                    }
                     if (bot.handle.isNotBlank()) {
                         Text(
                             text = "@${bot.handle}",

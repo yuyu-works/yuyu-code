@@ -42,6 +42,17 @@ internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
 }
 
+/**
+ * Returns system-share forwarding formats for an artifact kind, including PDF for typed documents
+ * and slide decks so phones can forward a universally readable file to messaging apps.
+ */
+internal fun forwardFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat> = when (kind) {
+    ArtifactKind.DOCUMENT -> listOf(ArtifactExportFormat.WORD, ArtifactExportFormat.PDF, ArtifactExportFormat.MARKDOWN)
+    ArtifactKind.SLIDES -> listOf(ArtifactExportFormat.POWERPOINT, ArtifactExportFormat.PDF)
+    ArtifactKind.SHEET -> listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.PDF, ArtifactExportFormat.CSV)
+    ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
+}
+
 internal fun exportActionLabel(format: ArtifactExportFormat): String = when (format) {
     ArtifactExportFormat.WORD -> YuyuStrings.t("Export as Word…")
     ArtifactExportFormat.MARKDOWN -> YuyuStrings.t("Export as Markdown…")
@@ -267,6 +278,7 @@ internal suspend fun exportAndShareArtifact(
     entryPath: String = ArtifactPaths.ENTRY,
     runtimeScript: String = "",
     fileCache: CoalescingArtifactFileCache? = null,
+    sourceHostId: String? = null,
 ): Result<Unit> = runCatching {
     val resolvedRuntimeScript = if (runtimeScript.isNotEmpty()) {
         runtimeScript
@@ -282,43 +294,37 @@ internal suspend fun exportAndShareArtifact(
 
     val backend = object : ArtifactExportBackend {
         override suspend fun readArtifact(artifactId: String, version: Int): ArtifactContent =
-            withContext(Dispatchers.IO) { host.client.readArtifact(artifactId, version = version) }
+            withContext(Dispatchers.IO) {
+                host.client.readArtifact(artifactId, version = version, hostId = sourceHostId)
+            }
 
         override suspend fun fetchArtifactFile(artifactId: String, version: Int, path: String): ByteArray =
-            withContext(Dispatchers.IO) { host.client.artifactFile(artifactId, version, path) }
+            withContext(Dispatchers.IO) {
+                host.client.artifactFile(artifactId, version, path, hostId = sourceHostId)
+            }
 
         override suspend fun printTypedPdf(artifactId: String, version: Int): ByteArray =
-            withContext(Dispatchers.IO) { host.client.printArtifactPdf(artifactId, version) }
+            withContext(Dispatchers.IO) {
+                host.client.printArtifactPdf(artifactId, version, hostId = sourceHostId)
+            }
 
         override suspend fun exportTypedFile(artifactId: String, version: Int, wireFormat: String): ArtifactExportFiles =
-            withContext(Dispatchers.IO) { host.client.exportArtifact(artifactId, version, wireFormat) }
+            withContext(Dispatchers.IO) {
+                host.client.exportArtifact(artifactId, version, wireFormat, hostId = sourceHostId)
+            }
 
         override suspend fun printLocalWebViewPdf(document: LocalPdfPrintDocument) {
             printLocalArtifactWebViewPdf(context, document)
         }
 
         override suspend fun shareExportedBytes(fileName: String, bytes: ByteArray, title: String, mimeType: String) {
-            val outFile = withContext(Dispatchers.IO) {
-                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                File(dir, fileName).apply { writeBytes(bytes) }
-            }
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                outFile,
+            shareArtifactFileBytes(
+                context = context,
+                fileName = fileName,
+                bytes = bytes,
+                title = title,
+                mimeType = mimeType,
             )
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, title)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(shareIntent, title).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            withContext(Dispatchers.Main) {
-                context.startActivity(chooser)
-            }
         }
     }
 
@@ -337,6 +343,56 @@ internal suspend fun exportAndShareArtifact(
     )
 }.onFailure { err ->
     if (err is kotlinx.coroutines.CancellationException) throw err
+}
+
+/** Writes exported bytes to the shared cache directory and opens Android's native share chooser. */
+internal suspend fun shareArtifactFileBytes(
+    context: Context,
+    fileName: String,
+    bytes: ByteArray,
+    title: String,
+    mimeType: String,
+) {
+    val outFile = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        File(dir, fileName).apply { writeBytes(bytes) }
+    }
+    val uri = FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        outFile,
+    )
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(shareIntent, title).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    withContext(Dispatchers.Main) {
+        context.startActivity(chooser)
+    }
+}
+
+/** Shares a plain-text summary or Markdown snippet via Android's native system share sheet. */
+internal fun shareArtifactPlainText(
+    context: Context,
+    title: String,
+    text: String,
+) {
+    val cleanText = text.trim()
+    if (cleanText.isEmpty()) return
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, cleanText)
+    }
+    val chooser = Intent.createChooser(shareIntent, title).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
 }
 
 /** Resolves the sort order for artifacts matching iOS `ArtifactSort`. */

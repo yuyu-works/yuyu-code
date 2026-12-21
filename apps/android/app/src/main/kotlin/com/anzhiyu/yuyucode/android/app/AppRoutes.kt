@@ -59,6 +59,12 @@ data class SharedFile(
     val mimeType: String? = null,
 )
 
+/** Shared draft text and files staged for a Bot conversation opened from Share. */
+data class StagedBotDraft(
+    val text: String = "",
+    val sharedFiles: List<SharedFile> = emptyList(),
+)
+
 /** 主机页内管理子页面枚举。 */
 enum class HostManagePage {
     Agents,
@@ -261,6 +267,8 @@ sealed interface AppRoute {
         val artifactId: String,
         val initialSheet: String? = null,
         val initialPlace: String? = null,
+        val sourceHostId: String? = null,
+        val sourceBotId: String? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "You")
     @Serializable data object You : AppRoute
@@ -280,6 +288,7 @@ sealed interface AppRoute {
         val botId: String,
         val chatId: String = "main",
         val draftQuote: String? = null,
+        val focusRequestId: String? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotPanel")
     @Serializable data class BotPanel(

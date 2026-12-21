@@ -3892,6 +3892,11 @@ sealed class HostEventMessage {
     /** A Bot definition, role, channels, or aggregate status changed. */
     data class BotChanged(val bot: BotView) : HostEventMessage()
     data class BotRemoved(val botId: String) : HostEventMessage()
+    /** Default Personal Agent or routing mode changed (`bot.personalChanged`). */
+    data class BotPersonalChanged(
+        val personalBotId: String?,
+        val routingMode: BotRoutingMode = BotRoutingMode.AUTO,
+    ) : HostEventMessage()
     /** A dispatched Bot work request or offline pending item changed. */
     data class BotRequestUpdated(val request: BotRequest) : HostEventMessage()
     /** Plugin-provided Bot channel states or host-level configuration changed. */
@@ -3965,6 +3970,10 @@ sealed class HostEventMessage {
                     ModelJson.decodeFromJsonElement<BotView>(obj?.get("bot") ?: JsonNull),
                 )
                 "bot.removed" -> BotRemoved(obj.str("botId") ?: "")
+                "bot.personalChanged" -> BotPersonalChanged(
+                    personalBotId = obj.str("personalBotId")?.trim()?.takeIf { it.isNotEmpty() },
+                    routingMode = BotRoutingMode.fromRaw(obj.str("routingMode")),
+                )
                 "bot.request" -> BotRequestUpdated(
                     ModelJson.decodeFromJsonElement<BotRequest>(obj?.get("request") ?: JsonNull),
                 )

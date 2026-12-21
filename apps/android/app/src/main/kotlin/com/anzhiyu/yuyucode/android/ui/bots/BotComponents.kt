@@ -1150,6 +1150,7 @@ internal fun BotActionSheet(
     item: ScopedBotItem,
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
+    onTogglePersonalAgent: (() -> Unit)? = null,
     onOpenChat: () -> Unit,
     onOpenChannels: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
@@ -1217,6 +1218,21 @@ internal fun BotActionSheet(
                     onDismiss()
                 },
             )
+            if (isOnline && onTogglePersonalAgent != null) {
+                BotSheetActionRow(
+                    icon = YuyuIcon.Sparkles,
+                    label = if (item.isPersonalAgent) {
+                        YuyuStrings.t("Remove Personal Agent role")
+                    } else {
+                        YuyuStrings.t("Set as Personal Agent")
+                    },
+                    iconTint = if (item.isPersonalAgent) colors.ink2 else colors.primaryInk,
+                    onClick = {
+                        onTogglePersonalAgent()
+                        onDismiss()
+                    },
+                )
+            }
             BotSheetActionRow(
                 icon = YuyuIcon.Chat,
                 label = YuyuStrings.t("Open chat"),

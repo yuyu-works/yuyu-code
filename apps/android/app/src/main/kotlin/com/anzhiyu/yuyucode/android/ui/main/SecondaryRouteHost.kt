@@ -843,6 +843,8 @@ fun SecondaryRouteHost(
                     artifactId = route.artifactId,
                     initialSheet = route.initialSheet,
                     initialPlace = route.initialPlace,
+                    sourceHostId = route.sourceHostId,
+                    sourceBotId = route.sourceBotId,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )
@@ -921,6 +923,7 @@ fun SecondaryRouteHost(
                     botId = route.botId,
                     chatId = route.chatId,
                     draftQuote = route.draftQuote,
+                    focusRequestId = route.focusRequestId,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

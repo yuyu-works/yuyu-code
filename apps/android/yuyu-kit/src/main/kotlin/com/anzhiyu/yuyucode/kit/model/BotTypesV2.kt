@@ -747,6 +747,14 @@ data class BotHandoffView(
     val endedAt: Double? = null,
     val summary: String? = null,
     val error: String? = null,
+    val reassignedTo: BotReassignRef? = null,
+    val reassignedFrom: BotReassignRef? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
+    val routingReason: String? = null,
+    val workedMs: Double? = null,
+    val replyDraft: String? = null,
+    val replyTo: String? = null,
 )
 
 /** Summary of an in-session resource or SSH grant ask awaiting owner approval. */
@@ -2077,6 +2085,14 @@ data class BotReceiptJob(
     val sessionId: String? = null,
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val waitsFor: String? = null,
+    val targetBotId: String? = null,
+    val targetBotName: String? = null,
+    val handoffId: String? = null,
+    val routingReason: String? = null,
+    val reassignedTo: BotReassignRef? = null,
+    val reassignedFrom: BotReassignRef? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
 ) {
     val id: String get() = requestId
 }
@@ -2139,7 +2155,7 @@ data class BotEventEntry(
     }
 }
 
-/** Code delivery status card inside a Bot conversation (`kind: "bot_delivery"`). */
+/** Code and artifact delivery status card inside a Bot conversation (`kind: "bot_delivery"`). */
 @Serializable
 data class BotDeliveryEntry(
     val id: String,
@@ -2151,6 +2167,15 @@ data class BotDeliveryEntry(
     val targetHostId: String? = null,
     val branch: String? = null,
     val sessionId: String? = null,
-    val delivery: BotDelivery,
+    val delivery: BotDelivery = BotDelivery(),
     val after: String? = null,
+    val fromBotId: String? = null,
+    val fromBotName: String? = null,
+    val workedMs: Double? = null,
+    @Serializable(with = TolerantBotDeliverableListSerializer::class)
+    val deliverables: List<BotDeliverable>? = null,
+    val replyDraft: String? = null,
+    val replyTo: String? = null,
+    val failed: Boolean? = null,
+    val error: String? = null,
 )

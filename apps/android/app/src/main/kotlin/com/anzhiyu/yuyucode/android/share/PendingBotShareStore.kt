@@ -1,0 +1,344 @@
+package com.anzhiyu.yuyucode.android.share
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** Lifecycle state of a locally queued share waiting for a computer to come online. */
+@Serializable
+enum class PendingBotShareState {
+    QUEUED,
+    SENDING,
+    FAILED,
+}
+
+/** One shared payload queued locally on Android until its target computer reconnects. */
+@Serializable
+data class PendingBotShare(
+    val id: String = UUID.randomUUID().toString(),
+    val hostId: String,
+    val hostName: String,
+    val botId: String,
+    val botName: String,
+    val text: String,
+    val sharedFiles: List<SharedFile> = emptyList(),
+    val createdAtMs: Long,
+    val state: PendingBotShareState = PendingBotShareState.QUEUED,
+    val lastError: String? = null,
+)
+
+/** Persistence backend for [PendingBotShareStore] (file-backed in production, in-memory in tests). */
+interface PendingBotShareStorage {
+    fun read(): List<PendingBotShare>
+    fun write(items: List<PendingBotShare>)
+}
+
+/** Atomic JSON file storage under the app's private files directory. */
+class FilePendingBotShareStorage(private val file: File) : PendingBotShareStorage {
+    @Serializable
+    private data class Snapshot(
+        val version: Int = 1,
+        val items: List<PendingBotShare> = emptyList(),
+    )
+
+    override fun read(): List<PendingBotShare> {
+        if (!file.isFile) return emptyList()
+        return runCatching {
+            val raw = file.readText(Charsets.UTF_8)
+            val decoded = YuyuJson.decodeFromString(Snapshot.serializer(), raw)
+            if (decoded.version == 1) decoded.items else emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    override fun write(items: List<PendingBotShare>) {
+        file.parentFile?.mkdirs()
+        val encoded = YuyuJson.encodeToString(Snapshot.serializer(), Snapshot(version = 1, items = items))
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(encoded, Charsets.UTF_8)
+        runCatching {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        }.recoverCatching {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }.getOrThrow()
+    }
+}
+
+/**
+ * Persistent local outbox for shares sent to a Personal Agent or Bot while its computer is offline.
+ * All mutations flush atomically to [storage] before exposing the updated [items] state.
+ */
+class PendingBotShareStore(
+    private val storage: PendingBotShareStorage,
+) {
+    private val lock = Any()
+    private val _items = MutableStateFlow(recoverOnLoad(storage.read()))
+    val items: StateFlow<List<PendingBotShare>> = _items.asStateFlow()
+
+    private fun recoverOnLoad(raw: List<PendingBotShare>): List<PendingBotShare> {
+        var changed = false
+        val normalized = raw.map { item ->
+            if (item.state == PendingBotShareState.SENDING) {
+                changed = true
+                item.copy(state = PendingBotShareState.QUEUED)
+            } else {
+                item
+            }
+        }.sortedBy { it.createdAtMs }
+        if (changed) {
+            runCatching { storage.write(normalized) }
+        }
+        return normalized
+    }
+
+    fun snapshot(): List<PendingBotShare> = _items.value
+
+    fun forBot(hostId: String, botId: String): List<PendingBotShare> =
+        _items.value.filter { it.hostId == hostId && it.botId == botId }
+
+    fun enqueue(item: PendingBotShare): PendingBotShare {
+        synchronized(lock) {
+            val next = (_items.value.filterNot { it.id == item.id } + item).sortedBy { it.createdAtMs }
+            storage.write(next)
+            _items.value = next
+            return item
+        }
+    }
+
+    fun markSending(id: String): PendingBotShare? = updateItem(id) {
+        it.copy(state = PendingBotShareState.SENDING, lastError = null)
+    }
+
+    fun markQueued(id: String, error: String? = null): PendingBotShare? = updateItem(id) {
+        it.copy(state = PendingBotShareState.QUEUED, lastError = error)
+    }
+
+    fun markFailed(id: String, error: String): PendingBotShare? = updateItem(id) {
+        it.copy(state = PendingBotShareState.FAILED, lastError = error)
+    }
+
+    fun remove(id: String): PendingBotShare? {
+        synchronized(lock) {
+            val removed = _items.value.firstOrNull { it.id == id } ?: return null
+            val next = _items.value.filterNot { it.id == id }
+            storage.write(next)
+            _items.value = next
+            return removed
+        }
+    }
+
+    fun pruneForHost(hostId: String): List<PendingBotShare> {
+        synchronized(lock) {
+            val removed = _items.value.filter { it.hostId == hostId }
+            if (removed.isEmpty()) return emptyList()
+            val next = _items.value.filterNot { it.hostId == hostId }
+            storage.write(next)
+            _items.value = next
+            return removed
+        }
+    }
+
+    private fun updateItem(id: String, transform: (PendingBotShare) -> PendingBotShare): PendingBotShare? {
+        synchronized(lock) {
+            var updated: PendingBotShare? = null
+            val next = _items.value.map { item ->
+                if (item.id == id) {
+                    transform(item).also { updated = it }
+                } else {
+                    item
+                }
+            }
+            if (updated == null) return null
+            storage.write(next)
+            _items.value = next
+            return updated
+        }
+    }
+}
+
+/** Outcome of attempting to deliver a single [PendingBotShare] to a host. */
+sealed class PendingBotShareDeliveryResult {
+    data class Sent(val sessionId: String) : PendingBotShareDeliveryResult()
+    data class RetryWhenOnline(val reason: String? = null) : PendingBotShareDeliveryResult()
+    data class PermanentFailure(val reason: String) : PendingBotShareDeliveryResult()
+}
+
+/** Outcome of submitting a share from [ShareActivity] directly to a Bot. */
+sealed class SubmitBotShareOutcome {
+    data class Sent(val sessionId: String) : SubmitBotShareOutcome()
+    data class QueuedOffline(val item: PendingBotShare) : SubmitBotShareOutcome()
+    data class Failed(val item: PendingBotShare, val reason: String) : SubmitBotShareOutcome()
+}
+
+/**
+ * Classifies whether a send error should keep the share queued for reconnect or mark it failed.
+ */
+internal fun isTransientShareError(error: Throwable, hostOnline: Boolean): Boolean {
+    if (!hostOnline) return true
+    if (error is HostRpcException) {
+        return error.code in setOf(
+            "offline",
+            "host_restarted",
+            "timeout",
+            "disconnected",
+            "unavailable",
+        )
+    }
+    return false
+}
+
+/**
+ * Serializes delivery of locally queued shares per host so reconnect bursts never double-send.
+ */
+class PendingBotShareDispatcher(
+    val store: PendingBotShareStore,
+    private val isHostOnline: (hostId: String) -> Boolean,
+    private val deliver: suspend (PendingBotShare) -> PendingBotShareDeliveryResult,
+    private val discardFiles: (List<SharedFile>) -> Unit,
+    private val onDelivered: (PendingBotShare, sessionId: String) -> Unit = { _, _ -> },
+    private val onFailed: (PendingBotShare, reason: String) -> Unit = { _, _ -> },
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val hostMutexes = ConcurrentHashMap<String, Mutex>()
+
+    private fun mutexFor(hostId: String): Mutex = hostMutexes.computeIfAbsent(hostId) { Mutex() }
+
+    /**
+     * Submits a new share directly when online, or queues it in [store] when offline or if the
+     * connection drops mid-send so user content is never lost.
+     */
+    suspend fun submit(
+        hostId: String,
+        hostName: String,
+        botId: String,
+        botName: String,
+        text: String,
+        sharedFiles: List<SharedFile>,
+    ): SubmitBotShareOutcome {
+        val item = PendingBotShare(
+            hostId = hostId,
+            hostName = hostName,
+            botId = botId,
+            botName = botName,
+            text = text,
+            sharedFiles = sharedFiles,
+            createdAtMs = nowMs(),
+            state = PendingBotShareState.QUEUED,
+        )
+        store.enqueue(item)
+        if (!isHostOnline(hostId)) {
+            return SubmitBotShareOutcome.QueuedOffline(item)
+        }
+        return mutexFor(hostId).withLock {
+            when (val res = deliverOne(item.id)) {
+                is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
+                is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
+                is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
+                SingleOutcome.Missing -> SubmitBotShareOutcome.QueuedOffline(item)
+            }
+        }
+    }
+
+    /** Drains all [PendingBotShareState.QUEUED] items for [hostId] sequentially once it comes online. */
+    suspend fun flushHost(hostId: String): Int {
+        if (!isHostOnline(hostId)) return 0
+        return mutexFor(hostId).withLock {
+            var sentCount = 0
+            while (isHostOnline(hostId)) {
+                val next = store.snapshot()
+                    .firstOrNull { it.hostId == hostId && it.state == PendingBotShareState.QUEUED }
+                    ?: break
+                when (deliverOne(next.id)) {
+                    is SingleOutcome.Sent -> sentCount += 1
+                    is SingleOutcome.Queued -> break
+                    is SingleOutcome.Failed -> continue
+                    SingleOutcome.Missing -> continue
+                }
+            }
+            sentCount
+        }
+    }
+
+    /** Retries a single failed or queued pending share on user request. */
+    suspend fun retry(id: String): SubmitBotShareOutcome? {
+        val existing = store.snapshot().firstOrNull { it.id == id } ?: return null
+        store.markQueued(id, error = null)
+        if (!isHostOnline(existing.hostId)) {
+            val queued = store.snapshot().firstOrNull { it.id == id } ?: existing
+            return SubmitBotShareOutcome.QueuedOffline(queued)
+        }
+        return mutexFor(existing.hostId).withLock {
+            when (val res = deliverOne(id)) {
+                is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
+                is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
+                is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
+                SingleOutcome.Missing -> null
+            }
+        }
+    }
+
+    /** Cancels a queued or failed pending share and deletes its cached shared files. */
+    fun cancel(id: String): Boolean {
+        val removed = store.remove(id) ?: return false
+        discardFiles(removed.sharedFiles)
+        return true
+    }
+
+    /** Removes all pending shares for a deleted computer and cleans up cached files. */
+    fun removeHost(hostId: String) {
+        val removed = store.pruneForHost(hostId)
+        removed.forEach { discardFiles(it.sharedFiles) }
+    }
+
+    private sealed class SingleOutcome {
+        data class Sent(val sessionId: String) : SingleOutcome()
+        data class Queued(val item: PendingBotShare) : SingleOutcome()
+        data class Failed(val item: PendingBotShare, val reason: String) : SingleOutcome()
+        data object Missing : SingleOutcome()
+    }
+
+    private suspend fun deliverOne(id: String): SingleOutcome {
+        val current = store.markSending(id) ?: return SingleOutcome.Missing
+        val outcome = try {
+            deliver(current)
+        } catch (e: CancellationException) {
+            store.markQueued(id, error = null)
+            throw e
+        } catch (e: Throwable) {
+            if (isTransientShareError(e, isHostOnline(current.hostId))) {
+                PendingBotShareDeliveryResult.RetryWhenOnline(e.message)
+            } else {
+                PendingBotShareDeliveryResult.PermanentFailure(e.message?.takeIf { it.isNotBlank() } ?: "Send failed")
+            }
+        }
+        return when (outcome) {
+            is PendingBotShareDeliveryResult.Sent -> {
+                store.remove(id)
+                discardFiles(current.sharedFiles)
+                onDelivered(current, outcome.sessionId)
+                SingleOutcome.Sent(outcome.sessionId)
+            }
+            is PendingBotShareDeliveryResult.RetryWhenOnline -> {
+                val updated = store.markQueued(id, error = outcome.reason) ?: current
+                SingleOutcome.Queued(updated)
+            }
+            is PendingBotShareDeliveryResult.PermanentFailure -> {
+                val updated = store.markFailed(id, error = outcome.reason) ?: current
+                onFailed(updated, outcome.reason)
+                SingleOutcome.Failed(updated, outcome.reason)
+            }
+        }
+    }
+}

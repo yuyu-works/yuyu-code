@@ -41,19 +41,30 @@ suspend fun HostClient.artifacts(deleted: Boolean = false): List<ArtifactSummary
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<ArtifactSummary>(it) }.getOrNull() }
 }
 
-suspend fun HostClient.readArtifact(id: String, version: Int? = null): ArtifactContent =
+suspend fun HostClient.readArtifact(
+    id: String,
+    version: Int? = null,
+    hostId: String? = null,
+): ArtifactContent =
     call("artifacts.read", buildJsonObject {
         put("id", id)
         if (version != null) put("version", version)
+        hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
     })
 
-suspend fun HostClient.artifactFile(id: String, version: Int, path: String): ByteArray {
+suspend fun HostClient.artifactFile(
+    id: String,
+    version: Int,
+    path: String,
+    hostId: String? = null,
+): ByteArray {
     val result = channel.request(
         "artifacts.file",
         buildJsonObject {
             put("id", id)
             put("version", version)
             put("path", path)
+            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
         },
     ) as? JsonObject
     return result.bytes("bytes")
@@ -64,9 +75,17 @@ suspend fun HostClient.artifactFile(id: String, version: Int, path: String): Byt
         )
 }
 
-suspend fun HostClient.artifactVersions(id: String): List<VersionSummary> {
-    val list = channel.request("artifacts.versions", buildJsonObject { put("id", id) }) as? JsonArray
-        ?: return emptyList()
+suspend fun HostClient.artifactVersions(
+    id: String,
+    hostId: String? = null,
+): List<VersionSummary> {
+    val list = channel.request(
+        "artifacts.versions",
+        buildJsonObject {
+            put("id", id)
+            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+        },
+    ) as? JsonArray ?: return emptyList()
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<VersionSummary>(it) }.getOrNull() }
 }
 
@@ -156,12 +175,17 @@ suspend fun HostClient.markSent(id: String, threadIds: List<String>, sessionId: 
  * host. Plain `WEB` and `CANVAS` artifacts are not supported by `artifacts.printPdf` and must be
  * printed locally by the client's WebView.
  */
-suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
+suspend fun HostClient.printArtifactPdf(
+    id: String,
+    version: Int,
+    hostId: String? = null,
+): ByteArray {
     val raw = channel.request(
         "artifacts.printPdf",
         buildJsonObject {
             put("id", id)
             put("version", version)
+            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
         },
     )
     return raw.bytesVal()
@@ -172,13 +196,19 @@ suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
         )
 }
 
-suspend fun HostClient.exportArtifact(id: String, version: Int, format: String): ArtifactExportFiles {
+suspend fun HostClient.exportArtifact(
+    id: String,
+    version: Int,
+    format: String,
+    hostId: String? = null,
+): ArtifactExportFiles {
     val result = channel.request(
         "artifacts.export",
         buildJsonObject {
             put("id", id)
             put("version", version)
             put("format", format)
+            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
         },
     ) as? JsonObject ?: throw HostRpcException(
         "internal",
