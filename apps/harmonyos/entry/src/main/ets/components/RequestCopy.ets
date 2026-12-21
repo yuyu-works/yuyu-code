@@ -211,7 +211,8 @@ export function openRequestHeadline(
       return card?.title ?? card?.workflowName ?? (lang === 'zh-CN' ? '工作流建议' : 'Workflow suggestion');
     }
     case 'genui': {
-      return req.entry?.genUi?.title ?? (lang === 'zh-CN' ? '等待你的操作' : 'Needs your input');
+      const title = req.entry?.genUi?.title ?? '';
+      return title.length > 0 ? title : s.genUiFallbackTitle;
     }
     case 'decision': {
       const d = decisionEntryOf(req.entry);

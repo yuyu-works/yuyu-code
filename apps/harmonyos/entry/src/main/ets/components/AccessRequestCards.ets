@@ -107,7 +107,7 @@ export struct DeviceAccessCard {
           RequestAgentHeading({
             icon: 'phone',
             title: requestStrings(this.lang).useDeviceAsk
-              .replace('{agent}', this.agentName || this.agentId || 'Agent')
+              .replace('{agent}', this.agentName || this.agentId || requestStrings(this.lang).agentFallback)
               .replace('{device}', this.entry.deviceName),
             palette: this.palette,
             textSizeIndex: this.textSizeIndex,
@@ -249,7 +249,7 @@ export struct SurfaceAccessCard {
 
   private bodyText(): string {
     const s = requestStrings(this.lang);
-    const agent = this.agentName.length > 0 ? this.agentName : 'Agent';
+    const agent = this.agentName.length > 0 ? this.agentName : s.agentFallback;
     if (this.isBrowserUpload()) {
       return s.browserUploadWhere
         .replace('{agent}', agent)
@@ -530,14 +530,14 @@ export struct HostRequestCard {
               .borderRadius(10)
               .width('100%');
             Text(requestStrings(this.lang).openSiteBody
-              .replace('{agent}', this.agentName || this.agentId || 'Agent')
+              .replace('{agent}', this.agentName || this.agentId || requestStrings(this.lang).agentFallback)
               .replace('{host}', this.hostName))
               .fontSize(scaledFont(13, this.textSizeIndex))
               .fontColor(this.palette.ink2)
               .width('100%');
           } else if (this.entry.subjectKind === 'app') {
             Text(requestStrings(this.lang).useAppBody
-              .replace('{agent}', this.agentName || this.agentId || 'Agent')
+              .replace('{agent}', this.agentName || this.agentId || requestStrings(this.lang).agentFallback)
               .replace('{host}', this.hostName))
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2)
@@ -774,7 +774,7 @@ export struct ControlNoteDivider {
 
   private labelText(): string {
     const s = requestStrings(this.lang);
-    const agent = this.agentName.length > 0 ? this.agentName : 'Agent';
+    const agent = this.agentName.length > 0 ? this.agentName : s.agentFallback;
     if (this.entry.event === 'paused') {
       return s.controlPaused.replace('{app}', this.entry.app ?? this.entry.surface);
     }
@@ -831,7 +831,7 @@ function fileAccessCategoryLabel(category: FileAccessCategory, lang: AppLanguage
 
 function fileAccessTitleText(entry: FileAccessEntry, agentName: string, lang: AppLanguage): string {
   const s = requestStrings(lang);
-  const agent = agentName.length > 0 ? agentName : 'Agent';
+  const agent = agentName.length > 0 ? agentName : s.agentFallback;
   const count = entry.paths.length;
   const hasDir = entry.hasDirectory === true;
   if (entry.access === 'write') {
@@ -901,7 +901,7 @@ export struct FileAccessCard {
 
   private fallbackHeadline(): string {
     const s = requestStrings(this.lang);
-    const agent: string = this.agentName.length > 0 ? this.agentName : 'Agent';
+    const agent: string = this.agentName.length > 0 ? this.agentName : s.agentFallback;
     const first: string = this.entry.paths.length > 0
       ? this.pathInfo(this.entry.paths[0]).name
       : s.fileAccessDoneFileFallback;

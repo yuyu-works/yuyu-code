@@ -435,6 +435,8 @@ export interface RequestStrings {
   fileAccessFallbackMore: string;
   fileAccessFallbackDismiss: string;
   fileAccessToolTitle: string;
+  agentFallback: string;
+  genUiFallbackTitle: string;
 }
 
 const EN: RequestStrings = {
@@ -847,6 +849,8 @@ const EN: RequestStrings = {
   fileAccessFallbackMore: '{file} and {count} more',
   fileAccessFallbackDismiss: 'Dismiss',
   fileAccessToolTitle: 'Request file access',
+  agentFallback: 'Agent',
+  genUiFallbackTitle: 'Interactive card',
 };
 
 const ZH: RequestStrings = {
@@ -1259,6 +1263,8 @@ const ZH: RequestStrings = {
   fileAccessFallbackMore: '{file} 等共 {count} 项',
   fileAccessFallbackDismiss: '忽略',
   fileAccessToolTitle: '请求文件访问权限',
+  agentFallback: '智能体',
+  genUiFallbackTitle: '交互卡片',
 };
 
 export function requestStrings(lang: AppLanguage): RequestStrings {

@@ -151,6 +151,9 @@ export interface WorkbenchSwarmCopy {
   reload: string;
   cancel: string;
   close: string;
+  pluginSubmit: string;
+  swarmSwitchModelPrompt: string;
+  swarmRemoveMemberPrompt: string;
 }
 
 const EN: WorkbenchSwarmCopy = {
@@ -296,6 +299,9 @@ const EN: WorkbenchSwarmCopy = {
   reload: 'Reload',
   cancel: 'Cancel',
   close: 'Close',
+  pluginSubmit: 'Submit',
+  swarmSwitchModelPrompt: 'Switch @{name} to another model and let me know which models are available.',
+  swarmRemoveMemberPrompt: 'Remove @{name} from the swarm once any unfinished work is landed, and clean up its workspace.',
 };
 
 const ZH: WorkbenchSwarmCopy = {
@@ -441,6 +447,9 @@ const ZH: WorkbenchSwarmCopy = {
   reload: '重新加载',
   cancel: '取消',
   close: '关闭',
+  pluginSubmit: '提交',
+  swarmSwitchModelPrompt: '请把 @{name} 切换到其他模型，并告诉我目前有哪些可用模型。',
+  swarmRemoveMemberPrompt: '请把 @{name} 未完成的工作收尾后将其移出协作群，并清理它的工作区。',
 };
 
 export function workbenchSwarmCopy(language: AppLanguage): WorkbenchSwarmCopy {

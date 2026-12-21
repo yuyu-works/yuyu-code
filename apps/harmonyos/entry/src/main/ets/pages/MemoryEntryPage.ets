@@ -33,6 +33,7 @@ import { MemoryReadOnlyPill } from '../components/MemoryProviderParts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 @Component
@@ -158,7 +159,7 @@ export struct MemoryEntryPage {
       this.onSaved();
       this.onBack();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Save failed';
+      this.errorText = rpcFailureWords(err, this.strings.language, hostAdminStrings(this.strings.language).saveFailed);
     } finally {
       this.saving = false;
     }
@@ -174,7 +175,7 @@ export struct MemoryEntryPage {
       this.onSaved();
       this.onBack();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Delete failed';
+      this.errorText = rpcFailureWords(err, this.strings.language, hostAdminStrings(this.strings.language).deleteFailed);
     } finally {
       this.saving = false;
     }
@@ -191,7 +192,7 @@ export struct MemoryEntryPage {
       this.onSaved();
       this.onBack();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Move failed';
+      this.errorText = rpcFailureWords(err, this.strings.language, hostAdminStrings(this.strings.language).moveFailed);
     } finally {
       this.saving = false;
     }

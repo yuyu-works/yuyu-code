@@ -29,6 +29,7 @@ import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
+import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -631,7 +632,7 @@ export struct MarketplaceAddGitHubSheet {
             .alignItems(HorizontalAlign.Start);
 
             Column({ space: 6 }) {
-              Text('GitHub URL')
+              Text(this.ms().addGitHubUrlLabel)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3)
@@ -893,12 +894,12 @@ export struct MarketplaceAddFolderSheet {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(this.palette.ink);
                 if (this.pluginPlan.commands.length > 0) {
-                  Text(`Commands: ${this.pluginPlan.commands.map((c: InspectedPluginNamedItem): string => `/${c.name}`).join(', ')}`)
+                  Text(`${this.ms().pluginCommandsPrefix}${this.pluginPlan.commands.map((c: InspectedPluginNamedItem): string => `/${c.name}`).join(', ')}`)
                     .fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(this.palette.ink2);
                 }
                 if (this.pluginPlan.roles.length > 0) {
-                  Text(`Roles: ${this.pluginPlan.roles.map((r: InspectedPluginNamedItem): string => r.title).join(', ')}`)
+                  Text(`${this.ms().pluginRolesPrefix}${this.pluginPlan.roles.map((r: InspectedPluginNamedItem): string => r.title).join(', ')}`)
                     .fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(this.palette.ink2);
                 }
@@ -1204,12 +1205,12 @@ export struct MarketplaceBuiltInSheet {
               MarketItemTile({
                 kind: 'mcp',
                 builtIn: true,
-                title: 'Yuyu Code',
+                title: providersThemesStrings(this.strings.language).themeBuiltinName,
                 tileSize: 40,
                 palette: this.palette,
               });
               Column({ space: 2 }) {
-                Text('Yuyu Code MCP')
+                Text(this.ms().builtInMcpServerTitle)
                   .fontSize(scaledFont(15, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink);

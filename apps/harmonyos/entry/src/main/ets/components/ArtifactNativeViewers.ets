@@ -512,7 +512,7 @@ export struct ArtifactSlidesViewer {
               } else {
                 Column() {
                   YuyuIcon({ icon: 'artifacts', iconSize: compact ? 14 : 28, tint: pal.muted });
-                  Text(slide.alt ?? slide.image ?? 'Image')
+                  Text(slide.alt ?? slide.image ?? this.copy().imageFallback)
                     .fontSize(compact ? 5 : 12)
                     .fontColor(pal.muted)
                     .margin({ top: 4 })

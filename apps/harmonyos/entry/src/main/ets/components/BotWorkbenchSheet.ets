@@ -27,6 +27,7 @@ import type { AgentStartOptions } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botPermissionLabel, botPlural, botStrings } from '../theme/BotStrings';
+import { formatBotRoutineScheduleText } from '../yuyu/YuyuServerCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { formatRelativeClock } from '../pages/HomeSessionsTab';
 import { BotAvatarView } from './BotAvatarView';
@@ -408,6 +409,7 @@ export struct BotWorkbenchSheet {
         r.id === routine.id ? {
           id: r.id, hostId: r.hostId, name: r.name, prompt: r.prompt,
           enabled, botId: r.botId, projectPath: r.projectPath, scheduleSummary: r.scheduleSummary,
+          schedule: r.schedule,
         } : r);
     }
   }
@@ -1367,7 +1369,14 @@ export struct BotWorkbenchSheet {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
                     .maxLines(1);
-                  Text(routine.scheduleSummary)
+                  Text(formatBotRoutineScheduleText(
+                    routine.schedule?.every,
+                    routine.schedule?.hours,
+                    routine.schedule?.hour,
+                    routine.schedule?.minute,
+                    routine.scheduleSummary,
+                    this.strings.language,
+                  ))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1);

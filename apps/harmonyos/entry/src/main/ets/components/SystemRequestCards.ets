@@ -115,7 +115,7 @@ export struct ProjectMcpCard {
             isDark: this.isDark,
           });
           Text(projectMcpIsWhole(this.entry)
-            ? requestStrings(this.lang).projectSettingsBody.replace('{agent}', this.agentName || 'Agent')
+            ? requestStrings(this.lang).projectSettingsBody.replace('{agent}', this.agentName || requestStrings(this.lang).agentFallback)
             : requestStrings(this.lang).projectMcpBody)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2)

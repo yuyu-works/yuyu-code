@@ -633,7 +633,7 @@ export struct BotChannelConfigSheet {
 
               if (this.addingScope) {
                 Row({ space: 8 }) {
-                  TextInput({ placeholder: 'e.g. yuyu-works/yuyu-code', text: this.newScopeText })
+                  TextInput({ placeholder: botStrings(this.lang).scopePlaceholder, text: this.newScopeText })
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)

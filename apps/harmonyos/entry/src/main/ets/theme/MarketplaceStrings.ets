@@ -484,6 +484,28 @@ export interface MarketplaceStrings {
   installedUpToDateToast: string;
   installedUpdateFoundToast: string;
   installedUpdateCheckFailedToast: string;
+  attentionSignInExpired: string;
+  attentionConnectionError: string;
+  attentionToolsChangedOne: string;
+  attentionToolsChangedMany: string;
+  attentionFoundElsewhere: string;
+  attentionScriptDisabled: string;
+  attentionNeedsSetup: string;
+  attentionUpdateNeedsApproval: string;
+  attentionNeedsApproval: string;
+  addGitHubUrlLabel: string;
+  pluginCommandsCount: string;
+  pluginRolesCount: string;
+  pluginCommandsPrefix: string;
+  pluginRolesPrefix: string;
+  pluginSkillsPrefix: string;
+  pluginWorkflowsPrefix: string;
+  pluginMcpServersPrefix: string;
+  builtInMcpServerTitle: string;
+  themePluginFallback: string;
+  themeImportFailed: string;
+  themeImportZipTooLarge: string;
+  themeImportJsonTooLarge: string;
 }
 
 const EN: MarketplaceStrings = {
@@ -947,22 +969,44 @@ const EN: MarketplaceStrings = {
   installedUpToDateToast: 'Already up to date',
   installedUpdateFoundToast: 'Update available: v{version}',
   installedUpdateCheckFailedToast: 'Could not check for updates',
+  attentionSignInExpired: 'Sign-in expired',
+  attentionConnectionError: 'Connection error',
+  attentionToolsChangedOne: '1 tool changed',
+  attentionToolsChangedMany: '{n} tools changed',
+  attentionFoundElsewhere: 'Found elsewhere',
+  attentionScriptDisabled: 'Script disabled',
+  attentionNeedsSetup: 'Needs setup',
+  attentionUpdateNeedsApproval: 'Update needs approval',
+  attentionNeedsApproval: 'Needs approval',
+  addGitHubUrlLabel: 'GitHub URL',
+  pluginCommandsCount: 'Commands ({n})',
+  pluginRolesCount: 'Roles ({n})',
+  pluginCommandsPrefix: 'Commands: ',
+  pluginRolesPrefix: 'Roles: ',
+  pluginSkillsPrefix: 'Skills: ',
+  pluginWorkflowsPrefix: 'Workflows: ',
+  pluginMcpServersPrefix: 'MCP servers: ',
+  builtInMcpServerTitle: 'Yuyu Code MCP',
+  themePluginFallback: 'Plugin',
+  themeImportFailed: 'Could not import theme.',
+  themeImportZipTooLarge: 'Theme package exceeds the 20 MB limit.',
+  themeImportJsonTooLarge: 'Theme JSON file exceeds the 128 KB limit.',
 };
 
 const ZH: MarketplaceStrings = {
-  pageTitle: 'Marketplace',
+  pageTitle: '市场',
   spaceDiscover: '发现',
   spaceInstalled: '已安装',
   spacePublished: '已发布',
-  searchDiscoverPlaceholder: '搜索 Marketplace',
+  searchDiscoverPlaceholder: '搜索市场',
   searchWorkflowsPlaceholder: '搜索工作流',
   searchInstalledPlaceholder: '搜索已安装项',
   searchPublishedPlaceholder: '搜索你的发布条目',
   catAll: '全部',
   catPlugins: '插件',
-  catSkills: 'Skills',
+  catSkills: '技能',
   catMcp: 'MCP 服务器',
-  catWorkflows: 'Workflows',
+  catWorkflows: '工作流',
   catThemes: '主题',
   chooseHostTitle: '切换电脑',
   hostOnline: '在线',
@@ -1209,13 +1253,13 @@ const ZH: MarketplaceStrings = {
   addGitHubAddedToast: '已从 GitHub 添加到 {host}',
   addFolderTitle: '从 {host} 上的文件夹添加',
   addFolderPickCta: '选择文件夹',
-  addFolderPathPlaceholder: '/path/to/folder-or-bundle.mcpb',
+  addFolderPathPlaceholder: '/路径/文件夹或扩展包.mcpb',
   addFolderChooseButton: '使用此文件夹',
   addFolderInstallCta: '安装到 {host}',
   importAllTitle: '从现有智能体导入',
-  importAllSubtitle: '将 {host} 上其他智能体已配置的 MCP 服务器与 Skills 统一导入鱼鱼 Code。',
+  importAllSubtitle: '将 {host} 上其他智能体已配置的 MCP 服务器与技能统一导入鱼鱼 Code。',
   importAllMcpGroup: 'MCP 服务器',
-  importAllSkillsGroup: 'Skills',
+  importAllSkillsGroup: '技能',
   importAllEmpty: '{host} 上未发现可导入的外部项。',
   importAllSubmit: '导入所选（{n}）',
   importAllDoneToast: '已导入 {n} 项到鱼鱼 Code',
@@ -1262,7 +1306,7 @@ const ZH: MarketplaceStrings = {
   workflowEnabledLabel: '已开启',
   workflowEnabledSub: '允许在此电脑上推荐并运行该工作流',
   youEditHandleTitle: '编辑发布者标识',
-  youEditHandlePlaceholder: 'your-handle',
+  youEditHandlePlaceholder: '你的标识',
   youEditHandleHint: '小写字母、数字和连字符（3-32 位）。',
   youHandleSavedToast: '发布者标识已更新',
   youDraftLabel: '草稿已准备好发布',
@@ -1410,6 +1454,28 @@ const ZH: MarketplaceStrings = {
   installedUpToDateToast: '已是最新版本',
   installedUpdateFoundToast: '发现新版本：v{version}',
   installedUpdateCheckFailedToast: '检查更新失败',
+  attentionSignInExpired: '登录已过期',
+  attentionConnectionError: '连接异常',
+  attentionToolsChangedOne: '1 个工具已变更',
+  attentionToolsChangedMany: '{n} 个工具已变更',
+  attentionFoundElsewhere: '在其他工具中发现',
+  attentionScriptDisabled: '脚本已停用',
+  attentionNeedsSetup: '需要配置',
+  attentionUpdateNeedsApproval: '更新等待批准',
+  attentionNeedsApproval: '等待批准',
+  addGitHubUrlLabel: 'GitHub 链接',
+  pluginCommandsCount: '命令（{n}）',
+  pluginRolesCount: '角色（{n}）',
+  pluginCommandsPrefix: '命令：',
+  pluginRolesPrefix: '角色：',
+  pluginSkillsPrefix: '技能：',
+  pluginWorkflowsPrefix: '工作流：',
+  pluginMcpServersPrefix: 'MCP 服务器：',
+  builtInMcpServerTitle: '鱼鱼 Code MCP',
+  themePluginFallback: '插件',
+  themeImportFailed: '无法导入主题。',
+  themeImportZipTooLarge: '主题包体积超过 20 MB 上限。',
+  themeImportJsonTooLarge: '主题 JSON 文件超过 128 KB 上限。',
 };
 
 /** Returns the localized Marketplace string table. */

@@ -26,6 +26,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { formatSharingFailure, sharingErrorWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostSharingSettingsPage {
@@ -83,10 +84,19 @@ export struct HostSharingSettingsPage {
         this.cfChoices = [];
         showAppToast(hostAdminStrings(this.strings.language).sharingCloudflareConnected, '', undefined, 'check-circle');
       } else {
-        this.errorText = res.failedMessage ?? res.failedReason ?? 'Connection failed';
+        this.errorText = formatSharingFailure(
+          res.failedReason,
+          res.failedMessage,
+          this.strings.language,
+          hostAdminStrings(this.strings.language).connectionFailed,
+        );
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Connection failed';
+      this.errorText = sharingErrorWords(
+        err,
+        this.strings.language,
+        hostAdminStrings(this.strings.language).connectionFailed,
+      );
     } finally {
       this.busy = false;
     }

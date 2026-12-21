@@ -398,6 +398,10 @@ interface SessionStrings {
   kettuInboxAnswerWithLabelAndNote: string;
   kettuInboxAnswerWithNote: string;
   kettuInboxAnswerBare: string;
+  tokensLabel: string;
+  tokensInputShort: string;
+  tokensOutputShort: string;
+  prChecksSummary: string;
 }
 
 const EN: SessionStrings = {
@@ -691,6 +695,10 @@ const EN: SessionStrings = {
   kettuInboxAnswerWithLabelAndNote: 'Answered {title} · {label} · "{note}"',
   kettuInboxAnswerWithNote: 'Answered {title} · "{note}"',
   kettuInboxAnswerBare: 'Answered {title}',
+  tokensLabel: 'Tokens',
+  tokensInputShort: 'in {count}',
+  tokensOutputShort: 'out {count}',
+  prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
 };
 
 const ZH: SessionStrings = {
@@ -983,6 +991,10 @@ const ZH: SessionStrings = {
   kettuInboxAnswerWithLabelAndNote: '已回复 {title} · {label} · 「{note}」',
   kettuInboxAnswerWithNote: '已回复 {title} · 「{note}」',
   kettuInboxAnswerBare: '已回复 {title}',
+  tokensLabel: 'Token 数',
+  tokensInputShort: '输入 {count}',
+  tokensOutputShort: '输出 {count}',
+  prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',
 };
 
 export function sessionStrings(language: AppLanguage): SessionStrings {

@@ -232,6 +232,7 @@ export interface ProjectStrings {
   undo: string;
   subSessionOf: string;
   archivedReadOnlyBar: string;
+  planFallback: string;
 }
 
 const EN_PROJECT_STRINGS: ProjectStrings = {
@@ -453,6 +454,7 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   undo: 'Undo',
   subSessionOf: 'Sub-session of “{parent}”',
   archivedReadOnlyBar: 'Archived · read-only',
+  planFallback: 'Plan',
 };
 
 const ZH_PROJECT_STRINGS: ProjectStrings = {
@@ -591,7 +593,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   importSessionsTitle: '导入会话',
   worktreeSettingsEllipsis: 'Worktree 设置…',
   worktreeSettingsTitle: 'Worktree 设置',
-  worktreesTitle: 'Worktrees',
+  worktreesTitle: '工作树',
   worktreesFooter: '由鱼鱼 Code 为会话自动创建。',
   botsWorkingHere: '在此工作的 Bot',
   noBotsWorkingHere: '当前没有在此工作的 Bot',
@@ -653,8 +655,8 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   matchCountMany: '{n} 条匹配',
   projectFilter: '项目',
   allProjectsCount: '全部项目 ({n})',
-  agentFilter: 'Agent',
-  allAgentsCount: '全部 Agent ({n})',
+  agentFilter: '智能体',
+  allAgentsCount: '全部智能体 ({n})',
   selectGroup: '全选本组',
   deselectGroup: '取消本组',
   openReadOnly: '只读查看',
@@ -674,6 +676,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   undo: '撤销',
   subSessionOf: '「{parent}」的子会话',
   archivedReadOnlyBar: '已归档 · 只读',
+  planFallback: '套餐',
 };
 
 export function projectStrings(lang: AppLanguage): ProjectStrings {

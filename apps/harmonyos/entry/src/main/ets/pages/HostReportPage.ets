@@ -32,6 +32,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostReportPage {
@@ -163,7 +164,7 @@ export struct HostReportPage {
         this.selectedExtras(),
       );
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to prepare report';
+      this.errorText = rpcFailureWords(err, this.strings.language, hostAdminStrings(this.strings.language).reportBuildFailed);
     } finally {
       this.building = false;
     }
@@ -177,7 +178,7 @@ export struct HostReportPage {
     try {
       this.submitted = await this.store.submitHostProblemReport(this.effectiveHostId(), this.builtReport.ref);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to send report';
+      this.errorText = rpcFailureWords(err, this.strings.language, hostAdminStrings(this.strings.language).reportSendFailed);
     } finally {
       this.sending = false;
     }

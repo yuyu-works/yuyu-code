@@ -852,7 +852,7 @@ export struct HomeSessionsTab {
     }
     if (line.kind === 'stopped' && line.stoppedSummary !== undefined) {
       if (line.stoppedKind === 'limit') {
-        const label = line.stoppedSummary.lastTurn?.limit?.label ?? 'Plan';
+        const label = line.stoppedSummary.lastTurn?.limit?.label ?? ps.planFallback;
         return ps.limitRow.replace('{label}', label);
       }
       return ps.failedRow.replace('{title}', line.stoppedSummary.title);

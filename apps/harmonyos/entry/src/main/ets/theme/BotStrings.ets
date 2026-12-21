@@ -289,6 +289,7 @@ export interface BotStrings {
   handoffFallback: string;
   mentionFallback: string;
   chatFallback: string;
+  scopePlaceholder: string;
 }
 
 const EN_BOT_STRINGS: BotStrings = {
@@ -563,6 +564,7 @@ const EN_BOT_STRINGS: BotStrings = {
   handoffFallback: 'Handoff',
   mentionFallback: 'Mention',
   chatFallback: 'Chat',
+  scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
 };
 
 const ZH_BOT_STRINGS: BotStrings = {
@@ -803,7 +805,7 @@ const ZH_BOT_STRINGS: BotStrings = {
   updateAction: '更新',
   deleteAction: '删除',
   saveRoleAction: '保存角色',
-  agentLabel: 'Agent',
+  agentLabel: '智能体',
   aboutLabel: '简介',
   limitsLabel: '限额',
   sessionsLabel: '会话',
@@ -837,6 +839,7 @@ const ZH_BOT_STRINGS: BotStrings = {
   handoffFallback: '转交',
   mentionFallback: '提及',
   chatFallback: '对话',
+  scopePlaceholder: '例如：yuyu-works/yuyu-code',
 };
 
 export function botStrings(lang: AppLanguage): BotStrings {

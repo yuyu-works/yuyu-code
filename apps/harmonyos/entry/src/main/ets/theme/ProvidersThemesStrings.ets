@@ -315,6 +315,8 @@ export interface ProvidersThemesCopy {
   reportReviewBtn: string;
   reportShareSummary: string;
   aboutThemeDiagLabel: string;
+  providerContextShort: string;
+  syncAnotherDevice: string;
 }
 
 const EN: ProvidersThemesCopy = {
@@ -620,6 +622,8 @@ const EN: ProvidersThemesCopy = {
   reportReviewBtn: 'Review report',
   reportShareSummary: 'Copy diagnostic summary',
   aboutThemeDiagLabel: 'Theme',
+  providerContextShort: 'Ctx',
+  syncAnotherDevice: 'Another device',
 };
 
 const ZH: ProvidersThemesCopy = {
@@ -925,6 +929,8 @@ const ZH: ProvidersThemesCopy = {
   reportReviewBtn: '检查报告内容',
   reportShareSummary: '复制诊断摘要',
   aboutThemeDiagLabel: '主题',
+  providerContextShort: '上下文',
+  syncAnotherDevice: '另一台设备',
 };
 
 export function providersThemesStrings(lang: AppLanguage): ProvidersThemesCopy {

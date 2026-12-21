@@ -366,7 +366,7 @@ export struct CloudSyncPage {
           .width('100%')
 
         Text(providersThemesStrings(this.lang).syncSasBody
-          .replace('{device}', (syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName))
+          .replace('{device}', (syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName || providersThemesStrings(this.lang).syncAnotherDevice))
           .fontSize(scaledFont(14, this.textScaleIndex))
           .fontColor(this.palette.ink2)
           .width('100%')
@@ -585,7 +585,7 @@ export struct CloudSyncPage {
                         .fontSize(scaledFont(14.5, this.textScaleIndex))
                         .fontWeight(600)
                         .fontColor(this.palette.ink)
-                      Text((syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName)
+                      Text((syncActiveHandoff(this.syncState) as HostSyncKeyHandoffRequest).fromDeviceName || providersThemesStrings(this.lang).syncAnotherDevice)
                         .fontSize(scaledFont(12.5, this.textScaleIndex))
                         .fontColor(this.palette.ink2)
                     }

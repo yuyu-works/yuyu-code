@@ -691,7 +691,7 @@ export struct MarketplacePluginPage {
         Column({ space: 12 }) {
           if (p.contents.commands.length > 0) {
             Column({ space: 6 }) {
-              Text(`Commands (${p.contents.commands.length})`)
+              Text(this.ms().pluginCommandsCount.replace('{n}', String(p.contents.commands.length)))
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3);
@@ -718,7 +718,7 @@ export struct MarketplacePluginPage {
 
           if (p.contents.roles.length > 0) {
             Column({ space: 6 }) {
-              Text(`Roles (${p.contents.roles.length})`)
+              Text(this.ms().pluginRolesCount.replace('{n}', String(p.contents.roles.length)))
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink3);
@@ -761,17 +761,17 @@ export struct MarketplacePluginPage {
           .padding({ left: 4 });
         Column({ space: 8 }) {
           if (p.contents.skills.length > 0) {
-            Text(`Skills: ${p.contents.skills.map((s: PluginItem): string => s.title ?? s.name).join(', ')}`)
+            Text(`${this.ms().pluginSkillsPrefix}${p.contents.skills.map((s: PluginItem): string => s.title ?? s.name).join(', ')}`)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2);
           }
           if (p.contents.workflows.length > 0) {
-            Text(`Workflows: ${p.contents.workflows.map((w: PluginItem): string => w.title ?? w.name).join(', ')}`)
+            Text(`${this.ms().pluginWorkflowsPrefix}${p.contents.workflows.map((w: PluginItem): string => w.title ?? w.name).join(', ')}`)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2);
           }
           if (p.contents.servers.length > 0) {
-            Text(`MCP servers: ${p.contents.servers.map((s: PluginServer): string => s.name).join(', ')}`)
+            Text(`${this.ms().pluginMcpServersPrefix}${p.contents.servers.map((s: PluginServer): string => s.name).join(', ')}`)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontColor(this.palette.ink2);
           }

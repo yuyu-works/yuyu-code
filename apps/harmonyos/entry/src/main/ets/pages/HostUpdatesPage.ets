@@ -220,7 +220,7 @@ export struct HostUpdatesPage {
                     }
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'error') {
-                  Text(this.status()!.errorMessage ?? 'Update failed')
+                  Text(this.status()!.errorMessage ?? hostAdminStrings(this.strings.language).updateFailed)
                     .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
                 } else {
                   Text(hostAdminStrings(this.strings.language).updateUpToDate)
