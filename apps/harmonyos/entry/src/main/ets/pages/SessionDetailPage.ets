@@ -1467,7 +1467,7 @@ export struct SessionDetailPage {
     }
     return kind === 'permission' || kind === 'elicitation' || kind === 'device_access' ||
       kind === 'surface_access' || kind === 'host_request' || kind === 'control_ask' ||
-      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'mcp_change' ||
+      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'extension_change' || kind === 'mcp_change' ||
       kind === 'settings_change' || kind === 'memory' || kind === 'problem_report' ||
       kind === 'market_publish' || kind === 'genui' ||
       kind === 'remote_delegation' || kind === 'file_access' ||

@@ -27,6 +27,7 @@ export * from './protocol/HostConnection';
 export * from './protocol/HostLink';
 export * from './transport/Transport';
 export * from './model/DomainModels';
+export * from './model/ExtensionChangeModels';
 export * from './model/SwarmModels';
 export * from './model/ThreadRequestModels';
 export * from './model/SshSessionModels';

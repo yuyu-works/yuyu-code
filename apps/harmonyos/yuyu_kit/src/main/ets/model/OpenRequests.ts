@@ -3,6 +3,7 @@
 
 import { KETTU_ALLOW_SESSION_OPTION_ID } from './DomainModels';
 import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, ToolKind } from './DomainModels';
+import { extensionChangeWaits } from './ExtensionChangeModels';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
 import {
   decisionByEntryId,
@@ -78,6 +79,7 @@ export type OpenRequestKind =
   | 'surface'
   | 'device'
   | 'project_mcp'
+  | 'extension_change'
   | 'mcp_change'
   | 'bot_change'
   | 'bot_target_access'
@@ -392,6 +394,19 @@ export function openRequestFromEntry(entry: ThreadEntry): OpenRequest | undefine
       calm: true,
       answeredInline: false,
       closesOnExpire: false,
+      entry,
+    };
+  }
+  if (entry.kind === 'extension_change' && entry.extensionChange !== undefined &&
+    extensionChangeWaits(entry.extensionChange)) {
+    return {
+      id: entry.id,
+      kind: 'extension_change',
+      entryId: entry.id,
+      calm: false,
+      answeredInline: false,
+      expiresAt: entry.extensionChange.expiresAt > 0 ? entry.extensionChange.expiresAt : undefined,
+      closesOnExpire: true,
       entry,
     };
   }

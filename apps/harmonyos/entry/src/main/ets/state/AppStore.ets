@@ -371,7 +371,9 @@ import {
   parseSkillTerminalRows,
   parseSkillUpdatesResult,
   parseVersionFilesResult,
+  classifyExtensionChangeError,
 } from '@yuyu/kit';
+import type { ExtensionChangeDecision, ExtensionChangeRpcOutcome } from '@yuyu/kit';
 import { accountSession, accountTransport, daemonRequests } from './AccountState';
 import {
   listAllAgentProviders,
@@ -5765,6 +5767,34 @@ export class AppStore {
     const target = this.target(sessionId);
     if (target !== undefined) {
       await this.callSessionRequest(sessionId, target, target.client.wire.answerProjectHooks(target.id, entryId, decision));
+    }
+  }
+
+  async answerExtensionChange(
+    sessionId: string,
+    entryId: string,
+    decision: ExtensionChangeDecision,
+  ): Promise<ExtensionChangeRpcOutcome> {
+    const target = this.target(sessionId);
+    const slash = sessionId.indexOf('/');
+    const hostId = slash > 0 ? sessionId.substring(0, slash) : '';
+    if (target === undefined || (hostId.length > 0 && !this.hostOnline(hostId))) {
+      const offline: ExtensionChangeRpcOutcome = { kind: 'failed', offline: true };
+      return offline;
+    }
+    this.clearIssue(sessionId);
+    try {
+      await target.client.call(target.client.wire.answerExtensionChange(target.id, entryId, decision));
+      const ok: ExtensionChangeRpcOutcome = { kind: 'ok' };
+      return ok;
+    } catch (error) {
+      const hostErr = error instanceof HostCallError ? error : undefined;
+      const msg = error instanceof Error ? error.message : '';
+      const outcome = classifyExtensionChangeError(hostErr?.code, hostErr?.reason, msg);
+      if (outcome.kind === 'failed') {
+        this.issue(sessionId, 'action');
+      }
+      return outcome;
     }
   }
 

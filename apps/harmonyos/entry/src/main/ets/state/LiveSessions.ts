@@ -11,7 +11,7 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
-  DiscoveryRequestEvent, ElicitationFormValue, GenUiStateMap, GitHubStarState,
+  DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HarnessUninstallPlan, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
@@ -40,7 +40,7 @@ import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parsePermissionRisk, parseProjectIcon,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parsePermissionRisk, parseProjectIcon,
   parseSessionBrowserTabs, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
@@ -1995,6 +1995,10 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const projectHooks = parseProjectHooksEntry(raw);
     if (projectHooks !== undefined) return { id, kind: 'project_hooks', createdAt, projectHooks };
   }
+  if (raw.kind === 'extension_change') {
+    const extensionChange = parseExtensionChangeEntry(raw);
+    if (extensionChange !== undefined) return { id, kind: 'extension_change', createdAt, extensionChange };
+  }
   if (raw.kind === 'mcp_change') {
     const mcpChange = parseMcpChangeEntry(raw);
     if (mcpChange !== undefined) return { id, kind: 'mcp_change', createdAt, mcpChange };
@@ -3531,6 +3535,10 @@ export class LiveSessions {
 
   answerProjectHooks(sessionId: string, entryId: string, decision: ProjectHooksChoice): LiveSessionRequest {
     return this.request('sessions.answerProjectHooks', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
+  }
+
+  answerExtensionChange(sessionId: string, entryId: string, decision: ExtensionChangeDecision): LiveSessionRequest {
+    return this.request('market.answerExtensionChange', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
   }
 
   answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): LiveSessionRequest {
