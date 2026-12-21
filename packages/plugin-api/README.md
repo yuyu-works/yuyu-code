@@ -16,31 +16,33 @@ watching, replay tests, migration and packaging.
 
 ## Permissions
 
-A manifest asks for permissions under `extensions["sh.kettu"].permissions`, and a script may use
+A manifest asks for permissions under `extensions["sh.kettu"].permissions` for API 1 and
+`extensions["com.anzhiyu.yuyucode"].permissions` for platform 2. A script may use
 only the calls of the permissions the user agreed to for the installed version. A call without its
 permission fails with `permission_denied`. Every failed call has such a
 [`error.code`](../../docs/plugins.md#errors).
 
-| Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                                                |
-| ----------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| none                                |         | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                                                          |
-| `network.custom`                    | high    | Allows `network.fetch`, `network.download`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                                            |
-| `sessions.summary`                  | normal  | `sessions.list` and read-only session/workflow/AutoFix summary events                                                                                                                                                               |
-| `sessions.content`                  | high    | `sessions.read`, full message text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                                              |
-| `sessions.start`                    | high    | `sessions.start` (up to 3 concurrent and 10 per rolling 24 hours) and `sessions.send` to sessions started by this plugin                                                                                                            |
-| `tools`                             | normal  | Exposes functions declared under `tools` on Kettu's MCP service for agents to call                                                                                                                                                  |
-| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context) and composer `@` mention sources (`mentions`)                                                                                                                                            |
-| `requests.check`                    | caution | `session.permissionRequested` hook (may deny an agent tool request, never allow)                                                                                                                                                    |
-| `requests.answer`                   | high    | `requests.answer` and permission request details in `channel.notice` (`allow_once` or `deny`)                                                                                                                                       |
-| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                                      |
-| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host id, and bearer token)                                                                                                                                                     |
-| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host summaries without IPs, keys, or tokens)                                                                                                                                                  |
-| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus channels                                                                                                     |
-| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                            |
-| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (verified at runtime by the host)                                                                                                                        |
-| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots; no PII or extra provider requests)                                                                                                                            |
-| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                                     |
+| Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                                                   |
+| ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none                                |         | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.*`, `yuyu.settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set` |
+| `yuyu.profiles.use`                 | high    | `yuyu.profiles.list` and `yuyu.profiles.manage` for the current plugin (desktop, platform 2)                                                                                                                                           |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                                                             |
+| `network.custom`                    | high    | Allows `network.fetch`, `network.download`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                                               |
+| `sessions.summary`                  | normal  | `sessions.list` and read-only session/workflow/AutoFix summary events                                                                                                                                                                  |
+| `sessions.content`                  | high    | `sessions.read`, full message text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                                                 |
+| `sessions.start`                    | high    | `sessions.start` (up to 3 concurrent and 10 per rolling 24 hours) and `sessions.send` to sessions started by this plugin                                                                                                               |
+| `tools`                             | normal  | Exposes functions declared under `tools` on Kettu's MCP service for agents to call                                                                                                                                                     |
+| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context) and composer `@` mention sources (`mentions`)                                                                                                                                               |
+| `requests.check`                    | caution | `session.permissionRequested` hook (may deny an agent tool request, never allow)                                                                                                                                                       |
+| `requests.answer`                   | high    | `requests.answer` and permission request details in `channel.notice` (`allow_once` or `deny`)                                                                                                                                          |
+| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                                         |
+| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host id, and bearer token)                                                                                                                                                        |
+| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host summaries without IPs, keys, or tokens)                                                                                                                                                     |
+| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus channels                                                                                                        |
+| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                               |
+| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (verified at runtime by the host)                                                                                                                           |
+| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots; no PII or extra provider requests)                                                                                                                               |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                                        |
 
 ## Tools, settings and storage
 
@@ -51,7 +53,12 @@ for every agent, asks about a call as it does for any tool, and answers the agen
 when the script throws, crashes or runs past its time limit. Tools go when the plugin is turned
 off or removed.
 
-The settings a manifest declares under `settings` (switches, choices, short texts, URLs and secrets) are
+Platform 2 profiles and injected credentials are local to one installation. Use
+[`yuyu.profiles@1`](../../docs/plugins.md#local-profiles-and-secrets) to list public
+metadata or request the protected editor. A script can read only its declared static
+`read` secrets with `yuyu.settings.secret`.
+
+The settings a manifest declares under `sh.kettu.settings` (switches, choices, short texts, URLs and secrets) are
 drawn on the plugin's page in the Marketplace and listed for agents, who may change all but the
 secrets. Setting `title`, `description`, and `select` option `title` fields accept either a plain
 string or a BCP-47 language map (such as `{ "en": "API token", "zh-CN": "API 令牌" }`). A script reads them with `settings.get` and `settings.secret`, and hears of a change as

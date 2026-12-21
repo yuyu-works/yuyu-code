@@ -62,6 +62,7 @@ import {
   type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
+  type PermissionRequest,
   type PromptBlock,
   ForkSubagentUnsupportedError,
   RewindPointMissingError,
@@ -234,6 +235,7 @@ import {
   withGrokMode,
   type GrokMode,
 } from './grok-access'
+import { isTraeEdit, requestTraeEdit } from './trae-access'
 import {
   AGY_PROCESS_LOST_KEY,
   AUTO_MODE,
@@ -1327,9 +1329,8 @@ export class AcpConnection implements AgentConnection {
           }
         }
 
-        // Grok 完全访问模式兜底：主路径已通过 `_x.ai/yolo_mode_changed` 在服务端关闭确认弹窗；
-        // 若旧版 Grok CLI 忽略扩展通知或出现切换竞态仍发来权限请求，遵守 PLUG-7 插件预检后自动放行。
         if (this.grok && allowOnceId !== null) {
+          // Older Grok versions may still ask while switching modes.
           const access = this.grokAccess.get(ctx.params.sessionId)
           const grokFullAccess =
             access !== undefined &&
@@ -1487,23 +1488,28 @@ export class AcpConnection implements AgentConnection {
               : ompDecision?.action === 'ask'
                 ? ompDecision
                 : null
-          answer = await target.requestPermission(
-            {
-              toolCallId: ctx.params.toolCall.toolCallId,
-              toolEntryId: entryId,
-              output,
-              options,
-              ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
-              ...(riskDecision
-                ? {
-                    risk: riskDecision.risk,
-                    ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
-                  }
-                : {}),
-              ...(autoReview ? { autoReview } : {}),
-            },
-            ctx.signal,
-          )
+          const request: PermissionRequest = {
+            toolCallId: ctx.params.toolCall.toolCallId,
+            toolEntryId: entryId,
+            output,
+            options,
+            ...(resolvedMcpTool ? { mcpTool: resolvedMcpTool } : {}),
+            ...(riskDecision
+              ? {
+                  risk: riskDecision.risk,
+                  ...(riskDecision.reason ? { reason: riskDecision.reason } : {}),
+                }
+              : {}),
+            ...(autoReview ? { autoReview } : {}),
+          }
+          answer = isTraeEdit(this.hooks.agentId, ctx.params.toolCall.kind)
+            ? await requestTraeEdit(
+                target,
+                request,
+                ctx.signal,
+                () => this.targets.get(ctx.params.sessionId) === target,
+              )
+            : await target.requestPermission(request, ctx.signal)
         } finally {
           this.agyWait?.onCardEnd(ctx.params.sessionId)
           this.ompWait?.onCardEnd(ctx.params.sessionId)
@@ -6969,6 +6975,7 @@ export class AcpConnection implements AgentConnection {
           ),
           description: message,
           after: agentEntryBefore(ctx.thread),
+          noticeCopy: { kind: 'antigravity_full_access_failed', full },
         })
         target.apply(out)
       }

@@ -146,7 +146,13 @@ data class HostSyncKeyHandoffRequest(
     /** `pending`, `approved`, `rejected`, `expired`, `completed`, or `failed`. */
     val status: String = "pending",
     val error: String? = null,
-)
+) {
+    /** True when another device requested the sync key from this host. */
+    val isIncoming: Boolean get() = direction == "incoming"
+
+    /** True when this host requested the sync key from a paired peer computer. */
+    val isOutgoing: Boolean get() = direction == "outgoing"
+}
 
 @Serializable
 data class HostConfigSyncState(
@@ -283,9 +289,10 @@ data class HostFsListDirResult(
     val truncated: Boolean = false,
 )
 
+/** Result of `fs.write` (`FileWritten`): the saved file's new SHA-256 [version] and byte [size]. */
 @Serializable
 data class HostFsWriteResult(
-    val path: String,
-    val size: Long = 0L,
-    val version: String? = null,
+    val version: String,
+    val size: Long,
+    val path: String? = null,
 )

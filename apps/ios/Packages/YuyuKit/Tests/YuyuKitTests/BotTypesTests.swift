@@ -309,6 +309,153 @@ import Testing
     #expect(try look(#"{"kind":"monogram","text":"PR","palette":"indigo"}"#) == (.geo, .none))
   }
 
+  private struct StringCatalog: Decodable {
+    struct Entry: Decodable {
+      struct Localization: Decodable {
+        struct Unit: Decodable { let value: String }
+        let stringUnit: Unit?
+      }
+      let localizations: [String: Localization]?
+    }
+    let strings: [String: Entry]
+
+    func value(for key: String, lang: String) -> String? {
+      strings[key]?.localizations?[lang]?.stringUnit?.value
+    }
+  }
+
+  @Test func avatarPickerLabelsMatchDesktopCatalogInBothLanguages() throws {
+    // Packages/YuyuKit/Tests/YuyuKitTests/BotTypesTests.swift -> apps/ios and repo root.
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    let repoRoot = iosRoot.deletingLastPathComponent().deletingLastPathComponent()
+
+    struct BotsLocale: Decodable {
+      struct Avatar: Decodable {
+        let paletteLabel: String
+        let palettes: [String: String]
+      }
+      let avatar: Avatar
+    }
+    struct YuyuLocale: Decodable {
+      struct Avatar: Decodable {
+        let set: String
+        let sets: [String: String]
+        let outfit: String
+        let outfits: [String: String]
+        let plush: [String: String]
+      }
+      let avatar: Avatar
+    }
+
+    let decoder = JSONDecoder()
+    let catalog = try decoder.decode(
+      StringCatalog.self,
+      from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings")))
+    let enBots = try decoder.decode(
+      BotsLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/en/bots.json"))
+    ).avatar
+    let zhBots = try decoder.decode(
+      BotsLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/zh-CN/bots.json"))
+    ).avatar
+    let enYuyu = try decoder.decode(
+      YuyuLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/en/yuyu.json"))
+    ).avatar
+    let zhYuyu = try decoder.decode(
+      YuyuLocale.self,
+      from: Data(contentsOf: repoRoot.appendingPathComponent("src/shared/locales/zh-CN/yuyu.json"))
+    ).avatar
+
+    func value(_ key: String, lang: String) throws -> String {
+      try #require(catalog.value(for: key, lang: lang), "Missing \(lang) label for \(key)")
+    }
+
+    #expect(try value(BotAvatarPalette.groupLabelKey, lang: "en") == enBots.paletteLabel)
+    #expect(try value(BotAvatarPalette.groupLabelKey, lang: "zh-Hans") == zhBots.paletteLabel)
+
+    var enPalettes: Set<String> = []
+    var zhPalettes: Set<String> = []
+    for palette in BotAvatarPalette.allCases {
+      let en = try value(palette.labelKey, lang: "en")
+      let zh = try value(palette.labelKey, lang: "zh-Hans")
+      #expect(en == enBots.palettes[palette.rawValue])
+      #expect(zh == zhBots.palettes[palette.rawValue])
+      #expect(en != palette.rawValue)
+      #expect(zh != palette.rawValue)
+      enPalettes.insert(en)
+      zhPalettes.insert(zh)
+    }
+    #expect(enPalettes.count == BotAvatarPalette.allCases.count)
+    #expect(zhPalettes.count == BotAvatarPalette.allCases.count)
+
+    #expect(try value(BotAvatarSet.groupLabelKey, lang: "en") == enYuyu.set)
+    #expect(try value(BotAvatarSet.groupLabelKey, lang: "zh-Hans") == zhYuyu.set)
+    for set in BotAvatarSet.allCases {
+      #expect(try value(set.labelKey, lang: "en") == enYuyu.sets[set.rawValue])
+      #expect(try value(set.labelKey, lang: "zh-Hans") == zhYuyu.sets[set.rawValue])
+    }
+
+    #expect(try value(BotAvatarOutfit.groupLabelKey, lang: "en") == enYuyu.outfit)
+    #expect(try value(BotAvatarOutfit.groupLabelKey, lang: "zh-Hans") == zhYuyu.outfit)
+    for outfit in BotAvatarOutfit.allCases {
+      #expect(try value(outfit.labelKey, lang: "en") == enYuyu.outfits[outfit.rawValue])
+      #expect(try value(outfit.labelKey, lang: "zh-Hans") == zhYuyu.outfits[outfit.rawValue])
+    }
+
+    for preset in BotAvatarPreset.allPresets {
+      #expect(try !value(preset.labelKey(in: .geo), lang: "en").isEmpty)
+      #expect(try !value(preset.labelKey(in: .geo), lang: "zh-Hans").isEmpty)
+      #expect(try value(preset.labelKey(in: .blob), lang: "en") == enYuyu.plush[preset.rawValue])
+      #expect(try value(preset.labelKey(in: .blob), lang: "zh-Hans") == zhYuyu.plush[preset.rawValue])
+    }
+  }
+
+  @Test func stringCatalogDecodesEntriesWithVariationsOrWithoutLocalizations() throws {
+    let json = #"""
+      {
+        "sourceLanguage": "en",
+        "strings": {
+          "bot.avatar.palettes.fox": {
+            "extractionState": "manual",
+            "localizations": {
+              "en": { "stringUnit": { "state": "translated", "value": "Tangerine" } },
+              "zh-Hans": { "stringUnit": { "state": "translated", "value": "柑橘橙" } }
+            }
+          },
+          "untranslated.key": {
+            "extractionState": "manual"
+          },
+          "plural.chats": {
+            "extractionState": "manual",
+            "localizations": {
+              "en": {
+                "variations": {
+                  "plural": {
+                    "one": { "stringUnit": { "state": "translated", "value": "%lld chat" } },
+                    "other": { "stringUnit": { "state": "translated", "value": "%lld chats" } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "version": "1.0"
+      }
+      """#
+    let catalog = try JSONDecoder().decode(StringCatalog.self, from: Data(json.utf8))
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "en") == "Tangerine")
+    #expect(catalog.value(for: "bot.avatar.palettes.fox", lang: "zh-Hans") == "柑橘橙")
+    #expect(catalog.value(for: "untranslated.key", lang: "en") == nil)
+    #expect(catalog.value(for: "plural.chats", lang: "en") == nil)
+  }
+
   @Test func requestSourceBadgeFallsBackToChannelTitle() {
     let withShort = BotRequestSource(kind: .channel, channelTitle: "Custom Webhook", channelShortLabel: "API")
     #expect(withShort.badgeLabel == "API")

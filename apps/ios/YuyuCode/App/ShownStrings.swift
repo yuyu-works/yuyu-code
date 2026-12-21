@@ -5,27 +5,89 @@ import SwiftUI
 // of the same name across the app, which read the language the app started in.
 
 extension String {
-  nonisolated init(localized key: String.LocalizationValue) {
-    self.init(localized: key, bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  nonisolated init(
+    localized keyAndValue: String.LocalizationValue,
+    table: String? = nil,
+    comment: StaticString? = nil
+  ) {
+    self = ShownLanguage.localized(keyAndValue, table: table, bundle: .main, comment: comment)
+  }
+
+  nonisolated init(
+    localized key: StaticString,
+    defaultValue: String.LocalizationValue,
+    table: String? = nil,
+    comment: StaticString? = nil
+  ) {
+    self = ShownLanguage.localized(key, defaultValue: defaultValue, table: table, bundle: .main, comment: comment)
+  }
+
+  nonisolated init(
+    localized keyAndValue: String.LocalizationValue,
+    options: String.LocalizationOptions,
+    table: String? = nil,
+    comment: StaticString? = nil
+  ) {
+    self = ShownLanguage.localized(keyAndValue, options: options, table: table, bundle: .main, comment: comment)
+  }
+
+  nonisolated init(
+    localized key: StaticString,
+    defaultValue: String.LocalizationValue,
+    options: String.LocalizationOptions,
+    table: String? = nil,
+    comment: StaticString? = nil
+  ) {
+    self = ShownLanguage.localized(
+      key, defaultValue: defaultValue, options: options, table: table, bundle: .main, comment: comment)
+  }
+
+  /// Safety net for callers passing a `LocalizedStringResource` directly to `String(localized:)`.
+  @_disfavoredOverload
+  nonisolated init(localized resource: LocalizedStringResource) {
+    self.init(localized: resource.shown, options: String.LocalizationOptions())
   }
 
   /// A resource made before the language changed, worded in the shown one.
   nonisolated init(shown resource: LocalizedStringResource) {
-    self.init(localized: resource.shown)
+    self.init(localized: resource.shown, options: String.LocalizationOptions())
   }
 }
 
 extension AttributedString {
-  nonisolated init(localized key: String.LocalizationValue) {
-    self.init(localized: key, bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+  nonisolated init(
+    localized key: String.LocalizationValue,
+    options: AttributedString.FormattingOptions = [],
+    table: String? = nil,
+    comment: StaticString? = nil
+  ) {
+    self.init(
+      localized: key, options: options, table: table,
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale, comment: comment)
+  }
+
+  nonisolated init(
+    localized key: StaticString,
+    defaultValue: String.LocalizationValue,
+    options: AttributedString.FormattingOptions = [],
+    table: String? = nil,
+    comment: StaticString? = nil
+  ) {
+    self.init(
+      localized: key, defaultValue: defaultValue, options: options, table: table,
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale, comment: comment)
+  }
+
+  /// Safety net for callers passing a `LocalizedStringResource` directly to `AttributedString(localized:)`.
+  @_disfavoredOverload
+  nonisolated init(localized resource: LocalizedStringResource) {
+    self.init(localized: resource.shown, options: AttributedString.LocalizationOptions())
   }
 }
 
 extension LocalizedStringResource {
   nonisolated var shown: LocalizedStringResource {
-    var resource = self
-    resource.locale = ShownLanguage.locale
-    return resource
+    ShownLanguage.shown(self)
   }
 }
 

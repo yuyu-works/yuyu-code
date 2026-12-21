@@ -118,6 +118,27 @@
       "idle_timeout": "后台挂起超过 5 分钟无操作，已自动断开连接。"
     },
     "errorTitle": "无法打开远程桌面",
+    "errors": {
+      "connect_timeout": "连接超时。",
+      "ice_failed": "无法建立 P2P 直连。",
+      "host_unsupported": "此电脑不支持远程桌面。",
+      "plugin_not_installed": "请先在该电脑安装远程桌面插件。",
+      "host_disabled": "该电脑已关闭远程桌面，请先在本机开启。",
+      "permissions_missing": "该电脑尚未授予屏幕录制与辅助功能权限。",
+      "control_permission_missing": "远程桌面插件缺少桌面控制权限。",
+      "window_viewer_busy": "当前有窗口查看器正在占用控制权。",
+      "too_many_requests": "当前远程桌面请求过多，请稍后重试。",
+      "bot_forbidden": "外部 Bot 会话无法访问远程桌面。",
+      "viewer_not_active": "当前远程桌面会话已失效。",
+      "viewer_not_owned": "你只能控制自己的远程桌面会话。",
+      "helper_not_running": "远程桌面辅助进程未运行。",
+      "helper_start_timeout": "远程桌面辅助进程启动超时。",
+      "helper_stream_timeout": "等待远程桌面辅助进程连接超时。",
+      "helper_rpc_timeout": "等待远程桌面辅助进程响应超时。",
+      "helper_stream_refused": "远程桌面辅助进程拒绝了画面流连接。",
+      "host_offline": "目标电脑当前离线或无法连接。",
+      "failed": "无法连接远程桌面。"
+    },
     "canvasLabel": "{{host}} 的远程桌面画面"
   },
   "hub": {

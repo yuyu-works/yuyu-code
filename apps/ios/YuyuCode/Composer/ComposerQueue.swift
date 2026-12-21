@@ -254,6 +254,8 @@ struct ComposerQueue: View {
           let showActions = isSingle || isFocused
           let showFoldedCount = !isSingle && !effectiveOpen && index == 0
 
+          let isPendingConfirmation = item.isOptimisticPending
+
           QueueStackCard(
             number: index + 1,
             item: item,
@@ -264,8 +266,10 @@ struct ComposerQueue: View {
             isFocused: isFocused,
             showActions: showActions,
             showFoldedCount: showFoldedCount,
-            canSendNow: running && item.isSendable,
+            canSendNow: running && (item.isSendable || (isPendingConfirmation && !item.content.isEmpty)),
+            isPendingConfirmation: isPendingConfirmation,
             sendingNow: model.isSendingQueuedNow,
+            editingQueued: model.isEditingQueued || model.rewinding || model.puttingBack,
             onTap: {
               if !effectiveOpen && !isSingle {
                 expandStack()
@@ -408,7 +412,9 @@ private struct QueueStackCard: View {
   let showActions: Bool
   let showFoldedCount: Bool
   let canSendNow: Bool
+  let isPendingConfirmation: Bool
   let sendingNow: Bool
+  let editingQueued: Bool
   let onTap: () -> Void
   let sendNow: () -> Void
   let edit: () -> Void
@@ -517,10 +523,10 @@ private struct QueueStackCard: View {
       } else if showActions {
         HStack(spacing: 2) {
           if canSendNow {
-            action(.send, label: "Send now", primary: true, disabled: sendingNow, run: sendNow)
+            action(.send, label: "Send now", primary: true, disabled: sendingNow || isPendingConfirmation, run: sendNow)
           }
-          action(.edit, label: "Edit", run: edit)
-          action(.close, label: "Remove") { Task { await remove() } }
+          action(.edit, label: "Edit", disabled: editingQueued || isPendingConfirmation, run: edit)
+          action(.close, label: "Remove", disabled: isPendingConfirmation) { Task { await remove() } }
         }
       }
     }
@@ -546,13 +552,13 @@ private struct QueueStackCard: View {
     .simultaneousGesture(
       DragGesture(minimumDistance: 16)
         .onChanged { drag in
-          guard showActions || !showFoldedCount else { return }
+          guard !isPendingConfirmation, showActions || !showFoldedCount else { return }
           if abs(drag.translation.width) > abs(drag.translation.height) * 1.3 {
             dragX = min(0, drag.translation.width)
           }
         }
         .onEnded { drag in
-          guard showActions || !showFoldedCount else { return }
+          guard !isPendingConfirmation, showActions || !showFoldedCount else { return }
           let isHorizontal = abs(drag.translation.width) > abs(drag.translation.height) * 1.3
           if isHorizontal && drag.translation.width < -90 {
             withAnimation(.easeOut(duration: 0.18)) { dragX = -400 }
@@ -568,7 +574,10 @@ private struct QueueStackCard: View {
     )
     .accessibilityElement(children: showFoldedCount ? .combine : .contain)
     .accessibilityHint(showFoldedCount ? Text("Expands the queued messages") : Text(verbatim: ""))
-    .accessibilityAction(named: "Remove") { Task { await remove() } }
+    .accessibilityAction(named: "Remove") {
+      guard !isPendingConfirmation else { return }
+      Task { await remove() }
+    }
   }
 
   private func action(

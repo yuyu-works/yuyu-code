@@ -1426,7 +1426,7 @@ export function parseGenUiEntry(raw: WireObject): GenUiEntry | undefined {
 
   return {
     id,
-    title: title.length > 0 ? title : 'Interactive card',
+    title,
     mode,
     interaction,
     status,

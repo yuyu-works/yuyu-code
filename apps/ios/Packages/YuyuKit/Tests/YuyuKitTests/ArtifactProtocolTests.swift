@@ -318,3 +318,98 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(camera.x >= 59)
   }
 }
+
+@Suite struct ArtifactExportRouting {
+  @Test func resolvesRouteForEveryKindAndFormat() {
+    let expected: [ArtifactKind: [ArtifactExportFormat: ArtifactExportRoute]] = [
+      .web: [.pdf: .localWebViewPdf],
+      .canvas: [.pdf: .localWebViewPdf],
+      .document: [.word: .hostExport, .markdown: .hostExport, .pdf: .hostPrintPdf],
+      .slides: [.powerPoint: .hostExport, .pdf: .hostPrintPdf],
+      .sheet: [.excel: .hostExport, .csv: .hostExport, .pdf: .hostPrintPdf],
+    ]
+    for kind in ArtifactKind.allCases {
+      for format in ArtifactExportFormat.allCases {
+        #expect(
+          kind.exportRoute(for: format) == expected[kind]?[format],
+          "Unexpected route for \(kind.rawValue) -> \(format.rawValue)")
+      }
+    }
+  }
+
+  @Test func routesTypedPdfExportsToPrintPdfAndNeverHostExport() async throws {
+    let pdfBytes = Data("%PDF-1.7\nsheet-pdf".utf8)
+    let cases: [(ArtifactKind, String, Int, String, JSONValue)] = [
+      (.sheet, "art_sheet", 4, "Q4 Budget", .string(pdfBytes.base64EncodedString())),
+      (.document, "art_doc", 2, "Design Spec", .string(pdfBytes.base64EncodedString())),
+      (.slides, "art_slides", 7, "Launch Deck", .bytes(pdfBytes)),
+    ]
+    for (kind, id, version, title, response) in cases {
+      let channel = CallRecorder(
+        ["artifacts.printPdf": response],
+        errors: [
+          "artifacts.export": HostRequestError(
+            code: "invalid_params", message: "A \(kind.rawValue) does not export to pdf on the host")
+        ])
+      let client = HostClient(channel: channel)
+      let exported = try await client.exportTypedArtifact(
+        id, version: version, kind: kind, format: .pdf, title: title)
+      #expect(exported == ArtifactExportedFile(title: title, data: pdfBytes, fileExtension: "pdf"))
+      #expect(channel.requests.map(\.method) == ["artifacts.printPdf"])
+      #expect(channel.last?.params == ["id": .string(id), "version": .int(version)])
+    }
+  }
+
+  @Test func routesNonPdfTypedConversionsToHostExport() async throws {
+    let cases: [(ArtifactKind, ArtifactExportFormat, String, String, String, Data)] = [
+      (.sheet, .excel, "art_sheet", "Q4 Budget", "workbook.xlsx", Data("xlsx-bytes".utf8)),
+      (.sheet, .csv, "art_sheet", "Q4 Budget", "workbook.csv", Data("a,b\n1,2\n".utf8)),
+      (.document, .word, "art_doc", "Spec", "document.docx", Data("docx-bytes".utf8)),
+      (.document, .markdown, "art_doc", "Spec", "document.md", Data("# Spec\n".utf8)),
+      (.slides, .powerPoint, "art_slides", "Deck", "slides.pptx", Data("pptx-bytes".utf8)),
+    ]
+    for (kind, format, id, title, filePath, bytes) in cases {
+      var files: [JSONValue] = []
+      if format == .markdown {
+        // Put an image first to verify primary ".md" selection.
+        files.append(["path": "images/diagram.png", "bytes": .bytes(Data("png".utf8))])
+      }
+      files.append(["path": .string(filePath), "bytes": .string(bytes.base64EncodedString())])
+      let hostTitle: JSONValue = format == .csv ? .string("   ") : .string(title)
+      let channel = CallRecorder(
+        ["artifacts.export": ["title": hostTitle, "files": .array(files)]],
+        errors: ["artifacts.printPdf": HostRequestError(code: "unavailable", message: "Should not print")])
+      let client = HostClient(channel: channel)
+      let exported = try await client.exportTypedArtifact(
+        id, version: 3, kind: kind, format: format, title: title)
+      #expect(exported == ArtifactExportedFile(title: title, data: bytes, fileExtension: format.fileExtension))
+      #expect(channel.requests.map(\.method) == ["artifacts.export"])
+      #expect(
+        channel.last?.params == ["id": .string(id), "version": 3, "format": .string(format.rawValue)])
+    }
+  }
+
+  @Test func rejectsWebCanvasAndMismatchedHostExportsWithoutCallingHost() async {
+    let invalidPairs: [(ArtifactKind, ArtifactExportFormat)] = [
+      (.web, .pdf),
+      (.canvas, .pdf),
+      (.web, .excel),
+      (.sheet, .word),
+      (.document, .csv),
+      (.slides, .markdown),
+    ]
+    for (kind, format) in invalidPairs {
+      let channel = CallRecorder()
+      let client = HostClient(channel: channel)
+      do {
+        _ = try await client.exportTypedArtifact("art_1", version: 1, kind: kind, format: format, title: "Test")
+        Issue.record("Expected invalid_params for \(kind.rawValue) -> \(format.rawValue)")
+      } catch let error as HostRequestError {
+        #expect(error.code == "invalid_params")
+      } catch {
+        Issue.record("Unexpected error: \(error)")
+      }
+      #expect(channel.requests.isEmpty)
+    }
+  }
+}

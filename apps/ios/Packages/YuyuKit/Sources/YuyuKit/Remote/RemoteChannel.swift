@@ -118,6 +118,9 @@ public actor RemoteChannel: HostChannel {
 
   public struct Timing: Sendable {
     var attach: Duration = .seconds(15)
+    /// Opening can load imported history from an agent. Refreshing an existing watch only reads state.
+    var sessionOpen: Duration = .seconds(120)
+    var sessionSnapshot: Duration = .seconds(60)
     /// How long one round may take, from trying the addresses to the host's welcome. While
     /// pairing it covers only the handshake, since the host's owner may take a while to answer.
     public var attempt: Duration = .seconds(10)
@@ -372,6 +375,9 @@ public actor RemoteChannel: HostChannel {
   private var keptTimer: Task<Void, Never>?
   /// A round is under way; its welcome says whether a kept session went on.
   private var attempting = false
+  /// True when `reconnect()` cancelled an in-flight dial attempt so the loop redials immediately
+  /// without sleeping or accepting a stale resumed session.
+  private var forceRedial = false
   /// 当前尚未进入配对确认阶段的拨号任务；切网时若无活跃连接可立刻取消旧网拨号并重拨。
   private var activeAttempt: Task<Attempt, any Error>?
   /// 是否处于仅蜂窝网络（无 Wi-Fi/有线且无 VPN）；开启时跳过局域网私有 IPv4 与 ULA IPv6 直连地址。
@@ -446,6 +452,8 @@ public actor RemoteChannel: HostChannel {
   private var reclaimed: ResumeRequest?
   /// While the standby takes the session over after its path failed; requests wait for it.
   private var promoting = false
+  /// The standby/aside connection currently being promoted, so `reconnect()` or `stop()` can abort it.
+  private var promotingAside: AsideConnection?
   /// Each path's round trips and failures, which moving to the fastest goes by.
   private var times = PathTimes()
   /// 慢 ping 路径比较冷却调度器（防止抖动网络反复重握手，主动事件零等待）。
@@ -543,6 +551,23 @@ public actor RemoteChannel: HostChannel {
     return stream
   }
 
+  /// An open and its watch must both settle for the batch to return, even on a responsive link.
+  private func sessionLimit(_ method: String) -> Duration? {
+    switch method {
+    case "sessions.open": timing.sessionOpen
+    case "sessions.watch", "sessions.unwatch", "sessions.snapshot", "sessions.show": timing.sessionSnapshot
+    default: nil
+    }
+  }
+
+  private func sessionDeadline(_ method: String, id: Int) -> Task<Void, Never>? {
+    guard let limit = sessionLimit(method) else { return nil }
+    return Task {
+      guard (try? await Task.sleep(for: limit)) != nil else { return }
+      finish(id, .failure(HostRequestError(code: "timeout", message: "The session request timed out.")))
+    }
+  }
+
   public func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     guard !stopped, !ended, state == .connecting || state == .reconnecting || session != nil || quiet || promoting
     else {
@@ -550,7 +575,7 @@ public actor RemoteChannel: HostChannel {
     }
     let id = nextCall
     nextCall += 1
-    var deadline: Task<Void, Never>?
+    var deadline = sessionDeadline(method, id: id)
     if method == "pairing.rollback" {
       guard discardingPairing, canRollBack else { throw CancellationError() }
     }
@@ -601,7 +626,9 @@ public actor RemoteChannel: HostChannel {
   private func held(_ id: Int, _ call: (method: String, params: JSONValue), batch: Int, of count: Int) async throws
     -> JSONValue
   {
-    try await withTaskCancellationHandler {
+    let deadline = sessionDeadline(call.method, id: id)
+    defer { deadline?.cancel() }
+    return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(method: call.method, params: call.params, pending: pending)
         holding[batch, default: 0] += 1
@@ -842,6 +869,38 @@ public actor RemoteChannel: HostChannel {
     wake()
   }
 
+  /// Recovers an unreachable host immediately: when no active session is held, behaves like
+  /// `retry()`; when a live or half-open transport session (or quiet/promoting handoff) is still
+  /// held, tears it down along with its resumable device session so the run loop dials a fresh
+  /// non-resumed connection at once (transitioning `.reconnecting` -> `.connected`).
+  public func reconnect() {
+    guard !stopped, !ended else { return }
+    failures = 0
+    if session != nil || moved != nil || quiet || promoting || state == .connected {
+      if session != nil { lastOnline = .now }
+      forceRedial = attempting
+      endQuiet(showing: false)
+      compareTimer?.cancel()
+      compareTimer = nil
+      compareAt = nil
+      clearFailbackTimer()
+      moved?.session.transport.close()
+      moved = nil
+      promotingAside?.close()
+      promotingAside = nil
+      closeAsides()
+      closeP2pConnections()
+      endSession()
+      closeConnection()
+      endMoving()
+      activeAttempt?.cancel()
+      setState(.reconnecting)
+      wake()
+      return
+    }
+    wake()
+  }
+
   /// The device signed in, out or to another account: any active or standby official Kettu relay
   /// connection ends immediately on sign-out or account switch while direct and owner-hosted relay
   /// connections remain undisturbed; hosts of another account wait and hosts this account may reach
@@ -916,6 +975,8 @@ public actor RemoteChannel: HostChannel {
     clearFailbackTimer()
     moved?.session.transport.close()
     moved = nil
+    promotingAside?.close()
+    promotingAside = nil
     closeAsides()
     closeP2pConnections()
     reconnectingTimer?.cancel()
@@ -993,6 +1054,18 @@ public actor RemoteChannel: HostChannel {
         attempting = true
         result = await attempt(resume: resume)
         attempting = false
+        if forceRedial {
+          forceRedial = false
+          switch result {
+          case .welcomed(let session, let welcome) where resume != nil && welcome.resumed != nil:
+            session.transport.close()
+            continue
+          case .welcomed:
+            break
+          default:
+            continue
+          }
+        }
       }
       if pairing != nil, !stopped, let failure = pairingFailure(result) { return failPairing(failure) }
       switch result {
@@ -1105,9 +1178,11 @@ public actor RemoteChannel: HostChannel {
           lastOnline = .now
           closeConnection()
           promoting = true
+          promotingAside = kept
           Logger.remote.info("The connection went; the standby takes the session over")
           let move = await promote(kept)
           promoting = false
+          promotingAside = nil
           if stopped { return }
           if let move {
             moved = move
@@ -2556,7 +2631,7 @@ public actor RemoteChannel: HostChannel {
           continuation.yield(.host(host))
         }
       case "resync":
-        continuation.yield(.resync)
+        continuation.yield(.resync(sessionId: value["sessionId"]?.stringValue, seq: value["seq"]?.intValue))
       case "relay.regions":
         if let regions = relay?.regions, session?.features.contains(RelayRegions.channelFeature) == true {
           let hostId = host.id
@@ -3194,7 +3269,9 @@ public actor RemoteChannel: HostChannel {
   /// answered as before, since the host does it either way.
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
-    if call.method == "account.attach" || (!call.uploads.isEmpty && !call.posted) || !call.waiting.isEmpty {
+    if call.method == "account.attach" || sessionLimit(call.method) != nil
+      || (!call.uploads.isEmpty && !call.posted) || !call.waiting.isEmpty
+    {
       return finish(id, .failure(CancellationError()))
     }
     calls[id]?.cancelled = true
@@ -3204,7 +3281,8 @@ public actor RemoteChannel: HostChannel {
   /// in, and its uploads when its request never went out.
   private func finish(_ id: Int, _ result: Result<JSONValue, any Error>, gaveUp: UInt32? = nil) {
     guard let call = calls.removeValue(forKey: id) else { return }
-    if call.method == "account.attach", let wire = call.wire { inFlight[wire] = nil }
+    if let wire = call.wire, inFlight[wire] == id { inFlight[wire] = nil }
+    if call.connection == nil { queued.removeAll { $0 == id } }
     for stream in call.waiting {
       downloads[stream] = nil
       sendJSON(Self.cancelling(stream))
@@ -3310,8 +3388,10 @@ public actor RemoteChannel: HostChannel {
     releaseRDViewers(notify: false)
     if closingTransport { session?.transport.close() }
     session = nil
+    connection += 1
     pingSentAt = nil
     reclaiming = false
+    reclaimed = nil
     keepalive?.cancel()
     keepalive = nil
     aliveDue = nil

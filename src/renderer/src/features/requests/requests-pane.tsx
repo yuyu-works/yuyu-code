@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next'
 import { CodeBlock } from 'streamdown'
 import {
   cacheHitShare,
-  foldedBytes,
   inputTotal,
   type LastRequest,
   type ModelRequest,
@@ -62,6 +61,7 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
+import { formatRawJson } from './raw-json'
 import { useModelRequests, useRequestRaw } from './use-model-requests'
 import './requests-pane.css'
 
@@ -1009,18 +1009,6 @@ function PartLine({ part }: { part: RequestPart }) {
   )
 }
 
-/** The records as JSON, folded strings written as how much they hold. */
-function rawText(records: unknown[], folded: (n: number) => string): string {
-  return JSON.stringify(
-    records,
-    (_key, value: unknown) => {
-      const n = foldedBytes(value)
-      return n === null ? value : folded(n)
-    },
-    2,
-  )
-}
-
 function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
   const { t } = useTranslation('requests')
   const { t: ts } = useTranslation('session')
@@ -1029,7 +1017,7 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
   const [copied, setCopied] = useState(false)
   if (error) return <p className="kr-error">{error}</p>
   if (!value) return <Skeleton className="kr-skel-raw" />
-  const code = rawText(value.records, (n) => `… ${bytes(n)} folded`)
+  const code = formatRawJson(value.records, t)
   const { shown, hidden } = foldLines(code, linesFolded)
   const copy = () => {
     full()

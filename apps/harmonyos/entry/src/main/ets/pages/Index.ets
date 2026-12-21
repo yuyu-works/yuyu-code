@@ -14,6 +14,7 @@ import {
   planExternalSession,
   resolveAdaptiveLayout,
   resolvedColorModeIsDark,
+  yuyuShownName,
 } from '@yuyu/kit';
 import type {
   AdaptiveLayoutMetrics,
@@ -66,6 +67,7 @@ import {
 } from '../state/DemoHostResponder';
 import { AppStore, resolveLanguage } from '../state/AppStore';
 import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppStore';
+import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { resolveNotificationPermission } from '../state/NotificationActions';
@@ -305,7 +307,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
-  @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
+  @StorageLink(SYSTEM_LANGUAGE_KEY) @Watch('syncSystemLanguage') systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
   @StorageLink(THEME_PINNED_MODE_KEY) @Watch('syncStatusBar') themePinnedMode: string = '';
   @StorageLink(TOP_INSET_KEY) topInset: number = 0;
@@ -1288,6 +1290,10 @@ struct Index {
     return 90 + this.bottomInset;
   }
 
+  private accountId(): string {
+    return this.account.status === 'signedIn' ? (this.account.reading?.account.id ?? '') : '';
+  }
+
   private accountInitial(): string {
     const profile = this.account.reading?.account;
     return (profile?.name || profile?.email || '').trim().slice(0, 1).toUpperCase();
@@ -1309,6 +1315,7 @@ struct Index {
     themeStore.attachUIContext(this.getUIContext());
     themeStore.initialize();
     this.store.deviceCache = deviceCache() ?? null;
+    this.store.attachBotAvatarImages(botAvatarImageStore);
     this.store.onHostConnected = (hostId: string): void => {
       void themeStore.refresh(this.store, hostId);
     };
@@ -1399,6 +1406,10 @@ struct Index {
 
   syncHostAccount(): void {
     this.store.accountChanged();
+  }
+
+  syncSystemLanguage(): void {
+    this.store.onSystemLanguageChanged();
   }
 
   onSecurityChange(): void {
@@ -2916,6 +2927,7 @@ struct Index {
 
       if (this.splashActive) {
         LaunchSplash({
+          wordmark: yuyuShownName(this.strings().language === 'zh-CN'),
           tagline: this.strings().welcomeTagline,
           dark: this.isDark(),
           landsInSnow: this.store.showsOnboarding,
@@ -3061,6 +3073,7 @@ struct Index {
           store: this.store,
           currentTab: 0,
           scrolled: this.tabScrolled,
+          accountId: this.accountId(),
           accountInitial: this.accountInitial(),
           accountAvatarUrl: this.accountAvatarUrl(),
           overviewCount: this.store.globalNeedItems().length,
@@ -3262,6 +3275,7 @@ struct Index {
         store: this.store,
         currentTab: 0,
         scrolled: this.tabScrolled,
+        accountId: this.accountId(),
         accountInitial: this.accountInitial(),
         accountAvatarUrl: this.accountAvatarUrl(),
         overviewCount: this.store.globalNeedItems().length,
@@ -3745,6 +3759,7 @@ struct Index {
           store: this.store,
           currentTab: this.currentTab,
           scrolled: this.tabScrolled,
+          accountId: this.accountId(),
           accountInitial: this.accountInitial(),
           accountAvatarUrl: this.accountAvatarUrl(),
           overviewCount: this.store.globalNeedItems().length,

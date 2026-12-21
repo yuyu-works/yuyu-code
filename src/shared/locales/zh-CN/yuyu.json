@@ -1,4 +1,6 @@
 {
+  "routineAccessRevoked": "完全访问权限已撤销，本轮运行已停止。",
+  "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
@@ -56,6 +58,13 @@
     "server": {
       "title": "{{provider}} 出错了",
       "next": "多半是暂时的，过一会儿点「重试」，或者换一个型号。"
+    },
+    "inbox": {
+      "errorLabel": "错误",
+      "exitCodeLabel": "退出码",
+      "branchLabel": "分支",
+      "retryTitle": "重试本轮",
+      "retrySummary": "让智能体重新尝试中断的工作。"
     },
     "openSettings": "服务商设置"
   },
@@ -366,7 +375,13 @@
   },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
-    "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。"
+    "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
+    "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+  },
+  "harnesses": {
+    "about": {
+      "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+    }
   },
   "onboarding": {
     "findTitle": "查找你的智能体",
@@ -412,5 +427,168 @@
       "bat": "小幽灵",
       "lamb": "软方枕"
     }
+  },
+  "p2p": {
+    "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
+  },
+  "remoteDesktop": {
+    "frameTimeout": "未能及时收到画面，请重试。"
+  },
+  "threadNotice": {
+    "untitledSession": "未命名会话",
+    "historyUnavailable": {
+      "title": "更早的历史记录不可用",
+      "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
+    },
+    "signInNeeded": "{{agent}} 需要你登录",
+    "signedIn": {
+      "title": "已登录 {{agent}}",
+      "description": "会话已继续。"
+    },
+    "closedBeforeSent": {
+      "title": "会话在消息发出前已关闭",
+      "description": "消息会留在队列中，点击「继续」后才会发出。"
+    },
+    "outOfCredit": {
+      "title": "{{model}} 余额不足",
+      "titleNoModel": "{{agent}} 的模型 API 余额不足"
+    },
+    "contextOverflow": {
+      "title": "上下文窗口已满",
+      "description": "此会话已达到上下文上限，无法继续推进。请运行 /compact 压缩上下文、切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionNoCompact": "此会话已达到上下文上限，且 {{agent}} 无法自动压缩。请切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionCompactFailed": "此会话已达到上下文上限，自动压缩后仍无足够空间。请切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionWithDetail": "{{guidance}}\n{{detail}}",
+      "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
+    },
+    "protocolConversionFailed": "协议转换失败",
+    "protocolBridgeDownloadFailed": "协议转换组件下载失败",
+    "protocolBridgeUpstreamFailed": "模型服务商返回错误",
+    "protocolBridgeReason": {
+      "network": "无法连接下载服务器。请检查网络或代理后重试。",
+      "integrity": "下载的文件与签名校验值不一致，未安装。",
+      "untrusted": "下载内容的签名校验未通过，未安装。",
+      "not_found": "此版本的鱼鱼 Code 没有适用于这台电脑的协议转换组件。",
+      "invalid": "协议转换组件不支持这台电脑。",
+      "io": "无法保存协议转换组件。请检查磁盘空间后重试。",
+      "unknown": "下载时出错，请稍后重试。"
+    },
+    "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
+    "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
+    "protocolBridgeUpstreamFallback": "模型服务商拒绝了该请求。",
+    "pendingModelSwitchFailed": {
+      "title": "未能切换到预约的模型",
+      "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
+    },
+    "archivedByAgent": "{{agent}} 已归档此会话",
+    "notArchivedByAgent": {
+      "title": "{{agent}} 没有归档此会话",
+      "description": "它要求这一轮结束后归档，但这一轮留下了仍在运行的工作：{{work}}。",
+      "disabledDescription": "它要求这一轮结束后归档，但你已关闭「允许智能体归档会话」，已为你保留在侧栏。"
+    },
+    "scheduledJobs_other": "{{count}} 个定时唤醒",
+    "backgroundWork": "后台任务",
+    "listSeparator": "、",
+    "reportsPaused": {
+      "title": "子会话的回报已暂停",
+      "description": "自你上一条消息以来，回报已唤醒这个会话 {{count}} 次。发一条消息即可恢复。"
+    },
+    "botReportsPaused": {
+      "title": "自动工作回报已暂停",
+      "description": "自你上一条消息以来，工作回报已连续自动唤醒这个 Bot {{count}} 次。发一条消息即可恢复自动回报。"
+    },
+    "diskFull": {
+      "title": "磁盘已满，鱼鱼 Code 无法保存这个会话",
+      "description": "请在这台电脑上腾出空间。在此之前对话保留在内存中，有空间后鱼鱼 Code 会自动保存。"
+    },
+    "stopped": {
+      "title": "{{agent}} 在本轮对话完成前退出了",
+      "diskFull": "磁盘空间不足。请在这台电脑上腾出空间后再继续。",
+      "diskFullWithDetail": "磁盘空间不足。请在这台电脑上腾出空间后再继续。\n{{detail}}",
+      "code": "进程已退出，退出码 {{code}}。",
+      "codeWithDetail": "进程已退出，退出码 {{code}}：{{detail}}",
+      "signal": "进程被 {{signal}} 信号终止。",
+      "signalWithDetail": "进程被 {{signal}} 信号终止：{{detail}}",
+      "closed": "连接意外中断。",
+      "closedWithDetail": "连接意外中断：{{detail}}"
+    },
+    "cancelUnconfirmed": {
+      "title": "{{agent}} 没有确认取消",
+      "description": "鱼鱼 Code 已在 {{seconds}} 秒后结束本轮对话，智能体可能仍在后台完成工作。"
+    },
+    "botReportStalled": {
+      "title": "{{agent}} 未响应工作汇报",
+      "description": "唤醒 Bot 并自动重试一次后仍未收到任何输出或工具活动。可点击重试或发送消息继续。"
+    },
+    "forkCarried": {
+      "title": "已从历史消息点另开会话（上下文延续）",
+      "description": "当前 Antigravity CLI 仅原生支持从会话末尾分叉。此分支保留了截至该回复的对话，并在你发送下一条消息时携上述上下文开启新会话。"
+    },
+    "lostValues": {
+      "fork": {
+        "title": "这个副本没能沿用全部设置",
+        "missing": "这个副本没有 {{option}} 选项，无法使用 {{wanted}}。",
+        "cannotTurnOn": "这个副本没有 {{option}} 选项，无法开启。"
+      },
+      "session": {
+        "title": "这个会话没能保留全部设置",
+        "missing": "这个会话没有 {{option}} 选项，无法使用 {{wanted}}。",
+        "cannotTurnOn": "这个会话没有 {{option}} 选项，无法开启。"
+      },
+      "start": {
+        "title": "这个会话没能按你的全部设置启动",
+        "missing": "这个会话没有 {{option}} 选项，无法使用 {{wanted}}。",
+        "cannotTurnOn": "这个会话没有 {{option}} 选项，无法开启。"
+      },
+      "differs": "{{option}} 为 {{actual}}，而不是 {{wanted}}。",
+      "isOff": "{{option}} 已关闭，而不是开启。",
+      "isOn": "{{option}} 已开启，而不是关闭。",
+      "next": "可以在输入框中修改。",
+      "held": "你的消息没有发送，会留在队列中，点击「继续」后才会发出。"
+    },
+    "computerStopped": {
+      "title": "已停止使用电脑",
+      "description": "你发下一条消息后，智能体才能再用。"
+    },
+    "fullAccessNotCarried": {
+      "title": "没有带上完全访问",
+      "description": "这个会话在鱼鱼 Code 外面是完全访问。鱼鱼 Code 不以完全访问接上会话，这里改成了「{{mode}}」。"
+    },
+    "updateResumed": {
+      "title": "更新重启后已自动继续",
+      "description": "此会话因鱼鱼 Code 更新重启而被中断，重启后已自动继续执行。"
+    },
+    "updateResumeBlocked": {
+      "title": "更新重启后未能自动继续",
+      "archived": "此会话已归档，请取消归档后再手动继续。",
+      "projectArchived": "此会话所属的项目已归档，请恢复项目后再手动继续。",
+      "awaitingUser": "更新重启前该会话正在等待你的审批或回复，未自动继续。请确认后手动继续。",
+      "projectMissing": "项目目录 {{path}} 不存在，请恢复目录后再手动继续。",
+      "worktreeMissing": "此会话的 Worktree 目录 {{path}} 不存在或不可用，请检查后再手动继续。",
+      "agentDisabled": "{{agent}} 当前已禁用，请在设置中重新启用后再手动继续。",
+      "agentUnavailable": "{{agent}} 未安装或当前不可用，请重新安装或修复后再手动继续。",
+      "agentSignIn": "{{agent}} 需要先登录后才能继续此会话。",
+      "heldOutside": "此会话正在外部终端中打开，请在外部退出后再手动继续。",
+      "failed": "自动恢复失败：{{reason}}"
+    },
+    "continueColdCachePaused": {
+      "title": "已暂停自动继续（提示词缓存已过期）",
+      "description": "等待限额重置期间，当前会话的提示词缓存已过期且上下文较大（约 {{tokens}} tokens）。为避免冷缓存全量重写消耗大量额度，已暂停自动继续。你可以选择手动继续、压缩上下文或开启新会话。"
+    },
+    "antigravityFullAccess": {
+      "enterFailed": "没能切换到完全访问",
+      "leaveFailed": "没能退出完全访问"
+    },
+    "codexConfigWarning": "Codex 配置警告",
+    "codexRerouted": "Codex 从 {{from}} 换到了 {{to}}",
+    "modelRetryWithMax": "模型请求失败，正在重试（第 {{retry}} 次，共 {{max}} 次）",
+    "modelRetryAttempt": "模型请求失败，正在重试（第 {{attempt}} 次）",
+    "piExtensionError": "Pi 的一个扩展出错了",
+    "commandAdded": {
+      "title": "为 /{{command}} 加上了",
+      "skill": "技能 {{name}}",
+      "mcp": "MCP 服务器 {{name}}"
+    },
+    "roleStarted": "以角色 {{role}} 开始"
   }
 }

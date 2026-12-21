@@ -242,7 +242,7 @@ struct RequestCard: View {
                 Text(verbatim: file.name).font(Typography.mono(13, relativeTo: .footnote)).foregroundStyle(Palette.ink)
                   .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 6)
-                Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
                   .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
               }
             }
@@ -318,7 +318,10 @@ struct RequestCard: View {
           ? (e.targets.first.map { $0.alias.isEmpty ? $0.endpoint : $0.alias } ?? "")
           : String(localized: "\(e.targets.count) servers"))
       let levelLabel = SshSessionCopy.levelLabel(e.requestedLevel)
-      let note = e.hasProduction ? "\(levelLabel) · PROD" : levelLabel
+      let prodTag = String(
+        localized: "PROD", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+      let note = e.hasProduction ? "\(levelLabel) · \(prodTag)" : levelLabel
       RequestResource(icon: .server, name: summaryName, note: Text(verbatim: note))
       if !e.reason.isEmpty {
         RequestWhy(text: Text(verbatim: e.reason), lines: 2)
@@ -327,7 +330,7 @@ struct RequestCard: View {
       if e.isHighRisk || e.hasProduction {
         HStack(spacing: 6) {
           if e.isHighRisk { Pill("High risk", tone: .bad) }
-          if e.hasProduction { Pill(Text(verbatim: "PROD"), tone: .bad) }
+          if e.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
           if e.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
           Spacer(minLength: 0)
         }

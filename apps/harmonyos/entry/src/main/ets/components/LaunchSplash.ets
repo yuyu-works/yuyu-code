@@ -12,7 +12,7 @@
 //             Bezier touchdown into WelcomeView's snow stage or luminous upward ascent
 //   Layer 3 — Front procedural Canvas: soft foreground champagne silk scarf wrapping across
 //             the lower collar and cut-jewel 4-point diamond star motes
-//   Layer 4 — Editorial typography: per-glyph staggered Source Serif 4 "K e t t u" reveal,
+//   Layer 4 — Editorial typography: staggered localized wordmark,
 //             center-expanding amber hairline rule, and localized tagline
 
 import { AnimatorOptions, AnimatorResult, display } from '@kit.ArkUI';
@@ -30,6 +30,7 @@ import {
   evaluateSplashFrame,
   resolveSplashPalette,
   sampleRibbonPoint,
+  splashWordmarkPart,
 } from './LaunchSplashScene';
 
 const RIBBON_SEGMENTS: number = 36;
@@ -37,6 +38,7 @@ const ENSO_SEGMENTS: number = 52;
 
 @Component
 export struct LaunchSplash {
+  @Prop wordmark: string = '';
   @Prop tagline: string = '';
   @Prop dark: boolean = false;
   // Reactive @Prop so async restoreHosts() flipping showsOnboarding updates Act III cleanly.
@@ -651,10 +653,10 @@ export struct LaunchSplash {
           this.beginTimelineIfReady(false);
         });
 
-      // Layer 4: Editorial kinetic wordmark ("K e t t u"), golden hairline rule, and tagline.
+      // Layer 4: Localized wordmark, golden hairline rule, and tagline.
       Column() {
         Row({ space: 2.4 }) {
-          Text('K')
+          Text(splashWordmarkPart(this.wordmark, 0))
             .fontFamily(SERIF_FONT_FAMILY)
             .fontSize(36)
             .fontWeight(FontWeight.Medium)
@@ -662,7 +664,7 @@ export struct LaunchSplash {
             .opacity(this.frame.glyph0.opacity)
             .translate({ x: this.frame.glyph0.translateX, y: this.frame.glyph0.translateY })
             .scale({ x: this.frame.glyph0.scale, y: this.frame.glyph0.scale });
-          Text('e')
+          Text(splashWordmarkPart(this.wordmark, 1))
             .fontFamily(SERIF_FONT_FAMILY)
             .fontSize(36)
             .fontWeight(FontWeight.Medium)
@@ -670,7 +672,7 @@ export struct LaunchSplash {
             .opacity(this.frame.glyph1.opacity)
             .translate({ x: this.frame.glyph1.translateX, y: this.frame.glyph1.translateY })
             .scale({ x: this.frame.glyph1.scale, y: this.frame.glyph1.scale });
-          Text('t')
+          Text(splashWordmarkPart(this.wordmark, 2))
             .fontFamily(SERIF_FONT_FAMILY)
             .fontSize(36)
             .fontWeight(FontWeight.Medium)
@@ -678,7 +680,7 @@ export struct LaunchSplash {
             .opacity(this.frame.glyph2.opacity)
             .translate({ x: this.frame.glyph2.translateX, y: this.frame.glyph2.translateY })
             .scale({ x: this.frame.glyph2.scale, y: this.frame.glyph2.scale });
-          Text('t')
+          Text(splashWordmarkPart(this.wordmark, 3))
             .fontFamily(SERIF_FONT_FAMILY)
             .fontSize(36)
             .fontWeight(FontWeight.Medium)
@@ -686,7 +688,7 @@ export struct LaunchSplash {
             .opacity(this.frame.glyph3.opacity)
             .translate({ x: this.frame.glyph3.translateX, y: this.frame.glyph3.translateY })
             .scale({ x: this.frame.glyph3.scale, y: this.frame.glyph3.scale });
-          Text('u')
+          Text(splashWordmarkPart(this.wordmark, 4))
             .fontFamily(SERIF_FONT_FAMILY)
             .fontSize(36)
             .fontWeight(FontWeight.Medium)
@@ -695,7 +697,9 @@ export struct LaunchSplash {
             .translate({ x: this.frame.glyph4.translateX, y: this.frame.glyph4.translateY })
             .scale({ x: this.frame.glyph4.scale, y: this.frame.glyph4.scale });
         }
-        .justifyContent(FlexAlign.Center);
+        .justifyContent(FlexAlign.Center)
+        .accessibilityGroup(true)
+        .accessibilityText(this.wordmark);
 
         // Center-expanding warm amber hairline rule.
         Row()

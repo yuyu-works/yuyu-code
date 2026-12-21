@@ -824,4 +824,23 @@ class PairingAndDiscoveryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `PairingException variants carry stable error codes without hardcoded Chinese`() {
+        val cjkRegex = Regex("[\\u4e00-\\u9fff]")
+        val cases = listOf(
+            PairingException.Unreachable() to "unreachable",
+            PairingException.CodeNotValid() to "code_not_valid",
+            PairingException.Closing(ClosingReason.REJECTED) to "closing",
+            PairingException.Dropped() to "dropped",
+            PairingException.SignedOut() to "signed_out",
+            PairingException.Handoff(PairingException.Handoff.Problem.EXPIRED) to "handoff",
+            PairingException.WrongAccount() to "wrong_account",
+            PairingException.DeviceLimit(3, 3) to "device_limit",
+        )
+        for ((err, expectedCode) in cases) {
+            assertEquals(expectedCode, err.code)
+            assertFalse(cjkRegex.containsMatchIn(err.message.orEmpty()), "Chinese leaked in ${err.code}: ${err.message}")
+        }
+    }
 }

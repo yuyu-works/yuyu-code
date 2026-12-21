@@ -81,7 +81,7 @@ function setup() {
   const verify = async signed => f.lists.get(signed.payload) ?? null;
   f.verify = verify;
   const overrides = {
-    verifySignedRegionList: signed => f.verify(signed),
+    verifySignedRegionList: (signed, mainArg, keysArg, kindArg) => f.verify(signed, mainArg, keysArg, kindArg),
     verifyRdSponsors: signed => f.verifySponsors(signed),
     relayHostId: key => {
       const pending = f.identifyHost(key);
@@ -549,13 +549,10 @@ const methods = [
   assert.ok(method, `ConnectionSettings.${name} exists`);
   return method[0];
 });
-const relayComboStrings = (lang) => (lang === 'zh-CN' ? {
-  routeBadgeOfficialRegion: '官方 · %s',
-  routeBadgeCommunityRegion: '公益 · %s',
-} : {
-  routeBadgeOfficialRegion: 'Official · %s',
-  routeBadgeCommunityRegion: 'Community · %s',
-});
+const comboSource = readFileSync(new URL('../main/ets/theme/RelayComboStrings.ets', import.meta.url), 'utf8');
+const relayComboStrings = new Function(
+  stripTypeScriptTypes(comboSource.replace(/^export /gm, '')) + '\nreturn relayComboStrings;',
+)();
 const pageFactory = new Function(
   'RELAY_URL',
   'safeOfficialRegionName',
@@ -617,6 +614,79 @@ function pageLogic(regionStore = setup().store) {
   view.regions = { rows: [], ownRows: [], preference: 'auto', relayOn: true };
   return view;
 }
+
+test('the relay picker and route badges use one official relay in both languages', () => {
+  for (const [language, label, badge] of [['en', 'Official relay', 'Official · %s'], ['zh-CN', '官方中继', '官方 · %s']]) {
+    const copy = relayComboStrings(language);
+    assert.equal(copy.communityTitle, label);
+    assert.equal(copy.pickerCommunitySection, label);
+    assert.equal(copy.routeBadgeOfficial, label);
+    assert.equal(copy.routeBadgeCommunity, label);
+    assert.equal(copy.routeBadgeCommunityRegion, badge);
+    assert.doesNotMatch(Object.values(copy).join('\n'), /\bpro\b|community|公益|社区/i);
+  }
+  assert.doesNotMatch(relayComboStrings('en').officialDescSignedOut, /Official Relay/);
+  const tables = [
+    readFileSync(new URL('../main/ets/theme/Strings.ets', import.meta.url), 'utf8'),
+    readFileSync(new URL('../main/ets/theme/ProvidersThemesStrings.ets', import.meta.url), 'utf8'),
+    readFileSync(new URL('../main/ets/theme/HostAdminStrings.ets', import.meta.url), 'utf8'),
+  ].join('\n');
+  assert.doesNotMatch(
+    tables,
+    /Official Yuyu Code relay|Yuyu Code Relay|官方鱼鱼 Code|鱼鱼 Code 官方中继/,
+  );
+  assert.match(tables, /raOfficialRelayTitle: 'Official relay'/);
+  assert.match(tables, /connOfficialAccountNeeded: 'Official relay'/);
+  assert.match(tables, /connPickerAutoNote: '自动选择延迟最低的官方中继节点'/);
+  assert.match(tables, /remoteOfficialRelay: 'Official relay'/);
+  assert.match(tables, /remoteOfficialRelay: '官方中继'/);
+  assert.match(tables, /hostRelayOfficial: 'Official relay'/);
+  assert.match(tables, /hostRelayOfficial: '官方中继'/);
+  assert.match(tables, /make sure the official relay or your own relay is enabled/);
+  assert.match(tables, /在该电脑开启官方中继或自建中继/);
+  assert.match(tables, /Even when using the official relay, traffic is opaque ciphertext/);
+  assert.match(tables, /即使经过官方中继也只是密文转发/);
+});
+
+test('relay copy including release history omits paid and community relay offers', () => {
+  const settings = readFileSync(new URL('../main/ets/pages/SettingsPage.ets', import.meta.url), 'utf8');
+  const history = settings.match(/const HARMONY_RELEASES[^=]*= (\[[\s\S]*?\n\]);/);
+  assert.ok(history);
+  const stale = /Community (?:Sponsored )?(?:Pool|relay|nodes)|Upgrade to Pro|Official Relay \(Pro\)|社区(?:赞助|公益)|公益节点|三层中继|升级\s*Pro|官方中继（Pro）/i;
+  for (const line of history[1].split('\n')) assert.doesNotMatch(line, stale);
+  for (const language of ['en', 'zh-CN']) {
+    for (const value of Object.values(relayComboStrings(language))) assert.doesNotMatch(value, stale);
+  }
+});
+
+test('a single free region keeps the picker available to change a saved main preference', () => {
+  const view = pageLogic();
+  view.regions.preference = 'official:main';
+  view.regions.rdNodes = [];
+  view.regions.rows = [region('sg', { group: 'community' })];
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['sg']);
+  assert.equal(view.effectiveOfficialPreference(), 'official:main');
+  const picker = page.slice(page.indexOf('this.DesktopNodes();'), page.indexOf('this.pickerOpen = true;'));
+  assert.match(picker, /connOfficialRegionRow/);
+  assert.doesNotMatch(picker, /officialRegionRows\(\)\.length|rdNodes\.length/);
+  assert.match(page, /this\.AutomaticRow\(\)/);
+  assert.match(page, /relayRegions\.setPreference\(\{ kind: 'auto' \}\)/);
+});
+
+test('the free picker excludes paid regions even when selected or in use', () => {
+  const view = pageLogic();
+  const paid = region('hk', { name: 'Hong Kong', group: 'official' });
+  const free = region('sg', { name: 'Singapore', group: 'community' });
+  view.store.hosts = [{ id: 'host', connection: 'relay', relayOrigin: paid.origin }];
+  view.regions.rows = [paid, free];
+  view.regions.preference = 'official:hk';
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['sg']);
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(view.selectedOfficialSummary(), 'Automatic');
+  assert.equal(view.reachLabel({ id: 'host', connection: 'relay', relayOrigin: free.origin }), 'Official · Singapore');
+  view.regions.rows = [paid, region('main', { origin: main, state: 'fallback' })];
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['main']);
+});
 
 test('node row identity changes for timing, failure, selection, usage and language', () => {
   const view = pageLogic();
@@ -1039,6 +1109,240 @@ test('wall-clock jumps do not affect ping duration, cooldown or drain expiry', a
   await f.store.tick();
   assert.equal(f.pings.length, before + 2);
   assert.equal(f.now > until, true);
+});
+
+test('a hidden paid preference uses automatic routing without overwriting the saved region', async () => {
+  const f = setup();
+  const paid = region('hk', { group: 'official', penaltyMs: 500 });
+  const free = ['sg', 'jp', 'us'].map(id => region(id, { group: 'community' }));
+  f.answer = f.signed(1, [paid, ...free, region('primary', { origin: main })]);
+  f.prefs.set('preferredRelay', 'official:hk');
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  const view = pageLogic(f.store);
+  view.regions = f.snapshot();
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(kit.relayPreferenceRaw(f.store.preferring), view.effectiveOfficialPreference());
+  assert.equal(f.store.matchesPreference(paid.origin, relay), false);
+  assert.equal(f.store.preferredRelayOriginForHost('host', relay), null);
+  assert.equal(f.store.preferredRegions().includes(paid.id), false);
+  assert.equal(f.store.resolveEndpoints(relay).includes(paid.origin), false);
+  await f.store.adoptHostRegions(relay.id, f.message(f.answer, [{ id: 'sg', rtt: 5 }, { id: 'hk', rtt: 90 }]));
+  assert.equal(f.store.resolveEndpoints(relay)[0], free[0].origin);
+  assert.equal(f.prefs.get('preferredRelay'), 'official:hk');
+  assert.equal(f.snapshot().preference, 'official:hk');
+  f.store.setPreference({ kind: 'official', id: 'sg' });
+  assert.equal(f.store.matchesPreference(free[0].origin, relay), true);
+});
+
+test('legacy host allowing both groups never probes or picks a faster paid node in recommendations or auto candidates', async () => {
+  const f = setup();
+  const paid = region('hk-pro', { group: 'official', pin: 'fixture-paid-pin', penaltyMs: 0 });
+  const free = region('sg-free', { group: 'community', pin: 'fixture-free-pin', penaltyMs: 0 });
+  f.answer = f.signed(1, [paid, free, region('primary', { origin: main })]);
+  f.pinPing = async origin => (origin === paid.origin ? 1 : origin === free.origin ? 90 : 120);
+  const baseRespond = f.respond;
+  f.respond = async (url, options) => {
+    if (url === main + '/v1/ping') {
+      f.pings.push(url);
+      f.now += 120;
+      return { responseCode: 200 };
+    }
+    return baseRespond(url, options);
+  };
+  await f.start();
+  await f.store.measureAll();
+  assert.equal(f.pings.includes(paid.origin), false);
+  assert.equal(f.pings.includes(free.origin), true);
+  assert.equal(f.snapshot().rows.find(r => r.id === free.id)?.rtt, 90);
+  assert.equal(f.snapshot().rows.find(r => r.origin === main)?.rtt, 120);
+
+  // Even if a cached 1ms RTT exists for the legacy paid node, recommendations and auto routing must ignore it.
+  f.store.times.set(paid.origin, { rtt: 1, at: f.now });
+  assert.deepEqual(f.store.preferredRegions(), [free.id]);
+  assert.equal(f.store.regionOrigins().includes(paid.origin), false);
+  assert.equal(f.store.discoveryEndpoints().some(ep => ep.url === paid.origin), false);
+
+  const legacyHost = {
+    id: 'legacy-host',
+    urls: [paid.origin, free.origin, main],
+    groups: ['official', 'community'],
+    policy: { mode: 'priority', order: ['official', 'community'] },
+  };
+  // Cold-start automatic candidates (before `relay.regions`) must exclude paid even when lastRelay was paid.
+  const coldStart = f.store.resolveEndpoints(legacyHost, paid.origin);
+  assert.equal(coldStart.includes(paid.origin), false);
+  assert.equal(coldStart[0], free.origin);
+
+  // Live automatic candidates after host reports paid=1ms and free=90ms must not ping paid and must still exclude it.
+  f.store.times.delete(paid.origin);
+  await f.store.adoptHostRegions(legacyHost.id, f.message(f.answer, [
+    { id: paid.id, rtt: 1 },
+    { id: free.id, rtt: 90 },
+  ]));
+  assert.equal(f.pings.includes(paid.origin), false);
+  f.store.times.set(paid.origin, { rtt: 1, at: f.now });
+  const live = f.store.resolveEndpoints(legacyHost, paid.origin);
+  assert.equal(live.includes(paid.origin), false);
+  assert.equal(live[0], free.origin);
+  const targets = f.store.resolveTargets(legacyHost, { lastRelay: paid.origin });
+  assert.equal(targets.some(t => t.origin === paid.origin), false);
+  assert.equal(targets[0].origin, free.origin);
+});
+
+test('paid-only signed list and paid-only hosts return empty, own-only, or fall back to main', async () => {
+  const f = setup();
+  const paid = region('hk-pro', { group: 'official', pin: 'fixture-paid-pin', penaltyMs: 0 });
+  const ownOrigin = 'https://own.example';
+  f.answer = f.signed(1, [paid]);
+  f.pinPing = async () => 1;
+  await f.start();
+  assert.equal(f.pings.includes(paid.origin), false);
+  f.store.times.set(paid.origin, { rtt: 1, at: f.now });
+
+  // Signed list with only legacy paid regions must recommend nothing.
+  assert.deepEqual(f.store.preferredRegions(), []);
+
+  const paidOnlyHost = { id: 'paid-only', urls: [paid.origin, main], groups: ['official'] };
+  const paidOnlyWithOwn = {
+    id: 'paid-only-own',
+    urls: [paid.origin, main],
+    groups: ['official'],
+    own: { url: ownOrigin },
+  };
+  const implicitGroupsHost = { id: 'legacy-implicit', urls: [paid.origin, main] };
+
+  // Cold-start checks before adoptHostRegions.
+  assert.deepEqual(f.store.resolveEndpoints(paidOnlyHost, paid.origin), []);
+  assert.deepEqual(f.store.resolveTargets(paidOnlyHost, { lastRelay: paid.origin }), []);
+  assert.deepEqual(f.store.resolveEndpoints(paidOnlyWithOwn, paid.origin), [ownOrigin]);
+  assert.deepEqual(f.store.resolveTargets(paidOnlyWithOwn, { lastRelay: paid.origin }).map(t => t.origin), [ownOrigin]);
+  assert.deepEqual(f.store.resolveEndpoints(implicitGroupsHost, paid.origin), [main]);
+  assert.deepEqual(f.store.resolveTargets(implicitGroupsHost, { lastRelay: paid.origin }).map(t => t.origin), [main]);
+
+  // Live checks after adoptHostRegions with paid=1ms (must not ping paid either).
+  for (const host of [paidOnlyHost, paidOnlyWithOwn, implicitGroupsHost]) {
+    await f.store.adoptHostRegions(host.id, f.message(f.answer, [{ id: paid.id, rtt: 1 }]));
+  }
+  assert.equal(f.pings.includes(paid.origin), false);
+  assert.deepEqual(f.store.resolveEndpoints(paidOnlyHost, paid.origin), []);
+  assert.deepEqual(f.store.resolveTargets(paidOnlyHost, { lastRelay: paid.origin }), []);
+  assert.deepEqual(f.store.resolveEndpoints(paidOnlyWithOwn, paid.origin), [ownOrigin]);
+  assert.deepEqual(f.store.resolveTargets(paidOnlyWithOwn, { lastRelay: paid.origin }).map(t => t.origin), [ownOrigin]);
+  assert.deepEqual(f.store.resolveEndpoints(implicitGroupsHost, paid.origin), [main]);
+  assert.deepEqual(f.store.resolveTargets(implicitGroupsHost, { lastRelay: paid.origin }).map(t => t.origin), [main]);
+});
+
+test('manual selection of a 1ms paid node never displaces free nodes or rewrites disk preference, and preserves a manual slow free choice', async () => {
+  const f = setup();
+  const paid = region('hk-pro', { group: 'official', pin: 'fixture-paid-pin', penaltyMs: 0 });
+  const freeFast = region('jp-free', { group: 'community', pin: 'fixture-fast-pin', penaltyMs: 0 });
+  const freeSlow = region('sg-free', { group: 'community', pin: 'fixture-slow-pin', penaltyMs: 0 });
+  f.answer = f.signed(1, [paid, freeFast, freeSlow, region('primary', { origin: main })]);
+  f.pinPing = async origin => (origin === paid.origin ? 1 : origin === freeFast.origin ? 20 : 90);
+  const baseRespond = f.respond;
+  f.respond = async (url, options) => {
+    if (url === main + '/v1/ping') {
+      f.pings.push(url);
+      f.now += 120;
+      return { responseCode: 200 };
+    }
+    return baseRespond(url, options);
+  };
+  f.prefs.set('preferredRelay', `official:${paid.id}`);
+  await f.start();
+  assert.equal(f.pings.includes(paid.origin), false);
+  f.store.times.set(paid.origin, { rtt: 1, at: f.now });
+
+  // Recommendations ignore the 1ms paid selection and do not rewrite the stored preference on disk.
+  assert.deepEqual(f.store.preferredRegions(), [freeFast.id, freeSlow.id]);
+  assert.equal(f.prefs.get('preferredRelay'), `official:${paid.id}`);
+  assert.equal(f.snapshot().preference, `official:${paid.id}`);
+
+  const legacyHost = {
+    id: 'legacy-manual',
+    urls: [paid.origin, freeFast.origin, freeSlow.origin, main],
+    groups: ['official', 'community'],
+    policy: { mode: 'priority', order: ['official', 'community'] },
+  };
+  const coldEndpoints = f.store.resolveEndpoints(legacyHost, paid.origin);
+  assert.equal(coldEndpoints.includes(paid.origin), false);
+  assert.equal(coldEndpoints[0], freeFast.origin);
+  const coldPreferPaid = f.store.resolveTargets(legacyHost, { lastRelay: paid.origin, routePreference: 'prefer:official' });
+  assert.equal(coldPreferPaid.some(t => t.origin === paid.origin), false);
+  assert.equal(coldPreferPaid[0].origin, freeFast.origin);
+
+  await f.store.adoptHostRegions(legacyHost.id, f.message(f.answer, [
+    { id: paid.id, rtt: 1 },
+    { id: freeFast.id, rtt: 20 },
+    { id: freeSlow.id, rtt: 90 },
+  ]));
+  const liveEndpoints = f.store.resolveEndpoints(legacyHost, paid.origin);
+  assert.equal(liveEndpoints.includes(paid.origin), false);
+  assert.equal(liveEndpoints[0], freeFast.origin);
+  const livePreferPaid = f.store.resolveTargets(legacyHost, { lastRelay: paid.origin, routePreference: 'prefer:official' });
+  assert.equal(livePreferPaid.some(t => t.origin === paid.origin), false);
+  assert.equal(livePreferPaid[0].origin, freeFast.origin);
+  assert.equal(f.prefs.get('preferredRelay'), `official:${paid.id}`);
+  assert.equal(f.snapshot().preference, `official:${paid.id}`);
+
+  // A user's explicit selection of the slow community node stays first and is not displaced by 1ms paid or 20ms free.
+  f.store.setPreference({ kind: 'official', id: freeSlow.id });
+  assert.equal(f.store.preferredRegions()[0], freeSlow.id);
+  assert.equal(f.store.preferredRegions().includes(paid.id), false);
+  assert.equal(f.store.resolveEndpoints(legacyHost)[0], freeSlow.origin);
+  assert.equal(f.store.resolveEndpoints(legacyHost).includes(paid.origin), false);
+  assert.equal(f.store.resolveTargets(legacyHost)[0].origin, freeSlow.origin);
+  assert.equal(f.store.resolveTargets(legacyHost).some(t => t.origin === paid.origin), false);
+  assert.equal(f.prefs.get('preferredRelay'), `official:${freeSlow.id}`);
+});
+
+test('fallbackRegionMirrors skips legacy paid official nodes when main /v1/regions fails', async () => {
+  const f = setup();
+  const paid = region('hk-pro', { group: 'official', pin: 'fixture-paid-pin', penaltyMs: 0 });
+  const free = region('sg-free', { group: 'community', pin: 'fixture-free-pin', penaltyMs: 0 });
+  f.answer = f.signed(1, [paid, free, region('primary', { origin: main })]);
+  f.pinPing = async origin => (origin === paid.origin ? 1 : 90);
+  await f.start();
+  f.store.times.set(paid.origin, { rtt: 1, at: f.now });
+
+  const v2 = f.signed(2, [paid, free, region('primary', { origin: main })]);
+  const baseRespond = f.respond;
+  f.respond = async (url, options) => {
+    if (url === main + '/v1/regions') {
+      return { responseCode: 503 };
+    }
+    return baseRespond(url, options);
+  };
+  f.pinGet = async (origin, path) => {
+    if (path === '/v1/regions' && origin === free.origin) {
+      return { status: 200, body: JSON.stringify(v2), headers: {} };
+    }
+    return { status: 503, body: '', headers: {} };
+  };
+
+  await f.store.refreshList();
+  assert.equal(f.pinnedGets.some(req => req.origin === paid.origin && req.path === '/v1/regions'), false);
+  assert.equal(f.pinnedGets.some(req => req.origin === free.origin && req.path === '/v1/regions'), true);
+  assert.equal(f.store.serial, 2);
+});
+
+test('usesOfficial is false when a host only declares the legacy paid official group', async () => {
+  const f = setup();
+  const ownOrigin = 'https://own.example';
+  const noOwn = await relayHost(11, { urls: [main], groups: ['official'] });
+  const withOwn = await relayHost(12, { urls: [main], groups: ['official'], own: { url: ownOrigin } });
+  const live = await relayHost(13, { urls: [main], groups: ['community'] });
+
+  await f.store.registerOwnRelays([noOwn.relay, withOwn.relay, live.relay]);
+  await f.identify([noOwn.host, withOwn.host, live.host]);
+  assert.equal(f.store.hostRelayStatus(noOwn.host.id).usesOfficial, false);
+  assert.equal(f.store.hostRelayStatus(withOwn.host.id).usesOfficial, false);
+  assert.equal(f.store.hostRelayStatus(live.host.id).usesOfficial, true);
+
+  await f.store.adoptHostOwn(live.relay.id, { type: 'relay.own', own: null, groups: ['official'] });
+  assert.equal(f.store.hostRelayStatus(live.host.id).usesOfficial, false);
+  assert.equal(f.store.registeredRelays.get(live.relay.id).usesOfficial, false);
 });
 
 test('preference matching distinguishes automatic, main, legacy official and own routes', async () => {
@@ -1836,3 +2140,129 @@ for (const via of ['mirror', 'forwarded list']) {
     assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], undefined);
   });
 }
+
+test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and host catalogs, and clears pool on sign-out', async () => {
+  const f = setup();
+  const crypto = kit.currentCryptoPrimitives();
+  const pair = await crypto.generateEd25519KeyPair();
+  const testKeys = { test: kit.encodeBase64Url(pair.publicKey) };
+  const pin = kit.encodeBase64Url(new Uint8Array(32).fill(5));
+  const encode = body => kit.encodeBase64Url(kit.utf8Encode(JSON.stringify(body)));
+  const signSponsors = async (serial, entries) => {
+    const payload = encode({
+      v: 1,
+      serial,
+      issuedAt: 1763300000000,
+      regions: entries.map(e => ({
+        id: e.id,
+        name: e.id,
+        url: e.origin,
+        pin,
+        state: 'active',
+        group: 'community',
+        operator: 'sponsor',
+        ...(e.pool !== undefined ? { pool: e.pool } : {}),
+        ...(e.pro !== undefined ? { pro: e.pro } : {}),
+      })),
+    });
+    const signature = kit.encodeBase64Url(
+      await crypto.ed25519Sign(pair.seed, kit.utf8Encode(kit.SPONSOR_LIST_CONTEXT + payload)),
+    );
+    return { key: 'test', payload, signature };
+  };
+
+  const baseVerify = f.verify;
+  f.verifySponsors = async signed => kit.verifyRdSponsors(signed, main, testKeys);
+  f.verify = async (signed, mainArg, _keysArg, kindArg) => {
+    if (kindArg === 'sponsors') {
+      return kit.verifySignedRegionList(signed, mainArg, testKeys, 'sponsors');
+    }
+    return baseVerify(signed);
+  };
+
+  const premOrigin = 'https://203.0.113.31:7443';
+  const ordOrigin = 'https://203.0.113.32:7443';
+  const proSponsors = await signSponsors(10, [
+    { id: 's-prem', origin: premOrigin, pool: 'premium', pro: true },
+    { id: 's-ord', origin: ordOrigin, pool: 'sponsor', pro: true },
+  ]);
+  f.answer = { ...f.signed(1, [region('hk'), region('primary', { origin: main })]), sponsors: proSponsors };
+  await f.start();
+
+  // Authenticated main request carries Bearer relay token and adopts Pro pools.
+  assert.equal(f.listRequests()[0].options.header.Authorization, 'Bearer fixture-relay-token');
+  assert.equal(f.store.proPool(premOrigin), 'premium');
+  assert.equal(f.store.proPool(ordOrigin), 'sponsor');
+  assert.equal(f.store.isSponsorOrigin(premOrigin), true);
+  assert.equal(f.store.proPool(main), undefined);
+
+  // Tampered sponsor signature is rejected whole while valid official catalog still updates.
+  const tamperedSponsors = {
+    ...proSponsors,
+    signature: (proSponsors.signature[0] === 'A' ? 'B' : 'A') + proSponsors.signature.slice(1),
+  };
+  f.answer = { ...f.signed(2, [region('sh'), region('primary', { origin: main })]), sponsors: tamperedSponsors };
+  f.etag = '"v2"';
+  await f.store.refreshList();
+  assert.equal(f.store.signedList().payload, f.answer.payload);
+  assert.equal(f.store.verifiedSponsorList().serial, 10);
+  // ETag was not kept after a bad sponsors payload so the next read re-fetches cleanly.
+  assert.equal(f.store.etag, null);
+
+  // Host-forwarded relay.sponsors with another plan at the same serial never overrides local proPool.
+  const otherPlanSponsors = await signSponsors(10, [
+    { id: 's-prem', origin: premOrigin, pool: 'sponsor', pro: true },
+    { id: 's-ord', origin: ordOrigin, pool: 'premium', pro: true },
+  ]);
+  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: otherPlanSponsors, regions: [] });
+  assert.equal(f.store.proPool(premOrigin), 'premium');
+  assert.equal(f.store.proPool(ordOrigin), 'sponsor');
+
+  // Sign-out / account change drops proPool without losing sponsor nodes and clears ETag.
+  f.account.sessionGeneration++;
+  f.account.state.status = 'signedOut';
+  f.store.accountChanged();
+  assert.equal(f.store.proPool(premOrigin), undefined);
+  assert.equal(f.store.proPool(ordOrigin), undefined);
+  assert.equal(f.store.verifiedSponsorList().regions.length, 2);
+
+  // Mirror fallback (unauthenticated) strips proPool and never sends Authorization.
+  f.account.state.status = 'signedIn';
+  const mirrorSponsors = await signSponsors(11, [
+    { id: 's-prem', origin: premOrigin, pool: 'premium', pro: true },
+    { id: 's-ord', origin: ordOrigin, pool: 'sponsor', pro: true },
+  ]);
+  f.answer = { ...f.signed(3, [region('sh'), region('primary', { origin: main })]), sponsors: mirrorSponsors };
+  const normalRespond = f.respond;
+  f.respond = async (url, opts) => url === main + '/v1/regions'
+    ? { responseCode: 503 }
+    : normalRespond(url, opts);
+  await f.store.refreshList();
+  f.respond = normalRespond;
+  const mirrorReq = f.listRequests().at(-1);
+  assert.notEqual(mirrorReq.url, main + '/v1/regions');
+  assert.equal(mirrorReq.options.header.Authorization, undefined);
+  assert.equal(f.store.verifiedSponsorList().serial, 11);
+  assert.equal(f.store.proPool(premOrigin), undefined);
+  assert.equal(f.store.proPool(ordOrigin), undefined);
+
+  // Non-Pro catalog (pro: false) leaves proPool undefined even from authenticated main.
+  const freeSponsors = await signSponsors(12, [
+    { id: 's-prem', origin: premOrigin, pool: 'premium', pro: false },
+    { id: 's-ord', origin: ordOrigin, pool: 'sponsor', pro: false },
+  ]);
+  f.answer = { ...f.signed(4, [region('sh'), region('primary', { origin: main })]), sponsors: freeSponsors };
+  f.etag = '"v4"';
+  await f.store.refreshList();
+  assert.equal(f.store.verifiedSponsorList().serial, 12);
+  // Legacy catalog without a sponsors field continues working unchanged.
+  f.answer = f.signed(5, [region('sh'), region('primary', { origin: main })]);
+  f.etag = '"v5"';
+  await f.store.refreshList();
+  assert.equal(f.store.signedList().payload, f.answer.payload);
+  assert.equal(f.store.proPool(premOrigin), undefined);
+  f.store.setPreference({ kind: 'official', id: 'sh' });
+  const pickedTarget = f.store.resolveTargets({ id: 'host-picked', urls: [main, region('sh').origin] })
+    .find(t => t.origin === region('sh').origin);
+  assert.equal(pickedTarget?.isPicked, true);
+});

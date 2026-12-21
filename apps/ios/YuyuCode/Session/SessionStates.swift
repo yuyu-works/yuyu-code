@@ -326,7 +326,8 @@ private struct SetupOutputSheet: View {
 
 /// In place of the composer once the session's worktree and its branch are gone: why it can't go
 /// on, and Archive, so it isn't left without a way out. No Fork, as a fork would have no branch to
-/// work on either.
+/// work on either. Bot work whose failed turn still offers Retry goes on in a new worktree the host
+/// makes from the default branch, so the bar says that instead.
 struct WorktreeGoneBar: View {
   let model: SessionModel
   let summary: SessionSummary
@@ -335,7 +336,13 @@ struct WorktreeGoneBar: View {
 
   var body: some View {
     NoComposerBar(icon: .branch) {
-      Text("This session's worktree and its branch were removed, so it can't continue.")
+      if case .notice = model.botWorkFailure {
+        Text(
+          "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.",
+          tableName: "Yuyu")
+      } else {
+        Text("This session's worktree and its branch were removed, so it can't continue.")
+      }
     } action: {
       if summary.parentId == nil {
         Button("Archive") {

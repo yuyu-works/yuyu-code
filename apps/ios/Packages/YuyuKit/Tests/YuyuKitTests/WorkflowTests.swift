@@ -396,3 +396,203 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
     #expect(updated.enabled == false && !updated.isEnabled && !updated.usable)
   }
 }
+
+@Suite struct WorkflowUsabilityAndSelection {
+  private func makeEntry(
+    id: String,
+    source: String = "user",
+    approval: String = "approved",
+    enabled: Bool? = true,
+    readable: Bool = true,
+    problems: [JSONValue] = []
+  ) throws -> WorkflowEntry {
+    var json: JSONObject = [
+      "id": .string(id), "source": .string(source), "workflow": readable ? workflow : .null,
+      "name": .string(id), "problems": .array(problems), "approval": .string(approval),
+      "hash": .string("hash-\(id)"), "origin": .null, "file": .string("/Users/me/.kettu/workflows/\(id).yaml"),
+      "addedAt": 10, "pins": [:],
+    ]
+    if let enabled { json["enabled"] = .bool(enabled) }
+    return try JSONValue.object(json).decode()
+  }
+
+  private func isolatedDefaults() -> (defaults: UserDefaults, suite: String) {
+    let suite = "YuyuKitTests.WorkflowChoice.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    return (defaults, suite)
+  }
+
+  @Test func blockMatchesUsableForEnabledEntriesAndUnknownApproval() throws {
+    let official = try makeEntry(id: "official", source: "official", approval: "official", enabled: true)
+    let legacyApproved = try makeEntry(id: "legacy", approval: "approved", enabled: nil)
+    let disabled = try makeEntry(id: "disabled", source: "official", approval: "official", enabled: false)
+    let pending = try makeEntry(id: "pending", approval: "pending", enabled: true)
+    let changed = try makeEntry(id: "changed", approval: "changed", enabled: true)
+    let unknownApproval = try makeEntry(id: "future", approval: "quarantined", enabled: true)
+    let unreadable = try makeEntry(id: "unreadable", approval: "approved", enabled: true, readable: false)
+    let problematic = try makeEntry(
+      id: "problematic", approval: "approved", enabled: true,
+      problems: [["at": "steps[0]", "message": "Invalid step"]])
+
+    #expect(official.usable && official.block == nil)
+    #expect(legacyApproved.isEnabled && legacyApproved.usable && legacyApproved.block == nil)
+    #expect(!disabled.isEnabled && !disabled.usable && disabled.block == nil)
+    #expect(!pending.usable && pending.block == .pending && pending.block?.waits == true)
+    #expect(!changed.usable && changed.block == .changed && changed.block?.waits == true)
+    #expect(
+      unknownApproval.approval == .unknown && !unknownApproval.usable
+        && unknownApproval.block == .unavailable && unknownApproval.block?.waits == false)
+    #expect(!unreadable.usable && unreadable.block == .unreadable && unreadable.block?.waits == false)
+    #expect(!problematic.usable && problematic.block == .problems && problematic.block?.waits == false)
+
+    for entry in [official, legacyApproved, disabled, pending, changed, unknownApproval, unreadable, problematic] {
+      #expect(entry.usable == (entry.isEnabled && entry.block == nil))
+    }
+  }
+
+  @Test func menuFilteringHidesDisabledAndKeepsEnabledBlockedRows() throws {
+    let entries = try [
+      makeEntry(id: "disabled-official", source: "official", approval: "official", enabled: false),
+      makeEntry(id: "unknown-approval", approval: "revoked", enabled: true),
+      makeEntry(id: "pending-wf", approval: "pending", enabled: true),
+      makeEntry(id: "disabled-pending", approval: "pending", enabled: false),
+      makeEntry(id: "usable-official", source: "official", approval: "official", enabled: true),
+      makeEntry(id: "usable-approved", approval: "approved", enabled: nil),
+    ]
+
+    #expect(
+      WorkflowMenu.entries(from: entries).map(\.id) == [
+        "unknown-approval", "pending-wf", "usable-official", "usable-approved",
+      ])
+    #expect(WorkflowMenu.usableEntries(from: entries).map(\.id) == ["usable-official", "usable-approved"])
+  }
+
+  @Test func defaultSelectionSkipsDisabledAndUnapprovedOrUnknownEntries() throws {
+    let entries = try [
+      makeEntry(id: "disabled-first", source: "official", approval: "official", enabled: false),
+      makeEntry(id: "unknown-second", approval: "future_state", enabled: true),
+      makeEntry(id: "pending-third", approval: "pending", enabled: true),
+      makeEntry(id: "changed-fourth", approval: "changed", enabled: true),
+      makeEntry(id: "unreadable-fifth", approval: "approved", enabled: true, readable: false),
+      makeEntry(
+        id: "problem-sixth", approval: "approved", enabled: true,
+        problems: [["at": "steps", "message": "Empty"]]),
+      makeEntry(id: "usable-seventh", approval: "approved", enabled: true),
+    ]
+
+    #expect(WorkflowMenu.defaultEntry(in: entries)?.id == "usable-seventh")
+    #expect(WorkflowMenu.resolve(rememberedId: nil, in: entries)?.entry.id == "usable-seventh")
+    #expect(WorkflowMenu.resolve(rememberedId: "disabled-first", in: entries)?.entry.id == "usable-seventh")
+    #expect(WorkflowMenu.resolve(rememberedId: "unknown-second", in: entries)?.entry.id == "usable-seventh")
+
+    let unusableOnly = Array(entries.dropLast())
+    #expect(WorkflowMenu.defaultEntry(in: unusableOnly) == nil)
+    #expect(WorkflowMenu.resolve(rememberedId: "disabled-first", in: unusableOnly) == nil)
+  }
+
+  @Test func chooseUsableRejectsUnusableWorkflowsAndAcceptsChatOrUsable() throws {
+    let (defaults, suite) = isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let entries = try [
+      makeEntry(id: "disabled", source: "official", approval: "official", enabled: false),
+      makeEntry(id: "unknown", approval: "future_state", enabled: true),
+      makeEntry(id: "pending", approval: "pending", enabled: true),
+      makeEntry(id: "usable", approval: "approved", enabled: true),
+    ]
+
+    var choice = WorkflowChoice(defaults: defaults)
+    let acceptedDisabled = choice.chooseUsable("disabled", host: "h1", project: "/p1", entries: entries)
+    let acceptedUnknown = choice.chooseUsable("unknown", host: "h1", project: "/p1", entries: entries)
+    let acceptedPending = choice.chooseUsable("pending", host: "h1", project: "/p1", entries: entries)
+    let acceptedMissing = choice.chooseUsable("missing", host: "h1", project: "/p1", entries: entries)
+    #expect(!acceptedDisabled && !acceptedUnknown && !acceptedPending && !acceptedMissing)
+    #expect(choice.chosen(host: "h1", project: "/p1") == nil)
+
+    let acceptedUsable = choice.chooseUsable("usable", host: "h1", project: "/p1", entries: entries)
+    #expect(acceptedUsable)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == "usable")
+
+    let acceptedChat = choice.chooseUsable(nil, host: "h1", project: "/p1", entries: entries)
+    #expect(acceptedChat)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == nil)
+  }
+
+  @Test func selectForWorkflowModeRecoversStaleDisabledAndUnknownChoices() throws {
+    let (defaults, suite) = isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let disabled = try makeEntry(id: "wf-disabled", source: "official", approval: "official", enabled: false)
+    let unknown = try makeEntry(id: "wf-unknown", approval: "held", enabled: true)
+    let usable = try makeEntry(id: "wf-usable", approval: "approved", enabled: true)
+
+    // Fresh project skips disabled and unknown entries when selecting a default workflow.
+    var choice = WorkflowChoice(defaults: defaults)
+    let picked = choice.selectForWorkflowMode(host: "h1", project: "/p1", entries: [disabled, unknown, usable])
+    #expect(picked?.id == "wf-usable")
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == "wf-usable")
+
+    // Previously persisted choice becoming disabled falls back and updates persistence.
+    choice.choose("wf-disabled", host: "h1", project: "/p2")
+    let recovered = choice.selectForWorkflowMode(host: "h1", project: "/p2", entries: [disabled, unknown, usable])
+    #expect(recovered?.id == "wf-usable")
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p2") == "wf-usable")
+
+    // Previously persisted choice with unknown approval and no usable fallback is cleared.
+    choice.choose("wf-unknown", host: "h1", project: "/p3")
+    let none = choice.selectForWorkflowMode(
+      host: "h1", project: "/p3", entries: [disabled, unknown], loaded: true, error: nil)
+    #expect(none == nil)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p3") == nil)
+
+    // Before the library loads or after an empty fetch error, a persisted choice is not wiped.
+    choice.choose("wf-usable", host: "h1", project: "/p4")
+    let beforeLoad = choice.selectForWorkflowMode(host: "h1", project: "/p4", entries: [], loaded: false)
+    #expect(beforeLoad == nil)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p4") == "wf-usable")
+    let onError = choice.selectForWorkflowMode(
+      host: "h1", project: "/p4", entries: [], loaded: true, error: "offline")
+    #expect(onError == nil)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p4") == "wf-usable")
+  }
+
+  @Test func reconcileRecoversPersistedWorkflowAcrossLibraryUpdates() throws {
+    let (defaults, suite) = isolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var choice = WorkflowChoice(defaults: defaults)
+    choice.choose("wf-a", host: "h1", project: "/p1")
+    choice.choose("wf-other", host: "h1", project: "/p2")
+
+    // Not loaded yet: keep persisted choice untouched.
+    let whileLoading = choice.reconcile(host: "h1", project: "/p1", entries: [], loaded: false)
+    #expect(whileLoading == "wf-a")
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == "wf-a")
+
+    // Transient error with empty entries: keep persisted choice untouched.
+    let onError = choice.reconcile(host: "h1", project: "/p1", entries: [], loaded: true, error: "timeout")
+    #expect(onError == "wf-a")
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == "wf-a")
+
+    // wf-a gets disabled on host: recover to usable wf-b without touching /p2.
+    let disabledA = try makeEntry(id: "wf-a", approval: "approved", enabled: false)
+    let usableB = try makeEntry(id: "wf-b", approval: "approved", enabled: true)
+    let recovered = choice.reconcile(host: "h1", project: "/p1", entries: [disabledA, usableB], loaded: true)
+    #expect(recovered == "wf-b")
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == "wf-b")
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p2") == "wf-other")
+
+    // wf-b later transitions to an unknown approval state with no usable fallback: clear stale choice.
+    let unknownB = try makeEntry(id: "wf-b", approval: "suspended", enabled: true)
+    let cleared = choice.reconcile(host: "h1", project: "/p1", entries: [disabledA, unknownB], loaded: true)
+    #expect(cleared == nil)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p1") == nil)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p2") == "wf-other")
+
+    // A project with no persisted choice stays nil (Chat mode).
+    let chatProject = choice.reconcile(host: "h1", project: "/p3", entries: [usableB], loaded: true)
+    #expect(chatProject == nil)
+    #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p3") == nil)
+  }
+}

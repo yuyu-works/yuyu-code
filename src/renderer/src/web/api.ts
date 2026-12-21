@@ -19,6 +19,7 @@ import {
 import type { DeviceEvent } from '@shared/device-host'
 import {
   encodeRemoteDesktopControlMessage,
+  isRemoteDesktopErrorReason,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -820,6 +821,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     settings: {
       get: () => settings.get(),
+      testProxy: () => unsupported('test a desktop proxy'),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
       addAgent: (harnessId, name, folder, options) =>
@@ -863,6 +865,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
+      agentInstallLocation: () => unsupported('choose a local agent install location'),
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
       choosePublishZip: () => Promise.resolve(null),
@@ -1015,6 +1018,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
     },
     // A browser has no notch island: its switch shows only in the macOS app.
+    pluginProfiles: {
+      read: () => unsupported('read desktop plugin profiles'),
+      save: () => unsupported('edit desktop plugin profiles'),
+      onManage: never,
+    },
     island: {
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),
@@ -1466,6 +1474,7 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
     return {
       code: error.code,
       message: error.message,
+      ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
       ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
       ...(typeof data?.retryAfterMs === 'number' && data.retryAfterMs > 0
@@ -1473,9 +1482,11 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
         : {}),
     }
   }
+  const message = error instanceof Error && error.message ? error.message : ''
   return {
     code: 'unavailable',
-    message: error instanceof Error && error.message ? error.message : 'Remote Desktop failed',
+    message,
+    ...(message === '' ? { errorReason: 'failed' } : {}),
   }
 }
 

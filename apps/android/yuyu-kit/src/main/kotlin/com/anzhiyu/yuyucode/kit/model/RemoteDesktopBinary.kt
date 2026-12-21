@@ -36,7 +36,6 @@ import com.anzhiyu.yuyucode.kit.remote.MuxStreamEvent
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.isPrivateDirectHost
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
@@ -55,10 +54,12 @@ object RemoteDesktopBinaryConstants {
 
     const val CONTROL_HEADER_BYTES: Int = 4
     const val MAX_CONTROL_MESSAGE_BYTES: Int = 65_536
+    const val MAX_CONTROL_BUFFER_BYTES: Int = 524_288
 
     const val VIDEO_HEADER_BYTES: Int = 24
     const val VIDEO_PROTOCOL_VERSION: Int = 1
     const val MAX_VIDEO_PAYLOAD_BYTES: Int = 4_194_304
+    const val MAX_VIDEO_BUFFER_BYTES: Int = VIDEO_INIT_WINDOW + VIDEO_HEADER_BYTES + MAX_VIDEO_PAYLOAD_BYTES
     const val MAX_DISPLAY_INDEX: Int = 15
 
     const val FLAG_CURSOR_INCLUDED: Int = 0x01
@@ -357,7 +358,9 @@ object RemoteDesktopBinaryCodec {
 }
 
 /** Streaming reassembler for arbitrary byte chunks arriving over `rd/video`. */
-class RemoteDesktopVideoStreamDecoder {
+class RemoteDesktopVideoStreamDecoder(
+    private val maxBufferBytes: Int = RemoteDesktopBinaryConstants.MAX_VIDEO_BUFFER_BYTES,
+) {
     private var buffer = ByteArray(0)
     private var size = 0
     private var readOffset = 0
@@ -367,34 +370,42 @@ class RemoteDesktopVideoStreamDecoder {
             append(chunk)
         }
         val packets = ArrayList<RemoteDesktopVideoPacket>()
-        while (size - readOffset >= RemoteDesktopBinaryConstants.VIDEO_HEADER_BYTES) {
-            val header = RemoteDesktopBinaryCodec.parseVideoHeader(buffer, offset = readOffset, limit = size)
-            val frameBytes = RemoteDesktopBinaryConstants.VIDEO_HEADER_BYTES + header.payloadLen
-            if (size - readOffset < frameBytes) break
+        try {
+            while (size - readOffset >= RemoteDesktopBinaryConstants.VIDEO_HEADER_BYTES) {
+                val header = try {
+                    RemoteDesktopBinaryCodec.parseVideoHeader(buffer, offset = readOffset, limit = size)
+                } catch (e: RemoteDesktopBinaryException) {
+                    reset()
+                    throw e
+                }
+                val frameBytes = RemoteDesktopBinaryConstants.VIDEO_HEADER_BYTES + header.payloadLen
+                if (size - readOffset < frameBytes) break
 
-            val payloadStart = readOffset + RemoteDesktopBinaryConstants.VIDEO_HEADER_BYTES
-            val payloadEnd = payloadStart + header.payloadLen
-            val payload = if (header.payloadLen == 0) {
-                ByteArray(0)
-            } else {
-                buffer.copyOfRange(payloadStart, payloadEnd)
+                val payloadStart = readOffset + RemoteDesktopBinaryConstants.VIDEO_HEADER_BYTES
+                val payloadEnd = payloadStart + header.payloadLen
+                val payload = if (header.payloadLen == 0) {
+                    ByteArray(0)
+                } else {
+                    buffer.copyOfRange(payloadStart, payloadEnd)
+                }
+                readOffset += frameBytes
+                packets.add(
+                    RemoteDesktopVideoPacket(
+                        kind = header.kind,
+                        displayIndex = header.displayIndex,
+                        cursorIncluded = header.cursorIncluded,
+                        hardwareEncoded = header.hardwareEncoded,
+                        seq = header.seq,
+                        timestampUs = header.timestampUs,
+                        width = header.width,
+                        height = header.height,
+                        payload = payload,
+                    ),
+                )
             }
-            readOffset += frameBytes
-            packets.add(
-                RemoteDesktopVideoPacket(
-                    kind = header.kind,
-                    displayIndex = header.displayIndex,
-                    cursorIncluded = header.cursorIncluded,
-                    hardwareEncoded = header.hardwareEncoded,
-                    seq = header.seq,
-                    timestampUs = header.timestampUs,
-                    width = header.width,
-                    height = header.height,
-                    payload = payload,
-                ),
-            )
+        } finally {
+            compactIfNeeded()
         }
-        compactIfNeeded()
         return packets
     }
 
@@ -409,17 +420,34 @@ class RemoteDesktopVideoStreamDecoder {
             readOffset = 0
             size = 0
         }
-        val needed = size + chunk.size
-        if (needed > buffer.size) {
-            val remaining = size - readOffset
-            val targetCap = maxOf(remaining + chunk.size, maxOf(4096, buffer.size * 2))
-            val next = ByteArray(targetCap)
-            if (remaining > 0) {
-                buffer.copyInto(next, destinationOffset = 0, startIndex = readOffset, endIndex = size)
+        val remaining = size - readOffset
+        val nextTotal = remaining.toLong() + chunk.size.toLong()
+        if (nextTotal > maxBufferBytes.toLong()) {
+            reset()
+            throw RemoteDesktopBinaryException(
+                RemoteDesktopBinaryException.Reason.PAYLOAD_TOO_LARGE,
+                "rd/video buffer size $nextTotal exceeds limit $maxBufferBytes",
+            )
+        }
+        val nextTotalInt = nextTotal.toInt()
+        if (size.toLong() + chunk.size.toLong() > buffer.size.toLong()) {
+            if (nextTotalInt <= buffer.size) {
+                if (remaining > 0) {
+                    buffer.copyInto(buffer, destinationOffset = 0, startIndex = readOffset, endIndex = size)
+                }
+                size = remaining
+                readOffset = 0
+            } else {
+                val doubled = (buffer.size.toLong() * 2L).coerceAtLeast(4096L)
+                val targetCap = minOf(maxBufferBytes.toLong(), maxOf(nextTotal, doubled)).toInt()
+                val next = ByteArray(targetCap)
+                if (remaining > 0) {
+                    buffer.copyInto(next, destinationOffset = 0, startIndex = readOffset, endIndex = size)
+                }
+                buffer = next
+                size = remaining
+                readOffset = 0
             }
-            buffer = next
-            size = remaining
-            readOffset = 0
         }
         chunk.copyInto(buffer, destinationOffset = size)
         size += chunk.size
@@ -442,59 +470,70 @@ class RemoteDesktopVideoStreamDecoder {
 }
 
 /** Streaming reassembler for 4-byte Big-Endian length-prefixed UTF-8 JSON objects over `rd/control`. */
-class RemoteDesktopControlDecoder {
-    private val out = ByteArrayOutputStream()
+class RemoteDesktopControlDecoder(
+    private val maxBufferBytes: Int = RemoteDesktopBinaryConstants.MAX_CONTROL_BUFFER_BYTES,
+) {
     private var buffer = ByteArray(0)
     private var size = 0
     private var readOffset = 0
+
+    internal val bufferedBytes: Int
+        get() = size - readOffset
+
+    internal val bufferCapacity: Int
+        get() = buffer.size
 
     fun push(chunk: ByteArray): List<JsonObject> {
         if (chunk.isNotEmpty()) {
             append(chunk)
         }
         val messages = ArrayList<JsonObject>()
-        while (size - readOffset >= RemoteDesktopBinaryConstants.CONTROL_HEADER_BYTES) {
-            val lengthU = RemoteDesktopBinaryCodec.readUInt32BE(buffer, readOffset)
-            if (lengthU < 1u || lengthU > RemoteDesktopBinaryConstants.MAX_CONTROL_MESSAGE_BYTES.toUInt()) {
-                throw RemoteDesktopBinaryException(
-                    RemoteDesktopBinaryException.Reason.INVALID_CONTROL_LENGTH,
-                    "Invalid rd/control frame length $lengthU",
-                )
-            }
-            val length = lengthU.toInt()
-            val frameBytes = RemoteDesktopBinaryConstants.CONTROL_HEADER_BYTES + length
-            if (size - readOffset < frameBytes) break
+        try {
+            while (size - readOffset >= RemoteDesktopBinaryConstants.CONTROL_HEADER_BYTES) {
+                val lengthU = RemoteDesktopBinaryCodec.readUInt32BE(buffer, readOffset)
+                if (lengthU < 1u || lengthU > RemoteDesktopBinaryConstants.MAX_CONTROL_MESSAGE_BYTES.toUInt()) {
+                    reset()
+                    throw RemoteDesktopBinaryException(
+                        RemoteDesktopBinaryException.Reason.INVALID_CONTROL_LENGTH,
+                        "Invalid rd/control frame length $lengthU",
+                    )
+                }
+                val length = lengthU.toInt()
+                val frameBytes = RemoteDesktopBinaryConstants.CONTROL_HEADER_BYTES + length
+                if (size - readOffset < frameBytes) break
 
-            val bodyStart = readOffset + RemoteDesktopBinaryConstants.CONTROL_HEADER_BYTES
-            val text = try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(buffer, bodyStart, length))
-                    .toString()
-            } catch (_: Throwable) {
-                throw RemoteDesktopBinaryException(
+                val bodyStart = readOffset + RemoteDesktopBinaryConstants.CONTROL_HEADER_BYTES
+                // Advance past the framed slice before decoding so malformed payloads cannot wedge readOffset.
+                readOffset += frameBytes
+                val text = try {
+                    Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(buffer, bodyStart, length))
+                        .toString()
+                } catch (_: Throwable) {
+                    throw RemoteDesktopBinaryException(
+                        RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON,
+                        "Invalid UTF-8 on rd/control",
+                    )
+                }
+                val decoded = try {
+                    YuyuJson.parseToJsonElement(text) as? JsonObject
+                } catch (_: Throwable) {
+                    null
+                } ?: throw RemoteDesktopBinaryException(
                     RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON,
-                    "Invalid UTF-8 on rd/control",
+                    "Invalid JSON object on rd/control",
                 )
+                messages.add(decoded)
             }
-            readOffset += frameBytes
-            val decoded = try {
-                YuyuJson.parseToJsonElement(text) as? JsonObject
-            } catch (_: Throwable) {
-                null
-            } ?: throw RemoteDesktopBinaryException(
-                RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON,
-                "Invalid JSON object on rd/control",
-            )
-            messages.add(decoded)
+        } finally {
+            compactIfNeeded()
         }
-        compactIfNeeded()
         return messages
     }
 
     fun reset() {
-        out.reset()
         buffer = ByteArray(0)
         size = 0
         readOffset = 0
@@ -505,17 +544,34 @@ class RemoteDesktopControlDecoder {
             readOffset = 0
             size = 0
         }
-        val needed = size + chunk.size
-        if (needed > buffer.size) {
-            val remaining = size - readOffset
-            val targetCap = maxOf(remaining + chunk.size, maxOf(1024, buffer.size * 2))
-            val next = ByteArray(targetCap)
-            if (remaining > 0) {
-                buffer.copyInto(next, destinationOffset = 0, startIndex = readOffset, endIndex = size)
+        val remaining = size - readOffset
+        val nextTotal = remaining.toLong() + chunk.size.toLong()
+        if (nextTotal > maxBufferBytes.toLong()) {
+            reset()
+            throw RemoteDesktopBinaryException(
+                RemoteDesktopBinaryException.Reason.PAYLOAD_TOO_LARGE,
+                "rd/control buffer size $nextTotal exceeds limit $maxBufferBytes",
+            )
+        }
+        val nextTotalInt = nextTotal.toInt()
+        if (size.toLong() + chunk.size.toLong() > buffer.size.toLong()) {
+            if (nextTotalInt <= buffer.size) {
+                if (remaining > 0) {
+                    buffer.copyInto(buffer, destinationOffset = 0, startIndex = readOffset, endIndex = size)
+                }
+                size = remaining
+                readOffset = 0
+            } else {
+                val doubled = (buffer.size.toLong() * 2L).coerceAtLeast(1024L)
+                val targetCap = minOf(maxBufferBytes.toLong(), maxOf(nextTotal, doubled)).toInt()
+                val next = ByteArray(targetCap)
+                if (remaining > 0) {
+                    buffer.copyInto(next, destinationOffset = 0, startIndex = readOffset, endIndex = size)
+                }
+                buffer = next
+                size = remaining
+                readOffset = 0
             }
-            buffer = next
-            size = remaining
-            readOffset = 0
         }
         chunk.copyInto(buffer, destinationOffset = size)
         size += chunk.size
@@ -875,17 +931,57 @@ class RemoteDesktopBinarySession private constructor(
 
     /** Closes both streams, cancels pending jobs, and tears down the owned Data Lane. */
     fun close() {
+        closeWithEvent(null)
+    }
+
+    private fun closeWithEvent(event: RemoteDesktopBinaryInbound?) {
         val teardown = synchronized(lock) {
             if (_closed) return@synchronized null
             _closed = true
-            val info = Teardown(jobs.toList(), controlStream, videoStream, lane, ownsLane)
-            jobs.clear()
-            controlStream = null
-            videoStream = null
-            lane = null
-            info
+            captureTeardownLocked()
         } ?: return
 
+        if (event != null) {
+            eventChannel.trySend(event)
+        }
+        teardownResources(teardown)
+    }
+
+    private fun closeOnStreamClosed(error: HostRpcException?, routeKind: RemoteDesktopRouteKind) {
+        val (teardown, terminalEvent) = synchronized(lock) {
+            if (_closed) return@synchronized null
+            _closed = true
+            val event = if (receivedServerClose) {
+                null
+            } else if (error != null && error.isOfficialRelayRestricted) {
+                RemoteDesktopBinaryInbound.Error(error)
+            } else {
+                RemoteDesktopBinaryInbound.Closed(
+                    reason = null,
+                    transportDropped = true,
+                    routeKind = routeKind,
+                )
+            }
+            captureTeardownLocked() to event
+        } ?: return
+
+        if (terminalEvent != null) {
+            eventChannel.trySend(terminalEvent)
+        }
+        teardownResources(teardown)
+    }
+
+    private fun captureTeardownLocked(): Teardown {
+        val info = Teardown(jobs.toList(), controlStream, videoStream, lane, ownsLane)
+        jobs.clear()
+        controlStream = null
+        videoStream = null
+        lane = null
+        ownsLane = false
+        return info
+    }
+
+    private fun teardownResources(teardown: Teardown) {
         outboundChannel.close()
         for (job in teardown.jobs) job.cancel()
         teardown.video?.cancel()
@@ -902,8 +998,7 @@ class RemoteDesktopBinarySession private constructor(
 
         // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked RD relay tier.
         if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
-            emit(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
-            close()
+            closeWithEvent(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
             return
         }
 
@@ -938,17 +1033,22 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable" && !e.isOfficialRelayRestricted && !remote.isOnBlockedRdRelay()) {
-                emit(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
-                close()
+            if (e.code == "unavailable" && !e.isOfficialRelayRestricted && !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay()) {
+                closeWithEvent(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
                 return
             }
-            emit(RemoteDesktopBinaryInbound.Error(e))
-            close()
+            closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             return
         } catch (e: Throwable) {
-            emit(RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", e.message ?: "Data lane dial failed")))
-            close()
+            closeWithEvent(
+                RemoteDesktopBinaryInbound.Error(
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Data lane dial failed",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
+                ),
+            )
             return
         }
 
@@ -966,28 +1066,33 @@ class RemoteDesktopBinarySession private constructor(
             return
         }
 
-        // Even an owned lane passed to attach() belongs to a different viewer.
+        // Defense-in-depth fail-closed check: only a dedicated RD relay dialed for this viewer,
+        // direct, P2P, or a self-hosted relay may stream Remote Desktop video.
         val dedicated = dialedForViewer && ownsLane && attachedLane.routeKind == DataLaneRouteKind.RD_RELAY
         if (!dedicated && !attachedLane.routeKind.satisfies(DataLaneRelayPolicy.NO_OFFICIAL)) {
             if (ownsLane) attachedLane.close()
-            emit(
+            closeWithEvent(
                 RemoteDesktopBinaryInbound.Error(
                     ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED),
                 ),
             )
-            close()
             return
         }
 
         val viewerRoute = RemoteDesktopRouteKind.fromDataLaneRoute(attachedLane.routeKind)
-        synchronized(lock) {
+        val laneClosed = synchronized(lock) {
             if (_closed) {
-                if (ownsLane) attachedLane.close()
-                return
+                true
+            } else {
+                lane = attachedLane
+                this.ownsLane = ownsLane
+                _routeKind = viewerRoute
+                false
             }
-            lane = attachedLane
-            this.ownsLane = ownsLane
-            _routeKind = viewerRoute
+        }
+        if (laneClosed) {
+            if (ownsLane) attachedLane.close()
+            return
         }
 
         val controlMeta = buildControlMeta(viewerId, params)
@@ -1006,24 +1111,39 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            emit(RemoteDesktopBinaryInbound.Error(e))
-            close()
+            closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             return
         } catch (e: Throwable) {
-            emit(RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", e.message ?: "Failed to open rd/control")))
-            close()
+            closeWithEvent(
+                RemoteDesktopBinaryInbound.Error(
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Failed to open rd/control",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
+                ),
+            )
             return
         }
 
-        if (isClosed) {
+        val controlClosed = synchronized(lock) {
+            if (_closed) {
+                true
+            } else {
+                controlStream = openedControl
+                false
+            }
+        }
+        if (controlClosed) {
             openedControl.cancel()
             return
         }
-        synchronized(lock) { controlStream = openedControl }
 
         // Start control reader & writer before opening `rd/video` so `session.ready` is processed immediately.
         registerJob(rdBinaryScope.launch { readControlLoop(openedControl, viewerRoute) })
         registerJob(rdBinaryScope.launch { writeControlLoop(openedControl) })
+
+        if (isClosed) return
 
         // 2. Open `rd/video` SECOND on the exact same Data Lane (`initWindow = 1_048_576`).
         val openedVideo = try {
@@ -1039,25 +1159,38 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            emit(RemoteDesktopBinaryInbound.Error(e))
-            close()
+            closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
             return
         } catch (e: Throwable) {
-            emit(RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", e.message ?: "Failed to open rd/video")))
-            close()
+            closeWithEvent(
+                RemoteDesktopBinaryInbound.Error(
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Failed to open rd/video",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
+                ),
+            )
             return
         }
 
-        if (isClosed) {
+        val videoClosed = synchronized(lock) {
+            if (_closed) {
+                true
+            } else {
+                videoStream = openedVideo
+                false
+            }
+        }
+        if (videoClosed) {
             openedVideo.cancel()
             return
         }
-        synchronized(lock) { videoStream = openedVideo }
         emit(RemoteDesktopBinaryInbound.PhaseChanged(
             RemoteDesktopBinaryInbound.Phase.LIVE, viewerRoute, attachedLane.rdNodeName,
         ))
 
-        registerJob(rdBinaryScope.launch { readVideoLoop(openedVideo) })
+        registerJob(rdBinaryScope.launch { readVideoLoop(openedVideo, viewerRoute) })
     }
 
     private suspend fun readControlLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind) {
@@ -1066,8 +1199,23 @@ class RemoteDesktopBinarySession private constructor(
             if (isClosed) return
             when (event) {
                 is MuxStreamEvent.Data -> {
+                    val messages = try {
+                        decoder.push(event.data)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        closeWithEvent(
+                            RemoteDesktopBinaryInbound.Error(
+                                HostRpcException(
+                                    "internal",
+                                    e.message?.ifBlank { null } ?: "Malformed rd/control frame",
+                                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+                                ),
+                            ),
+                        )
+                        return
+                    }
                     stream.consume(event.data.size)
-                    val messages = runCatching { decoder.push(event.data) }.getOrNull() ?: continue
                     for (json in messages) {
                         val msg = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) {
@@ -1078,22 +1226,7 @@ class RemoteDesktopBinarySession private constructor(
                 }
                 MuxStreamEvent.End -> continue
                 is MuxStreamEvent.Closed -> {
-                    val hadServerClose = synchronized(lock) { receivedServerClose }
-                    if (!hadServerClose) {
-                        val err = event.error
-                        if (err != null && err.isOfficialRelayRestricted) {
-                            emit(RemoteDesktopBinaryInbound.Error(err))
-                        } else {
-                            emit(
-                                RemoteDesktopBinaryInbound.Closed(
-                                    reason = null,
-                                    transportDropped = true,
-                                    routeKind = routeKind,
-                                ),
-                            )
-                        }
-                    }
-                    close()
+                    closeOnStreamClosed(event.error, routeKind)
                     return
                 }
             }
@@ -1113,30 +1246,38 @@ class RemoteDesktopBinarySession private constructor(
         }
     }
 
-    private suspend fun readVideoLoop(stream: MuxStream) {
+    private suspend fun readVideoLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind) {
         val decoder = RemoteDesktopVideoStreamDecoder()
         for (event in stream.events) {
             if (isClosed) return
             when (event) {
                 is MuxStreamEvent.Data -> {
-                    stream.consume(event.data.size)
                     val packets = try {
                         decoder.push(event.data)
-                    } catch (_: Throwable) {
-                        emit(
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        closeWithEvent(
                             RemoteDesktopBinaryInbound.Error(
-                                HostRpcException("internal", "Malformed rd/video binary packet"),
+                                HostRpcException(
+                                    "internal",
+                                    e.message?.ifBlank { null } ?: "Malformed rd/video binary packet",
+                                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+                                ),
                             ),
                         )
-                        close()
                         return
                     }
+                    stream.consume(event.data.size)
                     for (packet in packets) {
                         emit(RemoteDesktopBinaryInbound.Video(packet))
                     }
                 }
                 MuxStreamEvent.End -> continue
-                is MuxStreamEvent.Closed -> return
+                is MuxStreamEvent.Closed -> {
+                    closeOnStreamClosed(event.error, routeKind)
+                    return
+                }
             }
         }
     }
@@ -1182,6 +1323,10 @@ class RemoteDesktopBinarySession private constructor(
             ownsLane: Boolean = false,
         ): RemoteDesktopBinarySession {
             val session = RemoteDesktopBinarySession(generateViewerId())
+            synchronized(session.lock) {
+                session.lane = lane
+                session.ownsLane = ownsLane
+            }
             session.registerJob(rdBinaryScope.launch { session.runAttached(lane, params, ownsLane) })
             return session
         }

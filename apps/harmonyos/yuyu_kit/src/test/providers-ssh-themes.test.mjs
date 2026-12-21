@@ -35,6 +35,7 @@ import {
   shouldUseGroupedModelMenu,
   sshServerEndpoint,
   supportsModelProviders,
+  trustableSshHostKeyEntries,
   SYNC_CORE_DOMAIN_KEYS,
   SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
@@ -78,6 +79,14 @@ import {
   trustSshHostKeys,
   upsertSshServer,
 } from '../../../entry/src/main/ets/state/SshVaultProtocol.ts';
+import {
+  sshProbeErrorBadgeText,
+  sshProbeFailedDetailText,
+  sshProbeGitOnlyBadgeText,
+  sshProbeGitOnlyDetailText,
+  sshProbeStatusIcon,
+  sshProbeUnreachableBadgeText,
+} from '../../../entry/src/main/ets/yuyu/YuyuSshText.ts';
 import {
   addCustomThemeJson,
   fetchHostThemes,
@@ -261,6 +270,126 @@ test('Managed SSH Vault parsers, endpoint formatting, and SHA256 mismatch confir
   assert.equal(canTrustSshProbes(probes, ['srv-prod']), true);
   // Matched-only probe has nothing to trust.
   assert.equal(canTrustSshProbes([{ serverId: 's1', alias: 'a', endpoint: 'x', status: 'matched' }], []), false);
+
+  // Git-only SSH hosts decode cleanly without becoming unreachable or verified/trustable.
+  const gitOnlyProbes = parseSshProbeResults([
+    {
+      serverId: 'srv-git',
+      alias: 'github',
+      host: 'github.com',
+      port: 22,
+      username: 'git',
+      status: 'git_only',
+      latencyMs: 38,
+    },
+    {
+      serverId: 'srv-git-fp',
+      alias: 'gitlab',
+      host: 'gitlab.example.org',
+      port: 2222,
+      username: 'git',
+      status: 'git_only',
+      algorithm: 'ssh-ed25519',
+      fingerprint: 'SHA256:GITONLYKEY',
+    },
+    {
+      serverId: 'srv-git-msg',
+      alias: 'codeberg',
+      host: 'codeberg.org',
+      port: 22,
+      username: 'git',
+      status: 'git_only',
+      error: 'Interactive shell disabled',
+    },
+  ]);
+  assert.equal(gitOnlyProbes.length, 3);
+  assert.equal(gitOnlyProbes[0].status, 'git_only');
+  assert.equal(gitOnlyProbes[0].endpoint, 'git@github.com');
+  assert.equal(gitOnlyProbes[0].latencyMs, 38);
+  assert.equal(gitOnlyProbes[0].error, undefined);
+  assert.equal(gitOnlyProbes[1].status, 'git_only');
+  assert.equal(gitOnlyProbes[1].endpoint, 'git@gitlab.example.org:2222');
+  assert.equal(gitOnlyProbes[2].status, 'git_only');
+  assert.equal(gitOnlyProbes[2].error, 'Interactive shell disabled');
+  // git_only must never be treated as verified or produce a host-key trust entry.
+  assert.notEqual(gitOnlyProbes[0].status, 'matched');
+  assert.equal(canTrustSshProbes(gitOnlyProbes, []), false);
+  assert.equal(canTrustSshProbes(gitOnlyProbes, ['srv-git', 'srv-git-fp']), false);
+  assert.deepEqual(trustableSshHostKeyEntries(gitOnlyProbes, ['srv-git-fp']), []);
+  // Mixed probe batch: only the genuinely unverified server becomes trustable; git_only is excluded.
+  const mixedBatch = [...gitOnlyProbes, probes[0]];
+  assert.equal(canTrustSshProbes(mixedBatch, []), true);
+  assert.deepEqual(trustableSshHostKeyEntries(mixedBatch, []), [
+    {
+      serverId: 'srv-new',
+      algorithm: 'ssh-ed25519',
+      fingerprint: 'SHA256:NEWKEY',
+      replaceExisting: false,
+    },
+  ]);
+
+  // Bilingual copy and icon helpers for git_only vs failure states.
+  assert.equal(sshProbeGitOnlyBadgeText('en'), 'Git only');
+  assert.equal(sshProbeGitOnlyBadgeText('zh-CN'), '仅用于 Git');
+  assert.ok(sshProbeGitOnlyDetailText('en').includes('Git-only'));
+  assert.ok(sshProbeGitOnlyDetailText('zh-CN').includes('Git'));
+  assert.equal(sshProbeUnreachableBadgeText('en'), 'Unreachable');
+  assert.equal(sshProbeUnreachableBadgeText('zh-CN'), '连不上');
+  assert.equal(sshProbeErrorBadgeText('en'), 'Probe failed');
+  assert.equal(sshProbeErrorBadgeText('zh-CN'), '探测失败');
+  assert.ok(sshProbeFailedDetailText('en').length > 0);
+  assert.ok(sshProbeFailedDetailText('zh-CN').length > 0);
+  assert.equal(sshProbeStatusIcon('git_only'), 'branch');
+  assert.equal(sshProbeStatusIcon('matched'), 'check-circle');
+  assert.equal(sshProbeStatusIcon('mismatch'), 'alert');
+  assert.equal(sshProbeStatusIcon('unverified'), 'shield');
+  assert.equal(sshProbeStatusIcon('unreachable'), 'alert-circle');
+  assert.equal(sshProbeStatusIcon('error'), 'alert-circle');
+
+  // Legacy hosts (without git_only) and unknown future status values stay safe.
+  const legacyAndUnknown = parseSshProbeResults({
+    results: [
+      { serverId: 's-ver', alias: 'web', status: 'verified', latencyMs: 12 },
+      { serverId: 's-ok', alias: 'ok-host', status: 'ok' },
+      { serverId: 's-unreach', alias: 'down', status: 'unreachable', error: 'Connection timed out.' },
+      { serverId: 's-timeout', alias: 'slow', status: 'timeout' },
+      { serverId: 's-future', alias: 'future', status: 'rate_limited' },
+      { serverId: 's-bad-type', alias: 'bad', status: 42 },
+      { serverId: 's-missing', alias: 'missing' },
+    ],
+  });
+  assert.deepEqual(
+    legacyAndUnknown.map((p) => [p.serverId, p.status]),
+    [
+      ['s-ver', 'matched'],
+      ['s-ok', 'matched'],
+      ['s-unreach', 'unreachable'],
+      ['s-timeout', 'unreachable'],
+      ['s-future', 'error'],
+      ['s-bad-type', 'error'],
+      ['s-missing', 'error'],
+    ],
+  );
+  assert.equal(canTrustSshProbes(legacyAndUnknown, []), false);
+
+  // Probing a git_only server via RPC leaves an unverified server's snapshot hostKey unchanged.
+  const unverifiedSnapshot = parseSshVaultSnapshot({
+    enabled: true,
+    servers: [
+      { id: 'srv-git', alias: 'github', host: 'github.com', port: 22, username: 'git', tier: 'standard' },
+    ],
+    credentials: [],
+  });
+  assert.equal(unverifiedSnapshot.servers[0].hostKey, undefined);
+  const gitOnlyRpcRes = await probeSshServers(async (method) => {
+    assert.equal(method, 'ssh.probeServers');
+    return [
+      { serverId: 'srv-git', alias: 'github', host: 'github.com', port: 22, username: 'git', status: 'git_only' },
+    ];
+  }, ['srv-git']);
+  assert.equal(gitOnlyRpcRes[0].status, 'git_only');
+  assert.equal(canTrustSshProbes(gitOnlyRpcRes, []), false);
+  assert.equal(unverifiedSnapshot.servers[0].hostKey, undefined);
 
   const audits = parseSshAuditRecords({
     records: [{ id: 'a1', timestamp: 1700000005000, action: 'exec', serverAlias: 'prod-1', command: 'uptime', exitCode: 0 }],

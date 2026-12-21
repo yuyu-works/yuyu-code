@@ -358,7 +358,7 @@ export function sshBuiltInToolTitle(tool: SshBuiltInToolName, isZh: boolean): st
 
 export type SshAuthType = 'password' | 'key' | 'agent';
 export type SshAgentProvider = 'system' | '1password' | 'bitwarden' | 'custom';
-export type SshProbeStatus = 'matched' | 'unverified' | 'mismatch' | 'unreachable' | 'error';
+export type SshProbeStatus = 'matched' | 'unverified' | 'mismatch' | 'git_only' | 'unreachable' | 'error';
 
 export interface SshHostKey {
   algorithm: string;
@@ -540,4 +540,30 @@ export function canTrustSshProbes(
     }
   }
   return trustableCount > 0;
+}
+
+/**
+ * Collects host-key trust entries only for probes eligible to be trusted (`unverified` or
+ * explicitly confirmed `mismatch`). Non-verifying statuses such as `git_only`, `unreachable`,
+ * and `error` never produce trust entries.
+ */
+export function trustableSshHostKeyEntries(
+  probes: SshProbeResult[],
+  confirmedMismatchIds: string[],
+): SshTrustHostKeyEntry[] {
+  if (!canTrustSshProbes(probes, confirmedMismatchIds)) return [];
+  const entries: SshTrustHostKeyEntry[] = [];
+  for (let i = 0; i < probes.length; i++) {
+    const p = probes[i];
+    if ((p.status === 'unverified' || p.status === 'mismatch')
+      && p.receivedFingerprint !== undefined && p.receivedFingerprint.length > 0) {
+      entries.push({
+        serverId: p.serverId,
+        algorithm: p.receivedAlgorithm ?? 'ssh-ed25519',
+        fingerprint: p.receivedFingerprint,
+        replaceExisting: p.status === 'mismatch',
+      });
+    }
+  }
+  return entries;
 }

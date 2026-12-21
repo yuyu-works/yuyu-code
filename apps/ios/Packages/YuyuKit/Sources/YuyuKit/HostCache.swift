@@ -32,6 +32,18 @@ public struct HostCache: Sendable {
   private var pendingDeletes: [String: PendingSessionDelete] = [:]
   /// 正在执行“灰飞烟灭”占位或等待主机确认删除的工作流任务事务，按任务 id 索引。
   private var pendingTaskDeletes: [String: PendingTaskDelete] = [:]
+  /// Monotonic counter advanced on local Bot chat mutations so older in-flight `bots.list` or
+  /// `bots.get` responses cannot erase a newly created empty Bot chat.
+  public private(set) var botMutationEpoch = 0
+  /// Recently created empty Bot chats held against stale `bot.changed` events or older
+  /// `bots.list` / `bots.get` snapshots that predate the `bots.newChat` response.
+  private var pendingCreatedBotChats: [String: [String: PendingCreatedBotChat]] = [:]
+
+  private struct PendingCreatedBotChat: Sendable {
+    var chat: BotChat
+    var freshness: Double
+    var epoch: Int
+  }
 
   private struct PendingSessionDelete: Sendable {
     let at: Double
@@ -179,10 +191,134 @@ public struct HostCache: Sendable {
   }
 
   /// Bots, requests, and installed plugin Bot channels read from `bots.list`.
-  public mutating func load(bots list: BotList) {
-    bots = Dictionary(list.bots.map { ($0.id, $0) }) { _, last in last }
+  /// Pass `startedAtEpoch` captured before issuing `bots.list` so an older in-flight reload
+  /// cannot drop a newly created empty Bot chat.
+  public mutating func load(bots list: BotList, startedAtEpoch: Int? = nil) {
+    var nextBots: [String: BotView] = [:]
+    for bot in list.bots {
+      nextBots[bot.id] = reconcileIncomingBot(bot, startedAtEpoch: startedAtEpoch)
+    }
+    bots = nextBots
+    pendingCreatedBotChats = pendingCreatedBotChats.filter { nextBots[$0.key] != nil }
     botRequests = Dictionary(list.requests.map { ($0.id, $0) }) { _, last in last }
     botChannels = list.channels
+  }
+
+  /// Records the Bot snapshot returned by `bots.newChat`, ensuring the newly created chat slot
+  /// is present and protected against older in-flight `bot.changed`, `bots.list`, or `bots.get`
+  /// snapshots.
+  public mutating func applyNewBotChat(_ result: BotNewChatResult) {
+    botMutationEpoch += 1
+    let epoch = botMutationEpoch
+    var normalizedBot = result.bot
+    let createdChat =
+      normalizedBot.chat(id: result.chatId)
+      ?? BotChat(
+        id: result.chatId,
+        kind: .user,
+        sessionId: nil,
+        title: "",
+        archived: false,
+        createdAt: normalizedBot.updatedAt,
+        updatedAt: normalizedBot.updatedAt
+      )
+    if !(normalizedBot.chats ?? []).contains(where: { $0.id == result.chatId }) {
+      var nextChats = normalizedBot.chats ?? []
+      nextChats.append(createdChat)
+      normalizedBot.chats = nextChats
+    }
+    var retained: [String: PendingCreatedBotChat] = [:]
+    if let existingPending = pendingCreatedBotChats[normalizedBot.id] {
+      for (chatId, pending) in existingPending {
+        if let live = (normalizedBot.chats ?? []).first(where: { $0.id == chatId }),
+          live.sessionId == nil, !live.archived
+        {
+          retained[chatId] = PendingCreatedBotChat(
+            chat: live,
+            freshness: max(pending.freshness, Self.botChatFreshness(normalizedBot)),
+            epoch: pending.epoch
+          )
+        }
+      }
+    }
+    if createdChat.sessionId == nil && !createdChat.archived {
+      retained[result.chatId] = PendingCreatedBotChat(
+        chat: createdChat,
+        freshness: max(Self.botChatFreshness(normalizedBot), createdChat.updatedAt),
+        epoch: epoch
+      )
+    }
+    pendingCreatedBotChats[normalizedBot.id] = retained.isEmpty ? nil : retained
+    bots[normalizedBot.id] = normalizedBot
+  }
+
+  /// Applies an authoritative local Bot mutation response (such as send, archive, delete, restore,
+  /// or rename) and advances `botMutationEpoch`.
+  public mutating func applyBotMutation(_ bot: BotView) {
+    botMutationEpoch += 1
+    let epoch = botMutationEpoch
+    if let existingPending = pendingCreatedBotChats[bot.id] {
+      let freshness = Self.botChatFreshness(bot)
+      var retained: [String: PendingCreatedBotChat] = [:]
+      for (chatId, pending) in existingPending {
+        if let live = (bot.chats ?? []).first(where: { $0.id == chatId }),
+          live.sessionId == nil, !live.archived
+        {
+          retained[chatId] = PendingCreatedBotChat(
+            chat: live,
+            freshness: max(pending.freshness, freshness),
+            epoch: epoch
+          )
+        }
+      }
+      pendingCreatedBotChats[bot.id] = retained.isEmpty ? nil : retained
+    }
+    bots[bot.id] = bot
+  }
+
+  /// Applies a single Bot snapshot fetched via `bots.get`, reconciling against any newly created
+  /// empty chats if `startedAtEpoch` predates the local mutation.
+  public mutating func applyBotSnapshot(_ bot: BotView, startedAtEpoch: Int? = nil) {
+    bots[bot.id] = reconcileIncomingBot(bot, startedAtEpoch: startedAtEpoch)
+  }
+
+  private static func botChatFreshness(_ bot: BotView) -> Double {
+    max(bot.updatedAt, bot.chats?.map(\.updatedAt).max() ?? 0)
+  }
+
+  private mutating func reconcileIncomingBot(_ incoming: BotView, startedAtEpoch: Int?) -> BotView {
+    guard let pendingByChat = pendingCreatedBotChats[incoming.id], !pendingByChat.isEmpty else {
+      return incoming
+    }
+    var merged = incoming
+    let incomingFreshness = Self.botChatFreshness(incoming)
+    var remaining: [String: PendingCreatedBotChat] = [:]
+
+    for (chatId, pending) in pendingByChat {
+      if let existing = (merged.chats ?? []).first(where: { $0.id == chatId }) {
+        if existing.sessionId == nil && !existing.archived {
+          var updated = pending
+          updated.chat = existing
+          updated.freshness = max(pending.freshness, incomingFreshness)
+          remaining[chatId] = updated
+        }
+        continue
+      }
+
+      let isOlderRequest = startedAtEpoch.map { $0 < pending.epoch } ?? false
+      let isAuthoritativeFreshRead = startedAtEpoch.map { $0 >= pending.epoch } ?? false
+      let isStaleTimestamp = incomingFreshness <= pending.freshness
+
+      if isOlderRequest || (!isAuthoritativeFreshRead && isStaleTimestamp) {
+        var nextChats = merged.chats ?? []
+        nextChats.append(pending.chat)
+        merged.chats = nextChats
+        remaining[chatId] = pending
+      }
+    }
+
+    pendingCreatedBotChats[incoming.id] = remaining.isEmpty ? nil : remaining
+    return merged
   }
 
   /// 本地乐观清除指定 Bot 的未读标记（在 `bots.show` 回推到达前先消除红/蓝点延迟）。
@@ -324,9 +460,10 @@ public struct HostCache: Sendable {
       tasks[id] = nil
       dropSteps { $0 == id }
     case .botChanged(let bot):
-      bots[bot.id] = bot
+      bots[bot.id] = reconcileIncomingBot(bot, startedAtEpoch: nil)
     case .botRemoved(let id):
       bots[id] = nil
+      pendingCreatedBotChats[id] = nil
       botRequests = botRequests.filter { $0.value.botId != id }
       botMemoryProposals[id] = nil
     case .botRequest(let request):

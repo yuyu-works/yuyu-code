@@ -11,6 +11,7 @@ struct OverviewWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(kind: "overview", intent: OverviewWidgetIntent.self, provider: OverviewProvider()) { entry in
       OverviewWidgetView(entry: entry)
+        .environment(\.locale, ShownLanguage.syncFromAppGroup())
     }
     .configurationDisplayName("Overview")
     .description("Live sessions and plan limits together on one card.")
@@ -40,10 +41,12 @@ nonisolated struct OverviewEntry: TimelineEntry {
 
 nonisolated struct OverviewProvider: AppIntentTimelineProvider {
   func placeholder(in context: Context) -> OverviewEntry {
-    OverviewEntry(date: .now, sessions: .sample(now: .now), usage: .sample(now: .now))
+    ShownLanguage.syncFromAppGroup()
+    return OverviewEntry(date: .now, sessions: .sample(now: .now), usage: .sample(now: .now))
   }
 
   func snapshot(for configuration: OverviewWidgetIntent, in context: Context) async -> OverviewEntry {
+    ShownLanguage.syncFromAppGroup()
     if context.isPreview {
       return OverviewEntry(
         date: .now, sessions: .sample(now: .now), usage: .sample(now: .now), metric: configuration.metric)
@@ -52,6 +55,7 @@ nonisolated struct OverviewProvider: AppIntentTimelineProvider {
   }
 
   func timeline(for configuration: OverviewWidgetIntent, in context: Context) async -> Timeline<OverviewEntry> {
+    ShownLanguage.syncFromAppGroup()
     let now = Date.now
     let first = read(at: now, configuration: configuration)
     let entries = (0..<60).map { minute in
@@ -154,17 +158,19 @@ private struct MediumOverview: View {
 
       Spacer(minLength: 6)
 
-      // 底部：最多 3 列超紧凑账号限额进度条（Antigravity / Claude / Codex 一眼看全）
-      if !limitCards.isEmpty {
+      // Bottom strip: up to 3 compact account/pool columns. When 1–2 accounts include a multi-pool
+      // account (such as Antigravity), expand its separate pools so both Gemini and Claude/GPT show.
+      let slots = OverviewLimitSlot.slots(from: limitCards)
+      if !slots.isEmpty {
         HStack(spacing: 8) {
-          ForEach(limitCards) { card in
-            if let url = LimitCardModel.usageURL(card.account.hostId) {
+          ForEach(slots) { slot in
+            if let url = LimitCardModel.usageURL(slot.hostId) {
               Link(destination: url) {
-                OverviewLimitColumn(card: card, metric: entry.metric, accented: accented)
+                OverviewLimitColumn(slot: slot, metric: entry.metric, accented: accented)
               }
               .frame(maxWidth: .infinity)
             } else {
-              OverviewLimitColumn(card: card, metric: entry.metric, accented: accented)
+              OverviewLimitColumn(slot: slot, metric: entry.metric, accented: accented)
                 .frame(maxWidth: .infinity)
             }
           }
@@ -274,35 +280,91 @@ private struct OverviewFocusRow: View {
   }
 }
 
+/// One compact bottom-strip column in `MediumOverview`: either a whole account or one independent
+/// pool from a multi-pool account when the 3-column strip has room to expand it.
+private struct OverviewLimitSlot: Identifiable {
+  let id: String
+  let hostId: String
+  let markAgentId: String
+  let title: String
+  let window: CardWindow?
+
+  static func slots(from cards: [LimitCardModel]) -> [OverviewLimitSlot] {
+    let expandedCount = cards.reduce(0) { total, card in
+      total + (card.multiPoolSections.isEmpty ? 1 : min(2, card.multiPoolSections.count))
+    }
+    if expandedCount <= 3 {
+      return cards.flatMap { card -> [OverviewLimitSlot] in
+        if card.multiPoolSections.isEmpty {
+          return [
+            OverviewLimitSlot(
+              id: card.id,
+              hostId: card.account.hostId,
+              markAgentId: card.account.markAgentId,
+              title: card.title,
+              window: card.tightest)
+          ]
+        }
+        return card.multiPoolSections.prefix(2).map { section in
+          OverviewLimitSlot(
+            id: "\(card.id)|\(section.id)",
+            hostId: card.account.hostId,
+            markAgentId: card.account.markAgentId,
+            title: section.displayScope,
+            window: section.summaryWindow)
+        }
+      }
+    }
+    return cards.prefix(3).map { card in
+      OverviewLimitSlot(
+        id: card.id,
+        hostId: card.account.hostId,
+        markAgentId: card.account.markAgentId,
+        title: card.title,
+        window: card.tightest)
+    }
+  }
+}
+
 /// Medium 总控底栏单列紧凑限额条：图标 + 缩写名 + 百分比 + 3.5pt 语义细进度条。
 private struct OverviewLimitColumn: View {
-  let card: LimitCardModel
+  let slot: OverviewLimitSlot
   let metric: LimitMetricMode
   let accented: Bool
 
   var body: some View {
-    let tightest = card.tightest
-    let share = tightest.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
+    let window = slot.window
+    let share = window.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
+    let percentText = window.map { "\(LimitCardModel.displayPercent(for: $0, metric: metric))%" } ?? "—"
+    let textColor: Color =
+      if accented {
+        Palette.ink
+      } else if let window {
+        LimitCardModel.textColor(for: window)
+      } else {
+        Palette.ink
+      }
     let fillColor: Color =
       if accented {
         .primary
-      } else if let tightest {
-        LimitCardModel.barColor(for: tightest)
+      } else if let window {
+        LimitCardModel.barColor(for: window)
       } else {
         Palette.limitOk
       }
 
     VStack(alignment: .leading, spacing: 3.5) {
       HStack(spacing: 3) {
-        AgentMark(card.account.markAgentId, size: 10.5, mono: accented)
-        Text(verbatim: card.title)
+        AgentMark(slot.markAgentId, size: 10.5, mono: accented)
+        Text(verbatim: slot.title)
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(Palette.ink2)
           .lineLimit(1)
+          .minimumScaleFactor(0.8)
         Spacer(minLength: 2)
-        Text(verbatim: card.tightestPercentText(metric: metric))
+        Text(verbatim: percentText)
           .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-          .foregroundStyle(accented ? Palette.ink : card.tightestTextColor)
+          .foregroundStyle(textColor)
           .lineLimit(1)
       }
 

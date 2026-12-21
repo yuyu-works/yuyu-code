@@ -565,6 +565,30 @@ describe('MarketApi icons', () => {
 describe('runMarketCall', () => {
   class SignedOut extends Error {}
 
+  it('uses the requesting device language for signed-in and anonymous calls', async () => {
+    expect(marketCallOf({ kind: 'mine', locale: 'invalid' })).toBeNull()
+    const { fetch, sent } = fake(() => json(404, { error: 'not_found' }))
+    await Promise.all(
+      (['zh-CN', 'en'] as const).map((locale) =>
+        runMarketCall(
+          { kind: 'listing', id: 'abcdefgh23', locale },
+          {
+            base: BASE,
+            fetch,
+            withToken: async (run) => {
+              if (locale === 'zh-CN') throw new SignedOut()
+              return run('test')
+            },
+            signedOut: (error) => error instanceof SignedOut,
+          },
+        ),
+      ),
+    )
+    expect(sent.map(({ init }) => new Headers(init.headers).get('accept-language')).sort()).toEqual(
+      ['en', 'zh-CN'],
+    )
+  })
+
   it('refreshes a refused token once through withToken, then answers', async () => {
     const tokens: string[] = []
     const { fetch } = fake(({ init }) => {

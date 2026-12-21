@@ -240,6 +240,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
  */
 function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const { t } = useTranslation('tasks')
+  const { t: tc } = useTranslation('composer')
   const round = view.rounds.find((r) => r.id === roundId)
   const step = view.workflow.steps.find((s) => s.id === round?.stepId)
   const [text, setText] = useState('')
@@ -365,7 +366,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
               <span className="max-w-36 truncate">{att.name}</span>
               <button
                 type="button"
-                aria-label="Remove attachment"
+                aria-label={tc('attachments.remove', { name: att.name })}
                 onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
                 className="text-tertiary hover:text-danger"
               >

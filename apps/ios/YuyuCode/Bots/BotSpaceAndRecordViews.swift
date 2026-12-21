@@ -676,7 +676,10 @@ struct BotWorkRecordView: View {
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
           if !retries.isEmpty {
-            BotMiniTag(verbatim: "\(retries.count + 1) tries")
+            BotMiniTag(
+              verbatim: String(
+                localized: "\(retries.count + 1) tries", table: "Yuyu",
+                bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale))
           }
           Spacer(minLength: 4)
           Text(verbatim: badge.text)

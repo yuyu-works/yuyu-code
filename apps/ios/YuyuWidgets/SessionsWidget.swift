@@ -12,6 +12,7 @@ struct SessionsWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(kind: "sessions", intent: SessionsWidgetIntent.self, provider: SessionsProvider()) { entry in
       SessionsView(entry: entry)
+        .environment(\.locale, ShownLanguage.syncFromAppGroup())
     }
     .configurationDisplayName("Sessions")
     .description("What needs you and what runs on your computers.")
@@ -43,10 +44,12 @@ nonisolated struct SessionsEntry: TimelineEntry {
 /// 每分钟更新一次时间线以保持相对时间准确，主 App 写入新快照时立即刷新。
 nonisolated struct SessionsProvider: AppIntentTimelineProvider {
   func placeholder(in context: Context) -> SessionsEntry {
-    SessionsEntry(date: .now, snapshot: .sample(now: .now))
+    ShownLanguage.syncFromAppGroup()
+    return SessionsEntry(date: .now, snapshot: .sample(now: .now))
   }
 
   func snapshot(for configuration: SessionsWidgetIntent, in context: Context) async -> SessionsEntry {
+    ShownLanguage.syncFromAppGroup()
     if context.isPreview {
       return SessionsEntry(date: .now, snapshot: .sample(now: .now))
     }
@@ -54,6 +57,7 @@ nonisolated struct SessionsProvider: AppIntentTimelineProvider {
   }
 
   func timeline(for configuration: SessionsWidgetIntent, in context: Context) async -> Timeline<SessionsEntry> {
+    ShownLanguage.syncFromAppGroup()
     let now = Date.now
     let first = read(at: now, host: configuration.host)
     let entries = (0..<60).map { minute in
@@ -182,7 +186,7 @@ private struct SmallSessions: View {
                   .font(.system(size: 11, weight: .semibold))
                   .foregroundStyle(accented ? Palette.ink : Palette.att)
               } else if let done = first.planDone, let total = first.planTotal, total > 0 {
-                Text(verbatim: "Plan \(min(done + 1, total))/\(total)")
+                Text("Plan \(min(done + 1, total))/\(total)")
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
                   .foregroundStyle(accented ? Palette.ink : Palette.control)
                 Spacer(minLength: 2)

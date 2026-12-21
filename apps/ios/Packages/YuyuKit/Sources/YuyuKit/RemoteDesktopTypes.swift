@@ -652,6 +652,8 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case uipiBlocked = "uipi_blocked"
   case permissionLost = "permission_lost"
   case encoderFallback = "encoder_fallback"
+  case displayAsleep = "display_asleep"
+  case noActiveDisplay = "no_active_display"
   case unknown
 }
 
@@ -1066,6 +1068,251 @@ public enum RemoteDesktopTrackpadMath {
     let nextX = (x.isFinite ? x : 0.5) + (dx.isFinite ? dx : 0) / safeW
     let nextY = (y.isFinite ? y : 0.5) + (dy.isFinite ? dy : 0) / safeH
     return (min(1.0, max(0.0, nextX)), min(1.0, max(0.0, nextY)))
+  }
+}
+
+/// Pure state machine synchronizing the local virtual trackpad cursor with authoritative host
+/// `cursor.state` events across relative trackpad moves, clicks, RTT-delayed echoes, zoom changes,
+/// display switches, and reconnects.
+///
+/// Trackpad deltas advance the local normalized `[0, 1]` cursor (with zoom-aware scaling) and emit
+/// exact normalized target coordinates for absolute `mouseMove(x, y)` / `mouseButton(..., x, y)`
+/// injection, eliminating cumulative relative-delta drift caused by host async event races, integer
+/// rounding, logical-size mismatches, or edge clamping.
+public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
+  /// Outcome returned when processing an inbound host `cursor.state` update.
+  public enum HostCursorOutcome: Hashable, Sendable {
+    /// Local cursor state (including position) was updated immediately from the host.
+    case applied
+    /// Shape/visibility updated; position was intentionally held (active drag or converged echo).
+    case suppressed
+    /// Shape/visibility updated; a divergent host position arrived during the RTT settling window
+    /// and should be reconciled after `after` seconds if no confirming echo arrives first.
+    case deferredReconciliation(after: TimeInterval)
+  }
+
+  /// Minimum RTT settling window (seconds) after a local pointer command.
+  public static let minHoldOffSeconds: TimeInterval = 0.18
+  /// Maximum RTT settling window (seconds) so host-side clamps/warps still reconcile promptly.
+  public static let maxHoldOffSeconds: TimeInterval = 1.2
+  /// Normalized Euclidean tolerance within which a host echo is treated as converged with the
+  /// local pointer target (absorbs 1-pixel display normalization and cursor hotspot bitmap offsets
+  /// without visibly jittering the local overlay).
+  public static let convergenceTolerance: Double = 0.015
+
+  public private(set) var cursor: RemoteDesktopCursorState
+  public private(set) var isInteracting = false
+  public private(set) var hasLocalControl = false
+  public private(set) var lastLocalInputTime: TimeInterval?
+  public private(set) var lastHostPosition: RemoteDesktopViewport.Point?
+  public private(set) var pendingRemoteReconciliation: RemoteDesktopCursorState?
+
+  public init(
+    cursor: RemoteDesktopCursorState = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  ) {
+    self.cursor = cursor
+  }
+
+  /// Computes the dynamic RTT-aware hold-off window (seconds) during which stale in-flight host
+  /// cursor echoes from prior moves are suppressed from snapping the local cursor backwards.
+  public static func holdOffDuration(rttMs: Double?) -> TimeInterval {
+    guard let rttMs, rttMs.isFinite, rttMs > 0 else {
+      return minHoldOffSeconds
+    }
+    let scaled = (rttMs / 1000.0) * 1.5 + 0.08
+    return min(maxHoldOffSeconds, max(minHoldOffSeconds, scaled))
+  }
+
+  /// Marks the start of an active continuous trackpad drag gesture.
+  public mutating func beginInteraction() {
+    isInteracting = true
+    pendingRemoteReconciliation = nil
+  }
+
+  /// Marks the end of an active continuous trackpad drag gesture and anchors the settling window.
+  public mutating func endInteraction(at now: TimeInterval) {
+    isInteracting = false
+    if hasLocalControl, now.isFinite {
+      lastLocalInputTime = now
+    }
+  }
+
+  /// Applies an incremental trackpad touch delta `(dx, dy)` in screen points over `dt` seconds,
+  /// scales sensitivity inversely with `zoomScale` (`>= 1.0`) for fine zoomed control, updates the
+  /// normalized `[0, 1]` virtual cursor, and returns the exact normalized coordinates to transmit
+  /// via `.mouseMove(x:y:)`.
+  public mutating func applyTrackpadDelta(
+    dx: Double,
+    dy: Double,
+    dt: Double,
+    logicalWidth: Double,
+    logicalHeight: Double,
+    zoomScale: Double = 1.0,
+    sensitivity: Double = 1.0,
+    at now: TimeInterval
+  ) -> RemoteDesktopViewport.Point? {
+    guard sensitivity.isFinite, sensitivity > 0 else { return nil }
+    let safeZoom = zoomScale.isFinite ? max(RemoteDesktopViewport.minScale, zoomScale) : RemoteDesktopViewport.minScale
+    let accelerated = RemoteDesktopTrackpadMath.acceleratedDelta(
+      dx: dx,
+      dy: dy,
+      dt: dt,
+      sensitivity: sensitivity / safeZoom
+    )
+    guard accelerated.dx != 0 || accelerated.dy != 0 else { return nil }
+    let projected = RemoteDesktopTrackpadMath.advanceCursor(
+      x: cursor.x,
+      y: cursor.y,
+      dx: accelerated.dx,
+      dy: accelerated.dy,
+      logicalWidth: logicalWidth,
+      logicalHeight: logicalHeight
+    )
+    cursor.x = projected.x
+    cursor.y = projected.y
+    cursor.visible = true
+    hasLocalControl = true
+    if now.isFinite { lastLocalInputTime = now }
+    pendingRemoteReconciliation = nil
+    return RemoteDesktopViewport.Point(x: projected.x, y: projected.y)
+  }
+
+  /// Sets the cursor directly to normalized `[0, 1]` coordinates (e.g. Direct Touch mode) and
+  /// returns the clamped target coordinates.
+  @discardableResult
+  public mutating func applyDirectPosition(
+    x: Double,
+    y: Double,
+    at now: TimeInterval
+  ) -> RemoteDesktopViewport.Point {
+    let nx = x.isFinite ? min(1.0, max(0.0, x)) : 0.5
+    let ny = y.isFinite ? min(1.0, max(0.0, y)) : 0.5
+    cursor.x = nx
+    cursor.y = ny
+    cursor.visible = true
+    hasLocalControl = true
+    if now.isFinite { lastLocalInputTime = now }
+    pendingRemoteReconciliation = nil
+    return RemoteDesktopViewport.Point(x: nx, y: ny)
+  }
+
+  /// Records a discrete trackpad button or wheel event dispatched at the current virtual cursor
+  /// coordinates so stale echoes do not overwrite the cursor position around the click.
+  public mutating func recordLocalAction(at now: TimeInterval) {
+    hasLocalControl = true
+    if now.isFinite { lastLocalInputTime = now }
+    pendingRemoteReconciliation = nil
+  }
+
+  /// Processes an authoritative host `cursor.state` update without fighting active local gestures
+  /// or high-RTT in-flight echoes while still converging on host clamps, warps, and physical mouse
+  /// movement.
+  public mutating func receiveHostCursor(
+    _ remote: RemoteDesktopCursorState,
+    at now: TimeInterval,
+    rttMs: Double?,
+    canControl: Bool
+  ) -> HostCursorOutcome {
+    let previousHostPos = lastHostPosition
+    let remotePos = RemoteDesktopViewport.Point(x: remote.x, y: remote.y)
+    lastHostPosition = remotePos
+
+    // In read-only mode or before any local pointer input on this display/session, immediately
+    // mirror the host cursor position.
+    guard canControl, hasLocalControl else {
+      cursor = remote
+      pendingRemoteReconciliation = nil
+      return .applied
+    }
+
+    // Never pull the cursor backwards while a finger is actively dragging on the trackpad.
+    if isInteracting {
+      cursor.shape = remote.shape
+      cursor.visible = remote.visible
+      pendingRemoteReconciliation = nil
+      return .suppressed
+    }
+
+    let holdOff = Self.holdOffDuration(rttMs: rttMs)
+    let distToLocal = hypot(remote.x - cursor.x, remote.y - cursor.y)
+
+    if let lastInput = lastLocalInputTime, now.isFinite {
+      let elapsed = now - lastInput
+      if elapsed >= 0 && elapsed < holdOff {
+        cursor.shape = remote.shape
+        cursor.visible = remote.visible
+        if distToLocal <= Self.convergenceTolerance {
+          // Host confirmed reaching our target coordinate: end settling immediately without jitter.
+          pendingRemoteReconciliation = nil
+          lastLocalInputTime = nil
+          return .suppressed
+        }
+        // Hold divergent position until the RTT settling window elapses in case a newer echo arrives.
+        pendingRemoteReconciliation = remote
+        return .deferredReconciliation(after: max(0.01, holdOff - elapsed))
+      }
+    }
+
+    // Settled outside the hold-off window.
+    pendingRemoteReconciliation = nil
+    lastLocalInputTime = nil
+
+    // Ignore shape-only or quantization echoes near the already-converged local cursor.
+    let hostMoved = previousHostPos.map { hypot(remote.x - $0.x, remote.y - $0.y) } ?? .infinity
+    if distToLocal <= Self.convergenceTolerance && hostMoved <= Self.convergenceTolerance {
+      cursor.shape = remote.shape
+      cursor.visible = remote.visible
+      return .suppressed
+    }
+
+    cursor = remote
+    return .applied
+  }
+
+  /// Applies a deferred divergent host cursor position once the RTT settling window has elapsed.
+  /// Returns `true` when `cursor` was updated.
+  @discardableResult
+  public mutating func reconcilePendingIfReady(at now: TimeInterval, rttMs: Double?) -> Bool {
+    guard !isInteracting, let pending = pendingRemoteReconciliation else { return false }
+    if let remaining = remainingHoldOff(at: now, rttMs: rttMs), remaining > 0 {
+      return false
+    }
+    cursor = pending
+    pendingRemoteReconciliation = nil
+    lastLocalInputTime = nil
+    return true
+  }
+
+  /// Remaining settling delay (seconds) for a pending host cursor reconciliation, or `nil` when
+  /// no reconciliation is waiting or the hold-off window has already elapsed.
+  public func remainingHoldOff(at now: TimeInterval, rttMs: Double?) -> TimeInterval? {
+    guard !isInteracting, pendingRemoteReconciliation != nil, let lastInput = lastLocalInputTime, now.isFinite else {
+      return nil
+    }
+    let elapsed = now - lastInput
+    guard elapsed >= 0 else { return nil }
+    let remaining = Self.holdOffDuration(rttMs: rttMs) - elapsed
+    return remaining > 0 ? remaining : nil
+  }
+
+  /// Resets cursor position and synchronization state for a new session, reconnect, or active
+  /// display/resolution topology change so the next host cursor update adopts immediately.
+  public mutating func resetForDisplayChange() {
+    cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+    isInteracting = false
+    hasLocalControl = false
+    lastLocalInputTime = nil
+    lastHostPosition = nil
+    pendingRemoteReconciliation = nil
+  }
+
+  /// Releases local cursor suppression (e.g. when demoted to read-only or backgrounded) while
+  /// keeping the current cursor visible until the next host update arrives.
+  public mutating func releaseLocalControl() {
+    isInteracting = false
+    hasLocalControl = false
+    lastLocalInputTime = nil
+    pendingRemoteReconciliation = nil
   }
 }
 

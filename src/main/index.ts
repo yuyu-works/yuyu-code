@@ -132,7 +132,7 @@ import {
   registerYuyuProtocolClient,
 } from './deep-link'
 import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
-import { broadcast, sendCommand } from './events'
+import { broadcast, sendCommand, sendEvent } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
@@ -227,6 +227,7 @@ import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
 import { canProtectSecrets, desktopCipher } from './secret-storage'
+import { PluginProfiles } from './plugin-profiles'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -1478,7 +1479,27 @@ async function start(): Promise<void> {
       }),
     )
   }
+  const pluginProfiles = new PluginProfiles({
+    dir: join(userDataPath, 'plugin-profiles'),
+    host: () => loadAccountDeviceId(userDataPath),
+    cipher: identityCipher,
+    sync: {
+      values: (id) => {
+        if (marketKeys.isReadOnly()) throw new Error('Profiles unavailable')
+        return marketKeys.pluginSecretsForSync()[id] ?? {}
+      },
+      write: (...args) => marketKeys.setPluginSecret(...args),
+    },
+    prompt: (event) => {
+      const win = currentWindow()
+      if (!win?.isFocused() || !win.isVisible() || win.webContents.isLoadingMainFrame())
+        return false
+      sendEvent(win.webContents, 'plugin-profiles:manage', event)
+      return true
+    },
+  })
   const agentHost = new AgentHost({
+    profiles: pluginProfiles,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
@@ -1503,8 +1524,8 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
-    pluginSecret: (pluginId, key, value) =>
-      marketKeys.setPluginSecret(pluginId, key, value).then(
+    pluginSecret: (pluginId, key, value, source) =>
+      marketKeys.setPluginSecret(pluginId, key, value, undefined, source).then(
         () => null,
         (error: unknown) => (error as Error).message,
       ),
@@ -3205,18 +3226,21 @@ async function start(): Promise<void> {
   globalToggleShortcut.sync(settings.get().shortcuts.toggleWindow)
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
-    if (changed.has('appearance') || changed.has('general')) {
+    const localeChanged = localeOf(next) !== currentLocale()
+    if (localeChanged) {
+      setLocale(localeOf(next))
+    }
+    if (localeChanged || changed.has('appearance') || changed.has('general')) {
       browserViews.lookChanged()
       externalBrowser.lookChanged()
     }
     if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
-    const localeChanged = localeOf(next) !== currentLocale()
     if (localeChanged) {
-      setLocale(localeOf(next))
       installMenu(menuDeps)
       tray.updateMenu()
+      nativePlugins.localeChanged()
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
@@ -3370,6 +3394,7 @@ async function start(): Promise<void> {
   })
 
   registerIpcHandlers({
+    pluginProfiles,
     settings,
     account,
     accountBase,

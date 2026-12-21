@@ -242,6 +242,31 @@ struct BotTypesV2Tests {
     #expect(allArchivedBot.allChats.first?.archived == false)
     #expect(allArchivedBot.allChats.first?.sessionId == nil)
     #expect(allArchivedBot.allChats.first?.id != "main")
+
+    // Stale `mainSessionId` pointing to an archived chat must not leak onto blank or newly created chats.
+    let staleArchivedMainBot = BotView(
+      id: "b1", name: "Dev", handle: "dev",
+      mainSessionId: "s-old",
+      chats: [archivedOld]
+    )
+    #expect(staleArchivedMainBot.defaultChat?.archived == false)
+    #expect(staleArchivedMainBot.defaultChat?.sessionId == nil)
+    #expect(staleArchivedMainBot.allChats.first?.archived == false)
+    #expect(staleArchivedMainBot.allChats.first?.sessionId == nil)
+
+    let archivedWithEmptyUser = BotView(
+      id: "b1", name: "Dev", handle: "dev",
+      mainSessionId: "s-old",
+      chats: [
+        archivedOld,
+        BotChat(id: "c-empty", kind: .user, sessionId: nil, title: "", archived: false, createdAt: 10, updatedAt: 10),
+      ]
+    )
+    #expect(archivedWithEmptyUser.defaultChat?.id == "c-empty")
+    #expect(archivedWithEmptyUser.defaultChat?.sessionId == nil)
+    #expect(archivedWithEmptyUser.allChats.count == 2)
+    #expect(archivedWithEmptyUser.allChats.first?.id == "c-empty")
+    #expect(archivedWithEmptyUser.allChats.first?.sessionId == nil)
   }
 
   @Test func validatesNativePermissionModesAgainstEntryCeilingsAndEncodesStartMode() throws {

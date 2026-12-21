@@ -93,9 +93,11 @@ describe('canvas export planning (#6556)', () => {
   })
 
   it('falls back to compact canvas.json when index.html remapping tips a near-limit canvas past pretty storage (#7470)', () => {
-    const points = Array.from({ length: 9000 }, (_, j) => (j % 3 === 2 ? 0.5 : j))
-    const notes: CanvasDoc['notes'] = Array.from({ length: 42 }, (_, i) => ({
-      id: `n${i}`,
+    // Repeat one integer coordinate per stroke so JSON formatting stays on V8's fast integer path
+    // and perfect-freehand collapses each stroke immediately while pretty JSON nears 5 MiB.
+    const points = Array.from({ length: 27_840 }, (_, j) => (j % 3 === 2 ? 1 : -1_000_000))
+    const makePenNote = (idx: number): CanvasDoc['notes'][number] => ({
+      id: `n${String(idx).padStart(4, '0')}`,
       canvas: 'c1',
       color: 'ink',
       locked: false,
@@ -104,7 +106,19 @@ describe('canvas export planning (#6556)', () => {
       points,
       width: 4,
       marker: false,
-    }))
+    })
+    const makePadNote = (idx: number, textLen: number): CanvasDoc['notes'][number] => ({
+      id: `pad${String(idx).padStart(4, '0')}`,
+      canvas: 'c1',
+      color: 'ink',
+      locked: false,
+      by: null,
+      kind: 'text',
+      x: 0,
+      y: 0,
+      text: 'a'.repeat(textLen),
+      size: 24,
+    })
     const baseDoc: CanvasDoc = {
       format: 1,
       canvases: [{ id: 'c1', name: 'Main' }],
@@ -121,30 +135,26 @@ describe('canvas export planning (#6556)', () => {
           locked: false,
         },
       ],
-      notes,
+      notes: [makePenNote(0)],
     }
-    // Pad with text notes until the pretty-printed doc sits just 2 chars under the limit.
+    // Compute exact padding arithmetically from one note so the 5 MiB doc is only serialized once.
+    const stubLen = JSON.stringify({ notes: [{}] }, null, 2).length
+    const penDelta = JSON.stringify({ notes: [{}, makePenNote(0)] }, null, 2).length - stubLen
+    const padOverhead = JSON.stringify({ notes: [{}, makePadNote(0, 0)] }, null, 2).length - stubLen
+    let remaining = CANVAS_LIMITS.chars - 2 - stringifyCanvasDoc(baseDoc).length
+    const penCount = Math.floor((remaining - padOverhead - 1) / penDelta)
+    for (let i = 1; i <= penCount; i++) {
+      baseDoc.notes.push(makePenNote(i))
+    }
+    remaining -= penCount * penDelta
     let padIdx = 0
-    while (CANVAS_LIMITS.chars - stringifyCanvasDoc(baseDoc).length > 500) {
-      const remaining = CANVAS_LIMITS.chars - stringifyCanvasDoc(baseDoc).length
-      const textLen = Math.min(4000, Math.max(1, remaining - 300))
-      baseDoc.notes.push({
-        id: `pad${padIdx++}`,
-        canvas: 'c1',
-        color: 'ink',
-        locked: false,
-        by: null,
-        kind: 'text',
-        x: 0,
-        y: 0,
-        text: 'a'.repeat(textLen),
-        size: 24,
-      })
-    }
-    const lastPad = baseDoc.notes.at(-1)!
-    if (lastPad.kind === 'text') {
-      const gap = CANVAS_LIMITS.chars - stringifyCanvasDoc(baseDoc).length
-      lastPad.text += 'a'.repeat(Math.max(0, gap - 2))
+    while (remaining > 0) {
+      const textLen =
+        remaining <= padOverhead + 4000
+          ? remaining - padOverhead
+          : Math.min(4000, remaining - 2 * padOverhead - 1)
+      baseDoc.notes.push(makePadNote(padIdx++, textLen))
+      remaining -= padOverhead + textLen
     }
     expect(stringifyCanvasDoc(baseDoc).length).toBe(CANVAS_LIMITS.chars - 2)
 

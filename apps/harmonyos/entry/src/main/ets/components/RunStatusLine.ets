@@ -89,7 +89,7 @@ export struct RunStatusLine {
           .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.threadMuted).maxLines(1);
       }
       if (this.tokens > 0) {
-        Text(`· ${this.tokens >= 1000 ? `${(this.tokens / 1000).toFixed(1)}k` : this.tokens} tokens`)
+        Text(`· ${sessionStrings(this.language).tokensSuffix.replace('{count}', this.tokens >= 1000 ? `${(this.tokens / 1000).toFixed(1)}k` : String(this.tokens))}`)
           .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.threadMuted).maxLines(1);
       }
     }.width('100%').constraintSize({ minHeight: 24 }).padding({ top: 3, bottom: 3 });

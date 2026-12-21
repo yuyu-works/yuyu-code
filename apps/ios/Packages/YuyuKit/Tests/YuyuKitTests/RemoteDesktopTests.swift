@@ -297,6 +297,64 @@ private final class RemoteDesktopStubChannel: HostChannel {
       notice == .notice(viewerId: "v-1", code: .uipiBlocked, rawCode: "uipi_blocked", message: "Elevated window active")
     )
 
+    let asleepNotice = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice",
+      "viewerId": "v-1",
+      "code": "display_asleep",
+      "message": "Host display is asleep and could not be woken.",
+    ])
+    #expect(
+      asleepNotice
+        == .notice(
+          viewerId: "v-1", code: .displayAsleep, rawCode: "display_asleep",
+          message: "Host display is asleep and could not be woken.")
+    )
+
+    let noDisplayNotice = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice",
+      "viewerId": "v-1",
+      "code": "no_active_display",
+      "message": "No active display is available on the host computer.",
+    ])
+    #expect(
+      noDisplayNotice
+        == .notice(
+          viewerId: "v-1", code: .noActiveDisplay, rawCode: "no_active_display",
+          message: "No active display is available on the host computer.")
+    )
+
+    let unknownNotice = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice",
+      "viewerId": "v-1",
+      "code": "future_notice",
+      "message": "Custom host warning",
+    ])
+    #expect(
+      unknownNotice
+        == .notice(viewerId: "v-1", code: .unknown, rawCode: "future_notice", message: "Custom host warning")
+    )
+
+    #expect(
+      RemoteDesktopHostToViewerControl(json: [
+        "type": "notice",
+        "code": "display_asleep",
+        "message": "Host display is asleep and could not be woken.",
+      ])
+        == .notice(
+          code: .displayAsleep, rawCode: "display_asleep",
+          message: "Host display is asleep and could not be woken.")
+    )
+    #expect(
+      RemoteDesktopHostToViewerControl(json: [
+        "type": "notice",
+        "code": "no_active_display",
+        "message": "No active display is available on the host computer.",
+      ])
+        == .notice(
+          code: .noActiveDisplay, rawCode: "no_active_display",
+          message: "No active display is available on the host computer.")
+    )
+
     let closed = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.closed",
       "viewerId": "v-1",
@@ -566,5 +624,187 @@ private final class RemoteDesktopStubChannel: HostChannel {
     let replayedAfterReset = buffer.resolve(viewerId: "v-1") { delivered.append($0) }
     #expect(replayedAfterReset == 1)
     #expect(delivered.count == 5)
+  }
+
+  @Test func trackpadCursorSyncAdoptsInitialHostCursorAndScalesWithZoomWithoutDrift() {
+    var sync = RemoteDesktopTrackpadCursorSync()
+
+    // Before local input, the host's real cursor position is adopted immediately.
+    let initialOutcome = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.2, y: 0.8, visible: true, shape: .ibeam),
+      at: 1.0,
+      rttMs: 25,
+      canControl: true
+    )
+    #expect(initialOutcome == .applied)
+    #expect(sync.cursor == RemoteDesktopCursorState(x: 0.2, y: 0.8, visible: true, shape: .ibeam))
+
+    // Trackpad deltas advance normalized coordinates directly and scale inversely with viewport zoom.
+    var unzoomed = RemoteDesktopTrackpadCursorSync(
+      cursor: RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+    )
+    var zoomed = RemoteDesktopTrackpadCursorSync(
+      cursor: RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+    )
+    let target1x = unzoomed.applyTrackpadDelta(
+      dx: 10, dy: -6, dt: 0.016, logicalWidth: 1600, logicalHeight: 900, zoomScale: 1.0, at: 2.0
+    )!
+    let target2x = zoomed.applyTrackpadDelta(
+      dx: 10, dy: -6, dt: 0.016, logicalWidth: 1600, logicalHeight: 900, zoomScale: 2.0, at: 2.0
+    )!
+    #expect(abs((target1x.x - 0.5) - 2.0 * (target2x.x - 0.5)) < 1e-9)
+    #expect(abs((target1x.y - 0.5) - 2.0 * (target2x.y - 0.5)) < 1e-9)
+
+    // Repeated tiny sub-pixel deltas accumulate accurately with zero rounding loss and clamp cleanly at bounds.
+    var fine = RemoteDesktopTrackpadCursorSync(
+      cursor: RemoteDesktopCursorState(x: 0.1, y: 0.1, visible: true, shape: .arrow)
+    )
+    for i in 0..<200 {
+      _ = fine.applyTrackpadDelta(
+        dx: 0.4, dy: 0.2, dt: 0.016, logicalWidth: 1920, logicalHeight: 1080, zoomScale: 1.0,
+        at: 3.0 + Double(i) * 0.016
+      )
+    }
+    let expectedDx = (0.4 * 0.9 * 200.0) / 1920.0
+    let expectedDy = (0.2 * 0.9 * 200.0) / 1080.0
+    #expect(abs(fine.cursor.x - (0.1 + expectedDx)) < 1e-6)
+    #expect(abs(fine.cursor.y - (0.1 + expectedDy)) < 1e-6)
+
+    // Pushing past the edge clamps at 1.0 and reversing immediately moves back inside bounds.
+    let pushed = fine.applyTrackpadDelta(
+      dx: 5000, dy: 0, dt: 0.016, logicalWidth: 1920, logicalHeight: 1080, zoomScale: 1.0, at: 10.0
+    )!
+    #expect(pushed.x == 1.0)
+    let reversed = fine.applyTrackpadDelta(
+      dx: -20, dy: 0, dt: 0.016, logicalWidth: 1920, logicalHeight: 1080, zoomScale: 1.0, at: 10.016
+    )!
+    #expect(reversed.x < 1.0)
+  }
+
+  @Test func trackpadCursorSyncSuppressesStaleHighRttEchoesAndReconcilesClampsOrExternalMoves() {
+    var sync = RemoteDesktopTrackpadCursorSync(
+      cursor: RemoteDesktopCursorState(x: 0.2, y: 0.5, visible: true, shape: .arrow)
+    )
+
+    // Dynamic RTT-aware hold-off expands above the 180ms minimum on high-RTT paths and caps at 1.2s.
+    #expect(RemoteDesktopTrackpadCursorSync.holdOffDuration(rttMs: nil) == 0.18)
+    #expect(RemoteDesktopTrackpadCursorSync.holdOffDuration(rttMs: 20) == 0.18)
+    #expect(abs(RemoteDesktopTrackpadCursorSync.holdOffDuration(rttMs: 300) - 0.53) < 0.001)
+    #expect(RemoteDesktopTrackpadCursorSync.holdOffDuration(rttMs: 2000) == 1.2)
+
+    // During an active drag, delayed host echoes update shape/visibility without pulling coordinates backwards.
+    sync.beginInteraction()
+    let moved = sync.applyTrackpadDelta(
+      dx: 120, dy: 0, dt: 0.016, logicalWidth: 1000, logicalHeight: 1000, zoomScale: 1.0, at: 10.0
+    )!
+    #expect(moved.x > 0.5)
+    let midDragOutcome = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.25, y: 0.5, visible: true, shape: .pointingHand),
+      at: 10.05,
+      rttMs: 300,
+      canControl: true
+    )
+    #expect(midDragOutcome == .suppressed)
+    #expect(sync.cursor.x == moved.x)
+    #expect(sync.cursor.shape == .pointingHand)
+
+    // After finger-up on a 300ms RTT link, stale mid-drag echo at +200ms (< 530ms hold-off) is deferred, not snapped.
+    sync.endInteraction(at: 10.1)
+    let staleOutcome = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.35, y: 0.5, visible: true, shape: .arrow),
+      at: 10.3,
+      rttMs: 300,
+      canControl: true
+    )
+    guard case .deferredReconciliation(let delay) = staleOutcome else {
+      Issue.record("expected deferredReconciliation for stale in-flight echo")
+      return
+    }
+    #expect(delay > 0.3 && delay < 0.35)
+    #expect(sync.cursor.x == moved.x)
+
+    // When the confirming echo arrives within convergence tolerance (e.g. macOS (W-1)/W quantization),
+    // settling finishes cleanly without jittering local coordinates.
+    let confirmOutcome = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: moved.x - 0.002, y: 0.5, visible: true, shape: .ibeam),
+      at: 10.42,
+      rttMs: 300,
+      canControl: true
+    )
+    #expect(confirmOutcome == .suppressed)
+    #expect(sync.cursor.x == moved.x)
+    #expect(sync.cursor.shape == .ibeam)
+    #expect(sync.pendingRemoteReconciliation == nil)
+
+    // A shape-only change at the same converged spot (e.g. Windows cursor hotspot offset) does not shift cursor.
+    let shapeOnlyOutcome = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: moved.x - 0.005, y: 0.5, visible: true, shape: .crosshair),
+      at: 11.5,
+      rttMs: 300,
+      canControl: true
+    )
+    #expect(shapeOnlyOutcome == .suppressed)
+    #expect(sync.cursor.x == moved.x && sync.cursor.shape == .crosshair)
+
+    // Genuine external physical-mouse movement after settling is adopted immediately.
+    let externalOutcome = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.12, y: 0.88, visible: true, shape: .arrow),
+      at: 12.0,
+      rttMs: 300,
+      canControl: true
+    )
+    #expect(externalOutcome == .applied)
+    #expect(abs(sync.cursor.x - 0.12) < 1e-9 && abs(sync.cursor.y - 0.88) < 1e-9)
+
+    // If the host truly clamps/blocks a move and sends no confirming echo, deferred reconciliation
+    // aligns local cursor to the host position once hold-off expires.
+    _ = sync.applyDirectPosition(x: 0.95, y: 0.95, at: 15.0)
+    let clampedEcho = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.4, y: 0.4, visible: true, shape: .arrow),
+      at: 15.05,
+      rttMs: 40,
+      canControl: true
+    )
+    guard case .deferredReconciliation = clampedEcho else {
+      Issue.record("expected deferredReconciliation for divergent host echo")
+      return
+    }
+    let reconciledEarly = sync.reconcilePendingIfReady(at: 15.10, rttMs: 40)
+    #expect(!reconciledEarly)
+    #expect(sync.remainingHoldOff(at: 15.10, rttMs: 40) != nil)
+    let reconciledAfterHoldOff = sync.reconcilePendingIfReady(at: 15.20, rttMs: 40)
+    #expect(reconciledAfterHoldOff)
+    #expect(abs(sync.cursor.x - 0.4) < 1e-9 && abs(sync.cursor.y - 0.4) < 1e-9)
+  }
+
+  @Test func trackpadCursorSyncResetsOnDisplaySwitchAndReadOnlyDemotion() {
+    var sync = RemoteDesktopTrackpadCursorSync()
+    _ = sync.applyDirectPosition(x: 0.85, y: 0.15, at: 5.0)
+    #expect(sync.hasLocalControl)
+
+    // Switching display resets local cursor and allows immediate adoption of the new display's cursor.
+    sync.resetForDisplayChange()
+    #expect(!sync.hasLocalControl && sync.cursor.x == 0.5 && sync.cursor.y == 0.5)
+    let postSwitch = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.3, y: 0.7, visible: true, shape: .arrow),
+      at: 5.02,
+      rttMs: 20,
+      canControl: true
+    )
+    #expect(postSwitch == .applied)
+    #expect(sync.cursor.x == 0.3 && sync.cursor.y == 0.7)
+
+    // Read-only demotion releases local suppression while preserving current position until host updates.
+    _ = sync.applyDirectPosition(x: 0.9, y: 0.9, at: 6.0)
+    sync.releaseLocalControl()
+    #expect(!sync.hasLocalControl && sync.cursor.x == 0.9 && sync.cursor.y == 0.9)
+    let readOnlyUpdate = sync.receiveHostCursor(
+      RemoteDesktopCursorState(x: 0.1, y: 0.2, visible: true, shape: .arrow),
+      at: 6.01,
+      rttMs: 20,
+      canControl: false
+    )
+    #expect(readOnlyUpdate == .applied)
+    #expect(sync.cursor.x == 0.1 && sync.cursor.y == 0.2)
   }
 }

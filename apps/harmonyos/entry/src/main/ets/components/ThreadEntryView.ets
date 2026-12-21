@@ -10,6 +10,7 @@ import {
   mediaCarriedSourceKey,
   stepCheckDataOf,
   stepTime,
+  stripLegacyBotContext,
   swarmReceiptOf,
   unknownEntryKindOf,
 } from '@yuyu/kit';
@@ -75,6 +76,7 @@ import { ElicitationCard } from './ElicitationCards';
 import { MarkdownText } from './MarkdownText';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { ProblemReportCard, PublishCard } from './PublishReportCards';
+import { formatNoticeEntryText } from '../yuyu/YuyuServerCopy';
 import { QuestionCard } from './QuestionCard';
 import { SshAccessCard, SshAlertCard, SshExecCard } from './SshSessionCards';
 import { ThreadSubagentCard } from './SubagentViews';
@@ -176,7 +178,9 @@ export struct ThreadEntryView {
   }
 
   private copyUserText(): void {
-    const raw = this.row.entries[0]?.text ?? '';
+    const raw = this.row.botPromptText !== undefined
+      ? this.row.botPromptText
+      : stripLegacyBotContext(this.row.entries[0]?.text ?? '');
     if (raw.length === 0) return;
     try {
       const board = pasteboard.getSystemPasteboard();
@@ -320,11 +324,13 @@ export struct ThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'session_message' ||
         (this.row.entries[0].kind === 'user' &&
-          (this.row.entries[0].fromSessionId !== undefined || this.row.entries[0].fromSessionEnded !== undefined ||
+          (this.row.botPromptTitle !== undefined ||
+            this.row.entries[0].fromSessionId !== undefined || this.row.entries[0].fromSessionEnded !== undefined ||
             this.row.entries[0].kettu === true || this.isSubagentSession))) {
         ThreadSessionMessageCard({
           entry: this.row.entries[0],
           markdown: this.row.markdown ?? [],
+          botPromptTitle: this.row.botPromptTitle ?? '',
           isSubagentSession: this.isSubagentSession,
           parentAgentName: this.parentAgentName,
           hostId: this.hostId,
@@ -420,7 +426,15 @@ export struct ThreadEntryView {
           }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10).backgroundColor(this.palette.subtle);
         }, (_result: QuestionResult, index: number): string => String(index));
       } else if (this.row.entries[0].kind === 'notice') {
-        Text(this.row.entries[0].text ?? '')
+        Text(formatNoticeEntryText(
+          this.row.entries[0].noticeTitle,
+          this.row.entries[0].noticeDescription,
+          this.row.entries[0].severity,
+          this.row.entries[0].noticeCause,
+          this.row.entries[0].noticeAfter,
+          this.row.entries[0].text,
+          this.strings.language,
+        ))
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontColor(this.row.entries[0].severity === 'error' ? this.palette.danger :
             this.row.entries[0].severity === 'warning' ? this.palette.warning : this.palette.ink2)

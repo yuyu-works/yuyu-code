@@ -19,6 +19,8 @@ export interface OutboxLimits {
   inFlightBytes: number
   /** 高优小消息在普通字节窗口被大消息占满时可额外使用的在途预留字节预算。 */
   highPriorityReserveBytes: number
+  /** Extra in-flight bytes reserved exclusively for connection signaling. */
+  controlPriorityReserveBytes: number
   /** 认定为高优小消息的单条字节阈值（小回答与小补丁批次）。 */
   smallMessageBytes: number
   /** Messages waiting, past which the patches among them are dropped. */
@@ -35,6 +37,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
   inFlight: 256,
   inFlightBytes: 512 * 1024,
   highPriorityReserveBytes: 64 * 1024,
+  controlPriorityReserveBytes: 64 * 1024,
   smallMessageBytes: 16 * 1024,
   queued: 1024,
   queuedBytes: 8 * 1024 * 1024,
@@ -66,6 +69,11 @@ export type OutboxTrace =
       eventType: string
       sessionId?: string
       /** 实时更新刷出进入发件箱的时刻（毫秒）。 */
+      startedAt: number
+    }
+  | {
+      kind: 'control'
+      eventType: string
       startedAt: number
     }
 
@@ -102,7 +110,12 @@ interface Batch {
   patches: Patch[]
 }
 
-type Priority = 'high' | 'normal' | 'bulk'
+interface PatchGap {
+  seq: number
+  deferred: boolean
+}
+
+type Priority = 'control' | 'high' | 'normal' | 'bulk'
 
 interface Entry {
   message: ChannelMessage
@@ -152,6 +165,8 @@ export class Outbox {
   private unackedBytes = 0
   /** 已写出但尚未确认的高优消息字节数（计入高优预留窗口）。 */
   private unackedHighBytes = 0
+  /** Signaling bytes awaiting acknowledgement. */
+  private unackedControlBytes = 0
   /** 已交给 channel.send 但最后一帧尚未写完的总字节数。 */
   private writingBytes = 0
   private written = 0
@@ -167,6 +182,10 @@ export class Outbox {
   private overflowBytesAt: number
   private readonly drains = new Set<() => void>()
   private readonly flushes = new Set<() => void>()
+  /** Null until a phone reports its first screen. An empty set means no session is visible. */
+  private shown: ReadonlySet<string> | null = null
+  // Keep the watermark for the watch. A transport ACK does not mean a snapshot was applied.
+  private readonly gaps = new Map<string, PatchGap>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
   private closed = false
@@ -211,17 +230,71 @@ export class Outbox {
     return this.queuedBytes + this.writingBytes + (this.connection?.transport.buffered() ?? 0)
   }
 
+  /** A resumed phone may have changed screens offline. Deliver normally until it reports again. */
+  showSessions(shown: ReadonlySet<string> | null): void {
+    if (!this.options.acks || this.closed) return
+    this.shown = shown
+    if (shown) {
+      // Already numbered entries must survive a resume. Only prune unsent batches.
+      this.queued = this.queued.filter((entry) => {
+        if (!entry.batch || !this.skipPatch(entry.batch, entry.size)) return true
+        this.queuedBytes -= entry.size
+        return false
+      })
+    }
+    for (const [id, gap] of this.gaps) {
+      if (!shown || (shown.has(id) && gap.deferred)) {
+        this.resync(id, gap)
+      }
+    }
+    if (this.queued.length === 0 && this.unacked.length === 0) this.flushed()
+    else this.pump()
+  }
+
+  unwatch(sessionId: string): void {
+    this.gaps.delete(sessionId)
+  }
+
+  private skipPatch(batch: Batch, size: number): PatchGap | null {
+    const { sessionId, seq } = batch
+    if (!this.shown) return null
+    const visible = this.shown.has(sessionId)
+    const gap = this.gaps.get(sessionId)
+    // Once a hidden stream has a gap, a small delta would make it reload off screen.
+    const budget = visible ? this.limits.mergedBytes : BULK_MESSAGE_BYTES
+    if (size <= budget && !gap?.deferred) return null
+    const skipped = { seq: Math.max(gap?.seq ?? seq, seq), deferred: true }
+    this.gaps.set(sessionId, skipped)
+    return skipped
+  }
+
   /** Sends a message after every one before it; rejects when it cannot go, as when too long. */
   push(message: ChannelMessage, trace?: OutboxTrace): Promise<void> {
     if (this.closed) return Promise.reject(new Error('The device session ended'))
     let size: number
+    let batch: Batch | null = null
     if (message.kind === 'bytes') {
       size = message.data.length
     } else {
+      if (this.options.acks) batch = batchOf(message.value)
+      if (batch) {
+        const gap = this.gaps.get(batch.sessionId)
+        if (gap?.deferred) {
+          gap.seq = Math.max(gap.seq, batch.seq)
+          return Promise.resolve()
+        }
+      }
       const text = JSON.stringify(message.value) as string | undefined
       if (text === undefined) return Promise.reject(new TypeError('Channel message is not JSON'))
       // Checked here, as the channel would, so a message that cannot go never takes a number.
       size = Buffer.byteLength(text)
+      if (batch) {
+        const gap = this.skipPatch(batch, size)
+        if (gap) {
+          if (this.shown?.has(batch.sessionId)) this.resync(batch.sessionId, gap)
+          return Promise.resolve()
+        }
+      }
       if (size > MAX_MESSAGE) {
         return Promise.reject(new RangeError('Channel message is longer than 32 MiB'))
       }
@@ -256,7 +329,15 @@ export class Outbox {
       return sent
     }
     this.enqueue(
-      entryOf(message, size, trace ?? null, enqueuedAt, aheadBytes, this.limits.smallMessageBytes),
+      entryOf(
+        message,
+        size,
+        trace ?? null,
+        enqueuedAt,
+        aheadBytes,
+        this.limits.smallMessageBytes,
+        batch,
+      ),
     )
     return Promise.resolve()
   }
@@ -282,6 +363,9 @@ export class Outbox {
       this.unackedBytes = Math.max(0, this.unackedBytes - entry.size)
       if (entry.priority === 'high') {
         this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.size)
+      }
+      if (entry.priority === 'control') {
+        this.unackedControlBytes = Math.max(0, this.unackedControlBytes - entry.size)
       }
       if (entry.stream) {
         this.streamBytes -= entry.size
@@ -344,10 +428,12 @@ export class Outbox {
     this.detach()
     this.queued = []
     this.unacked = []
+    this.gaps.clear()
     this.queuedOther = 0
     this.queuedBytes = 0
     this.unackedBytes = 0
     this.unackedHighBytes = 0
+    this.unackedControlBytes = 0
     this.writingBytes = 0
     this.streamBytes = 0
     this.wake()
@@ -403,6 +489,12 @@ export class Outbox {
       if (waiting.batch.sessionId !== batch.sessionId) continue
       if (waiting.batch.seq + 1 !== batch.from) return false
       if (waiting.size + size > this.limits.mergedBytes) return false
+      if (
+        this.shown &&
+        !this.shown.has(batch.sessionId) &&
+        waiting.size + size > BULK_MESSAGE_BYTES
+      )
+        return false
       waiting.batch.seq = batch.seq
       for (const patch of batch.patches) waiting.batch.patches.push(patch)
       waiting.size += size
@@ -418,6 +510,35 @@ export class Outbox {
       return true
     }
     return false
+  }
+
+  private resync(sessionId: string, gap: PatchGap): void {
+    gap.deferred = false
+    const value: Resync = { type: 'resync', sessionId, seq: gap.seq }
+    // Never mutate a numbered notification. Its replacement needs its own delivery and ACK.
+    const waiting = this.queued.find((entry) => entry.resync && entry.sessionId === sessionId)
+    if (!waiting) return this.enqueue(this.resyncEntry(value))
+    const size = Buffer.byteLength(JSON.stringify(value))
+    this.queuedBytes += size - waiting.size
+    waiting.size = size
+    waiting.message = { kind: 'json', value }
+    this.pump()
+  }
+
+  private resyncEntry(value: Resync = { type: 'resync' }): Entry {
+    return {
+      ...entryOf(
+        { kind: 'json', value },
+        Buffer.byteLength(JSON.stringify(value)),
+        null,
+        this.now(),
+        0,
+        this.limits.smallMessageBytes,
+        null,
+      ),
+      sessionId: 'sessionId' in value ? value.sessionId : null,
+      resync: true,
+    }
   }
 
   /**
@@ -437,21 +558,8 @@ export class Outbox {
     })
     const dropped = this.queued.length - kept.length
     this.queued = kept
-    if (patches > 0 && !kept.some((entry) => entry.resync)) {
-      const resync: Resync = { type: 'resync' }
-      const size = JSON.stringify(resync).length
-      kept.push({
-        ...entryOf(
-          { kind: 'json', value: resync },
-          size,
-          null,
-          this.now(),
-          0,
-          this.limits.smallMessageBytes,
-        ),
-        priority: 'high',
-        resync: true,
-      })
+    if (patches > 0 && !kept.some((entry) => entry.resync && entry.sessionId === null)) {
+      kept.push(this.resyncEntry())
     }
     this.queuedOther = kept.length
     this.queuedBytes = kept.reduce((sum, item) => sum + item.size, 0)
@@ -482,6 +590,7 @@ export class Outbox {
       this.unacked.push(entry)
       this.unackedBytes += entry.size
       if (entry.priority === 'high') this.unackedHighBytes += entry.size
+      if (entry.priority === 'control') this.unackedControlBytes += entry.size
       this.transmit(connection, entry)
     }
     if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
@@ -498,7 +607,11 @@ export class Outbox {
     const paceBlocked =
       this.queuedOther === 0 && this.paceMs > 0 && this.lastPatches + this.paceMs - this.now() > 0
 
-    // 1. 优先扫描高优消息（允许合法插队，或在普通窗口已满时使用高优预留窗口）
+    // Only the first signal may go. A small candidate must never pass a larger answer.
+    const control = this.queued.findIndex((entry) => entry.priority === 'control')
+    if (control >= 0 && this.fitsByteWindow(this.queued[control]!)) return control
+
+    // Other high-priority messages can use their own reserve.
     for (let i = 0; i < this.queued.length; i++) {
       const entry = this.queued[i]!
       if (entry.priority !== 'high') continue
@@ -508,7 +621,7 @@ export class Outbox {
       return i
     }
 
-    // 2. 没有可立即发出的高优消息时，按队首 FIFO 尝试发送普通/大块消息
+    // Fall back to the head of the queue.
     const head = this.queued[0]
     if (!head) return -1
     if (head.batch && paceBlocked) return 'pace'
@@ -521,6 +634,12 @@ export class Outbox {
     if (this.unacked.length === 0) return true
     if (this.unackedBytes + entry.size <= this.limits.inFlightBytes) return true
     if (
+      entry.priority === 'control' &&
+      this.unackedControlBytes + entry.size <= this.limits.controlPriorityReserveBytes
+    ) {
+      return true
+    }
+    if (
       entry.priority === 'high' &&
       this.unackedHighBytes + entry.size <= this.limits.highPriorityReserveBytes
     ) {
@@ -529,7 +648,7 @@ export class Outbox {
     return false
   }
 
-  /** 检查位于队列 `index` 处的高优消息是否可以安全越过其前面的全部排队消息。 */
+  /** Check whether this high-priority message can safely pass earlier entries. */
   private canOvertake(index: number, entry: Entry): boolean {
     for (let i = 0; i < index; i++) {
       const earlier = this.queued[i]!
@@ -611,16 +730,19 @@ function entryOf(
   enqueuedAt: number,
   queuedBytes: number,
   smallMessageBytes: number,
+  batch: Batch | null,
 ): Entry {
   const value = message.kind === 'json' ? message.value : null
-  const batch = batchOf(value)
   const isAnswer =
     typeof value === 'object' &&
     value !== null &&
     ((value as { type?: unknown }).type === 'response' ||
       (value as { type?: unknown }).type === 'response.stream' ||
       (value as { type?: unknown }).type === 'error')
-  const sessionId = batch?.sessionId ?? trace?.sessionId ?? eventSessionId(value)
+  const sessionId =
+    batch?.sessionId ??
+    (trace?.kind === 'control' ? null : trace?.sessionId) ??
+    eventSessionId(value)
   return {
     message,
     size,
@@ -640,6 +762,15 @@ function entryOf(
     departure: null,
   }
 }
+
+/** Connection signaling shares one FIFO and a dedicated byte reserve. */
+export const CONTROL_SIGNAL_TYPES: ReadonlySet<string> = new Set([
+  'p2p.answer',
+  'p2p.candidate',
+  'p2p.close',
+  'rd.prepared',
+  'computer.live.status',
+])
 
 /** 通道控制类高优消息类型。 */
 const HIGH_CONTROL_TYPES: ReadonlySet<string> = new Set([
@@ -665,6 +796,7 @@ function classifyPriority(
     return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
   }
   const { type, event } = value as { type?: unknown; event?: unknown }
+  if (typeof type === 'string' && CONTROL_SIGNAL_TYPES.has(type)) return 'control'
   if (typeof type === 'string' && HIGH_CONTROL_TYPES.has(type)) return 'high'
   if (type === 'response' || type === 'response.stream' || type === 'error') {
     if (size <= smallMessageBytes) return 'high'
@@ -711,7 +843,7 @@ function eventSessionId(value: unknown): string | null {
 /** The message an entry sends: a merged batch says the first seq it covers. */
 function finished(entry: Entry): ChannelMessage {
   const { batch } = entry
-  if (!batch || batch.from === batch.seq) return entry.message
+  if (!batch || entry.merged === 1) return entry.message
   const { sessionId, from, seq } = batch
   const merged = { sessionId, seq, from, patches: coalescePatches(batch.patches) }
   return {
@@ -728,11 +860,12 @@ function batchOf(value: unknown): Batch | null {
   const { type: kind, batch } = event as { type?: unknown; batch?: unknown }
   if (kind !== 'session.patches' || typeof batch !== 'object' || batch === null) return null
   const { sessionId, seq, from, patches } = batch as Record<string, unknown>
-  if (typeof sessionId !== 'string' || !Number.isSafeInteger(seq) || from !== undefined) {
+  if (typeof sessionId !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq))
     return null
-  }
+  if (from !== undefined && (typeof from !== 'number' || !Number.isSafeInteger(from) || from > seq))
+    return null
   if (!Array.isArray(patches)) return null
-  return { sessionId, from: seq as number, seq: seq as number, patches: [...(patches as Patch[])] }
+  return { sessionId, from: from ?? seq, seq, patches: [...(patches as Patch[])] }
 }
 
 /** Events whose newest one says all their kind does, of the agent host's and the host's own. */

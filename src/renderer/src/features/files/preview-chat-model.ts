@@ -8,6 +8,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { QUOTE_LIMIT } from '@renderer/features/session/entries/quote-block'
+import { localizeThreadNotice } from '@renderer/lib/turn-failure'
 import {
   MAX_PREVIEW_CHAT_HEIGHT,
   MIN_PREVIEW_CHAT_HEIGHT,
@@ -162,6 +163,8 @@ function plainSummaryLine(markdown: string): string | null {
 export function extractRecentChatItems(
   state: ThreadState | null | undefined,
   limit = DEFAULT_RECENT_LIMIT,
+  turnFailureTitle?: string,
+  locale?: string,
 ): PreviewChatFeedItem[] {
   if (!state || state.order.length === 0) return []
   const items: PreviewChatFeedItem[] = []
@@ -199,12 +202,13 @@ export function extractRecentChatItems(
       entry.kind === 'notice' &&
       (entry.severity === 'error' || entry.severity === 'warning')
     ) {
+      const localized = localizeThreadNotice(entry, locale, turnFailureTitle)
       items.push({
         kind: 'notice',
         id: entry.id,
         severity: entry.severity,
-        title: entry.title,
-        description: entry.description,
+        title: localized.title,
+        description: localized.description,
       })
     }
   }

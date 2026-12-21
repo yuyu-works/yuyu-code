@@ -350,6 +350,7 @@
       "plugin": "From {{plugin}}",
       "more": "More for “{{name}}”",
       "export": "Export…",
+      "defaultExportName": "My Theme",
       "exported": "Saved {{file}} to {{folder}}",
       "remove": "Remove…",
       "install": "Install file…",
@@ -1370,6 +1371,15 @@
   },
   "advanced": {
     "proxy": {
+      "test": {
+        "button": "Test",
+        "testing": "Testing proxy connection…",
+        "reachable": "Proxy connection succeeded.",
+        "auth": "Proxy authentication failed. Check the username and password.",
+        "unreachable": "Couldn’t connect. Check that the proxy can reach example.com.",
+        "timeout": "Proxy connection timed out. Try again.",
+        "invalid": "Enter a valid proxy URL."
+      },
       "name": "Proxy",
       "description": "For agents, npx and updates.",
       "keywords": "http https network browser built-in browser system environment",
@@ -4133,6 +4143,13 @@
     "cleared": "Kettu’s record is cleared"
   },
   "harnesses": {
+    "agentInstall": {
+      "name": "Agent install location",
+      "description": "New installs and updates managed by Kettu go in yuyu-harnesses under the folder you choose. Existing copies stay in place and remain available. Vendor installers use their own locations.",
+      "choose": "Choose…",
+      "reset": "Restore default",
+      "keywords": "drive folder path installation directory"
+    },
     "groups": {
       "installed": "Installed",
       "notInstalled": "Not installed"
@@ -4867,6 +4884,7 @@
       "alias": "Alias",
       "aliasPlaceholder": "A-Z/0-9 start; . _ - (max {{max}})",
       "host": "Host / IP",
+      "hostPlaceholder": "10.0.1.11 or host.example.com",
       "port": "Port",
       "username": "Username",
       "group": "Group",

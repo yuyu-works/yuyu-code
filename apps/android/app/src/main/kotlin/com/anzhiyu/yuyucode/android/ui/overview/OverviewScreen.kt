@@ -23,10 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -245,6 +243,24 @@ fun OverviewScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var busyReopenId by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarController = remember(snackbarHostState, scope, app) {
+        OverviewSnackbarController(
+            snackbarHostState = snackbarHostState,
+            uiScope = scope,
+            launchAction = app::launchPersistentAction,
+            onFallbackToast = { message, actionLabel, onAction ->
+                if (actionLabel != null && onAction != null) {
+                    app.showAsyncToast(
+                        message = message,
+                        actionLabel = actionLabel,
+                        onAction = onAction,
+                    )
+                } else {
+                    app.showToast(message)
+                }
+            },
+        )
+    }
 
     val visibleSafeEntryIds = remember(filteredReviewGroups.blocking) {
         filteredReviewGroups.blocking
@@ -289,19 +305,13 @@ fun OverviewScreen(
     fun showOverviewSnackbar(
         message: String,
         actionLabel: String? = null,
-        onAction: (() -> Unit)? = null,
+        onAction: (suspend () -> Unit)? = null,
     ) {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result = snackbarHostState.showSnackbar(
-                message = message,
-                actionLabel = actionLabel,
-                duration = if (actionLabel != null) SnackbarDuration.Short else SnackbarDuration.Short,
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                onAction?.invoke()
-            }
-        }
+        snackbarController.show(
+            message = message,
+            actionLabel = actionLabel,
+            onAction = onAction,
+        )
     }
 
     fun runBatchAllow(allow: Boolean) {
@@ -372,6 +382,7 @@ fun OverviewScreen(
         liveJobs.size,
         effectiveHostFilter,
         scopedHostPairs,
+        langVersion,
     ) {
         val status = when {
             allReviewGroups.counts.total > 0 && liveJobs.isNotEmpty() ->

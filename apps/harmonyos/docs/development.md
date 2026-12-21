@@ -4,6 +4,7 @@
 
 1. **For `@yuyu/kit` protocol & model tests (no IDE required)**
    - Node.js 24 (provides WebCrypto X25519, Ed25519, AES-256-GCM, SHA-256, HMAC-SHA256, and `node:test`).
+   - On macOS and Linux, the sideload terminal tests use Python 3.9+ (`python3`) and its standard library. They use local stand-ins for the SDK and device.
 2. **For building & running the HarmonyOS HAP**
    - [DevEco Studio 6.1.0+](https://developer.huawei.com/consumer/en/deveco-studio/) or HarmonyOS Command Line Tools (`ohpm`, `hvigorw`, `hdc`).
    - HarmonyOS NEXT SDK **API 23** (`6.1.0(23)`) or newer.
@@ -19,9 +20,9 @@ npm test --prefix yuyu_kit
 
 ## Building in DevEco Studio
 
-1. Open `/path/to/harmonyos` in **DevEco Studio 6.1.0+**.
+1. Open `apps/harmonyos` in **DevEco Studio 6.1.0+**.
 2. Let DevEco Studio sync `oh-package.json5` workspaces (`@yuyu/kit` and `entry`).
-3. Configure automatic signing under **File › Project Structure › Project › Signing Configs** for local debugging (never commit `.p12`, `.p7b`, `.cer`, or passwords).
+3. Under **File › Project Structure › Project › Signing Configs**, enable **Automatically generate signature**, sign in with your own Huawei account when prompted and apply. See [Huawei's automatic signing guide](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/). Keep signing files and passwords out of the repository.
 4. Select the `entry` run configuration and launch on the HarmonyOS emulator or a physical device.
 
 Or from the command line once `ohpm` and `hvigorw` are on your `PATH`:
@@ -90,18 +91,81 @@ the unsigned HAP and `SHA256SUMS` in `out/harmonyos/<version>/`. The adjacent
 `harmonyos/latest.json` is for the download service. The script does not publish anything.
 For each new build, increment the version. Minor and patch must each be below 100.
 
-For a downloaded package, verify the original before following the [local signing instructions](../README.md#install-on-a-device).
-The checksum applies only to the unsigned file. Sign locally and keep the signed copy separate.
+## Sideload an unsigned HAP
+
+For a graphical installer or a build from source, see [Install on a device](../README.md#install-on-a-device).
+The following commands are for a Mac with Node.js 24 and `java`, `unzip` and `hdc` on
+`PATH`. Run them from the repository root in an interactive terminal.
+
+With DevEco Studio in the default location, set up the SDK tools in the same terminal.
 
 ```sh
-node apps/harmonyos/tools/preview.mjs verify "$unsigned_hap" SHA256SUMS
-# After signing locally, choose a target from the list.
-hdc list targets
+D=/Applications/DevEco-Studio.app/Contents
+TOOLS="$D/sdk/default/openharmony/toolchains"
+export PATH="$D/jbr/Contents/Home/bin:$TOOLS:$PATH"
+```
+
+### Prepare the device and signing files
+
+1. On your HarmonyOS NEXT 6.1.0 (API 23) or later device, open **Settings** and select the
+   device name or **About**. Tap **Software version** seven times and confirm. Restart if
+   prompted. Enable USB debugging under **System › Developer options**, connect the device
+   over USB and authorize your Mac. See [Huawei's device setup](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/).
+2. Find the target in [hdc](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/hdc/) and use it to read the physical device's UDID.
+
+   ```sh
+   hdc list targets
+   target='replace-with-the-target-from-the-list'
+   hdc -t "$target" shell bm get --udid
+   ```
+
+3. Obtain a [debug certificate](https://developer.huawei.com/consumer/cn/doc/app/agc-help-add-debugcert-0000001914263178/)
+   for your own signing key and a matching debug profile for
+   `com.anzhiyu.yuyucode.harmonyos`. Include the UDID from the last command in the profile.
+   Set `keystore`, `cert` and `profile` to the paths of your local `.p12`, `.cer` and `.p7b`
+   files, and `alias` to the key alias. If you only use automatic signing and do not
+   know the alias, [run the project in DevEco Studio](#building-in-deveco-studio)
+   instead. Keep signing files on your Mac.
+
+### Verify, sign and install
+
+When a preview is available, set `unsigned_hap` to the downloaded
+`Yuyu-Code-<version>-harmonyos-unsigned.hap` path. Set `sha256` to the 64 hexadecimal digits
+from the [download page](https://code.anzhiyu.com/en/download/) or, for a local build, the
+path to the matching `SHA256SUMS` file.
+Keep the original filename when using the checksum file. The checksum covers the unsigned HAP.
+
+```sh
+node apps/harmonyos/tools/preview.mjs sideload "$target" "$unsigned_hap" "$sha256" \
+  --tool "$TOOLS/lib/hap-sign-tool.jar" --keystore "$keystore" --alias "$alias" \
+  --cert "$cert" --profile "$profile"
+```
+
+The script checks the checksum before signing a temporary local copy with
+`SHA256withECDSA`. Enter passwords directly at the signing tool's interactive prompts
+(`-pwdInputMode 1`). The script takes no password arguments. It uses
+`hdc -t "$target" install -r` to install the signed copy on the selected device.
+
+To check the file separately or install a copy you already signed, use the individual commands.
+
+```sh
+node apps/harmonyos/tools/preview.mjs verify "$unsigned_hap" "$sha256"
 node apps/harmonyos/tools/preview.mjs install "$target" entry-signed.hap
 ```
 
-The install step uses `hdc -t` with the target you specify. The script does not sign, read
-your signing material, log into an account or uninstall an existing application.
+### Updates and expiry
+
+Back up your data before updating. Keep the original bundle name and use the same signing
+identity to install over the existing app. If the update fails, check the device UDID,
+profile and signing key before considering an uninstall, which can erase local data.
+
+[Huawei's certificate FAQ](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)
+lists debug certificate lifetimes of **14 days** for accounts without identity verification
+and **one year** for verified accounts. Check the actual expiry on the profile as well.
+A profile becomes invalid when its certificate expires or is revoked. Expiry can prevent
+launch. Request a new debug certificate for the same key and a matching profile, then
+sign and install again. For automatic signing, repeat the DevEco Studio signing step.
+You can use the web client to avoid local signing.
 
 ## Verification and distribution
 

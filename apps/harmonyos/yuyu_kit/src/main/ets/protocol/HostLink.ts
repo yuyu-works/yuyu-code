@@ -18,7 +18,8 @@ import { FAILBACK_COOLDOWN_MS, hostOwnRelays, isOwnRelay, parseHostRelay, RELAY_
 import type { RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
 import {
-  ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex, resolveEffectiveRelayPolicy,
+  effectiveHostRelayPreference, isCloudRelayGroupAllowed, ownRelayEndpoint, parseRelayOwnMessage, relaySlotTierIndex,
+  resolveEffectiveRelayPolicy,
 } from './RelayRegions';
 import type { HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, RelayGroup, ResumeRequest } from './ProtocolTypes';
 import { MAX_UPLOAD_BYTES, normalizeHostRelayRoute } from './ProtocolTypes';
@@ -408,6 +409,16 @@ export class HostLink {
     });
   }
 
+  cancelRequest(id: number): void {
+    const request = this.requests.get(id);
+    if (request === undefined) return;
+    this.requests.delete(id);
+    this.inFlight.delete(request.wire);
+    request.reject(new Error('Request cancelled'));
+    request.sentOn?.cancelDownload(request.wire);
+    this.connection?.setWaiting(this.requests.size > 0);
+  }
+
   setDesktopLocked(locked: boolean): void {
     this.desktopLocked = locked;
     if (locked) this.retireDesktop();
@@ -577,7 +588,8 @@ export class HostLink {
     if (host.relay === undefined || isOwnRelay(host.relay, RELAY_URL)) {
       return false;
     }
-    if (host.relay.groups !== undefined && host.relay.groups.length === 0) {
+    if (host.relay.groups !== undefined &&
+      !host.relay.groups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group))) {
       return false;
     }
     if (this.options.isOfficialRelayAllowed !== undefined) {
@@ -593,7 +605,7 @@ export class HostLink {
     }
     const owns = hostOwnRelays(relay, RELAY_URL);
     const own = owns.length > 0 ? owns[0] : ownRelayEndpoint(relay, RELAY_URL);
-    const routePref = normalizeHostRelayRoute(host.relayPreference) ?? 'follow';
+    const routePref = effectiveHostRelayPreference(host.relayPreference);
     if (routePref.startsWith('prefer:own:')) {
       const targetOrigin = routePref.slice('prefer:own:'.length);
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === targetOrigin);
@@ -808,6 +820,9 @@ export class HostLink {
     const features = this.peerSystem ? [P2P_FEATURE, P2P_DATA_FEATURE] : [];
     if (this.options.rdAccess) features.push(RD_RELAY_FEATURE, 'relay-sponsors');
     const link = new HostConnection(this.dialer, this.options, {
+      // Desktop calls share the wire counter. A late open still needs its viewer closed.
+      expectsResponse: (id: number): boolean => this.connection === link &&
+        (this.inFlight.has(id) || this.desktop?.calls.has(id) === true || this.legacyOpens.has(id)),
       onReceive: (raw: string): void => {
         if (this.connection === link) this.receive(raw);
       },

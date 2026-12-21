@@ -235,8 +235,11 @@ struct BotSettingsView: View {
           }
           Button("Cancel", role: .cancel) { fullAccessConfirm = nil }
         } message: {
+          let fallbackResource = String(
+            localized: "this resource", table: "Yuyu",
+            bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
           Text(
-            "Full access lets \(bot.name) edit files and run commands on \(fullAccessConfirm?.grant.displayName ?? "this resource") without routine confirmation prompts."
+            "Full access lets \(bot.name) edit files and run commands on \(fullAccessConfirm?.grant.displayName ?? fallbackResource) without routine confirmation prompts."
           )
         }
         .alert(
@@ -251,8 +254,11 @@ struct BotSettingsView: View {
           }
           Button("Cancel", role: .cancel) { moveHomeTarget = nil }
         } message: {
+          let fallbackComputer = String(
+            localized: "the other computer", table: "Yuyu",
+            bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
           Text(
-            "All chats, memory, files, and configuration will move to \(moveHomeTarget?.name ?? "the other computer"). Make sure no active tasks are running."
+            "All chats, memory, files, and configuration will move to \(moveHomeTarget?.name ?? fallbackComputer). Make sure no active tasks are running."
           )
         }
         .failureAlert($failure)
@@ -1464,7 +1470,13 @@ struct BotAddResourceSheet: View {
             }
 
             ForEach(host.botTargets) { target in
-              Section(target.isSelf ? "\(target.name) (Home)" : target.name) {
+              Section(
+                target.isSelf
+                  ? String(
+                    localized: "\(target.name) (Home)", table: "Yuyu",
+                    bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+                  : target.name
+              ) {
                 let compGrant = BotGrant.computer(hostId: target.hostId, hostName: target.name, level: level)
                 selectRow(title: String(localized: "Whole computer (all projects)"), icon: .computer, grant: compGrant)
 

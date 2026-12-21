@@ -1108,6 +1108,7 @@
   },
   "workspace": {
     "title": "Workspace",
+    "worktreeTag": "Worktree",
     "chip_one": "{{name}} + {{count}} folder",
     "chip_other": "{{name}} + {{count}} folders",
     "foldersTitle": "Directories",
@@ -1159,6 +1160,18 @@
         "wrench": "Tooling",
         "bug": "Debug",
         "spark": "Quick action"
+      },
+      "errors": {
+        "limitExceeded": "At most {{max}} project scripts are supported.",
+        "nameEmpty": "Enter a script name.",
+        "nameTooLong": "Script name must be at most {{max}} characters.",
+        "nameInvalidChars": "Script name must be a single line without control or invisible characters.",
+        "commandEmpty": "Enter a shell command.",
+        "commandTooLong": "Shell command must be at most {{max}} characters.",
+        "commandControlChars": "Shell command cannot contain control characters.",
+        "commandInvisibleChars": "Shell command cannot contain invisible characters.",
+        "iconInvalid": "Choose a supported script icon.",
+        "invalid": "Invalid project script."
       }
     }
   },
@@ -1373,6 +1386,7 @@
       "addProviderAction": "Add provider…",
       "modelsOnStart": "{{agent}} lists its models once it has started.",
       "useAgent": "Use {{agent}}",
+      "useCustomModel": "Use custom model “{{model}}”",
       "moreModels": "More models ({{number}})",
       "noMatch": "No matching agents or models",
       "checking": "Checking {{agent}}'s models…",
@@ -2002,6 +2016,8 @@
     "download": "Download",
     "diagram": "Diagram",
     "diagramFailed": "Could not draw this diagram.",
+    "diagramNoSvg": "The output holds no SVG.",
+    "diagramNoViewBox": "The SVG has no usable view box.",
     "drawingDiagram": "Drawing diagram…",
     "drawingSvg": "Drawing SVG…",
     "showSource": "Show source",
@@ -2958,7 +2974,9 @@
     "copyFailed": "Could not copy",
     "promoteArtifact": "Save as Artifact",
     "promotingArtifact": "Saving…",
-    "openArtifact": "Open Artifact"
+    "openArtifact": "Open Artifact",
+    "decrease": "Decrease {{label}}",
+    "increase": "Increase {{label}}"
   },
   "decision": {
     "waitingLabel": "Pick an option",
@@ -3309,7 +3327,9 @@
     "targets": {
       "showMore_one": "Show {{count}} more server",
       "showMore_other": "Show {{count}} more servers",
-      "collapse": "Show fewer"
+      "collapse": "Show fewer",
+      "prodBadge": "PROD",
+      "via": "via {{jump}}"
     },
     "approvedFrom": "Approved on {{device}}",
     "access": {

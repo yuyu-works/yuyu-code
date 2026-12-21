@@ -25,18 +25,31 @@ import type {
   RelayRoutingMode,
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute } from './ProtocolTypes';
+import { PRO_RELAY } from '../yuyu/YuyuBrand';
 
 export const REGIONS_PATH = '/v1/regions';
 export const PING_PATH = '/v1/ping';
 /** The channel feature of hosts that send `relay.regions` and devices that read it. */
 export const RELAY_REGIONS_FEATURE = 'relay-regions';
+/** The channel feature of hosts that send `relay.sponsors` and devices that read it. */
+export const SPONSORS_CHANNEL_FEATURE = 'relay-sponsors';
 export const REGIONS_CONTEXT = 'kettu-regions/1\n';
+/** Signing context of the sponsors' list so neither list can pass for the other. */
+export const SPONSOR_LIST_CONTEXT = 'yuyu-sponsor-regions/1\n';
+/** An official region goes first unless an ordinary sponsor node's RTT is this much shorter. */
+export const SPONSOR_HANDICAP_MS = 30;
 export const MAX_LISTED_REGIONS = 48;
 /** A device tells its host this many of its fastest regions. */
 export const PREFERRED_REGIONS = 2;
 /** Fastest active official regions raced on cold start or QR/link pairing. */
 export const COLD_START_REGIONS = 3;
 export const MEASURE_CONCURRENCY = 4;
+
+/** Which of the two signed lists: the official regions, or the nodes sponsors share. */
+export type RegionListKind = 'regions' | 'sponsors';
+
+/** Routing preference within a signed Pro sponsor view; omitted for non-Pro and older catalogs. */
+export type ProSponsorPool = 'premium' | 'sponsor';
 
 /** The keys a list may be signed with, the current and the next: raw Ed25519, base64url. */
 export const REGION_SIGNING_KEYS: Record<string, string> = {
@@ -98,8 +111,64 @@ export interface ListedRegion {
   bulk?: boolean;
   /** Cloud relay tier (`'official'` or `'community'`); omitted on main or legacy lists. */
   group?: RelayGroup;
+  /** Set on every node of the sponsors' list. */
+  operator?: 'sponsor';
+  /** Routing pool within a signed Pro sponsor view; omitted for non-Pro and older catalogs. */
+  proPool?: ProSponsorPool;
   /** Server-reported load penalty in milliseconds (0..60_000, default 0 when omitted). */
   penaltyMs: number;
+}
+
+export interface RegionOperatorIdentity {
+  operator?: 'sponsor';
+}
+
+export function isSponsorRegion(region: RegionOperatorIdentity): boolean {
+  return region.operator === 'sponsor';
+}
+
+export function isPoolFallback(proPool: ProSponsorPool | undefined): boolean {
+  return proPool === 'sponsor';
+}
+
+/** Returns a copy of `list` with all Pro pool preferences cleared, or `list` when none are set. */
+export function clearRegionListPoolPreference(list: RegionList): RegionList {
+  let hasPool = false;
+  for (let i = 0; i < list.regions.length; i++) {
+    if (list.regions[i].proPool !== undefined) {
+      hasPool = true;
+      break;
+    }
+  }
+  if (!hasPool) {
+    return list;
+  }
+  const regions: ListedRegion[] = [];
+  for (let i = 0; i < list.regions.length; i++) {
+    const region = list.regions[i];
+    if (region.proPool === undefined) {
+      regions.push(region);
+      continue;
+    }
+    const copy: ListedRegion = {
+      id: region.id,
+      name: region.name,
+      names: region.names,
+      origin: region.origin,
+      pin: region.pin,
+      state: region.state,
+      penaltyMs: region.penaltyMs,
+    };
+    if (region.bulk === true) copy.bulk = true;
+    if (region.group !== undefined) copy.group = region.group;
+    if (region.operator !== undefined) copy.operator = region.operator;
+    regions.push(copy);
+  }
+  const next: RegionList = { serial: list.serial, regions };
+  if (list.stun !== undefined) {
+    next.stun = list.stun;
+  }
+  return next;
 }
 
 export interface RegionGroupIdentity {
@@ -118,6 +187,11 @@ export function regionGroupOf(region: RegionGroupIdentity): RelayGroup | 'main' 
     return 'main';
   }
   return isRelayGroup(region.group) ? region.group : 'community';
+}
+
+/** Whether a cloud relay tier is permitted for automatic routing and fastest-node recommendations. */
+export function isCloudRelayGroupAllowed(group: RelayGroup | 'main', proRelay: boolean = PRO_RELAY): boolean {
+  return proRelay || group !== 'official';
 }
 
 /** A list that verified. */
@@ -186,9 +260,10 @@ export function parseSignedRegionList(value: unknown): SignedRegionList | null {
 export async function verifySignedRegionList(
   signed: SignedRegionList,
   main: string,
-  keys: Record<string, string> = REGION_SIGNING_KEYS
+  keys: Record<string, string> = REGION_SIGNING_KEYS,
+  kind: RegionListKind = 'regions',
 ): Promise<RegionList | null> {
-  const keyText = keys[signed.key];
+  const keyText = new Map<string, string>(Object.entries(keys)).get(signed.key);
   if (keyText === undefined) {
     return null;
   }
@@ -198,7 +273,8 @@ export async function verifySignedRegionList(
   if (publicKey === null || publicKey.length !== 32 || signature === null || payload === null) {
     return null;
   }
-  const data = concatBytes([utf8Encode(REGIONS_CONTEXT), utf8Encode(signed.payload)]);
+  const context = kind === 'sponsors' ? SPONSOR_LIST_CONTEXT : REGIONS_CONTEXT;
+  const data = concatBytes([utf8Encode(context), utf8Encode(signed.payload)]);
   if (!await verifyRelaySignature(publicKey, signature, data)) {
     return null;
   }
@@ -208,22 +284,28 @@ export async function verifySignedRegionList(
   } catch {
     return null;
   }
-  const list = parseRegionListPayload(parsed, main);
-  const entries = objectOf(parsed)?.stun;
-  if (list && Array.isArray(entries)) {
-    const stun: string[] = [];
-    for (const entry of entries.slice(0, MAX_LISTED_STUN)) {
-      if (typeof entry === 'string' && normalizeStunUrl(entry) === 'stun:' + entry && !stun.includes(entry)) {
-        stun.push(entry);
+  const list = parseRegionListPayload(parsed, main, kind);
+  if (list !== null && kind === 'regions') {
+    const entries = objectOf(parsed)?.stun;
+    if (Array.isArray(entries)) {
+      const stun: string[] = [];
+      for (const entry of entries.slice(0, MAX_LISTED_STUN)) {
+        if (typeof entry === 'string' && normalizeStunUrl(entry) === 'stun:' + entry && !stun.includes(entry)) {
+          stun.push(entry);
+        }
       }
+      if (stun.length > 0) list.stun = stun;
     }
-    if (stun.length > 0) list.stun = stun;
   }
   return list;
 }
 
 /** The list a verified payload holds, or null when it is not one; bad regions are dropped. */
-export function parseRegionListPayload(value: unknown, main: string): RegionList | null {
+export function parseRegionListPayload(
+  value: unknown,
+  main: string,
+  kind: RegionListKind = 'regions',
+): RegionList | null {
   const rec = objectOf(value);
   if (rec === null || rec['v'] !== 1) {
     return null;
@@ -241,7 +323,7 @@ export function parseRegionListPayload(value: unknown, main: string): RegionList
   const kept: ListedRegion[] = [];
   const limit = Math.min(entries.length, MAX_LISTED_REGIONS);
   for (let i = 0; i < limit; i++) {
-    const region = parseListedRegion(entries[i], main);
+    const region = parseListedRegion(entries[i], main, kind);
     if (region === null) {
       continue;
     }
@@ -259,7 +341,7 @@ export function parseRegionListPayload(value: unknown, main: string): RegionList
   return { serial, regions: kept };
 }
 
-function parseListedRegion(value: unknown, main: string): ListedRegion | null {
+function parseListedRegion(value: unknown, main: string, kind: RegionListKind): ListedRegion | null {
   const rec = objectOf(value);
   if (rec === null) {
     return null;
@@ -311,10 +393,12 @@ function parseListedRegion(value: unknown, main: string): ListedRegion | null {
   }
   let group: RelayGroup | undefined = undefined;
   if (rec['group'] !== undefined) {
-    if (!isRelayGroup(rec['group'])) {
+    if (typeof rec['group'] !== 'string') {
       return null;
     }
-    group = rec['group'];
+    if (isRelayGroup(rec['group'])) {
+      group = rec['group'];
+    }
   }
   let bulk: boolean | undefined = undefined;
   if (rec['bulk'] !== undefined) {
@@ -325,6 +409,19 @@ function parseListedRegion(value: unknown, main: string): ListedRegion | null {
       bulk = true;
     }
   }
+  const operator = rec['operator'];
+  if (kind === 'regions' && operator === 'sponsor') {
+    return null;
+  }
+  if (kind === 'sponsors') {
+    if (operator !== undefined && operator !== 'sponsor') {
+      return null;
+    }
+    // A node someone shares is always at an IP address, and never the main relay.
+    if (pin === null || id === 'main') {
+      return null;
+    }
+  }
   const origin = regionOrigin(url, pin, main);
   if (origin === null) {
     return null;
@@ -333,7 +430,14 @@ function parseListedRegion(value: unknown, main: string): ListedRegion | null {
   if (bulk === true) {
     listed.bulk = true;
   }
-  if (group !== undefined) {
+  if (kind === 'sponsors') {
+    // Never the paid tier, whatever the sponsors' list says.
+    listed.group = 'community';
+    listed.operator = 'sponsor';
+    if (rec['pro'] === true) {
+      listed.proPool = rec['pool'] === 'premium' ? 'premium' : 'sponsor';
+    }
+  } else if (group !== undefined) {
     listed.group = group;
   }
   return listed;
@@ -426,6 +530,25 @@ export function parseRelayPreference(raw: string | null | undefined): RelayPrefe
   return { kind: 'official', id: text };
 }
 
+/** Only a known paid region suspends a saved selection. Keep unknown and legacy IDs intact. */
+export function effectiveRelayPreference(
+  preference: RelayPreference,
+  regions: ReadonlyArray<RegionGroupIdentity>,
+): RelayPreference {
+  if (!PRO_RELAY && preference.kind === 'official' && preference.id !== 'main') {
+    const id = preference.id;
+    if (regions.some((row: RegionGroupIdentity): boolean => row.id === id && regionGroupOf(row) === 'official')) {
+      return { kind: 'auto' };
+    }
+  }
+  return preference;
+}
+
+export function effectiveHostRelayPreference(pref: HostRelayRoutePreference | undefined): HostRelayRoutePreference {
+  const route = normalizeHostRelayRoute(pref) ?? 'follow';
+  return !PRO_RELAY && route === 'prefer:official' ? 'follow' : route;
+}
+
 export function relayPreferenceRaw(preference: RelayPreference): string {
   if (preference.kind === 'own') {
     return `own:${preference.origin}`;
@@ -454,6 +577,7 @@ export interface HostLegRegion {
 
 interface RankedLegEntry {
   region: ListedRegion;
+  fallback: boolean;
   fullScore: number | null;
   deviceScore: number | null;
   unknownPenalty: number;
@@ -462,6 +586,7 @@ interface RankedLegEntry {
 
 interface MeasuredFastestEntry {
   id: string;
+  fallback: boolean;
   score: number;
   coolingDown: boolean;
   order: number;
@@ -470,6 +595,7 @@ interface MeasuredFastestEntry {
 interface ScoredEndpointEntry {
   origin: string;
   tier: number;
+  fallback: boolean;
   fullScore: number | null;
   deviceScore: number | null;
   unknownPenalty: number;
@@ -481,9 +607,10 @@ function safePenaltyMs(value: number | undefined): number {
 }
 
 /**
- * The host's regions in the order to try them: by composite stability score (sweet-spot
- * compressed whole-path RTT + load penalty + failure penalty), falling back to device-leg
- * composite score when the host leg is unknown, then penalty, then the host's order.
+ * The host's regions in the order to try them: by Pro pool, then composite stability score
+ * (sweet-spot compressed whole-path RTT with sponsor handicap + load penalty + failure penalty),
+ * falling back to device-leg composite score when the host leg is unknown, then penalty, then
+ * the host's order.
  */
 export function rankRegions(
   regions: HostLegRegion[],
@@ -495,11 +622,24 @@ export function rankRegions(
     const total = device !== null && leg.hostRtt !== null ? device + leg.hostRtt : null;
     const penalty = safePenaltyMs(leg.penaltyMs !== undefined ? leg.penaltyMs : leg.region.penaltyMs);
     const failPenalty = failures !== undefined ? failurePenalty(failures(leg.region)) : 0;
-    const fullScore = total !== null ? effectiveRtt(total) + penalty + failPenalty : null;
-    const deviceScore = device !== null ? effectiveRtt(device) + penalty + failPenalty : null;
-    return { region: leg.region, fullScore, deviceScore, unknownPenalty: penalty + failPenalty, order };
+    const handicap = leg.region.operator === 'sponsor' && leg.region.proPool !== 'premium'
+      ? SPONSOR_HANDICAP_MS
+      : 0;
+    const fullScore = total !== null ? effectiveRtt(total + handicap) + penalty + failPenalty : null;
+    const deviceScore = device !== null ? effectiveRtt(device + handicap) + penalty + failPenalty : null;
+    return {
+      region: leg.region,
+      fallback: leg.region.proPool === 'sponsor',
+      fullScore,
+      deviceScore,
+      unknownPenalty: penalty + failPenalty,
+      order,
+    };
   });
   whole.sort((a: RankedLegEntry, b: RankedLegEntry): number => {
+    if (a.fallback !== b.fallback) {
+      return a.fallback ? 1 : -1;
+    }
     if (a.fullScore !== null && b.fullScore !== null && a.fullScore !== b.fullScore) {
       return a.fullScore - b.fullScore;
     }
@@ -527,46 +667,60 @@ export function rankRegions(
 }
 
 /**
- * This device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs`, excluding regions
- * currently in repeated-failure cooldown unless all measured active regions are cooling down.
+ * This device's best active regions by pool, then `effectiveRtt(deviceRtt) + penaltyMs`, excluding
+ * regions currently in repeated-failure cooldown unless all measured active regions are cooling down.
  */
 export function fastestRegions(
   list: RegionList,
   deviceRtt: (region: ListedRegion) => number | null,
   limit: number = PREFERRED_REGIONS,
-  isCoolingDown?: (region: ListedRegion) => boolean
+  isCoolingDown?: (region: ListedRegion) => boolean,
+  proRelay: boolean = PRO_RELAY
 ): string[] {
   const measured: MeasuredFastestEntry[] = [];
   for (let i = 0; i < list.regions.length; i++) {
     const region = list.regions[i];
-    if (region.state !== 'active') {
+    if (region.state !== 'active' || !isCloudRelayGroupAllowed(regionGroupOf(region), proRelay)) {
       continue;
     }
     const rtt = deviceRtt(region);
     if (rtt !== null) {
       const score = effectiveRtt(rtt) + safePenaltyMs(region.penaltyMs);
       const coolingDown = isCoolingDown !== undefined ? isCoolingDown(region) : false;
-      measured.push({ id: region.id, score, coolingDown, order: measured.length });
+      measured.push({
+        id: region.id,
+        fallback: region.proPool === 'sponsor',
+        score,
+        coolingDown,
+        order: measured.length,
+      });
     }
   }
   const healthy = measured.filter((entry: MeasuredFastestEntry): boolean => !entry.coolingDown);
   const pool = healthy.length > 0 ? healthy : measured;
-  pool.sort((a: MeasuredFastestEntry, b: MeasuredFastestEntry): number =>
-    a.score !== b.score ? a.score - b.score : a.order - b.order);
+  pool.sort((a: MeasuredFastestEntry, b: MeasuredFastestEntry): number => {
+    if (a.fallback !== b.fallback) {
+      return a.fallback ? 1 : -1;
+    }
+    return a.score !== b.score ? a.score - b.score : a.order - b.order;
+  });
   return pool.slice(0, limit).map((entry: MeasuredFastestEntry): string => entry.id);
 }
 
-/** A `relay.regions` message of a host: its signed list and its legs to its regions, at most 8. */
+/** A `relay.regions` or `relay.sponsors` message of a host: its signed list and legs, at most 8. */
 export interface RelayRegionsMessage {
   list: SignedRegionList;
   regions: ({ id: string; rtt: number | null })[];
 }
 
-/** The `relay.regions` a channel message holds, or null when it is not one. Nothing is
- * verified here: the caller verifies the list before adopting it. */
-export function parseRelayRegionsMessage(value: unknown): RelayRegionsMessage | null {
+/** The `relay.regions` (or `relay.sponsors`) a channel message holds, or null when it is not one.
+ * Nothing is verified here: the caller verifies the list before adopting it. */
+export function parseRelayRegionsMessage(
+  value: unknown,
+  expectedType: 'relay.regions' | 'relay.sponsors' = 'relay.regions',
+): RelayRegionsMessage | null {
   const rec = objectOf(value);
-  if (rec === null || rec['type'] !== 'relay.regions' || !Array.isArray(rec['regions'])) {
+  if (rec === null || rec['type'] !== expectedType || !Array.isArray(rec['regions'])) {
     return null;
   }
   const entries = rec['regions'] as unknown[];
@@ -603,10 +757,19 @@ export function parseRelayRegionsMessage(value: unknown): RelayRegionsMessage | 
   return { list, regions };
 }
 
-/** A `relay.prefer`: this device's fastest regions and the signed list they are from. */
-export function buildPreferMessage(regions: string[], list: SignedRegionList): Record<string, unknown> {
+/** The `relay.sponsors` a channel message holds, or null when it is not one. */
+export function parseRelaySponsorsMessage(value: unknown): RelayRegionsMessage | null {
+  return parseRelayRegionsMessage(value, 'relay.sponsors');
+}
+
+/** A `relay.prefer` (or `relay.prefer-sponsor`): this device's fastest regions and signed list. */
+export function buildPreferMessage(
+  regions: string[],
+  list: SignedRegionList,
+  sponsors: boolean = false,
+): Record<string, unknown> {
   return {
-    type: 'relay.prefer',
+    type: sponsors ? 'relay.prefer-sponsor' : 'relay.prefer',
     regions: regions.slice(0, PREFERRED_REGIONS).filter((id) => REGION_ID_RE.test(id)),
     list: { key: list.key, payload: list.payload, signature: list.signature },
   };
@@ -792,7 +955,7 @@ export function resolveEffectiveRelayPolicy(
     return slots;
   };
 
-  const route = normalizeHostRelayRoute(routePreference) ?? 'follow';
+  const route = effectiveHostRelayPreference(routePreference);
   if (route === 'auto') {
     return { mode: 'auto', order: defaultOrder(), hasHostPolicy: hostPolicy !== undefined };
   }
@@ -906,6 +1069,10 @@ export interface RankedEndpointsInput {
   hostPolicy?: RelayPolicy;
   /** Resolves the cloud relay tier (`'official' | 'community' | 'main'`) for an official origin. */
   regionGroup?: (origin: string) => RelayGroup | 'main';
+  /** Resolves the signed Pro pool (`'premium' | 'sponsor'`) for a cloud origin, if known. */
+  proPool?: (origin: string) => ProSponsorPool | undefined;
+  /** Whether a cloud origin is operated by a sponsor. */
+  isSponsor?: (origin: string) => boolean;
   /** The relay origin the host last connected through; prioritized when RTTs are unknown. */
   lastRelay?: string;
   /** Verified active region matching `lastRelay` from the current signed list, used on cold start
@@ -918,6 +1085,8 @@ export interface RankedEndpointsInput {
   excluding?: string;
   /** Per-host route override (`follow` | `auto` | `prefer:*` | legacy `own` | `official`). */
   routePreference?: HostRelayRoutePreference;
+  /** Whether legacy paid `'official'` cloud relay nodes are permitted; defaults to `PRO_RELAY`. */
+  proRelay?: boolean;
 }
 
 /**
@@ -961,20 +1130,26 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     }
     return 'community';
   };
+  const allowProRelay = input.proRelay ?? PRO_RELAY;
   const groupPermitted = (origin: string): boolean => {
+    const group = cloudGroupOf(origin);
+    if (!isCloudRelayGroupAllowed(group, allowProRelay)) {
+      return false;
+    }
     if (input.hostGroups === undefined) {
       return true;
     }
     if (input.hostGroups.length === 0) {
       return false;
     }
-    const group = cloudGroupOf(origin);
     if (group === 'official') {
       return input.hostGroups.includes('official');
     }
     return input.hostGroups.includes('community');
   };
-  const effectiveIncludeOfficial = input.includeOfficial && (input.hostGroups === undefined || input.hostGroups.length > 0);
+  const hasPermittedHostGroup = input.hostGroups === undefined ||
+    input.hostGroups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group, allowProRelay));
+  const effectiveIncludeOfficial = input.includeOfficial && hasPermittedHostGroup;
   const official: string[] = [];
   const unmeasuredColdStart: string[] = [];
   if (effectiveIncludeOfficial && input.hostRegions !== null && input.hasRelayToken) {
@@ -1110,6 +1285,60 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     }
     return 0;
   };
+  const proPoolOf = (origin: string, isOwn: boolean): ProSponsorPool | undefined => {
+    if (isOwn) {
+      return undefined;
+    }
+    if (input.proPool !== undefined) {
+      return input.proPool(origin);
+    }
+    if (input.hostRegions !== null) {
+      for (let i = 0; i < input.hostRegions.length; i++) {
+        if (input.hostRegions[i].region.origin === origin) {
+          return input.hostRegions[i].region.proPool;
+        }
+      }
+    }
+    if (input.lastRelayRegion !== undefined && input.lastRelayRegion !== null &&
+      input.lastRelayRegion.origin === origin) {
+      return input.lastRelayRegion.proPool;
+    }
+    if (input.coldStartRegions !== undefined) {
+      for (let i = 0; i < input.coldStartRegions.length; i++) {
+        if (input.coldStartRegions[i].origin === origin) {
+          return input.coldStartRegions[i].proPool;
+        }
+      }
+    }
+    return undefined;
+  };
+  const isSponsorOf = (origin: string, isOwn: boolean): boolean => {
+    if (isOwn) {
+      return false;
+    }
+    if (input.isSponsor !== undefined) {
+      return input.isSponsor(origin);
+    }
+    if (input.hostRegions !== null) {
+      for (let i = 0; i < input.hostRegions.length; i++) {
+        if (input.hostRegions[i].region.origin === origin) {
+          return input.hostRegions[i].region.operator === 'sponsor';
+        }
+      }
+    }
+    if (input.lastRelayRegion !== undefined && input.lastRelayRegion !== null &&
+      input.lastRelayRegion.origin === origin) {
+      return input.lastRelayRegion.operator === 'sponsor';
+    }
+    if (input.coldStartRegions !== undefined) {
+      for (let i = 0; i < input.coldStartRegions.length; i++) {
+        if (input.coldStartRegions[i].origin === origin) {
+          return input.coldStartRegions[i].operator === 'sponsor';
+        }
+      }
+    }
+    return false;
+  };
   const scored: ScoredEndpointEntry[] = official.map((origin: string, order: number): ScoredEndpointEntry => {
     const isOwn = ownSet.has(origin);
     const device = isOwn
@@ -1129,11 +1358,14 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     const full = device !== null && hostLeg !== null ? device + hostLeg : null;
     const penalty = penaltyOf(origin, isOwn);
     const failPenalty = input.recentFailures !== undefined ? failurePenalty(input.recentFailures(origin)) : 0;
-    const fullScore = full !== null ? effectiveRtt(full) + penalty + failPenalty : null;
-    const deviceScore = device !== null ? effectiveRtt(device) + penalty + failPenalty : null;
+    const pool = proPoolOf(origin, isOwn);
+    const handicap = isSponsorOf(origin, isOwn) && pool !== 'premium' ? SPONSOR_HANDICAP_MS : 0;
+    const fullScore = full !== null ? effectiveRtt(full + handicap) + penalty + failPenalty : null;
+    const deviceScore = device !== null ? effectiveRtt(device + handicap) + penalty + failPenalty : null;
     return {
       origin,
       tier: tierOf(origin),
+      fallback: pool === 'sponsor',
       fullScore,
       deviceScore,
       unknownPenalty: penalty + failPenalty,
@@ -1147,10 +1379,13 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     allOwns,
     input.main,
   );
-  const routePref: HostRelayRoutePreference = normalizeHostRelayRoute(input.routePreference) ?? 'follow';
+  const routePref = effectiveHostRelayPreference(input.routePreference);
   const compareScore = (a: ScoredEndpointEntry, b: ScoredEndpointEntry): number => {
     if (a.tier !== b.tier) {
       return a.tier - b.tier;
+    }
+    if (a.fallback !== b.fallback) {
+      return a.fallback ? 1 : -1;
     }
     if (a.fullScore !== null && b.fullScore !== null && a.fullScore !== b.fullScore) {
       return a.fullScore - b.fullScore;

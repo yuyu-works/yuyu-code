@@ -15,7 +15,7 @@ import { fileUrlPath, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import type { DraftAttachment } from '@renderer/stores/attachments'
+import { resolveAttachmentError, type DraftAttachment } from '@renderer/stores/attachments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { defaultDestination } from '../link-open'
 import type { Chip } from './chips'
@@ -221,7 +221,7 @@ export function ChipPreview({
       kind={kind}
       thumb={item?.thumb ?? chip.thumb ?? null}
       size={item?.size ?? null}
-      missingMessage={item?.error ?? null}
+      missingMessage={resolveAttachmentError(item?.error, t)}
       onOpen={!chip.missing && kind !== 'folder' ? (onOpen ?? null) : null}
     />
   )

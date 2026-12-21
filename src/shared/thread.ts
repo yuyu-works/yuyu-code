@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import type { MessageTemplate, NoticeTemplateFields } from './message-templates'
 import { stripLegacyBotContext } from './bot-prompts'
 import { isAgentId, type AgentId } from './agents'
 import type { PublishThemeCheckSummary } from './market-inspect'
@@ -26,6 +27,7 @@ import {
   type BotTargetAccessOutcome,
 } from './bots'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
+import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
@@ -39,6 +41,7 @@ import type {
   SshServerTier,
 } from './ssh-vault'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
+import { isThreadNoticeCopy, type ThreadNoticeCopy } from './yuyu/thread-notices'
 import type { BrowserOriginAnswer } from './browser'
 import {
   isControlOutcome,
@@ -302,6 +305,8 @@ export interface SessionView {
 
 /** Ephemeral model-wait / stream-retry progress for the currently running turn. */
 export interface TurnWaitState {
+  errorTemplate?: MessageTemplate
+  httpStatus?: number
   /** Epoch ms of the last substantive turn activity (prompt dispatch, last chunk, or tool end). */
   since: number
   /** 1-based retry attempt count when upstream retry/timeout events are known. */
@@ -1291,7 +1296,7 @@ export type ThreadEntry =
   | { kind: 'session_started'; id: string; sessionId: string; after: string | null }
   | { kind: 'session_message'; id: string; senderId: string | null; content: UserContent[] }
   | { kind: 'plan'; id: string; items: PlanItem[] }
-  | {
+  | (NoticeTemplateFields & {
       kind: 'notice'
       id: string
       severity: 'info' | 'warning' | 'error'
@@ -1315,9 +1320,12 @@ export type ThreadEntry =
       // Structured metadata for an agent configuration warning; optional so older clients still
       // render `title` and `description` cleanly.
       configWarning?: ConfigWarningDetail
+      // Structured metadata for display-time re-localization when the UI language changes;
+      // optional so older clients and mobile apps continue rendering `title` and `description`.
+      noticeCopy?: ThreadNoticeCopy
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
-    }
+    })
   | {
       kind: 'compaction'
       id: string
@@ -2875,6 +2883,7 @@ export type ToolContent =
   | {
       type: 'markdown'
       markdown: string
+      permissionLines?: MessageTemplate[]
       /**
        * 流式命令输出增量拼接时记录原文本末尾是否带 `\n`（围栏代码块会剥离末尾单个换行），
        * 避免多段 `entry.appendOutput` 拼接丢失换行；终态覆盖或向旧设备降级时会清除。
@@ -2931,6 +2940,10 @@ export interface PendingPermission {
 }
 
 export interface PermissionOption {
+  ruleMeta?: {
+    label: MessageTemplate
+    changes?: { label: MessageTemplate; place?: MessageTemplate; items?: string[] }[]
+  }
   id: string
   name: string // may hold `code` spans
   kind: PermissionKind
@@ -3469,9 +3482,12 @@ export const EMPTY_RETRY_CONTENT: readonly UserContent[] = []
 export function failedTurnRetryContent(
   replica: { state: ThreadState | null; older: number | null } | undefined,
   entryId: string,
+  worktree?: Pick<SessionWorktree, 'state' | 'path' | 'branch'>,
 ): readonly UserContent[] | null {
   const state = replica?.state
   if (!state || state.session.origin === 'subagent') return null
+  // The host never makes a worktree again from a record it could not read: Retry would only fail.
+  if (worktree?.state === 'gone' && isWorktreeUnreadable(worktree)) return null
   const { status } = state.session
   // 优先检查状态，避免流式输出期间扫描整条线程。
   if (status !== 'ready' && status !== 'closed') return null
@@ -3702,6 +3718,13 @@ export function applyPatches(
         ) {
           delete merged.rawInputDigest
         }
+        if (
+          merged.kind === 'notice' &&
+          ('title' in patch.changes || 'description' in patch.changes) &&
+          !('noticeCopy' in patch.changes)
+        ) {
+          delete merged.noticeCopy
+        }
         preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
@@ -3761,6 +3784,13 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
       const merged = { ...entry, ...patch.changes } as ThreadEntry
+      if (
+        merged.kind === 'notice' &&
+        ('title' in patch.changes || 'description' in patch.changes) &&
+        !('noticeCopy' in patch.changes)
+      ) {
+        delete merged.noticeCopy
+      }
       preserveUnchangedTextLineage(entry, merged, patch.changes)
       state.byId[patch.id] = merged
       return state
@@ -4267,6 +4297,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.noticeCopy === undefined || isThreadNoticeCopy(value.noticeCopy)) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean')
       )
     case 'compaction':
@@ -5334,10 +5365,17 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
         const at = open.get(patch.id)
         const earlier = at === undefined ? undefined : out[at]
         if (at !== undefined && earlier?.op === 'entry.update') {
+          const mergedChanges = { ...earlier.changes, ...patch.changes } as Record<string, unknown>
+          if (
+            ('title' in patch.changes || 'description' in patch.changes) &&
+            !('noticeCopy' in patch.changes)
+          ) {
+            delete mergedChanges.noticeCopy
+          }
           out[at] = {
             op: 'entry.update',
             id: patch.id,
-            changes: { ...earlier.changes, ...patch.changes } as EntryChanges,
+            changes: mergedChanges as EntryChanges,
           }
         } else {
           open.set(patch.id, out.length)
