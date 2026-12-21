@@ -7383,7 +7383,6 @@ export function createValidators(platform: Platform): Validators {
       if (!tabs) throw invalidParams('tabs must be a list of browser tabs')
       return { sessionId: sessionId(o), tabs }
     },
-    'browser.bind': (params) => ({ sessionId: sessionId(fields(params)) }),
     'control.answerAsk': (params) => {
       const o = fields(params)
       if (!isControlOutcome(o.outcome)) throw invalidParams('outcome must be done or skipped')

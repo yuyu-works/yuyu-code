@@ -30,26 +30,26 @@ export interface ProxyTestRowProps {
 type TestState = { key: string; outcome: ProxyTestResult } | { key: string; error: string } | null
 
 type ProxyReasonKey =
-  | 'advanced.proxy.test.reasons.refused'
-  | 'advanced.proxy.test.reasons.timedOut'
-  | 'advanced.proxy.test.reasons.dns'
-  | 'advanced.proxy.test.reasons.network'
-  | 'advanced.proxy.test.reasons.generic'
+  | 'advanced.proxy.healthTest.reasons.refused'
+  | 'advanced.proxy.healthTest.reasons.timedOut'
+  | 'advanced.proxy.healthTest.reasons.dns'
+  | 'advanced.proxy.healthTest.reasons.network'
+  | 'advanced.proxy.healthTest.reasons.generic'
 
 function reasonKeyForErrorCode(code: string | null): ProxyReasonKey {
   switch (code) {
     case 'ECONNREFUSED':
-      return 'advanced.proxy.test.reasons.refused'
+      return 'advanced.proxy.healthTest.reasons.refused'
     case 'ETIMEDOUT':
-      return 'advanced.proxy.test.reasons.timedOut'
+      return 'advanced.proxy.healthTest.reasons.timedOut'
     case 'ENOTFOUND':
     case 'EAI_AGAIN':
-      return 'advanced.proxy.test.reasons.dns'
+      return 'advanced.proxy.healthTest.reasons.dns'
     case 'EHOSTUNREACH':
     case 'ENETUNREACH':
-      return 'advanced.proxy.test.reasons.network'
+      return 'advanced.proxy.healthTest.reasons.network'
     default:
-      return 'advanced.proxy.test.reasons.generic'
+      return 'advanced.proxy.healthTest.reasons.generic'
   }
 }
 
@@ -87,7 +87,7 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
     <div className="k-subrow">
       <div className="flex min-w-0 flex-1 items-center gap-2 text-small" role="status">
         {testing ? (
-          <span className="text-muted-foreground">{t('advanced.proxy.test.testing')}</span>
+          <span className="text-muted-foreground">{t('advanced.proxy.healthTest.testing')}</span>
         ) : current && 'error' in current ? (
           <>
             <Glyph icon={AlertCircleIcon} size={14} className="shrink-0 text-(--danger)" />
@@ -97,7 +97,7 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
           <>
             <Glyph icon={CheckmarkCircle02Icon} size={14} className="shrink-0 text-(--success)" />
             <span className="min-w-0 break-words text-(--success)">
-              {t('advanced.proxy.test.reachable', {
+              {t('advanced.proxy.healthTest.reachable', {
                 url: current.outcome.proxyUrl,
                 ms: current.outcome.latencyMs,
               })}
@@ -107,7 +107,7 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
           <>
             <Glyph icon={Alert02Icon} size={14} className="shrink-0 text-(--danger)" />
             <span className="min-w-0 break-words text-(--danger)">
-              {t('advanced.proxy.test.unreachable', {
+              {t('advanced.proxy.healthTest.unreachable', {
                 url: current.outcome.proxyUrl,
                 reason: t(reasonKeyForErrorCode(current.outcome.errorCode)),
               })}
@@ -121,7 +121,7 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
               className="shrink-0 text-muted-foreground"
             />
             <span className="min-w-0 break-words text-muted-foreground">
-              {t('advanced.proxy.test.direct')}
+              {t('advanced.proxy.healthTest.direct')}
             </span>
           </>
         ) : current && current.outcome.status === 'invalid' ? (
@@ -136,7 +136,7 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
             </span>
           </>
         ) : (
-          <span className="text-muted-foreground">{t('advanced.proxy.test.hint')}</span>
+          <span className="text-muted-foreground">{t('advanced.proxy.healthTest.hint')}</span>
         )}
       </div>
       <SetButton
@@ -147,7 +147,7 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
         onClick={() => void runTest()}
         className="shrink-0"
       >
-        {t('advanced.proxy.test.button')}
+        {t('advanced.proxy.healthTest.button')}
       </SetButton>
     </div>
   )

@@ -22326,7 +22326,7 @@ export class BotManager {
             severity: 'info',
             titleTemplate: template('notice.botReportsPaused.title'),
             descriptionTemplate: template('notice.botReportsPaused.description', {
-              count: bot.limits.maxUnattendedRounds,
+              count: currentBot.limits.maxUnattendedRounds,
             }),
             title: t('notice.botReportsPaused.title'),
             description: t('notice.botReportsPaused.description', {
@@ -22336,7 +22336,7 @@ export class BotManager {
             noticeCopy: {
               kind: 'reports_paused',
               scope: 'bot',
-              count: bot.limits.maxUnattendedRounds,
+              count: currentBot.limits.maxUnattendedRounds,
             },
           })
         } catch (error: unknown) {

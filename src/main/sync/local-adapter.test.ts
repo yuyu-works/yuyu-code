@@ -3041,9 +3041,10 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
           syncDeleteTemplate: async () => false,
         },
         providers: {
-          list: () => [],
+          listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'updated' }),
           syncRemoveStructure: async () => false,
+          syncKeyGiven: async () => {},
         },
         listProjects: () => projects,
         listProjectGroups: () => [],

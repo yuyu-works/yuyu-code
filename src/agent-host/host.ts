@@ -12668,7 +12668,8 @@ export class AgentHost {
         if (session.origin === 'bot_work' || session.archived) {
           throw new HostError('forbidden', 'This session cannot bind a desktop browser')
         }
-        this.browserRoutes.bind(sessionId, {
+        const page = sessions.browserSession(sessionId) ?? sessionId
+        this.browserRoutes.bind(page, {
           kind: 'device',
           deviceId: device.id,
           portId: ctx.portId,
@@ -12683,16 +12684,6 @@ export class AgentHost {
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {
         browserApp(ctx)
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
-      },
-      'browser.bind': ({ sessionId }, ctx) => {
-        browserApp(ctx)
-        const page = sessions.browserSession(sessionId)
-        if (!page || !ctx.device?.browser) return
-        this.browserRoutes.bind(page, {
-          kind: 'device',
-          deviceId: ctx.device.id,
-          portId: ctx.portId,
-        })
       },
       // 允许在普通会话与 Bot 工作会话中回应控制步骤交接，避免 bot_work 触发浏览器人工登录时被误拦。
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {

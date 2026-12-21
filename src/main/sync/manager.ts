@@ -357,6 +357,8 @@ interface PersistedItemState extends BesideItem {
   pendingLocalChecksum?: string | null
   /** A checksum alone cannot tell a listing drop from a user edit during a failed write. */
   pendingProvider?: unknown
+  /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
+  preservedLocalChecksum?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   /** Deleted because its project goes by another key now, where the content already is. */
@@ -569,6 +571,16 @@ function exportedItem(
 
 function isFields(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function matchesProjectMetaPreservingOmitted(remote: unknown, local: unknown): boolean {
+  if (!isFields(remote) || !isFields(local)) return false
+  if (remote.kind !== 'project_meta' || local.kind !== 'project_meta') return false
+  if (remote.icon !== undefined && remote.groupName !== undefined) return false
+  const projected = { ...local }
+  if (remote.icon === undefined) delete projected.icon
+  if (remote.groupName === undefined) delete projected.groupName
+  return computeSyncChecksum(projected) === computeSyncChecksum(remote)
 }
 
 type PluginChoiceCheck = (pluginId: string, remoteChecksum: string) => boolean
@@ -4286,7 +4298,15 @@ export class ConfigSyncManager {
       }
       if (after.gaps.has(domain, itemId)) continue
       if (!this.isItemEnabled(domain, itemId, value)) continue
-      if (exportedItem(after.exported, domain, itemId) !== undefined) continue
+      const landed = exportedItem(after.exported, domain, itemId)
+      if (landed !== undefined) {
+        if (domain === 'tasks-board' && matchesProjectMetaPreservingOmitted(value, landed)) {
+          entry.preservedLocalChecksum = computeSyncChecksum(landed)
+        } else {
+          delete entry.preservedLocalChecksum
+        }
+        continue
+      }
       entry.pendingApply = 'deferred'
       entry.pendingApplyReason = 'not_visible'
       entry.pendingLocalChecksum = null
@@ -4689,12 +4709,15 @@ export class ConfigSyncManager {
       : undefined
     const existing = state.items[key]
     // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
+    const rawChecksum = computeSyncChecksum(value)
     const checksum =
       existing &&
       ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||
+        (existing.preservedLocalChecksum !== undefined &&
+          rawChecksum === existing.preservedLocalChecksum) ||
         this.isFilledInOnly(local, itemId, value, existing.record.value))
         ? existing.record.checksum
-        : computeSyncChecksum(value)
+        : rawChecksum
     if (
       pair &&
       checksum &&
@@ -4792,6 +4815,7 @@ export class ConfigSyncManager {
       if (keyOrigins) existing.keyOrigins = keyOrigins
       delete existing.moved
       delete existing.encryptedValue
+      delete existing.preservedLocalChecksum
       existing.pendingUpload = true
       return
     }

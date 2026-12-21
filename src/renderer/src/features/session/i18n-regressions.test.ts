@@ -103,6 +103,7 @@ describe('renderer i18n regressions', () => {
       worktreeBranch: 'feat/demo',
       ownerProjectPath: '/repo',
       scripts: [],
+      localExternalTarget: null,
       canOpenExternal: false,
       canEditScripts: true,
       canRunScripts: false,

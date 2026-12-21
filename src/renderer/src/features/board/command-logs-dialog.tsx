@@ -102,10 +102,6 @@ function safeDownloadFilename(run: SessionCommandRun): string {
   return `${slug || run.id}.log`
 }
 
-function scheduleModeLabel(kind: CommandRunKind): string {
-  return kind === 'cron' ? 'Recurring cron' : 'One-shot timer'
-}
-
 const EMPTY_MATCH_RANGES: readonly LogMatchRange[] = []
 
 /** Renders a single ANSI-parsed log line with optional search highlighting and match index. */

@@ -2226,11 +2226,13 @@ export function Proxy({ label }: { label: ReactNode }) {
               />
             </div>
           )}
-          <ProxyTestRow
-            url={url}
-            disabled={!url.trim() || invalid}
-            resetKey={`custom:${url.trim()}`}
-          />
+          {!localDesktop && (
+            <ProxyTestRow
+              url={url}
+              disabled={!url.trim() || invalid}
+              resetKey={`custom:${url.trim()}`}
+            />
+          )}
           {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
           <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
             {note && t(note)}

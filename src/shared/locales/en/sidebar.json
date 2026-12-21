@@ -588,9 +588,7 @@
     "archiveRunningTitleCount_other": "Stop work and archive {{count}} sessions?",
     "archiveUnknownTitleNamed": "Archive “{{title}}”?",
     "archiveUnknownTitleCount_one": "Archive {{count}} session?",
-    "archiveUnknownTitleCount_other": "Archive {{count}} sessions?",
-    "archivedWithSubs_one": "Archived “{{title}}” and 1 sub-session",
-    "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions"
+    "archiveUnknownTitleCount_other": "Archive {{count}} sessions?"
   },
   "routine": {
     "off": "Off",

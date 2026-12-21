@@ -1839,9 +1839,10 @@ describe('AgentHostSyncBridge', () => {
           syncDeleteTemplate: async () => false,
         },
         providers: {
-          list: () => [],
+          listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'created' }),
           syncRemoveStructure: async () => false,
+          syncKeyGiven: async () => {},
         },
         listProjects: () => projects.list(),
         listProjectGroups: () => projects.listGroups(),
