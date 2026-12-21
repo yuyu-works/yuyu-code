@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // MARK: - Bot A·V Profile Header (Desktop 12-08 Layout)
 
@@ -27,7 +27,8 @@ struct BotAVProfileHeader: View {
         host: host,
         botId: bot.id,
         fallbackName: bot.name,
-        ground: Palette.app
+        ground: Palette.app,
+        interactive: true
       )
       .saturation(bot.paused ? 0 : 1)
       .opacity(bot.paused || !online ? 0.78 : 1)

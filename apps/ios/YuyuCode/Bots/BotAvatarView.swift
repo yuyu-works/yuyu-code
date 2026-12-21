@@ -21,10 +21,39 @@ struct BotAvatarView: View {
   var showStatusDot: Bool = true
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
+  /// Whether this avatar reacts to tap, rapid taps, and press-and-hold petting (only on large hero
+  /// surfaces such as the Bot detail header, never on list rows or button-wrapped edit tiles).
+  var interactive: Bool = false
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
 
   @State private var loadedImage: UIImage?
+  @State private var particleBatches: [BotFigureParticleBatch] = []
+  @State private var particleTasks: [UUID: Task<Void, Never>] = [:]
+  @State private var voiceOverPokeToken: Int = 0
 
   private var cornerRadius: CGFloat { size * 0.265 }
+
+  private var exposesVoiceOverPoke: Bool {
+    guard case .preset = avatar else { return false }
+    return BotFigureMotionPolicy(
+      size: Double(size),
+      quiet: quiet || offline,
+      interactive: interactive,
+      reduceMotion: reduceMotion,
+      sceneActive: scenePhase == .active
+    ).allowsVoiceOverPoke
+  }
+
+  private var accessibleAvatarLabel: String {
+    let trimmed = fallbackName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty { return trimmed }
+    if case .preset(let preset, _, _, _) = avatar {
+      return preset.displayLabel(in: avatar.drawnSet)
+    }
+    return "Bot"
+  }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -37,6 +66,11 @@ struct BotAvatarView: View {
         .overlay {
           shape.strokeBorder(Palette.line, lineWidth: 0.5)
         }
+    }
+    .overlay {
+      if !particleBatches.isEmpty {
+        BotFigureParticlesView(batches: particleBatches)
+      }
     }
     .overlay(alignment: .bottomTrailing) {
       if showStatusDot {
@@ -51,7 +85,22 @@ struct BotAvatarView: View {
     .task(id: imageLoadKey) {
       await loadCustomImageIfNeeded()
     }
-    .accessibilityHidden(true)
+    .onChange(of: reduceMotion) { _, reduced in
+      if reduced { clearParticles() }
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase != .active { clearParticles() }
+    }
+    .onDisappear {
+      clearParticles()
+    }
+    .modifier(
+      BotAvatarAccessibilityModifier(
+        exposePokeAction: exposesVoiceOverPoke,
+        label: accessibleAvatarLabel,
+        onPoke: { voiceOverPokeToken &+= 1 }
+      )
+    )
   }
 
   private var imageLoadKey: String? {
@@ -72,7 +121,10 @@ struct BotAvatarView: View {
           size: size,
           status: offline ? nil : status,
           unread: unread,
-          quiet: quiet || offline
+          quiet: quiet || offline,
+          interactive: interactive && !offline,
+          voiceOverPokeToken: voiceOverPokeToken,
+          onBurst: { kind in emitParticles(kind) }
         )
       }
     case .monogram(let text, let palette):
@@ -169,6 +221,46 @@ struct BotAvatarView: View {
       return
     }
     loadedImage = await host.botAvatarImage(botId)
+  }
+
+  private func emitParticles(_ kind: BotFigureParticleKind) {
+    guard !reduceMotion, scenePhase == .active else { return }
+    let batch = BotFigureParticleBatch.make(kind: kind, size: size)
+    particleBatches.append(batch)
+    let id = batch.id
+    particleTasks[id] = Task {
+      try? await Task.sleep(for: .milliseconds(BotFigureMotionPolicy.particleLifetimeMs))
+      guard !Task.isCancelled else { return }
+      particleBatches.removeAll { $0.id == id }
+      particleTasks.removeValue(forKey: id)
+    }
+  }
+
+  private func clearParticles() {
+    for task in particleTasks.values { task.cancel() }
+    particleTasks.removeAll()
+    particleBatches.removeAll()
+  }
+}
+
+/// Keeps non-interactive avatars hidden from VoiceOver, while exposing a custom "Poke" action on
+/// interactive hero avatars without adopting button traits or overriding any existing button action.
+private struct BotAvatarAccessibilityModifier: ViewModifier {
+  let exposePokeAction: Bool
+  let label: String
+  let onPoke: () -> Void
+
+  func body(content: Content) -> some View {
+    if exposePokeAction {
+      content
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityAddTraits(.isImage)
+        .accessibilityAction(named: Text("Poke", tableName: "Yuyu"), onPoke)
+    } else {
+      content
+        .accessibilityHidden(true)
+    }
   }
 }
 

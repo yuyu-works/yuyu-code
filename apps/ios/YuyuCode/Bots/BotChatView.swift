@@ -781,7 +781,8 @@ struct BotChatView: View {
           host: host,
           botId: bot.id,
           fallbackName: bot.name,
-          ground: Palette.app
+          ground: Palette.app,
+          interactive: true
         )
         .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
 
