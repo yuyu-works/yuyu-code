@@ -54,6 +54,25 @@ test('every set draws each preset, state and size as a figure of its own', () =>
   assert.deepEqual(BOT_AVATAR_SETS, ['geo', 'blob']);
 });
 
+test('plush bodies start with a single dye mask before shading in every palette', () => {
+  const library = shipped();
+  for (const preset of BOT_AVATAR_PRESETS) {
+    for (const state of STATES) {
+      for (const compact of [false, true]) {
+        const figure = library.figure('blob', preset, state, 'none', compact);
+        const [mask] = figure.body[0];
+        // Source-in colors all existing pixels, so the mask has to be the first paint.
+        assert.equal(mask.felt, 'dye');
+        assert.equal(mask.alpha, 1);
+        const layers = [...figure.body, ...figure.beside].flat().filter(op => op.felt);
+        assert.deepEqual(layers.map(op => op.felt), ['dye', 'shade']);
+        const colors = BOT_AVATAR_PALETTES.map(palette => library.color(mask.fill, palette, '#8a8a8e'));
+        assert.equal(new Set(colors).size, BOT_AVATAR_PALETTES.length);
+      }
+    }
+  }
+});
+
 test('only full-size monsters wear an outfit, and what a set lacks is drawn as the monster', () => {
   const library = shipped();
   const figure = (set, preset, state, outfit, compact = false) =>

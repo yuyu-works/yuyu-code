@@ -65,21 +65,15 @@ function botFigureLibrary(context: common.Context | undefined): BotFigureLibrary
 class FeltImages {
   dye: image.PixelMap;
   shade: image.PixelMap;
-  side: number;
 
-  constructor(dye: image.PixelMap, shade: image.PixelMap, side: number) {
+  constructor(dye: image.PixelMap, shade: image.PixelMap) {
     this.dye = dye;
     this.shade = shade;
-    this.side = side;
   }
 }
 
 const feltReady: Map<string, FeltImages> = new Map<string, FeltImages>();
 const feltLoading: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
-const tintedDyes: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
-const tintOrder: string[] = [];
-/** Enough for two palettes of the twelve, so trying palettes does not grow it without end. */
-const TINTED_DYES_KEPT: number = 24;
 
 async function decodeRawImage(context: common.Context, path: string): Promise<image.PixelMap> {
   const bytes = await context.resourceManager.getRawFileContent(path);
@@ -97,8 +91,7 @@ async function readFelt(context: common.Context, animal: string): Promise<boolea
   try {
     const dye = await decodeRawImage(context, `bot-felt/${animal}-dye.png`);
     const shade = await decodeRawImage(context, `bot-felt/${animal}-shade.png`);
-    const info = await dye.getImageInfo();
-    feltReady.set(animal, new FeltImages(dye, shade, info.size.width));
+    feltReady.set(animal, new FeltImages(dye, shade));
     return true;
   } catch (error) {
     return false;
@@ -114,42 +107,17 @@ function loadFelt(context: common.Context, animal: string): Promise<boolean> {
   return load;
 }
 
-/** The felt's dye in a color, which shows only where the mask does. */
-function tintedDye(animal: string, felt: FeltImages, color: string): image.PixelMap {
-  const key = `${animal}|${color}`;
-  const kept = tintedDyes.get(key);
-  if (kept !== undefined) return kept;
-  const side = felt.side;
-  const off = new OffscreenCanvasRenderingContext2D(side, side, new RenderingContextSettings(true), LengthMetricsUnit.PX);
-  off.drawImage(felt.dye, 0, 0, side, side);
-  off.globalCompositeOperation = 'source-in';
-  off.fillStyle = color;
-  off.fillRect(0, 0, side, side);
-  const tinted = off.getPixelMap(0, 0, side, side);
-  if (tintOrder.length >= TINTED_DYES_KEPT) {
-    // Left to be collected rather than released, as a canvas may not have drawn it yet.
-    const oldest = tintOrder.shift();
-    if (oldest !== undefined) tintedDyes.delete(oldest);
-  }
-  tintOrder.push(key);
-  tintedDyes.set(key, tinted);
-  return tinted;
-}
-
-/** What a figure's colors and felt take: the palette, the theme's tertiary text and the preset. */
+/** Colors and optional felt for a single redraw. */
 class FigurePaint {
   library: BotFigureLibrary;
   palette: BotAvatarPalette;
   text: string;
-  animal: string;
   felt: FeltImages | undefined;
 
-  constructor(library: BotFigureLibrary, palette: BotAvatarPalette, text: string, animal: string,
-    felt: FeltImages | undefined) {
+  constructor(library: BotFigureLibrary, palette: BotAvatarPalette, text: string, felt: FeltImages | undefined) {
     this.library = library;
     this.palette = palette;
     this.text = text;
-    this.animal = animal;
     this.felt = felt;
   }
 }
@@ -181,8 +149,12 @@ function paintFelt(ctx: CanvasRenderingContext2D, paint: FigurePaint, op: BotFig
   ctx.imageSmoothingQuality = 'high';
   if (op.felt === 'dye') {
     const fill = op.fill;
-    const color = fill === null ? '#808080' : paint.library.color(fill, paint.palette, paint.text);
-    ctx.drawImage(tintedDye(paint.animal, felt, color), r[0], r[1], r[2], r[3]);
+    // The dye mask is the first paint on the cleared body canvas. Tint it in place
+    // before the shade, without allocating or reading back a bitmap for every color.
+    ctx.drawImage(felt.dye, r[0], r[1], r[2], r[3]);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = fill === null ? '#808080' : paint.library.color(fill, paint.palette, paint.text);
+    ctx.fillRect(r[0], r[1], r[2], r[3]);
   } else {
     ctx.drawImage(felt.shade, r[0], r[1], r[2], r[3]);
   }
@@ -286,11 +258,11 @@ export struct BotFigureCanvas {
   @Prop @Watch('onVisualChange') figureSet: string = 'geo';
   /** What a monster wears, as botAvatarDrawnOutfit names it. */
   @Prop @Watch('onVisualChange') outfit: string = 'none';
-  @Prop @Watch('onVisualChange') paletteKey: BotAvatarPalette = 'fox';
+  @Prop @Watch('onPaletteChange') paletteKey: BotAvatarPalette = 'fox';
   /** Tile size in vp; pass 0 to auto-fit the Canvas container bounds (e.g. picker grid). */
   @Prop @Watch('onModeChange') avatarSize: number = 44;
   @Prop @Watch('onStatusChange') status: BotStatus | '' = '';
-  @Prop @Watch('onVisualChange') isDark: boolean = false;
+  @Prop isDark: boolean = false;
   @Prop @Watch('onVisualChange') ground: string = '#FFFFFF';
   @Prop @Watch('onVisualChange') attDotColor: string = '#FA5615';
   @Prop @Watch('onVisualChange') successColor: string = '#2E7550';
@@ -314,6 +286,7 @@ export struct BotFigureCanvas {
   private besideSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private besideCtx: CanvasRenderingContext2D =
     new CanvasRenderingContext2D(this.besideSettings, LengthMetricsUnit.PX);
+  private pendingFelt: string = '';
   private bodyReady: boolean = false;
   private besideReady: boolean = false;
   private alive: boolean = true;
@@ -400,6 +373,10 @@ export struct BotFigureCanvas {
   onModeChange(): void {
     this.redraw();
     this.updateMotion();
+  }
+
+  onPaletteChange(): void {
+    this.redraw(true);
   }
 
   onVisualChange(): void {
@@ -664,7 +641,7 @@ export struct BotFigureCanvas {
     ctx.restore();
   }
 
-  redraw(): void {
+  redraw(paletteOnly: boolean = false): void {
     if (!this.alive || (!this.bodyReady && !this.besideReady)) return;
     const context = this.getUIContext().getHostContext() as common.Context | undefined;
     const library = botFigureLibrary(context);
@@ -679,15 +656,24 @@ export struct BotFigureCanvas {
     let felt: FeltImages | undefined = undefined;
     if (figure !== null && figure.felt) {
       felt = feltReady.get(animal);
-      if (felt === undefined && context !== undefined) {
+      if (felt === undefined && context !== undefined && this.pendingFelt !== animal) {
+        // A palette change during decoding only needs the latest color when the mask arrives.
+        this.pendingFelt = animal;
         loadFelt(context, animal).then((ready: boolean): void => {
-          if (ready && this.alive) this.redraw();
+          if (this.pendingFelt !== animal) return;
+          this.pendingFelt = '';
+          if (ready && this.alive && this.figureSet === 'blob' && resolveBotAvatarPreset(this.preset) === animal) {
+            this.redraw();
+          }
         });
       }
     }
-    const paint = library === null ? null : new FigurePaint(library, this.paletteKey, this.mutedInkColor, animal, felt);
+    const paint = library === null ? null : new FigurePaint(library, this.paletteKey, this.mutedInkColor, felt);
     if (this.bodyReady) this.paintLayers(this.bodyCtx, paint, figure, true);
-    if (this.besideReady) this.paintLayers(this.besideCtx, paint, figure, false);
+    // A palette change cannot add marks or layers to a character that has none.
+    if (this.besideReady && (!paletteOnly || this.marksShown() || (figure !== null && figure.beside.length > 0))) {
+      this.paintLayers(this.besideCtx, paint, figure, false);
+    }
   }
 
   build() {
