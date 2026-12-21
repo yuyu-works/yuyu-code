@@ -210,7 +210,7 @@ describe('STUN-only selection (ZERO TURN) and multi-STUN NAT diagnostics', () =>
     expect(iceServersOf(picked)).toEqual(picked.map((urls) => ({ urls })))
   })
 
-  it('diagnoses symmetric NAT, UDP blocked, and timeout/ICE failure from local candidates', () => {
+  it('diagnoses symmetric NAT, UDP blocked, no STUN servers, and timeout/ICE failure from local candidates', () => {
     const symmetric = [
       'candidate:1 1 udp 1686052607 203.0.113.10 41001 typ srflx raddr 192.168.1.5 rport 55000',
       'candidate:2 1 udp 1686052607 203.0.113.10 41002 typ srflx raddr 192.168.1.5 rport 55000',
@@ -225,7 +225,8 @@ describe('STUN-only selection (ZERO TURN) and multi-STUN NAT diagnostics', () =>
 
     const hostOnly = ['candidate:1 1 udp 2122260223 192.168.1.5 55000 typ host']
     expect(diagnoseNatFromCandidates(hostOnly, true, 'timeout')).toBe('udp_blocked')
-    expect(diagnoseNatFromCandidates(hostOnly, false, 'ice_failed')).toBe('ice_failed')
+    expect(diagnoseNatFromCandidates(hostOnly, false, 'timeout')).toBe('no_stun')
+    expect(diagnoseNatFromCandidates(hostOnly, false, 'ice_failed')).toBe('no_stun')
   })
 })
 
@@ -245,6 +246,23 @@ describe('Host PeerAnswers rate limiting, candidate cap, and single-PC dual-chan
     peer.oniceconnectionstatechange?.(null)
     expect(sent.at(-1)).toEqual({ type: 'p2p.close', id: 'test', reason: 'ice_failed' })
     expect(peer.closed).toBe(true)
+  })
+
+  it('reports a timeout when no channel opens in time', async () => {
+    vi.useFakeTimers()
+    const sys = fakeSystem()
+    const sent: P2pMessage[] = []
+    const host = new PeerAnswers({
+      system: sys,
+      send: (message) => sent.push(message),
+      accept: () => {},
+      timeoutMs: 1_000,
+    })
+    host.signal({ type: 'p2p.offer', id: 'test', sdp: DATA_SDP })
+    await flush()
+    vi.advanceTimersByTime(1_000)
+    expect(sent.at(-1)).toEqual({ type: 'p2p.close', id: 'test', reason: 'timeout' })
+    expect(sys.peers[0]!.closed).toBe(true)
   })
 
   it('enforces per-device rate limit (max 6 offers/min) and candidate cap (max 32)', async () => {
@@ -349,6 +367,40 @@ describe('Device PeerOffer NAT diagnosis and exponential backoff', () => {
       (err: unknown) => err instanceof P2pPunchError && err.reason === 'symmetric_nat',
     )
     expect(pc.closed).toBe(true)
+  })
+
+  it('blames missing STUN servers, not the network, for a timeout or ICE failure', async () => {
+    vi.useFakeTimers()
+    const bare = fakeSystem()
+    const timedOut = new PeerOffer({ system: bare, send: () => {}, timeoutMs: 1_000 })
+    await flush()
+    expect(bare.peers[0]!.config.iceServers).toEqual([])
+    bare.peers[0]!.found('candidate:1 1 udp 2122260223 192.168.1.5 55000 typ host')
+    vi.advanceTimersByTime(1_000)
+    await expect(timedOut.opened).rejects.toSatisfy(
+      (err: unknown) => err instanceof P2pPunchError && err.reason === 'no_stun',
+    )
+
+    for (const reason of ['timeout', 'ice_failed'] as const) {
+      const hostGaveUp = new PeerOffer({ system: bare, send: () => {}, timeoutMs: 1_000 })
+      hostGaveUp.signal({ type: 'p2p.close', id: hostGaveUp.id, reason })
+      await expect(hostGaveUp.opened).rejects.toSatisfy(
+        (err: unknown) => err instanceof P2pPunchError && err.reason === 'no_stun',
+      )
+    }
+
+    // With STUN servers the host's own reason stands, and so does a refusal without them.
+    const stun = fakeSystem(['stun1.kettu.sh:3478'])
+    const withStun = new PeerOffer({ system: stun, send: () => {}, timeoutMs: 1_000 })
+    withStun.signal({ type: 'p2p.close', id: withStun.id, reason: 'timeout' })
+    await expect(withStun.opened).rejects.toSatisfy(
+      (err: unknown) => err instanceof P2pPunchError && err.reason === 'timeout',
+    )
+    const limited = new PeerOffer({ system: bare, send: () => {}, timeoutMs: 1_000 })
+    limited.signal({ type: 'p2p.close', id: limited.id, reason: 'rate_limited' })
+    await expect(limited.opened).rejects.toSatisfy(
+      (err: unknown) => err instanceof P2pPunchError && err.reason === 'rate_limited',
+    )
   })
 
   it('backs off exponentially on failures and resets on success or manual reset', () => {

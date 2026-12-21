@@ -414,5 +414,8 @@
       "bat": "Ghost",
       "lamb": "Pillow"
     }
+  },
+  "p2p": {
+    "noStun": "P2P across networks isn't available right now, so only devices on the same network can connect directly."
   }
 }
