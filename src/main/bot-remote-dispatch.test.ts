@@ -277,10 +277,9 @@ describe('dispatchRemoteBotSession', () => {
   ] as const)(
     'forwards Full access only for eligible %s work at %s',
     async (sourceKind, level, expected) => {
-      const callHost = vi.fn(async (_id: string, _method: string, _payload: unknown) => ({
-        id: 'work',
-        branch: null,
-      }))
+      const callHost = vi.fn<Parameters<typeof dispatchRemoteBotSession>[0]['callHost']>(
+        async () => ({ id: 'work', branch: null }),
+      )
       const result = await dispatchRemoteBotSession({
         call: makeCall({
           scope: { level, web: true },
