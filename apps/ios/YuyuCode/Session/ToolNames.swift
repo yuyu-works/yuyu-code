@@ -296,7 +296,10 @@ extension ToolEntry {
       return (verb, target.isEmpty ? nil : target, true)
     default:
       let text = target.trimmingCharacters(in: .whitespacesAndNewlines)
-      return (verb, text.isEmpty || text == verb ? nil : text, true)
+      let repeatsVerb =
+        text.caseInsensitiveCompare(verb) == .orderedSame
+        || text.caseInsensitiveCompare(self.verb) == .orderedSame
+      return (verb, text.isEmpty || repeatsVerb ? nil : text, true)
     }
   }
 }
