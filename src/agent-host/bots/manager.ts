@@ -7828,6 +7828,16 @@ export class BotManager {
     } finally {
       this.answeringWorkPermissions.delete(requestId)
     }
+    // Drain any deferred settlement recorded while the first reconcile was awaiting (for example
+    // a fast read_work_requests confirmation triggered after a remote not_found).
+    try {
+      await this.reconcileDeferredWorkPermission(requestId)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not reconcile deferred work permission ${requestId}: ${String(error)}`,
+      )
+    }
   }
 
   private async forwardAndSettleWorkPermissionAnswer(

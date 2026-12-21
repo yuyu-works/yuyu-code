@@ -29960,6 +29960,16 @@ export class SessionManager {
       // per-model `thought_level` / speed choices against the updated config.
       const effectiveCarry = carry!
       values = this.mergedTakeoverValues(record.agentId, config, effectiveCarry, targetMode)
+      if (record.origin === 'bot_work') {
+        const botConfig = this.botWorkTakeoverConfig(live, config, effectiveCarry)
+        const botModeIds = this.modeOptionIdsOf(record.agentId, config)
+        for (const k of Object.keys(values)) {
+          if (k === 'mode' || k === SYNTHETIC_MODE_ID || botModeIds.has(k)) delete values[k]
+        }
+        for (const option of botConfig) {
+          if (option.category === 'mode') values[option.id] = option.value
+        }
+      }
       const maxRank = effectiveCarry.maxRank
       if (maxRank !== undefined) {
         const harness = harnessOf(record.agentId)
@@ -30086,9 +30096,10 @@ export class SessionManager {
       }
     }
     let wanted = takeover
-      ? this.takeoverValues(record.agentId, config, carry!, targetMode).filter(
-          (option) => !record.provider || option.category !== 'model',
-        )
+      ? (record.origin === 'bot_work'
+          ? this.botWorkTakeoverConfig(live, config, carry!)
+          : this.takeoverValues(record.agentId, config, carry!, targetMode)
+        ).filter((option) => !record.provider || option.category !== 'model')
       : baseWanted
     if (useRecordFallback) {
       const cached = this.deps.options?.get(record.agentId)?.config ?? []
@@ -44580,6 +44591,7 @@ export class SessionManager {
         ))
     const fullAccessRoutineAutoAllow =
       live.record.origin === 'routine' &&
+      live.record.bot !== undefined &&
       this.routineRunActive(live) &&
       this.surfaceAccessOf(live.id).fullAccess &&
       !risky

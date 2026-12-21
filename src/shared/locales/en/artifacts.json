@@ -957,7 +957,7 @@
       "host": "This computer"
     },
     "visitors": {
-      "count": "{{count}} visitors",
+      "count_other": "{{count}} visitors",
       "count_one": "{{count}} visitor",
       "hint": "Looking at the shared link, read-only: they cannot see you, comment or change it"
     },
@@ -1003,7 +1003,7 @@
     "title": "Pages",
     "heading": "{{pages}} · {{frames}}",
     "frames_one": "{{count}} frame",
-    "frames": "{{count}} frames",
+    "frames_other": "{{count}} frames",
     "search": "Find a frame",
     "find": "Find a frame…",
     "filter": "Show",
@@ -1034,7 +1034,7 @@
     "present": "Present",
     "ask": "Ask the agent",
     "count_one": "{{count}} frame",
-    "count": "{{count}} frames",
+    "count_other": "{{count}} frames",
     "back": "Back to page",
     "backShort": "Back",
     "copyLink": "Copy link",

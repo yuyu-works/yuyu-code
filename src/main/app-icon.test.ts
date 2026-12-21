@@ -638,7 +638,8 @@ describe('AppIconController Linux window and desktop launcher icon synchronizati
     const controller = new AppIconController({
       platform: 'linux',
       isPackaged: true,
-      resolvePath: (icon) => `/tmp/.mount_Kettu/resources/app-icons/${icon}.png`,
+      resolvePath: (icon) =>
+        `/tmp/.mount_Kettu/resources/app-icons/${icon.replace('kettu', 'yuyu')}.png`,
       loadImage: (filePath) =>
         ({ isEmpty: () => filePath === missingThemePath }) as unknown as NativeImage,
       createEmptyImage: fakeImage,

@@ -1070,10 +1070,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       },
     ])
     const officialRelayToken = makeRelayToken(['official', 'community'])
+    const nodeToken = makeNodeToken('off-1')
 
     const { harness, initMessage } = await createHarness({
       setupRelays: (relays) => {
         relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.accounts.set(nodeToken.token, 'acct-1')
         relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
         relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
         relays.relay(OWN).useAccessKey(ACCESS_KEY)
@@ -1089,7 +1091,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     })
 
     harness.send({ type: 'remote-host:discoverable', enabled: true })
-    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: officialRelayToken })
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: officialRelayToken,
+      nodes: { 'off-1': nodeToken },
+    })
     await expect
       .poll(
         () =>

@@ -3629,6 +3629,8 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       requestId: string
       result: NonNullable<ToolEntry['permissionResult']>
     }[] = []
+    const postedCardIds: string[] = []
+    const sentRespondIds: string[] = []
     let readWorkRequestsCount = 0
     let remotePendingEntries: ToolEntry[] = [
       {
@@ -3657,7 +3659,10 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       agents: () => [makeAgentStatus('codex', 'Codex')],
       sessions: {
         ...h.bridge,
-        addBotWorkRequestEntry: vi.fn(async () => 'card-entry-8140'),
+        addBotWorkRequestEntry: vi.fn(async (_chatId, card) => {
+          if (card.permission?.requestId) postedCardIds.push(card.permission.requestId)
+          return 'card-entry-8140'
+        }),
         settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
           settledCards.push({ mainSessionId, requestId, result })
           return true
@@ -3689,6 +3694,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
           return { ok: true, data: remotePendingEntries }
         }
         if (call.kind === 'respond_permission') {
+          sentRespondIds.push(call.requestId)
           return new Promise<BotRemoteAnswer>((resolve) => {
             resolveRespondPermission = resolve
           })
@@ -3713,25 +3719,33 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       prompt: 'Run remote command',
     })
 
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-remote',
-      sessionId: 'work-remote-8140',
-      status: 'awaiting_permission',
-      permissionCount: 1,
-    })
-    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(1))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-remote',
+        sessionId: 'work-remote-8140',
+        status: 'awaiting_permission',
+        permissionCount: 1,
+      })
+      await vi.advanceTimersByTimeAsync(2_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(2))
     await vi.waitFor(async () => {
       expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.escalatedEntryId).toBe(
         'card-entry-8140',
       )
     })
+    const cardId = postedCardIds[0]!
+    expect(cardId).toBeTruthy()
     expect(h.workReports).toHaveLength(0)
 
     await manager.escalateWorkRequestFromBot({
       botId: bot.id,
       workSessionId: 'work-remote-8140',
-      requestId: 'perm-remote-8140',
+      requestId: cardId,
     })
     expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
       status: 'waiting_user',
@@ -3739,11 +3753,12 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       escalatedSessionId: mainId,
     })
 
-    // User clicks Allow once -> respond_permission RPC is now in flight.
-    const answerPromise = manager.answerEscalatedWorkRequest(mainId, 'perm-remote-8140', {
+    // User clicks Allow once -> respond_permission RPC is now in flight with the raw remote ID.
+    const answerPromise = manager.answerEscalatedWorkRequest(mainId, cardId, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(resolveRespondPermission).not.toBeNull())
+    expect(sentRespondIds).toEqual(['perm-remote-8140'])
 
     // 1. Out-of-order session_update (running, permissionCount: 0) arrives before RPC response.
     clock += 100
@@ -3770,7 +3785,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       status: 'awaiting_permission',
       permissionCount: 1,
     })
-    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(2))
+    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(3))
     expect(settledCards).toEqual([])
 
     // 3. Real RPC response resolves -> card settles with allow_once, never 'withdrawn'.
@@ -3782,7 +3797,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     expect(settledCards).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-remote-8140',
+        requestId: cardId,
         result: { optionId: 'allow-once', kind: 'allow_once' },
       },
     ])
@@ -3801,6 +3816,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       requestId: string
       result: NonNullable<ToolEntry['permissionResult']>
     }[] = []
+    const postedCardIds: string[] = []
     let readCount = 0
     const pendingBySession = new Map<string, ToolEntry[]>()
     const respondResolvers = new Map<string, (answer: BotRemoteAnswer) => void>()
@@ -3830,9 +3846,11 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       agents: () => [makeAgentStatus('codex', 'Codex')],
       sessions: {
         ...h.bridge,
-        addBotWorkRequestEntry: vi.fn(
-          async (_chatId, card) => `card-${card.permission?.requestId}`,
-        ),
+        addBotWorkRequestEntry: vi.fn(async (_chatId, card) => {
+          const id = card.permission?.requestId
+          if (id) postedCardIds.push(id)
+          return `card-${id}`
+        }),
         settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
           settledCards.push({ mainSessionId, requestId, result })
           return true
@@ -3884,6 +3902,27 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     const mainId = await manager.ensureMainSession(bot.id)
 
+    const confirmWaiting = async (sessionId: string, permissionCount = 1) => {
+      const readsBefore = readCount
+      const cardsBefore = postedCardIds.length
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-remote',
+          sessionId,
+          status: 'awaiting_permission',
+          permissionCount,
+        })
+        await vi.advanceTimersByTimeAsync(2_000)
+      } finally {
+        vi.useRealTimers()
+      }
+      await vi.waitFor(() => expect(readCount).toBe(readsBefore + 2))
+      await vi.waitFor(() => expect(postedCardIds.length).toBeGreaterThanOrEqual(cardsBefore + 1))
+      return postedCardIds.slice(cardsBefore)
+    }
+
     // Case A: Remote finishes the entire turn (ready, permissionCount: 0) before RPC resolves.
     const reqA = await manager.dispatch({
       botId: bot.id,
@@ -3894,21 +3933,14 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     const wsA = reqA.sessionId!
     pendingBySession.set(wsA, [makeToolEntry('perm-fast-1', 'Run echo')])
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-remote',
-      sessionId: wsA,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-    })
-    await vi.waitFor(() => expect(readCount).toBe(1))
+    const [cardFast1] = await confirmWaiting(wsA)
     await manager.escalateWorkRequestFromBot({
       botId: bot.id,
       workSessionId: wsA,
-      requestId: 'perm-fast-1',
+      requestId: cardFast1!,
     })
 
-    const ansA = manager.answerEscalatedWorkRequest(mainId, 'perm-fast-1', {
+    const ansA = manager.answerEscalatedWorkRequest(mainId, cardFast1!, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-fast-1')).toBe(true))
@@ -3934,7 +3966,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     expect(settledCards).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-fast-1',
+        requestId: cardFast1!,
         result: { optionId: 'allow-once', kind: 'allow_once' },
       },
     ])
@@ -3950,21 +3982,14 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     const wsB = reqB.sessionId!
     pendingBySession.set(wsB, [makeToolEntry('perm-step-1', 'Step 1')])
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-remote',
-      sessionId: wsB,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-    })
-    await vi.waitFor(() => expect(readCount).toBe(2))
+    const [cardStep1] = await confirmWaiting(wsB)
     await manager.escalateWorkRequestFromBot({
       botId: bot.id,
       workSessionId: wsB,
-      requestId: 'perm-step-1',
+      requestId: cardStep1!,
     })
 
-    const ansB1 = manager.answerEscalatedWorkRequest(mainId, 'perm-step-1', {
+    const ansB1 = manager.answerEscalatedWorkRequest(mainId, cardStep1!, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-step-1')).toBe(true))
@@ -3978,22 +4003,15 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       permissionCount: 0,
     })
     pendingBySession.set(wsB, [makeToolEntry('perm-step-2', 'Step 2')])
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-remote',
-      sessionId: wsB,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-    })
-    await vi.waitFor(() => expect(readCount).toBe(3))
+    const [cardStep2] = await confirmWaiting(wsB)
 
     // Escalate perm-step-2 and confirm perm-step-1 was never prematurely withdrawn.
     await manager.escalateWorkRequestFromBot({
       botId: bot.id,
       workSessionId: wsB,
-      requestId: 'perm-step-2',
+      requestId: cardStep2!,
     })
-    expect(settledCards.filter((c) => c.requestId === 'perm-step-1')).toEqual([])
+    expect(settledCards.filter((c) => c.requestId === cardStep1!)).toEqual([])
 
     // Resolve perm-step-1 -> perm-step-1 settles as allow_once while request stays waiting on perm-step-2.
     respondResolvers.get('perm-step-1')!({
@@ -4001,16 +4019,16 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
     })
     await expect(ansB1).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
-    expect(settledCards.filter((c) => c.requestId === 'perm-step-1')).toEqual([
+    expect(settledCards.filter((c) => c.requestId === cardStep1!)).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-step-1',
+        requestId: cardStep1!,
         result: { optionId: 'allow-once', kind: 'allow_once' },
       },
     ])
     expect((await manager.workOf(bot.id)).find((r) => r.id === reqB.id)).toMatchObject({
       status: 'waiting_user',
-      escalatedEntryId: 'card-perm-step-2',
+      escalatedEntryId: `card-${cardStep2!}`,
     })
   })
 
@@ -4021,6 +4039,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       requestId: string
       result: NonNullable<ToolEntry['permissionResult']>
     }[] = []
+    const postedCardIds: string[] = []
     let readCount = 0
     const pendingBySession = new Map<string, ToolEntry[]>()
     const respondResolvers = new Map<string, (answer: BotRemoteAnswer) => void>()
@@ -4050,9 +4069,11 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       agents: () => [makeAgentStatus('codex', 'Codex')],
       sessions: {
         ...h.bridge,
-        addBotWorkRequestEntry: vi.fn(
-          async (_chatId, card) => `card-${card.permission?.requestId}`,
-        ),
+        addBotWorkRequestEntry: vi.fn(async (_chatId, card) => {
+          const id = card.permission?.requestId
+          if (id) postedCardIds.push(id)
+          return `card-${id}`
+        }),
         settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
           settledCards.push({ mainSessionId, requestId, result })
           return true
@@ -4104,31 +4125,46 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     const mainId = await manager.ensureMainSession(bot.id)
 
-    const spawnAndEscalate = async (requestId: string) => {
+    const confirmWaiting = async (sessionId: string, permissionCount = 1) => {
+      const readsBefore = readCount
+      const cardsBefore = postedCardIds.length
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-remote',
+          sessionId,
+          status: 'awaiting_permission',
+          permissionCount,
+        })
+        await vi.advanceTimersByTimeAsync(2_000)
+      } finally {
+        vi.useRealTimers()
+      }
+      await vi.waitFor(() => expect(readCount).toBe(readsBefore + 2))
+      await vi.waitFor(() =>
+        expect(postedCardIds.length).toBeGreaterThanOrEqual(cardsBefore + permissionCount),
+      )
+      return postedCardIds.slice(cardsBefore)
+    }
+
+    const spawnAndEscalate = async (rawRequestId: string) => {
       const req = await manager.dispatch({
         botId: bot.id,
         targetHostId: 'host-remote',
         projectPath: '/Users/dev/app',
-        title: `Task ${requestId}`,
-        prompt: `Task ${requestId}`,
+        title: `Task ${rawRequestId}`,
+        prompt: `Task ${rawRequestId}`,
       })
       const ws = req.sessionId!
-      const beforeReads = readCount
-      pendingBySession.set(ws, [makeToolEntry(requestId)])
-      await manager.onRemoteEvent({
-        kind: 'session_update',
-        hostId: 'host-remote',
-        sessionId: ws,
-        status: 'awaiting_permission',
-        permissionCount: 1,
-      })
-      await vi.waitFor(() => expect(readCount).toBe(beforeReads + 1))
+      pendingBySession.set(ws, [makeToolEntry(rawRequestId)])
+      const [cardId] = await confirmWaiting(ws)
       await manager.escalateWorkRequestFromBot({
         botId: bot.id,
         workSessionId: ws,
-        requestId,
+        requestId: cardId!,
       })
-      return { req, ws }
+      return { req, ws, cardId: cardId! }
     }
 
     const finishWork = async (ws: string) => {
@@ -4144,12 +4180,13 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       })
     }
 
-    // 1. Deferred withdrawal + remote not_found -> settles cleanly as 'withdrawn' (never stuck).
+    // 1. Deferred withdrawal + remote not_found -> settles cleanly as 'cancelled' (never stuck).
     const c1 = await spawnAndEscalate('perm-gone-deferred')
-    const p1 = manager.answerEscalatedWorkRequest(mainId, 'perm-gone-deferred', {
+    const p1 = manager.answerEscalatedWorkRequest(mainId, c1.cardId, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-gone-deferred')).toBe(true))
+    pendingBySession.set(c1.ws, [])
     await manager.onRemoteEvent({
       kind: 'session_update',
       hostId: 'host-remote',
@@ -4166,8 +4203,8 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     await expect(p1).rejects.toMatchObject({ code: 'not_found' })
     expect(settledCards).toContainEqual({
       mainSessionId: mainId,
-      requestId: 'perm-gone-deferred',
-      result: 'withdrawn',
+      requestId: c1.cardId,
+      result: 'cancelled',
     })
     expect((await manager.workOf(bot.id)).find((r) => r.id === c1.req.id)).toMatchObject({
       status: 'running',
@@ -4176,23 +4213,27 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     await finishWork(c1.ws)
 
-    // 2. Remote not_found WITHOUT any prior session_update -> settles immediately as 'withdrawn'.
+    // 2. Remote not_found WITHOUT any prior session_update -> verifies via fresh read_work_requests
+    // and settles cleanly as 'cancelled' once confirmed gone.
     const c2 = await spawnAndEscalate('perm-gone-direct')
-    const p2 = manager.answerEscalatedWorkRequest(mainId, 'perm-gone-direct', {
+    const p2 = manager.answerEscalatedWorkRequest(mainId, c2.cardId, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-gone-direct')).toBe(true))
+    pendingBySession.set(c2.ws, [])
     respondResolvers.get('perm-gone-direct')!({
       ok: false,
       code: 'not_found',
       message: 'That request is no longer waiting.',
     })
     await expect(p2).rejects.toMatchObject({ code: 'not_found' })
-    expect(settledCards).toContainEqual({
-      mainSessionId: mainId,
-      requestId: 'perm-gone-direct',
-      result: 'withdrawn',
-    })
+    await vi.waitFor(() =>
+      expect(settledCards).toContainEqual({
+        mainSessionId: mainId,
+        requestId: c2.cardId,
+        result: 'cancelled',
+      }),
+    )
     expect((await manager.workOf(bot.id)).find((r) => r.id === c2.req.id)).toMatchObject({
       status: 'running',
       escalatedEntryId: null,
@@ -4201,7 +4242,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
 
     // 3. Session failed while RPC in flight + RPC fails offline -> reconciles to deferred 'cancelled'.
     const c3 = await spawnAndEscalate('perm-failed-offline')
-    const p3 = manager.answerEscalatedWorkRequest(mainId, 'perm-failed-offline', {
+    const p3 = manager.answerEscalatedWorkRequest(mainId, c3.cardId, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-failed-offline')).toBe(true))
@@ -4213,7 +4254,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       permissionCount: 0,
       error: 'Remote process crashed',
     })
-    expect(settledCards.filter((c) => c.requestId === 'perm-failed-offline')).toEqual([])
+    expect(settledCards.filter((c) => c.requestId === c3.cardId)).toEqual([])
     respondResolvers.get('perm-failed-offline')!({
       ok: false,
       code: 'offline',
@@ -4222,14 +4263,14 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     await expect(p3).rejects.toMatchObject({ code: 'unavailable' })
     expect(settledCards).toContainEqual({
       mainSessionId: mainId,
-      requestId: 'perm-failed-offline',
+      requestId: c3.cardId,
       result: 'cancelled',
     })
     expect((await manager.workOf(bot.id)).find((r) => r.id === c3.req.id)?.status).toBe('failed')
 
     // 4. Transient offline error WITHOUT session_update -> stays pending so user can retry cleanly.
     const c4 = await spawnAndEscalate('perm-transient-retry')
-    const p4First = manager.answerEscalatedWorkRequest(mainId, 'perm-transient-retry', {
+    const p4First = manager.answerEscalatedWorkRequest(mainId, c4.cardId, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-transient-retry')).toBe(true))
@@ -4240,14 +4281,14 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     respondResolvers.delete('perm-transient-retry')
     await expect(p4First).rejects.toMatchObject({ code: 'unavailable' })
-    expect(settledCards.filter((c) => c.requestId === 'perm-transient-retry')).toEqual([])
+    expect(settledCards.filter((c) => c.requestId === c4.cardId)).toEqual([])
     expect((await manager.workOf(bot.id)).find((r) => r.id === c4.req.id)).toMatchObject({
       status: 'waiting_user',
-      escalatedEntryId: 'card-perm-transient-retry',
+      escalatedEntryId: `card-${c4.cardId}`,
     })
 
     // Retrying succeeds and settles positively.
-    const p4Retry = manager.answerEscalatedWorkRequest(mainId, 'perm-transient-retry', {
+    const p4Retry = manager.answerEscalatedWorkRequest(mainId, c4.cardId, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-transient-retry')).toBe(true))
@@ -4256,10 +4297,10 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
     })
     await expect(p4Retry).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
-    expect(settledCards.filter((c) => c.requestId === 'perm-transient-retry')).toEqual([
+    expect(settledCards.filter((c) => c.requestId === c4.cardId)).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-transient-retry',
+        requestId: c4.cardId,
         result: { optionId: 'allow-once', kind: 'allow_once' },
       },
     ])
@@ -4274,10 +4315,10 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       status: 'running',
       permissionCount: 0,
     })
-    expect(settledCards.filter((c) => c.requestId === 'perm-genuine-withdraw')).toEqual([
+    expect(settledCards.filter((c) => c.requestId === c5.cardId)).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-genuine-withdraw',
+        requestId: c5.cardId,
         result: 'withdrawn',
       },
     ])
@@ -4299,35 +4340,28 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       prompt: 'Two concurrent permissions',
     })
     const ws6 = c6Req.sessionId!
-    const readsBeforeC6 = readCount
     pendingBySession.set(ws6, [
       makeToolEntry('perm-in-flight-a'),
       makeToolEntry('perm-unanswered-b'),
     ])
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-remote',
-      sessionId: ws6,
-      status: 'awaiting_permission',
-      permissionCount: 2,
-    })
-    await vi.waitFor(() => expect(readCount).toBe(readsBeforeC6 + 1))
+    const [cardA, cardB] = await confirmWaiting(ws6, 2)
     await manager.escalateWorkRequestFromBot({
       botId: bot.id,
       workSessionId: ws6,
-      requestId: 'perm-in-flight-a',
+      requestId: cardA!,
     })
     await manager.escalateWorkRequestFromBot({
       botId: bot.id,
       workSessionId: ws6,
-      requestId: 'perm-unanswered-b',
+      requestId: cardB!,
     })
 
-    const p6 = manager.answerEscalatedWorkRequest(mainId, 'perm-in-flight-a', {
+    const p6 = manager.answerEscalatedWorkRequest(mainId, cardA!, {
       optionId: 'allow-once',
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-in-flight-a')).toBe(true))
 
+    const readsBeforeWithdraw = readCount
     pendingBySession.set(ws6, [])
     await manager.onRemoteEvent({
       kind: 'session_update',
@@ -4336,27 +4370,27 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       status: 'awaiting_permission',
       permissionCount: 1,
     })
-    await vi.waitFor(() => expect(readCount).toBe(readsBeforeC6 + 2))
+    await vi.waitFor(() => expect(readCount).toBe(readsBeforeWithdraw + 1))
     await vi.waitFor(() =>
-      expect(settledCards.filter((c) => c.requestId === 'perm-unanswered-b')).toEqual([
+      expect(settledCards.filter((c) => c.requestId === cardB!)).toEqual([
         {
           mainSessionId: mainId,
-          requestId: 'perm-unanswered-b',
+          requestId: cardB!,
           result: 'withdrawn',
         },
       ]),
     )
-    expect(settledCards.filter((c) => c.requestId === 'perm-in-flight-a')).toEqual([])
+    expect(settledCards.filter((c) => c.requestId === cardA!)).toEqual([])
 
     respondResolvers.get('perm-in-flight-a')!({
       ok: true,
       data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
     })
     await expect(p6).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
-    expect(settledCards.filter((c) => c.requestId === 'perm-in-flight-a')).toEqual([
+    expect(settledCards.filter((c) => c.requestId === cardA!)).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-in-flight-a',
+        requestId: cardA!,
         result: { optionId: 'allow-once', kind: 'allow_once' },
       },
     ])
@@ -4372,21 +4406,13 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       prompt: 'Bot-answered task',
     })
     const ws7 = c7Req.sessionId!
-    const readsBefore7 = readCount
     pendingBySession.set(ws7, [makeToolEntry('perm-bot-answer-1')])
-    await manager.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'host-remote',
-      sessionId: ws7,
-      status: 'awaiting_permission',
-      permissionCount: 1,
-    })
-    await vi.waitFor(() => expect(readCount).toBe(readsBefore7 + 1))
+    const [card7] = await confirmWaiting(ws7)
 
     const botAnswerPromise = manager.answerWorkRequestFromBot({
       botId: bot.id,
       workSessionId: ws7,
-      requestId: 'perm-bot-answer-1',
+      requestId: card7!,
       answer: { optionId: 'reject-once' },
     })
     await vi.waitFor(() => expect(respondResolvers.has('perm-bot-answer-1')).toBe(true))
@@ -4412,13 +4438,13 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       data: { permissionResult: { optionId: 'reject-once', kind: 'reject_once' } },
     })
     await expect(botAnswerPromise).resolves.toMatchObject({
-      data: { sessionId: ws7, requestId: 'perm-bot-answer-1' },
+      data: { sessionId: ws7, requestId: card7! },
     })
     // The above-grant command already had a user card. Rejecting settles it exactly once.
-    expect(settledCards.filter((c) => c.requestId === 'perm-bot-answer-1')).toEqual([
+    expect(settledCards.filter((c) => c.requestId === card7!)).toEqual([
       {
         mainSessionId: mainId,
-        requestId: 'perm-bot-answer-1',
+        requestId: card7!,
         result: { optionId: 'reject-once', kind: 'reject_once' },
       },
     ])

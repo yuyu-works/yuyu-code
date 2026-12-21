@@ -4709,15 +4709,16 @@ export class ConfigSyncManager {
       : undefined
     const existing = state.items[key]
     // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
-    const rawChecksum = computeSyncChecksum(value)
+    let rawChecksum: string | undefined
+    const currentChecksum = (): string => (rawChecksum ??= computeSyncChecksum(value))
     const checksum =
       existing &&
       ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||
         (existing.preservedLocalChecksum !== undefined &&
-          rawChecksum === existing.preservedLocalChecksum) ||
+          currentChecksum() === existing.preservedLocalChecksum) ||
         this.isFilledInOnly(local, itemId, value, existing.record.value))
         ? existing.record.checksum
-        : rawChecksum
+        : currentChecksum()
     if (
       pair &&
       checksum &&

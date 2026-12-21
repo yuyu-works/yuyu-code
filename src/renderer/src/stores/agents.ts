@@ -177,7 +177,7 @@ export function createAgentsStore(
             get().setAll(statuses)
             return
           } catch (error) {
-            if (generation !== listGeneration) return
+            if (generation !== listGeneration) throw error
             // yuyu: the host answers once it has looked for them all, however long that takes.
             if (errorCode(error) === 'timeout') continue
             set((state) =>

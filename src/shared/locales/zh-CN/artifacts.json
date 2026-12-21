@@ -909,7 +909,7 @@
       "host": "这台电脑"
     },
     "visitors": {
-      "count": "{{count}} 位访客",
+      "count_other": "{{count}} 位访客",
       "hint": "在看分享链接，只读：看不到你们，也不能评论或改"
     },
     "legacy": "这是旧格式的画布：你在上面第一次改动时，会拆成每个画框一个文件，写成新版本。",
@@ -948,7 +948,7 @@
   "pages": {
     "title": "页面",
     "heading": "{{pages}} · {{frames}}",
-    "frames": "{{count}} 个画框",
+    "frames_other": "{{count}} 个画框",
     "search": "查找画框",
     "find": "查找画框…",
     "filter": "显示",
@@ -977,7 +977,7 @@
     "open": "打开",
     "present": "演示",
     "ask": "让智能体改",
-    "count": "{{count}} 个画框",
+    "count_other": "{{count}} 个画框",
     "back": "返回页面",
     "backShort": "返回",
     "copyLink": "复制链接",

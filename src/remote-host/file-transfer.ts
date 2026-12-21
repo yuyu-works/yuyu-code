@@ -1691,6 +1691,7 @@ export class FileDownload {
   private async reset(): Promise<void> {
     await this.handle?.close().catch(() => {})
     this.handle = null
+    await rm(this.partPath, { force: true }).catch(() => {})
     this.hasher = createHash('sha256')
     this.written = 0
     this.source = null
