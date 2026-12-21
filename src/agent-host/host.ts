@@ -87,6 +87,9 @@ import type { AttachmentGrant } from '@shared/attachments'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
+  DEFAULT_BOT_GLOBAL_SETTINGS,
+  botPersonalBotId,
+  botRoutingMode,
   lastTurnError,
   parseBotAccountContext,
   type BotRemoteAnswer,
@@ -4308,6 +4311,26 @@ export class AgentHost {
         this.memory.botEnabled && !this.artifactService.isMemoryGroupDisabled()
           ? this.memory.botIndex(botId)
           : Promise.resolve(''),
+      saveBotMemory: async (botId, draft) => {
+        if (!this.memory.botEnabled || this.artifactService.isMemoryGroupDisabled()) return null
+        const saved = await this.memory.save({ layer: 'bot', botId }, null, draft, {
+          agentId: null,
+          sessionId: null,
+        })
+        this.broadcast({ type: 'memory.changed' })
+        return saved.entry.id
+      },
+      updateBotGlobalSettings: async (patch) => {
+        const snapshot = await this.settingsCall({ kind: 'change', patch: { bots: patch } })
+        this.settings = {
+          ...this.settings,
+          bots: {
+            ...(this.settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS),
+            ...snapshot.file.bots,
+            ...patch,
+          },
+        }
+      },
       globalMemoryEnabled: () => this.memory.enabled,
       fetchProject: async (projectPath) => {
         await this.git?.fetch(projectPath)
@@ -5607,6 +5630,16 @@ export class AgentHost {
     }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
+    }
+    if (
+      botPersonalBotId(previous.bots) !== botPersonalBotId(next.bots) ||
+      botRoutingMode(previous.bots) !== botRoutingMode(next.bots)
+    ) {
+      this.broadcast({
+        type: 'bot.personalChanged',
+        personalBotId: botPersonalBotId(next.bots),
+        routingMode: botRoutingMode(next.bots),
+      })
     }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
@@ -11044,6 +11077,8 @@ export class AgentHost {
         return { fileName, bytes: toArrayBuffer(bytes) }
       },
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
+      'bots.setPersonal': (params) => this.bots.setPersonal(params),
+      'bots.reassign': (params) => this.bots.reassign(params),
       'bots.sendMain': (params, { portId, device }) =>
         this.bots.sendMain(params, { portId, device: fromDevice(device) }),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),

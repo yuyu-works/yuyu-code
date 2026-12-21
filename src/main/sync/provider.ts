@@ -6,9 +6,11 @@ import { harnessOf, isHarnessId, type AgentId, type HarnessId } from '@shared/ag
 import {
   botSyncMode,
   isBotSyncMode,
+  portableBotRoutingProfile,
   type Bot,
   type BotAvatar,
   type BotSyncMode,
+  type PortableBotRoutingProfile,
 } from '@shared/bots'
 import {
   disambiguatedPortableProjectKey,
@@ -502,6 +504,7 @@ export interface PortableBotPersonaItem {
   chatLevel?: Bot['chatLevel']
   notify?: Bot['notify']
   collab?: Bot['collab']
+  routing?: PortableBotRoutingProfile
   showWorkInProjects?: Bot['showWorkInProjects']
   syncMode?: BotSyncMode
   homeHostId?: string | null
@@ -959,6 +962,15 @@ export function extractPortableSettings(
       continue
     }
 
+    if (key === 'bots') {
+      if (!isRecord(raw)) continue
+      // personalBotId references a host-local Bot and must not sync across computers.
+      const filtered = cloneJson(raw)
+      delete filtered.personalBotId
+      out[key] = filtered
+      continue
+    }
+
     out[key] = cloneJson(raw)
   }
 
@@ -984,6 +996,16 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   const next = cloneJson(currentSettings)
   for (const [key, value] of Object.entries(portable)) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
+    if (key === 'bots' && isRecord(value)) {
+      const currentBots = getNestedValue(currentSettings, 'bots')
+      const merged: Record<string, unknown> = isRecord(currentBots) ? cloneJson(currentBots) : {}
+      for (const [field, fieldVal] of Object.entries(value)) {
+        if (field === 'personalBotId') continue
+        merged[field] = cloneJson(fieldVal)
+      }
+      setNestedValue(next, 'bots', merged)
+      continue
+    }
     setNestedValue(next, key, value)
     if (!SETTINGS_BY_AGENT.has(key) || !isRecord(value)) continue
     const own = Object.entries(getNestedValue(currentSettings, key) ?? {}).filter(
@@ -1505,6 +1527,7 @@ export function sanitizeBotPersona(
     owner && typeof owner.deviceId === 'string' && owner.deviceId.trim().length > 0
       ? owner.deviceId.trim()
       : null
+  const portableRouting = portableBotRoutingProfile(bot.routing)
   return {
     kind: 'bot_persona',
     id: bot.id,
@@ -1520,6 +1543,7 @@ export function sanitizeBotPersona(
     ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),
     ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
     ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
+    ...(portableRouting !== undefined ? { routing: cloneJson(portableRouting) } : {}),
     ...(bot.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
     syncMode,
     ...(syncMode === 'single_host' && cleanHostId !== null ? { homeHostId: cleanHostId } : {}),

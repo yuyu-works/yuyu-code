@@ -104,6 +104,10 @@ import type {
   BotList,
   BotMoveBundle,
   BotPairingCode,
+  BotPersonalState,
+  BotReassignParams,
+  BotReassignResult,
+  BotRoutingMode,
   BotWorkVisibility,
   BotRequest,
   BotSessionRef,
@@ -2571,6 +2575,16 @@ export interface HostContract {
   /** A zip of the Bot's definition, ROLE.md, chats, memory and space, for keeping before a delete. */
   'bots.export': { params: { botId: string }; result: { fileName: string; bytes: ArrayBuffer } }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
+  /** Sets or clears the default Personal Agent Bot and optional routing mode on this host. */
+  'bots.setPersonal': {
+    params: { botId: string | null; routingMode?: BotRoutingMode }
+    result: BotPersonalState
+  }
+  /** Reassigns a Bot work request or handoff to another Bot or to self work, optionally saving a routing rule. */
+  'bots.reassign': {
+    params: BotReassignParams
+    result: BotReassignResult
+  }
   'bots.sendMain': {
     params: {
       botId: string
@@ -4873,6 +4887,8 @@ export const HOST_METHODS = [
   'bots.delete',
   'bots.export',
   'bots.setPaused',
+  'bots.setPersonal',
+  'bots.reassign',
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
@@ -5365,6 +5381,11 @@ export type HostEvent =
   | { type: 'routine.run'; run: RoutineRun } // a run's status changed
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
+  | {
+      type: 'bot.personalChanged'
+      personalBotId: string | null
+      routingMode: BotRoutingMode
+    } // Default Personal Agent or routing mode changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
