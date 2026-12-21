@@ -13,6 +13,7 @@ import {
   preferredSystemLanguageTag,
   shouldRepublishNotificationForLanguage,
 } from '../main/ets/state/LanguagePreferenceSync.ts';
+import { STRINGS as HARMONYOS_UPSTREAM_STRINGS } from '../../../../../tools/yuyu/harmonyos-strings.mjs';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const harmonyRoot = resolve(testDir, '../../..');
@@ -129,6 +130,14 @@ test('H-15: AppScope and entry provide en_US string.json matching base and zh_CN
   const toolSource = readFileSync(resolve(repoRoot, 'tools/yuyu/harmonyos-strings.mjs'), 'utf8');
   assert.ok(toolSource.includes("'AppScope/resources/en_US/element/string.json'"));
   assert.ok(toolSource.includes("'entry/src/main/resources/en_US/element/string.json'"));
+  assert.ok(
+    !HARMONYOS_UPSTREAM_STRINGS.includes('AppScope/resources/en_US/element/string.json'),
+    'local en_US AppScope string.json must stay out of upstream sync STRINGS',
+  );
+  assert.ok(
+    !HARMONYOS_UPSTREAM_STRINGS.includes('entry/src/main/resources/en_US/element/string.json'),
+    'local en_US entry string.json must stay out of upstream sync STRINGS',
+  );
 });
 
 test('H-23 and H-25: release notes are user-facing and stale upstream/Android references are cleaned', () => {

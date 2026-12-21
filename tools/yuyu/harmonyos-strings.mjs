@@ -20,14 +20,20 @@ import { brand } from './ios-strings.mjs'
 
 export const HARMONYOS = fileURLToPath(new URL('../../apps/harmonyos/', import.meta.url))
 
-const RESOURCES = [
+const UPSTREAM_RESOURCES = [
   ['AppScope/resources/base/element/string.json', false],
-  ['AppScope/resources/en_US/element/string.json', false],
   ['AppScope/resources/zh_CN/element/string.json', true],
   ['entry/src/main/resources/base/element/string.json', false],
-  ['entry/src/main/resources/en_US/element/string.json', false],
   ['entry/src/main/resources/zh_CN/element/string.json', true],
 ]
+
+// Local en_US resources added by Yuyu Code; absent upstream so sync-upstream.mjs must not restore them.
+const OWN_RESOURCES = [
+  ['AppScope/resources/en_US/element/string.json', false],
+  ['entry/src/main/resources/en_US/element/string.json', false],
+]
+
+const RESOURCES = [...UPSTREAM_RESOURCES, ...OWN_RESOURCES]
 
 const TABLES = [
   'entry/src/main/ets/theme/ArtifactStrings.ets',
@@ -56,7 +62,7 @@ const TABLES = [
 ]
 
 /** The files of upstream's text, under apps/harmonyos. */
-export const STRINGS = [...TABLES, ...RESOURCES.map(([path]) => path)]
+export const STRINGS = [...TABLES, ...UPSTREAM_RESOURCES.map(([path]) => path)]
 
 const HARMONY_ADDRESSES = [
   [/\bKettuAI\/harmonyos\b/g, 'yuyu-works/yuyu-code'],
