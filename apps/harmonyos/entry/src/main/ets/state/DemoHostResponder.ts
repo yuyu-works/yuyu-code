@@ -220,6 +220,14 @@ export class DemoHostResponder {
         return { regions: this.relayRegionsList() };
       case 'forwards.status':
         return this.forwardsStatus();
+      case 'forwards.disconnectAll':
+        return { enabled: true, activeTunnels: [] };
+      case 'forwards.listPorts':
+        return [
+          { port: 3000, host: '127.0.0.1', process: 'next-server' },
+          { port: 5173, host: '127.0.0.1', process: 'vite' },
+          { port: 8080, host: '::1', process: 'node' },
+        ];
       case 'forwards.discover':
         return {
           ports: [
@@ -228,6 +236,8 @@ export class DemoHostResponder {
             { port: 8080, host: '127.0.0.1', label: 'Relay Gateway' },
           ],
         };
+      case 'inbox.status':
+        return this.inboxStatus();
       case 'host.load.get':
       case 'host.load.watch':
         return this.hostLoad();
@@ -716,10 +726,43 @@ export class DemoHostResponder {
 
   private forwardsStatus(): JsonObj {
     return {
-      allowUserForwards: true,
-      allowLanForwards: false,
-      active: [
-        { tunnelId: 'tun-3000', peerId: 'demo-harmony-phone', deviceName: 'HUAWEI Mate 90 Pro', targetHost: '127.0.0.1', targetPort: 3000, openedAt: this.baseNow - 300000, bytesIn: 482100, bytesOut: 91200 },
+      enabled: true,
+      activeTunnels: [
+        {
+          id: 'tun-3000',
+          deviceId: 'demo-harmony-phone',
+          deviceName: 'HUAWEI Mate 90 Pro',
+          host: '127.0.0.1',
+          port: 3000,
+          via: 'direct',
+          relayLabel: null,
+          openedAt: this.baseNow - 300000,
+        },
+      ],
+    };
+  }
+
+  private inboxStatus(): JsonObj {
+    const dir = this.isMac ? '/Users/demo/Downloads/Yuyu Inbox' : '/home/demo/Downloads/Yuyu Inbox';
+    return {
+      resolvedDir: dir,
+      defaultDir: dir,
+      isCustomDir: false,
+      freeBytes: 128_500_000_000,
+      requireConfirm: false,
+      minFreeBytes: 536_870_912,
+      activeTransfers: 0,
+      recent: [
+        {
+          transferId: 'demo-drop-1',
+          filename: 'design-notes.pdf',
+          savedPath: `${dir}/design-notes.pdf`,
+          sizeBytes: 2_450_000,
+          deviceId: 'demo-harmony-phone',
+          deviceName: 'HUAWEI Mate 90 Pro',
+          receivedAt: this.baseNow - 120000,
+          sha256Verified: true,
+        },
       ],
     };
   }

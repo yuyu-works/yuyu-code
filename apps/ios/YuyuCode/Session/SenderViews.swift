@@ -376,7 +376,7 @@ struct HandoffResultCard: View {
                   .font(Typography.mono(12, relativeTo: .caption))
                   .foregroundStyle(Palette.ink)
                 if file.bytes > 0 {
-                  Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file))
+                  Text(verbatim: Int64(file.bytes).formatted(.byteCount(style: .file)))
                     .font(Typography.scaled(11, relativeTo: .caption2))
                     .foregroundStyle(Palette.ink3)
                 }

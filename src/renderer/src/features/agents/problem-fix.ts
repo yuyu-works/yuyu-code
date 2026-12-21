@@ -39,7 +39,6 @@ export function fixAction(
   hostId: string | null,
   onLeave?: () => void,
 ): FixAction {
-  const t = i18n.t.bind(i18n)
   const open = () => {
     onLeave?.()
     openHarnessPage(status, hostId)
@@ -48,10 +47,10 @@ export function fixAction(
     case 'node':
     case 'npm':
     case 'uv':
-      return { label: t(`agents:problem.fix.${fix}`), href: FIX_URLS[fix], run: null }
+      return { label: i18n.t(`agents:problem.fix.${fix}`), href: FIX_URLS[fix], run: null }
     case 'install':
       return {
-        label: t('agents:problem.fix.install'),
+        label: i18n.t('agents:problem.fix.install'),
         href: null,
         run: () => {
           onLeave?.()
@@ -60,13 +59,13 @@ export function fixAction(
       }
     case 'update':
       return {
-        label: t('agents:problem.fix.update'),
+        label: i18n.t('agents:problem.fix.update'),
         href: null,
         run: hostId === null && status.cli?.update ? () => void confirmCliUpdate(status) : open,
       }
     case 'choose':
       return {
-        label: t('agents:problem.fix.choose'),
+        label: i18n.t('agents:problem.fix.choose'),
         href: null,
         run:
           hostId === null

@@ -201,9 +201,10 @@ private struct MonthCalendar: View {
       }
       .frame(height: 44)
       .padding(.trailing, 2)
+      let weekdaySymbols = ShownLanguage.calendar(calendar.calendar).shortStandaloneWeekdaySymbols
       HStack(spacing: 0) {
         ForEach(0..<7, id: \.self) { column in
-          Text(calendar.calendar.shortStandaloneWeekdaySymbols[(calendar.firstWeekday + column) % 7])
+          Text(weekdaySymbols[(calendar.firstWeekday + column) % 7])
             .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
             .foregroundStyle(Palette.ink3)
             .frame(maxWidth: .infinity, minHeight: 20)

@@ -89,6 +89,7 @@ const TEST_DISPLAYS: RemoteDesktopDisplay[] = [
 
 interface MockViewerHandle extends RemoteDesktopPluginViewerStreams {
   sentControls: RemoteDesktopHostToPluginControl[]
+  closeCalls: number
   emitControl(msg: RemoteDesktopPluginToHostControl): void
   emitVideo(bytes: Uint8Array): void
   emitClose(): void
@@ -146,6 +147,7 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
 
     const handle: MockViewerHandle = {
       sentControls,
+      closeCalls: 0,
       sendControl: async (msg) => {
         sentControls.push(msg)
       },
@@ -161,7 +163,9 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
         closeListeners.add(listener)
         return () => closeListeners.delete(listener)
       },
-      close: async () => {},
+      close: async () => {
+        handle.closeCalls++
+      },
       emitControl: (msg) => {
         for (const l of controlListeners) l(msg)
       },
@@ -963,8 +967,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       otherPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId }),
     ).rejects.toMatchObject({ code: 'forbidden' })
 
-    // Owner requests a fresh keyframe: host immediately replays cached avcC config, clears stale
-    // in-flight gating, and forwards video.requestKeyframe to the plugin.
+    // Owner requests a fresh keyframe: host clears stale in-flight gating and forwards
+    // video.requestKeyframe without eagerly duplicating config before the plugin responds.
     await expect(
       ownerPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId }),
     ).resolves.toEqual({ ok: true })
@@ -973,11 +977,10 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['config', 1],
       ['key', 2],
       ['delta', 3],
-      ['config', 1],
     ])
 
-    // The recovery keyframe delivers immediately (not wedged behind stale seq 2/3) without
-    // duplicating config right after the requestKeyframe replay.
+    // When the plugin emits only a recovery keyframe (no config), host replays cached config once
+    // right before the keyframe.
     emitPkt('key', 30, [0x65, 0x30])
     expect(frames().map((f) => [f.kind, f.seq])).toEqual([
       ['config', 1],
@@ -987,8 +990,22 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['key', 30],
     ])
 
-    // Without an ack since config(1), a subsequent unacked keyframe auto-replays cached config.
-    await ownerPort.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 0 })
+    // When the plugin emits fresh config + keyframe after requestKeyframe, config is sent once.
+    await ownerPort.rpc('remoteDesktop.requestKeyframe', { viewerId: opened.viewerId })
+    emitPkt('config', 39, [0x01, 0x64, 0x00, 0x29, 0xff])
+    emitPkt('key', 40, [0x65, 0x40])
+    expect(frames().map((f) => [f.kind, f.seq])).toEqual([
+      ['config', 1],
+      ['key', 2],
+      ['delta', 3],
+      ['config', 1],
+      ['key', 30],
+      ['config', 39],
+      ['key', 40],
+    ])
+
+    // Without an ack since config(39), a subsequent unacked keyframe auto-replays cached config.
+    await ownerPort.rpc('remoteDesktop.ack', { viewerId: opened.viewerId, seq: 30 })
     emitPkt('key', 60, [0x65, 0x60])
     expect(frames().map((f) => [f.kind, f.seq])).toEqual([
       ['config', 1],
@@ -996,7 +1013,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['delta', 3],
       ['config', 1],
       ['key', 30],
-      ['config', 1],
+      ['config', 39],
+      ['key', 40],
+      ['config', 39],
       ['key', 60],
     ])
 
@@ -1009,7 +1028,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       ['delta', 3],
       ['config', 1],
       ['key', 30],
-      ['config', 1],
+      ['config', 39],
+      ['key', 40],
+      ['config', 39],
       ['key', 60],
       ['key', 90],
     ])
@@ -2188,6 +2209,455 @@ describe('Remote Desktop Data Lane', () => {
     await service.dispose()
   })
 
+  it.each([
+    { mode: 'fresh-config', paused: false, split: 7 },
+    { mode: 'key-only-fallback', paused: false, split: 25 },
+    { mode: 'paused-then-resume', paused: true, split: 25 },
+  ])(
+    'delivers config once when reopening only rd/video for the same viewer ($mode, split: $split)',
+    async ({ mode, paused, split }) => {
+      const bridge = new MockPluginBridge()
+      const service = new RemoteDesktopHostService({
+        supported: true,
+        platform: 'darwin',
+        getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+        getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+        bridge,
+      })
+      const viewerId = 'rd_video_reopen'
+      const attach = async (channel: string) => {
+        const chunks: Uint8Array[] = []
+        let close = () => {}
+        let receive: (data: Uint8Array) => void = () => {}
+        await new Promise<void>((resolve, reject) => {
+          service.connectDataLanePort(
+            { deviceId: 'paired', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+            channel,
+            { viewerId, mode: 'view' },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') {
+                  if (msg.ok) resolve()
+                  else reject(new Error('Lane rejected'))
+                }
+                if (msg.type === 'lane.data') chunks.push(msg.data)
+              },
+              onMessage: (fn) => {
+                receive = (data) => fn({ type: 'lane.data', data })
+              },
+              onClose: (fn) => {
+                close = fn
+              },
+              close: () => {},
+            },
+          )
+        })
+        const decodePackets = (): RemoteDesktopVideoPacket[] => {
+          const dec = new RemoteDesktopVideoStreamDecoder()
+          const out: RemoteDesktopVideoPacket[] = []
+          for (const chunk of chunks) {
+            const res = dec.push(chunk)
+            expect(res.ok).toBe(true)
+            if (res.ok) out.push(...res.packets)
+          }
+          expect(dec.hasTrailingBytes()).toBe(false)
+          return out
+        }
+        return { chunks, decodePackets, close, receive }
+      }
+      const makeFrame = (kind: RemoteDesktopVideoPacket['kind'], seq: number, displayIndex = 0) =>
+        encodeRemoteDesktopVideoFrame({
+          kind,
+          seq,
+          displayIndex,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          timestampUs: seq * 16_667,
+          width: 1280,
+          height: 720,
+          payload: Uint8Array.of(0x01, 0x64, seq & 0xff, 0x20),
+        })
+
+      try {
+        const control = await attach(REMOTE_DESKTOP_CONTROL_CHANNEL)
+        const first = await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)
+        const handle = bridge.viewerHandles.get(viewerId)!
+        handle.emitVideo(makeFrame('config', 0))
+        handle.emitVideo(makeFrame('key', 1))
+        expect(first.decodePackets().map((p) => [p.kind, p.seq])).toEqual([
+          ['config', 0],
+          ['key', 1],
+        ])
+
+        // Close only rd/video while keeping rd/control open, with a split packet across the gap.
+        first.close()
+        const inFlightDelta = makeFrame('delta', 2)
+        handle.emitVideo(inFlightDelta.subarray(0, split))
+        if (paused) {
+          control.receive(encodeRemoteDesktopControlMessage({ type: 'video.pause', paused: true }))
+        }
+
+        const ctrlStart = handle.sentControls.length
+        const origSend = handle.sendControl
+        handle.sendControl = (msg) => {
+          const sent = origSend(msg)
+          if (msg.type === 'video.pause' && !msg.paused) {
+            handle.emitVideo(inFlightDelta.subarray(split))
+            handle.emitVideo(makeFrame('delta', 3))
+            if (mode !== 'key-only-fallback') {
+              handle.emitVideo(makeFrame('config', 4))
+            }
+            handle.emitVideo(makeFrame('key', 5))
+            handle.emitVideo(makeFrame('delta', 6))
+          }
+          return sent
+        }
+
+        const second = await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)
+        expect(handle.sentControls.slice(ctrlStart)).toEqual(
+          paused ? [] : [{ type: 'video.pause', paused: false }],
+        )
+
+        if (paused) {
+          expect(second.chunks).toEqual([])
+          control.receive(encodeRemoteDesktopControlMessage({ type: 'video.pause', paused: false }))
+          await vi.waitFor(() => expect(second.decodePackets()).toHaveLength(3))
+        }
+
+        const expected =
+          mode === 'key-only-fallback'
+            ? [
+                ['config', 0],
+                ['key', 5],
+                ['delta', 6],
+              ]
+            : [
+                ['config', 4],
+                ['key', 5],
+                ['delta', 6],
+              ]
+        expect(second.decodePackets().map((p) => [p.kind, p.seq])).toEqual(expected)
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
+  it('avoids duplicate config and mid-packet corruption on Data Lane keyframe requests and backpressure', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+
+    const viewerId = 'rd_cfg_integrity'
+    let receiveControl: (data: Uint8Array) => void = () => {}
+    let setBackpressure: (bytes: number) => void = () => {}
+    const videoChunks: Uint8Array[] = []
+
+    const openPort = (channel: string) =>
+      new Promise<void>((resolve, reject) => {
+        service.connectDataLanePort(
+          { deviceId: 'paired-1', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+          channel,
+          { viewerId, mode: 'view' },
+          {
+            send: (msg) => {
+              if (msg.type === 'lane.ack') {
+                if (msg.ok) resolve()
+                else reject(new Error('Lane rejected'))
+              }
+              if (msg.type === 'lane.data' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+                videoChunks.push(msg.data)
+              }
+            },
+            onMessage: (fn) => {
+              if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+                receiveControl = (data) => fn({ type: 'lane.data', data })
+              } else {
+                setBackpressure = (bufferedBytes) =>
+                  fn({ type: 'lane.backpressure', bufferedBytes })
+              }
+            },
+            onClose: () => {},
+            close: () => {},
+          },
+        )
+      })
+
+    const makeFrame = (kind: RemoteDesktopVideoPacket['kind'], seq: number, payloadLen = 8) =>
+      encodeRemoteDesktopVideoFrame({
+        kind,
+        seq,
+        displayIndex: 0,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        timestampUs: seq * 16_667,
+        width: 1920,
+        height: 1080,
+        payload: new Uint8Array(payloadLen).fill(seq & 0xff),
+      })
+
+    const decodeAll = (): RemoteDesktopVideoPacket[] => {
+      const dec = new RemoteDesktopVideoStreamDecoder()
+      const packets: RemoteDesktopVideoPacket[] = []
+      for (const chunk of videoChunks) {
+        const res = dec.push(chunk)
+        expect(res.ok).toBe(true)
+        if (res.ok) packets.push(...res.packets)
+      }
+      expect(dec.hasTrailingBytes()).toBe(false)
+      return packets
+    }
+
+    try {
+      await openPort(REMOTE_DESKTOP_CONTROL_CHANNEL)
+      await openPort(REMOTE_DESKTOP_VIDEO_CHANNEL)
+      const handle = bridge.viewerHandles.get(viewerId)!
+
+      // Initial config + keyframe (whole config so lastConfigPacket is populated before split delta).
+      handle.emitVideo(makeFrame('config', 0, 12))
+      handle.emitVideo(makeFrame('key', 1))
+
+      // Send video.requestKeyframe while a delta packet is halfway through streaming.
+      const splitDelta = makeFrame('delta', 2, 16)
+      handle.emitVideo(splitDelta.subarray(0, 28))
+      receiveControl(encodeRemoteDesktopControlMessage({ type: 'video.requestKeyframe' }))
+      await vi.waitFor(() =>
+        expect(handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' }),
+      )
+      handle.emitVideo(splitDelta.subarray(28))
+
+      // Plugin responds with split-chunk fresh config + keyframe: config must appear once,
+      // framing stays intact, and split config must update lastConfigPacket.
+      const cfg10 = makeFrame('config', 10, 12)
+      handle.emitVideo(cfg10.subarray(0, 26))
+      handle.emitVideo(cfg10.subarray(26))
+      handle.emitVideo(makeFrame('key', 11))
+
+      // Older plugin responds to a second keyframe request with keyframe only: cached config(10)
+      // must replay once right before key(12).
+      receiveControl(encodeRemoteDesktopControlMessage({ type: 'video.requestKeyframe' }))
+      await vi.waitFor(() =>
+        expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(
+          2,
+        ),
+      )
+      handle.emitVideo(makeFrame('key', 12))
+
+      // SCTP backpressure drops delta(13); plugin responds with split config(20) + key(21):
+      // config(20) must be delivered once (not duplicated before key(21)).
+      setBackpressure(REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES + 1)
+      handle.emitVideo(makeFrame('delta', 13))
+      setBackpressure(0)
+      handle.emitVideo(makeFrame('delta', 14))
+      const cfg20 = makeFrame('config', 20, 12)
+      handle.emitVideo(cfg20.subarray(0, 26))
+      handle.emitVideo(cfg20.subarray(26))
+      handle.emitVideo(makeFrame('key', 21))
+
+      expect(decodeAll().map((p) => [p.kind, p.seq])).toEqual([
+        ['config', 0],
+        ['key', 1],
+        ['delta', 2],
+        ['config', 10],
+        ['key', 11],
+        ['config', 10],
+        ['key', 12],
+        ['config', 20],
+        ['key', 21],
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('invalidates stale config on display switch, quality change, and topology change without affecting concurrent viewers', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+
+    const openViewer = async (deviceId: string, viewerId: string, displayIndex: number) => {
+      let receiveControl: (data: Uint8Array) => void = () => {}
+      const openChannel = async (channel: string) => {
+        const chunks: Uint8Array[] = []
+        let close = () => {}
+        await new Promise<void>((resolve, reject) => {
+          service.connectDataLanePort(
+            { deviceId, deviceName: `Viewer ${deviceId}`, via: 'p2p', role: 'owner' },
+            channel,
+            channel === REMOTE_DESKTOP_CONTROL_CHANNEL
+              ? { viewerId, mode: 'view', displayIndex }
+              : { viewerId },
+            {
+              send: (msg) => {
+                if (msg.type === 'lane.ack') {
+                  if (msg.ok) resolve()
+                  else reject(new Error('Lane rejected'))
+                }
+                if (msg.type === 'lane.data' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+                  chunks.push(msg.data)
+                }
+              },
+              onMessage: (fn) => {
+                if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+                  receiveControl = (data) => fn({ type: 'lane.data', data })
+                }
+              },
+              onClose: (fn) => {
+                close = fn
+              },
+              close: () => {},
+            },
+          )
+        })
+        const decodePackets = (): RemoteDesktopVideoPacket[] => {
+          const dec = new RemoteDesktopVideoStreamDecoder()
+          const out: RemoteDesktopVideoPacket[] = []
+          for (const chunk of chunks) {
+            const res = dec.push(chunk)
+            expect(res.ok).toBe(true)
+            if (res.ok) out.push(...res.packets)
+          }
+          expect(dec.hasTrailingBytes()).toBe(false)
+          return out
+        }
+        return { chunks, decodePackets, close }
+      }
+      const ctrl = await openChannel(REMOTE_DESKTOP_CONTROL_CHANNEL)
+      const video = await openChannel(REMOTE_DESKTOP_VIDEO_CHANNEL)
+      return {
+        handle: bridge.viewerHandles.get(viewerId)!,
+        video,
+        sendControl: (msg: Record<string, unknown>) =>
+          receiveControl(encodeRemoteDesktopControlMessage(msg)),
+        reopenVideo: () => openChannel(REMOTE_DESKTOP_VIDEO_CHANNEL),
+        closeControl: ctrl.close,
+      }
+    }
+
+    const makeFrame = (kind: RemoteDesktopVideoPacket['kind'], seq: number, displayIndex: number) =>
+      encodeRemoteDesktopVideoFrame({
+        kind,
+        seq,
+        displayIndex,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        timestampUs: seq * 16_667,
+        width: displayIndex === 0 ? 2560 : 5120,
+        height: displayIndex === 0 ? 1440 : 2880,
+        payload: Uint8Array.of(0x01, 0x64, displayIndex, seq & 0xff),
+      })
+
+    try {
+      const v1 = await openViewer('dev-1', 'rd_multi_1', 0)
+      const v2 = await openViewer('dev-2', 'rd_multi_2', 0)
+      const v3 = await openViewer('dev-3', 'rd_multi_3', 1)
+
+      v1.handle.emitVideo(makeFrame('config', 0, 0))
+      v1.handle.emitVideo(makeFrame('key', 1, 0))
+      v2.handle.emitVideo(makeFrame('config', 0, 0))
+      v2.handle.emitVideo(makeFrame('key', 1, 0))
+      v3.handle.emitVideo(makeFrame('config', 0, 1))
+      v3.handle.emitVideo(makeFrame('key', 1, 1))
+
+      // v1 switches to display 1 and reopens only its video stream: Display 0's config must NOT
+      // be replayed, and v1 receives only Display 1's config + key once.
+      v1.sendControl({ type: 'session.selectDisplay', displayIndex: 1 })
+      await vi.waitFor(() =>
+        expect(v1.handle.sentControls).toContainEqual({
+          type: 'session.selectDisplay',
+          displayIndex: 1,
+        }),
+      )
+      v1.video.close()
+      const v1Video2 = await v1.reopenVideo()
+      // A stale keyframe for Display 1 before its fresh config must NOT trigger Display 0 replay.
+      v1.handle.emitVideo(makeFrame('config', 10, 1))
+      v1.handle.emitVideo(makeFrame('key', 11, 1))
+      expect(v1Video2.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 10, 1],
+        ['key', 11, 1],
+      ])
+
+      // v1 changes quality: previous config(10) is invalidated and not replayed before fresh config.
+      v1.sendControl({ type: 'session.setQuality', quality: 'native' })
+      await vi.waitFor(() =>
+        expect(v1.handle.sentControls).toContainEqual({
+          type: 'session.setQuality',
+          quality: 'native',
+        }),
+      )
+      v1.handle.emitVideo(makeFrame('key', 12, 1))
+      v1.handle.emitVideo(makeFrame('config', 13, 1))
+      v1.handle.emitVideo(makeFrame('key', 14, 1))
+      expect(v1Video2.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 10, 1],
+        ['key', 11, 1],
+        ['key', 12, 1],
+        ['config', 13, 1],
+        ['key', 14, 1],
+      ])
+
+      // Display 0 resizes while v2 (Display 0) and v3 (Display 1) stay connected:
+      // v2's cached Display 0 config is invalidated, while v3's Display 1 config remains valid.
+      const resizedDisplays: RemoteDesktopDisplay[] = [
+        { ...TEST_DISPLAYS[0], width: 1920, height: 1080 },
+        { ...TEST_DISPLAYS[1] },
+      ]
+      v1.handle.emitControl({
+        type: 'displays.changed',
+        displays: resizedDisplays,
+        activeDisplayIndex: 1,
+      })
+      v2.sendControl({ type: 'video.requestKeyframe' })
+      v3.sendControl({ type: 'video.requestKeyframe' })
+      await vi.waitFor(() => {
+        expect(v2.handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' })
+        expect(v3.handle.sentControls).toContainEqual({ type: 'video.requestKeyframe' })
+      })
+      // v2 receives a key without config -> old pre-resize config(0) must NOT replay.
+      v2.handle.emitVideo(makeFrame('key', 20, 0))
+      v2.handle.emitVideo(makeFrame('config', 21, 0))
+      v2.handle.emitVideo(makeFrame('key', 22, 0))
+      expect(v2.video.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 0, 0],
+        ['key', 1, 0],
+        ['key', 20, 0],
+        ['config', 21, 0],
+        ['key', 22, 0],
+      ])
+      // v3 (unaffected Display 1) still replays cached config(0) once if plugin omits config.
+      v3.handle.emitVideo(makeFrame('key', 30, 1))
+      expect(v3.video.decodePackets().map((p) => [p.kind, p.seq, p.displayIndex])).toEqual([
+        ['config', 0, 1],
+        ['key', 1, 1],
+        ['config', 0, 1],
+        ['key', 30, 1],
+      ])
+
+      // Full reconnect with a new viewerId gets config once without affecting v2/v3.
+      v1.closeControl()
+      const v1Reconnected = await openViewer('dev-1', 'rd_multi_1_reconnected', 0)
+      v1Reconnected.handle.emitVideo(makeFrame('config', 0, 0))
+      v1Reconnected.handle.emitVideo(makeFrame('key', 1, 0))
+      expect(v1Reconnected.video.decodePackets().map((p) => [p.kind, p.seq])).toEqual([
+        ['config', 0],
+        ['key', 1],
+      ])
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('closes the standalone viewer if its control port disconnects while opening', async () => {
     const bridge = new MockPluginBridge()
     const service = new RemoteDesktopHostService({
@@ -3210,6 +3680,481 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     })
     await new Promise((r) => setTimeout(r, 15))
     expect(h.service.getIndicatorState()).toBeNull()
+    await h.service.dispose()
+  })
+
+  it('allows the same Agent session to resume snapshot and act after toggling computerUse, allowRemoteAgentAutomation, or remoteDesktop off and back on (#8414)', async () => {
+    const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    let frameSeq = 1
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, frameSeq++)
+      return handle
+    }
+
+    // 1. Toggle computerUse.enabled off and back on for a local session.
+    const localSnap1 = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(localSnap1.isError).toBeUndefined()
+    expect(h.service.getStatus().viewerCount).toBe(1)
+
+    h.setComputerUseEnabled(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+    expect(h.service.getIndicatorState()).toBeNull()
+
+    const localWhileOff = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(localWhileOff.isError).toBe(true)
+    expect(localWhileOff.structuredContent?.code).toBe('unavailable')
+
+    h.setComputerUseEnabled(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    // Same session resumes without needing an explicit release.
+    const localSnap2 = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(localSnap2.isError).toBeUndefined()
+    const localAct2 = await h.service.handleAgentCall(
+      'local',
+      AGENT_CALLER,
+      'computer_screen_act',
+      {
+        action: 'click',
+        x: 0.3,
+        y: 0.4,
+      },
+    )
+    expect(localAct2.isError).toBeUndefined()
+    h.service.handleAgentControl('local', AGENT_CALLER.sourceSessionId, 'release')
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    // 2. Toggle allowRemoteAgentAutomation off and back on for a cross-host session.
+    const remoteSnap1 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(remoteSnap1.isError).toBeUndefined()
+    expect(h.service.getStatus().viewerCount).toBe(1)
+
+    h.setAllowRemote(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: false,
+    })
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    const remoteWhileOff = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    expect(remoteWhileOff.isError).toBe(true)
+    expect(remoteWhileOff.structuredContent?.code).toBe('unavailable')
+
+    h.setAllowRemote(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    const remoteSnap2 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(remoteSnap2.isError).toBeUndefined()
+    const remoteAct2 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.6, y: 0.7 },
+    )
+    expect(remoteAct2.isError).toBeUndefined()
+
+    // 3. Toggle remoteDesktop.enabled off (disconnectAll('disabled')) and back on.
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    const rdWhileOff = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(rdWhileOff.isError).toBe(true)
+    expect(rdWhileOff.structuredContent?.code).toBe('unavailable')
+
+    h.settings.enabled = true
+    h.service.onSettingsChanged(h.settings)
+
+    const remoteSnap3 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(remoteSnap3.isError).toBeUndefined()
+    const remoteAct3 = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'move', x: 0.2, y: 0.8 },
+    )
+    expect(remoteAct3.isError).toBeUndefined()
+
+    await h.service.dispose()
+  })
+
+  it('aborts in-flight open, frame capture, take-over wait, and ask_user cleanly on setting disable and allows resume after re-enable (#8414)', async () => {
+    // 1. In-flight openViewerStreams aborted by disabling Computer Use.
+    const h1 = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen1 = h1.bridge.openViewerStreams.bind(h1.bridge)
+    let releaseOpenGate!: () => void
+    const openGate = new Promise<void>((resolve) => {
+      releaseOpenGate = resolve
+    })
+    let openCount = 0
+    let firstViewerId: string | null = null
+    h1.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen1(params)) as MockViewerHandle
+      h1.emitJpegOnKeyframe(handle, ++openCount)
+      if (openCount === 1) {
+        firstViewerId = params.viewerId
+        await openGate
+      }
+      return handle
+    }
+
+    const inFlightOpenCall = h1.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    await vi.waitFor(() => expect(firstViewerId).not.toBeNull())
+
+    h1.setComputerUseEnabled(false)
+    h1.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    releaseOpenGate()
+
+    const abortedOpen = await inFlightOpenCall
+    expect(abortedOpen.isError).toBe(true)
+    expect(abortedOpen.structuredContent?.code).toBe('unavailable')
+    expect(h1.bridge.viewerHandles.get(firstViewerId!)!.closeCalls).toBe(1)
+    expect(h1.service.getStatus().viewerCount).toBe(0)
+
+    // Re-enable -> same session opens and succeeds without release.
+    h1.setComputerUseEnabled(true)
+    h1.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+    const resumedAfterOpen = await h1.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedAfterOpen.isError).toBeUndefined()
+    await h1.service.dispose()
+
+    // 2. Call waiting in ask_user or Take over aborted by disabling allowRemoteAgentAutomation,
+    //    and in-flight frame capture aborted by disabling remoteDesktop.enabled.
+    const h2 = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen2 = h2.bridge.openViewerStreams.bind(h2.bridge)
+    let stallNextKeyframe = false
+    let seq2 = 1
+    h2.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen2(params)) as MockViewerHandle
+      const origSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        await origSend(msg)
+        if (msg.type === 'video.requestKeyframe' && !stallNextKeyframe) {
+          const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+          const packet = encodeRemoteDesktopVideoFrame({
+            kind: 'jpeg',
+            displayIndex: 0,
+            cursorIncluded: true,
+            hardwareEncoded: false,
+            seq: seq2++,
+            timestampUs: seq2 * 16_000,
+            width: 1280,
+            height: 800,
+            payload: jpeg,
+          })
+          queueMicrotask(() => handle.emitVideo(packet))
+        }
+      }
+      return handle
+    }
+
+    // Establish active session, enter ask_user wait, then toggle allowRemoteAgentAutomation off.
+    const initial = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(initial.isError).toBeUndefined()
+
+    const pendingAsk = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      {
+        action: 'ask_user',
+        step: 'sign_in',
+        reason: 'Sign in on the remote host.',
+      },
+    )
+    await vi.waitFor(() => expect(h2.service.getStatus().activeController).toBeNull())
+
+    h2.setAllowRemote(false)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: false,
+    })
+    const abortedAsk = await pendingAsk
+    expect(abortedAsk.isError).toBe(true)
+    expect(abortedAsk.structuredContent?.code).toBe('unavailable')
+    await vi.waitFor(() => expect(h2.service.getStatus().viewerCount).toBe(0))
+
+    // Re-enable -> same session resumes cleanly.
+    h2.setAllowRemote(true)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+    const resumedAfterAsk = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedAfterAsk.isError).toBeUndefined()
+
+    // Enter Take over wait, then toggle Computer Use off -> aborted as unavailable and resumes.
+    h2.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'take-over')
+    const pendingHeld = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h2.setComputerUseEnabled(false)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    const abortedHeld = await pendingHeld
+    expect(abortedHeld.isError).toBe(true)
+    expect(abortedHeld.structuredContent?.code).toBe('unavailable')
+    await vi.waitFor(() => expect(h2.service.getStatus().viewerCount).toBe(0))
+
+    h2.setComputerUseEnabled(true)
+    h2.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    // In-flight JPEG capture aborted by disabling remoteDesktop.enabled -> unavailable and resumes.
+    const reopened = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(reopened.isError).toBeUndefined()
+
+    stallNextKeyframe = true
+    const pendingFrame = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h2.settings.enabled = false
+    h2.service.onSettingsChanged(h2.settings)
+    const abortedFrame = await pendingFrame
+    expect(abortedFrame.isError).toBe(true)
+    expect(abortedFrame.structuredContent?.code).toBe('unavailable')
+
+    stallNextKeyframe = false
+    h2.settings.enabled = true
+    h2.service.onSettingsChanged(h2.settings)
+    const resumedAfterFrame = await h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedAfterFrame.isError).toBeUndefined()
+    await h2.service.dispose()
+  })
+
+  it('preserves explicit user stop in stoppedAgentKeys across setting toggles until release (#8414)', async () => {
+    const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    let seq = 1
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, seq++)
+      return handle
+    }
+
+    const otherCaller = {
+      ...AGENT_CALLER,
+      sourceSessionId: 'sess-other-active',
+    }
+
+    // 1. Explicit per-turn user stop on AGENT_CALLER.
+    const snapA = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snapA.isError).toBeUndefined()
+
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'stop')
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    // Another session B starts and is active when settings toggle off and back on.
+    const snapB = await h.service.handleAgentCall(
+      'dev-office',
+      otherCaller,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(snapB.isError).toBeUndefined()
+
+    // Toggle Computer Use, allowRemoteAgentAutomation, and Remote Desktop off then back on.
+    h.setComputerUseEnabled(false)
+    h.setAllowRemote(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: false,
+    })
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+
+    h.settings.enabled = true
+    h.service.onSettingsChanged(h.settings)
+    h.setComputerUseEnabled(true)
+    h.setAllowRemote(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+
+    // Explicitly stopped session A MUST still return stopped until release.
+    const stoppedSnap = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(stoppedSnap.isError).toBe(true)
+    expect(stoppedSnap.structuredContent?.code).toBe('stopped')
+
+    const stoppedAct = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+    expect(stoppedAct.isError).toBe(true)
+    expect(stoppedAct.structuredContent?.code).toBe('stopped')
+
+    // Meanwhile session B (only interrupted by setting toggle) resumes immediately.
+    const resumedB = await h.service.handleAgentCall(
+      'dev-office',
+      otherCaller,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(resumedB.isError).toBeUndefined()
+
+    // Explicit host_disconnected (e.g. indicator Disconnect button) also keeps returning stopped until release.
+    await h.service.disconnectAll('host_disconnected')
+    h.setComputerUseEnabled(false)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: false,
+      allowRemoteAgentAutomation: true,
+    })
+    h.setComputerUseEnabled(true)
+    h.service.onComputerUseSettingsChanged({
+      ...DEFAULT_SETTINGS.computerUse,
+      enabled: true,
+      allowRemoteAgentAutomation: true,
+    })
+    const hostDisconnectedB = await h.service.handleAgentCall(
+      'dev-office',
+      otherCaller,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(hostDisconnectedB.isError).toBe(true)
+    expect(hostDisconnectedB.structuredContent?.code).toBe('stopped')
+
+    // Once released (next turn), session A can call snapshot again.
+    h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'release')
+    const afterReleaseA = await h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(afterReleaseA.isError).toBeUndefined()
+
     await h.service.dispose()
   })
 })

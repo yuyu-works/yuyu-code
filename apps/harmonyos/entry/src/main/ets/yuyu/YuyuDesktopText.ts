@@ -1,5 +1,5 @@
-// Yuyu Code's own Remote Desktop copy on HarmonyOS. A sync takes upstream's RemoteDesktopStrings.ets
-// whole, so text that is ours alone lives here, picked by the same language rule.
+// Yuyu Code's own Remote Desktop helper copy on HarmonyOS, kept under ets/yuyu/ alongside
+// RemoteDesktopStrings.ets so upstream syncs never overwrite it.
 
 /** Why a P2P attempt failed when this device had no STUN servers to reach another network. */
 export function p2pAcrossNetworksText(language: string): string {

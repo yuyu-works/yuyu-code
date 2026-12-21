@@ -32,6 +32,7 @@ import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
+import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 
 export const NOTIFICATION_STATE_KEY: string = 'kettu_notification_state';
 export const NOTIFICATION_INLINE_REPLY_KEY: string = 'kettuReplyText';
@@ -136,6 +137,8 @@ class NotificationController {
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
   private summaryPublished: boolean = false;
   private lastPairingCardKey: string = '';
+  private lastPublishedLanguage: AppLanguage | null = null;
+  private lastPairingLanguage: AppLanguage | null = null;
 
   initialize(context: common.UIAbilityContext): void {
     this.context = context;
@@ -305,20 +308,23 @@ class NotificationController {
     }
 
     const copy = systemTabletStrings(language);
+    const languageChanged = shouldRepublishNotificationForLanguage(this.lastPublishedLanguage, language);
 
     if (this.prefs.requests) {
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
-        if (this.publishedWaitingIds.has(item.id)) {
+        const alreadyPublished = this.publishedWaitingIds.has(item.id);
+        if (alreadyPublished && !languageChanged) {
           continue;
         }
         // Skip local alert while the user is actively viewing this exact session in the foreground.
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, copy);
+        await this.publishWaitingItem(item, copy, alreadyPublished);
       }
     }
+    this.lastPublishedLanguage = language;
 
     // Live summary notification groups waiting counts in the shade when >= 2 items wait (or liveUpdates enabled).
     if (this.prefs.liveUpdates && totalWaiting > 0 && !isForeground) {
@@ -436,14 +442,17 @@ class NotificationController {
     if (summary === null || isForeground || !this.enabled || !this.prefs.requests) {
       if (this.lastPairingCardKey.length > 0) {
         this.lastPairingCardKey = '';
+        this.lastPairingLanguage = null;
         await this.cancelById(PAIRING_NOTIFICATION_ID);
       }
       return;
     }
-    if (summary.cardKey === this.lastPairingCardKey) {
+    const sameCard = summary.cardKey === this.lastPairingCardKey;
+    if (sameCard && !shouldRepublishNotificationForLanguage(this.lastPairingLanguage, language)) {
       return;
     }
     this.lastPairingCardKey = summary.cardKey;
+    this.lastPairingLanguage = language;
     const copy = systemTabletStrings(language);
     const codeText = summary.code !== null ? summary.code : '------';
     const body = this.prefs.showDetails
@@ -457,6 +466,7 @@ class NotificationController {
       id: PAIRING_NOTIFICATION_ID,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       groupName: GROUP_WAITING,
+      isAlertOnce: sameCard,
       tapDismissed: true,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
@@ -498,6 +508,8 @@ class NotificationController {
     this.publishedSessionKeys.clear();
     this.summaryPublished = false;
     this.lastPairingCardKey = '';
+    this.lastPublishedLanguage = null;
+    this.lastPairingLanguage = null;
     if (!canIUse('SystemCapability.Notification.Notification')) {
       return;
     }
@@ -511,7 +523,11 @@ class NotificationController {
 
   // ---------- Private Helpers ----------
 
-  private async publishWaitingItem(item: NeedItem, copy: SystemTabletStrings): Promise<void> {
+  private async publishWaitingItem(
+    item: NeedItem,
+    copy: SystemTabletStrings,
+    silent: boolean = false,
+  ): Promise<void> {
     const notifId = stableNotificationId(`need:${item.id}`);
     const openReq = item.request;
     const permission = openReq?.entry?.permission;
@@ -665,6 +681,7 @@ class NotificationController {
       id: notifId,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       groupName: GROUP_WAITING,
+      isAlertOnce: silent,
       tapDismissed: true,
       badgeNumber: 1,
       content,
@@ -674,8 +691,10 @@ class NotificationController {
 
     const ok = await this.publishRequest(request);
     if (ok) {
-      const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
-      void themeSoundPlayer.playScenario(scenario);
+      if (!silent) {
+        const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
+        void themeSoundPlayer.playScenario(scenario);
+      }
       this.publishedWaitingIds.set(item.id, notifId);
       if (item.sessionId !== undefined && item.sessionId.length > 0) {
         let set = this.publishedSessionKeys.get(item.sessionId);

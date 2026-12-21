@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension EnvironmentValues {
   @Entry var openPullRequest: OpenPullRequestAction?
@@ -40,8 +40,6 @@ struct PullRequestSheet: View {
   @State private var height: CGFloat = 320
   @State private var confirming = false
   @State private var copied = false
-  /// GitHub pictures by login, as the host found them.
-  @State private var avatars: [String: URL] = [:]
   @Environment(\.openURL) private var openURL
 
   private enum Failure: Equatable {
@@ -51,10 +49,17 @@ struct PullRequestSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let pr = pr ?? known {
-        PullRequestCard(pr: pr, avatar: pr.author.flatMap { avatars[$0.login] })
+        PullRequestCard(
+          pr: pr,
+          avatarState: pr.author.map { AvatarImageStore.shared.gitAuthorState(hostId: host.id, login: $0.login) }
+            ?? .missing)
         actions(reference: "\(pr.owner)/\(pr.repo)#\(pr.number)")
       } else if let issue {
-        IssueCard(issue: issue, avatar: issue.author.flatMap { avatars[$0.login] }) { closing in
+        IssueCard(
+          issue: issue,
+          avatarState: issue.author.map { AvatarImageStore.shared.gitAuthorState(hostId: host.id, login: $0.login) }
+            ?? .missing
+        ) { closing in
           pr = nil
           self.issue = nil
           Task { await load(url: closing) }
@@ -82,11 +87,12 @@ struct PullRequestSheet: View {
     .presentationCornerRadius(26)
     .task { await load() }
     .task(id: authorLogin) {
-      // An older host has no pictures; the initial stays.
-      guard let login = authorLogin, avatars[login] == nil,
-        let link = try? await host.client.avatarUrl(login: login), let url = URL(string: link)
-      else { return }
-      avatars[login] = url
+      // An older host has no pictures; once settled as missing, the initial stays.
+      guard let login = authorLogin else { return }
+      let client = host.client
+      await AvatarImageStore.shared.loadGitAuthor(hostId: host.id, login: login) {
+        try await client.avatarUrl(login: login)
+      }
     }
     .alert("Open this link?", isPresented: $confirming) {
       Button("Open") { if let url = URL(string: shown ?? target.url) { openURL(url) } }
@@ -219,8 +225,8 @@ struct PullRequestSheet: View {
 /// and its size.
 struct PullRequestCard: View {
   let pr: PullRequest
-  /// The author's GitHub picture, once the host found it.
-  var avatar: URL?
+  /// The author's GitHub picture state, resolved through the host.
+  var avatarState: GitAvatarURLState = .missing
 
   /// Checks shown before the rest are counted.
   private static let shownChecks = 6
@@ -275,7 +281,7 @@ struct PullRequestCard: View {
         .padding(.top, 9)
       }
       HStack(spacing: 7) {
-        if let author = pr.author { AuthorLine(author: author, avatar: avatar) }
+        if let author = pr.author { AuthorLine(author: author, avatarState: avatarState) }
         Spacer(minLength: 6)
         if let additions = pr.additions, let deletions = pr.deletions {
           HStack(spacing: 6) {
@@ -345,8 +351,8 @@ struct PullRequestCard: View {
 /// when, the title, the pull request that closed it, its labels, then the author and the comments.
 struct IssueCard: View {
   let issue: GitHubIssue
-  /// The author's GitHub picture, once the host found it.
-  var avatar: URL?
+  /// The author's GitHub picture state, resolved through the host.
+  var avatarState: GitAvatarURLState = .missing
   /// Opens the pull request that closed it.
   let open: (String) -> Void
 
@@ -412,7 +418,7 @@ struct IssueCard: View {
         .padding(.top, 8)
       }
       HStack(spacing: 7) {
-        if let author = issue.author { AuthorLine(author: author, avatar: avatar) }
+        if let author = issue.author { AuthorLine(author: author, avatarState: avatarState) }
         Spacer(minLength: 6)
         HStack(spacing: 4) {
           Image(icon: .chat).font(Typography.icon(14)).accessibilityHidden(true)
@@ -460,11 +466,21 @@ struct IssueCard: View {
 /// it differs.
 private struct AuthorLine: View {
   let author: PullRequest.Author
-  let avatar: URL?
+  let avatarState: GitAvatarURLState
+
+  private var avatarURL: URL? {
+    if case .url(let url) = avatarState { return url }
+    return nil
+  }
 
   var body: some View {
     HStack(spacing: 8) {
-      AccountAvatar(name: author.login, url: avatar, size: 24)
+      AccountAvatar(
+        name: author.login,
+        url: avatarURL,
+        size: 24,
+        remote: true,
+        pending: avatarState == .loading)
       Text(verbatim: name).font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.ink).lineLimit(1)
       if name != author.login {
         Text(verbatim: author.login).foregroundStyle(Palette.ink3).lineLimit(1)

@@ -148,7 +148,7 @@ struct HeatmapCard: View {
   /// Monday's, Wednesday's and Friday's initials beside their rows, wherever the week starts.
   private var weekdayLabels: some View {
     let calendar = page.calendar
-    let symbols = calendar.calendar.veryShortStandaloneWeekdaySymbols
+    let symbols = ShownLanguage.calendar(calendar.calendar).veryShortStandaloneWeekdaySymbols
     return VStack(alignment: .leading, spacing: gap) {
       ForEach(0..<7, id: \.self) { row in
         let weekday = ((calendar.firstWeekday + row) % 7 + 7) % 7
@@ -217,11 +217,12 @@ struct HeatmapCard: View {
       }
       GridRow {
         stat(
-          Text(LocalizedStringResource("Active days of days", defaultValue: "\(facts.activeDays) of \(facts.days)")),
+          Text(
+            LocalizedStringResource("Active days of days", defaultValue: "\(facts.activeDays) of \(facts.days)").shown),
           Text("Active days in range"))
         stat(
           busiest.flatMap {
-            let symbols = calendar.calendar.standaloneWeekdaySymbols
+            let symbols = ShownLanguage.calendar(calendar.calendar).standaloneWeekdaySymbols
             return symbols.indices.contains($0.weekday) ? Text(verbatim: symbols[$0.weekday]) : nil
           } ?? Text(verbatim: "—"),
           busiest.map { Text("Busiest day, \(UsageFormat.share($0.share))") } ?? Text("Busiest day"))

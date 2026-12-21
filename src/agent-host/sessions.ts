@@ -601,6 +601,13 @@ import {
 import type { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { exitReason, type AgentExitDetail } from './exit-reason'
+import {
+  MAX_THREAD_NOTICE_ITEMS,
+  PROTOCOL_BRIDGE_REASONS,
+  type ProtocolBridgeReasonCode,
+  type ThreadNoticeCopy,
+  type ThreadNoticeWorkItem,
+} from '@shared/yuyu/thread-notices'
 import { answeredFields, checkedValues } from './elicitation'
 import { holdsNothing, mayBeEmpty } from './empty-sessions'
 import type { McpTransports } from './marketplace/servers'
@@ -10574,6 +10581,7 @@ export class SessionManager {
           titleTemplate: template('notice.turnFailed'),
           title: t('notice.turnFailed'),
           description: mapped.message,
+          noticeCopy: { kind: 'turn_failed' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -10667,6 +10675,7 @@ export class SessionManager {
       title: string
       description?: string
       cause?: 'reports_paused'
+      noticeCopy?: ThreadNoticeCopy
     },
   ): Promise<void> {
     const record = this.records.get(sessionId)
@@ -10691,6 +10700,7 @@ export class SessionManager {
           descriptionTemplate: notice.descriptionTemplate,
           ...(notice.description ? { description: notice.description } : {}),
           ...(notice.cause ? { cause: notice.cause } : {}),
+          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -13120,6 +13130,7 @@ export class SessionManager {
           title: t('notice.computerStopped.title'),
           descriptionTemplate: template('notice.computerStopped.description'),
           description: t('notice.computerStopped.description'),
+          noticeCopy: { kind: 'computer_stopped' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -13765,6 +13776,7 @@ export class SessionManager {
             description,
             titleTemplate: template('notice.diskFull.title'),
             descriptionTemplate: template('notice.diskFull.description'),
+            noticeCopy: { kind: 'disk_full' },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -20981,6 +20993,7 @@ export class SessionManager {
           title: t('notice.closedBeforeSent.title'),
           descriptionTemplate: template('notice.closedBeforeSent.description'),
           description: t('notice.closedBeforeSent.description'),
+          noticeCopy: { kind: 'closed_before_sent' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -21018,6 +21031,10 @@ export class SessionManager {
           }),
           title: t('notice.signInNeeded', { agent: this.deps.agents.name(live.record.agentId) }),
           description: error.message,
+          noticeCopy: {
+            kind: 'sign_in_needed',
+            agent: this.deps.agents.name(live.record.agentId),
+          },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -22074,6 +22091,7 @@ export class SessionManager {
           title: t('notice.fullAccessNotCarried.title'),
           descriptionTemplate: template('notice.fullAccessNotCarried.description', { mode: name }),
           description: t('notice.fullAccessNotCarried.description', { mode: name }),
+          noticeCopy: { kind: 'full_access_not_carried', mode: name },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -22581,6 +22599,10 @@ export class SessionManager {
               description: t('notice.historyUnavailable.description', {
                 agent: this.deps.agents.name(live.record.agentId),
               }),
+              noticeCopy: {
+                kind: 'history_unavailable',
+                agent: this.deps.agents.name(live.record.agentId),
+              },
               after: agentEntryBefore(live.thread),
             },
           },
@@ -22841,6 +22863,7 @@ export class SessionManager {
           severity: notice.severity,
           title: notice.title,
           description: notice.description,
+          ...(notice.noticeCopy ? { noticeCopy: notice.noticeCopy } : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -23422,6 +23445,7 @@ export class SessionManager {
               changes: {
                 description: notice.description,
                 descriptionTemplate: notice.descriptionTemplate,
+                noticeCopy: notice.noticeCopy,
               },
             },
           ])
@@ -23725,6 +23749,7 @@ export class SessionManager {
       // A description is replaced rather than dropped, since a patch sent as JSON drops undefined.
       descriptionTemplate: template('notice.signedIn.description'),
       description: t('notice.signedIn.description'),
+      noticeCopy: { kind: 'signed_in' as const, agent },
     }
     this.emit(
       live,
@@ -27441,6 +27466,10 @@ export class SessionManager {
       ...added.skills.map((name) => t('commands.added.skill', { name })),
       ...added.mcp.map((name) => t('commands.added.mcp', { name })),
     ]
+    const structuredItems = [
+      ...added.skills.map((name) => ({ kind: 'skill' as const, name })),
+      ...added.mcp.map((name) => ({ kind: 'mcp' as const, name })),
+    ]
     this.emit(live, [
       {
         op: 'entry.add',
@@ -27450,6 +27479,9 @@ export class SessionManager {
           severity: 'info',
           title: t('commands.added.title', { command }),
           description: listOf(items),
+          ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
+            ? { noticeCopy: { kind: 'command_added' as const, command, items: structuredItems } }
+            : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -27495,6 +27527,10 @@ export class SessionManager {
       ...(added?.skills ?? []).map((name) => t('commands.added.skill', { name })),
       ...(added?.mcp ?? []).map((name) => t('commands.added.mcp', { name })),
     ]
+    const structuredItems = [
+      ...(added?.skills ?? []).map((name) => ({ kind: 'skill' as const, name })),
+      ...(added?.mcp ?? []).map((name) => ({ kind: 'mcp' as const, name })),
+    ]
     this.emit(live, [
       {
         op: 'entry.add',
@@ -27504,6 +27540,15 @@ export class SessionManager {
           severity: 'info',
           title: t('roles.started', { role: title }),
           ...(items.length > 0 ? { description: listOf(items) } : {}),
+          ...(structuredItems.length <= MAX_THREAD_NOTICE_ITEMS
+            ? {
+                noticeCopy: {
+                  kind: 'role_started' as const,
+                  role: title,
+                  ...(structuredItems.length > 0 ? { items: structuredItems } : {}),
+                },
+              }
+            : {}),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -28163,6 +28208,7 @@ export class SessionManager {
                 description: t('notice.pendingModelSwitchFailed.description', {
                   detail: failureDetail,
                 }),
+                noticeCopy: { kind: 'pending_model_switch_failed', detail: failureDetail },
                 after: agentEntryBefore(live.thread),
               },
             },
@@ -28784,6 +28830,32 @@ export class SessionManager {
       })
     }
     return detail || fallback
+  }
+
+  private conversionFailureNoticeCopy(failure: {
+    statusCode: number | null
+    detail: string
+    stage: string | null
+  }): Extract<ThreadNoticeCopy, { kind: 'protocol_conversion_failed' }> {
+    const stage =
+      failure.stage === 'download'
+        ? 'download'
+        : failure.stage === 'upstream'
+          ? 'upstream'
+          : 'conversion'
+    const detail = failure.detail.trim()
+    let bridgeReason: ProtocolBridgeReasonCode | undefined
+    if (stage === 'download' && detail) {
+      bridgeReason = PROTOCOL_BRIDGE_REASONS.find(
+        (code) => t(`notice.protocolBridgeReason.${code}`) === detail,
+      )
+    }
+    return {
+      kind: 'protocol_conversion_failed',
+      stage,
+      ...(failure.statusCode !== null ? { statusCode: failure.statusCode } : {}),
+      ...(bridgeReason ? { bridgeReason } : detail ? { detail } : {}),
+    }
   }
 
   /** Closes the agent's own session of a live session that stays, as a release would. */
@@ -31910,6 +31982,7 @@ export class SessionManager {
           title: t('notice.forkCarried.title'),
           descriptionTemplate: template('notice.forkCarried.description'),
           description: t('notice.forkCarried.description'),
+          noticeCopy: { kind: 'fork_carried' },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -33849,8 +33922,9 @@ export class SessionManager {
         const left = this.workLeft(live)
         // After the turn's own entries, so the notice and the close come once it has ended. A
         // session being closed or deleted already is left as the user asked.
-        if (left && !live.closing) queueMicrotask(() => this.notArchivedNotice(live, byAgent, left))
-        else if (!live.closing) {
+        if (left && !live.closing) {
+          queueMicrotask(() => this.notArchivedNotice(live, byAgent, left.text, left.items))
+        } else if (!live.closing) {
           // The archive would cancel the next prompt's turn, so it waits for Resume, as after Stop.
           this.pauseQueue(live)
           queueMicrotask(() => {
@@ -34260,6 +34334,7 @@ export class SessionManager {
               tokens: contextK,
             }),
             description: t('notice.continueColdCachePaused.description', { tokens: contextK }),
+            noticeCopy: { kind: 'continue_cold_cache_paused', tokens: contextK },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -35188,6 +35263,7 @@ export class SessionManager {
               title: t('notice.contextOverflow.title'),
               descriptionTemplate: template('notice.contextOverflow.compacting'),
               description: t('notice.contextOverflow.compacting'),
+              noticeCopy: { kind: 'context_overflow', variant: 'compacting' },
             },
           },
         ])
@@ -35327,6 +35403,8 @@ export class SessionManager {
           description:
             providerFailure?.description ?? conversionDescription ?? conversionFailure.detail,
           cause: 'protocol_conversion_failed' as const,
+          noticeCopy:
+            providerFailure?.noticeCopy ?? this.conversionFailureNoticeCopy(conversionFailure),
         }
       : authRequired
         ? {
@@ -35337,6 +35415,7 @@ export class SessionManager {
               agent: agentName,
             }),
             description: mapped.message,
+            noticeCopy: { kind: 'sign_in_needed' as const, agent: agentName },
           }
         : cutNotice
           ? cutNotice
@@ -35348,6 +35427,7 @@ export class SessionManager {
                       ...providerTemplates,
                       title: providerFailure.title,
                       description: providerFailure.description,
+                      noticeCopy: providerFailure.noticeCopy,
                     }
                   : {}),
               }
@@ -35368,6 +35448,7 @@ export class SessionManager {
                     descriptionTemplate: template('notice.botReportStalled.description'),
                     title: error.noticeTitle,
                     description: error.noticeDescription,
+                    noticeCopy: { kind: 'bot_report_stalled' as const, agent: agentName },
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
                 : {
@@ -35375,6 +35456,7 @@ export class SessionManager {
                     ...providerTemplates,
                     title: providerFailure?.title ?? t('notice.turnFailed'),
                     description: providerFailure?.description ?? mapped.message,
+                    noticeCopy: providerFailure?.noticeCopy ?? ({ kind: 'turn_failed' } as const),
                     // A turn of a message has Retry, which sends it again; the agent's own has none.
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
@@ -35399,7 +35481,8 @@ export class SessionManager {
       if (
         reusedErrorNotice.title !== noticeDetails.title ||
         (reusedErrorNotice.description ?? '') !== (noticeDetails.description ?? '') ||
-        !isDeepStrictEqual(noticeTemplateFields(reusedErrorNotice), templates)
+        !isDeepStrictEqual(noticeTemplateFields(reusedErrorNotice), templates) ||
+        !isDeepStrictEqual(reusedErrorNotice.noticeCopy, noticeDetails.noticeCopy)
       ) {
         this.emit(live, [
           {
@@ -35605,6 +35688,7 @@ export class SessionManager {
             titleTemplate: template(titleKey),
             description,
             cause: 'protocol_conversion_failed',
+            noticeCopy: this.conversionFailureNoticeCopy(conversionFailure),
             after: agentEntryBefore(live.thread),
           },
         },
@@ -36737,6 +36821,11 @@ export class SessionManager {
             description: t('notice.cancelUnconfirmed.description', {
               seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
             }),
+            noticeCopy: {
+              kind: 'cancel_unconfirmed',
+              agent: this.deps.agents.name(live.record.agentId),
+              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
+            },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -42585,20 +42674,43 @@ export class SessionManager {
    * What an archive at the end of this turn would stop, named as the notice lists it: the
    * session's background work and anything its sub-sessions run. Null when nothing.
    */
-  private workLeft(live: Live): string | null {
+  private workLeft(live: Live): { text: string; items: ThreadNoticeWorkItem[] } | null {
     const names: string[] = []
+    const items: ThreadNoticeWorkItem[] = []
     for (const work of this.runningWork([live.id])) {
       const own = work.sessionId === live.id
-      if (!own && (work.turn || work.waiting > 0)) names.push(work.title ?? t('session.untitled'))
-      names.push(...work.commands, ...work.tasks, ...work.subagents)
-      if (work.scheduled > 0) names.push(t('notice.scheduledJobs', { count: work.scheduled }))
-      if (work.unnamed) names.push(t('notice.backgroundWork'))
+      if (!own && (work.turn || work.waiting > 0)) {
+        if (work.title) {
+          names.push(work.title)
+          items.push({ kind: 'text', text: work.title })
+        } else {
+          names.push(t('session.untitled'))
+          items.push({ kind: 'untitled' })
+        }
+      }
+      for (const label of [...work.commands, ...work.tasks, ...work.subagents]) {
+        names.push(label)
+        items.push({ kind: 'text', text: label })
+      }
+      if (work.scheduled > 0) {
+        names.push(t('notice.scheduledJobs', { count: work.scheduled }))
+        items.push({ kind: 'scheduled', count: work.scheduled })
+      }
+      if (work.unnamed) {
+        names.push(t('notice.backgroundWork'))
+        items.push({ kind: 'background' })
+      }
     }
-    return names.length > 0 ? names.join(t('notice.listSeparator')) : null
+    return names.length > 0 ? { text: names.join(t('notice.listSeparator')), items } : null
   }
 
   /** The archive an agent asked for did not happen: the turn left work running. */
-  private notArchivedNotice(live: Live, byAgent: string, work: string): void {
+  private notArchivedNotice(
+    live: Live,
+    byAgent: string,
+    work: string,
+    workItems?: readonly ThreadNoticeWorkItem[],
+  ): void {
     if (this.live.get(live.id) !== live) return
     this.emit(live, [
       {
@@ -42606,11 +42718,7 @@ export class SessionManager {
         entry: {
           kind: 'notice',
           id: this.nextId(live),
-          severity: 'info',
-          titleTemplate: template('notice.notArchivedByAgent.title', { agent: byAgent }),
-          title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
-          descriptionTemplate: template('notice.notArchivedByAgent.description', { work }),
-          description: t('notice.notArchivedByAgent.description', { work }),
+          ...notArchivedBusyNotice(byAgent, work, workItems),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -42631,6 +42739,11 @@ export class SessionManager {
           title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
           descriptionTemplate: template('notice.notArchivedByAgent.disabledDescription'),
           description: t('notice.notArchivedByAgent.disabledDescription'),
+          noticeCopy: {
+            kind: 'not_archived_by_agent',
+            agent: byAgent,
+            reason: 'disabled',
+          },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -42650,6 +42763,7 @@ export class SessionManager {
           severity: 'info',
           titleTemplate: template('notice.archivedByAgent', { agent: byAgent }),
           title: t('notice.archivedByAgent', { agent: byAgent }),
+          noticeCopy: { kind: 'archived_by_agent', agent: byAgent },
           after: agentEntryBefore(live.thread),
         },
       },
@@ -44961,6 +45075,7 @@ export class SessionManager {
             descriptionTemplate: template('notice.reportsPaused.description', { count: sent }),
             description: t('notice.reportsPaused.description', { count: sent }),
             cause: 'reports_paused',
+            noticeCopy: { kind: 'reports_paused', scope: 'session', count: sent },
             after: agentEntryBefore(live.thread),
           },
         },
@@ -49023,21 +49138,28 @@ function outOfCreditNotice(
   description: string
   cause: 'out_of_credit'
   model?: string
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'out_of_credit' }>
 } {
   const model = modelOf(config)
   const option = config.find((o) => o.category === 'model')
   const name = model && (option?.choices?.find((c) => c.value === model)?.name ?? model)
+  const shortModel = name ? name.slice(name.lastIndexOf('/') + 1) : undefined
   return {
     severity: 'warning',
-    titleTemplate: name
-      ? template('notice.outOfCredit.title', { model: name.slice(name.lastIndexOf('/') + 1) })
+    titleTemplate: shortModel
+      ? template('notice.outOfCredit.title', { model: shortModel })
       : template('notice.outOfCredit.titleNoModel', { agent }),
-    title: name
-      ? t('notice.outOfCredit.title', { model: name.slice(name.lastIndexOf('/') + 1) })
+    title: shortModel
+      ? t('notice.outOfCredit.title', { model: shortModel })
       : t('notice.outOfCredit.titleNoModel', { agent }),
     description: message,
     cause: 'out_of_credit',
     ...(model ? { model } : {}),
+    noticeCopy: {
+      kind: 'out_of_credit',
+      agent,
+      ...(shortModel ? { model: shortModel } : {}),
+    },
   }
 }
 
@@ -49053,17 +49175,24 @@ function contextOverflowNotice(
   title: string
   description: string
   cause?: 'turn_failed'
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'context_overflow' }>
 } {
-  const guidance = options.compactFailed
-    ? t('notice.contextOverflow.descriptionCompactFailed')
+  const variant = options.compactFailed
+    ? 'compact_failed'
     : options.compactSupported
-      ? t('notice.contextOverflow.description')
-      : t('notice.contextOverflow.descriptionNoCompact', { agent })
+      ? 'default'
+      : 'no_compact'
+  const guidance =
+    variant === 'compact_failed'
+      ? t('notice.contextOverflow.descriptionCompactFailed')
+      : variant === 'default'
+        ? t('notice.contextOverflow.description')
+        : t('notice.contextOverflow.descriptionNoCompact', { agent })
   const detail = options.detail?.trim() ?? ''
-  const description =
-    detail && detail !== guidance
-      ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail })
-      : guidance
+  const extraDetail = detail && detail !== guidance ? detail : undefined
+  const description = extraDetail
+    ? t('notice.contextOverflow.descriptionWithDetail', { guidance, detail: extraDetail })
+    : guidance
   return {
     descriptionTemplate: options.compactFailed
       ? template('notice.contextOverflow.descriptionCompactFailed')
@@ -49075,6 +49204,12 @@ function contextOverflowNotice(
     title: t('notice.contextOverflow.title'),
     description,
     ...(options.retryable ? { cause: 'turn_failed' as const } : {}),
+    noticeCopy: {
+      kind: 'context_overflow',
+      variant,
+      ...(variant === 'no_compact' ? { agent } : {}),
+      ...(extraDetail ? { detail: extraDetail } : {}),
+    },
   }
 }
 
@@ -49083,15 +49218,57 @@ function contextOverflowNotice(
 function stoppedNotice(
   name: string,
   detail?: AgentExitDetail,
-): NoticeTemplates & { title: string; description?: string; cause: 'agent_stopped' } {
+): NoticeTemplates & {
+  title: string
+  description?: string
+  cause: 'agent_stopped'
+  noticeCopy: Extract<ThreadNoticeCopy, { kind: 'agent_stopped' }>
+} {
   const reason = detail ? exitReason(detail) : undefined
-  const description = reason?.text
   return {
     descriptionTemplate: reason?.descriptionTemplate,
     titleTemplate: template('notice.stopped.title', { agent: name }),
     title: t('notice.stopped.title', { agent: name }),
-    ...(description ? { description } : {}),
+    ...(reason?.text ? { description: reason.text } : {}),
     cause: 'agent_stopped',
+    noticeCopy: {
+      kind: 'agent_stopped',
+      agent: name,
+      ...(reason?.exit ? { exit: reason.exit } : {}),
+    },
+  }
+}
+
+/**
+ * Builds the `not_archived_by_agent` busy notice payload, omitting `noticeCopy` when the work list
+ * exceeds `MAX_THREAD_NOTICE_ITEMS` so persisted thread pages stay readable with full text intact.
+ */
+export function notArchivedBusyNotice(
+  byAgent: string,
+  work: string,
+  workItems?: readonly ThreadNoticeWorkItem[],
+): NoticeTemplates & {
+  severity: 'info'
+  title: string
+  description: string
+  noticeCopy?: Extract<ThreadNoticeCopy, { kind: 'not_archived_by_agent' }>
+} {
+  return {
+    severity: 'info',
+    titleTemplate: template('notice.notArchivedByAgent.title', { agent: byAgent }),
+    title: t('notice.notArchivedByAgent.title', { agent: byAgent }),
+    descriptionTemplate: template('notice.notArchivedByAgent.description', { work }),
+    description: t('notice.notArchivedByAgent.description', { work }),
+    ...(!workItems || workItems.length <= MAX_THREAD_NOTICE_ITEMS
+      ? {
+          noticeCopy: {
+            kind: 'not_archived_by_agent' as const,
+            agent: byAgent,
+            reason: 'busy' as const,
+            ...(workItems && workItems.length > 0 ? { work: workItems } : {}),
+          },
+        }
+      : {}),
   }
 }
 

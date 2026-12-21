@@ -1,6 +1,7 @@
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { DiagnosticsBundle, SessionSummary } from '../agent-host'
 import { parseReportRequest, ReportRequestError, type ReportExtra } from '../report'
@@ -8,8 +9,11 @@ import { DEFAULT_SETTINGS, type SettingsFile } from '../settings'
 import {
   agentForReport,
   buildReportFiles,
+  bundleForDevice,
+  ReportShelf,
   settingsForReport,
   type ReportParts,
+  writeReport,
 } from './report-bundle'
 import { createRedactor } from './redact'
 
@@ -141,6 +145,56 @@ function text(files: Map<string, string | Uint8Array>): string {
 }
 
 describe('buildReportFiles', () => {
+  it.each(['main decrypt', 'request send', 'image download'])(
+    'keeps credentials out of the queued description and zip after a %s crash',
+    async (stage) => {
+      const base = await parts([])
+      const dir = await folder()
+      const shelf = new ReportShelf(dir)
+      const markers = ['synthetic-private-value', 'synthetic-auth-value', 'synthetic-signed-value']
+      const message = [
+        stage,
+        `secret=${markers[0]}`,
+        `Authorization: bearer ${markers[1]}`,
+        `https://images.example.test/object?expires=10&X-Amz-Signature=${markers[2]}`,
+      ].join(' ')
+      base.request.description = message
+      base.request.context = { error: message, sessionId: null, agentId: null }
+      const process = stage === 'main decrypt' ? 'main' : 'request'
+      const log = path.join(base.logDir!, `${process}.log`)
+      const dump = path.join(base.crashDir!, 'one.dmp')
+      const at = new Date(NOW - 60_000)
+      const failure = {
+        time: at.toISOString(),
+        level: 'error',
+        process,
+        source: 'process',
+        message: `uncaughtException: ${new Error(message).stack}`,
+      }
+      await writeFile(log, JSON.stringify(failure))
+      await writeFile(dump, markers.join(' '))
+      await utimes(log, at, at)
+      await utimes(dump, at, at)
+      const built = await writeReport(base, dir)
+      const device = await bundleForDevice(built, base.request, shelf)
+      if (!device.ok) throw new Error(device.reason)
+      const queued = shelf.get(device.ref)
+      const zip = await JSZip.loadAsync(device.zip, { base64: true })
+      expect(queued?.request?.description).toContain(stage)
+      expect(queued?.files.some((entry) => entry.path.endsWith('.dmp'))).toBe(false)
+      expect(zip.file(/\.dmp$/)).toHaveLength(0)
+      expect(JSON.parse(await zip.file('report.json')!.async('string')).description).toContain(
+        stage,
+      )
+      expect(await zip.file(`logs/${process}.log`)!.async('string')).toContain(stage)
+      const contents = await Promise.all(zip.file(/./).map((entry) => entry.async('string')))
+      for (const marker of markers) {
+        expect(contents.join('\n')).not.toContain(marker)
+        expect(JSON.stringify(queued)).not.toContain(marker)
+      }
+    },
+  )
+
   it('holds the facts and the range of the logs, and nothing chosen when nothing is', async () => {
     const files = await buildReportFiles(await parts([]))
     expect([...files.keys()].sort()).toEqual([

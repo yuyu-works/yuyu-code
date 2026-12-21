@@ -894,62 +894,58 @@ export struct BotStatusCapsuleButton {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
-      Row()
-        .width('100%')
-        .height(36)
-        .borderRadius(18)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
-          policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-          colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-          inactiveColor: this.palette.card,
+    // Apply the glass backdrop directly to the content Row rather than an unsized Stack with a
+    // width('100%') background layer, which expands inside BotChatPage's horizontal NavBar and
+    // collapses the layoutWeight(1) Bot avatar and title row.
+    Row({ space: 5 }) {
+      if (!this.online) {
+        YuyuIcon({ icon: 'wifi-off', iconSize: 13, tint: this.palette.warning });
+        Text(botV2Strings(this.lang).statusOffline)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.warning)
+          .maxLines(1);
+      } else if (this.paused) {
+        YuyuIcon({ icon: 'pause', iconSize: 12, tint: this.palette.warning });
+        Text(botV2Strings(this.lang).statusPaused)
+          .fontSize(scaledFont(12, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.warning)
+          .maxLines(1);
+      } else if (this.waitingCount > 0) {
+        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+        Text(String(this.waitingCount))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette.att);
+        YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink });
+      } else if (this.activeCount > 0) {
+        TurnDots({
+          phase: 'chase',
+          color: this.palette.online,
+          dotGridSize: 11,
+          reduceMotion: this.reduceMotion,
         });
-
-      Row({ space: 5 }) {
-        if (!this.online) {
-          YuyuIcon({ icon: 'wifi-off', iconSize: 13, tint: this.palette.warning });
-          Text(botV2Strings(this.lang).statusOffline)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.warning)
-            .maxLines(1);
-        } else if (this.paused) {
-          YuyuIcon({ icon: 'pause', iconSize: 12, tint: this.palette.warning });
-          Text(botV2Strings(this.lang).statusPaused)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.warning)
-            .maxLines(1);
-        } else if (this.waitingCount > 0) {
-          Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
-          Text(String(this.waitingCount))
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.att);
-          YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink });
-        } else if (this.activeCount > 0) {
-          TurnDots({
-            phase: 'chase',
-            color: this.palette.online,
-            dotGridSize: 11,
-            reduceMotion: this.reduceMotion,
-          });
-          Text(String(this.activeCount))
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink);
-          YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink });
-        } else {
-          YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink });
-        }
+        Text(String(this.activeCount))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink });
+      } else {
+        YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink });
       }
-      .padding({ left: this.hasLabelOrCount() ? 11 : 0, right: this.hasLabelOrCount() ? 10 : 0 })
-      .alignItems(VerticalAlign.Center)
-      .justifyContent(FlexAlign.Center);
     }
     .constraintSize({ minWidth: 36 })
     .height(36)
+    .padding({ left: this.hasLabelOrCount() ? 11 : 0, right: this.hasLabelOrCount() ? 10 : 0 })
+    .alignItems(VerticalAlign.Center)
+    .justifyContent(FlexAlign.Center)
     .borderRadius(18)
+    .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+      colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+      inactiveColor: this.palette.card,
+    })
     .border({ width: 0.5, color: this.waitingCount > 0 ? this.palette.attRing : this.glassBorder() })
     .shadow(this.glassShadow())
     .onClick((): void => this.onTap());
