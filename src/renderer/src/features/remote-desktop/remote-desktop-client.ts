@@ -5,6 +5,7 @@
 //   `window.kettu.hosts.onSession`, decoding base64 frame payloads to `Uint8Array`.
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import type { TFunction } from 'i18next'
 import {
   isRemoteDesktopLocalMethod,
   type RemoteDesktopBinaryViewerHandle,
@@ -15,6 +16,7 @@ import {
   type RemoteDesktopMethod,
   type RemoteDesktopRemoteMethod,
 } from '@shared/remote-desktop'
+import { formatRemoteDesktopRequestError } from './viewer-error'
 
 function decodeBase64Bytes(text: string): Uint8Array {
   const binary = atob(text)
@@ -67,6 +69,24 @@ export async function requestRemoteDesktop<M extends RemoteDesktopMethod>(
     method as RemoteDesktopRemoteMethod,
     params,
   )) as RemoteDesktopContract[M]['result']
+}
+
+export async function disconnectLocalRemoteDesktopViewers(
+  t: TFunction<'remoteDesktop'>,
+  onError: (message: string) => void,
+  deps: {
+    request?: typeof requestRemoteDesktop
+    refresh?: typeof refreshRemoteDesktopHostStatus
+  } = {},
+): Promise<void> {
+  const request = deps.request ?? requestRemoteDesktop
+  const refresh = deps.refresh ?? refreshRemoteDesktopHostStatus
+  try {
+    await request(null, 'remoteDesktop.disconnectAll', {})
+    void refresh(null)
+  } catch (err) {
+    onError(formatRemoteDesktopRequestError(err, t))
+  }
 }
 
 export function subscribeRemoteDesktop(

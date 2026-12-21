@@ -12,6 +12,7 @@ import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   REMOTE_DESKTOP_PLUGIN_ID,
   type NativePluginManifestEntry,
+  type NativePluginRunState,
 } from '@shared/native-plugins'
 import { IslandBridge, type HelperProcess } from '../island/bridge'
 import { ISLAND_PROTOCOL, type MainToIsland } from '../island/protocol'
@@ -1554,7 +1555,7 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
     )
 
     setLocale('zh-CN')
-    expect(() => nativePluginIdArg('../evil')).toThrow('无效的客户端原生插件 ID')
+    expect(() => nativePluginIdArg('../evil')).toThrow('无效的原生插件 ID')
     expect(() => nativePluginEnabledArg('yes')).toThrow('启用状态必须是布尔值')
     await expect(host.setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, true)).rejects.toThrow(
       `原生插件 ${DYNAMIC_ISLAND_PLUGIN_ID} 尚未安装，无法启用`,
@@ -1566,7 +1567,7 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
       `原生插件 ${DYNAMIC_ISLAND_PLUGIN_ID} 没有可回滚的历史版本`,
     )
     await expect(host.install('com.example.missing')).rejects.toThrow(
-      '未找到客户端原生插件：com.example.missing',
+      '未找到原生插件：com.example.missing',
     )
 
     await host.dispose()
@@ -1662,5 +1663,57 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
     })
 
     await host.dispose()
+  })
+
+  it('clears cached failedCrashDetail when NativeProcessGuard enters a non-crashed failed state', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const spawned: FakeManagedProcess[] = []
+    const guard = new NativeProcessGuard({
+      id: 'com.example.crash-clear',
+      platform: 'darwin',
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      now: () => Date.now(),
+      restartDelayMs: 100,
+    })
+
+    setLocale('en')
+    await guard.start('/fake/bin')
+    for (let i = 0; i < 3; i++) {
+      spawned.at(-1)!.crash(137)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(guard.getState()).toEqual({
+      state: 'failed',
+      reason: 'crashed',
+      detail: 'Disabled automatically after crashing 3 times within 1 minute (exit code 137)',
+    })
+
+    const setGuardState = (
+      guard as unknown as { setState: (next: NativePluginRunState) => void }
+    ).setState.bind(guard)
+    setGuardState({ state: 'failed', reason: 'missing', detail: 'Binary removed' })
+
+    setLocale('zh-CN')
+    expect(guard.getState()).toEqual({
+      state: 'failed',
+      reason: 'missing',
+      detail: 'Binary removed',
+    })
+
+    // Confirm failedCrashDetail itself was cleared and does not leak into a later crashed state.
+    setGuardState({ state: 'failed', reason: 'crashed', detail: 'Fresh failure' })
+    expect(guard.getState()).toEqual({
+      state: 'failed',
+      reason: 'crashed',
+      detail: 'Fresh failure',
+    })
+
+    await guard.stop()
   })
 })

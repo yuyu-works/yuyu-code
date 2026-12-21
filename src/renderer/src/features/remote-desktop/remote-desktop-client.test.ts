@@ -1884,6 +1884,29 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(formatRemoteDesktopRequestError(pluginErr, tReqEn)).toBe(
         'Install the Remote Desktop plugin on this computer first.',
       )
+
+      // In-flight rate-limit busy errors with structured errorReason stay distinct from window_viewer_busy.
+      const tooManyErr = new PortRequestError({
+        code: 'busy',
+        message: 'Too many remote desktop requests in flight',
+        data: { errorReason: 'too_many_requests' },
+      })
+      expect(
+        formatRemoteDesktopViewerError(
+          {
+            code: 'busy',
+            errorReason: 'too_many_requests',
+            message: 'Too many remote desktop requests in flight',
+          },
+          tZh,
+        ),
+      ).toBe('当前远程桌面请求过多，请稍后重试。')
+      expect(formatRemoteDesktopRequestError(tooManyErr, tReqZh)).toBe(
+        '当前远程桌面请求过多，请稍后重试。',
+      )
+      expect(formatRemoteDesktopRequestError(tooManyErr, tReqEn)).toBe(
+        'Too many Remote Desktop requests are in flight. Try again shortly.',
+      )
     } finally {
       applyLanguage(initialLocale)
     }
