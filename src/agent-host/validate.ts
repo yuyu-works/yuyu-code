@@ -4875,11 +4875,13 @@ export function createValidators(platform: Platform): Validators {
     },
     'sessions.toolStop': (params) => {
       const o = fields(params)
+      const routineAccessRevoked = optionalFlag(o, 'routineAccessRevoked')
       if (o.cascade !== undefined && typeof o.cascade !== 'boolean') {
         throw invalidParams('cascade must be a boolean')
       }
       return {
         sessionId: sessionId(o),
+        ...(routineAccessRevoked ? { routineAccessRevoked } : {}),
         ...(o.cascade !== undefined ? { cascade: o.cascade } : {}),
       }
     },

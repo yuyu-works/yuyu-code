@@ -54,7 +54,12 @@ import { pathKey } from '../paths'
 import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
-import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
+import {
+  routineAccessRevokedNotice,
+  type RoutineSessionHooks,
+  type RoutineSessions,
+  type RunTurnResult,
+} from './hooks'
 import { askingModeForScope } from './scope'
 import {
   LIMITS_FRESH_MS,
@@ -105,6 +110,7 @@ export interface RoutineAgents {
 }
 
 export interface RoutineBotBridge {
+  stopRevokedWork?(routineId: string, directSessionId?: string): Promise<void>
   /** Synchronously resolves effective agent and model for a Bot-bound routine (for scheduler/limits). */
   resolveAgent?(botId: string, routine: Routine): { agentId: AgentId; model: string | null } | null
   /** Prepares a routine run assigned to a Bot: checks pause, guardrails, inheritance & grants. */
@@ -185,6 +191,8 @@ interface LiveRun {
   scheduleGeneration?: number
   /** Aborted when the run is cancelled, timed out, or discarded before its first prompt runs. */
   abort?: AbortController
+  /** The actual project permission, after applying the Bot grant. */
+  botFullAccess?: boolean
   /** Optional stricter Bot guardrail time limit (minutes) applied alongside the routine's limit. */
   botTimeLimitMinutes?: number | null
   /** Pending Bot ledger metadata captured before createRun so sessionCreated can record immediately. */
@@ -478,6 +486,7 @@ export class RoutinesManager {
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
+      await this.stopRevokedWork(existing, next)
       // Sync counts the routine as here from now on, so a crash must not lose it.
       await this.deps.file.flush()
       if (next.keptRunSessions < existing.keptRunSessions && this.deps.threads) {
@@ -529,8 +538,10 @@ export class RoutinesManager {
       await this.delete(routineId)
       return true
     }
-    this.clearRunsOf(routineId)
+    const existing = this.routineOf(routineId)
     this.routines.delete(routineId)
+    await this.stopRevokedWork(existing)
+    this.clearRunsOf(routineId)
     this.scheduleGenerations.delete(routineId)
     this.lastViews.delete(routineId)
     this.lastSkips.delete(routineId)
@@ -662,6 +673,7 @@ export class RoutinesManager {
     next.updatedAt = now
     this.routines.set(routineId, next)
     this.save()
+    await this.stopRevokedWork(routine, next)
     if (changes.timeLimitMinutes !== undefined) {
       // 修改时间限制时立即重设当前正在运行或等待审批中的定时任务超时计时器。
       for (const live of this.runs.values()) {
@@ -702,6 +714,7 @@ export class RoutinesManager {
   }
 
   private async deleteInner(routineId: string): Promise<void> {
+    await this.stopRevokedWork(this.routineOf(routineId))
     const sessions = new Set<string>()
     let before: number | null = null
     for (;;) {
@@ -765,7 +778,28 @@ export class RoutinesManager {
     return { ...run }
   }
 
-  async cancelRun(runId: string): Promise<void> {
+  private async stopRevokedWork(previous: Routine, next?: Routine): Promise<void> {
+    if (!allowsBotFullAccess(previous)) return
+    const live = this.activeOf(previous.id)
+    const direct = live?.botFullAccess && !live.intent ? live : undefined
+    const revoked = !next || !allowsBotFullAccess(next) || (previous.enabled && !next.enabled)
+    if (!revoked && !(previous.allowSubsessions && !next.allowSubsessions)) return
+    const sessionId = direct?.run.sessionId ?? undefined
+    await Promise.all([
+      this.deps.bots?.stopRevokedWork?.(previous.id, sessionId),
+      revoked && direct ? this.cancelRun(direct.run.id, true) : undefined,
+    ])
+    // Deleting a routine discards its run instead of delivering the normal turn-ended callback.
+    if (direct && !next && previous.botId) {
+      await this.deps.bots?.notifyRunEnded(previous.botId, previous, {
+        ...direct.run,
+        status: 'cancelled',
+        endedAt: this.now(),
+      })
+    }
+  }
+
+  async cancelRun(runId: string, routineAccessRevoked = false): Promise<void> {
     const live = this.runs.get(runId)
     if (!live) throw new HostError('not_found', t('routines.noRun'))
     if (live.run.status === 'queued') {
@@ -778,10 +812,16 @@ export class RoutinesManager {
     this.stopClock(live)
     const sessionId = live.run.sessionId
     if (!sessionId) return // The start aborts and settles cleanly once its pending step finishes.
-    await this.deps.sessions.cancel(sessionId).catch((error: unknown) => {
+    try {
+      await this.deps.sessions.cancel(sessionId, routineAccessRevoked)
+    } catch (error) {
       this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
       this.finish(live, 'cancelled', {})
-    })
+      return
+    }
+    if (routineAccessRevoked) {
+      await this.deps.sessions.addNotice?.(sessionId, routineAccessRevokedNotice())
+    }
     this.finishIfSessionIdle(live, sessionId, 'cancelled')
   }
 
@@ -1103,11 +1143,11 @@ export class RoutinesManager {
     return run
   }
 
-  private activeOf(routineId: string): boolean {
+  private activeOf(routineId: string): LiveRun | undefined {
     for (const live of this.runs.values()) {
-      if (live.run.routineId === routineId) return true
+      if (live.run.routineId === routineId) return live
     }
-    return false
+    return undefined
   }
 
   /** A run's session was created: the run names it from now on. */
@@ -1359,6 +1399,11 @@ export class RoutinesManager {
           }
           effectiveScope = prepared.scope
           botFullAccess = prepared.fullAccess === true
+          if (botFullAccess && !this.allowsFullBotWork(routine.id, routine.botId, false)) {
+            this.finish(live, 'cancelled', {})
+            return
+          }
+          live.botFullAccess = botFullAccess
           effectivePrompt = prepared.prompt
           botRef = prepared.bot
           botWorkspace = prepared.workspace ?? routine.projectPath === null

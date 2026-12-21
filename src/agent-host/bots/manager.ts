@@ -261,6 +261,7 @@ import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
+import { routineAccessRevokedNotice } from '../routines/hooks'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
 import type { LogFn } from '../storage'
 import {
@@ -1886,6 +1887,8 @@ export class BotManager {
     if (this.disposed) return
     this.syncRemoteEventsNeeded()
     await this.channels.load()
+    if (this.disposed) return
+    await this.stopRevokedRoutineWork()
     if (this.disposed) return
     await this.endInterruptedRuns()
     if (this.disposed) return
@@ -4377,7 +4380,12 @@ export class BotManager {
   private needsRemoteEvents(): boolean {
     for (const req of this.requests.values()) {
       if (req.targetHostId === null) continue
-      if (!BOT_TERMINAL_STATUSES.has(req.status) || req.archivedAt === null) return true
+      if (
+        req.pendingRoutineStop ||
+        !BOT_TERMINAL_STATUSES.has(req.status) ||
+        req.archivedAt === null
+      )
+        return true
     }
     return false
   }
@@ -4391,6 +4399,9 @@ export class BotManager {
 
   private async writeRequestsToStorage(): Promise<void> {
     const pinnedIds = new Set<string>()
+    for (const request of this.requests.values()) {
+      if (request.pendingRoutineStop) pinnedIds.add(request.id)
+    }
     for (const handoff of this.handoffs.values()) {
       for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
     }
@@ -11756,12 +11767,7 @@ export class BotManager {
         : (request.visibility ?? botDefaultWorkVisibility(bot)),
     }
     let level = effectiveBotRequestLevel(request)
-    if (level === 'full' && request.source.kind === 'routine') {
-      const id = request.source.routineId
-      if (!id || !this.deps.allowsFullRoutineWork?.(id, bot.id, !!request.parentRequestId)) {
-        level = 'commands'
-      }
-    }
+    if (level === 'full' && this.routineAccessRevoked(request)) level = 'commands'
     request.level = level
     if (level === 'read') delete request.inPlace
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
@@ -11908,6 +11914,10 @@ export class BotManager {
       this.noteFolderKind(request)
     }
     if (this.disposed) return request
+    // A revocation during session creation could not stop a session without an ID yet.
+    if (request.status === 'running' && level === 'full' && this.routineAccessRevoked(request)) {
+      return this.cancelWork(request, true)
+    }
     request.updatedAt = this.now()
     await this.persistRequests()
     const latestBot = this.bots.get(bot.id) ?? bot
@@ -11939,6 +11949,9 @@ export class BotManager {
     this.deliveryCleanupFailures.delete(requestId)
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
+    if (request.pendingRoutineStop) {
+      throw new HostError('conflict', 'The previous work session has not stopped yet.')
+    }
     const bot = this.bots.get(request.botId)
     if (!bot) throw notFound(`Bot ${request.botId} not found`)
     if (request.status === 'approval_timeout') {
@@ -12180,16 +12193,74 @@ export class BotManager {
     return request
   }
 
+  private routineAccessRevoked(request: BotRequest): boolean {
+    const { kind, routineId } = request.source
+    return (
+      kind === 'routine' &&
+      (!routineId ||
+        !this.deps.allowsFullRoutineWork?.(routineId, request.botId, !!request.parentRequestId))
+    )
+  }
+
+  /** Check the persisted ledger before recovery too. The routine manager stops its own live turn. */
+  async stopRevokedRoutineWork(routineId?: string, directSessionId?: string): Promise<void> {
+    if (this.disposed) return
+    const stops: Promise<unknown>[] = []
+    for (const request of this.requests.values()) {
+      if (request.source.kind !== 'routine' || !request.sessionId) continue
+      if (routineId && request.source.routineId !== routineId) continue
+      if (request.targetHostId === null && request.sessionId === directSessionId) continue
+      if (
+        !request.pendingRoutineStop &&
+        (BOT_TERMINAL_STATUSES.has(request.status) ||
+          effectiveBotRequestLevel(request) !== 'full' ||
+          !this.routineAccessRevoked(request))
+      )
+        continue
+      const stop = request.pendingRoutineStop
+        ? this.retryRoutineStop(request)
+        : this.cancelWork(request, true)
+      // Cancellation takes the request out of recovery synchronously. Never block host startup on a peer.
+      if (!routineId && request.targetHostId) {
+        void stop.catch((error: unknown) =>
+          this.deps.log('warn', `Could not stop routine work: ${String(error)}`),
+        )
+      } else stops.push(stop)
+    }
+    await Promise.all(stops)
+  }
+
+  private async retryRoutineStop(request: BotRequest): Promise<void> {
+    if (!request.targetHostId || !request.sessionId) return
+    const result = await this.callRemote({
+      kind: 'stop_session',
+      hostId: request.targetHostId,
+      sessionId: request.sessionId,
+      routineAccessRevoked: true,
+    })
+    if (result.ok) {
+      delete request.pendingRoutineStop
+      await this.persistRequests()
+    } else {
+      this.deps.log('warn', `Could not stop revoked routine work ${request.id}: ${result.message}`)
+    }
+  }
+
   /** Cancels a queued, waiting_host, or running Bot request. */
   async cancelRequest(requestId: string): Promise<BotRequest> {
     await this.load()
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
+    return this.cancelWork(request, false)
+  }
+
+  private async cancelWork(request: BotRequest, revoked: boolean): Promise<BotRequest> {
     const bot = this.bots.get(request.botId)
     const now = this.now()
     // Establish the terminal cancelled state and drop pending reports before stopping the session
     // so synchronous session updates emitted during teardown cannot mark it delivered.
     request.status = 'cancelled'
+    if (revoked && request.targetHostId && request.sessionId) request.pendingRoutineStop = true
     request.waitingTitle = null
     request.escalatedEntryId = null
     request.escalatedSessionId = null
@@ -12214,11 +12285,16 @@ export class BotManager {
       }
       await this.settleAllWorkPermissions(request.sessionId, 'cancelled')
       if (request.targetHostId === null) {
-        if (this.deps.sessions.stopSession) {
+        if (revoked) {
+          await this.stopRevokedSession(request.sessionId)
+        } else if (this.deps.sessions.stopSession) {
           await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
         } else {
           await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
         }
+      } else if (revoked) {
+        await this.persistRequests()
+        await this.retryRoutineStop(request)
       } else {
         await this.callRemote({
           kind: 'stop_session',
@@ -12228,7 +12304,7 @@ export class BotManager {
       }
     }
     await this.persistRequests()
-    if (request.worktree && !request.delivery) {
+    if (request.worktree && !request.delivery && !request.pendingRoutineStop) {
       void this.cleanUpUndelivered(request, 'request-cancelled')
     }
     if (bot) {
@@ -12246,6 +12322,24 @@ export class BotManager {
       }
     }
     return request
+  }
+
+  private async stopRevokedSession(sessionId: string): Promise<void> {
+    const sessions = this.deps.sessions
+    try {
+      if (sessions.stopSession) {
+        await sessions.stopSession(sessionId).catch((error: unknown) => {
+          if (!sessions.cancelSession) throw error
+          return sessions.cancelSession(sessionId)
+        })
+      } else if (sessions.cancelSession) await sessions.cancelSession(sessionId)
+      else return
+    } catch (error) {
+      this.deps.log('warn', `Could not stop routine session ${sessionId}: ${String(error)}`)
+      return
+    }
+    this.dismissReplacedInterruption(sessionId)
+    await sessions.addNotice?.(sessionId, routineAccessRevokedNotice())
   }
 
   private stopSessionKey(hostId: string | null, sessionId: string): string {
@@ -15554,6 +15648,11 @@ export class BotManager {
       this.remoteTargetsEpoch += 1
       this.remoteTargetsInFlight = null
       this.remoteTargetsCacheAt = 0
+      await Promise.all(
+        [...this.requests.values()]
+          .filter((r) => r.pendingRoutineStop && r.targetHostId === event.hostId)
+          .map((r) => this.retryRoutineStop(r)),
+      )
       await this.settleCutWork(event.hostId)
       await this.startWaitingFor(event.hostId)
       return

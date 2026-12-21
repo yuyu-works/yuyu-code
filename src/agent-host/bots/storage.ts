@@ -1343,6 +1343,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
     ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }

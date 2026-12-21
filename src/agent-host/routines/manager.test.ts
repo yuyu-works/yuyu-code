@@ -201,8 +201,10 @@ function setup(overrides?: {
   let timer: (() => void) | null = null
   const createdRuns: Parameters<RoutineSessions['createRun']>[0][] = []
   const cancelledSessions: string[] = []
+  const addNotice = vi.fn()
   const deletedSessions: string[] = []
   const sessions: RoutineSessions = {
+    addNotice,
     // A session starts after its folder is resolved, as the sessions manager starts one.
     createRun: async (params) => {
       createdRuns.push(params)
@@ -334,6 +336,7 @@ function setup(overrides?: {
     live,
     createdRuns,
     cancelledSessions,
+    addNotice,
     deletedSessions,
     holdProject,
     holdCreate,
@@ -371,72 +374,107 @@ describe('RoutinesManager', () => {
       ['direct project without opt-in', 'commands', false, 'full', 'commands', true],
       ['direct project legacy preset only', 'commands', undefined, 'full', 'commands', true],
       ['direct project with lower grant', 'commands', true, 'commands', 'commands', true],
+      ...(['downgrade', 'revocation', 'disable', 'delete', 'sync'] as const).flatMap((action) =>
+        [true, false].map(
+          (direct) =>
+            [
+              `stop on ${action} in ${direct ? 'project' : 'workspace'}`,
+              'commands',
+              true,
+              'full',
+              'full',
+              direct,
+            ] as const,
+        ),
+      ),
+      ['stop on restart in workspace', 'commands', true, 'full', 'full', false],
+      ['stop on restart in project', 'commands', true, 'full', 'full', true],
+      ['stop on reconnect', 'commands', true, 'full', 'full', false],
+      ['stop on launch', 'commands', true, 'full', 'full', false],
+      ['stop on failure in project', 'commands', true, 'full', 'full', true],
+      ['stop on failure in workspace', 'commands', true, 'full', 'full', false],
     ] as const)(
       'caps project work with %s',
       async (scenario, level, optIn, grant, expected, directProject) => {
         const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-access-'))
         const createWorkSession = vi.fn(async () => ({ sessionId: 'local', branch: null }))
         const remote: BotRemoteCall[] = []
+        const stopSession = vi.fn(async () => {})
+        const cancelSession = vi.fn(async () => {})
+        const addNotice = vi.fn()
         let online = true
         let maxConcurrent = 6
-        const bots = new BotManager({
-          userDataPath: dir,
-          homeDir: dir,
-          platform: 'darwin',
-          hostName: () => 'Home',
-          allowsFullRoutineDispatch: (sessionId, botId): boolean =>
-            h.manager.allowsFullBotDispatch(sessionId, botId),
-          allowsFullRoutineWork: (id, botId, child): boolean =>
-            h.manager.allowsFullBotWork(id, botId, child),
-          settings: () =>
-            ({
-              ...DEFAULT_SETTINGS,
-              bots: { maxConcurrent, allowAgentHandoff: true },
-            }) as unknown as HostSettings,
-          projects: () => [{ path: '/p', name: 'project', missing: false, lastOpenedAt: 1 }],
-          agents: () => [
-            {
-              id: 'claude-code',
-              name: 'Claude Code',
-              state: 'ready',
-              limits: [],
-              signIn: 'signed-in',
-              kettuServer: { runs: true, active: true },
-              capabilities: { mcpHttp: true },
-            } as unknown as AgentStatus,
-          ],
-          sessions: {
-            createMainSession: async () => ({ sessionId: 'main' }),
-            createWorkSession,
-            isSessionRunning: () => false,
-            upsertReceiptJob: () => {},
-          } as unknown as BotSessionBridge,
-          remote: async (call) => {
-            if (call.kind === 'list_targets')
-              return {
-                ok: true,
-                data: [
-                  {
-                    hostId: 'remote',
-                    name: 'Remote',
-                    platform: 'linux',
-                    self: false,
-                    online,
-                    projects: [{ path: '/srv/p', name: 'project' }],
-                    agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
-                    load: null,
-                  },
-                ],
+        const createBots = (): BotManager =>
+          new BotManager({
+            userDataPath: dir,
+            homeDir: dir,
+            platform: 'darwin',
+            hostName: () => 'Home',
+            allowsFullRoutineDispatch: (sessionId, botId): boolean =>
+              h.manager.allowsFullBotDispatch(sessionId, botId),
+            allowsFullRoutineWork: (id, botId, child): boolean =>
+              h.manager.allowsFullBotWork(id, botId, child),
+            settings: () =>
+              ({
+                ...DEFAULT_SETTINGS,
+                bots: { maxConcurrent, allowAgentHandoff: true },
+              }) as unknown as HostSettings,
+            projects: () => [{ path: '/p', name: 'project', missing: false, lastOpenedAt: 1 }],
+            agents: () => [
+              {
+                id: 'claude-code',
+                name: 'Claude Code',
+                state: 'ready',
+                limits: [],
+                signIn: 'signed-in',
+                kettuServer: { runs: true, active: true },
+                capabilities: { mcpHttp: true },
+              } as unknown as AgentStatus,
+            ],
+            sessions: {
+              createMainSession: async () => ({ sessionId: 'main' }),
+              createWorkSession,
+              stopSession,
+              cancelSession,
+              addNotice,
+              isSessionRunning: () => false,
+              upsertReceiptJob: () => {},
+            } as unknown as BotSessionBridge,
+            remote: async (call) => {
+              if (call.kind === 'list_targets')
+                return {
+                  ok: true,
+                  data: [
+                    {
+                      hostId: 'remote',
+                      name: 'Remote',
+                      platform: 'linux',
+                      self: false,
+                      online,
+                      projects: [{ path: '/srv/p', name: 'project' }],
+                      agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                      load: null,
+                    },
+                  ],
+                }
+              remote.push(call)
+              if (call.kind === 'stop_session' && !online) {
+                return { ok: false, code: 'offline', message: 'Offline' }
               }
-            remote.push(call)
-            return { ok: true, data: { sessionId: 'remote-work', branch: null } }
-          },
-          emit: () => {},
-          log: () => {},
-        })
+              return { ok: true, data: { sessionId: 'remote-work', branch: null } }
+            },
+            emit: () => {},
+            log: () => {},
+          })
+        let bots = createBots()
         const h = setup({
           initialRoutines: [],
+          onCancel: (id, manager) => {
+            if (scenario === 'stop on failure in project') throw new Error('Cannot stop')
+            manager.hooks.turnEnded(id, { ...ENDED, stopReason: 'cancelled' })
+          },
           bots: {
+            stopRevokedWork: (id, skip) => bots.stopRevokedRoutineWork(id, skip),
             prepareRun: (id, routine) => bots.prepareRoutineRun(id, routine),
             recordRun: (params) => bots.recordRoutineRun(params),
             notifyRunEnded: (id, routine, run) => bots.notifyRoutineRunEnded(id, routine, run),
@@ -470,12 +508,154 @@ describe('RoutinesManager', () => {
           })
           if (trigger === 'manual') await h.manager.runNow(routine.id)
           else h.advance(NOW + 5 * 60_000)
+          if (scenario.startsWith('stop on ')) {
+            await vi.waitFor(() => expect(h.runEvents.at(-1)?.status).toBe('running'), {
+              timeout: 5000,
+            })
+            const action = scenario.split(' ')[2]
+            const dispatch = {
+              botId: bot.id,
+              parentSessionId: 's-1',
+              targetHostId: null,
+              projectPath: '/p',
+              title: 'Review',
+              prompt: 'Review the changes',
+            }
+            const notice = {
+              severity: 'warning',
+              title: 'Full access was revoked. This run has stopped.',
+            }
+            if (directProject) {
+              expect(h.createdRuns[0]?.permissionMode).toBe('full-access')
+            } else {
+              if (action === 'launch') {
+                createWorkSession.mockImplementationOnce(async () => {
+                  await h.manager.update(routine.id, { botFullAccess: false })
+                  return { sessionId: 'local', branch: null }
+                })
+                const started = await bots.dispatch(dispatch)
+                expect(stopSession).toHaveBeenCalledWith('local')
+                expect(started.status).toBe('cancelled')
+                return
+              }
+              expect((await bots.dispatch(dispatch)).level).toBe('full')
+              if (action === 'failure') {
+                stopSession.mockRejectedValueOnce(new Error('Cannot stop'))
+                cancelSession.mockRejectedValueOnce(new Error('Cannot cancel'))
+                await h.manager.update(routine.id, { botFullAccess: false })
+                expect(cancelSession).toHaveBeenCalledWith('local')
+                expect(addNotice).not.toHaveBeenCalled()
+                return
+              }
+              const paired = await bots.dispatch({
+                ...dispatch,
+                targetHostId: 'remote',
+                projectPath: '/srv/p',
+              })
+              expect(paired.level).toBe('full')
+              if (action === 'reconnect') online = false
+            }
+            if (action === 'restart') {
+              await bots.dispose()
+              await h.manager.shutdown()
+            }
+            if (action === 'delete') await h.manager.delete(routine.id)
+            else if (action === 'sync') {
+              await h.manager.syncUpsertTemplate({
+                ...routine,
+                kind: 'routine',
+                agentId: 'claude-code',
+                projectName: null,
+                prompt: 'A different task',
+              })
+            } else if (action === 'disable') await h.manager.update(routine.id, { enabled: false })
+            else if (action === 'downgrade')
+              await h.manager.update(routine.id, { scope: { level: 'read', web: false } })
+            else await h.manager.update(routine.id, { botFullAccess: false })
+            if (action === 'restart') {
+              bots = createBots()
+              await bots.load()
+              if (directProject) {
+                expect(stopSession).toHaveBeenCalledExactlyOnceWith('s-1')
+                expect(addNotice).toHaveBeenCalledWith('s-1', notice)
+                expect((await bots.workOf(bot.id))[0]?.status).toBe('cancelled')
+                return
+              }
+            }
+            if (directProject) {
+              expect(h.cancelledSessions).toEqual(['s-1'])
+              if (action === 'failure') {
+                expect(h.addNotice).not.toHaveBeenCalled()
+                return
+              }
+              expect(h.addNotice).toHaveBeenCalledWith('s-1', notice)
+              expect(stopSession).not.toHaveBeenCalled()
+              if (action === 'delete') {
+                expect(h.deletedSessions).toEqual(['s-1'])
+                expect((await bots.workOf(bot.id))[0]?.status).toBe('cancelled')
+              }
+            } else {
+              if (action === 'reconnect') {
+                await bots.dispose()
+                bots = createBots()
+                remote.length = 0
+                await bots.load()
+                await vi.waitFor(() =>
+                  expect(remote.some((call) => call.kind === 'stop_session')).toBe(true),
+                )
+                online = true
+                remote.length = 0
+                await bots.onRemoteEvent({
+                  kind: 'host_online',
+                  hostId: 'remote',
+                  hostName: 'Remote',
+                })
+              }
+              expect(stopSession).toHaveBeenCalledExactlyOnceWith('local')
+              expect(addNotice).toHaveBeenCalledWith('local', notice)
+              expect(h.cancelledSessions).toEqual([])
+              await vi.waitFor(() =>
+                expect(remote).toContainEqual({
+                  kind: 'stop_session',
+                  hostId: 'remote',
+                  sessionId: 'remote-work',
+                  routineAccessRevoked: true,
+                }),
+              )
+              expect(
+                (await bots.workOf(bot.id))
+                  .filter((request) => request.parentRequestId)
+                  .map((r) => r.status),
+              ).toEqual(['cancelled', 'cancelled'])
+            }
+            if (action === 'downgrade' || action === 'revocation') {
+              if (directProject) expect(h.runEvents.at(-1)?.status).toBe('cancelled')
+              else h.manager.hooks.turnEnded('s-1', ENDED)
+              if (trigger === 'manual') await h.manager.runNow(routine.id)
+              else h.advance(NOW + 10 * 60_000)
+              await vi.waitFor(() => expect(h.createdRuns).toHaveLength(2))
+              const nextLevel = action === 'downgrade' ? 'read' : 'commands'
+              expect(h.createdRuns[1]?.permissionMode).toBeUndefined()
+              expect(h.createdRuns[1]?.scope.level).toBe(nextLevel)
+              if (!directProject) {
+                await vi.waitFor(() => expect(bots.isFolderWorkSession('s-2')).toBe(true))
+                const next = await bots.dispatch({ ...dispatch, parentSessionId: 's-2' })
+                expect(next.level).toBe(nextLevel)
+              }
+            }
+            return
+          }
           if (directProject) {
             await vi.waitFor(() => expect(h.createdRuns).toHaveLength(1), { timeout: 5000 })
             expect(h.createdRuns[0]?.permissionMode).toBe(
               expected === 'full' ? 'full-access' : undefined,
             )
             expect(h.createdRuns[0]?.routine.trigger).toBe(trigger)
+            if (scenario === 'direct project with lower grant') {
+              await h.manager.update(routine.id, { botFullAccess: false })
+              expect(h.cancelledSessions).toEqual([])
+              expect(stopSession).not.toHaveBeenCalled()
+            }
             if (scenario.startsWith('direct project retry')) {
               const id = h.createdRuns[0]!.bot!.requestId!
               await vi.waitFor(() => expect(h.runEvents.at(-1)?.status).toBe('running'))
@@ -578,6 +758,11 @@ describe('RoutinesManager', () => {
           expect(call?.scope.level).toBe(
             expected === 'full' ? 'commands' : expected === 'write' ? 'edit' : expected,
           )
+          if (scenario === 'lower grant') {
+            await h.manager.update(routine.id, { botFullAccess: false })
+            expect(stopSession).not.toHaveBeenCalled()
+            expect(remote.some((item) => item.kind === 'stop_session')).toBe(false)
+          }
         } finally {
           await h.manager.shutdown()
           await bots.dispose()

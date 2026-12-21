@@ -968,6 +968,24 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
 })
 
 describe('stopRemoteBotSession (#3712)', () => {
+  it('forwards a routine revocation to the computer stopping the work', async () => {
+    const callHost = vi.fn(async () => ({ stoppedTurn: true }))
+    await stopRemoteBotSession({
+      call: {
+        kind: 'stop_session',
+        hostId: 'devbox',
+        sessionId: 'work-1',
+        routineAccessRevoked: true,
+      },
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith('devbox', 'sessions.toolStop', {
+      sessionId: 'work-1',
+      cascade: true,
+      routineAccessRevoked: true,
+    })
+  })
+
   it('stops the work session with every sub-session it started on that computer', async () => {
     const callHost = vi.fn(async () => ({ stoppedTurn: true }))
     const res = await stopRemoteBotSession({

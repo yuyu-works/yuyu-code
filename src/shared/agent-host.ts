@@ -3476,7 +3476,7 @@ export interface HostContract {
   }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
   'sessions.toolStop': {
-    params: { sessionId: string; cascade?: boolean }
+    params: { sessionId: string; cascade?: boolean; routineAccessRevoked?: boolean }
     result: RemoteToolStopResult
   }
   /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */

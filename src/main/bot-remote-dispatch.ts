@@ -670,7 +670,11 @@ export async function stopRemoteBotSession(params: {
 }): Promise<BotRemoteAnswer> {
   const { call, callHost } = params
   try {
-    await callHost(call.hostId, 'sessions.toolStop', { sessionId: call.sessionId, cascade: true })
+    await callHost(call.hostId, 'sessions.toolStop', {
+      sessionId: call.sessionId,
+      cascade: true,
+      ...(call.routineAccessRevoked ? { routineAccessRevoked: true } : {}),
+    })
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
     await callHost(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })

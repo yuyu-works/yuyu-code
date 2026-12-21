@@ -1,4 +1,5 @@
 {
+  "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
