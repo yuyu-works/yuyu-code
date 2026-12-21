@@ -4548,11 +4548,11 @@ export interface HostContract {
 }
 
 export type HostMethod = keyof HostContract
-/** Market RPC callers may include locale alongside their normal parameters, even for empty requests. */
+/** Only attach locale to market calls with parameters. Older hosts reject nonempty void calls. */
 export type HostRequestParams<M extends HostMethod> =
   | HostParams<M>
   | (M extends `market.${string}`
-      ? (HostParams<M> extends void ? object : HostParams<M>) & {
+      ? (HostParams<M> extends void ? never : HostParams<M>) & {
           locale: import('./locale').Locale
         }
       : never)

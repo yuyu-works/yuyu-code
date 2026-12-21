@@ -105,6 +105,9 @@ export interface NoticeTemplates {
   detail?: string
 }
 
+/** An entry update uses null to clear a previous value across JSON and shallow patch merges. */
+export type NoticeTemplateFields = { [K in keyof NoticeTemplates]: NoticeTemplates[K] | null }
+
 export type ProviderFailure = Exclude<
   keyof typeof yuyu.turnFailure,
   'generic' | 'inbox' | 'openSettings'

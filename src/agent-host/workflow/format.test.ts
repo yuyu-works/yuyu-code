@@ -19,7 +19,7 @@ import {
   upgradeWorkflowYamlToV2,
 } from '@shared/workflow-ast'
 import { diffWorkflows } from '@shared/workflow-diff'
-import { parseWorkflow, workflowHash, toolProblems } from './format'
+import { parseWorkflow, problemText, workflowHash, toolProblems } from './format'
 import { sameFlow } from './graph'
 
 const STEPS = `
@@ -260,6 +260,18 @@ steps:
     expect(JSON.parse(JSON.stringify(read.problems))).toContainEqual(
       expect.objectContaining({ code: 'workflowFile.noStep', params: { id: 'nowhere' } }),
     )
+  })
+
+  it('falls back to the workflow message for unknown codes and missing parameters', () => {
+    const problem = { at: 'steps', message: 'Original problem' }
+    expect(problemText({ ...problem, code: 'workflowFile.newer' as never })).toBe(problem.message)
+    expect(problemText({ ...problem, code: 'workflowFile.noStep' })).toBe(problem.message)
+    expect(problemText({ ...problem, code: 'workflowFile.noOutcome', params: { id: 'a' } })).toBe(
+      problem.message,
+    )
+    expect(
+      problemText({ ...problem, code: 'workflowFile.noStep', params: { id: '{{literal}}' } }),
+    ).toBe('no step "{{literal}}"')
   })
 
   it('names where each problem is', () => {

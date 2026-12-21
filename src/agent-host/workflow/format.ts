@@ -3,6 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { isAlias, parseDocument, visit } from 'yaml'
+import en from '@shared/locales/en/host.json'
 import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
@@ -58,7 +59,17 @@ export function fileProblem(
 
 /** A problem's message in the user's language. */
 export function problemText(problem: WorkflowProblem): string {
-  return problem.code ? translate({ key: problem.code, params: problem.params }) : problem.message
+  const { code, params, message } = problem
+  if (typeof code !== 'string' || !code.startsWith('workflowFile.')) return message
+  const name = code.slice('workflowFile.'.length) as keyof typeof en.workflowFile
+  if (!Object.hasOwn(en.workflowFile, name)) return message
+  // Check the catalog before interpolation. A step name can itself contain literal braces.
+  for (const [, key] of en.workflowFile[name].matchAll(/{{\s*([^},\s]+).*?}}/g)) {
+    if (!params || !Object.hasOwn(params, key)) return message
+    const value = params[key]
+    if (typeof value !== 'string' && !Number.isFinite(value)) return message
+  }
+  return translate({ key: code, params })
 }
 
 const ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/

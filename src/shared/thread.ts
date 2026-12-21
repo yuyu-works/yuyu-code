@@ -1,7 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
-import type { MessageTemplate, NoticeTemplates } from './message-templates'
+import type { MessageTemplate, NoticeTemplateFields } from './message-templates'
 import { stripLegacyBotContext } from './bot-prompts'
 import { isAgentId, type AgentId } from './agents'
 import type { PublishThemeCheckSummary } from './market-inspect'
@@ -1295,7 +1295,7 @@ export type ThreadEntry =
   | { kind: 'session_started'; id: string; sessionId: string; after: string | null }
   | { kind: 'session_message'; id: string; senderId: string | null; content: UserContent[] }
   | { kind: 'plan'; id: string; items: PlanItem[] }
-  | (NoticeTemplates & {
+  | (NoticeTemplateFields & {
       kind: 'notice'
       id: string
       severity: 'info' | 'warning' | 'error'

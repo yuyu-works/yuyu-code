@@ -191,6 +191,22 @@ export function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
+/** Hide parameters with hidden or clipped text. Drop templates before legacy content or actions. */
+export function pushVariants(
+  content: PushContent,
+  source: NotificationTemplates & { title?: string | null; body?: string },
+  details: boolean,
+): PushContent[] {
+  if (!details) return [content]
+  const titleTemplate =
+    content.title && content.title === source.title ? source.titleTemplate : undefined
+  const bodyTemplate =
+    content.body && content.body === source.body ? source.bodyTemplate : undefined
+  return titleTemplate || bodyTemplate
+    ? [{ ...content, titleTemplate, bodyTemplate }, content]
+    : [content]
+}
+
 const REFUSALS: readonly string[] = [
   'malformed',
   'unauthorized',
@@ -515,23 +531,15 @@ export class PushSender {
       const sealed = encodeSealed(await sealPush(content, recipientKey, key))
       return sealed.length <= MAX_SEALED ? sealed : null
     }
-    // Keep template parameters behind the same privacy and clipping limits as their text.
-    // Retry without them before dropping any legacy content or actions.
     const sealWithTemplates = async (
       content: PushContent,
       source: NotificationTemplates & { title?: string | null; body?: string },
     ) => {
-      const titleTemplate =
-        details && content.title && content.title === source.title
-          ? source.titleTemplate
-          : undefined
-      const bodyTemplate =
-        details && content.body && content.body === source.body ? source.bodyTemplate : undefined
-      if (titleTemplate || bodyTemplate) {
-        const rich = await seal({ ...content, titleTemplate, bodyTemplate })
-        if (rich) return rich
+      for (const variant of pushVariants(content, source, details)) {
+        const sealed = await seal(variant)
+        if (sealed) return sealed
       }
-      return seal(content)
+      return null
     }
     switch (job.type) {
       case 'alert': {

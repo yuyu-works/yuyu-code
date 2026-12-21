@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
+import type { HostRequestParams } from './agent-host'
 import host from './locales/en/host.json'
 import hosts from './locales/en/hosts.json'
 import main from './locales/en/main.json'
@@ -38,6 +39,14 @@ function compare(key: string, en: unknown, zh: unknown): void {
 }
 
 describe('wire message templates', () => {
+  it('keeps parameterless market calls compatible with older hosts', () => {
+    expectTypeOf<HostRequestParams<'market.account'>>().toEqualTypeOf<void>()
+    expectTypeOf<HostRequestParams<'market.published'>>().toEqualTypeOf<void>()
+    expectTypeOf<{ query: string; locale: 'zh-CN' }>().toExtend<
+      HostRequestParams<'market.search'>
+    >()
+  })
+
   it('has matching English and Chinese text and placeholders for every wire key', () => {
     for (const [key, pair] of Object.entries(extra)) compare(key, pair.en, pair['zh-CN'])
     const catalogs = {

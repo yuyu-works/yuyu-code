@@ -3,6 +3,7 @@
 
 import {
   template,
+  type NoticeTemplateFields,
   type NoticeTemplates,
   type NotificationTemplates,
   type MessageTemplate,
@@ -51,6 +52,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
   ALREADY_ANSWERED,
   DEFAULT_ARCHIVED_LIST_LIMIT,
@@ -35398,12 +35400,12 @@ export class SessionManager {
       nextLastTurn.switchAgentNoticeId = noticeId
     }
     if (reusedErrorNotice) {
-      // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
-      const nextDescription = noticeDetails.description ?? ''
+      // Keep the original retry action even when the new explanation changes.
+      const templates = noticeTemplateFields(noticeDetails)
       if (
-        reusedErrorNotice.titleTemplate?.key !== noticeDetails.titleTemplate?.key ||
         reusedErrorNotice.title !== noticeDetails.title ||
-        (reusedErrorNotice.description ?? '') !== nextDescription
+        (reusedErrorNotice.description ?? '') !== (noticeDetails.description ?? '') ||
+        !isDeepStrictEqual(noticeTemplateFields(reusedErrorNotice), templates)
       ) {
         this.emit(live, [
           {
@@ -35412,10 +35414,8 @@ export class SessionManager {
             changes: {
               severity: 'error',
               ...noticeDetails,
+              ...templates,
               cause: reusedErrorNotice.cause,
-              ...(noticeDetails.description !== undefined
-                ? { description: noticeDetails.description }
-                : {}),
             },
           },
         ])
@@ -35429,6 +35429,7 @@ export class SessionManager {
               changes: {
                 severity: 'error',
                 ...noticeDetails,
+                ...noticeTemplateFields(noticeDetails),
               },
             }
           : {
@@ -49004,6 +49005,17 @@ function isAccountOrModelRefusal(message: string): boolean {
       message,
     )
   )
+}
+
+function noticeTemplateFields(notice: NoticeTemplateFields): Required<NoticeTemplateFields> {
+  return {
+    titleTemplate: notice.titleTemplate ?? null,
+    descriptionTemplate: notice.descriptionTemplate ?? null,
+    failureKind: notice.failureKind ?? null,
+    routeTemplate: notice.routeTemplate ?? null,
+    link: notice.link ?? null,
+    detail: notice.detail ?? null,
+  }
 }
 
 // Something for the user to do rather than a fault, so a warning; the composer offers Retry.

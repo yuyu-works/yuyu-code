@@ -944,7 +944,13 @@ export class RoutinesManager {
     const titleParams = { agent: this.deps.agents.name(agentId) }
     this.deps.events.paused(agentId, t('routines.pausedTitle', titleParams), t(bodyKey, params), {
       titleTemplate: template('routines.pausedTitle', titleParams),
-      bodyTemplate: template(bodyKey, params),
+      // Clients format the window id and reset instant (epoch ms) in their own locale.
+      bodyTemplate: template(bodyKey, {
+        limit: limit.window,
+        label: limit.label,
+        percent: params.percent,
+        ...(limit.resetsAt === null ? {} : { time: limit.resetsAt }),
+      }),
     })
   }
 
