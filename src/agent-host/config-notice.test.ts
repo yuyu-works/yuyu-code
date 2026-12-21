@@ -203,7 +203,7 @@ describe('bounded thread noticeCopy producers', () => {
 
   it('preserves both wire templates and structured exit metadata in exitReason', () => {
     const killed = exitReason({
-      info: { code: null, signal: 'SIGKILL', closed: false },
+      info: { code: null, signal: 'SIGKILL' },
       stderr: 'Fatal error: out of memory',
     })
     expect(killed.descriptionTemplate).toEqual({
@@ -217,7 +217,7 @@ describe('bounded thread noticeCopy producers', () => {
     })
 
     const full = describeExitReason({
-      info: { code: 1, signal: null, closed: false },
+      info: { code: 1, signal: null },
       diskFull: true,
     })
     expect(full.descriptionTemplate?.key).toBe('notice.stopped.diskFullWithDetail')

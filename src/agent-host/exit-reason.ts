@@ -195,7 +195,7 @@ export function exitReason(
   )
 
   const info = detail.info ?? null
-  let line: MessageTemplate | undefined
+  let line
   let exit: ThreadNoticeExitDetail | undefined
   if (info?.signal) {
     line = detailText
