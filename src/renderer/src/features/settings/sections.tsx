@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -1935,8 +1936,10 @@ export function Proxy({ label }: { label: ReactNode }) {
   )
   // Custom shows its fields before any URL is saved; the setting changes once a valid URL is in.
   const [choosing, setChoosing] = useState(false)
+  const [test, setTest] = useState<Exclude<ProxyTestResult, 'cancelled'> | 'testing' | null>(null)
   if (proxy !== prevProxy) {
     setPrevProxy(proxy)
+    if (proxy.mode !== 'custom' || proxy.url !== url) setTest(null)
     if (proxy.mode === 'custom') {
       setUrl(proxy.url)
       setNoProxy(proxy.noProxy)
@@ -1952,20 +1955,29 @@ export function Proxy({ label }: { label: ReactNode }) {
   const inUse = proxy.mode === 'custom'
   const urlInput = useRef<HTMLInputElement>(null)
   const urlId = useId()
-  const [testing, setTesting] = useState(false)
-  const [test, setTest] = useState<{ url: string; result?: ProxyTestResult } | null>(null)
-  if (test && (!custom || test.url !== url)) setTest(null)
+  const request = useRef({ id: 0, pending: false })
+  useLayoutEffect(() => {
+    const current = request.current
+    return () => {
+      current.id++
+      current.pending = false
+    }
+  }, [url, custom, localDesktop])
   const runTest = async () => {
-    if (testing || !canTestProxyUrl(url)) return
+    if (request.current.pending || !canTestProxyUrl(url)) return
+    const id = ++request.current.id
+    request.current.pending = true
     urlInput.current?.focus()
-    const current = { url }
-    setTest(current)
-    setTesting(true)
-    const result = await window.kettu.settings
-      .testProxy(url.trim())
-      .catch(() => 'unreachable' as const)
-    setTest((pending) => (pending === current ? { url, result } : pending))
-    setTesting(false)
+    setTest('testing')
+    let result: ProxyTestResult
+    try {
+      result = await window.kettu.settings.testProxy(url.trim())
+    } catch {
+      result = 'unreachable'
+    }
+    if (request.current.id !== id) return
+    request.current.pending = false
+    setTest(result === 'cancelled' ? null : result)
   }
   const noteId = useId()
 
@@ -2007,6 +2019,7 @@ export function Proxy({ label }: { label: ReactNode }) {
 
   const choose = (mode: 'environment' | 'custom') => {
     if (mode === 'environment') {
+      setTest(null)
       setChoosing(false)
       setUrlIssue(null)
       setApplyToBrowser(false)
@@ -2067,6 +2080,7 @@ export function Proxy({ label }: { label: ReactNode }) {
                 aria-describedby={note ? noteId : undefined}
                 onChange={(e) => {
                   const next = e.target.value
+                  setTest(null)
                   setUrl(next)
                   const nextIssue = checkCustomProxyUrl(next)
                   if (nextIssue === 'socks-credentials') setUrlIssue('socks-credentials')
@@ -2078,7 +2092,7 @@ export function Proxy({ label }: { label: ReactNode }) {
               {localDesktop && (
                 <SetButton
                   className="shrink-0"
-                  loading={testing}
+                  loading={test === 'testing'}
                   disabled={!canTestProxyUrl(url)}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => void runTest()}
@@ -2092,9 +2106,9 @@ export function Proxy({ label }: { label: ReactNode }) {
             <p
               role="status"
               className="k-subnote"
-              data-invalid={(test?.result && test.result !== 'reachable') || undefined}
+              data-invalid={(test && test !== 'testing' && test !== 'reachable') || undefined}
             >
-              {test && t(`advanced.proxy.test.${test.result ?? 'testing'}`)}
+              {test && t(`advanced.proxy.test.${test}`)}
             </p>
           )}
           <label className="k-subrow">

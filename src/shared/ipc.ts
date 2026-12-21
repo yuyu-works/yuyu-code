@@ -407,7 +407,8 @@ export interface PowerState {
   lowPower: boolean
 }
 
-export type ProxyTestResult = 'reachable' | 'auth' | 'unreachable' | 'timeout' | 'invalid'
+export type ProxyTestResult =
+  'reachable' | 'auth' | 'unreachable' | 'timeout' | 'invalid' | 'cancelled'
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {

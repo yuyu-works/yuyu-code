@@ -136,6 +136,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
+  'src/renderer/src/features/settings/proxy.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',

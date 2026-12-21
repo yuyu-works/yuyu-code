@@ -3618,6 +3618,15 @@ describe('remote.preventSleep setting (#3040)', () => {
 })
 
 describe('proxy.applyToBrowser setting (#3546)', () => {
+  it.each(['http://host:0', 'socks5://a,b:1080'])(
+    'keeps a legacy endpoint visible for correction but refuses new saves of %s',
+    (url) => {
+      const proxy = { mode: 'custom', url, noProxy: '' }
+      expect(() => validateSettingsPatch({ proxy })).toThrow(/proxy URL/)
+      expect(parseSettingsFile({ version: 1, proxy }).settings.proxy).toEqual(proxy)
+    },
+  )
+
   it('defaults to off and stays backward-compatible with existing custom proxy files', async () => {
     const fresh = await SettingsStore.load(dir)
     expect(fresh.get().proxy).toEqual({ mode: 'environment' })

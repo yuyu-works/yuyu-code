@@ -944,11 +944,8 @@ export const SOCKS_PROXY_PROTOCOLS = [
 /** 自定义代理地址校验失败原因：`invalid` 表示 URL 格式无效，`socks-credentials` 表示 SOCKS 地址携带了不受支持的用户名或密码。 */
 export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials'
 
-/** A test must name exactly one server, never a Chromium proxy rule list. */
 export function canTestProxyUrl(raw: string): boolean {
-  if (raw.length > 2048 || checkCustomProxyUrl(raw)) return false
-  const url = new URL(raw)
-  return url.port !== '0' && !/[,;=%]/.test(url.hostname)
+  return checkCustomProxyUrl(raw) === null
 }
 
 /**
@@ -956,11 +953,25 @@ export function canTestProxyUrl(raw: string): boolean {
  * - 拦截带用户名或密码的 `socks://` / `socks4://` / `socks4a://` / `socks5://` / `socks5h://` 地址（Electron/Chromium 不支持 SOCKS 账密认证）；
  * - 其余地址须满足合法的 HTTP/HTTPS/SOCKS URL 格式。
  */
-export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
+export function checkCustomProxyUrl(
+  raw: string,
+  options?: { fromDisk?: boolean },
+): CustomProxyUrlIssue | null {
+  const parsed = parseCustomProxyUrl(raw, options)
+  return typeof parsed === 'string' ? parsed : null
+}
+
+/** Saving and testing must name one server, never a Chromium proxy rule list. */
+export function parseCustomProxyUrl(
+  raw: string,
+  { fromDisk = false } = {},
+): URL | CustomProxyUrlIssue {
   const trimmed = raw.trim()
-  if (!trimmed || /\s/.test(trimmed)) return 'invalid'
+  if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return 'invalid'
   const parsed = URL.parse(trimmed)
-  if (!parsed || !parsed.hostname) return 'invalid'
+  if (!parsed?.hostname) return 'invalid'
+  // Keep previously saved endpoints visible for correction instead of switching to system proxy.
+  if (!fromDisk && (parsed.port === '0' || /[,;=%]/.test(parsed.hostname))) return 'invalid'
   if (
     (SOCKS_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol) &&
     (parsed.username !== '' || parsed.password !== '')
@@ -970,7 +981,7 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
   if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol)) {
     return 'invalid'
   }
-  return null
+  return parsed
 }
 
 /** 判断代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */
