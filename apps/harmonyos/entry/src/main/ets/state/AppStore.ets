@@ -602,7 +602,7 @@ import {
 } from './BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
-import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
@@ -1144,6 +1144,7 @@ export class AppStore {
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
   hostEnvironmentByHost: Record<string, HostEnvironmentInfo> = {};
   hostAdminRevision: number = 0;
+  hostConnectionRev: number = 0;
   hostLoadRevision: number = 0;
   hostUpdatesRevision: number = 0;
   hostMemoryRevision: number = 0;
@@ -1211,6 +1212,10 @@ export class AppStore {
   pageLoading: boolean = false;
   private foreground: boolean = true;
   private desktopLocked: boolean = false;
+  private accountConnectionEpoch: number = 0;
+  private readonly hostConnectionGenByHost: Map<string, number> = new Map();
+  private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
+  private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
   private cellularOnly: boolean = false;
   private drafts: Map<string, SessionDraft> = new Map();
   private draftTimers: Map<string, number> = new Map();
@@ -5525,6 +5530,12 @@ export class AppStore {
   private installThread(id: string, thread: SessionThread): void {
     this.threads = withThread(this.threads, id, withSessionChanges(thread, { sessionId: id }));
     if (id === this.activeSessionId) this.syncActiveThread(id);
+    if (thread.computer !== undefined) {
+      const nextComputer = thread.computer;
+      this.sessionComputerListeners.forEach((listener: (sid: string, state: SessionComputerUseState | null) => void): void => {
+        try { listener(id, nextComputer); } catch { /* Listener failure cannot interrupt thread updates. */ }
+      });
+    }
   }
 
   private conversationContextFor(id: string, thread: SessionThread): ConversationBuildContext {
@@ -7096,6 +7107,7 @@ export class AppStore {
     if (this.desktopLocked === locked) return;
     this.desktopLocked = locked;
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
+    if (!locked) this.notifyHostAvailabilityChanged('');
   }
 
   setForeground(foreground: boolean): void {
@@ -7114,6 +7126,7 @@ export class AppStore {
     }
     for (const link of this.connections.values()) link.setForeground(foreground);
     if (returning) {
+      this.notifyHostAvailabilityChanged('');
       for (const id of this.failedListHosts) {
         const client = this.clients.get(id);
         if (client && !this.listRequests.has(id) && this.hostOnline(id)) void this.loadHostList(id, client);
@@ -7134,6 +7147,7 @@ export class AppStore {
       relayRegions.networkChanged();
     }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
+    this.notifyHostAvailabilityChanged('');
     if (this.foreground) void this.refreshDevices();
   }
 
@@ -7141,10 +7155,13 @@ export class AppStore {
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     if (account === this.signedInAccount) return;
     this.signedInAccount = account;
+    this.accountConnectionEpoch++;
+    this.hostConnectionGenByHost.clear();
     this.closePairingSheet();
     this.preferSent.clear();
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
+    this.notifyHostConnectionChanged('');
     void this.refreshDevices();
   }
 
@@ -8415,6 +8432,87 @@ export class AppStore {
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 
+  computerLiveConnection(
+    hostId: string,
+    requestId: string,
+    sessionId: string,
+    onStatus: (status: ComputerLiveStatus) => void,
+    onDisconnect: () => void,
+  ): ComputerLiveConnection | undefined {
+    if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
+    return this.connections.get(hostId)?.computerLiveConnection(hostId, requestId, sessionId, onStatus, onDisconnect);
+  }
+
+  hostWelcomeFeatures(hostId: string): string[] {
+    return this.connections.get(hostId)?.welcomeFeatures ?? [];
+  }
+
+  hostConnectionGeneration(hostId: string): number {
+    return this.accountConnectionEpoch * 1_048_576 + (this.connections.get(hostId)?.connectionGeneration ?? 0);
+  }
+
+  sessionComputerState(fullSessionId: string): SessionComputerUseState | null {
+    const thread = this.threads[fullSessionId];
+    if (thread !== undefined && thread.computer !== undefined) {
+      return thread.computer;
+    }
+    const summary = this.findSession(fullSessionId);
+    if (summary !== undefined && summary.computer !== undefined) {
+      return summary.computer;
+    }
+    return null;
+  }
+
+  async refreshSessionComputer(hostId: string, rawSessionId: string): Promise<SessionComputerUseState | null> {
+    const fullId = `${hostId}/${rawSessionId}`;
+    const client = this.clients.get(hostId);
+    if (client === undefined || rawSessionId.length === 0) {
+      return this.sessionComputerState(fullId);
+    }
+    const update = await client.call(client.wire.snapshotSession(rawSessionId));
+    if (update.thread !== undefined) {
+      return update.thread.computer ?? null;
+    }
+    return this.sessionComputerState(fullId);
+  }
+
+  onSessionComputerChange(listener: (fullSessionId: string, state: SessionComputerUseState | null) => void): () => void {
+    this.sessionComputerListeners.add(listener);
+    return (): void => { this.sessionComputerListeners.delete(listener); };
+  }
+
+  async confirmShowingSession(hostId: string, rawSessionId: string): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || rawSessionId.length === 0 || this.desktopLocked ||
+      !this.foreground || !this.hostOnline(hostId)) {
+      return false;
+    }
+    const gen = this.hostConnectionGeneration(hostId);
+    try {
+      await client.call(client.wire.show([rawSessionId]));
+    } catch {
+      return false;
+    }
+    return this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === gen &&
+      !this.desktopLocked && this.foreground && this.hostOnline(hostId);
+  }
+
+  onHostConnectionChange(listener: (hostId: string) => void): () => void {
+    this.hostConnectionListeners.add(listener);
+    return (): void => { this.hostConnectionListeners.delete(listener); };
+  }
+
+  private notifyHostConnectionChanged(hostId: string): void {
+    this.hostConnectionRev++;
+    this.notifyHostAvailabilityChanged(hostId);
+  }
+
+  private notifyHostAvailabilityChanged(hostId: string): void {
+    this.hostConnectionListeners.forEach((listener: (id: string) => void): void => {
+      try { listener(hostId); } catch { /* Listener failure cannot interrupt host updates. */ }
+    });
+  }
+
   hostOnline(id: string): boolean {
     return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
   }
@@ -9249,6 +9347,7 @@ export class AppStore {
       onDisconnect: (): void => {
         if (this.connections.get(id) !== link) { return; }
         this.connections.delete(id);
+        this.hostConnectionGenByHost.delete(id);
         this.preferSent.delete(id);
         this.clearLegacyBotAvatarHost(id);
         this.closeClient(id);
@@ -9265,10 +9364,12 @@ export class AppStore {
         this.stopHostLoadTimerOnly(id);
         const host = this.savedHosts.get(id);
         if (host) { this.showHost(host, 'unreachable'); }
+        this.notifyHostConnectionChanged(id);
         if (this.activeSessionId?.startsWith(id + '/')) this.readySession = null;
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        this.hostConnectionGenByHost.delete(id);
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
         this.deviceListWatchersByHost.get(id)?.disconnected();
@@ -9280,12 +9381,23 @@ export class AppStore {
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
+        this.notifyHostConnectionChanged(id);
         if (signal === 'unreachable' || signal === 'offline') relayRegions.failed();
         if (this.activeSessionId?.startsWith(id + '/')) this.threadError = null;
         this.scheduleNotificationSync();
       },
       onConnected: (host: PairedHost, resumed: boolean, deviceId: string): void => {
         if (this.connections.get(id) === link) this.connected(host, resumed, deviceId);
+      },
+      onComputerLiveReady: (): void => {
+        if (this.connections.get(id) !== link) return;
+        const nextGen = link.connectionGeneration;
+        if (this.hostConnectionGenByHost.get(id) !== nextGen) {
+          this.hostConnectionGenByHost.set(id, nextGen);
+          this.notifyHostConnectionChanged(id);
+        } else {
+          this.notifyHostAvailabilityChanged(id);
+        }
       },
       onVerificationCode: (code: string): void => {
         if (this.pendingPair === link) {
@@ -9349,6 +9461,11 @@ export class AppStore {
       client.cancelCalls('agents.authenticate');
     }
     this.showHost(host, 'connected');
+    const nextConnGen = this.connections.get(host.id)?.connectionGeneration ?? 0;
+    if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
+      this.hostConnectionGenByHost.set(host.id, nextConnGen);
+      this.notifyHostConnectionChanged(host.id);
+    }
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
     }

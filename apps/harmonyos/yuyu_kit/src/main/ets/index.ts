@@ -137,6 +137,7 @@ export * from './remote-desktop/DataLane';
 export * from './remote-desktop/StreamMux';
 export * from './remote-desktop/P2P';
 export * from './remote-desktop/ClientDataLane';
+export * from './remote-desktop/ComputerLive';
 export * from './remote-desktop/RemoteDesktopBinary';
 export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';

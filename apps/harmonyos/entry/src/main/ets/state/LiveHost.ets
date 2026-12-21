@@ -7,7 +7,7 @@ import {
   LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
-import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
@@ -39,6 +39,7 @@ interface PairingReceipt {
 export interface NativeHostCallbacks extends LiveHostCallbacks {
   onState: (signal: HostSignal, reason?: string) => void;
   onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
+  onComputerLiveReady?: () => void;
 }
 
 function assetQuery(id?: string): asset.AssetMap {
@@ -206,6 +207,9 @@ export class LiveHost {
           attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(encoded));
           void asset.update(assetQuery(host.id), attributes).catch((): void => {});
         },
+        onComputerLiveReady: (): void => {
+          this.callbacks.onComputerLiveReady?.();
+        },
       }, new HarmonyChannelCompression(), peers);
       this.link = link;
       link.setDesktopLocked(this.desktopLocked);
@@ -297,6 +301,10 @@ export class LiveHost {
     return this.link !== null ? this.link.welcomeFeatures : [];
   }
 
+  get connectionGeneration(): number {
+    return this.link !== null ? this.link.connectionGeneration : 0;
+  }
+
   get isOwnRelay(): boolean {
     return this.link?.isOwnRelay === true;
   }
@@ -318,6 +326,16 @@ export class LiveHost {
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
     onDisconnect: () => void): DesktopConnection | undefined {
     return this.link?.desktopConnection(hostId, onEvent, onDisconnect);
+  }
+
+  computerLiveConnection(
+    hostId: string,
+    requestId: string,
+    sessionId: string,
+    onStatus: (status: ComputerLiveStatus) => void,
+    onDisconnect: () => void,
+  ): ComputerLiveConnection | undefined {
+    return this.link?.computerLiveConnection(hostId, requestId, sessionId, onStatus, onDisconnect);
   }
 
   async openPeerData(signal?: CancelSignal, bypassBackoff: boolean = false): Promise<FrameTransport> {
