@@ -817,6 +817,38 @@ describe('updating a plugin', () => {
     await expect(old.plugins.setEnabled(plugin.id, true)).rejects.toThrow()
   })
 
+  it('retires injected keys before a readable script upgrade, rollback or reinstall', async () => {
+    const h = await host()
+    const typed = { key: 'token', title: 'Key', type: 'secret' }
+    h.market.files = platformPackage({ settings: [{ ...typed, access: 'inject', sync: false }] })
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
+    const epoch = () => h.plugins.profileOwners()[0]?.epoch
+    const first = epoch()
+    expect(first).toBeTruthy()
+    expect((parsePluginsFile({ ...h.saved() }) as PluginsFile).plugins[id]?.profileEpoch).toBe(
+      first,
+    )
+    expect(JSON.stringify(await h.plugins.listForSync())).not.toContain(first!)
+    next(h, '1.1.0', platformPackage({ settings: [typed] }))
+    const [pending] = await h.plugins.checkUpdates(id)
+    expect(epoch()).toBe(first)
+    await h.plugins.applyUpdate(id, pending!.held!.updateToken)
+    const second = epoch()
+    expect(second).toBeTruthy()
+    expect(second).not.toBe(first)
+    expect(h.plugins.profilePlatform(id)?.settings[0]).toMatchObject({ access: 'read', sync: true })
+    await h.plugins.rollBack(id)
+    expect(epoch()).not.toBe(first)
+    expect(epoch()).not.toBe(second)
+    await h.plugins.setEnabled(id, false)
+    expect(h.plugins.profileOwners()).toEqual([])
+    await h.plugins.setEnabled(id, true)
+    await h.plugins.uninstall(id)
+    expect(h.plugins.profileOwners()).toEqual([])
+    await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
+    expect(epoch()).not.toBe(second)
+  })
+
   it('compares nested platform declarations even when permissions stay identical', async () => {
     const h = await host()
     h.market.files = platformPackage({

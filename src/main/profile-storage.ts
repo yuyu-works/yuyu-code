@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PLATFORM_LIMITS } from '@shared/plugin-platform'
 import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
@@ -13,11 +14,13 @@ export interface Endpoint extends Omit<ProfileRow, 'secretState'> {
   sealed: string
 }
 
+type Field = { key: string; sealed: string } | { key: string; version: number; fingerprint: string }
+
 interface Data {
   scope: string
   version: string
   rows: Endpoint[]
-  fields: { key: string; sealed: string }[]
+  fields: Field[]
 }
 
 export interface StorageOptions {
@@ -61,12 +64,18 @@ function valid(data: unknown, scope: string, owner: ProfileOwner): data is Data 
   )
     return false
   return (
-    fields.every(
-      (field) =>
-        typeof field.sealed === 'string' &&
-        !!field.sealed &&
-        owner.settings.some((s) => s.access === 'read' && s.key === field.key),
-    ) &&
+    fields.every((field) => {
+      const declaration = owner.settings.find((s) => s.key === field.key && s.access === 'read')
+      if (!declaration) return false
+      if ('sealed' in field)
+        return !declaration.sync && typeof field.sealed === 'string' && !!field.sealed
+      return (
+        declaration.sync &&
+        Number.isSafeInteger(field.version) &&
+        field.version > 0 &&
+        typeof field.fingerprint === 'string'
+      )
+    }) &&
     rows.every((row) => {
       const t = owner.templates.find((t) => t.id === row.template)
       return (
@@ -93,12 +102,14 @@ function valid(data: unknown, scope: string, owner: ProfileOwner): data is Data 
 
 // Only the encrypted index is opened for listing. Individual credentials are separate envelopes.
 export class ProfileStorage {
+  private publish?: () => Promise<void>
   private constructor(
     private readonly options: StorageOptions,
     readonly owner: ProfileOwner,
     private readonly path: string,
     readonly data: Data,
     readonly active: () => boolean,
+    private readonly previous: string | null,
   ) {}
 
   static async load(options: StorageOptions, owner: ProfileOwner, active: () => boolean) {
@@ -125,7 +136,14 @@ export class ProfileStorage {
       data = opened.value
     }
     if (!active()) unavailable()
-    return new ProfileStorage(options, owner, path, data, active)
+    return new ProfileStorage(
+      options,
+      owner,
+      path,
+      data,
+      active,
+      read.kind === 'missing' ? null : JSON.stringify(read.value),
+    )
   }
 
   async commit() {
@@ -134,6 +152,19 @@ export class ProfileStorage {
     const bytes = await this.options.cipher.encrypt(JSON.stringify(this.data))
     if (!this.active()) unavailable()
     await writeFileAtomic(this.path, JSON.stringify(bytes.toString('base64')), 0o600)
+    if (this.publish) {
+      try {
+        if (!this.active()) unavailable()
+        await this.publish()
+      } catch {
+        // Writes are serialized. Restore only this operation's previous encrypted index.
+        if (this.previous === null) await unlink(this.path)
+        else await writeFileAtomic(this.path, this.previous, 0o600)
+        unavailable()
+      } finally {
+        this.publish = undefined
+      }
+    }
   }
 
   async seal(binding: string, value: unknown) {
@@ -175,46 +206,68 @@ export class ProfileStorage {
       .filter((name) => name.startsWith(prefix))
       .sort()
       .at(-1)
-    const version = latest ? Number(latest.slice(prefix.length, prefix.length + 16)) : 0
-    if (!Number.isSafeInteger(version) || version < 0 || version >= Number.MAX_SAFE_INTEGER)
+    if (!latest) return { prefix, version: 0, value: null, fingerprint: null }
+    const suffix = latest.slice(prefix.length)
+    const version = Number(suffix.slice(0, 16))
+    const value = values[latest]
+    if (
+      !/^[0-9]{16}-[0-9a-f-]{36}$/.test(suffix) ||
+      !Number.isSafeInteger(version) ||
+      version <= 0 ||
+      version >= Number.MAX_SAFE_INTEGER ||
+      !validValue(value)
+    )
       unavailable()
-    return { prefix, version, latest, values }
+    return { prefix, version, value, fingerprint: digest(latest, value) }
+  }
+
+  private accepted(record: Extract<Field, { version: number }>) {
+    const incoming = this.synced(record.key)
+    if (
+      !incoming.fingerprint ||
+      incoming.version < record.version ||
+      (incoming.version === record.version && incoming.fingerprint !== record.fingerprint)
+    )
+      return null
+    return incoming
+  }
+
+  hasField(key: string) {
+    const field = this.data.fields.find((f) => f.key === key)
+    return !!field && ('sealed' in field || this.accepted(field) !== null)
   }
 
   async writeField(key: string, value: unknown, consent: boolean) {
     const field = this.owner.settings.find((s) => s.key === key && s.access === 'read')
     if (!field || !validValue(value)) unavailable()
-    let sealed: string
-    if (field.sync) {
-      if (!consent) unavailable()
-      const { prefix, version } = this.synced(key)
-      const name =
-        prefix + String(Math.max(Date.now(), version + 1)).padStart(16, '0') + '-' + randomUUID()
-      sealed = await this.seal(key, name)
-      if (!this.active()) unavailable()
-      await this.options.sync.write(this.owner.pluginId, name, value)
-    } else {
-      sealed = await this.seal(key, value)
-    }
+    const previous = this.data.fields.find((f) => f.key === key)
     this.data.fields = this.data.fields.filter((f) => f.key !== key)
-    this.data.fields.push({ key, sealed })
+    if (!field.sync) {
+      this.data.fields.push({ key, sealed: await this.seal(key, value) })
+      return
+    }
+    if (!consent) unavailable()
+    const synced = this.synced(key)
+    const floor = previous && 'version' in previous ? previous.version : 0
+    const version = Math.max(Date.now(), floor + 1, synced.version + 1)
+    const name = synced.prefix + String(version).padStart(16, '0') + '-' + randomUUID()
+    this.data.fields.push({ key, version, fingerprint: digest(name, value) })
+    // Never publish before the local consent and anti-replay record is durable.
+    this.publish = () => this.options.sync.write(this.owner.pluginId, name, value)
   }
 
   async readField(key: string): Promise<string | null> {
-    const field = this.owner.settings.find((s) => s.key === key && s.access === 'read')
-    if (!field) unavailable()
+    if (!this.owner.settings.some((s) => s.key === key && s.access === 'read')) unavailable()
     const record = this.data.fields.find((f) => f.key === key)
     if (!record) return null
-    const saved = await this.open(key, record.sealed)
-    if (!field.sync) return saved
-    const { latest, values, prefix } = this.synced(key)
-    if (!latest || !saved.startsWith(prefix) || latest < saved) return null
-    const value = values[latest]
-    if (!validValue(value)) unavailable()
-    if (latest !== saved) {
-      record.sealed = await this.seal(key, latest)
+    if ('sealed' in record) return this.open(key, record.sealed)
+    const incoming = this.accepted(record)
+    if (!incoming?.fingerprint) return null
+    if (incoming.version > record.version) {
+      record.version = incoming.version
+      record.fingerprint = incoming.fingerprint
       await this.commit()
     }
-    return value
+    return incoming.value
   }
 }

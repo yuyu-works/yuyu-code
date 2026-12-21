@@ -136,6 +136,38 @@ function watch(contents: FakeContents, onRestored?: () => void): void {
   })
 }
 
+it('checks local focus before and after waiting to save a protected profile', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  let focused = false
+  const window = { webContents: contents, isDestroyed: () => false, isFocused: () => focused }
+  windows.set(contents, window)
+  const writes: string[] = []
+  registerIpcHandlers({
+    pluginProfiles: {
+      save: async (id: string, _version: string, _change: unknown, active: () => boolean) => {
+        await Promise.resolve()
+        if (!active()) throw new Error('Inactive')
+        writes.push(id)
+      },
+    },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const submit = () =>
+    ipcHandlers.get('plugin-profiles:save')!(eventFrom(contents), 'p0123456789ab', 'version', {
+      action: 'secret',
+    })
+  const fromBackground = submit()
+  focused = true
+  await expect(fromBackground).rejects.toThrow()
+  const lostFocus = submit()
+  focused = false
+  await expect(lostFocus).rejects.toThrow()
+  expect(writes).toEqual([])
+  focused = true
+  await submit()
+  expect(writes).toEqual(['p0123456789ab'])
+})
+
 describe('desktop daemon pair retry', () => {
   function setup(accept = true) {
     const contents = new FakeContents()

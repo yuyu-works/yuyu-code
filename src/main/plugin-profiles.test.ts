@@ -98,6 +98,68 @@ async function setup() {
 }
 
 describe('profile boundaries', () => {
+  it('does not accept a form opened before reactivation, including the first save', async () => {
+    const { store, read } = await setup()
+    const stale = await read()
+    store.activate([])
+    store.activate([owner])
+    await expect(store.save(pluginId, stale.version, add)).rejects.toThrow()
+  })
+
+  it('preserves the last accepted value if the credential store refuses a replacement', async () => {
+    const { store, save, use, sync } = await setup()
+    store.activate([
+      { ...owner, templates: [], settings: [{ ...secret, access: 'read', sync: true }] },
+    ])
+    const change = { action: 'secret', key: 'token', value: 'first', consent: true }
+    await save(change)
+    sync.write.mockRejectedValueOnce(new Error(value))
+    await expect(save({ ...change, value: 'second' })).rejects.toThrow(/^Profiles unavailable$/)
+    expect(await use('token')).toBe('first')
+  })
+
+  it('requires an actual increase of the accepted sync version and pins its value', async () => {
+    const { store, save, use, synced, read } = await setup()
+    store.activate([
+      { ...owner, templates: [], settings: [{ ...secret, access: 'read', sync: true }] },
+    ])
+    await save({ action: 'secret', key: 'token', value: 'opt-in', consent: true })
+    const [name] = Object.keys(synced)
+    expect(await use('token')).toBe('opt-in')
+    synced[name!] = 'replaced'
+    expect(await use('token')).toBeNull()
+    delete synced[name!]
+    synced[name!.slice(0, -36) + 'f'.repeat(36)] = 'same-version'
+    expect(await use('token')).toBeNull()
+    expect((await read()).settings[0]?.secretState).toBe('missing')
+  })
+
+  it('never publishes a fresh syncable value if preparing the local index fails', async () => {
+    const { store, save, cipher, sync } = await setup()
+    store.activate([
+      { ...owner, templates: [], settings: [{ ...secret, access: 'read', sync: true }] },
+    ])
+    const encrypt = cipher.encrypt
+    cipher.encrypt = async (text) => {
+      if (text.startsWith('{')) throw new Error(value)
+      return encrypt(text)
+    }
+    await expect(save({ action: 'secret', key: 'token', value, consent: true })).rejects.toThrow(
+      /^Profiles unavailable$/,
+    )
+    expect(sync.write).not.toHaveBeenCalled()
+  })
+
+  it('stops a previously approved dispatch after the secret is replaced on the same endpoint', async () => {
+    const { store, save } = await setup()
+    const { id } = (await save()).rows[0]!
+    const job = await store.approve(pluginId, id, 1, 'draw', destination)
+    await save({ ...add, action: 'edit', id, value: 'fresh' })
+    const send = vi.fn()
+    await expect(job(send)).rejects.toThrow()
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('keeps inject values sealed outside the script, manager and sync payloads until one approved dispatch', async () => {
     const { save, read, opened, store, sync, file, use } = await setup()
     const view = await save()

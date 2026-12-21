@@ -1382,19 +1382,18 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
-  const profileOwner =
-    ({ event, window, deferred }: Caller) =>
-    () => {
-      return (
-        !deferred &&
-        !!window &&
-        !window.isDestroyed() &&
-        window.isFocused() &&
-        !hasPendingFrame(event.sender) &&
-        isTrusted(event) &&
-        canReloadWindow(event)
-      )
-    }
+  const profileOwner = ({ event, window, deferred }: Caller) => {
+    const active = () =>
+      !deferred &&
+      !!window &&
+      !window.isDestroyed() &&
+      window.isFocused() &&
+      !hasPendingFrame(event.sender) &&
+      isTrusted(event) &&
+      canReloadWindow(event)
+    if (!active()) throw new Error('Profiles unavailable')
+    return active
+  }
   handle('plugin-profiles:read', 1, (caller, id) => {
     if (typeof id !== 'string') throw new Error('Invalid plugin')
     return pluginProfiles.read(id, profileOwner(caller))

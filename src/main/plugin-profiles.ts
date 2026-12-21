@@ -42,11 +42,7 @@ function view(owner: ProfileOwner, storage?: ProfileStorage): ProfileView {
       .filter((s) => s.access === 'read')
       .map((s) => ({
         ...s,
-        secretState: !storage
-          ? 'locked'
-          : storage.data.fields.some((f) => f.key === s.key)
-            ? 'set'
-            : 'missing',
+        secretState: !storage ? 'locked' : storage.hasField(s.key) ? 'set' : 'missing',
       })),
   }
 }
@@ -157,6 +153,7 @@ async function edit(storage: ProfileStorage, change: ProfileChange) {
 // declarations, public rows and explicitly readable settings, never an endpoint credential.
 export class PluginProfiles {
   private owners = new Map<string, ProfileOwner>()
+  private readonly declarations = new WeakMap<ProfileOwner, string>()
   private tail = Promise.resolve()
   constructor(
     private readonly options: StorageOptions & { prompt(event: ProfilePrompt): boolean },
@@ -166,7 +163,15 @@ export class PluginProfiles {
     const next = new Map<string, ProfileOwner>()
     for (const item of owners) {
       const held = this.owners.get(item.pluginId)
-      next.set(item.pluginId, held && digest(held) === digest(item) ? held : structuredClone(item))
+      const signature = digest(item)
+      if (held && this.declarations.get(held) === signature) {
+        next.set(item.pluginId, held)
+      } else {
+        // A stale editor cannot submit against a later activation of the same package.
+        const current = { ...structuredClone(item), revision: randomUUID() }
+        this.declarations.set(current, signature)
+        next.set(item.pluginId, current)
+      }
     }
     this.owners = next
   }
