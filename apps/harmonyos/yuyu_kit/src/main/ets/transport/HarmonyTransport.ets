@@ -519,6 +519,11 @@ class RdRelayClosed extends Error {
   }
 }
 
+interface RdGrantMessage {
+  type: string;
+  token: string;
+}
+
 interface RdSession {
   grant: RdGrant;
   options: RdDialOptions;
@@ -665,11 +670,11 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
   }
 
   private async writeGrant(session: RdSession, type: string, grant: RdGrant): Promise<void> {
-    const message: Record<string, string> = { type, token: grant.token };
+    const message: RdGrantMessage = { type, token: grant.token };
     const body = utf8Encode(JSON.stringify(message));
     await writeFrame(this.stream, WS_TEXT, body, (): void => {
       checkRdAccess(session, grant);
-      if (message['token'] !== grant.token || session.grant.expiresAtMs <= Date.now() || !validRdGrant(grant, Date.now()) ||
+      if (message.token !== grant.token || session.grant.expiresAtMs <= Date.now() || !validRdGrant(grant, Date.now()) ||
           !sameRdRoute(session.grant, grant)) throw new Error('Invalid desktop relay grant');
     });
   }
