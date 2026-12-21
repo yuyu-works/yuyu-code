@@ -8,6 +8,7 @@ import type {
   DecisionEntry,
   EditFromFacts,
   GitPanelStatus,
+  HostSignal,
   HostSummary,
   MediaItem,
   OpenRequest,
@@ -66,6 +67,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
+import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { ComposerBar } from '../components/ComposerBar';
 import { ContextSheet } from '../components/ContextSheet';
 import { DecisionCompareSheet } from '../components/DecisionCards';
@@ -111,6 +113,7 @@ import { WorkLine } from '../components/WorkLine';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
 
@@ -129,7 +132,8 @@ type ActiveSheetKind =
   | 'outline'
   | 'branches'
   | 'export'
-  | 'delegate';
+  | 'delegate'
+  | 'codexSignIn';
 
 @Component
 export struct SessionDetailPage {
@@ -345,6 +349,9 @@ export struct SessionDetailPage {
       }
     }
     if (nextHost.length > 0) {
+      if (this.store.hostRichAgents(nextHost).length === 0 && this.store.isHostConnected(nextHost)) {
+        void this.store.refreshHostAgents(nextHost);
+      }
       const artPromise = this.store.refreshArtifacts?.(nextHost);
       if (artPromise !== undefined) {
         void artPromise.then((): void => {
@@ -1184,6 +1191,22 @@ export struct SessionDetailPage {
     return this.store.isOfficialDisabled(hId, aId);
   }
 
+  private resolvedHostSignal(): HostSignal {
+    return this.store.hostSignal(this.store.hostById(this.resolvedHostId()));
+  }
+
+  private canUseCodexDeviceSignIn(): boolean {
+    const _rev = this.store.hostAdminRevision;
+    const _provRev = this.store.providersRevision;
+    void _rev;
+    void _provRev;
+    const hId = this.resolvedHostId();
+    const aId = this.resolvedAgentId();
+    if (hId.length === 0 || aId.length === 0) return false;
+    const status = this.store.hostRichAgent(hId, aId);
+    return this.store.offersCodexDeviceSignInFor(hId, status);
+  }
+
   private sessionHasTurns(): boolean {
     if (this.store.activeThread.older !== undefined) return true;
     const entries = this.store.activeThread.entries;
@@ -1879,9 +1902,22 @@ export struct SessionDetailPage {
               .fontSize(scaledFont(16, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
             Text(sessionStrings(this.strings.language).signInHistory)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-            Text(sessionStrings(this.strings.language).signInOnHost.replace('{host}', this.store.activeSummary.hostName)
-              .replace('{agent}', this.store.activeSummary.agentName))
-              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            if (this.canUseCodexDeviceSignIn()) {
+              Button(codexSignInText(this.strings.language).buttonLabel)
+                .height(38)
+                .padding({ left: 16, right: 16 })
+                .borderRadius(12)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(600)
+                .fontColor(this.store.isHostConnected(this.resolvedHostId()) ? '#FFFFFF' : this.palette.ink3)
+                .backgroundColor(this.store.isHostConnected(this.resolvedHostId()) ? this.palette.control : this.palette.subtle)
+                .enabled(this.store.isHostConnected(this.resolvedHostId()))
+                .onClick((): void => { this.openSheet('codexSignIn'); });
+            } else {
+              Text(sessionStrings(this.strings.language).signInOnHost.replace('{host}', this.store.activeSummary.hostName)
+                .replace('{agent}', this.store.activeSummary.agentName))
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            }
           }.width('100%').alignItems(HorizontalAlign.Start)
             .padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset })
             .backgroundColor(this.palette.card);
@@ -2554,6 +2590,27 @@ export struct SessionDetailPage {
           this.onOpenSession(newFullId);
         },
         onDismiss: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
+    } else if (this.activeSheetKind === 'codexSignIn') {
+      CodexDeviceSignInSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        hostName: this.resolvedHostName(),
+        agentId: this.resolvedAgentId(),
+        agentName: this.resolvedAgentName(),
+        signal: this.resolvedHostSignal(),
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onSignedIn: (): void => {
+          const hId = this.resolvedHostId();
+          if (hId.length > 0) void this.store.refreshHostAgents(hId);
+          void this.store.retrySession(this.sessionId);
+        },
+        onClose: (): void => {
           this.sheetOpen = false;
           this.activeSheetKind = 'none';
         },

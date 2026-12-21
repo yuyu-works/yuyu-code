@@ -32,14 +32,18 @@ import {
   AgentCapabilities,
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
+  AgentSignInLinkEvent,
   ArtifactSummary,
   AutoCompactSettings,
   BoundModelProvider,
   boundProvidersFor,
   classifyProviderSwitch,
+  CodexDeviceSignInTransport,
+  CodexSignInTransportError,
   defaultProviderViewFor,
   HostModelProvider,
   isOfficialDisabledFor,
+  offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   SessionProviderView,
   appendLiveLoad,
@@ -646,6 +650,7 @@ import { i18n } from '@kit.LocalizationKit';
 
 export type HostEventListener = (hostId: string, event: HostWireEvent) => void;
 export type HostEventUnsubscribe = () => void;
+type AgentSignInLinkListener = (hostId: string, event: AgentSignInLinkEvent) => void;
 
 export interface AppTurnCompletedEvent {
   hostId: string;
@@ -926,12 +931,23 @@ export class AppStore {
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
   private gitPanelWatches: Map<string, number> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
+  private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
 
   onHostEvent(listener: HostEventListener): HostEventUnsubscribe {
     this.hostEventListeners.add(listener);
     return (): void => {
       this.hostEventListeners.delete(listener);
+    };
+  }
+
+  subscribeAgentSignInLink(hostId: string, listener: (event: AgentSignInLinkEvent) => void): () => void {
+    const wrapped: AgentSignInLinkListener = (eventHostId: string, event: AgentSignInLinkEvent): void => {
+      if (eventHostId === hostId) listener(event);
+    };
+    this.agentSignInLinkListeners.add(wrapped);
+    return (): void => {
+      this.agentSignInLinkListeners.delete(wrapped);
     };
   }
 
@@ -7007,6 +7023,16 @@ export class AppStore {
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, update.agentInboxEvent);
       this.agentInboxRevision++;
     }
+    if (update.agentSignInLink !== undefined) {
+      const linkEvent = update.agentSignInLink;
+      this.agentSignInLinkListeners.forEach((listener: AgentSignInLinkListener): void => {
+        try {
+          listener(hostId, linkEvent);
+        } catch {
+          // Keep dispatching to remaining listeners.
+        }
+      });
+    }
     if (update.hostEvent !== undefined) {
       const ev = update.hostEvent;
       if (ev.type === 'devices.restarted') {
@@ -8731,6 +8757,9 @@ export class AppStore {
       this.hostDeviceIds.set(host.id, deviceId);
     }
     client.wire.identify(host.name, deviceId, resumed);
+    if (!resumed) {
+      client.cancelCalls('agents.authenticate');
+    }
     this.showHost(host, 'connected');
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
@@ -9409,6 +9438,33 @@ export class AppStore {
 
   hostRichAgents(hostId: string): RichAgentStatus[] {
     return this.hostRichAgentsByHost[hostId] ?? [];
+  }
+
+  hostRichAgent(hostId: string, agentId: string): RichAgentStatus | undefined {
+    const list = this.hostRichAgentsByHost[hostId] ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === agentId) return list[i];
+    }
+    return undefined;
+  }
+
+  offersCodexDeviceSignInFor(hostId: string, agent: RichAgentStatus | undefined): boolean {
+    if (agent === undefined) return false;
+    return offersCodexDeviceSignIn(agent, this.isOfficialDisabled(hostId, agent.id));
+  }
+
+  createCodexDeviceSignInTransport(hostId: string): CodexDeviceSignInTransport {
+    return {
+      authenticate: async (agentId: string, methodId: string, signInId: string): Promise<void> => {
+        await this.authenticateHostAgent(hostId, agentId, methodId, signInId);
+      },
+      cancelSignIn: async (agentId: string, signInId: string): Promise<void> => {
+        await this.cancelHostAgentSignIn(hostId, agentId, signInId);
+      },
+      subscribeSignInLink: (listener: (event: AgentSignInLinkEvent) => void): (() => void) => {
+        return this.subscribeAgentSignInLink(hostId, listener);
+      },
+    };
   }
 
   hostPlugins(hostId: string): InstalledYuyuPlugin[] {
@@ -10188,6 +10244,24 @@ export class AppStore {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.unskipAgentUpdate(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
+  }
+
+  async authenticateHostAgent(hostId: string, agentId: string, methodId: string, signInId: string): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    try {
+      await client.call(client.wire.authenticateAgent(agentId, methodId, signInId));
+    } catch (err) {
+      if (err instanceof HostCallError) {
+        throw new CodexSignInTransportError(err.code, err.message);
+      }
+      throw err instanceof Error ? err : new Error('Sign-in failed');
+    }
+  }
+
+  async cancelHostAgentSignIn(hostId: string, agentId: string, signInId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    await client.call(client.wire.cancelAgentSignIn(agentId, signInId));
   }
 
   async logoutHostAgent(hostId: string, agentId: string): Promise<void> {

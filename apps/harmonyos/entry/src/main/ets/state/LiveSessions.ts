@@ -1,6 +1,6 @@
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
-  AgentQuestion, ArtifactCommentThread, ArtifactSummary, AttachmentRecord, AutoCompactSettings,
+  AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord, AutoCompactSettings,
   BackgroundTask, BackgroundTaskStatus,
   BotAvatarCrop, BotChangeDecision, BotChanges, BotChannelBindingPatch, BotChannelConfigPatch, BotChannelTestResult,
   BotChannelView, BotChatStart, BotCheckFolderResult, BotCopiedSessionResult, BotDeliveryAction, BotDispatchParams,
@@ -612,6 +612,7 @@ export interface LiveSessionUpdate {
   idleRelease?: IdleReleaseState;
   richAgents?: RichAgentStatus[];
   richAgentChanged?: RichAgentStatus;
+  agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
   harnessUninstallPlan?: HarnessUninstallPlan;
   lightAgents?: LightAgentChoice[];
@@ -3900,6 +3901,21 @@ export class LiveSessions {
     return this.request('agents.unskipUpdate', { agentId: identifier(agentId) });
   }
 
+  authenticateAgent(agentId: string, methodId: string, signInId?: string): LiveSessionRequest {
+    const params: WireObject = {
+      agentId: identifier(agentId),
+      methodId: identifier(methodId),
+    };
+    if (signInId !== undefined && signInId.length > 0) params.signInId = signInId;
+    return this.request('agents.authenticate', params);
+  }
+
+  cancelAgentSignIn(agentId: string, signInId?: string): LiveSessionRequest {
+    const params: WireObject = { agentId: identifier(agentId) };
+    if (signInId !== undefined && signInId.length > 0) params.signInId = signInId;
+    return this.request('agents.cancelSignIn', params);
+  }
+
   logoutAgent(agentId: string): LiveSessionRequest {
     return this.request('agents.logout', { agentId: identifier(agentId) });
   }
@@ -4173,6 +4189,14 @@ export class LiveSessions {
       if (event.type === 'agent.status') {
         const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
         return rich !== undefined ? { richAgentChanged: rich } : {};
+      }
+      if (event.type === 'agents.signInLink') {
+        const agentId = text(event.agentId);
+        const url = text(event.url);
+        if (agentId.length === 0 || url.length === 0) return {};
+        const signInId = typeof event.signInId === 'string' && event.signInId.length > 0 ? event.signInId : undefined;
+        const deviceCode = typeof event.deviceCode === 'string' && event.deviceCode.length > 0 ? event.deviceCode : undefined;
+        return { agentSignInLink: { agentId, url, signInId, deviceCode } };
       }
       if (event.type === 'environment.changed') {
         return { hostEnvironment: parseHostEnvironment(event.environment ?? event) };
