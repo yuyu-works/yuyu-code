@@ -253,7 +253,12 @@ export interface HostsOptions {
   installMcp?(entries: McpInstallEntry[]): Promise<string | null>
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
-  pluginSecret?(pluginId: unknown, key: unknown, value: unknown): Promise<string | null>
+  pluginSecret?(
+    pluginId: unknown,
+    key: unknown,
+    value: unknown,
+    source: 'user' | 'cleanup',
+  ): Promise<string | null>
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
   botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
@@ -2721,7 +2726,12 @@ export class Hosts {
           const run = this.options.pluginSecret
           void (
             run
-              ? run(message.pluginId, message.key, message.value)
+              ? run(
+                  message.pluginId,
+                  message.key,
+                  message.value,
+                  message.source === 'user' ? 'user' : 'cleanup',
+                )
               : Promise.resolve('The daemon keeps no secrets for plugins.')
           ).then((error) => this.agent.post({ type: 'plugin-secret-result', callId, error }))
         }

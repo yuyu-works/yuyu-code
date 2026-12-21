@@ -4349,10 +4349,10 @@ export class AgentHost {
           }
           return out
         },
-        clear: async (pluginId, fields) => {
+        clear: async (pluginId, fields, source) => {
           for (const field of fields) {
             if (field.type !== 'secret' || !this.pluginSecrets[pluginId]?.[field.key]) continue
-            await this.askPluginSecret(pluginId, field.key, null)
+            await this.askPluginSecret(pluginId, field.key, null, source)
           }
         },
       },
@@ -7789,7 +7789,7 @@ export class AgentHost {
     const before = this.pluginSecrets[pluginId]?.[key] ?? null
     this.pendingPluginSecrets.set(pluginId, (this.pendingPluginSecrets.get(pluginId) ?? 0) + 1)
     try {
-      await this.askPluginSecret(pluginId, key, value)
+      await this.askPluginSecret(pluginId, key, value, 'user')
     } finally {
       const left = (this.pendingPluginSecrets.get(pluginId) ?? 1) - 1
       if (left <= 0) this.pendingPluginSecrets.delete(pluginId)
@@ -7859,7 +7859,7 @@ export class AgentHost {
         ),
       )
     if (this.pluginSecrets[pluginId] === undefined) return
-    this.askPluginSecret(pluginId, null, null).catch((error: unknown) =>
+    this.askPluginSecret(pluginId, null, null, 'cleanup').catch((error: unknown) =>
       writeLog(
         'warn',
         'plugins',
@@ -7872,11 +7872,12 @@ export class AgentHost {
     pluginId: string,
     key: string | null,
     value: string | null,
+    source: 'user' | 'cleanup',
   ): Promise<void> {
     const callId = this.nextPluginSecretCall++
     const error = await new Promise<string | null>((resolve) => {
       this.pluginSecretCalls.set(callId, resolve)
-      this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value })
+      this.options.send({ type: 'host:plugin-secret', callId, pluginId, key, value, source })
     })
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
   }

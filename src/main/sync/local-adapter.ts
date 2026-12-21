@@ -136,7 +136,8 @@ export interface DesktopLocalSyncAdapterDeps {
         | 'serversReturned'
         | 'pluginSecretsForSync'
         | 'capturePluginVersions'
-        | 'hasCommittedPluginClear'
+        | 'pluginClearState'
+        | 'pluginConflictPreview'
       >
     >
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
@@ -603,8 +604,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return this.deps.marketKeys?.capturePluginVersions?.() ?? null
   }
 
-  hasCommittedPluginClear(id: string): boolean {
-    return this.deps.marketKeys?.hasCommittedPluginClear?.(id) ?? false
+  pluginClearState(id: string) {
+    return this.deps.marketKeys?.pluginClearState?.(id)
+  }
+
+  pluginConflictPreview(id: string) {
+    return this.deps.marketKeys?.pluginConflictPreview?.(id)
   }
 
   providerKeyForMasking(id: string): string | undefined {

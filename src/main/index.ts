@@ -1524,8 +1524,8 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
-    pluginSecret: (pluginId, key, value) =>
-      marketKeys.setPluginSecret(pluginId, key, value).then(
+    pluginSecret: (pluginId, key, value, source) =>
+      marketKeys.setPluginSecret(pluginId, key, value, undefined, source).then(
         () => null,
         (error: unknown) => (error as Error).message,
       ),

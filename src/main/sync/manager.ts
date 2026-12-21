@@ -45,7 +45,12 @@ import {
   providerChoiceOf,
   type ModelsHere,
 } from '@shared/yuyu/provider-choices'
-import { resolveProfileFields, type MarketKeyValues, type PluginVersionCheck } from '../market-keys'
+import {
+  resolveProfileFields,
+  type MarketKeys,
+  type MarketKeyValues,
+  type PluginVersionCheck,
+} from '../market-keys'
 import { readJsonFile } from '../json-file'
 import { t } from '../i18n'
 import {
@@ -216,7 +221,8 @@ export interface SyncRestoreContext {
  */
 export interface LocalSyncAdapter {
   capturePluginVersions?(): PluginVersionCheck | null
-  hasCommittedPluginClear?(id: string): boolean
+  pluginClearState?: MarketKeys['pluginClearState']
+  pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
   /** An unchanged key is absent from sync state after a restart. */
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
@@ -564,6 +570,8 @@ function exportedItem(
 function isFields(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
+
+type PluginChoiceCheck = (pluginId: string, remoteChecksum: string) => boolean
 
 function pluginValues(item: unknown, pluginId: string) {
   if (
@@ -1751,7 +1759,7 @@ export class ConfigSyncManager {
     conflictId: string,
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
-    pluginChoiceCurrent?: PluginVersionCheck | null,
+    pluginChoiceCurrent?: PluginChoiceCheck | null,
   ): Promise<SyncConflictCopy> {
     return this.runSerialized(
       this.conflictResolution(conflictId, strategy, customValue, pluginChoiceCurrent),
@@ -1763,7 +1771,8 @@ export class ConfigSyncManager {
     conflictId: string,
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
-    pluginChoiceCurrent = this.options.adapter.capturePluginVersions?.(),
+    pluginChoiceCurrent:
+      PluginChoiceCheck | null | undefined = this.options.adapter.capturePluginVersions?.(),
   ): () => Promise<SyncConflictCopy> {
     return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
@@ -1879,8 +1888,10 @@ export class ConfigSyncManager {
         let pluginBase: string | undefined
         if (conflict.domain === 'secrets' && conflict.itemId.startsWith('plugin-secret:')) {
           const pluginId = conflict.itemId.slice('plugin-secret:'.length)
-          if (!pluginChoiceCurrent?.(pluginId)) throw new Error(t('marketKeys.pluginConflict'))
-          batch.pluginChoiceCurrent = pluginChoiceCurrent
+          const matches = (id: string) =>
+            pluginChoiceCurrent?.(id, conflict.remoteChecksum) === true
+          if (!matches(pluginId)) throw new Error(t('marketKeys.pluginChoiceChanged'))
+          batch.pluginChoiceCurrent = matches
           const values = current === undefined ? {} : pluginValues(current, pluginId)
           batch.expectedPluginSecrets = { [pluginId]: values }
           if (choice === 'local' && current === undefined) {
@@ -3841,6 +3852,21 @@ export class ConfigSyncManager {
       // A local save can still enter the vault queue ahead of a pull or retry.
       if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
         const pluginId = itemId.slice('plugin-secret:'.length)
+        const clear = this.options.adapter.pluginClearState?.(pluginId)
+        if (clear === 'writing') {
+          this.postpone(round, incoming, key, entry)
+          return false
+        }
+        // A clear can finish between the initial snapshot and this second read.
+        if (
+          clear &&
+          current === undefined &&
+          !entry.record.deleted &&
+          incoming.touched.get(key)?.record.deleted === false
+        ) {
+          this.keepConcurrentChange(round, entry, undefined)
+          return false
+        }
         const expected = (incoming.batch.expectedPluginSecrets ??= {})
         expected[pluginId] = current === undefined ? {} : pluginValues(current, pluginId)
       }
@@ -4407,7 +4433,7 @@ export class ConfigSyncManager {
   private canUploadDeletion(domain: ConfigSyncDomain, itemId: string): boolean {
     if (domain !== 'secrets' || !itemId.startsWith('plugin-secret:')) return true
     return (
-      this.options.adapter.hasCommittedPluginClear?.(itemId.slice('plugin-secret:'.length)) === true
+      this.options.adapter.pluginClearState?.(itemId.slice('plugin-secret:'.length)) === 'cleared'
     )
   }
 

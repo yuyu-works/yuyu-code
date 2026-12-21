@@ -52,6 +52,7 @@ import type {
   RemoteSyncPeerNotificationWire,
 } from '@shared/host-control'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
+import { t } from '../i18n'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import {
@@ -435,6 +436,15 @@ function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain
     out.push('optional')
   }
   return out
+}
+
+// The opaque local version keeps the remote checksum private. A change on either side
+// makes an earlier choice unusable, even if the masked text is identical.
+function pluginChoiceId(id: string, version: string, remoteChecksum: string): string {
+  const tag = createHash('sha256')
+    .update(JSON.stringify([id, version, remoteChecksum]))
+    .digest('hex')
+  return `${id}.${tag}`
 }
 
 function conflictTitleOf(conflict: SyncConflictCopy): string {
@@ -1377,10 +1387,25 @@ export class ConfigSyncService {
   /** 解决一条文本并发冲突（保留本机 / 采用远端 / 两份都保留）。 */
   async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
     // Pin the choice before account lookup or the manager queue can yield to a save.
-    const pluginChoiceCurrent = this.deps.adapter.capturePluginVersions?.() ?? null
+    const { adapter } = this.deps
+    const current = adapter.capturePluginVersions?.()
+    const id = input.id.replace(/\.[a-f0-9]{64}$/, '')
+    const matches = (pluginId: string, remoteChecksum: string) => {
+      const preview = adapter.pluginConflictPreview?.(pluginId)
+      return (
+        !!preview &&
+        !!current?.(pluginId) &&
+        input.id === pluginChoiceId(id, preview.version, remoteChecksum)
+      )
+    }
     const acct = await this.current()
     const manager = await this.requireManager(acct)
-    await manager.resolveConflict(input.id, input.strategy, undefined, pluginChoiceCurrent)
+    try {
+      await manager.resolveConflict(id, input.strategy, undefined, matches)
+    } catch (error) {
+      if (id !== input.id) await this.emitChanged(acct)
+      throw error
+    }
     this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
     return this.emitChanged(acct)
   }
@@ -2220,14 +2245,26 @@ export class ConfigSyncService {
           halves?.key?.localValue,
           halves?.key?.remoteValue,
         )
+      // Bind both buttons to the credentials displayed, without exposing a key or checksum.
+      const pluginId =
+        c.domain === 'secrets' && c.itemId.startsWith('plugin-secret:')
+          ? c.itemId.slice('plugin-secret:'.length)
+          : undefined
+      const plugin = pluginId ? this.deps.adapter.pluginConflictPreview?.(pluginId) : undefined
       const preview = (side: 'localValue' | 'remoteValue'): string => {
+        if (pluginId && side === 'localValue') {
+          if (plugin?.deleted) return ''
+          return plugin?.values
+            ? conflictPreview('secrets', { kind: 'plugin_secret', pluginId, values: plugin.values })
+            : t('marketKeys.pluginUnavailable')
+        }
         const provider = halves?.provider ? halves.provider[side] : known
         return maskName && provider
           ? providerPreview(provider, halves?.key?.[side], maskName)
           : conflictPreview(c.domain, c[side])
       }
       return {
-        id: c.id,
+        id: plugin ? pluginChoiceId(c.id, plugin.version, c.remoteChecksum) : c.id,
         domain: c.domain,
         itemId: c.itemId,
         title: maskName ? maskName(title) : title,
@@ -2245,7 +2282,9 @@ export class ConfigSyncService {
           ? { mayUseRemoteKey: true }
           : {}),
         // Without its key a provider is still there.
-        ...(c.localChecksum === 'deleted' && !isKeyAlone ? { localDeleted: true } : {}),
+        ...((pluginId ? plugin?.deleted : c.localChecksum === 'deleted' && !isKeyAlone)
+          ? { localDeleted: true }
+          : {}),
         ...(c.remoteChecksum === 'deleted' && !isKeyAlone ? { remoteDeleted: true } : {}),
       }
     })

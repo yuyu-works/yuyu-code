@@ -23,7 +23,12 @@ import {
 import { t, tEnglish } from './i18n'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
-import { isAwaited, isTrackedFile, removeEmptiedFile } from './sync/synced-files'
+import {
+  acceptPluginClears,
+  isAwaited,
+  removeEmptiedFile,
+  reservePluginClearRevision,
+} from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { canProtectSecrets, openSecretJson } from './secret-storage'
 import { MAX_MARKET_SERVERS } from './settings-schema'
@@ -546,9 +551,12 @@ function changedInputs(
 export class MarketKeys {
   private queue: Promise<unknown> = Promise.resolve()
   private readonly pendingProviderRemovals = new Set<string>()
+  private readonly previewVersions = new Map<string, string>()
+  private writingPlugin: string | undefined
   private readonly pendingPluginRemovals = new Set<string>()
   // Local to the vault. A missing, unreadable or quarantined file proves no deletion.
   private clearedPlugins = new Set<string>()
+  private clearRevision?: string
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -638,10 +646,22 @@ export class MarketKeys {
       storedPlainText,
       await isAwaited(dirname(file), 'settings.json'),
     )
-    if (Array.isArray(storedClears) && storedClears.length <= MAX_SECRET_PLUGINS) {
-      for (const id of storedClears) {
-        if (typeof id === 'string' && PLUGIN_ID.test(id) && !contents.pluginSecrets.has(id)) {
-          store.clearedPlugins.add(id)
+    const clears =
+      isRecord(storedClears) &&
+      storedClears.source === 'user' &&
+      typeof storedClears.revision === 'string' &&
+      Array.isArray(storedClears.plugins) &&
+      storedClears.plugins.length <= MAX_SECRET_PLUGINS
+        ? { revision: storedClears.revision, plugins: storedClears.plugins }
+        : undefined
+    if (!readOnly) {
+      const accepted = await acceptPluginClears(dirname(file), clears?.revision).catch(() => false)
+      if (accepted && clears) {
+        store.clearRevision = clears.revision
+        for (const id of clears.plugins) {
+          if (typeof id === 'string' && PLUGIN_ID.test(id) && !contents.pluginSecrets.has(id)) {
+            store.clearedPlugins.add(id)
+          }
         }
       }
     }
@@ -721,6 +741,7 @@ export class MarketKeys {
     key: unknown,
     value: unknown,
     current?: () => boolean,
+    source: 'user' | 'cleanup' = 'user',
   ): Promise<void> {
     if (typeof pluginId !== 'string' || !PLUGIN_ID.test(pluginId)) throw invalid('Not a plugin')
     if (
@@ -759,17 +780,25 @@ export class MarketKeys {
           throw invalid('Too many plugins keep secrets')
         }
         pluginSecrets.set(pluginId, secrets)
-      } else if (pluginSecrets.delete(pluginId)) {
-        this.pendingPluginRemovals.add(pluginId)
+      } else {
+        const removed = pluginSecrets.delete(pluginId)
+        if (removed && source === 'user') this.pendingPluginRemovals.add(pluginId)
       }
-      // A clearing is used at once, as a removal is; a secret only once it is written.
-      const clear = !secrets.size && this.pendingPluginRemovals.has(pluginId)
-      await this.commit(
-        { ...this.contents, pluginSecrets },
-        value !== null && key !== null,
-        clear ? pluginId : undefined,
-      )
-      this.pendingPluginRemovals.delete(pluginId)
+      // A local cleanup can revoke use of a key, but only a user clear can delete it elsewhere.
+      const clear = !secrets.size && source === 'user' && this.pendingPluginRemovals.has(pluginId)
+      const removing = value === null || key === null
+      if (removing) this.writingPlugin = pluginId
+      try {
+        await this.commit(
+          { ...this.contents, pluginSecrets },
+          !removing,
+          clear ? pluginId : undefined,
+        )
+        this.pendingPluginRemovals.delete(pluginId)
+      } finally {
+        this.writingPlugin = undefined
+        this.previewVersions.delete(pluginId)
+      }
     })
   }
 
@@ -898,15 +927,33 @@ export class MarketKeys {
   // the conflict ID can be looked up, without copying or exposing credentials.
   capturePluginVersions(): PluginVersionCheck {
     const versions = this.contents.pluginSecrets
-    return (id) => !this.readOnly && versions.get(id) === this.contents.pluginSecrets.get(id)
+    return (id) =>
+      !this.readOnly &&
+      this.writingPlugin !== id &&
+      versions.get(id) === this.contents.pluginSecrets.get(id)
   }
 
   pluginSecretsForSync(): MarketKeyValues {
     return toObject(this.contents.pluginSecrets)
   }
 
-  hasCommittedPluginClear(id: string): boolean {
-    return !this.readOnly && this.clearedPlugins.has(id)
+  pluginClearState(id: string) {
+    if (this.writingPlugin === id) return 'writing'
+    if (this.pendingPluginRemovals.has(id)) return 'failed'
+    if (!this.readOnly && this.clearedPlugins.has(id)) return 'cleared'
+    return undefined
+  }
+
+  /** Local only. The service masks the fields and sends just an opaque version with the choice. */
+  pluginConflictPreview(id: string) {
+    const version = this.previewVersions.get(id) ?? randomUUID()
+    this.previewVersions.set(id, version)
+    const values = this.contents.pluginSecrets.get(id)
+    return {
+      version,
+      values: !this.readOnly && values ? Object.fromEntries(values) : undefined,
+      deleted: this.pluginClearState(id) === 'cleared',
+    }
   }
 
   /** Readable v2 secrets travel only in replies to an active script's checked request. */
@@ -1274,6 +1321,14 @@ export class MarketKeys {
    */
   private async commit(next: Contents, writeFirst: boolean, clearedPlugin?: string): Promise<void> {
     if (writeFirst) await this.save(next)
+    if (this.contents.pluginSecrets !== next.pluginSecrets) {
+      for (const id of this.previewVersions.keys()) {
+        if (this.contents.pluginSecrets.get(id) !== next.pluginSecrets.get(id)) {
+          this.previewVersions.delete(id)
+        }
+      }
+      for (const id of next.pluginSecrets.keys()) this.pendingPluginRemovals.delete(id)
+    }
     this.contents = next
     this.options.changed(this.contentsForHost())
     if (!writeFirst && !this.readOnly) await this.save(next, clearedPlugin)
@@ -1289,9 +1344,19 @@ export class MarketKeys {
     // synced value invalidates it. An unrelated save cannot confirm a failed clear.
     const cleared = new Set(this.clearedPlugins)
     for (const id of contents.pluginSecrets.keys()) cleared.delete(id)
-    if (clearedPlugin && (await isTrackedFile(dirname(file), 'market-keys.json'))) {
-      if (cleared.size >= MAX_SECRET_PLUGINS) cleared.delete(cleared.values().next().value!)
-      cleared.add(clearedPlugin)
+    // A restored copy must never authorize a later deletion. Rotate the external revision
+    // before publishing a proof or writing a replacement key, even without another sync.
+    let revision = this.clearRevision
+    if (clearedPlugin || cleared.size !== this.clearedPlugins.size) {
+      if (clearedPlugin) {
+        if (cleared.size >= MAX_SECRET_PLUGINS) cleared.delete(cleared.values().next().value!)
+        cleared.add(clearedPlugin)
+      }
+      revision = cleared.size ? randomUUID() : undefined
+      if (!(await reservePluginClearRevision(dirname(file), revision))) {
+        cleared.clear()
+        revision = undefined
+      }
     }
     if (
       cleared.size === 0 &&
@@ -1306,12 +1371,16 @@ export class MarketKeys {
       contents.providerQueries.size === 0
     ) {
       await removeEmptiedFile(dirname(file), 'market-keys.json')
+      this.clearedPlugins = cleared
+      this.clearRevision = revision
       this.pendingProviderRemovals.clear()
       return
     }
     const plain = {
       ...contentsObject(contents),
-      ...(cleared.size ? { clearedPlugins: [...cleared] } : {}),
+      ...(cleared.size
+        ? { clearedPlugins: { source: 'user', revision, plugins: [...cleared] } }
+        : {}),
     }
     const stored: KeysFile = {
       version: VERSION,
@@ -1322,6 +1391,7 @@ export class MarketKeys {
     }
     await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
     this.clearedPlugins = cleared
+    this.clearRevision = revision
     // Every successful write includes all pending removals in the serialized queue.
     this.pendingProviderRemovals.clear()
     this.storedPlainText = !encrypted

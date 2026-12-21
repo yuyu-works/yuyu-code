@@ -778,6 +778,7 @@ export type HostToMain =
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
       type: 'host:plugin-secret'
+      source: 'user' | 'cleanup'
       callId: number
       pluginId: string
       key: string | null

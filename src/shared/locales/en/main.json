@@ -350,6 +350,8 @@
     "windowsLockedFilesCancel": "Cancel"
   },
   "marketKeys": {
+    "pluginChoiceChanged": "The plugin credentials changed. Review both versions and choose again.",
+    "pluginUnavailable": "The saved plugin credentials are unavailable. Check secure storage before choosing the local version.",
     "pluginConflict": "The remote plugin credentials could not be applied. The conflict is still open. Check secure storage and keep the newer credentials.",
     "valueEmpty": "The value of “{{name}}” is empty; clear it instead",
     "valueTooLarge": "The value of “{{name}}” is over {{bytes}} bytes",

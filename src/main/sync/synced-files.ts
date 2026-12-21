@@ -52,6 +52,8 @@ interface Ledger {
   version: 1
   /** The files that were there when sync last read this computer. */
   present: string[]
+  /** Independent of the vault and its resettable file stamp. */
+  pluginClearRevision?: string
   /** When some of them were found gone, in Unix milliseconds, each only once. */
   losses: number[]
   /** Which files a loss was of, by its time. */
@@ -105,6 +107,9 @@ async function readLedger(dataPath: string): Promise<Ledger | null> {
     return {
       version: 1,
       present: namesIn(value.present),
+      ...(typeof value.pluginClearRevision === 'string'
+        ? { pluginClearRevision: value.pluginClearRevision }
+        : {}),
       losses: value.losses.filter((at) => Number.isFinite(at)),
       lost: Object.fromEntries(
         Object.entries(value.lost ?? {}).map(([at, files]) => [
@@ -268,6 +273,9 @@ export function noteLostFiles(dataPath: string): Promise<void> {
       },
       awaited: [...new Set([...(ledger.awaited ?? []), ...gone, ...replaced])],
     }
+    if (gone.includes('market-keys.json') || replaced.includes('market-keys.json')) {
+      delete next.pluginClearRevision
+    }
     await write(dataPath, withLoss(next, { gone, replaced }))
   }).catch((error: unknown) => log.error('Could not note the lost files', error))
 }
@@ -405,9 +413,36 @@ export async function isAwaited(dataPath: string, name: SyncedFile): Promise<boo
   return (await inTurn(() => readLedger(dataPath)))?.awaited?.includes(name) ?? false
 }
 
-/** Whether sync has seen this file before, so an explicit clear can matter after restart. */
-export async function isTrackedFile(dataPath: string, name: SyncedFile): Promise<boolean> {
-  return (await inTurn(() => readLedger(dataPath)))?.present.includes(name) ?? false
+/** A missing or quarantined vault cannot be used to restore a proof later. */
+export function acceptPluginClears(
+  dataPath: string,
+  revision: string | undefined,
+): Promise<boolean> {
+  return inTurn(async () => {
+    const ledger = await readLedger(dataPath)
+    if (!ledger?.pluginClearRevision) return false
+    if (ledger.pluginClearRevision === revision) return true
+    const next = { ...ledger }
+    delete next.pluginClearRevision
+    await write(dataPath, next)
+    return false
+  })
+}
+
+/** Invalidate older proofs before changing the vault, even between two sync rounds. */
+export function reservePluginClearRevision(
+  dataPath: string,
+  revision: string | undefined,
+): Promise<boolean> {
+  return inTurn(async () => {
+    const ledger = await readLedger(dataPath)
+    if (!ledger?.present.includes('market-keys.json')) return false
+    const next = { ...ledger }
+    if (revision) next.pluginClearRevision = revision
+    else delete next.pluginClearRevision
+    await write(dataPath, next)
+    return true
+  })
 }
 
 // A rejected setting must not come back after a failed pull or while MCP is waiting

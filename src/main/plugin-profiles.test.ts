@@ -1,12 +1,13 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SYNC_OPTIONAL_DOMAINS } from '@shared/config-sync'
 import { profileTargets, type ProfilePrompt, type ProfileOwner } from '@shared/plugin-profiles'
 import type { PlatformProfile, PlatformSecret } from '@shared/plugin-platform'
 import { profileBindings } from '../agent-host/plugins/profile-policy'
 import { MarketKeys, marketKeysFile } from './market-keys'
+import { noteLostFiles } from './sync/synced-files'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import {
@@ -358,7 +359,8 @@ describe('synced profile fields', () => {
     const sync = right.openService()
     try {
       await sync.setDomainEnabled('secrets', true)
-      const choice = sync.resolveConflict({ id, strategy: 'remote' })
+      const [shown] = (await sync.getState()).conflicts
+      const choice = sync.resolveConflict({ id: shown!.id, strategy: 'remote' })
       // A clear becomes visible before the service has finished loading the manager.
       const edit = right.keys.setPluginSecret(pluginId, 'token', null)
       await Promise.all([edit, expect(choice).rejects.toThrow(/plugin/i)])
@@ -510,8 +512,8 @@ describe('synced profile fields', () => {
     expect(await resumed.reopenSync().listConflicts()).toHaveLength(0)
   })
 
-  it('waits for a committed clear when a retry starts during the vault write', async () => {
-    const { right } = await preparePluginPull('retry')
+  async function pullDuringClear(phase: 'retry' | 'update', finishBetweenReads = false) {
+    const { right, restartRight } = await preparePluginPull(phase)
     const writing = Promise.withResolvers<void>()
     const pending = Promise.withResolvers<void>()
     const lock = vi.spyOn(right.cipher, 'available').mockImplementationOnce(async () => {
@@ -525,18 +527,196 @@ describe('synced profile fields', () => {
       return apply(...args)
     })
     const clear = right.keys.setPluginSecret(pluginId, 'token', null)
+    const read = right.adapter.readLocalInput.bind(right.adapter)
+    const reads = vi
+      .spyOn(right.adapter, 'readLocalInput')
+      .mockImplementationOnce(read)
+      .mockImplementationOnce(async (...args) => {
+        if (finishBetweenReads) {
+          pending.resolve()
+          await clear
+        }
+        return read(...args)
+      })
     try {
       await writing.promise
       await right.sync.sync()
+      if (finishBetweenReads) expect(reads.mock.calls.length).toBeGreaterThan(1)
+      expect.soft(retry).not.toHaveBeenCalled()
     } finally {
+      reads.mockRestore()
       pending.resolve()
       await clear
       retry.mockRestore()
       lock.mockRestore()
     }
+    return { right, restartRight }
+  }
+
+  it('waits for a committed clear when a retry starts during the vault write', async () => {
+    const { right } = await pullDuringClear('retry')
     await right.sync.sync()
     expect((await right.restart()).snapshot()[pluginId]).toBeUndefined()
     expect(await right.reopenSync().listConflicts()).toMatchObject([{ localChecksum: 'deleted' }])
+  })
+
+  it.each([false, true])(
+    'holds an ordinary pull during a clear (finishes between reads: %s)',
+    async (between) => {
+      const { restartRight } = await pullDuringClear('update', between)
+      const resumed = await restartRight()
+      for (let i = 0; i < 3; i++) await resumed.sync.sync()
+      expect.soft((await resumed.restart()).snapshot()[pluginId]).toBeUndefined()
+      expect(await resumed.sync.listConflicts()).toMatchObject([{ localChecksum: 'deleted' }])
+    },
+  )
+
+  it('invalidates a clear even when the vault was quarantined before a refill', async () => {
+    const { left, right, restartRight, id } = await pluginKeyConflict()
+    await right.keys.setPluginSecret(pluginId, 'token', null)
+    const backup = await readFile(right.file)
+    await writeFile(right.file, '{')
+    const fresh = await restartRight()
+    await fresh.keys.setPluginSecret(pluginId, 'token', 'refilled')
+    await writeFile(right.file, backup)
+    const restored = await restartRight()
+    await expect.soft(restored.sync.resolveConflict(id, 'local')).rejects.toThrow()
+    await restored.sync.sync()
+    await left.sync.sync()
+    expect(left.snapshot()[pluginId]).toEqual({ token: 'remote' })
+  })
+
+  it('rejects a stale credential preview after another remote edit', async () => {
+    const { left, right } = await pluginKeyConflict()
+    const first = right.openService()
+    const [shown] = (await first.getState()).conflicts
+    first.stop()
+    await left.keys.setPluginSecret(pluginId, 'token', 'synthetic-remote-1234')
+    await left.sync.sync()
+    await right.sync.sync()
+    const sync = right.openService()
+    try {
+      await sync.setDomainEnabled('secrets', true)
+      const [latest] = (await sync.getState()).conflicts
+      expect(latest!.remotePreview).not.toBe(shown!.remotePreview)
+      await expect(sync.resolveConflict({ id: shown!.id, strategy: 'remote' })).rejects.toThrow()
+      expect(right.snapshot()[pluginId]).toEqual({ token: 'local' })
+      await sync.resolveConflict({ id: latest!.id, strategy: 'remote' })
+      expect(right.snapshot()[pluginId]).toEqual({ token: 'synthetic-remote-1234' })
+    } finally {
+      sync.stop()
+    }
+  })
+
+  it.each([true, false])(
+    'rejects a restored clear across restarts (loss recorded: %s)',
+    async (recordLoss) => {
+      const { left, right, restartRight, third } = await syncedDevices()
+      await left.keys.setPluginSecret(pluginId, 'token', 'first')
+      await left.sync.sync()
+      await right.sync.sync()
+      await right.keys.setPluginSecret(pluginId, 'token', null)
+      const backup = await readFile(right.file)
+      await right.keys.setPluginSecret(pluginId, 'token', 'refilled')
+      await left.keys.setPluginSecret(pluginId, 'token', 'remote')
+      await left.sync.sync()
+      const { conflicts } = await right.sync.sync()
+      expect(conflicts).toHaveLength(1)
+      const id = conflicts[0]!.id
+      await writeFile(right.file, backup)
+      if (recordLoss) await noteLostFiles(dirname(right.file))
+      for (let i = 0; i < 2; i++) {
+        const resumed = await restartRight()
+        await resumed.sync.sync()
+        await expect.soft(resumed.sync.resolveConflict(id, 'local')).rejects.toThrow()
+        await resumed.sync.sync()
+        expect.soft(await resumed.sync.listConflicts()).toMatchObject([{ id }])
+      }
+      await left.sync.sync()
+      const peer = await third()
+      await peer.sync.sync()
+      expect.soft(left.snapshot()[pluginId]).toEqual({ token: 'remote' })
+      expect(peer.snapshot()[pluginId]).toEqual({ token: 'remote' })
+    },
+  )
+
+  it('previews the saved key after both the pull and the clear failed', async () => {
+    const { right, restartRight } = await preparePluginPull('retry')
+    const lock = vi.spyOn(right.cipher, 'available').mockResolvedValue(false)
+    try {
+      await expect(right.keys.setPluginSecret(pluginId, 'token', null)).rejects.toThrow()
+    } finally {
+      lock.mockRestore()
+    }
+    await right.sync.sync()
+    const resumed = await restartRight()
+    const sync = resumed.openService()
+    try {
+      await sync.setDomainEnabled('secrets', true)
+      const [shown] = (await sync.getState()).conflicts
+      expect(shown).toBeDefined()
+      expect.soft(shown!.localDeleted).toBeFalsy()
+      expect(shown!.localPreview).toContain('token')
+      expect(shown!.localPreview).not.toContain('classic')
+      await sync.resolveConflict({ id: shown!.id, strategy: 'local' })
+      expect(resumed.snapshot()[pluginId]).toEqual({ token: 'classic' })
+    } finally {
+      sync.stop()
+    }
+  })
+
+  it.each(['clear', 'replace', 'repeat'] as const)(
+    'rejects a stale credential preview after %s',
+    async (change) => {
+      const { right, left, third } = await pluginKeyConflict()
+      const sync = right.openService()
+      try {
+        await sync.setDomainEnabled('secrets', true)
+        const [before] = (await sync.getState()).conflicts
+        expect(before!.localPreview).toContain('token')
+        await right.keys.setPluginSecret(
+          pluginId,
+          'token',
+          change === 'clear' ? null : change === 'repeat' ? 'local' : 'changed',
+        )
+        const [updated] = (await sync.getState()).conflicts
+        expect.soft(Boolean(updated!.localDeleted)).toBe(change === 'clear')
+        await expect
+          .soft(sync.resolveConflict({ id: before!.id, strategy: 'local' }))
+          .rejects.toThrow()
+        const [shown] = (await sync.getState()).conflicts
+        expect(shown).toBeDefined()
+        expect(shown!.id).not.toBe(before!.id)
+        expect(Boolean(shown!.localDeleted)).toBe(change === 'clear')
+        expect(shown!.localPreview.includes('token')).toBe(change !== 'clear')
+        const peer = await third()
+        await peer.sync.sync()
+        expect(peer.snapshot()[pluginId]).toEqual({ token: 'remote' })
+        await sync.resolveConflict({ id: shown!.id, strategy: 'local' })
+        await right.reopenSync().sync()
+        await left.sync.sync()
+        expect(left.snapshot()[pluginId]).toEqual(right.snapshot()[pluginId])
+      } finally {
+        sync.stop()
+      }
+    },
+  )
+
+  it.each(['token', null])('keeps the cloud key after automatic cleanup of %s', async (key) => {
+    const { left, right, third, restartRight } = await syncedDevices()
+    await left.keys.setPluginSecret(pluginId, 'token', 'initial')
+    await left.sync.sync()
+    await right.sync.sync()
+    // Migration clears a field. A synced uninstall clears the whole plugin.
+    await right.keys.setPluginSecret(pluginId, key, null, undefined, 'cleanup')
+    expect((await right.restart()).snapshot()[pluginId]).toBeUndefined()
+    await right.sync.sync()
+    await (await restartRight()).sync.sync()
+    await left.sync.sync()
+    const peer = await third()
+    await peer.sync.sync()
+    expect.soft(left.snapshot()[pluginId]).toEqual({ token: 'initial' })
+    expect(peer.snapshot()[pluginId]).toEqual({ token: 'initial' })
   })
 
   it('requires a committed clear for a deletion outside conflict resolution', async () => {
